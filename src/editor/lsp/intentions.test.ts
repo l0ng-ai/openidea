@@ -897,3 +897,73 @@ describe("code actions the user waits for go before background requests", () => 
     await running;
   });
 });
+
+describe("lightbulb red state", () => {
+  const warning: Diagnostic = {
+    range: { start: { line: 0, col: 7 }, end: { line: 0, col: 9 } },
+    severity: "warning",
+    message: "`os` imported but unused",
+    source: "ruff",
+    code: "F401",
+  };
+  const info: Diagnostic = { ...warning, severity: "info", message: "outdated import", source: "upgrade" };
+  const error: Diagnostic = { ...warning, severity: "error", message: "unresolved reference", source: "pyright" };
+  const fix = (title: string, diagnostics?: Diagnostic[]): CodeAction => ({
+    ...resolved,
+    title,
+    kind: "quickfix",
+    diagnostics,
+  });
+  const mount = async (problems: Diagnostic[], actions: CodeAction[]) => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "import os\n",
+        selection: { anchor: 8 },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.py", language: "python", uiMode: null, readOnly: false }),
+          intentionsExtension(),
+        ],
+      }),
+    });
+    views.push(view);
+    view.dispatch(setDiagnostics(view.state, toLintDiagnostics(view.state.doc, problems)));
+    lspCodeActionQuery.mockResolvedValue(queryAnswer(actions));
+    view.focus();
+    if (!view.hasFocus) throw new Error("the jsdom view did not take focus");
+    await vi.advanceTimersByTimeAsync(600);
+    for (let i = 0; i < 20; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- drain the lookup's promise chain before reading the bulb
+      await Promise.resolve();
+    }
+    return view;
+  };
+  const redBulb = (view: EditorView) => view.dom.querySelector(".cm-lsp-bulb")!.classList.contains("cm-lsp-bulb-fix");
+
+  it("keeps the bulb ordinary when quick fixes match only warning and info diagnostics", async () => {
+    const view = await mount(
+      [warning, info, error],
+      [fix("Remove unused import", [warning]), fix("Upgrade import", [info])],
+    );
+    expect(redBulb(view)).toBe(false);
+  });
+
+  it("lights the red bulb when one of several quick fixes matches an error diagnostic", async () => {
+    const view = await mount(
+      [warning, info, error],
+      [fix("Remove unused import", [warning]), fix("Upgrade import", [info]), fix("Fix reference", [error])],
+    );
+    expect(redBulb(view)).toBe(true);
+  });
+
+  it("keeps the bulb ordinary when a quick fix declares no diagnostics and the line has no error", async () => {
+    const view = await mount([warning], [fix("Local fix")]);
+    expect(redBulb(view)).toBe(false);
+  });
+
+  it("falls back to an error on the caret line when a quick fix declares no diagnostics", async () => {
+    const view = await mount([error], [fix("Local fix")]);
+    expect(redBulb(view)).toBe(true);
+  });
+});

@@ -4,7 +4,8 @@
  * file name in the index (else, when imported, in the dependency jars), read and kept until
  * a Java / Kotlin file or the project's dependencies change.
  */
-import { call, commands } from "@/platform/ipc";
+import { call, commands, nextRequestId } from "@/platform/ipc";
+import type { RequestId } from "@/bindings";
 import { Constants, type ExternalConstant } from "./endpoints";
 import { allClasses, parseSource, type Expr, type SourceFile } from "./source";
 
@@ -12,8 +13,8 @@ export interface ConstantFiles {
   /** The project's files called `name`. */
   filesNamed(name: string): Promise<string[]>;
   read(path: string): Promise<string | null>;
-  /** The constants of library class `fqn` (a dependency jar's) as Java source, null when no library has it. */
-  libraryClass?(fqn: string): Promise<string | null>;
+  /** The constants of library class `fqn` (a dependency jar's) as Java source, null when no library has it. Those of one `resolution` share a list of the libraries. */
+  libraryClass?(fqn: string, resolution: RequestId): Promise<string | null>;
 }
 
 const EXTENSIONS = [".java", ".kt"];
@@ -133,7 +134,7 @@ export class ConstantPool {
     this.walks.add(walk);
     let added: boolean;
     try {
-      added = await this.walk(files, walk);
+      added = await this.walk(files, walk, nextRequestId());
     } finally {
       this.walks.delete(walk);
       end();
@@ -169,7 +170,7 @@ export class ConstantPool {
     return added;
   }
 
-  private async walk(files: readonly SourceFile[], walk: Promise<unknown>): Promise<boolean> {
+  private async walk(files: readonly SourceFile[], walk: Promise<unknown>, resolution: RequestId): Promise<boolean> {
     let added = false;
     let round = [...files];
     for (let depth = 0; depth < MAX_DEPTH && round.length; depth++) {
@@ -180,7 +181,7 @@ export class ConstantPool {
           if (!this.pending.has(name) && this.classes.size >= MAX_CLASSES) continue;
           const isNew = !this.pending.has(name);
           // oxlint-disable-next-line no-await-in-loop -- lookup seeds classes/pending and the loaded file drives the next breadth-first round
-          const loaded = await this.lookup(name, file, walk);
+          const loaded = await this.lookup(name, file, walk, resolution);
           if (!loaded) continue;
           added = true;
           if (isNew) next.push(loaded);
@@ -190,11 +191,16 @@ export class ConstantPool {
     return added;
   }
 
-  private lookup(name: string, from: SourceFile, walk: Promise<unknown>): Promise<SourceFile | null> {
+  private lookup(
+    name: string,
+    from: SourceFile,
+    walk: Promise<unknown>,
+    resolution: RequestId,
+  ): Promise<SourceFile | null> {
     const running = this.pending.get(name);
     if (running) return running;
     this.classes.set(name, null);
-    const promise = this.find(name, from)
+    const promise = this.find(name, from, resolution)
       .then((file) => {
         if (file) {
           const constants = new Constants(file, this.resolverFor(file));
@@ -218,7 +224,7 @@ export class ConstantPool {
   }
 
   /** The file declaring class `name`, preferring the package `from` imports it from, then its own package. */
-  private async find(name: string, from: SourceFile): Promise<SourceFile | null> {
+  private async find(name: string, from: SourceFile, resolution: RequestId): Promise<SourceFile | null> {
     const imported = from.imports.find((i) => i.endsWith(`.${name}`) || i.includes(`.${name}.`));
     const pkg = imported ? imported.slice(0, imported.indexOf(`.${name}`)) : from.packageName;
     for (const ext of EXTENSIONS) {
@@ -242,7 +248,7 @@ export class ConstantPool {
         : [];
     for (const p of packages) {
       // oxlint-disable-next-line no-await-in-loop -- stop at the first package that has the class
-      const text = await this.files.libraryClass(p ? `${p}.${name}` : name);
+      const text = await this.files.libraryClass(p ? `${p}.${name}` : name, resolution);
       if (text == null) continue;
       const file = parseSource(text);
       // Only a class found through a wildcard gives way; an explicit import behaves as before.
@@ -262,9 +268,9 @@ const projectFiles: ConstantFiles = {
       return null;
     }
   },
-  libraryClass: async (fqn) => {
+  libraryClass: async (fqn, resolution) => {
     try {
-      return await call(commands.javaLibraryConstants(fqn));
+      return await call(commands.javaLibraryConstants(fqn, resolution));
     } catch {
       return null;
     }

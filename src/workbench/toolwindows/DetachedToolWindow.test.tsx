@@ -7,6 +7,12 @@ import { useProject } from "@/platform/project";
 import { ToolWindowSurface } from "./DetachedToolWindow";
 import { useToolWindowLayout } from "./store";
 
+// Tested on its own; it listens to the same native window.
+vi.mock("./detachedBounds", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./detachedBounds")>()),
+  trackDetachedBounds: () => () => {},
+}));
+
 vi.mock("@/platform/auxWindow", () => ({ windowLabel: () => "main" }));
 
 afterEach(() => {

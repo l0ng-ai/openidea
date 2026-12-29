@@ -2938,6 +2938,21 @@ mod tests {
     }
 
     #[test]
+    fn a_background_image_keeps_its_scope_after_a_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(tmp.path(), None);
+        let image = json!({"path": "/pics/all.png", "scope": "window"});
+        store.set(SettingsScope::Global, "appearance.backgroundImage", image).unwrap();
+        let saved = SettingsStore::load(tmp.path(), None).effective();
+        assert_eq!(saved.appearance.background_image.scope, "window");
+
+        // Saved before the setting existed.
+        let image = json!({"path": "/pics/all.png"});
+        let s = store.set(SettingsScope::Global, "appearance.backgroundImage", image).unwrap();
+        assert_eq!(s.appearance.background_image.scope, "surfaces");
+    }
+
+    #[test]
     fn a_project_value_equal_to_the_users_still_counts_as_its_own() {
         const KEY: &str = "appearance.backgroundImage";
         let tmp = tempfile::tempdir().unwrap();

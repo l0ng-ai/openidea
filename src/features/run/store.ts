@@ -99,7 +99,7 @@ import { TerminalOutput } from "./terminalOutput";
 import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
-import { startedServer } from "@/platform/serverPort";
+import { springBootStartupEvent, startedServer, type StartupState } from "@/platform/serverPort";
 import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
 import {
   disposeTomcatSession,
@@ -111,6 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
@@ -155,6 +156,8 @@ export interface RunSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the server reported one. */
   httpPath?: string;
+  /** Application startup phase for long-booting services (Spring Boot / Tomcat). */
+  startupState?: StartupState;
   /** The configuration whose launch this run is part of: its own, or the one it runs before (`launchOf`). */
   launch?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
@@ -886,6 +889,31 @@ function noteStartedServer(sessionId: string, generation: number, line: string) 
   patchSession(sessionId, { httpPort: started.port, httpPath: started.path });
 }
 
+function initialStartupState(config: RunConfig): StartupState | undefined {
+  return config.kind === "spring-boot" || config.kind === "tomcat" ? "starting" : undefined;
+}
+
+/** Tracks Spring Boot startup readiness / failure from console output, even if non-daemon threads keep the JVM alive. */
+function noteSpringBootStartup(sessionId: string, generation: number, line: string) {
+  const next = springBootStartupEvent(line);
+  if (!next || runtimes.get(sessionId)?.generation !== generation) return;
+  const session = getSession(sessionId);
+  if (!session) return;
+  if (next === "failed") {
+    if (session.startupState === "failed" && session.httpPort === undefined) return;
+    patchSession(sessionId, { startupState: "failed", httpPort: undefined, httpPath: undefined });
+    return;
+  }
+  if (next === "starting") {
+    if (session.startupState === "starting") return;
+    patchSession(sessionId, { startupState: "starting", httpPort: undefined, httpPath: undefined });
+    return;
+  }
+  if (session.startupState !== "failed" && session.startupState !== "ready") {
+    patchSession(sessionId, { startupState: "ready" });
+  }
+}
+
 function flush(sessionId: string) {
   const rt = runtimes.get(sessionId);
   if (!rt) return;
@@ -895,8 +923,8 @@ function flush(sessionId: string) {
   const chunks = rt.queue.splice(0);
   for (const c of chunks) {
     for (const shown of c.kind === "stdout" && rt.stdout ? rt.stdout.feed(c.text) : [c]) {
-      if (!shown.text) continue;
       rt.console.append(shown);
+      if (!shown.text) continue;
       for (const l of rt.outputListeners) l(shown.kind, shown.text);
       if (shown.kind === "stderr" && c.kind === "stdout") rt.onDecodedStderr?.();
     }
@@ -1461,6 +1489,7 @@ async function startRunIn(
       stopped: false,
       httpPort: undefined,
       httpPath: undefined,
+      startupState: initialStartupState(config),
       backgroundCheck: undefined,
       watching: undefined,
       // The toggle belongs to the tab's configuration, not to whatever reuses the tab.
@@ -1481,6 +1510,7 @@ async function startRunIn(
       startedAt,
       endedAt: null,
       stdinClosed: false,
+      startupState: initialStartupState(config),
       baseConfig,
       launch,
       pinned: check ? undefined : workflowSettings().run.pinTabs || undefined,
@@ -1507,7 +1537,7 @@ async function startRunIn(
     if (config.kind === "tomcat") {
       onTomcatOutputLine(sessionId, config, line);
       if (isTomcatStartupLine(line)) {
-        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
+        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080"), startupState: "ready" });
         if (!check && !browserOpened && config.params?.openBrowser === "true") {
           browserOpened = true;
           void openUrl(tomcatBrowserUrl(config));
@@ -1515,6 +1545,7 @@ async function startRunIn(
       }
     }
     noteStartedServer(sessionId, generation, line);
+    if (config.kind === "spring-boot") noteSpringBootStartup(sessionId, generation, line);
   });
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
@@ -1692,12 +1723,26 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
+    let elevationPassword: string | null = null;
+    if (started.elevated && needsSudoPassword()) {
+      elevationPassword = await promptSudoPassword();
+      if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
+        return getSession(sessionId) ?? null;
+      if (elevationPassword === null) {
+        enqueue(sessionId, { kind: "system", text: tx("Elevated launch cancelled.") + "\n" });
+        flush(sessionId);
+        patchSession(sessionId, { status: "failed", endedAt: Date.now() });
+        return getSession(sessionId) ?? null;
+      }
+    }
     const processStarted = performance.now();
     const request = { id: nextRequestId(), controller: new AbortController() };
     rt.resolveRequest = request;
     const info = await startWithRemedies(started, () => {
       request.controller.signal.throwIfAborted();
-      return call(commands.runStart(started, channel, request.id));
+      return elevationPassword === null
+        ? call(commands.runStart(started, channel, request.id))
+        : call(commands.runStartElevated(started, channel, request.id, elevationPassword));
     }).finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });
@@ -2539,6 +2584,8 @@ export function clearConsole(sessionId: string) {
   flush(sessionId);
   rt.input = "";
   rt.console.clear();
+  rt.stdout?.clearOutput?.();
+  rt.parser?.clearOutput?.();
   rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
   rt.tests?.clearOutput();

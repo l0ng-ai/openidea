@@ -56,6 +56,7 @@ import {
   CONTRIBUTED_DEFINITION,
   contributedAtAll,
   activeEditor,
+  editorsFor,
   whenSynced,
   type ContributedDefinition,
   type EditorDocContext,
@@ -126,7 +127,7 @@ import { currentGesture, lastGesture, nextGesture } from "./gesture";
 import { requestHover, showPhpConstructDocumentation } from "./hover";
 import { declarationSummary, renderCode } from "./markdown";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
-import { projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
+import { isPythonPath, projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
 import { importBindings } from "@/editor/navigation/inheritanceGraph";
 import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
@@ -628,7 +629,9 @@ async function pythonImplementations(doc: EditorDocContext, pos: Pos): Promise<D
   const outline = (path: string) =>
     path === doc.path
       ? lspRequest(() => commands.docOutline(doc.doc))
-      : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
+      : isPythonPath(path) && !editorsFor(path).length
+        ? lspRequest(() => commands.docPythonOutlineAt(path))
+        : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
   const hierarchy = await projectPythonHierarchy().catch(() => null);
   if (!hierarchy) return [];
   return pythonImplementationTargets(hierarchy, doc.path, pos, outline).catch(() => []);
@@ -2589,6 +2592,16 @@ export function gotoHighlightedUsage(view: EditorView, dir: 1 | -1): boolean {
   return true;
 }
 
+/**
+ * Whether only whitespace or a line's end touches `pos`: there is no element to ask about.
+ * Punctuation may be one: rust-analyzer marks the exits of a function at `?` and `->`.
+ */
+function blankAt(doc: Text, pos: number): boolean {
+  const line = doc.lineAt(pos);
+  const at = pos - line.from;
+  return !line.text.slice(Math.max(0, at - 1), at + 1).trim();
+}
+
 const highlightPlugin = ViewPlugin.fromClass(
   class {
     // Keyboard moves wait a little, so holding an arrow key does not ask for every line.
@@ -2633,6 +2646,10 @@ const highlightPlugin = ViewPlugin.fromClass(
               this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) }),
             );
         });
+      if (!known && blankAt(doc, head)) {
+        clear();
+        return;
+      }
       // A click asks at once (IDEA highlights as the caret lands).
       if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
         this.request.cancel();

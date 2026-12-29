@@ -2,12 +2,13 @@
  * PyCharm's "Incorrect docstring": function docstrings whose parameter entries do not match the
  * function's plain named parameters. Syntax only: reStructuredText, Epytext, Google and NumPy
  * parameter entries are read from the docstring text, `self`/`cls` as the first parameter is
- * skipped, and Alt+Enter adds a missing entry or removes an unexpected one where safe.
+ * skipped, and Alt+Enter adds a missing entry, removes an unexpected one, or fixes the whole
+ * docstring in one edit where safe.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { EditorView } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
   intentionProviders,
@@ -16,23 +17,26 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt } from "@/editor/lsp/diagnostics";
 import { stringExpression } from "@/editor/lsp/semantic/python/docstring";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
   inspectionProfile,
   PYTHON_INCORRECT_DOCSTRING_INSPECTION,
   PYTHON_INCORRECT_DOCSTRING_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import {
+  latestSyntaxFacts,
+  latestSyntaxFindings,
+  pythonSyntaxInspection,
+  pythonSyntaxExtensions,
+} from "./pythonSyntaxRunner";
 
-const DEBOUNCE_MS = 400;
 const PYTHON_SOURCE = "Python";
 
 export type DocstringFormat = "rest" | "epytext" | "google" | "numpy";
@@ -49,6 +53,9 @@ export interface IncorrectDocstringFinding {
   /** Diagnostic range: the parameter in the signature for a missing parameter, the name in the entry for an unexpected one. */
   from: number;
   to: number;
+  /** The docstring string literal the finding belongs to; findings of one function share it. */
+  docstringFrom: number;
+  docstringTo: number;
   /** The edit that fixes the finding, or null when the format has no safe fix for it. */
   fix: IncorrectDocstringFix | null;
 }
@@ -175,17 +182,21 @@ function scanDocLines(content: string, base: number): DocLine[] {
 }
 
 /** The content of a single string literal docstring, with its source positions. */
-function parseDocstring(doc: Text, node: SyntaxNode): ParsedDocstring | null {
-  if (node.name !== "String") return null;
-  const literal = doc.sliceString(node.from, node.to);
+function parseDocstringText(doc: Text, from: number, to: number): ParsedDocstring | null {
+  const literal = doc.sliceString(from, to);
   const prefix = /^[A-Za-z]*/.exec(literal)![0];
   const rest = literal.slice(prefix.length);
   const quote = rest.startsWith('"""') || rest.startsWith("'''") ? rest.slice(0, 3) : rest.slice(0, 1);
   if (quote !== '"""' && quote !== "'''" && quote !== '"' && quote !== "'") return null;
   if (rest.length < quote.length * 2 || !rest.endsWith(quote)) return null;
   const content = rest.slice(quote.length, rest.length - quote.length);
-  const contentFrom = node.from + prefix.length + quote.length;
+  const contentFrom = from + prefix.length + quote.length;
   return { triple: quote.length === 3, lines: scanDocLines(content, contentFrom) };
+}
+
+/** The content of a single string literal docstring, with its source positions. */
+function parseDocstring(doc: Text, node: SyntaxNode): ParsedDocstring | null {
+  return node.name === "String" ? parseDocstringText(doc, node.from, node.to) : null;
 }
 
 interface DocEntry {
@@ -462,6 +473,16 @@ function lastEntryOfFormat(entries: DocEntry[], format: DocstringFormat): DocEnt
   return last;
 }
 
+function entryTag(format: DocstringFormat, name: string): string {
+  return format === "rest"
+    ? `:param ${name}:`
+    : format === "epytext"
+      ? `@param ${name}:`
+      : format === "google"
+        ? `${name}:`
+        : name;
+}
+
 function addFix(entries: DocEntry[], name: string, lineBreak: string, triple: boolean): IncorrectDocstringFix | null {
   // A new line cannot go into a single-quoted string literal.
   if (!triple) return null;
@@ -469,15 +490,7 @@ function addFix(entries: DocEntry[], name: string, lineBreak: string, triple: bo
   if (!format) return null;
   const last = lastEntryOfFormat(entries, format);
   if (!last) return null;
-  const tag =
-    format === "rest"
-      ? `:param ${name}:`
-      : format === "epytext"
-        ? `@param ${name}:`
-        : format === "google"
-          ? `${name}:`
-          : name;
-  return { from: last.blockEnd, to: last.blockEnd, insert: `${lineBreak}${last.indent}${tag}` };
+  return { from: last.blockEnd, to: last.blockEnd, insert: `${lineBreak}${last.indent}${entryTag(format, name)}` };
 }
 
 function removeFix(entries: DocEntry[], entry: DocEntry): IncorrectDocstringFix | null {
@@ -486,6 +499,77 @@ function removeFix(entries: DocEntry[], entry: DocEntry): IncorrectDocstringFix 
   const to = entry.blockBreakEnd ?? entry.blockEnd;
   if (to <= entry.lineFrom) return null;
   return { from: entry.lineFrom, to, insert: "" };
+}
+
+/**
+ * Every fix of one function's docstring merged into one edit: unexpected entries are removed and
+ * missing entries are written in signature order after the last remaining entry of the docstring's
+ * format, replacing the last removed one when no entry of that format remains.
+ */
+function fixDocstringChanges(
+  doc: Text,
+  lineBreak: string,
+  docstringFrom: number,
+  docstringTo: number,
+  findings: readonly IncorrectDocstringFinding[],
+): IncorrectDocstringFix[] | null {
+  const parsed = parseDocstringText(doc, docstringFrom, docstringTo);
+  if (!parsed) return null;
+  const { entries } = docEntries(parsed.lines);
+  const removals = new Map<DocEntry, IncorrectDocstringFix>();
+  for (const finding of findings) {
+    if (!finding.fix || finding.kind !== "unexpected") continue;
+    const entry = entries.find(
+      (candidate) =>
+        candidate.name === finding.name && candidate.nameFrom === finding.from && candidate.nameTo === finding.to,
+    );
+    if (!entry || removals.has(entry)) continue;
+    const fix = removeFix(entries, entry);
+    if (fix) removals.set(entry, fix);
+  }
+  const changes: IncorrectDocstringFix[] = [];
+  const missing = findings
+    .filter((finding) => finding.fix && finding.kind === "missing")
+    .sort((a, b) => a.from - b.from);
+  const format = activeFormat(entries);
+  const last = format ? lastEntryOfFormat(entries, format) : null;
+  if (missing.length && parsed.triple && format && last) {
+    const active = format;
+    const lastEntry = last;
+    const tags = missing.map((finding) => entryTag(active, finding.name));
+    const remaining = lastEntryOfFormat(
+      entries.filter((entry) => !removals.has(entry)),
+      active,
+    );
+    if (remaining) {
+      const anchor = remaining;
+      changes.push({
+        from: anchor.blockEnd,
+        to: anchor.blockEnd,
+        insert: tags.map((tag) => `${lineBreak}${anchor.indent}${tag}`).join(""),
+      });
+    } else {
+      const removal = removals.get(lastEntry);
+      if (removal) {
+        removals.delete(lastEntry);
+        const lines = tags.map((tag) => `${lastEntry.indent}${tag}`).join(lineBreak);
+        const insert = lastEntry.blockBreakEnd === null ? lines : `${lines}${lineBreak}`;
+        changes.push({ from: removal.from, to: removal.to, insert });
+      }
+    }
+  }
+  changes.push(...removals.values());
+  if (!changes.length) return null;
+  changes.sort((a, b) => a.from - b.from || a.to - b.to);
+  const out: IncorrectDocstringFix[] = [];
+  let end = -1;
+  for (const change of changes) {
+    // Mixed formats can overlap; keep the sorted, non-overlapping changes.
+    if (change.from < end) continue;
+    out.push(change);
+    end = Math.max(end, change.to);
+  }
+  return out.length ? out : null;
 }
 
 function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): IncorrectDocstringFinding[] {
@@ -512,6 +596,8 @@ function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): Incorre
       name: param.name,
       from: param.from,
       to: param.to,
+      docstringFrom: expr.from,
+      docstringTo: expr.to,
       fix: addFix(entries, param.name, lineBreak, parsed.triple),
     });
   }
@@ -522,6 +608,8 @@ function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): Incorre
       name: entry.name,
       from: entry.nameFrom,
       to: entry.nameTo,
+      docstringFrom: expr.from,
+      docstringTo: expr.to,
       fix: removeFix(entries, entry),
     });
   }
@@ -529,17 +617,12 @@ function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): Incorre
 }
 
 /** Parameters missing from or unexpectedly present in the structured docstrings of `state`. */
-export function incorrectDocstringFindings(state: EditorState): IncorrectDocstringFinding[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+export function incorrectDocstringFindings(state: EditorState, tree?: Tree): IncorrectDocstringFinding[] {
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const lineBreak = state.lineBreak;
   const out: IncorrectDocstringFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "FunctionDefinition") return;
-      out.push(...functionFindings(ref.node, doc, lineBreak));
-    },
-  });
+  for (const node of nodesNamed(tree, "FunctionDefinition")) out.push(...functionFindings(node, doc, lineBreak));
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
@@ -548,150 +631,123 @@ export function incorrectDocstringFindings(state: EditorState): IncorrectDocstri
 const isOn = (profile: ProfileOverrides): boolean =>
   profile[PYTHON_INCORRECT_DOCSTRING_INSPECTION]?.enabled ?? enabledByDefault(PYTHON_INCORRECT_DOCSTRING_INSPECTION);
 
-interface LatestFindings {
-  doc: Text;
-  findings: IncorrectDocstringFinding[];
-}
-
-const latestFindings = new WeakMap<EditorView, LatestFindings>();
-const latestFacts = new WeakMap<EditorView, FactsOf>();
-
 /** Reports incorrect function docstrings in Python documents and fixes them from `Alt+Enter`. */
 export function pythonIncorrectDocstringExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_INCORRECT_DOCSTRING_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      setFileDiagnostics(ctx.path, PYTHON_INCORRECT_DOCSTRING_PRODUCER, []);
-    };
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      const profile = inspectionProfile();
-      if (!isOn(profile)) {
-        clear();
-        return;
-      }
-      const findings = incorrectDocstringFindings(view.state);
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const now = inspectionProfile();
-        if (!isOn(now)) {
-          clear();
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        const visible: IncorrectDocstringFinding[] = [];
-        for (const finding of findings) {
-          const diagnostic: Diagnostic = {
-            range: offsetsToRange(doc, finding.from, finding.to),
-            severity: "info",
-            message:
-              finding.kind === "missing"
-                ? tx`Missing parameter ${finding.name} in docstring`
-                : tx`Unexpected parameter ${finding.name} in docstring`,
-            source: PYTHON_SOURCE,
-            code: PYTHON_INCORRECT_DOCSTRING_INSPECTION,
-          };
-          if (isSuppressed(diagnostic, facts.suppressions)) continue;
-          diagnostics.push(diagnostic);
-          visible.push(finding);
-        }
-        latestFindings.set(view, { doc, findings: visible });
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_INCORRECT_DOCSTRING_PRODUCER, [
-          ...applyProfile(now, PYTHON_INCORRECT_DOCSTRING_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonIncorrectDocstring]", e);
-      }
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      generation++;
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    void run();
-    return {
-      update: (update) => {
-        if (update.docChanged) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_INCORRECT_DOCSTRING_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    if (view.state.readOnly) return [];
-    const current = latestFindings.get(view);
-    if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
-    const { doc } = current;
-    const out: ContributedIntention[] = [];
-    for (const finding of current.findings) {
-      if (!finding.fix) continue;
-      if (from > finding.to || to < finding.from) continue;
-      const pos = Math.max(finding.from, Math.min(finding.to, from));
-      if (!reports(doc, pos)) continue;
-      const add = finding.kind === "missing";
-      out.push({
-        id: `python.incorrectDocstring:${add ? "add" : "remove"}:${finding.from}:${finding.to}`,
-        label: add ? tx`Add docstring parameter '${finding.name}'` : tx`Remove docstring parameter '${finding.name}'`,
-        quickFix: true,
-        run: () => {
-          // The document or profile may have changed while the popup was open.
-          if (view.state.readOnly || view.state.doc !== doc) return;
-          const now = inspectionProfile();
-          if (!isOn(now)) return;
-          const still = incorrectDocstringFindings(view.state).find(
-            (f) => f.kind === finding.kind && f.name === finding.name && f.from === finding.from && f.to === finding.to,
-          );
-          if (!still?.fix || !reports(view.state.doc, still.from)) return;
-          view.dispatch({
-            changes: { from: still.fix.from, to: still.fix.to, insert: still.fix.insert },
-            selection: { anchor: still.fix.from + still.fix.insert.length },
-            userEvent: "input",
-          });
-        },
-      });
-    }
-    return out;
-  };
-
-  return [
-    plugin,
-    inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view))),
-    quickFixProviders.of((view, from, to) => fixes(view, from, to)),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
+  return pythonSyntaxExtensions(ctx, [pythonIncorrectDocstringInspection]);
 }
+
+export const pythonIncorrectDocstringInspection = pythonSyntaxInspection<IncorrectDocstringFinding>({
+  producer: PYTHON_INCORRECT_DOCSTRING_PRODUCER,
+  debugName: "pythonIncorrectDocstring",
+  isOn,
+  find: (state, tree) => incorrectDocstringFindings(state, tree),
+  report: (doc: Text, findings: readonly IncorrectDocstringFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: IncorrectDocstringFinding[] = [];
+    for (const finding of findings) {
+      const diagnostic: Diagnostic = {
+        range: offsetsToRange(doc, finding.from, finding.to),
+        severity: "info",
+        message:
+          finding.kind === "missing"
+            ? tx`Missing parameter ${finding.name} in docstring`
+            : tx`Unexpected parameter ${finding.name} in docstring`,
+        source: PYTHON_SOURCE,
+        code: PYTHON_INCORRECT_DOCSTRING_INSPECTION,
+      };
+      if (isSuppressed(diagnostic, facts.suppressions)) continue;
+      diagnostics.push(diagnostic);
+      visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  controls: (ctx) => {
+    const reports = (doc: Text, pos: number) =>
+      inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_INCORRECT_DOCSTRING_INSPECTION);
+
+    const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+      if (view.state.readOnly) return [];
+      const current = latestSyntaxFindings<IncorrectDocstringFinding>(view, PYTHON_INCORRECT_DOCSTRING_PRODUCER);
+      if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
+      const { doc } = current;
+      const out: ContributedIntention[] = [];
+      for (const finding of current.findings) {
+        if (!finding.fix) continue;
+        if (from > finding.to || to < finding.from) continue;
+        const pos = Math.max(finding.from, Math.min(finding.to, from));
+        if (!reports(doc, pos)) continue;
+        const add = finding.kind === "missing";
+        out.push({
+          id: `python.incorrectDocstring:${add ? "add" : "remove"}:${finding.from}:${finding.to}`,
+          label: add ? tx`Add docstring parameter '${finding.name}'` : tx`Remove docstring parameter '${finding.name}'`,
+          quickFix: true,
+          run: () => {
+            // The document or profile may have changed while the popup was open.
+            if (view.state.readOnly || view.state.doc !== doc) return;
+            const now = inspectionProfile();
+            if (!isOn(now)) return;
+            const still = incorrectDocstringFindings(view.state).find(
+              (f) =>
+                f.kind === finding.kind && f.name === finding.name && f.from === finding.from && f.to === finding.to,
+            );
+            if (!still?.fix || !reports(view.state.doc, still.from)) return;
+            view.dispatch({
+              changes: { from: still.fix.from, to: still.fix.to, insert: still.fix.insert },
+              selection: { anchor: still.fix.from + still.fix.insert.length },
+              userEvent: "input",
+            });
+          },
+        });
+      }
+
+      const target = current.findings.find((finding) => {
+        if (!reports(doc, finding.from)) return false;
+        return (
+          (from <= finding.to && to >= finding.from) || (from <= finding.docstringTo && to >= finding.docstringFrom)
+        );
+      });
+      if (target) {
+        const { docstringFrom, docstringTo } = target;
+        const sameDocstring = (finding: IncorrectDocstringFinding) =>
+          finding.docstringFrom === docstringFrom && finding.docstringTo === docstringTo;
+        const findings = current.findings.filter((finding) => sameDocstring(finding) && reports(doc, finding.from));
+        if (findings.some((finding) => finding.fix)) {
+          out.push({
+            id: "python.fixDocstring",
+            label: tx`Fix docstring`,
+            quickFix: true,
+            run: () => {
+              // The document or profile may have changed while the popup was open.
+              if (view.state.readOnly || view.state.doc !== doc) return;
+              if (!isOn(inspectionProfile())) return;
+              const fresh = incorrectDocstringFindings(view.state).filter(
+                (finding) => sameDocstring(finding) && reports(view.state.doc, finding.from),
+              );
+              const changes = fixDocstringChanges(
+                view.state.doc,
+                view.state.lineBreak,
+                docstringFrom,
+                docstringTo,
+                fresh,
+              );
+              if (!changes) return;
+              view.dispatch({ changes, userEvent: "input" });
+            },
+          });
+        }
+      }
+      return out;
+    };
+
+    return [
+      inspectionControlProviders.of((view, id) =>
+        suppressControls(view, id, latestSyntaxFacts(view, PYTHON_INCORRECT_DOCSTRING_PRODUCER)),
+      ),
+      quickFixProviders.of((view, from, to) => fixes(view, from, to)),
+      intentionProviders.of((view) => {
+        const { head } = view.state.selection.main;
+        return fixes(view, head, head);
+      }),
+    ];
+  },
+});

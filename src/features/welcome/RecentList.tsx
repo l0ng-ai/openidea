@@ -13,7 +13,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { call, commands, type RecentProject, type RecentProjectGroup } from "@/platform/ipc";
-import { revealInFileManager, showInFileManagerLabel } from "@/platform/fileManager";
+import { fileManagerPath, revealInFileManager, showInFileManagerLabel } from "@/platform/fileManager";
 import { parseRemoteLocation } from "@/platform/remote";
 import {
   HighlightedText,
@@ -29,7 +29,7 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
-import { ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
+import { badgedRemote, ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
 import { canChangeProjectIcon, hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
@@ -79,7 +79,7 @@ export function ProjectBadge({
   missing?: boolean;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = parseRemoteLocation(path);
+  const remote = badgedRemote(path);
   return (
     <span
       className={clsx(styles.tile, remote && styles.tileRemote, missing && styles.tileMissing, className)}
@@ -96,7 +96,13 @@ export function ProjectBadge({
 
 /** Change Project Icon…: an SVG or PNG for the project, kept in its `.openidea` folder. */
 async function chooseProjectIcon(root: string) {
-  const file = await openDialog({ filters: [{ name: tx("Image files"), extensions: ["svg", "png"] }] });
+  const remote = parseRemoteLocation(root);
+  // The dialog is this computer's: it can show a WSL project's folder, but no other host's.
+  const defaultPath =
+    !remote || remote.target.kind === "wsl"
+      ? fileManagerPath(remote?.path ?? root, undefined, remote?.target ?? null)
+      : undefined;
+  const file = await openDialog({ defaultPath, filters: [{ name: tx("Image files"), extensions: ["svg", "png"] }] });
   if (typeof file !== "string") return;
   await setProjectIcon(root, file).catch((e: unknown) =>
     showError(tx("Cannot change the project icon"), describeError(e)),
@@ -111,7 +117,8 @@ async function resetProjectIcon(root: string) {
 
 /**
  * IDEA's project widget and Welcome screen: Change Project Color…, and for a local
- * project or the remote one open in this window Change Project Icon… (with Reset Project Icon once it has one).
+ * project, the remote one open in this window or, on Windows, any WSL one Change Project Icon… (with Reset
+ * Project Icon once it is known to have one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [

@@ -141,13 +141,30 @@ pub async fn doc_set_line_ending(host: &Host, window: &str, doc: DocId, line_end
     blocking(move || project.documents.set_line_ending(doc, line_ending)).await
 }
 
-/// Structure view: LSP document symbols when available (with tree-sitter
-/// visibility and type-alias kinds), tree-sitter otherwise.
-/// Normal files reuse the per-document tree cache. Large Markdown files use
-/// the syntax parser's size limit for heading outlines.
+/// Outline of an open Python document from its syntax tree at the current version; `None` for
+/// a large document, whose outline stays on the language-server path.
+fn open_python_outline(project: &Project, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
+    let snap = project.documents.text_snapshot(doc)?;
+    if snap.large {
+        return Ok(None);
+    }
+    Ok(Some(Arc::unwrap_or_clone(project.syntax.outline(doc, &python_language(), snap.version, &snap.text))))
+}
+
+/// Structure view: an open Python document answers directly from its syntax tree unless it is
+/// large; other documents and large Python documents use LSP document symbols when available
+/// (with tree-sitter visibility and type-alias kinds), tree-sitter otherwise. Normal files reuse
+/// the per-document tree cache. Large Markdown files use the syntax parser's size limit for
+/// heading outlines.
 #[command(trust = always)]
 pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<OutlineItem>> {
     let project = host.project(window)?;
+    if project.documents.language(doc)? == python_language() {
+        let python = Arc::clone(&project);
+        if let Some(items) = blocking(move || open_python_outline(&python, doc)).await? {
+            return Ok(items);
+        }
+    }
     let lsp = project.lsp.document_symbols(doc).await.ok().flatten();
     let lsp = if lsp.as_ref().is_none_or(|v| v.is_empty()) {
         if let Some((plugins, d)) =
@@ -311,7 +328,6 @@ fn cached_python_facts(
 pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResult<ide_language::PythonFacts> {
     // Base names as written, a method's parameters, decorator semantics and its body shape.
     let project = host.project(window)?;
-    let syntax = host.syntax();
     blocking(move || {
         cached_python_facts(
             doc,
@@ -319,7 +335,7 @@ pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResul
             || project.documents.version(doc),
             || {
                 let snap = project.documents.text_snapshot(doc)?;
-                let facts = syntax.python_facts(&snap.language, &snap.text);
+                let facts = project.syntax.python_facts(doc, &snap.language, snap.version, &snap.text);
                 Ok((snap.version, facts))
             },
         )
@@ -425,14 +441,7 @@ pub async fn doc_python_facts_at(host: &Host, window: &str, path: PathBuf) -> Id
 pub async fn doc_python_outline_at(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<OutlineItem>> {
     let project = host.project(window)?;
     if let Some(doc) = project.documents.by_path(&path) {
-        return blocking(move || {
-            let snap = project.documents.text_snapshot(doc)?;
-            if snap.large {
-                return Ok(Vec::new());
-            }
-            Ok(Arc::unwrap_or_clone(project.syntax.outline(doc, &python_language(), snap.version, &snap.text)))
-        })
-        .await;
+        return blocking(move || open_python_outline(&project, doc).map(|outline| outline.unwrap_or_default())).await;
     }
     let syntax = host.syntax();
     blocking(move || {
@@ -781,6 +790,200 @@ mod tests {
         project.documents.close(info.id);
         // Once the editor closes, the file on disk answers again.
         assert_eq!(doc_python_outline_at(&host, "main", path.clone()).await.unwrap()[0].name, "Saved");
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_python_outline_includes_attributes_assigned_on_self() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let path = project.root.join("model.py");
+        std::fs::write(&path, "class Model:\n    def __init__(self):\n        self.size = 0\n").unwrap();
+
+        let outline = doc_python_outline_at(&host, "main", path.clone()).await.unwrap();
+        let field = outline[0].children.iter().find(|child| child.name == "size").unwrap();
+        assert_eq!(field.kind, ide_core::SymbolKind::Field);
+        assert_eq!(field.range.start, ide_core::Pos::new(2, 8));
+        assert_eq!(field.selection_range.start, ide_core::Pos::new(2, 13));
+        assert_eq!(field.selection_range.end, ide_core::Pos::new(2, 17));
+
+        // An open editor answers from its live text: edits add and move attributes.
+        let info = project.documents.open(&path).unwrap();
+        let edit = ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "# live\n".into() }] };
+        project.documents.edit(info.id, info.version, edit).unwrap();
+        let outline = doc_python_outline_at(&host, "main", path.clone()).await.unwrap();
+        let field = outline[0].children.iter().find(|child| child.name == "size").unwrap();
+        assert_eq!(field.selection_range.start, ide_core::Pos::new(3, 13));
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_python_document_answers_python_facts_from_the_cached_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let path = project.root.join("mod.py");
+        std::fs::write(&path, "class Base:\n    pass\n").unwrap();
+        let info = project.documents.open(&path).unwrap();
+
+        let before = project.syntax.stats();
+        let facts = doc_python_facts(&host, "main", info.id).await.unwrap();
+        let snap = project.documents.text_snapshot(info.id).unwrap();
+        assert_eq!(facts, project.syntax.syntax().python_facts(&snap.language, &snap.text));
+        assert_eq!(facts.classes[0].name, "Base");
+        let after = project.syntax.stats();
+        assert_eq!((after.full_parses, after.incremental_parses), (before.full_parses + 1, before.incremental_parses));
+
+        // An edit is re-parsed incrementally from the cached tree, not from scratch.
+        let edit = ChangeSet {
+            changes: vec![TextChange {
+                from: 0,
+                to: 0,
+                insert: "class Child(Base):\n    def m(self):\n        self.x = 1\n".into(),
+            }],
+        };
+        project.documents.edit(info.id, info.version, edit).unwrap();
+        let facts = doc_python_facts(&host, "main", info.id).await.unwrap();
+        let snap = project.documents.text_snapshot(info.id).unwrap();
+        assert_eq!(facts, project.syntax.syntax().python_facts(&snap.language, &snap.text));
+        assert_eq!(facts.classes.len(), 2);
+        let after = project.syntax.stats();
+        assert_eq!(
+            (after.full_parses, after.incremental_parses),
+            (before.full_parses + 1, before.incremental_parses + 1)
+        );
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    struct OutlineServer {
+        requests: Mutex<Vec<String>>,
+    }
+
+    impl ide_jsonrpc::Handler for OutlineServer {
+        fn on_notification(&self, _: &str, _: serde_json::Value) {}
+
+        fn on_request(&self, method: &str, _: serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
+            self.requests.lock().unwrap().push(method.to_owned());
+            let range = serde_json::json!({
+                "start": {"line": 0, "character": 0},
+                "end": {"line": 0, "character": 5}
+            });
+            Ok(match method {
+                "initialize" => serde_json::json!({"capabilities": {
+                    "textDocumentSync": {"openClose": true, "change": 1},
+                    "documentSymbolProvider": true
+                }}),
+                "textDocument/documentSymbol" => serde_json::json!([{
+                    "name": "FromServer",
+                    "kind": 5,
+                    "range": range,
+                    "selectionRange": range
+                }]),
+                _ => serde_json::Value::Null,
+            })
+        }
+    }
+
+    /// Installs a language server for the project and returns its recorded requests.
+    async fn outline_server(project: &Project) -> (Arc<OutlineServer>, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Arc::new(OutlineServer { requests: Mutex::new(Vec::new()) });
+        let peers = Arc::new(Mutex::new(Vec::<ide_jsonrpc::Peer>::new()));
+        let state = server.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (reader, writer) = stream.into_split();
+                peers.lock().unwrap().push(ide_jsonrpc::Peer::connect(reader, writer, state.clone()));
+            }
+        });
+        let config: ide_language::LanguageServerConfig = toml::from_str(&format!(
+            "name='outline-server'\ncommand='no-process-required'\nconnect='127.0.0.1:{port}'"
+        ))
+        .unwrap();
+        project.lsp.set_servers_hook(Box::new(move |_, _| vec![config.clone()]));
+        (server, accept)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn doc_outline_answers_open_python_documents_from_the_syntax_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let (server, accept) = outline_server(&project).await;
+        crate::ops::project::project_trust_set(&host, project.root.clone(), true, false).await.unwrap();
+
+        let python = project.root.join("app.py");
+        std::fs::write(
+            &python,
+            concat!(
+                "class Task:\n",
+                "    def __init__(self):\n",
+                "        self.title = \"\"\n",
+                "\n",
+                "    def run(self):\n",
+                "        pass\n",
+                "\n",
+                "def helper():\n",
+                "    pass\n",
+            ),
+        )
+        .unwrap();
+        let info = crate::ops::doc::doc_open(&host, "main", python).await.unwrap();
+        let outline = doc_outline(&host, "main", info.id).await.unwrap();
+        assert_eq!(
+            outline.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
+            [(ide_core::SymbolKind::Class, "Task"), (ide_core::SymbolKind::Function, "helper")]
+        );
+        let task = &outline[0];
+        assert!(
+            task.children.iter().any(|item| item.kind == ide_core::SymbolKind::Constructor && item.name == "__init__")
+        );
+        assert!(task.children.iter().any(|item| item.kind == ide_core::SymbolKind::Method && item.name == "run"));
+        let title = task.children.iter().find(|item| item.name == "title").unwrap();
+        assert_eq!(title.kind, ide_core::SymbolKind::Field);
+        assert_eq!(title.selection_range.start, ide_core::Pos::new(2, 13));
+        assert_eq!(title.selection_range.end, ide_core::Pos::new(2, 18));
+        assert!(!server.requests.lock().unwrap().iter().any(|method| method == "textDocument/documentSymbol"));
+
+        // A non-Python open document still asks the language server for its symbols.
+        let notes = project.root.join("notes.txt");
+        std::fs::write(&notes, "notes\n").unwrap();
+        let notes = crate::ops::doc::doc_open(&host, "main", notes).await.unwrap();
+        let outline = doc_outline(&host, "main", notes.id).await.unwrap();
+        assert_eq!(outline.len(), 1);
+        assert_eq!(outline[0].name, "FromServer");
+        assert_eq!(outline[0].kind, ide_core::SymbolKind::Class);
+        assert_eq!(
+            server.requests.lock().unwrap().iter().filter(|method| *method == "textDocument/documentSymbol").count(),
+            1
+        );
+
+        crate::ops::project::close_project(&host, "main");
+        accept.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_large_python_document_keeps_the_language_server_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let settings = project
+            .settings
+            .set(SettingsScope::Project, "editor.maxCodeInsightFileSizeMb", serde_json::json!(1))
+            .unwrap();
+        project.documents.set_settings_defaults(FileDefaults::from_settings(&settings, Some(&project.root)));
+        let mut text = String::from("class Big:\n    pass\n");
+        text.push_str(&"# padding\n".repeat(120_000));
+        let doc =
+            project.documents.open_virtual("untitled:big.py", python_language(), &text, "utf-8", false, false).unwrap();
+        assert!(project.documents.text_snapshot(doc.id).unwrap().large);
+
+        // The syntax outline would list `Big`: a large document keeps the existing fallback instead.
+        let outline = doc_outline(&host, "main", doc.id).await.unwrap();
+        assert!(outline.is_empty());
+        project.documents.close(doc.id);
         crate::ops::project::close_project(&host, "main");
     }
 }

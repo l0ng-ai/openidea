@@ -28,6 +28,7 @@ import {
   resolveTyped,
   type Mention,
 } from "./composerModel";
+import { languageFile, languageTitle } from "./codeLanguages";
 import { linkInfo, linkSpans, type LinkKind } from "./composerLinks";
 import styles from "./ReferenceChip.module.css";
 
@@ -52,13 +53,19 @@ export function fileExists(path: string): Promise<boolean> {
   return known;
 }
 
-/** Opens a referenced file at its first line, or selects a folder in the Project view. */
+/** Opens a referenced file with its lines selected, or selects a folder in the Project view. */
 export function openReference(path: string, mention: Mention) {
   if (mention.dir) {
     void executeAction("navigate.selectInProjectView", path.replace(/\/$/, ""));
     return;
   }
-  const selection = mention.lines ? { line: mention.lines.from - 1, col: 0 } : undefined;
+  const { lines } = mention;
+  const selection = lines && {
+    line: lines.from - 1,
+    col: 0,
+    // openFile clamps the column to the end of the line.
+    ...(lines.to > lines.from && { endLine: lines.to - 1, endCol: Number.MAX_SAFE_INTEGER }),
+  };
   void editorService().openFile(path, { selection, focus: true });
 }
 
@@ -438,8 +445,8 @@ function cardTitle(info: string): { icon: string; title: string } {
     const title = tx(KIND_TITLES[kind]);
     return { icon: KIND_ICONS[kind], title: label ? `${title} · ${label}` : title };
   }
-  const name = language && label === language ? languageForPath(`x.${language}`) : null;
-  return { icon: language ? fileIconName(`x.${language}`) : "file", title: name ?? (label || tx("Code")) };
+  const name = language && label === language ? (languageForPath(`x.${language}`) ?? languageTitle(language)) : null;
+  return { icon: language ? fileIconName(languageFile(language)) : "file", title: name ?? (label || tx("Code")) };
 }
 
 const lineCount = (count: number, t: typeof tx) => (count === 1 ? t("1 line") : t`${count} lines`);

@@ -144,19 +144,23 @@ impl JavaBuildService {
         let split = incremental::split_class_path(options);
         let traceable = split.is_some();
         let (stamp_options, class_path) = split.unwrap_or_else(|| (options.clone(), String::new()));
+        let old_stamp = previous.as_ref().map(|p| &p.stamp);
+        let (libraries, library_contents) =
+            content_stamps(&set.libraries, old_stamp.map(|s| (s.libraries.as_slice(), &s.library_contents)));
+        let (processor_path, processor_contents) = content_stamps(
+            set.processor_path.iter().chain(&set.processor_states),
+            old_stamp.map(|s| (s.processor_path.as_slice(), &s.processor_contents)),
+        );
         let stamp = SetStamp {
             format: incremental::STATE_FORMAT,
             options: stamp_options,
             jvm_args: javac::semantic_jvm_args(&set.jvm_args),
             class_path,
-            libraries: set.libraries.iter().map(|e| (e.clone(), file_stamp(e))).collect(),
+            libraries,
+            library_contents,
             reactor,
-            processor_path: set
-                .processor_path
-                .iter()
-                .chain(&set.processor_states)
-                .map(|p| (p.clone(), file_stamp(p)))
-                .collect(),
+            processor_path,
+            processor_contents,
             java_home: java_home.clone(),
         };
 
@@ -877,11 +881,84 @@ pub enum Built {
 /// `(length, mtime in ns)` of a file.
 type FileStamp = (u64, u128);
 
+/// The stamps and content fingerprints of a set's library or processor files.
+type ContentStamps = (Vec<(PathBuf, Option<FileStamp>)>, BTreeMap<PathBuf, u64>);
+
+/// The previous stamp list and content fingerprints recorded for a set.
+type PreviousContentStamps<'a> = (&'a [(PathBuf, Option<FileStamp>)], &'a BTreeMap<PathBuf, u64>);
+
+/// Memoized content fingerprint key: `(path, size, mtime in ns)`.
+type FingerprintKey = (PathBuf, u64, u128);
+
+/// Process-wide memo of content fingerprints, keyed by [`FingerprintKey`].
+type FingerprintMemo = Mutex<HashMap<FingerprintKey, u64>>;
+
 /// `(length, mtime in ns)` of a file; `None` for a folder or a missing file.
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     Some((meta.len(), mtime))
+}
+
+/// The stamps of `paths` for the set's stamp, with their content fingerprints. A file rewritten
+/// with the same bytes (a build tool re-resolving a dependency, `purge-local-repository`) keeps
+/// the stamp the previous state recorded, so it does not invalidate the compilation.
+fn content_stamps<'a>(
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+    previous: Option<PreviousContentStamps<'_>>,
+) -> ContentStamps {
+    let mut stamps = Vec::new();
+    let mut contents = BTreeMap::new();
+    for path in paths {
+        let stamp = file_stamp(path);
+        let old = previous.and_then(|(stamps, contents)| {
+            let recorded = stamps.iter().find(|(p, _)| p == path).and_then(|(_, s)| *s)?;
+            Some((recorded, contents.get(path).copied()))
+        });
+        let entry = match (stamp, old) {
+            (Some(stamp), Some((recorded, Some(hash)))) if stamp != recorded => match content_fingerprint(path) {
+                Some(now) if now == hash => Some((recorded, hash)),
+                Some(now) => Some((stamp, now)),
+                None => None,
+            },
+            (Some(_), Some((recorded, Some(hash)))) => Some((recorded, hash)),
+            (Some(stamp), _) => content_fingerprint(path).map(|hash| (stamp, hash)),
+            (None, _) => None,
+        };
+        match entry {
+            Some((stamp, hash)) => {
+                contents.insert(path.clone(), hash);
+                stamps.push((path.clone(), Some(stamp)));
+            }
+            None => stamps.push((path.clone(), None)),
+        }
+    }
+    (stamps, contents)
+}
+
+/// Content fingerprint of a library or processor file. Memoized by `(path, size, mtime)`: several
+/// source sets share the same jars, and a build only hashes the ones it has not seen at that
+/// timestamp before.
+fn content_fingerprint(path: &Path) -> Option<u64> {
+    static MEMO: std::sync::LazyLock<FingerprintMemo> = std::sync::LazyLock::new(Default::default);
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let key = (path.to_path_buf(), meta.len(), mtime);
+    if let Ok(memo) = MEMO.lock()
+        && let Some(hash) = memo.get(&key)
+    {
+        return Some(*hash);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let hash = hasher.update_reader(std::fs::File::open(path).ok()?).ok()?.finalize();
+    let hash = u64::from_le_bytes(hash.as_bytes()[..8].try_into().ok()?);
+    if let Ok(mut memo) = MEMO.lock() {
+        if memo.len() > 8192 {
+            memo.clear();
+        }
+        memo.insert(key, hash);
+    }
+    Some(hash)
 }
 
 fn now_generation() -> u64 {

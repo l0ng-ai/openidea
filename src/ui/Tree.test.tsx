@@ -622,21 +622,33 @@ describe("Tree wheel scrolling", () => {
     vi.useRealTimers();
   });
 
-  function scrollable() {
+  function scrollable({
+    os: platformOs = "windows",
+    horizontalOverlay = false,
+  }: { os?: string; horizontalOverlay?: boolean } = {}) {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
-    usePlatform.setState({ os: "windows" });
-    const { tree } = setup();
+    usePlatform.setState({ os: platformOs });
+    const { tree } = setup(horizontalOverlay ? { horizontalScroll: true, overlayHorizontalScrollbar: true } : {});
+    let scrollHeight = 20_000;
     Object.defineProperty(tree, "clientHeight", { value: 200 });
-    Object.defineProperty(tree, "scrollHeight", { value: 20_000 });
-    tree.scrollTo = ((to: ScrollToOptions) => void (tree.scrollTop = to.top!)) as typeof tree.scrollTo;
+    Object.defineProperty(tree, "scrollHeight", { get: () => scrollHeight, configurable: true });
+    tree.scrollTo = ((to: ScrollToOptions) => {
+      const max = Math.max(0, scrollHeight - tree.clientHeight);
+      tree.scrollTop = Math.max(0, Math.min(to.top ?? tree.scrollTop, max));
+    }) as typeof tree.scrollTo;
     // `ticks` is 120 per mouse notch; a trackpad sends other values.
-    const wheel = (deltaY: number, ticks = -1.2 * deltaY) => {
-      const event = new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true });
+    const wheel = (deltaY: number, ticks = -1.2 * deltaY, deltaX = 0) => {
+      const event = new WheelEvent("wheel", { deltaY, deltaX, bubbles: true, cancelable: true });
       Object.defineProperty(event, "wheelDeltaY", { value: ticks });
       act(() => void tree.dispatchEvent(event));
       return event;
     };
-    return { tree, wheel, run: (ms: number) => act(() => void vi.advanceTimersByTime(ms)) };
+    return {
+      tree,
+      wheel,
+      run: (ms: number) => act(() => void vi.advanceTimersByTime(ms)),
+      setScrollHeight: (value: number) => (scrollHeight = value),
+    };
   }
 
   it("animates mouse notches and covers the whole distance of a fast spin", () => {
@@ -670,6 +682,45 @@ describe("Tree wheel scrolling", () => {
     const { tree, wheel } = scrollable();
     prepare();
     wheel(100, ticks);
+    expect(tree.scrollTop).toBe(100);
+  });
+
+  it("cancels macOS wheel input at the top and bottom without scrolling", () => {
+    const { tree, wheel } = scrollable({ os: "macos" });
+    expect(wheel(-100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(0);
+    tree.scrollTop = 19_800;
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(19_800);
+  });
+
+  it("scrolls macOS wheel input only from the main-thread offset", () => {
+    const { tree, wheel } = scrollable({ os: "macos" });
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(100);
+    expect(wheel(-40).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(60);
+  });
+
+  it("cancels macOS vertical wheel input at horizontal overlay limits", () => {
+    const { tree, wheel } = scrollable({ os: "macos", horizontalOverlay: true });
+    Object.defineProperty(tree, "clientWidth", { value: 200 });
+    Object.defineProperty(tree, "scrollWidth", { value: 1000 });
+    expect(wheel(-100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(0);
+    tree.scrollTop = 19_800;
+    expect(wheel(100).defaultPrevented).toBe(true);
+    expect(tree.scrollTop).toBe(19_800);
+  });
+
+  it("keeps the scripted path after macOS content height changes", () => {
+    const { tree, wheel, setScrollHeight } = scrollable({ os: "macos" });
+    // Everything fits: the wheel scrolls the page around the tree.
+    setScrollHeight(200);
+    expect(wheel(100).defaultPrevented).toBe(false);
+    expect(tree.scrollTop).toBe(0);
+    setScrollHeight(20_000);
+    expect(wheel(100).defaultPrevented).toBe(true);
     expect(tree.scrollTop).toBe(100);
   });
 });

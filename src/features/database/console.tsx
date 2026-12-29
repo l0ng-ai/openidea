@@ -867,7 +867,7 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // A selected template placeholder is replaced, as CodeMirror's own string completions do.
     const sel = view.state.selection.main;
     if (to === sel.from) to = sel.to;
-    const escape = (value: string) => sql.escape?.(view.state, from, value) ?? value;
+    const escape = (value: string, pos = from) => sql.escape?.(view.state, pos, value) ?? value;
     if (c.snippet) {
       snippet(escape(c.snippet))(view, completion, from, to);
       return;
@@ -888,10 +888,10 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // Re-read the statement as it is now: the user may have typed on since the popup opened.
     const a = analyze(sql.text(view.state), to, driver);
     if (a.fromInsert !== null) {
-      const clause = escape(` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`);
+      const clause = ` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`;
       // Embedded SQL: the statement's end may not be a place in the host file's strings.
-      if (a.fromInsert <= to || (sql.at && !sql.at(view.state, a.fromInsert))) changes[0]!.insert += clause;
-      else changes.push({ from: a.fromInsert, insert: clause });
+      if (a.fromInsert <= to || (sql.at && !sql.at(view.state, a.fromInsert))) changes[0]!.insert += escape(clause);
+      else changes.push({ from: a.fromInsert, insert: escape(clause, a.fromInsert) });
     }
     view.dispatch({
       changes,
@@ -1052,6 +1052,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
       catalog,
     });
     if (!candidates.length) return null;
+    // The editor's relevance sort reads sortText instead of CodeMirror's boost.
+    const hasJoins = candidates.some((c) => c.kind === "join");
     return {
       from: analysis.prefix.from,
       options: candidates.map((c) => ({
@@ -1061,6 +1063,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
         icon: iconOf(c),
         type: c.kind === "keyword" ? "keyword" : c.kind,
         boost: Math.max(-99, Math.min(99, c.boost)),
+        sortText: hasJoins ? String(c.kind === "join" ? 100 - c.boost : 100).padStart(3, "0") + c.label : undefined,
         info: c.doc ? () => docNode(c.doc!) : undefined,
         apply: applyCandidate(c, driver, sql),
       })),

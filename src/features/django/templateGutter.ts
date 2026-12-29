@@ -6,6 +6,7 @@
  */
 import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { GutterMarker, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import {
   iconAreaSource,
   mapLineStart,
@@ -16,11 +17,17 @@ import {
 import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { openPopup } from "@/editor/lsp/popupStore";
-import { forgetTemplates, templateFiles } from "@/editor/templateResolution";
+import {
+  forgetTemplates,
+  isTemplateFilesChange,
+  isTemplateRootSource,
+  templateFiles,
+} from "@/editor/templateResolution";
 import { isCancelled, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup } from "@/ui";
 import styles from "./DjangoTemplates.module.css";
+import { templateText, templateTree } from "./templateSnapshot";
 import {
   blockLineMark,
   blockTargetsFor,
@@ -52,10 +59,8 @@ const marksField = StateField.define<PlacedMark[]>({
   },
 });
 
-const isTemplatePath = (path: string) => /[\\/]templates(?:[\\/]|$)/.test(path);
-
 const watchesPath = (language: string, path: string) =>
-  language === "python" ? isTemplatePath(path) : path.endsWith(".py") || isTemplatePath(path);
+  language === "python" ? isTemplateFilesChange(path) : path.endsWith(".py") || isTemplateFilesChange(path);
 
 function mergeMarks(marks: TemplateMarkSpec[]): TemplateMarkSpec {
   if (marks.length === 1) return marks[0]!;
@@ -190,13 +195,13 @@ function markerSet(placed: PlacedMark[], source: "main" | "views"): RangeSet<Gut
   return sets[source];
 }
 
-async function loadLines(ctx: EditorDocContext, text: string): Promise<LineMark[]> {
+async function loadLines(ctx: EditorDocContext, text: string, tree?: Tree): Promise<LineMark[]> {
   if (ctx.language !== "python" && ctx.language !== "django-html") return [];
   if (ctx.language === "python" && !mayNameTemplate(text)) return [];
   const files = await templateFiles();
   if (!files.length) return [];
   if (ctx.language === "python") return pythonTemplateMarks(ctx.path, text, files);
-  const info = parseDjangoTemplate(text);
+  const info = parseDjangoTemplate(text, tree);
   const names = [...new Set(info.blocks.map((block) => block.name))];
   const [view, navigationEntries] = await Promise.all([
     templateViewTargets(ctx.path),
@@ -241,7 +246,11 @@ export function djangoTemplateGutter(ctx: EditorDocContext): Extension {
           const offFiles = onIdeEvent("fsChanged", (event) => {
             const changed = [...event.created, ...event.modified, ...event.removed].map(String);
             if (!changed.some((path) => watchesPath(ctx.language, path))) return;
-            if ([...event.created, ...event.removed].some((path) => isTemplatePath(String(path)))) forgetTemplates();
+            if (
+              [...event.created, ...event.removed].some((path) => isTemplateFilesChange(String(path))) ||
+              event.modified.some((path) => isTemplateRootSource(String(path)))
+            )
+              forgetTemplates();
             forgetTemplateData();
             this.refreshSoon(500);
           });
@@ -294,7 +303,8 @@ export function djangoTemplateGutter(ctx: EditorDocContext): Extension {
           }
           const current = this.view.state.doc;
           try {
-            const lines = await loadLines(ctx, current.toString());
+            const tree = ctx.language === "django-html" ? templateTree(current) : undefined;
+            const lines = await loadLines(ctx, templateText(current), tree);
             if (generation !== this.generation || this.view.state.doc !== current) return;
             this.view.dispatch({ effects: setMarks.of(placeTemplateMarks(current, lines)) });
           } catch (error) {

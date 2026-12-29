@@ -20,7 +20,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { onServerSettled } from "@/editor/lsp/availability";
-import { inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt, setFileDiagnostics, storedDiagnosticsFor } from "@/editor/lsp/diagnostics";
 import { lspRequest } from "@/editor/lsp/lsp";
 import {
   ancestryResolution,
@@ -568,6 +568,26 @@ function applyProfileTo(diagnostics: readonly Diagnostic[]): Diagnostic[] {
   ]);
 }
 
+const sameDiagnostics = (a: readonly Diagnostic[], b: readonly Diagnostic[]): boolean =>
+  a.length === b.length &&
+  a.every((d, i) => {
+    const other = b[i]!;
+    return (
+      d.range.start.line === other.range.start.line &&
+      d.range.start.col === other.range.start.col &&
+      d.range.end.line === other.range.end.line &&
+      d.range.end.col === other.range.end.col &&
+      d.severity === other.severity &&
+      d.message === other.message &&
+      d.source === other.source &&
+      d.code === other.code &&
+      d.unnecessary === other.unnecessary &&
+      d.deprecated === other.deprecated &&
+      d.server === other.server &&
+      (d as Diagnostic & { typo?: boolean }).typo === (other as Diagnostic & { typo?: boolean }).typo
+    );
+  });
+
 const viewers = new Map<string, number>();
 /** Each editor view's facts of the last run, for the ⌥↵ Suppress rows. */
 const latestFacts = new WeakMap<EditorView, FactsOf>();
@@ -615,17 +635,40 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
     const relatedFacts = new Map<string, Promise<PythonFacts>>();
     const relatedOutlines = new Map<string, Promise<OutlineItem[]>>();
     let relatedPaths = new Set<string>();
+    let lastPublished: readonly Diagnostic[] | null = null;
+
+    const publish = (items: readonly Diagnostic[]) => {
+      // An external clear (project switch, `setFileDiagnostics(..., [])`) drops what was
+      // last published: an identical run must publish again to restore it.
+      if (
+        lastPublished &&
+        sameDiagnostics(lastPublished, items) &&
+        sameDiagnostics(lastPublished, storedDiagnosticsFor(ctx.path, SOURCE))
+      )
+        return;
+      lastPublished = items;
+      setFileDiagnostics(ctx.path, SOURCE, [...items]);
+    };
 
     const run = async () => {
       const enabled = enabledProducers();
       if (!enabled.size) {
         relatedPaths = new Set();
-        setFileDiagnostics(ctx.path, SOURCE, []);
+        publish([]);
         return;
       }
       const mine = ++sequence;
       const text = view.state.doc;
       try {
+        const facts = await pythonFactsOf(ctx.doc, text);
+        if (disposed || mine !== sequence || view.state.doc !== text) return;
+        // Every rule is about a class: no class, nothing to fetch the outline or graph for.
+        if (!facts.classes.length) {
+          latestFacts.delete(view);
+          relatedPaths = new Set();
+          publish([]);
+          return;
+        }
         let outline = activeOutlines.get(text);
         if (!outline) {
           const fetched = await lspRequest(() => commands.docOutline(ctx.doc));
@@ -633,14 +676,15 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
           outline = fetched;
         }
         if (disposed || mine !== sequence || view.state.doc !== text) return;
-        // Every rule is about a class: no class, nothing to fetch the graph for.
+        // The outline can lag behind the parser while a server settles: stay silent when it
+        // still has no class, as before.
         if (!hasClass(outline)) {
           latestFacts.delete(view);
           relatedPaths = new Set();
-          setFileDiagnostics(ctx.path, SOURCE, []);
+          publish([]);
           return;
         }
-        const [facts, project] = await Promise.all([pythonFactsOf(ctx.doc, text), projectPythonIndex()]);
+        const project = await projectPythonIndex();
         const reads = new Set<string>();
         const found = await inheritanceDiagnostics({
           path: ctx.path,
@@ -667,7 +711,7 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
         latestFacts.set(view, { facts, doc: text });
         // `# noinspection` comments, then the profile, decide what is shown and how strongly.
         const shown = found.filter((d) => !isSuppressed(d, facts.suppressions));
-        setFileDiagnostics(ctx.path, SOURCE, applyProfileTo(shown));
+        publish(applyProfileTo(shown));
       } catch (e) {
         if (!isCancelled(e)) console.debug("[inheritanceInspections]", e);
       }
@@ -708,6 +752,7 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
         disposed = true;
         clearTimeout(timer);
         refreshables.delete(refreshable);
+        lastPublished = null;
         const left = (viewers.get(ctx.path) ?? 1) - 1;
         if (left > 0) {
           viewers.set(ctx.path, left);

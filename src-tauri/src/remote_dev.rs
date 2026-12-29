@@ -2732,7 +2732,7 @@ pub async fn remote_invoke(
     Ok(result.to_string())
 }
 
-/// What the New Project window may run in a distribution: no project is open there to trust.
+/// What the New Project window may run on a host: no project is open there to trust.
 const NEW_PROJECT_COMMANDS: [&str; 8] = [
     "cancel_request",
     "scaffold_catalog",
@@ -2744,15 +2744,16 @@ const NEW_PROJECT_COMMANDS: [&str; 8] = [
     "sdk_detect",
 ];
 
-/// The WSL distribution a New Project window creates its project in. Dropping it disconnects;
+/// The host a New Project window creates its project on. Dropping it disconnects;
 /// a command still running holds it until it ends.
 pub struct NewProjectHost {
-    distro: String,
+    target: RemoteTarget,
     server: tokio::sync::OnceCell<NewProjectServer>,
 }
 
 struct NewProjectServer {
     peer: Peer,
+    info: ServerInfo,
     channels: Channels,
     next_channel: std::sync::atomic::AtomicU64,
 }
@@ -2766,16 +2767,16 @@ impl Drop for NewProjectServer {
 /// [`NewProjectHost`]s by window label.
 pub type NewProjectHosts = Mutex<HashMap<String, Arc<NewProjectHost>>>;
 
-/// The window's host in `distro`: the one it has, unless that is another distribution or closed.
-fn new_project_host(hosts: &NewProjectHosts, window: &str, distro: &str) -> Arc<NewProjectHost> {
+/// Reuse the window's connection until it closes or the user chooses another host.
+fn new_project_host(hosts: &NewProjectHosts, window: &str, target: &RemoteTarget) -> Arc<NewProjectHost> {
     let mut hosts = hosts.lock();
     if let Some(host) = hosts.get(window)
-        && host.distro == distro
+        && &host.target == target
         && !host.server.get().is_some_and(|s| s.peer.is_closed())
     {
         return host.clone();
     }
-    let host = Arc::new(NewProjectHost { distro: distro.to_owned(), server: tokio::sync::OnceCell::new() });
+    let host = Arc::new(NewProjectHost { target: target.clone(), server: tokio::sync::OnceCell::new() });
     hosts.insert(window.to_owned(), host.clone());
     host
 }
@@ -2793,26 +2794,48 @@ impl Handler for ChannelHandler {
     }
 }
 
-/// Attaches to the server of `distro` without opening a project (see [`attach_for_phone`]).
-async fn attach_for_new_project(state: &AppState, window: &str, distro: &str) -> IdeResult<NewProjectServer> {
-    let bin = crate::remote_wsl::ensure_server(state, distro, Arc::new(|_, _| {})).await?;
+/// Attach without opening a project, as in [`attach_for_phone`].
+async fn attach_for_new_project(state: &AppState, target: &RemoteTarget) -> IdeResult<NewProjectServer> {
     let tail = crate::remote_wsl::Tail::default();
     let channels = Channels::default();
-    let peer = crate::remote_wsl::spawn(distro, &bin, "~", false, Arc::new(ChannelHandler(channels.clone())), &tail)?;
-    let server = NewProjectServer { peer, channels, next_channel: std::sync::atomic::AtomicU64::new(1) };
-    initialize_server(&server.peer, &format!("{}.{window}", desktop_id(state)), distro, &tail).await?;
-    Ok(server)
+    let handler = Arc::new(ChannelHandler(channels.clone()));
+    let (peer, name) = match target {
+        RemoteTarget::Wsl { distro } => {
+            let bin = crate::remote_wsl::ensure_server(state, distro, Arc::new(|_, _| {})).await?;
+            (crate::remote_wsl::spawn(distro, &bin, "~", false, handler, &tail)?, distro.clone())
+        }
+        RemoteTarget::Ssh { config } => {
+            let session = state.ssh.session(config).await?;
+            let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+            (attach_ssh(&session, &bin, "~", false, handler, tail.clone()).await?, session.label().to_owned())
+        }
+        _ => return Err(IdeError::invalid("New Project requires SSH or WSL")),
+    };
+    // A previous connection may still be finishing a request after a switch away and back.
+    let client = format!("{}.new-project-{}", desktop_id(state), uuid::Uuid::new_v4());
+    let info = initialize_server(&peer, &client, &name, &tail).await.inspect_err(|_| peer.kill())?;
+    Ok(NewProjectServer { peer, info, channels, next_channel: std::sync::atomic::AtomicU64::new(1) })
 }
 
-/// Like [`remote_invoke`], for the New Project window with a location in WSL distribution
-/// `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
+/// Probes and creation must agree on the parent directory, including a host's `~` and SFTP drives.
+fn ssh_project_location(args: &mut Value, home: &str, os: &str) -> IdeResult<()> {
+    let Some(location) = args.get_mut("location") else { return Ok(()) };
+    let path = project_folder(location.as_str().unwrap_or_default(), home, os);
+    if !server_path(&path, os) {
+        return Err(IdeError::invalid("Enter an absolute location"));
+    }
+    *location = Value::String(path);
+    Ok(())
+}
+
+/// Like [`remote_invoke`], for the New Project window on an SSH host or WSL distribution.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_new_project_invoke(
     window: Window,
     state: State<'_, AppState>,
-    distro: String,
+    target: RemoteTarget,
     cmd: String,
     args: String,
     on_channel: Channel<ChannelFrame>,
@@ -2821,8 +2844,18 @@ pub async fn remote_new_project_invoke(
         return Err(IdeError::invalid(format!("{cmd} is not a New Project command")));
     }
     let mut args: Value = serde_json::from_str(&args).map_err(|e| IdeError::invalid(format!("arguments: {e}")))?;
-    let host = new_project_host(&state.new_project_hosts, window.label(), &distro);
-    let server = host.server.get_or_try_init(|| attach_for_new_project(&state, window.label(), &distro)).await?;
+    let host = new_project_host(&state.new_project_hosts, window.label(), &target);
+    let server = host.server.get_or_try_init(|| attach_for_new_project(&state, &target)).await?;
+    let mut cmd = cmd;
+    if matches!(target, RemoteTarget::Ssh { .. }) {
+        let location = if cmd == "scaffold_create" {
+            cmd = "scaffold_create_new".into();
+            args.get_mut("req").ok_or_else(|| IdeError::invalid("missing project request"))?
+        } else {
+            &mut args
+        };
+        ssh_project_location(location, &server.info.home, &server.info.os)?;
+    }
     for v in args.as_object_mut().into_iter().flat_map(|map| map.values_mut()) {
         if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
             let channel = on_channel.clone();
@@ -2835,7 +2868,14 @@ pub async fn remote_new_project_invoke(
         }
     }
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
-    Ok(invoke_reply(&server.peer, call, OPEN_TIMEOUT).await?.to_string())
+    let reply = invoke_reply(&server.peer, call, OPEN_TIMEOUT).await.map_err(|e| {
+        if server.peer.is_closed() && matches!(target, RemoteTarget::Ssh { .. }) {
+            IdeError::unavailable("Lost the connection to the SSH host")
+        } else {
+            e
+        }
+    })?;
+    Ok(reply.to_string())
 }
 
 /// Where a WSL project's Linux path is on this Windows machine; `None` for other targets.
@@ -3481,6 +3521,18 @@ mod tests {
         trust.decide(&folder, true, false).unwrap();
         assert_eq!(c.trusted_here(&trust), Some(true));
         assert!(c.authorize(&trust, TrustClass::Trusted).is_ok());
+    }
+
+    #[test]
+    fn new_project_location_uses_the_ssh_servers_home_and_drives() {
+        let mut args = serde_json::json!({ "location": "~/work" });
+        ssh_project_location(&mut args, "/home/dev", "linux").unwrap();
+        assert_eq!(args["location"], "/home/dev/work");
+        args["location"] = "C:/local".into();
+        assert!(ssh_project_location(&mut args, "/home/dev", "linux").is_err());
+        args["location"] = "/C:/work".into();
+        ssh_project_location(&mut args, "C:/Users/dev", "windows").unwrap();
+        assert_eq!(args["location"], "C:/work");
     }
 
     #[test]

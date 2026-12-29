@@ -53,7 +53,8 @@ import {
 import { toggleAutoRerun } from "./autoRerun";
 import { runWithExecutor } from "./executors";
 import { rerunFailedConfigs } from "./testing/rerun";
-import { formatDuration, frameworkFor, nodeOutput } from "./testing";
+import { formatDuration, frameworkFor } from "./testing";
+import { testConsole } from "./testConsole";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
 import { useStackTraces, type StackTraceTab } from "./stackTrace";
 import { StackTracePanel } from "./StackTraceViews";
@@ -90,17 +91,22 @@ const TEST_SPLIT_DEFAULTS = {
 };
 
 function failed(s: RunSession): boolean {
-  return s.status === "failed" || (s.status === "finished" && s.exitCode !== 0 && !s.stopped);
+  if (s.stopped) return false;
+  return (
+    s.status === "failed" ||
+    s.startupState === "failed" ||
+    (s.status === "finished" && s.exitCode !== null && s.exitCode !== 0)
+  );
 }
 
 /**
- * Tab icon, IDEA's three states: the green execution arrow while the process is alive,
- * the red error badge for a failed exit, and once the process ended the run
- * configuration's own icon (Services keeps the same model, see services.tsx).
+ * Tab icon, IDEA's three states: the red error badge for a failed startup or exit,
+ * the green execution arrow while the process is alive, and once the process ended
+ * the run configuration's own icon (Services keeps the same model, see services.tsx).
  */
 export function sessionIcon(s: RunSession): string {
-  if (isLive(s)) return s.config.isTest ? "check" : "run";
   if (failed(s)) return "error";
+  if (isLive(s)) return s.config.isTest ? "check" : "run";
   // Ended (exit or stop): the configuration's own icon — the green arrow stays "still running".
   return configIcon(s.config);
 }
@@ -226,11 +232,8 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   // Selecting a test or a group with captured output shows just that output (like IDEA).
   const testModel = useMemo(() => {
     const node = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
-    const output = node ? nodeOutput(node) : [];
-    if (output.length === 0) return null;
-    const m = new ConsoleModel();
-    m.append({ kind: "stdout", text: output.join("\n") + "\n" });
-    return m;
+    const model = node && testConsole([node]);
+    return model?.size ? model : null;
   }, [selectedTest, rt, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);
@@ -574,6 +577,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 cwd={cwd}
                 module={session.config.module}
                 container={container}
+                goPackages={!rt.pluginTests && frameworkFor(session.config) === "go"}
                 running={testsRunning}
                 name={session.config.name}
                 selected={selectedTest}
@@ -835,8 +839,11 @@ function PluginLogTailPane({
   useEffect(() => {
     if (!shown) return;
     let cancelled = false;
+    // A read slower than the interval must not start another one from the same offset.
+    let polling = false;
     const poll = async () => {
-      if (!isTauri()) return;
+      if (!isTauri() || polling) return;
+      polling = true;
       try {
         const chunk = await call(commands.pluginRunLogTail(pluginId, path, offsetRef.current, null));
         if (cancelled) return;
@@ -854,6 +861,8 @@ function PluginLogTailPane({
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        polling = false;
       }
     };
     void poll();

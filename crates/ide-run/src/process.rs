@@ -124,6 +124,16 @@ fn chunk_len(chunk: &OutputChunk) -> usize {
 struct LaunchEnv {
     clear: bool,
     vars: BTreeMap<String, String>,
+    /// Never the Auto mode's proxy: for a container tool, started through a shell or not
+    /// ([`ide_core::process::is_container_cli`]), or text that is kept.
+    no_auto_proxy: bool,
+}
+
+impl LaunchEnv {
+    /// The names that decide whether the program gets the Auto mode's proxy.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.vars.keys().map(String::as_str).chain(self.no_auto_proxy.then_some(ide_core::process::NO_AUTO_PROXY))
+    }
 }
 
 /// A shell-free stop command (executable + argv) authorized by the host.
@@ -185,9 +195,23 @@ struct Entry {
     exited: AtomicBool,
     code: Mutex<Option<i32>>,
     stopping: AtomicBool,
+    stop_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Entry {
+    // Register before spawning: the main process can exit before the stop thread starts.
+    // Dropping the sender also releases the waiter on early return or spawn failure.
+    fn begin_stop(&self) -> (bool, Option<std::sync::mpsc::Sender<()>>) {
+        let mut done = self.stop_done.lock();
+        let already_stopping = self.stopping.swap(true, Ordering::AcqRel);
+        let guard = (!already_stopping && self.stop.is_some()).then(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *done = Some(rx);
+            tx
+        });
+        (already_stopping, guard)
+    }
+
     fn emit_output(&self, chunk: OutputChunk) {
         self.output.lock().emit(chunk);
     }
@@ -230,6 +254,8 @@ pub struct StartOptions {
     pub direct_stop: Option<DirectStop>,
     /// Set by `ide-host` after authorizing a plugin-owned run configuration.
     pub plugin_authorized: bool,
+    /// One-shot remote sudo password for an elevated launch.
+    pub elevation_password: Option<ide_core::elevated::ElevationPassword>,
 }
 
 /// Owns the run process trees and kills any remaining processes on drop.
@@ -696,7 +722,10 @@ impl ProcessManager {
             extras.stop_command.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(|line| StopCommand {
                 kind: StopKind::Shell(line.to_owned()),
                 cwd: cwd.clone(),
-                env: env.clone(),
+                env: LaunchEnv {
+                    no_auto_proxy: ide_core::process::is_container_cli(ide_core::output_encoding::first_word(line)),
+                    ..env.clone()
+                },
             })
         };
         // A terminal re-encodes output itself; pipes carry the process's bytes as they are.
@@ -817,6 +846,7 @@ impl ProcessManager {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         self.register(entry.clone());
 
@@ -860,13 +890,21 @@ impl ProcessManager {
         let waiter_tx = tx;
         let waiter_entry = entry.clone();
         let run_root = root.to_path_buf();
+        let followup_password = options.elevation_password.clone();
         std::thread::Builder::new()
             .name(format!("openidea-run-wait-{}", id.0))
             .spawn(move || {
                 let mut exit = Exit::Pipes(child.wait());
                 let succeeded = matches!(&exit, Exit::Pipes(Ok(status)) if status.success());
                 if succeeded && let Some((run, cwd)) = followup {
-                    exit = match run_followup(&run_root, &run, &cwd, &waiter_entry, &waiter_tx) {
+                    exit = match run_followup(
+                        &run_root,
+                        &run,
+                        &cwd,
+                        &waiter_entry,
+                        &waiter_tx,
+                        followup_password.as_ref(),
+                    ) {
                         Ok(exit) => exit,
                         Err(e) => Exit::Pipes(Err(e)),
                     };
@@ -905,10 +943,11 @@ impl ProcessManager {
         // See #6806: do not inherit portable-pty's registry-built Windows env block.
         cmd.env_clear();
         if !env.clear {
-            for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+            let shell: Vec<_> = ide_core::process::shell_env_in(cwd).collect();
+            for (k, v) in ide_core::process::spawnable_launch_vars_in(cwd, env.names()) {
                 cmd.env(k, v);
             }
-            for (k, v) in ide_core::process::shell_env_in(cwd) {
+            for (k, v) in shell {
                 if ide_core::process::is_spawnable_env_pair(&k, &v) {
                     cmd.env(k, v);
                 }
@@ -979,6 +1018,7 @@ impl ProcessManager {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         self.register(entry.clone());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
@@ -1031,7 +1071,14 @@ impl ProcessManager {
         temp: TempFile,
         notice: Option<String>,
     ) -> IdeResult<RunInfo> {
-        let proc = Arc::new(spawn_elevated(root, inv, cwd, env, config.extras.stdin_file.as_deref())?);
+        let proc = Arc::new(spawn_elevated(
+            root,
+            inv,
+            cwd,
+            env,
+            config.extras.stdin_file.as_deref(),
+            options.elevation_password.as_ref(),
+        )?);
         let id = RunId::next();
         let test_reports = options.junit_report_snapshot.clone();
         let redirected = config.extras.stdin_file.is_some();
@@ -1065,6 +1112,7 @@ impl ProcessManager {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         self.register(entry.clone());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
@@ -1191,7 +1239,7 @@ impl ProcessManager {
     /// and, on Windows, for the console interrupt before terminating the job.
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
-        let already_stopping = entry.stopping.swap(true, Ordering::AcqRel);
+        let (already_stopping, stop_guard) = entry.begin_stop();
         if entry.pid.lock().is_none() {
             return Ok(());
         }
@@ -1220,6 +1268,7 @@ impl ProcessManager {
                 };
                 if let Some(stop) = &entry.stop {
                     run_stop_command(stop, &entry);
+                    drop(stop_guard);
                     if exits_within(grace) {
                         return;
                     }
@@ -1358,11 +1407,11 @@ impl ProcessManager {
                 continue;
             }
             stops.spawn_blocking(move || {
-                if !entry.stopping.swap(true, Ordering::AcqRel)
-                    && let Some(stop) = &entry.stop
-                {
+                let (already_stopping, stop_guard) = entry.begin_stop();
+                if !already_stopping && let Some(stop) = &entry.stop {
                     run_stop_command(stop, &entry);
                 }
+                drop(stop_guard);
                 if current_group_alive(&entry) {
                     kill_tree(&entry, true);
                 }
@@ -1403,6 +1452,7 @@ fn run_followup(
     cwd: &Path,
     entry: &Entry,
     tx: &SyncSender<Msg>,
+    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
 ) -> std::io::Result<Exit> {
     if entry.stopping.load(Ordering::Acquire) {
         return Err(std::io::Error::other("run stopped after build"));
@@ -1412,7 +1462,7 @@ fn run_followup(
     if config.extras.elevated {
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
         let proc = Arc::new(
-            spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref())
+            spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
                 .map_err(std::io::Error::other)?,
         );
         let mut pid = entry.pid.lock();
@@ -1594,7 +1644,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
         }
     }
     vars.extend(config.env.iter().map(|(k, v)| (crate::envfile::path_key(k).to_owned(), v.clone())));
-    let mut env = LaunchEnv { clear: !extras.include_system_env, vars };
+    let mut env = LaunchEnv { clear: !extras.include_system_env, vars, no_auto_proxy: false };
     // `npm.cmd` is found on the login-shell and Windows user PATH, then started by its
     // full path. The script it runs (`node …`) only sees this process's PATH, which
     // does not include that directory, so `node` is not recognized.
@@ -1607,6 +1657,7 @@ fn launch_env(root: &Path, config: &RunConfig) -> IdeResult<LaunchEnv> {
     }
     let command = config.command.trim();
     let program = if is_shell_line(config, &cwd) { ide_core::output_encoding::first_word(command) } else { command };
+    env.no_auto_proxy = ide_core::process::is_container_cli(program);
     let var = |key: &str| match env.vars.get(key) {
         Some(value) => Some(value.into()),
         None if env.clear => None,
@@ -1636,13 +1687,28 @@ pub(crate) fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTree
 }
 
 pub(crate) fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
-    let env = launch_env(root, config)?;
-    let mut vars = if env.clear { BTreeMap::new() } else { inherited_env(root) };
+    Ok(resolve_env(root, launch_env(root, config)?))
+}
+
+/// [`resolved_env`] for expanding a configuration's text, which is kept.
+pub(crate) fn expansion_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    Ok(resolve_env(root, LaunchEnv { no_auto_proxy: true, ..launch_env(root, config)? }))
+}
+
+fn resolve_env(root: &Path, env: LaunchEnv) -> BTreeMap<String, String> {
+    let mut vars = if env.clear {
+        BTreeMap::new()
+    } else {
+        let shell: Vec<_> = ide_core::process::shell_env_in(root).collect();
+        let mut vars = crate::strings(ide_core::process::launch_vars_in(root, env.names()));
+        vars.extend(crate::strings(shell.into_iter()));
+        vars
+    };
     if cfg!(windows) && env.vars.contains_key("PATH") {
         vars.retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
     }
     vars.extend(env.vars);
-    Ok(vars)
+    vars
 }
 
 fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
@@ -1654,7 +1720,7 @@ fn apply_env(cmd: &mut Command, env: &LaunchEnv) {
             Some(dir) => ide_core::process::shell_env_in(dir).collect(),
             None => ide_core::process::shell_env().collect(),
         };
-        ide_core::process::host_env(cmd).envs(shell);
+        ide_core::process::host_env_with(cmd, env.names()).envs(shell);
     }
     cmd.envs(&env.vars);
     #[cfg(windows)]
@@ -1677,14 +1743,15 @@ fn insert_env_var(vars: &mut BTreeMap<String, String>, key: String, value: Strin
 fn elevated_env(cwd: &Path, env: &LaunchEnv) -> Vec<(String, String)> {
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     if !env.clear {
-        for (key, value) in ide_core::process::host_vars_in(cwd) {
+        let shell: Vec<_> = ide_core::process::shell_env_in(cwd).collect();
+        for (key, value) in ide_core::process::launch_vars_in(cwd, env.names()) {
             if ide_core::process::is_spawnable_env_pair(&key, &value)
                 && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
             {
                 insert_env_var(&mut vars, key, value);
             }
         }
-        for (key, value) in ide_core::process::shell_env_in(cwd) {
+        for (key, value) in shell {
             if ide_core::process::is_spawnable_env_pair(&key, &value)
                 && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
                 && !vars.keys().any(|k| same_env_key(k, &key))
@@ -1712,6 +1779,7 @@ fn spawn_elevated(
     cwd: &Path,
     env: &LaunchEnv,
     stdin_file: Option<&str>,
+    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
 ) -> IdeResult<ide_core::elevated::ElevatedProcess> {
     let stdin_file = match stdin_file {
         Some(file) => {
@@ -1734,7 +1802,7 @@ fn spawn_elevated(
     };
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
-    ide_core::elevated::ElevatedProcess::spawn(&exe, request)
+    ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password)
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.
@@ -2135,8 +2203,17 @@ fn spawn_pump(
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        // A separate stop command (e.g. compose down) can outlive the launch group.
+        // Release the lock while waiting so a second Stop can still force the group down.
+        let mut done = entry.stop_done.lock();
+        if let Some(rx) = done.take() {
+            drop(done);
+            let _ = rx.recv();
+            done = entry.stop_done.lock();
+        }
         *entry.code.lock() = code;
         entry.exited.store(true, Ordering::Release);
+        drop(done);
         tracing::debug!(id = %entry.id, ?code, "run exited");
         let target_sink = entry.sink.lock().clone();
         target_sink.emit(IdeEvent::RunExited { run: entry.id, code });
@@ -2285,6 +2362,7 @@ mod tests {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         })
     }
 
@@ -2687,6 +2765,7 @@ mod tests {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         // Use a deeper queue than production so Exited can sit ahead of a flood of output.
         let (tx, rx) = mpsc::sync_channel(10_000);

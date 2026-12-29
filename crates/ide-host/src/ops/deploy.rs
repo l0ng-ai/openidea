@@ -1,5 +1,6 @@
 use crate::Host;
 use ide_command::command;
+use ide_core::event::DeploymentConflict;
 use ide_core::{CancellationToken, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_remote::{DeployedPath, DeploymentCoverage, DeploymentRoot, SyncEntry, SyncStep, TransferReport};
 use ide_ssh::{FsConnection, RemoteEntry};
@@ -58,6 +59,41 @@ pub async fn deploy_upload(
     done();
     host.end_request(request);
     r
+}
+
+#[command(trust = trusted)]
+pub async fn deploy_overwrite(
+    window: &str,
+    host: &Host,
+    conflict: DeploymentConflict,
+    revision: Option<String>,
+    request: RequestId,
+) -> IdeResult<TransferReport> {
+    let project = host.project(window)?;
+    let token = host.begin_request(request);
+    let (mut report, done) = progress(project.sink.clone(), "Uploading", token.clone());
+    report(&conflict.remote_path, 0, 1);
+    let result = async {
+        let temp;
+        let content = if let Some(revision) = revision {
+            temp = tempfile::tempdir()?;
+            let file = RevisionFile { path: conflict.path.clone(), revision: Some(revision) };
+            let (source, dir, cancel) = (project.clone(), temp.path().to_path_buf(), token.clone());
+            let (mut files, report) =
+                tokio::task::spawn_blocking(move || revision_contents(&source, vec![file], &dir, &cancel))
+                    .await
+                    .map_err(|e| ide_core::IdeError::internal(e.to_string()))??;
+            let Some((_, content)) = files.pop() else { return Ok(report) };
+            content
+        } else {
+            conflict.path.to_path_buf()
+        };
+        host.remote.overwrite(&project.settings.effective(), &project.root, &conflict, &content, token).await
+    }
+    .await;
+    done();
+    host.end_request(request);
+    result
 }
 
 /// A file as it was in a commit.
@@ -215,6 +251,12 @@ pub async fn deploy_sync(
         .remote
         .sync(&project.settings.effective(), &project.root, server.as_deref(), &steps, token, &mut report)
         .await;
+    // The standalone comparison can close immediately. Keep the decision in the project window.
+    if let Ok(report) = &r
+        && !report.conflicts.is_empty()
+    {
+        project.sink.emit(IdeEvent::DeploymentConflicts { conflicts: report.conflicts.clone() });
+    }
     done();
     host.end_request(request);
     r
@@ -352,6 +394,7 @@ ide_command::domain!(
     deploy_delete_remote,
     deploy_download,
     deploy_info,
+    deploy_overwrite,
     deploy_server_root,
     deploy_sync,
     deploy_test_connection,

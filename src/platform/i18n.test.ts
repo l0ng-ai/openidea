@@ -390,8 +390,9 @@ describe("catalogs", () => {
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
-    // The framework's name, as a live template group.
+    // The frameworks' names, as live template groups.
     "Django",
+    "Flask",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -433,6 +434,14 @@ describe("catalogs", () => {
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
+    // The Sphinx task's directory and builder placeholders.
+    "docs",
+    "docs/_build",
+    "html",
+    // The Django server configuration's host, port and manage script placeholders.
+    "127.0.0.1",
+    "8000",
+    "manage.py",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",

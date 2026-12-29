@@ -449,9 +449,43 @@ export const PHP_VOID_RETURN_VALUE_INSPECTION = "builtin:php-void-return-value";
 export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_PRODUCER = "php-array-push-single-element";
 export const PHP_ARRAY_PUSH_SINGLE_ELEMENT_INSPECTION = "builtin:php-array-push-single-element";
 
+/** PhpStorm's language-level migration inspections for calls (`editor/lsp/semantic/php/modernCalls.ts`). */
+export const PHP_STR_FUNCTIONS_PRODUCER = "php-str-functions";
+export const PHP_STR_FUNCTIONS_INSPECTION = "builtin:php-str-functions";
+export const PHP_DIRNAME_FILE_PRODUCER = "php-dirname-file";
+export const PHP_DIRNAME_FILE_INSPECTION = "builtin:php-dirname-file";
+export const PHP_ISSET_COALESCE_PRODUCER = "php-isset-coalesce";
+export const PHP_ISSET_COALESCE_INSPECTION = "builtin:php-isset-coalesce";
+export const PHP_IS_NULL_PRODUCER = "php-is-null";
+export const PHP_IS_NULL_INSPECTION = "builtin:php-is-null";
+export const PHP_GET_CLASS_PRODUCER = "php-get-class";
+export const PHP_GET_CLASS_INSPECTION = "builtin:php-get-class";
+export const PHP_TYPE_CAST_PRODUCER = "php-type-cast";
+export const PHP_TYPE_CAST_INSPECTION = "builtin:php-type-cast";
+export const PHP_COMBINED_ASSIGNMENT_PRODUCER = "php-combined-assignment";
+export const PHP_COMBINED_ASSIGNMENT_INSPECTION = "builtin:php-combined-assignment";
+export const PHP_ALIAS_FUNCTION_PRODUCER = "php-alias-function";
+export const PHP_ALIAS_FUNCTION_INSPECTION = "builtin:php-alias-function";
+export const PHP_SHORT_TERNARY_PRODUCER = "php-short-ternary";
+export const PHP_SHORT_TERNARY_INSPECTION = "builtin:php-short-ternary";
+export const PHP_REDUNDANT_CAST_PRODUCER = "php-redundant-cast";
+export const PHP_REDUNDANT_CAST_INSPECTION = "builtin:php-redundant-cast";
+export const PHP_STATIC_CLOSURE_PRODUCER = "php-static-closure";
+export const PHP_STATIC_CLOSURE_INSPECTION = "builtin:php-static-closure";
+export const PHP_NULLSAFE_PRODUCER = "php-nullsafe";
+export const PHP_NULLSAFE_INSPECTION = "builtin:php-nullsafe";
+export const PHP_FIRST_CLASS_CALLABLE_PRODUCER = "php-first-class-callable";
+export const PHP_FIRST_CLASS_CALLABLE_INSPECTION = "builtin:php-first-class-callable";
+export const PHP_IMPLODE_ORDER_PRODUCER = "php-implode-order";
+export const PHP_IMPLODE_ORDER_INSPECTION = "builtin:php-implode-order";
+
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
 export const PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION = "builtin:php-unnecessary-else-branch";
+
+/** PhpStorm's 'switch' can be replaced with 'match' inspection (`editor/lsp/semantic/php/switchMatch.ts`). */
+export const PHP_SWITCH_MATCH_PRODUCER = "php-switch-match";
+export const PHP_SWITCH_MATCH_INSPECTION = "builtin:php-switch-match";
 export const PYTHON_LOOP_TARGET_PRODUCER = "python-assignment-to-loop-or-with-parameter";
 export const PYTHON_LOOP_TARGET_INSPECTION = "builtin:python-assignment-to-loop-or-with-parameter";
 export const PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER = "python-single-quoted-docstring";
@@ -491,6 +525,25 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 /** PyCharm's "Division by zero" inspection (`features/analysis/pythonDivisionByZero.ts`). */
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
+
+/**
+ * PyCharm's "Function call can be replaced with set literal" inspection
+ * (`features/analysis/pythonSetFunctionToLiteral.ts`).
+ */
+export const PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER = "python-set-function-to-literal";
+export const PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION = "builtin:python-set-function-to-literal";
+
+/** PyCharm's "Overly broad 'except' clause" inspection (`features/analysis/pythonBroadException.ts`). */
+export const PYTHON_BROAD_EXCEPTION_PRODUCER = "python-broad-exception";
+export const PYTHON_BROAD_EXCEPTION_INSPECTION = "builtin:python-broad-exception";
+
+/** PyCharm's "Incorrect property definition" inspection (`features/analysis/pythonPropertyDefinition.ts`). */
+export const PYTHON_PROPERTY_DEFINITION_PRODUCER = "python-property-definition";
+export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-definition";
+
+/** PyCharm's "Dictionary contains duplicate keys" inspection (`features/analysis/pythonDuplicateDictKeys.ts`). */
+export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
+export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
 
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
@@ -1332,6 +1385,46 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION,
+    suppressId: "PySetFunctionToLiteral",
+    producer: PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER,
+    name: "Function call can be replaced with set literal",
+    group: "Python",
+    description:
+      "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_BROAD_EXCEPTION_INSPECTION,
+    suppressId: "PyBroadException",
+    producer: PYTHON_BROAD_EXCEPTION_PRODUCER,
+    name: "Overly broad 'except' clause",
+    group: "Python",
+    description:
+      "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_PROPERTY_DEFINITION_INSPECTION,
+    suppressId: "PyPropertyDefinition",
+    producer: PYTHON_PROPERTY_DEFINITION_PRODUCER,
+    name: "Incorrect property definition",
+    group: "Python",
+    description:
+      "Reports incorrect property definitions in a class body: a method decorated with '@property' is checked as a getter, and one decorated with '@name.setter' or '@name.deleter' is checked as a setter or deleter when its name matches the decorator, otherwise the mismatch is reported on the decorator. Getter and deleter signatures should be (self) and setter signatures (self, value); a getter should return a value, yield or raise, while a setter or deleter should not return a value or yield. Abstract methods (abstractmethod and abstractproperty decorators) and classes based on Protocol or typing.Protocol are skipped by the return checks. In a class-body 'name = property(...)' call, a non-string literal doc argument and a non-callable literal fget, fset or fdel argument other than None are reported; names, lambdas and calls are not resolved. Parameter lists with *, ** or / markers or syntax errors are skipped. Alt+Enter offers 'Update parameters' to replace the parameter list while keeping the existing first parameter (or self) and, for a setter, the second parameter (or value), and the return annotation; the fix is not offered for a multi-line parameter list or one with comments. The check reads only the syntax tree and, unlike PyCharm, does not resolve named callables passed to property() or check their signatures and return types. '# noinspection PyPropertyDefinition' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DUPLICATE_DICT_KEYS_INSPECTION,
+    suppressId: "PyDictDuplicateKeys",
+    producer: PYTHON_DUPLICATE_DICT_KEYS_PRODUCER,
+    name: "Dictionary contains duplicate keys",
+    group: "Python",
+    description:
+      "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
     suppressId: "ExtendsTagPosition",
     producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
@@ -1439,6 +1532,134 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "weakWarning",
   },
   {
+    id: PHP_STR_FUNCTIONS_INSPECTION,
+    producer: PHP_STR_FUNCTIONS_PRODUCER,
+    name: "'strpos()' or 'substr()' can be replaced with 'str_*()'",
+    group: "PHP",
+    description:
+      "Reports 'strpos()' and 'substr()' comparisons that PHP 8.0 spells with 'str_contains()', 'str_starts_with()' or 'str_ends_with()': 'strpos($h, $n) !== false' (and '=== false', negated), 'strpos($h, $n) === 0', 'substr($h, 0, 3) === 'abc'', 'substr($h, 0, strlen($n)) === $n' and 'substr($h, -3) === 'abc''. Alt+Enter offers 'Replace with 'str_contains()'' (or the other function). Only strict comparisons are reported, since 'strpos()' returns 0 at the start of the string; the compared literal's length must match the one passed to 'substr()'. Calls with spread or named arguments, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_DIRNAME_FILE_INSPECTION,
+    producer: PHP_DIRNAME_FILE_PRODUCER,
+    name: "'dirname(__FILE__)' can be replaced with '__DIR__'",
+    group: "PHP",
+    description:
+      "Reports 'dirname(__FILE__)', which is the same as '__DIR__'. Alt+Enter offers 'Replace with '__DIR__''; 'dirname(__FILE__, 2)' becomes 'dirname(__DIR__)'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_ISSET_COALESCE_INSPECTION,
+    producer: PHP_ISSET_COALESCE_PRODUCER,
+    name: "'isset' can be replaced with '??'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as 'isset($a) ? $a : $b' and '!isset($a) ? $b : $a' that the null coalescing operator spells as '$a ?? $b'. Alt+Enter offers 'Replace with '??''. The value must be the same expression as the one 'isset()' checks, and 'isset()' must have a single argument. Nothing is reported when the project's PHP language level is below 7.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_IS_NULL_INSPECTION,
+    producer: PHP_IS_NULL_PRODUCER,
+    name: "'is_null()' can be replaced with a comparison",
+    group: "PHP",
+    description:
+      "Reports 'is_null($x)' calls, which a comparison spells as '$x === null' ('!is_null($x)' as '$x !== null') without calling a function. Alt+Enter offers 'Replace with '=== null''; parentheses are added where the comparison would otherwise bind differently. It is off by default, since both spellings are common. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_GET_CLASS_INSPECTION,
+    producer: PHP_GET_CLASS_PRODUCER,
+    name: "'get_class()' can be replaced with '::class'",
+    group: "PHP",
+    description:
+      "Reports 'get_class()' calls that a class name constant spells without calling a function: 'get_class()' in a class, trait or enum method as 'self::class', 'get_class($this)' as 'static::class' and, from PHP 8.0, 'get_class($x)' as '$x::class'. Alt+Enter offers 'Replace with 'self::class'' (or the other constant). Calls outside a method, with an argument other than a variable, and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.5. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_TYPE_CAST_INSPECTION,
+    producer: PHP_TYPE_CAST_PRODUCER,
+    name: "Function call can be replaced with a type cast",
+    group: "PHP",
+    description:
+      "Reports 'intval($x)', 'floatval($x)', 'doubleval($x)', 'strval($x)' and 'boolval($x)' calls, which a type cast spells as '(int) $x', '(float) $x', '(string) $x' and '(bool) $x' without calling a function. Alt+Enter offers 'Replace with '(int)' cast'; parentheses are added where the cast would otherwise bind differently. 'intval()' with a base, calls with spread or named arguments and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_COMBINED_ASSIGNMENT_INSPECTION,
+    producer: PHP_COMBINED_ASSIGNMENT_PRODUCER,
+    name: "Assignment can be replaced with a combined assignment",
+    group: "PHP",
+    description:
+      "Reports assignments such as '$x = $x + 1' that a combined assignment operator spells as '$x += 1', for the arithmetic, bitwise, '.' and, from PHP 7.4, '??' operators; '$s = $s . 'a' . 'b'' becomes '$s .= 'a' . 'b''. Alt+Enter offers 'Replace with '+='' (or the other operator). The assigned variable, property or array element must be the left operand, and it must not contain calls, 'new', '++'/'--' or assignments, which would run twice. Comments inside and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_ALIAS_FUNCTION_INSPECTION,
+    producer: PHP_ALIAS_FUNCTION_PRODUCER,
+    name: "Function alias usage",
+    group: "PHP",
+    description:
+      "Reports calls of function aliases, such as 'sizeof()', 'join()', 'chop()', 'is_integer()', 'is_long()', 'is_double()', 'is_writeable()', 'key_exists()', 'fputs()', 'strchr()', 'pos()', 'ini_alter()', 'show_source()' and 'diskfreespace()', and replaces the name with the function's own: 'count()', 'implode()', 'rtrim()' and so on. Alt+Enter offers 'Replace with 'count()''. Only global calls are reported. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_SHORT_TERNARY_INSPECTION,
+    producer: PHP_SHORT_TERNARY_PRODUCER,
+    name: "Ternary can be replaced with '?:'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as '$a ? $a : $b' whose condition and value are the same expression, which the short ternary spells as '$a ?: $b'. Alt+Enter offers 'Replace with '?:''. Conditions with calls, 'new', '++'/'--' or assignments, which the short form would run once instead of twice, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.3. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_REDUNDANT_CAST_INSPECTION,
+    producer: PHP_REDUNDANT_CAST_PRODUCER,
+    name: "Redundant cast",
+    group: "PHP",
+    description:
+      "Reports casts that change nothing: a cast of the same cast, such as '(int) (int) $x', and a cast of a literal that already has the type, such as '(int) 5', '(string) 'a'', '(bool) true' or '(array) []'. Alt+Enter offers 'Remove redundant cast'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_STATIC_CLOSURE_INSPECTION,
+    producer: PHP_STATIC_CLOSURE_PRODUCER,
+    name: "Closure can be static",
+    group: "PHP",
+    description:
+      "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_NULLSAFE_INSPECTION,
+    producer: PHP_NULLSAFE_PRODUCER,
+    name: "Ternary can be replaced with '?->'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as '$a !== null ? $a->b() : null' and '$a === null ? null : $a->b', which the nullsafe operator spells as '$a?->b()'. Alt+Enter offers 'Replace with '?->''. The checked expression must be a variable, property, array element or static property without calls, 'new', '++'/'--' or assignments, the other branch must be 'null', and the value must access a member of the checked expression with '->', possibly followed by more calls, properties or array elements. Only strict comparisons are reported; comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_FIRST_CLASS_CALLABLE_INSPECTION,
+    producer: PHP_FIRST_CLASS_CALLABLE_PRODUCER,
+    name: "'Closure::fromCallable()' can be replaced with a first-class callable",
+    group: "PHP",
+    description:
+      "Reports 'Closure::fromCallable()' calls with a function name, a 'Class::method' string, '[$this, 'method']', '[Foo::class, 'method']' or '['Foo', 'method']', which the first-class callable syntax spells as 'strlen(...)', '$this->method(...)' or 'Foo::method(...)'. Alt+Enter offers 'Replace with first-class callable'. A name taken from a string gets a leading '\\' in a file with a namespace or 'use' imports, since a string is always fully qualified. Other variables, which may hold an object or a class name, and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.1. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_IMPLODE_ORDER_INSPECTION,
+    producer: PHP_IMPLODE_ORDER_PRODUCER,
+    name: "Legacy 'implode()' argument order",
+    group: "PHP",
+    description:
+      "Reports 'implode()' and 'join()' calls whose separator, a string literal, comes last, such as 'implode($pieces, ',')'. PHP 7.4 deprecated this order and PHP 8.0 removed it. Alt+Enter offers 'Swap arguments', which gives 'implode(',', $pieces)'. Calls whose first argument is also a string literal are left alone. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
     id: YAML_INCOMPATIBLE_TYPES_INSPECTION,
     suppressId: "YAMLIncompatibleTypes",
     producer: YAML_INCOMPATIBLE_TYPES_PRODUCER,
@@ -1490,6 +1711,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports the else branches in if statements whose preceding branches always execute a terminating statement such as return or throw. Such branches are redundant and can be safely omitted. Only direct terminating statements count: every preceding if and elseif branch must end with a return statement with an expression or a throw statement, as the last direct statement of a complete block or as the branch's single statement. The inspection is at JetBrains' INFORMATION level, which OpenIDEA shows with the 'none' (hint) level, so nothing is highlighted by default and Alt+Enter offers 'Remove else' at the caret; a higher level highlights the else keyword. The fix removes the else keyword, unwraps an else block and leaves its statements after the if, keeping indentation; an else body that contains comments gets no fix. Alternative syntax (else:/endif), exit/die, goto, loops, nested control flow, try/catch, bare return, comments between a branch and the else or between else and its body, and incomplete code are left alone. The check reads only the syntax tree.",
     // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
     defaultLevel: "none",
+  },
+  {
+    id: PHP_SWITCH_MATCH_INSPECTION,
+    producer: PHP_SWITCH_MATCH_PRODUCER,
+    name: "'switch' can be replaced with 'match' expression",
+    group: "PHP",
+    description:
+      "Reports a 'switch' whose every branch assigns the same variable, or whose every branch returns a value, so that it can be written as one 'match' expression (PHP 8.0). Alt+Enter offers 'Replace 'switch' with 'match''. Cases that fall through together become one arm ('2, 3 => \u2026') and a branch may throw ('default => throw new E()'). A 'default' branch is required, since 'match' throws where 'switch' would do nothing, and every branch but the last must end with 'break;' unless it returns or throws. Branches with other statements, 'break 2', the 'switch (): endswitch;' form, comments and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. Note that 'match' compares with '===' where 'switch' compares with '=='. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
   },
 ];
 

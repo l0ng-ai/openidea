@@ -122,6 +122,8 @@ async fn windows_stop_releases_the_debuggees_port_before_returning() {
 struct Script {
     /// Send a `runInTerminal` reverse request when `launch` arrives.
     run_in_terminal: Option<Vec<String>>,
+    /// The `env` of that request.
+    run_in_terminal_env: Value,
     /// This long after `launch`, send `exited` with this code (when set), then `terminated`.
     end_after_launch: Option<(Duration, Option<i32>)>,
     /// Make Evaluate return array references so Java statement assignment can address them.
@@ -223,6 +225,10 @@ struct Script {
     disassemble: Option<FakeDisassembler>,
     /// Advertise neither method breakpoints nor field watchpoints (java-analyzer, js-debug).
     no_special_breakpoints: bool,
+    /// Advertise `supportsExceptionOptions` (java-analyzer).
+    exception_options: bool,
+    /// Refuse `setExceptionBreakpoints`.
+    refuse_exception_breakpoints: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -241,6 +247,7 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             run_in_terminal: None,
+            run_in_terminal_env: json!({}),
             end_after_launch: None,
             java_assignment_values: false,
             java_resume_during_request: None,
@@ -290,6 +297,8 @@ impl Default for Script {
             read_memory: false,
             disassemble: None,
             no_special_breakpoints: false,
+            exception_options: false,
+            refuse_exception_breakpoints: false,
         }
     }
 }
@@ -392,9 +401,11 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsReadMemoryRequest": script.read_memory,
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
+                        "supportsExceptionOptions": script.exception_options,
                         "exceptionBreakpointFilters": [
                             {"filter": "raised", "label": "Raised"},
                             {"filter": "uncaught", "label": "Uncaught", "default": true, "description": "Uncaught exceptions"},
+                            {"filter": "caught", "label": "Caught"},
                         ],
                     })
                 );
@@ -431,7 +442,7 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                 child = msg["arguments"]["isChild"] == true;
                 if let Some(args) = &script.run_in_terminal {
                     send!(
-                        json!({"type": "request", "command": "runInTerminal", "arguments": {"kind": "integrated", "args": args, "cwd": std::env::temp_dir()}})
+                        json!({"type": "request", "command": "runInTerminal", "arguments": {"kind": "integrated", "args": args, "env": script.run_in_terminal_env, "cwd": std::env::temp_dir()}})
                     );
                 }
                 if let Some((delay, exit_code)) = script.end_after_launch {
@@ -478,6 +489,11 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         .collect();
                     ok!(msg, json!({"breakpoints": bps}));
                 }
+            }
+            "setExceptionBreakpoints" if script.refuse_exception_breakpoints => {
+                send!(
+                    json!({"type": "response", "request_seq": msg["seq"], "command": msg["command"], "success": false, "message": "no"})
+                );
             }
             "setExceptionBreakpoints" => ok!(msg, json!({})),
             "setFunctionBreakpoints" | "setDataBreakpoints" if script.late_special_breakpoints => {
@@ -1313,6 +1329,129 @@ async fn run_in_terminal_spawns_debuggee() {
         h.log.lock().iter().find(|m| m["type"] == "response" && m["command"] == "runInTerminal").cloned().unwrap();
     assert_eq!(response["success"], true);
     assert!(response["body"]["processId"].as_u64().unwrap() > 0);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn run_in_terminal_compacts_the_adapters_final_path_for_cmd() {
+    let path = r"C:\debug-bin;".repeat(700);
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set PATH".into()]),
+        run_in_terminal_env: json!({"Path": path}),
+        ..Script::default()
+    });
+    h.start(LaunchConfig { adapter: adapter::JAVA_ANALYZER.into(), ..config() }).await.unwrap();
+    h.wait_event(|e| {
+        matches!(e, DebugEvent::Output { category, output }
+        if category == "stdout" && output.contains(r"C:\debug-bin"))
+    })
+    .await;
+}
+
+/// Gives the children this thread starts Auto mode's proxy; other tests keep their environment.
+#[cfg(unix)]
+fn use_forwarder() {
+    thread_local! {
+        static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:43210".to_owned()));
+    FORWARDER.set(true);
+}
+
+#[cfg(unix)]
+fn set_manual_proxy() {
+    use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+    set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), port: 3128, ..Default::default() });
+}
+
+/// Held by tests that depend on the process-wide proxy settings.
+#[cfg(unix)]
+static PROXY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A machine whose environment names a proxy never gets the forwarder: nothing to test there.
+#[cfg(unix)]
+fn environment_names_proxy() -> bool {
+    ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launch_proxy_replaces_the_ides_in_run_in_terminal() {
+    let _alone = PROXY.lock().await;
+    use_forwarder();
+    let mine = || BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://mine:1".to_owned())]);
+    for (launch_env, env, expected) in [
+        (BTreeMap::new(), json!({}), "<http://127.0.0.1:43210|http://127.0.0.1:43210>"),
+        (BTreeMap::new(), json!({"HTTPS_PROXY": "http://mine:1"}), "<http://mine:1|>"),
+        (BTreeMap::new(), json!({"HTTPS_PROXY": null}), "<|>"),
+        // debugpy starts its launcher without the launch's variables; the launcher adds them.
+        (mine(), json!({}), "<|>"),
+    ] {
+        if !environment_names_proxy() {
+            run_in_terminal_prints(launch_env, env, expected).await;
+        }
+    }
+    set_manual_proxy();
+    for (launch_env, env, expected) in [
+        (BTreeMap::new(), json!({}), "<http://manual:3128|http://manual:3128>"),
+        (BTreeMap::new(), json!({"HTTPS_PROXY": "http://mine:1"}), "<http://mine:1|>"),
+        (BTreeMap::new(), json!({"https_proxy": "http://mine:1"}), "<|http://mine:1>"),
+        (mine(), json!({}), "<|>"),
+    ] {
+        run_in_terminal_prints(launch_env, env, expected).await;
+    }
+    ide_core::proxy_settings::set_proxy(Default::default());
+}
+
+#[cfg(unix)]
+async fn run_in_terminal_prints(launch_env: BTreeMap<String, String>, env: Value, expected: &str) {
+    let script = "echo \"<$HTTPS_PROXY|$https_proxy>\"";
+    let h = harness(Script {
+        run_in_terminal: Some(vec!["sh".into(), "-c".into(), script.into()]),
+        run_in_terminal_env: env,
+        ..Script::default()
+    });
+    h.start(LaunchConfig { env: launch_env, ..config() }).await.unwrap();
+    h.wait_event(|e| matches!(e, DebugEvent::Output { output, .. } if output.contains(expected))).await;
+}
+
+/// Most adapters start the program with their own environment under the launch request's `env`.
+#[cfg(unix)]
+#[test]
+fn a_launch_proxy_keeps_the_ides_out_of_the_adapter() {
+    let _alone = PROXY.blocking_lock();
+    use_forwarder();
+    let mut spec = adapter::resolve(
+        &adapter::find_config(&LanguageRegistry::from_configs(Vec::new()), "debugpy").unwrap(),
+        std::env::temp_dir(),
+    );
+    let proxies = |spec: &AdapterSpec| {
+        let mut cmd = std::process::Command::new("env");
+        adapter::prepare_adapter(&mut cmd, spec);
+        let set = cmd.get_envs().filter(|(_, v)| v.is_some()).map(|(k, _)| k.to_string_lossy().into_owned());
+        set.filter(|k| ide_core::proxy_settings::PROXY_ENV.contains(&k.as_str())).collect::<Vec<_>>()
+    };
+    let auto = spec.clone();
+    spec.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+    set_manual_proxy();
+    let manual = proxies(&spec);
+    ide_core::proxy_settings::set_proxy(Default::default());
+    assert_eq!(manual, ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "http_proxy"]);
+    if environment_names_proxy() {
+        return;
+    }
+    let mut spec = auto;
+    assert_eq!(proxies(&spec), ["HTTPS_PROXY", "HTTP_PROXY", "http_proxy", "https_proxy"]);
+    spec.launch_env = session::launch_env_names(&json!({"env": {"PORT": "1"}}));
+    assert_eq!(proxies(&spec).len(), 4);
+    for env in [json!({"ALL_PROXY": "http://mine:1"}), json!(["A=1", "ALL_PROXY=http://mine:1"])] {
+        spec.launch_env = session::launch_env_names(&json!({ "env": env }));
+        assert_eq!(proxies(&spec), Vec::<String>::new());
+    }
+    // Delve gets the program's variables as its own too.
+    spec.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+    spec.launch_env = vec!["HTTPS_PROXY".into()];
+    assert_eq!(proxies(&spec), ["HTTPS_PROXY"]);
 }
 
 #[cfg(unix)]
@@ -2328,16 +2467,21 @@ async fn delve_adapter_inherits_the_selected_go_environment() {
     struct CaptureLauncher {
         inner: FakeLauncher,
         env: Arc<Mutex<Vec<(String, String)>>>,
+        launch_env: Arc<Mutex<Vec<String>>>,
     }
     impl AdapterLauncher for CaptureLauncher {
         fn launch(&self, spec: AdapterSpec, reuse: Option<u16>) -> LaunchFuture {
             *self.env.lock() = spec.env.clone();
+            *self.launch_env.lock() = spec.launch_env.clone();
             self.inner.launch(spec, reuse)
         }
     }
-    let env = Arc::new(Mutex::new(Vec::new()));
-    let launcher =
-        CaptureLauncher { inner: FakeLauncher { log: Arc::default(), script: Script::default() }, env: env.clone() };
+    let (env, launch_env) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let launcher = CaptureLauncher {
+        inner: FakeLauncher { log: Arc::default(), script: Script::default() },
+        env: env.clone(),
+        launch_env: launch_env.clone(),
+    };
     let manager = DebugManager::with_launcher(Arc::new(LanguageRegistry::from_configs(Vec::new())), Arc::new(launcher));
     let (owner, _) = recording_owner("main");
     let config = LaunchConfig {
@@ -2354,6 +2498,7 @@ async fn delve_adapter_inherits_the_selected_go_environment() {
     let id = manager.start(config, owner).await.unwrap();
     assert!(env.lock().contains(&("PATH".into(), "/chosen/go/bin".into())));
     assert!(env.lock().contains(&("GOROOT".into(), "/chosen/go".into())));
+    assert_eq!(*launch_env.lock(), ["GOROOT", "PATH"]);
     manager.stop(id).await.unwrap();
 }
 

@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { setLibraryRoots } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import {
   applyDiagnosticsEvent,
+  applyDiagnosticsEvents,
   clearProblems,
   countSeverities,
   currentProblemsPath,
@@ -62,6 +64,34 @@ describe("counts", () => {
     expect(countSeverities(fileDiagnostics(map, "/b"))).toEqual({ error: 0, warning: 1, info: 0, hint: 1 });
     expect(worstSeverity(fileDiagnostics(map, "/b"))).toBe("warning");
     expect(worstSeverity([])).toBeNull();
+  });
+});
+
+describe("batched local diagnostics", () => {
+  beforeEach(() => {
+    clearProblems();
+    useProject.setState({ project: null, settings: null });
+  });
+
+  it("applies one editor pass in a single store update", () => {
+    const listener = vi.fn();
+    const off = useProblems.subscribe(listener);
+    try {
+      applyDiagnosticsEvents("/p/batch.py", [
+        { producer: "first", items: [d(1)] },
+        { producer: "second", items: [d(2, "warning")] },
+      ]);
+    } finally {
+      off();
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(useProblems.getState().counts).toMatchObject({ error: 1, warning: 1 });
+    expect(
+      fileDiagnostics(useProblems.getState().raw, "/p/batch.py").map((x) => [x.range.start.line, x.source]),
+    ).toEqual([
+      [1, "first"],
+      [2, "second"],
+    ]);
   });
 });
 
@@ -312,4 +342,33 @@ describe("library sources", () => {
     expect([...useProblems.getState().map.keys()]).toEqual(["/p/main.swift"]);
     dispose();
   });
+});
+
+it("drops all sources for removed files and directories without clearing similarly named paths", () => {
+  clearProblems();
+  const off = installProblemsEvents();
+  try {
+    applyDiagnosticsEvent("/p/a.gd", "godot", [d(1)]);
+    applyDiagnosticsEvent("/p/a.gd", "local", [d(2, "warning")]);
+    applyDiagnosticsEvent("/p/src/sub/b.gd", "godot", [d(3)]);
+    applyDiagnosticsEvent("/p/src2/c.gd", "godot", [d(4, "info")]);
+    applyDiagnosticsEvent("vscode-notebook-cell:/p/nb/demo.ipynb#c1", "pyright", [d(5)]);
+    applyDiagnosticsEvent("C:/win/dir/d.gd", "godot", [d(6)]);
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: [],
+      modified: [],
+      removed: ["/p/a.gd", "/p/src/", "/p/nb", "C:\\win\\dir"],
+    });
+    const { raw, map, counts } = useProblems.getState();
+    expect([...raw.keys()]).toEqual(["/p/src2/c.gd"]);
+    expect([...map.keys()]).toEqual(["/p/src2/c.gd"]);
+    expect(counts).toEqual({ error: 0, warning: 0, info: 1, hint: 0 });
+    const before = useProblems.getState();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/other"] });
+    expect(useProblems.getState()).toBe(before);
+  } finally {
+    off();
+    clearProblems();
+  }
 });

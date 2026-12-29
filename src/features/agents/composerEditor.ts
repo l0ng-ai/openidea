@@ -10,22 +10,27 @@
  * leaves them: a click opens the page. Any other URL stays as written.
  *
  * A ``` block (pasted code or terminal output) is a card while the caret is outside it; a click
- * on the card, or the caret at its end, opens it as text.
+ * on the card, or the caret at its end, opens it as text, with its language above it to change.
  */
 import { EditorState, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
 import { invertedEffects } from "@codemirror/commands";
 import { Decoration, EditorView, WidgetType, hoverTooltip, keymap, type DecorationSet } from "@codemirror/view";
 import type { AgentCommand, AgentImage } from "@/bindings";
 import { tx } from "@/platform/i18n";
+import { iconNode } from "@/ui/iconNode";
+import { openLanguagePopup } from "@/workbench/LanguagePopup";
+import { shortcutLabel } from "@/platform/keymap";
 import {
   commandArgHintAt,
   fencedBlocks,
+  fenceLabel,
   isQuoteLine,
   messageTokens,
   parseMention,
   type FileRef,
   type Mention,
 } from "./composerModel";
+import { fenceLanguages, languageTitle } from "./codeLanguages";
 import { linkInfo, linkSpans } from "./composerLinks";
 import { chipElement, chipStyles, codeCardElement, linkChipElement, openReference } from "./ReferenceChip";
 import { imagePlaceholders, retainedImages } from "./composerImages";
@@ -265,6 +270,49 @@ class CodeCardWidget extends WidgetType {
   }
 }
 
+/** The opening fence of the block being edited: its language, which a click changes. */
+class LanguageWidget extends WidgetType {
+  constructor(readonly language: string | null) {
+    super();
+  }
+  eq(other: LanguageWidget) {
+    return other.language === this.language;
+  }
+  toDOM(view: EditorView) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = chipStyles.codeLanguage!;
+    button.append(languageTitle(this.language), iconNode("chevron-down", 12));
+    button.setAttribute("aria-haspopup", "dialog");
+    // The caret stays in the block, which would fold without it.
+    button.addEventListener("mousedown", (e) => e.preventDefault());
+    button.addEventListener("click", () => this.change(view, button));
+    const keys = shortcutLabel("code.showIntentions");
+    if (keys) button.title = keys;
+    return button;
+  }
+  private change(view: EditorView, button: HTMLElement) {
+    openLanguagePopup({
+      title: tx("Code language"),
+      current: this.language ?? "",
+      languages: ["", ...fenceLanguages()].map((id) => ({ id, name: languageTitle(id || null) })),
+      anchor: button,
+      placement: "bottom-start",
+      onChoose: (language) => {
+        view.focus();
+        if (!button.isConnected) return;
+        const line = view.state.doc.lineAt(view.posAtDOM(button));
+        const ticks = /^`+/.exec(line.text)?.[0];
+        if (!ticks) return;
+        view.dispatch({ changes: { from: line.from, to: line.to, insert: ticks + language }, userEvent: "input" });
+      },
+    });
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 class ArgHintWidget extends WidgetType {
   constructor(readonly hint: string) {
     super();
@@ -285,6 +333,10 @@ class ArgHintWidget extends WidgetType {
 }
 
 const quoteMarker = Decoration.replace({});
+/** The button that changes the language of the block the caret is in. */
+export const codeLanguageButton = (box: Element | null): HTMLButtonElement | null =>
+  box?.querySelector<HTMLButtonElement>(`.${chipStyles.codeLanguage}`) ?? null;
+
 /** A fence line hidden while the caret edits inside its block (the text stays in the draft). */
 const hiddenFenceLine = Decoration.line({ class: chipStyles.hiddenFence });
 const hiddenFence = Decoration.replace({});
@@ -317,9 +369,19 @@ function paint(state: EditorState): Painted {
     if (isPlainMarkdown || (head > from && head <= to)) {
       // Hide both fence lines while the caret edits inside the block (and always for plain
       // markdown blocks, which stay as a shaded rounded zone instead of collapsing to a card).
+      // While the caret is in the block its opening fence shows the language instead.
+      const label = fenceLabel(fence.info);
+      const header = head > from && head <= to && label.kind === "code";
       for (let n = fence.open + 1; n <= fence.close + 1; n++) {
         const line = doc.line(n);
         const isFence = n === fence.open + 1 || n === fence.close + 1;
+        if (header && n === fence.open + 1) {
+          const cls = `${chipStyles.codeBlock} ${chipStyles.codeBlockFirst}`;
+          decorations.push(Decoration.line({ class: cls }).range(line.from));
+          const widget = new LanguageWidget(label.language);
+          decorations.push(Decoration.replace({ widget }).range(line.from, line.to));
+          continue;
+        }
         if (isFence) {
           decorations.push(hiddenFenceLine.range(line.from));
           if (line.length > 0) decorations.push(hiddenFence.range(line.from, line.to));
@@ -327,7 +389,7 @@ function paint(state: EditorState): Painted {
         }
         const cls = [
           chipStyles.codeBlock,
-          n === fence.open + 2 ? chipStyles.codeBlockFirst : "",
+          !header && n === fence.open + 2 ? chipStyles.codeBlockFirst : "",
           n === fence.close ? chipStyles.codeBlockLast : "",
         ]
           .filter(Boolean)

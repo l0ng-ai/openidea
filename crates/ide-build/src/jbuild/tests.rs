@@ -1968,6 +1968,27 @@ fn a_changed_library_recompiles_only_the_sets_that_looked_into_it() {
 }
 
 #[test]
+fn a_reextracted_library_with_the_same_bytes_does_not_compile_from_scratch() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let x = f.jar("x.jar", &[("l/X.java", PICK_LONG)]);
+    write(&f.root, "src/a/A.java", &main_class("import static l.X.*;", "f(1)"));
+    write(&f.root, "src/a/B.java", "package a;\nclass B {}\n");
+    assert_eq!(f.compile(&[&x], &[]), 2);
+
+    // purge-local-repository re-resolves the dependency: the same bytes under a new timestamp
+    // must not compile the set from scratch.
+    let bytes = fs::read(&x).unwrap();
+    fs::write(&x, &bytes).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::OpenOptions::new().write(true).open(&x).unwrap().set_modified(later).unwrap();
+    assert_eq!(f.compile(&[&x], &[]), 0);
+
+    // Different bytes still recompile the sources that looked into the library.
+    f.jar("x.jar", &[("l/X.java", &PICK_LONG.replace("(long v)", "(int v)"))]);
+    assert_eq!(f.compile(&[&x], &[]), 2);
+}
+
+#[test]
 fn a_library_that_takes_over_a_name_or_a_constant_recompiles() {
     let Some(f) = LibraryFixture::new() else { return };
     let c = |v: u32| lib_class("l", "C", &format!("public static final int V = {v};"));

@@ -284,6 +284,8 @@ enum Outgoing {
     Message(Vec<u8>),
     Reply(Vec<u8>),
     Flush(oneshot::Sender<()>),
+    /// Closes what the peer reads, after everything queued before it.
+    Close,
 }
 
 // Charge at least one slot per frame, and more for large replies. This bounds both
@@ -373,7 +375,7 @@ impl Inner {
         let permit = if let Some(slots) = &self.write_slots {
             let count = match &frame {
                 Outgoing::Message(body) | Outgoing::Reply(body) => body.len().div_ceil(SLOT_BYTES),
-                Outgoing::Flush(_) => 1,
+                Outgoing::Flush(_) | Outgoing::Close => 1,
             };
             // Called from synchronous event sinks. Never wait for a slow client or
             // silently drop part of its ordered event stream.
@@ -552,6 +554,21 @@ impl Peer {
         Self::spawn_framed(command, args, cwd, env, handler, on_stderr, Framing::ContentLength)
     }
 
+    /// [`spawn`](Self::spawn) without the Auto mode's proxy
+    /// ([`ide_core::process::set_auto_proxy`]), for a server that hands its own environment to
+    /// programs launched with a user's variables.
+    pub fn spawn_without_auto_proxy(
+        command: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        handler: Arc<dyn Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let later = &[ide_core::process::NO_AUTO_PROXY];
+        Self::spawn_process(command, args, cwd, env, handler, on_stderr, Framing::ContentLength, later)
+    }
+
     /// [`spawn`](Self::spawn) with the given wire framing.
     pub fn spawn_framed(
         command: &str,
@@ -562,6 +579,20 @@ impl Peer {
         on_stderr: Box<dyn Fn(String) + Send + Sync>,
         framing: Framing,
     ) -> std::io::Result<Self> {
+        Self::spawn_process(command, args, cwd, env, handler, on_stderr, framing, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_process(
+        command: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        handler: Arc<dyn Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+        framing: Framing,
+        later: &[&str],
+    ) -> std::io::Result<Self> {
         use std::process::Stdio;
         // Windows resolves a bare name only as `.exe`; find the file a child
         // would (`PATH` × `PATHEXT`, e.g. `codex` → `codex.cmd`) first.
@@ -571,7 +602,7 @@ impl Peer {
         cmd.current_dir(cwd)
             .envs(ide_core::process::shell_env_in(cwd))
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        ide_core::process::prepare(cmd.as_std_mut());
+        ide_core::process::prepare_with(cmd.as_std_mut(), later);
         // Wrappers (`npx`, `codex.cmd`, launcher scripts) start the real server as a child:
         // stopping the connection stops the whole tree.
         ide_core::process::own_group(cmd.as_std_mut());
@@ -811,6 +842,7 @@ impl Peer {
                             let _ = done.send(());
                             continue;
                         }
+                        Outgoing::Close => break,
                     };
                     let write = framing.write(&mut writer, &body, write_timeout);
                     let result = if write_timeout.is_some() {
@@ -986,6 +1018,12 @@ impl Peer {
     /// for queue space: a full bounded queue fails the same way as [`Self::notify`].
     pub fn send_prepared(&self, prepared: PreparedNotify) -> Result<(), RpcError> {
         self.inner.send_body(prepared.body)
+    }
+
+    /// Closes what the peer reads, after everything queued so far: a server told to `exit`
+    /// may still be reading its input (clangd does) and only exits at its end.
+    pub fn close_input(&self) {
+        let _ = self.inner.enqueue(Outgoing::Close);
     }
 
     /// Waits until previously queued messages have been written.

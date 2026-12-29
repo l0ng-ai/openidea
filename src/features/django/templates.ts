@@ -7,7 +7,7 @@
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { editorsFor, openEditorPaths, type EditorDocContext, type NavigationMatch } from "@/editor/api";
 import { invalidateNavigationProviders } from "@/editor/navigationProviders";
@@ -261,18 +261,18 @@ function parseTemplateUrlTag(tag: SyntaxNode, text: string): TemplateUrlTag {
 }
 
 /** The `extends`, `include`, `block` and `url` tags of a Django template, without parsing raw blocks. */
-export function parseDjangoTemplate(text: string): ParsedTemplate {
+export function parseDjangoTemplate(text: string, tree?: Tree): ParsedTemplate {
   // The parser has no whitespace-control tokens; blanking `-` in `{%-` and `-%}` keeps every offset.
-  const source =
-    text.includes("{%-") || text.includes("-%}") ? text.replaceAll("{%-", "{% ").replaceAll("-%}", " %}") : text;
-  const tree = djangoTemplateParser.parse(source);
+  const control = text.includes("{%-") || text.includes("-%}");
+  const source = control ? text.replaceAll("{%-", "{% ").replaceAll("-%}", " %}") : text;
+  const parsed = tree && !control ? tree : djangoTemplateParser.parse(source);
   let seenExtends = false;
   let extendsRef: TemplateReference | null = null;
   const includes: TemplateReference[] = [];
   const blocks: BlockDefinition[] = [];
   const urls: TemplateReference[] = [];
   const urlTags: TemplateUrlTag[] = [];
-  walk(tree.topNode, (node) => {
+  walk(parsed.topNode, (node) => {
     if (node.name === "Tag") {
       const tagName = node.getChild("TagName");
       const name = tagName ? nodeText(tagName, text) : null;
@@ -637,12 +637,10 @@ interface ViewSearch {
 /** Python lines (`render`, `render_to_string`, `TemplateResponse`, `template_name`) rendering `path`. */
 export function templateViewTargets(path: string): Promise<TemplateTarget[]> {
   const targetPath = ipcPath(path);
-  const name = templateName(targetPath);
-  if (!name) return Promise.resolve([]);
   const cached = viewsCache.get(targetPath);
   if (cached) return cached;
   dataUsed = true;
-  const read = computeViewTargets(targetPath, name).catch(() => ({ targets: [], complete: false }));
+  const read = computeViewTargets(targetPath).catch(() => ({ targets: [], complete: false }));
   const targets = read.then((result) => result.targets);
   viewsCache.set(targetPath, targets);
   void read.then(({ targets: found, complete }) => {
@@ -651,9 +649,11 @@ export function templateViewTargets(path: string): Promise<TemplateTarget[]> {
   return targets;
 }
 
-async function computeViewTargets(targetPath: string, name: string): Promise<ViewSearch> {
+async function computeViewTargets(targetPath: string): Promise<ViewSearch> {
   const files = await templateFiles();
   if (!files.length) return { targets: [], complete: true };
+  const name = templateName(targetPath);
+  if (!name) return { targets: [], complete: true };
   const root = projectRoot();
   const search = await searchFiles(name, ["*.py"]);
   const open = openEditorPaths()

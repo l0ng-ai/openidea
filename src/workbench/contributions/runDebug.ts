@@ -1,4 +1,5 @@
 import type { JavaBuildFollower } from "@/platform/javaLaunch";
+import type { StartupState } from "@/platform/serverPort";
 import type { ComponentType, ReactNode } from "react";
 import type { BuildKind, RequestId, RunConfig, RunId } from "@/bindings";
 import { notifyEach } from "@/platform/listeners";
@@ -108,6 +109,17 @@ export interface RunConfigTypeField {
   ): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
   /** Values offered while typing (e.g. the scripts of detected configurations). */
   suggestions?(configs: readonly RunConfig[], params: Readonly<Record<string, string>>): string[];
+  /**
+   * Values offered while typing the current text, loaded asynchronously (e.g. the project's
+   * classes). The form debounces queries and aborts outdated ones; results are merged with
+   * `suggestions`, keeping the first occurrence of each value.
+   */
+  loadSuggestions?(
+    query: string,
+    configs: readonly RunConfig[],
+    params: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Promise<readonly string[]>;
   required?: boolean;
   visible?(params: Readonly<Record<string, string>>): boolean;
   /**
@@ -426,6 +438,12 @@ export interface DebugServiceSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the console reported one. */
   httpPath?: string;
+  /** Application startup phase for long-booting services (e.g. Spring Boot). */
+  startupState?: StartupState;
+  /** The debuggee's exit code once it has exited, if reported by the adapter. */
+  exitCode?: number | null;
+  /** Stopped by the user; a non-zero exit code then isn't a failure. */
+  stopped?: boolean;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;
