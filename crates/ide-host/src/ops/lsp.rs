@@ -1,5 +1,6 @@
 use super::{Channel, blocking};
 mod nearest;
+mod shorthands;
 
 use crate::Host;
 use crate::plugins::{ProviderKind, editor_providers_for as editor_providers};
@@ -3120,6 +3121,9 @@ pub async fn lsp_rename(
             let path = project.documents.identity(doc)?.0;
             merge_plugin_rename(&project, &path, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
+            if !shorthands::split(&project, (&path, pos), &new_name, &mut renamed.edit, &cancel)? {
+                renamed.preview = true;
+            }
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
             }

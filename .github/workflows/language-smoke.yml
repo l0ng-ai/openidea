@@ -357,7 +357,7 @@ jobs:
             ../../smoke-bin/language_smoke --ignored --exact "$lang" || status=1
             # Problems › TypeScript Project Errors runs the project's own tsc: the global install stands in.
             if [ "$lang" = typescript ]; then
-              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style || status=1
+              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style typescript_shorthand_rename || status=1
             fi
             if [ "$lang" = java ]; then
               ../../smoke-bin/project_smoke --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
