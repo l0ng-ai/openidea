@@ -5488,6 +5488,7 @@ dependencies = [
  "encoding_rs",
  "ide-build",
  "ide-core",
+ "ide-jvm-attach",
  "ide-language",
  "ide-vfs",
  "ide-workspace",
