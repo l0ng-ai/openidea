@@ -3096,7 +3096,9 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
     };
     let reply = peer.request("invoke", &call, None);
     if interactive_read_timeout(&call.cmd) {
-        return tokio::time::timeout(snapshot_timeout, reply)
+        // The host itself waits up to 40 s for a language server that starts or is busy
+        // (`ide-lsp`'s START_WAIT and LONG_TIMEOUT); only a silent host takes longer.
+        return tokio::time::timeout(snapshot_timeout * 2, reply)
             .await
             .map_err(|_| IdeError::new(ide_core::error::ErrorKind::TimedOut, INTERACTIVE_TIMEOUT_MESSAGE))?
             .map_err(ide_host::rpc::error_from_reply);
