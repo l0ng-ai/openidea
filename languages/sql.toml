@@ -13,3 +13,14 @@ install-hint = "go install github.com/sqls-server/sqls@latest"
 # Not its code actions: Execute Query, Show Databases and the like need a connection of its own,
 # while statements run on the console's data source.
 features = ["completion", "hover", "signature-help", "definition", "rename", "formatting", "diagnostics"]
+
+# Keep completion and name resolution on the console's bound data source.
+[[language-servers]]
+name = "dbx-sql-lsp"
+command = "dbx-sql-lsp"
+fallback = true
+features = ["diagnostics"]
+install-hint = "cargo install --locked --git https://github.com/gejun123456/dbx-sql-lsp"
+
+[language-servers.initialization-options]
+checkAliases = false

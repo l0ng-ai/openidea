@@ -821,6 +821,27 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "dbx-sql-lsp",
+        display: "dbx-sql-lsp",
+        kind: LanguageServer,
+        commands: &["dbx-sql-lsp"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "gejun123456/dbx-sql-lsp" },
+            assets: &[
+                rule(Mac, Arm64, "dbx-sql-lsp-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "dbx-sql-lsp-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "dbx-sql-lsp-aarch64-unknown-linux-gnu.tar.gz"),
+                rule(Linux, X64, "dbx-sql-lsp-x86_64-unknown-linux-gnu.tar.gz"),
+                rule(Windows, X64, "dbx-sql-lsp-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["dbx-sql-lsp"],
+        },
+        fallback: None,
+        version: Some(("dbx-sql-lsp", &["--version"])),
+        homepage: "https://github.com/gejun123456/dbx-sql-lsp",
+        needs: &[],
+    },
+    ToolSpec {
         name: "delve",
         display: "Delve (Go debugger)",
         kind: Debugger,

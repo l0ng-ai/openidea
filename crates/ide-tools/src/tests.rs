@@ -228,6 +228,10 @@ fn interchangeable_servers_list_their_alternatives() {
     let env = Env::new();
     env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs());
+    let sql = ["sqls", "dbx-sql-lsp"];
+    for name in sql {
+        assert_eq!(find(&list, name).alternatives, sql);
+    }
     let python = ["basedpyright", "pyright", "ty", "pyrefly"];
     for name in python {
         assert_eq!(find(&list, name).alternatives, python);

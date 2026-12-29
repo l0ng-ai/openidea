@@ -1034,6 +1034,27 @@ const TYPESCRIPT: Checks = Checks {
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs dbx-sql-lsp"]
+async fn sql() {
+    let smoke = Smoke::open(
+        "sql",
+        "sql",
+        &[(".openidea/settings.toml", "[languageServers.sqls]\nenabled = false\n")],
+        Duration::from_secs(20),
+    )
+    .await;
+    let console = ops::db::db_console_path(&smoke.host, "test".into()).await.unwrap();
+    for file in ["query.sql", console.0.to_str().unwrap()] {
+        let (doc, _) = smoke.doc(file).await;
+        smoke.restore(doc, "SELEC 1;").await;
+        let range = smoke.diagnostic(file, "Did you mean SELECT?").await;
+        assert_eq!(range, Range::new(Pos::new(0, 0), Pos::new(0, 5)));
+        smoke.replace(doc, 5, 5, "T").await;
+        smoke.diagnostic_gone(file, "Did you mean SELECT?").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript() {
     smoke("typescript", TYPESCRIPT).await;

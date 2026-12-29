@@ -1,15 +1,17 @@
 ---
 title: "SQL"
-description: "SQL files, the sqls language server, and running SQL against a data source with schema-aware completion."
+description: "SQL files, language servers, and running SQL against a data source with schema-aware completion."
 ---
 
 SQL files (`.sql`, `.ddl`, `.dml`, `.psql`, `.pgsql`, `.mysql`) get highlighting out of the box. Most SQL support, including running statements and completing table and column names, comes from the [Database tool window](/en/guide/database): any editable SQL file can be bound to a data source and works like a query console. For other languages, see the [support matrix](/en/languages/index).
 
-## Language server
+## Language servers
 
-The SQL language definition names [sqls](https://github.com/sqls-server/sqls). When it is missing, opening a SQL file shows a "sqls is not installed" notification with **Install**, which runs `go install github.com/sqls-server/sqls@latest` into the IDE's tools folder. This needs Go on your `PATH`. A `sqls` already on your `PATH` is used as is.
+In **Settings › Languages & Frameworks › Language Servers › SQL**, choose [sqls](https://github.com/sqls-server/sqls) or [dbx-sql-lsp](https://github.com/gejun123456/dbx-sql-lsp). **Automatic** tries sqls first, then dbx-sql-lsp. Use **Install** or put the executable on your PATH.
 
-The IDE does not pass your data sources to sqls. Without its own configuration file, sqls knows no schema, so you can ignore the notification if you only use the database features below. To turn the server off, select sqls in **Settings › Languages & Frameworks › Language Servers** and clear **Use sqls for SQL files**.
+Choose dbx-sql-lsp to check syntax while typing, even without a data source. For example, type `SELEC 1;` and insert the missing T to clear the error. The server checks syntax locally without executing statements. It infers the dialect from the file extension and uses a generic parser for `.sql`. To choose a dialect, set its initialization options to e.g. `{"dialect":"mysql"}`.
+
+OpenIDEA uses dbx-sql-lsp for diagnostics only. Completion and name resolution still use the bound data source. Neither server receives the IDE's database connections. Configure sqls separately if it needs a schema.
 
 ## SQL files and data sources
 
@@ -43,7 +45,7 @@ The IDE itself provides the following, using the dialect and the introspected sc
 - **Reformat Code** with a built-in SQL formatter.
 - Live templates for SQL contexts (statement, query and code positions).
 
-None of this needs sqls.
+These features work without a language server.
 
 ## Limitations
 
