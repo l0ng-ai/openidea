@@ -969,6 +969,29 @@ fn changed_files_classify_symbolic_links_in_the_revision_tree() {
     }
 }
 
+#[test]
+fn diff_numstat_treats_selected_paths_literally() {
+    let fx = Fixture::new();
+    let path = "src/[id]/page.ts";
+    fx.write(path, "one\n");
+    let root = fx.commit_all("root");
+    fx.write(path, "one\ntwo\n");
+    fx.write("src/i/page.ts", "other\n");
+    #[cfg(unix)]
+    fx.write(":notes", "notes\n");
+    let head = fx.commit_all("routes");
+
+    let repo = fx.repo();
+    let check = |path: &str| {
+        let stats = repo.diff_numstat(&root, &head, &[path.into()]).unwrap();
+        assert_eq!(stats.len(), 1, "{path}: {stats:#?}");
+        assert_eq!((stats[0].path.as_str(), stats[0].added), (path, 1));
+    };
+    #[cfg(unix)]
+    check(":notes");
+    check(path);
+}
+
 /// Line counts follow the same first-parent diff as the commit's file list, including renames.
 #[test]
 fn diff_numstat_counts_added_deleted_and_renames() {

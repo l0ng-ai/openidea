@@ -533,15 +533,10 @@ class Reader {
 }
 
 /**
- * `text` in a form the grammar reads, each node at the same offsets: it knows no `for range ch`,
- * and no end of statement after `true` and `false`, and loses track of the code that follows.
+ * `text` in a form the grammar reads, each node at the same offsets: it knows no `for range ch`
+ * and loses track of the code that follows.
  */
-const parseable = (text: string) =>
-  text
-    .replace(/^\uFEFF/, " ")
-    .replace(/\bfor(\s+)range\b/g, "for$1     ")
-    .replace(/\btrue\b/g, "tru_")
-    .replace(/\bfalse\b/g, "fals_");
+const parseable = (text: string) => text.replace(/^\uFEFF/, " ").replace(/\bfor(\s+)range\b/g, "for$1     ");
 
 /** Takes the `return` statements of an expression that has none of its own. */
 const NOWHERE: Func = {
