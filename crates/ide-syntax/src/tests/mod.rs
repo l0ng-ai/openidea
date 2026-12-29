@@ -5,6 +5,7 @@ mod jvm;
 mod locals_langs;
 mod ruby_blocks;
 mod ruby_conditions;
+mod shorthands;
 mod structure;
 mod tree;
 

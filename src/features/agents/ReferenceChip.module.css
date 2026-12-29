@@ -335,6 +335,21 @@
 :global(.cm-content) :global(.cm-line).hiddenFence {
   display: none;
 }
+/* The language of the block being edited, in place of its opening fence. */
+.codeLanguage {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  cursor: default;
+}
+.codeLanguage:hover {
+  color: var(--fg);
+}
 /* Plain ``` markdown block inside a sent message: rendered as formatted markdown. */
 .markdownBlock {
   display: block;

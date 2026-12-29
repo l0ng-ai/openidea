@@ -105,7 +105,8 @@ pub struct ToolInfo {
     /// A language server's `initializationOptions` from its language definition, as JSON text.
     pub default_initialization_options: Option<String>,
     /// The interchangeable servers this one belongs to, in preference order: a
-    /// server and the `fallback` ones after it. Empty when it has none.
+    /// server and the `fallback` ones after it. Only itself for a language's main
+    /// server without fallbacks; empty for one that only adds to others (ESLint).
     pub alternatives: Vec<String>,
     /// A language server used for part of what its languages need (`features` in its
     /// definition: pylsp-rope's refactorings next to basedpyright). Not offered for install
@@ -475,6 +476,16 @@ fn usages(langs: &[LanguageConfig]) -> BTreeMap<String, Usage> {
                 if let Some(u) = map.get_mut(name).filter(|u| u.alternatives.is_empty()) {
                     u.alternatives = chain.clone();
                 }
+            }
+        }
+    }
+    // A language's main servers, its first one and the first that serves all its projects (clangd
+    // after sourcekit-lsp), are replaced by nothing but their fallbacks. The others only add to them.
+    for l in langs {
+        let servers = &l.language_servers;
+        for main in servers.first().into_iter().chain(servers.iter().find(|s| !s.require_root_marker)) {
+            if let Some(u) = map.get_mut(&main.name).filter(|u| u.alternatives.is_empty()) {
+                u.alternatives = vec![main.name.clone()];
             }
         }
     }

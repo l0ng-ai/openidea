@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { _emitEditorEvent } from "@/editor/api";
 import { useDocMeta, type DocMeta } from "@/editor/core/model/docMeta";
 import { executeAction, registerAction, allActions, isActionEnabled } from "@/platform/actions";
+import { useBuildSync } from "@/platform/buildSync";
 import { setContext } from "@/platform/context";
 import type { BuildModel, GradleModel, ProjectInfo, RunConfig, SyncProgress } from "@/platform/ipc";
 import type { Channel } from "@tauri-apps/api/core";
@@ -19,6 +20,7 @@ import {
   loadModel,
   mavenPomForImport,
   noteExternalBuildChange,
+  requestSync,
   suggestsLoadingPom,
   syncTool,
   unlinkGradleProjects,
@@ -1323,8 +1325,7 @@ it("leads a failed sync's banner with the root cause and offers the Gradle JVM w
   off();
 });
 
-it("feeds each build's sync to the Build tool window's Sync tab and offers it when the sync fails", async () => {
-  const { useBuildSync } = await import("@/platform/buildSync");
+it("removes unlinked and deleted builds from the Sync tab", async () => {
   const cause = "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.";
   const failed: BuildModel = {
     maven: null,
@@ -1349,6 +1350,7 @@ it("feeds each build's sync to the Build tool window's Sync tab and offers it wh
           ...p,
         });
       send({ build: "first", event: { kind: "started", name: "first", startedAtMs: 1 } });
+      send({ build: "first", line: "first output" });
       send({ build: "first", event: { kind: "finished", durationMs: 10, outcome: { status: "succeeded" } } });
       send({ build: "second", event: { kind: "started", name: "second", startedAtMs: 2 } });
       send({ build: "second", line: "FAILURE: Build failed with an exception." });
@@ -1369,12 +1371,62 @@ it("feeds each build's sync to the Build tool window's Sync tab and offers it wh
     ["second", "failed"],
   ]);
   expect(run.builds[1]!.failures[0]!.cause).toBe(cause);
+
+  mocks.unlink.mockResolvedValue({ maven: null, gradle: [gradleBuild("first")] });
+  await act(async () => unlinkGradleProjects("second"));
+  expect(useBuildSync.getState().run).toMatchObject({ status: "success", lines: ["first output"] });
+  mocks.model.mockResolvedValue({ maven: null, gradle: [] });
+  emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/first"] });
+  await waitFor(() => expect(useBuildSync.getState().run).toBeNull());
+});
+
+it("drops a queued Reload All when the last Gradle build disappears", async () => {
+  useBuild.setState({ model: { maven: null, gradle: [gradleBuild("billing")] } });
+  mocks.sync.mockResolvedValue({ maven: null, gradle: [] });
+  await act(async () => {
+    const pending = syncTool("gradle", "billing");
+    requestSync("gradle");
+    await pending;
+  });
+  expect(mocks.sync).toHaveBeenCalledTimes(1);
+});
+
+it("opens each queued Gradle failure from its banner and the first from the notification", async () => {
+  let gradle = [gradleBuild("billing"), gradleBuild("orders")];
+  act(() => useBuild.setState({ model: { maven: null, gradle } }));
+  mocks.sync.mockImplementation(
+    async (
+      _tool: unknown,
+      _request: unknown,
+      _offline: unknown,
+      _profiles: unknown,
+      dir: string,
+      channel: Channel<SyncProgress>,
+    ) => {
+      const send = (p: Partial<SyncProgress>) =>
+        channel.onmessage({ message: "", fraction: null, line: null, build: dir, event: null, ...p });
+      const cause = `Cannot configure ${dir}`;
+      send({ event: { kind: "started", name: dir, startedAtMs: 1 } });
+      send({ line: cause });
+      const failure = { cause, detail: cause, hint: null };
+      send({ event: { kind: "finished", durationMs: 20, outcome: { status: "failed", failures: [failure] } } });
+      gradle = gradle.map((g) => (g.dir === dir ? { ...g, syncError: cause } : g));
+      return { maven: null, gradle };
+    },
+  );
+  await act(async () => {
+    requestSync("gradle", "orders");
+    requestSync("gradle", "billing");
+  });
+  const run = useBuildSync.getState().run!;
+  expect(run.status).toBe("failed");
+  expect(run.builds.map((b) => b.failures[0]!.cause)).toEqual(["Cannot configure orders", "Cannot configure billing"]);
   const shown: unknown[] = [];
   const off = registerAction({
     id: "build.showSync",
     title: "Show Sync in Build",
     hidden: true,
-    run: () => void shown.push(1),
+    run: ({ arg }) => void shown.push(arg),
   });
   const notification = mocks.notify.mock.calls.at(-1)![0] as {
     title: string;
@@ -1383,10 +1435,14 @@ it("feeds each build's sync to the Build tool window's Sync tab and offers it wh
   expect(notification.title).toBe("Gradle sync failed");
   notification.actions.find((a) => a.label === "Show in Build")!.run();
   render(<GradleView />);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show in Build" })));
-  expect(shown).toHaveLength(2);
+  const buttons = screen.getAllByRole("button", { name: "Show in Build" });
+  fireEvent.click(buttons[0]!);
+  fireEvent.click(buttons[1]!);
+  expect(shown).toEqual(["billing", "billing", "orders"]);
   off();
-  act(() => useBuildSync.setState({ run: null }));
+
+  act(() => useProject.setState({ project: null }));
+  expect(useBuildSync.getState().run).toBeNull();
 });
 
 it("keeps Load Maven Changes steady across save debounce and clears it for a comment-only save", async () => {

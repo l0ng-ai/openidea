@@ -330,6 +330,61 @@ describe("keymap", () => {
       }
     });
 
+    it("leaves a shortcut shared with an editor action to it while an editor has the focus (#14939)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const source = vi.fn();
+      const deleteLine = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "docker.jumpToSource",
+          title: "Jump to Source",
+          sharedKeyWhen: "servicesViewFocus",
+          run: source,
+        }),
+        registerAction({ id: "code.deleteLine", title: "Delete Line", when: "editorTextFocus", run: deleteLine }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows" });
+        uninstall = installKeyboardDispatcher(window);
+        for (const [id, run] of [
+          ["vcs.showDiff", diff],
+          ["docker.jumpToSource", source],
+        ] as const) {
+          // Both keys set by the user, in either order, or the editor action's own Ctrl+Y.
+          for (const [code, overrides] of [
+            ["F8", { "code.deleteLine": ["Ctrl+F8"], [id]: ["Ctrl+F8"] }],
+            ["F8", { [id]: ["Ctrl+F8"], "code.deleteLine": ["Ctrl+F8"] }],
+            ["KeyY", { [id]: ["Ctrl+Y"] }],
+          ] as [string, Record<string, string[]>][]) {
+            vi.clearAllMocks();
+            useKeymap.setState({ overrides });
+            setContext("editorTextFocus", true);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).not.toHaveBeenCalled();
+            setContext("editorTextFocus", false);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).toHaveBeenCalledOnce();
+          }
+        }
+      } finally {
+        clearContext("editorTextFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
     it("runs bound actions and chords", async () => {
       const single = vi.fn();
       const chord = vi.fn();

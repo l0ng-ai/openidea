@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,47 @@ function runFlask(env: Record<string, string>, codes: string[]) {
       DJANGO_SETTINGS_MODULE: "",
       OPENIDEA_FLASK_APP: "",
       FLASK_APP: "",
+      ...env,
+    },
+  });
+  const parsed = stdoutParser()(result.stdout);
+  return { ...parsed, text: parsed.text.replace(/\r\n/g, "\n"), stderr: result.stderr, status: result.status };
+}
+
+/** A project with a fake IPython: the driver only needs a shell that runs code in its namespace. */
+function runIpython(env: Record<string, string>, codes: string[]) {
+  const site = mkdtempSync(join(tmpdir(), "console-ipython-"));
+  mkdirSync(join(site, "IPython", "core"), { recursive: true });
+  writeFileSync(join(site, "IPython", "__init__.py"), '__version__ = "9.9.9"\n');
+  writeFileSync(join(site, "IPython", "core", "__init__.py"), "");
+  writeFileSync(
+    join(site, "IPython", "core", "interactiveshell.py"),
+    "class InteractiveShell:\n" +
+      "    @classmethod\n" +
+      "    def instance(cls, colors=None):\n" +
+      "        return cls()\n" +
+      "\n" +
+      "    def __init__(self):\n" +
+      "        self.user_ns = {}\n" +
+      "        self.user_ns_hidden = {}\n" +
+      "        self.exit_now = False\n" +
+      "        self.ask_exit = lambda: None\n" +
+      "\n" +
+      "    def run_cell(self, code, store_history=True):\n" +
+      "        exec(code, self.user_ns)\n",
+  );
+  // -S: no site-packages, cwd on sys.path for the fake IPython; OPENIDEA_CONSOLE_IPYTHON picks the path.
+  const result = spawnSync(PYTHON!, ["-S", "-u", "-c", readFileSync(DRIVER, "utf8")], {
+    cwd: site,
+    input: codes.map(request).join(""),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      OPENIDEA_DJANGO_DIR: "",
+      DJANGO_SETTINGS_MODULE: "",
+      OPENIDEA_FLASK_APP: "",
+      FLASK_APP: "",
+      OPENIDEA_CONSOLE_IPYTHON: "",
       ...env,
     },
   });
@@ -277,6 +318,26 @@ it.skipIf(!PYTHON)("prints setup errors and continues when Flask setup fails", (
   expect(notFlask.stderr).toContain("TypeError");
   expect(notFlask.messages[0]).not.toHaveProperty("ready.flask");
   expect(notFlask.text).toBe("2\n");
+});
+
+it.skipIf(!PYTHON)("runs code in IPython unless OPENIDEA_CONSOLE_IPYTHON turns it off", () => {
+  const enabled: Record<string, string>[] = [
+    {},
+    { OPENIDEA_CONSOLE_IPYTHON: "1" },
+    { OPENIDEA_CONSOLE_IPYTHON: "yes" },
+  ];
+  for (const env of enabled) {
+    const { text, messages, stderr } = runIpython(env, ["x = 1\nprint(x + 1)"]);
+    expect(stderr).toBe("");
+    expect(messages[0]).toEqual({ ready: { version: expect.any(String), ipython: "IPython 9.9.9" } });
+    expect(text).toBe("2\n");
+    expect(variables(messages)[0]).toEqual(["x: int = 1"]);
+  }
+  const off = runIpython({ OPENIDEA_CONSOLE_IPYTHON: "0" }, ["x = 1\nx + 1"]);
+  expect(off.stderr).toBe("");
+  expect(off.messages[0]).toEqual({ ready: { version: expect.any(String), ipython: null } });
+  expect(off.text).toBe("2\n");
+  expect(variables(off.messages)[0]).toEqual(["x: int = 1"]);
 });
 
 it.skipIf(!PYTHON)("exits on SIGTERM itself, also as a container's PID 1, which ignores it without a handler", () => {

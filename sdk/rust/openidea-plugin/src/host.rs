@@ -1635,6 +1635,10 @@ mod imp {
         })
         .map_err(error)
     }
+    pub fn mcp_tools_changed() {
+        wit::mcp::tools_changed()
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -3808,6 +3812,11 @@ pub fn register_run_target_with_overrides(
 /// Withdraws a target owned by this plugin.
 pub fn unregister_run_target(project: &Project, id: &str) {
     imp::unregister_run_target(&project.inner, id);
+}
+
+/// Notify MCP clients after a runtime change to tool visibility. Settings invalidate automatically.
+pub fn mcp_tools_changed() {
+    imp::mcp_tools_changed()
 }
 
 /// Stdio bridge argv for the invoking project, none while the built-in MCP server is off.

@@ -1667,9 +1667,10 @@ export const commands = {
 	 *  The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
 	 *  as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
 	 *  the first library jar of the project that has it; `None` when none does. Lets source
-	 *  scans (Spring mapping paths) resolve constants a dependency declares.
+	 *  scans (Spring mapping paths) resolve constants a dependency declares. Lookups with the same
+	 *  `resolution` share one listing of the project's libraries.
 	 */
-	javaLibraryConstants: (className: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className })),
+	javaLibraryConstants: (className: string, resolution: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className, resolution })),
 	/**
 	 *  The name jdtls imported `module`'s Java project under, from java-debug's main-class resolution
 	 *  (`main_class` picks among several); `None` when it found no main class to tell.
@@ -2494,10 +2495,15 @@ export const commands = {
 	pluginLogTabSpawn: (pluginId: string, key: string, on: string[], cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_log_tab_spawn", { pluginId, key, on, cols, rows, onOutput })),
 	/**  The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read. */
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
-	/**  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page. */
-	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
+	/**
+	 *  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+	 *  Streams the bytes read to `on_progress`; cancellable through `request`.
+	 */
+	pluginMarketDownload: (id: string, version: string | null, request: RequestId, onProgress: Channel<UpdateProgress>) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version, request, onProgress })),
 	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
 	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
+	/**  When the marketplace's plugins were last read (Unix ms). */
+	pluginMarketReadAt: () => __TAURI_INVOKE<number | null>("plugin_market_read_at"),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
 	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
@@ -2982,11 +2988,8 @@ export const commands = {
 	remoteInvoke: (cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_invoke", { cmd, args, onChannel })),
 	remoteList: (connection: FsConnection, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_list", { connection, path })),
 	remoteMkdir: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_mkdir", { connection, path })),
-	/**
-	 *  Like [`remote_invoke`], for the New Project window with a location in WSL distribution
-	 *  `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
-	 */
-	remoteNewProjectInvoke: (distro: string, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { distro, cmd, args, onChannel })),
+	/**  Like [`remote_invoke`], for the New Project window on an SSH host or WSL distribution. */
+	remoteNewProjectInvoke: (target: RemoteTarget, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { target, cmd, args, onChannel })),
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteReadBytes: (connection: FsConnection, path: string, maxBytes: number) => typedError<string, IdeError>(__TAURI_INVOKE("remote_read_bytes", { connection, path, maxBytes })),
@@ -3181,6 +3184,11 @@ export const commands = {
 	 *  trusted. Cancellable with `cancel_request(request)`; a failed or cancelled run leaves nothing.
 	 */
 	scaffoldCreate: (req: CreateRequest, request: RequestId, onEvent: Channel<ScaffoldEvent>) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("scaffold_create", { req, request, onEvent })),
+	/**
+	 *  Creates a project in a new directory. The desktop asks about trust when it opens the result.
+	 *  A separate command keeps an older server from silently accepting an existing empty folder.
+	 */
+	scaffoldCreateNew: (req: CreateRequest, request: RequestId, onEvent: Channel<ScaffoldEvent>) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("scaffold_create_new", { req, request, onEvent })),
 	/**  The first of `base`, `base1`, `base2`, … that names nothing in `location` yet. */
 	scaffoldFreeName: (location: string, base: string) => typedError<string, IdeError>(__TAURI_INVOKE("scaffold_free_name", { location, base })),
 	/**
@@ -10400,6 +10408,8 @@ export type DataSource_Deserialize = {
 	/**  Snowflake settings (`None`: not a Snowflake data source, or all defaults). */
 	snowflake?: DbSnowflake | null,
 	duckLake?: DbDuckLake_Deserialize | null,
+	/**  Kept as declared, even when a table or column they name is not there. */
+	virtualForeignKeys?: DbVirtualForeignKey_Deserialize[],
 	/**
 	 *  Stored app-wide and listed in every project. Implied by the file it is read from,
 	 *  so not written to it.
@@ -10451,6 +10461,8 @@ export type DataSource_Serialize = {
 	/**  Snowflake settings (`None`: not a Snowflake data source, or all defaults). */
 	snowflake: DbSnowflake | null,
 	duckLake?: DbDuckLake_Serialize | null,
+	/**  Kept as declared, even when a table or column they name is not there. */
+	virtualForeignKeys?: DbVirtualForeignKey_Serialize[],
 	/**
 	 *  Stored app-wide and listed in every project. Implied by the file it is read from,
 	 *  so not written to it.
@@ -11216,6 +11228,33 @@ export type DbTruncatedCell = {
 
 /**  Transaction control of the data source's consoles. */
 export type DbTxMode = "auto" | "manual";
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey = DbVirtualForeignKey_Serialize | DbVirtualForeignKey_Deserialize;
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey_Deserialize = {
+	/**  Database of the server both tables are in; empty: the one the data source connects to. */
+	database?: string,
+	schema?: string,
+	table?: string,
+	columns?: string[],
+	refSchema?: string,
+	refTable?: string,
+	refColumns?: string[],
+};
+
+/**  A foreign key the user declared: the database has none, so only the IDE follows it. */
+export type DbVirtualForeignKey_Serialize = {
+	/**  Database of the server both tables are in; empty: the one the data source connects to. */
+	database?: string,
+	schema: string,
+	table: string,
+	columns: string[],
+	refSchema: string,
+	refTable: string,
+	refColumns: string[],
+};
 
 export type DbVisibilityChange = { kind: "databases"; selection: DbSchemaSelection } | { kind: "schemas"; selection: DbSchemaSelection } | { kind: "databaseSchemas"; database: string; selection: DbSchemaSelection | null };
 
@@ -12783,6 +12822,12 @@ export type EditorSettings_Deserialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat?: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders?: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets?: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -12858,6 +12903,12 @@ export type EditorSettings_Serialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -13719,6 +13770,7 @@ export type FoldingSettings = {
 	fileHeader?: boolean,
 	imports?: boolean,
 	docComments?: boolean,
+	methodBodies?: boolean,
 	goShortBlocks?: boolean,
 };
 
@@ -21011,6 +21063,7 @@ export type PythonClassFacts = {
 export type PythonDebuggerSettings = {
 	attachSubprocess?: boolean,
 	gevent?: boolean,
+	showReturnValues?: boolean,
 };
 
 /**  One Python module's classes, in source order. */
@@ -21126,6 +21179,8 @@ export type PythonSettings = {
 	 *  unless the run sets it); off: matplotlib's own window.
 	 */
 	showPlotsInToolWindow?: boolean,
+	/**  Run the Python Console in IPython when the interpreter has it installed; off: a plain interpreter. */
+	useIpython?: boolean,
 };
 
 /**  A name that shadows a binding from an enclosing scope. */
@@ -25203,7 +25258,8 @@ export type ToolInfo = {
 	defaultInitializationOptions: string | null,
 	/**
 	 *  The interchangeable servers this one belongs to, in preference order: a
-	 *  server and the `fallback` ones after it. Empty when it has none.
+	 *  server and the `fallback` ones after it. Only itself for a language's main
+	 *  server without fallbacks; empty for one that only adds to others (ESLint).
 	 */
 	alternatives: string[],
 	/**
@@ -25868,7 +25924,7 @@ export type UpdateInfo = {
 	date: string | null,
 };
 
-/**  Progress of [`app_install_update`], streamed to the UI's background task. */
+/**  Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task. */
 export type UpdateProgress = 
 /**  Bytes received so far; `total` when the server sends a length. */
 { type: "downloading"; downloaded: number | null; total: number | null } | 

@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { history, undo } from "@codemirror/commands";
+import { syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
@@ -7,6 +8,7 @@ import type { EditorDocContext } from "@/editor/api";
 import { completedSyntaxState } from "@/test/syntax";
 import { lspDoc } from "../../lsp";
 import { languageSemantics } from "../languages";
+import { pythonDictFormIntentions } from "./dictForm";
 import "./index";
 
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
@@ -14,6 +16,7 @@ const ctx: EditorDocContext = { doc: 3, path: "/p/m.py", language: "python", uiM
 const views: EditorView[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const view of views.splice(0)) view.destroy();
 });
 
@@ -220,6 +223,28 @@ describe("Python Convert dict", () => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "y = 1\n" } });
     void action!.run();
     expect(view.state.doc.toString()).toBe("y = 1\n");
+  });
+
+  it("walks the whole syntax tree once per tree", () => {
+    const view = mount("x = {|'a': 1}\n");
+    const tree = syntaxTree(view.state);
+    const spy = vi.spyOn(Object.getPrototypeOf(tree), "iterate");
+    expect(pythonDictFormIntentions(view)).toHaveLength(1);
+    expect(pythonDictFormIntentions(view)).toHaveLength(1);
+    const wholeTreeWalks = spy.mock.calls.filter((args) => {
+      const spec = args[0] as { from?: number; to?: number } | undefined;
+      return spec?.from === undefined && spec?.to === undefined;
+    });
+    expect(wholeTreeWalks).toHaveLength(1);
+  });
+
+  it("rechecks a redefinition after an edit", () => {
+    const view = mount("x = {|'a': 1}\n");
+    expect(offered(view)).toHaveLength(1);
+    view.dispatch({ changes: { from: 0, insert: "dict = 1\n" } });
+    expect(offered(view)).toEqual([]);
+    undo(view);
+    expect(offered(view)).toHaveLength(1);
   });
 
   it("isn't offered in a read-only file or with a selection", () => {

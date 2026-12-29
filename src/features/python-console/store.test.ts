@@ -14,6 +14,7 @@ const ipc = vi.hoisted(() => ({
 }));
 
 const project = vi.hoisted(() => ({
+  settings: undefined as unknown,
   listener: undefined as
     | ((state: { project?: { root?: string } | null }, previous: { project?: { root?: string } | null }) => void)
     | undefined,
@@ -25,7 +26,7 @@ vi.mock("@/workbench/contributions", () => ({ editorService: () => ({ activePath
 vi.mock("@/platform/project", () => ({
   dirname: (p: string) => p,
   useProject: {
-    getState: () => ({ project: { root: "/p" } }),
+    getState: () => ({ project: { root: "/p" }, settings: project.settings }),
     subscribe: (listener: NonNullable<typeof project.listener>) => {
       project.listener = listener;
       return () => {
@@ -84,8 +85,14 @@ const {
   useConsole,
 } = await import("./store");
 const { completeRequest, fileRequest, request } = await import("./protocol");
-// Long enough for the first start to load the driver.
-const settle = () => new Promise((r) => setTimeout(r, 20));
+// Waits for the async start (SDK lookups, the driver import) to reach `runStart` or give up, then lets
+// the microtasks it queued run. A fixed delay raced the first driver import under load.
+const settle = async () => {
+  await vi.waitFor(() => expect(ipc.started !== null || useConsole.getState().status !== "starting").toBe(true), {
+    timeout: 2000,
+  });
+  await new Promise((r) => setTimeout(r, 0));
+};
 const text = () =>
   useConsole
     .getState()
@@ -105,6 +112,7 @@ beforeEach(() => {
   ipc.command = "";
   ipc.env = {};
   ipc.files = {};
+  project.settings = undefined;
 });
 
 it("runs code sent while starting once the driver is ready, even before the start call returns", async () => {
@@ -169,7 +177,7 @@ it("passes the project's Flask app to the console driver", async () => {
   ipc.files = { "/p/app.py": "from flask import Flask\n\napp = Flask(__name__)\n" };
   execute("x = 1");
   await settle();
-  expect(ipc.env).toEqual({ OPENIDEA_FLASK_APP: "app:app" });
+  expect(ipc.env).toEqual({ OPENIDEA_CONSOLE_IPYTHON: "1", OPENIDEA_FLASK_APP: "app:app" });
 });
 
 it("passes a Flask app factory under src/ as a module spec", async () => {
@@ -178,14 +186,27 @@ it("passes a Flask app factory under src/ as a module spec", async () => {
   };
   execute("x = 1");
   await settle();
-  expect(ipc.env).toEqual({ OPENIDEA_FLASK_APP: "src.main:create_app()" });
+  expect(ipc.env).toEqual({ OPENIDEA_CONSOLE_IPYTHON: "1", OPENIDEA_FLASK_APP: "src.main:create_app()" });
 });
 
 it("does not set a Flask app up when the project has none", async () => {
   ipc.files = { "/p/app.py": "print('hi')\n", "/p/wsgi.py": "# app = Flask(__name__)\n" };
   execute("x = 1");
   await settle();
-  expect(ipc.env).toEqual({});
+  expect(ipc.env).toEqual({ OPENIDEA_CONSOLE_IPYTHON: "1" });
+});
+
+it("runs the console in IPython by default", async () => {
+  execute("x = 1");
+  await settle();
+  expect(ipc.env).toEqual({ OPENIDEA_CONSOLE_IPYTHON: "1" });
+});
+
+it("turns IPython off in the console when the setting is off", async () => {
+  project.settings = { languages: { python: { useIpython: false } } };
+  execute("x = 1");
+  await settle();
+  expect(ipc.env).toEqual({ OPENIDEA_CONSOLE_IPYTHON: "0" });
 });
 
 it("adds the Flask version to the header when Flask is set up", async () => {

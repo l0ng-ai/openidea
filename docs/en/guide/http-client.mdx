@@ -176,7 +176,7 @@ The **HTTP Client** tab in the Services tool window lists past exchanges on the 
 - To save a response directly to a file in the project without the viewer size limit, add `>> ./path/file.ext` (creates a numbered copy like `file-1.ext` if the file already exists) or `>>! ./path/file.ext` (overwrites) below the request. Paths support `{{variables}}` and must stay inside the project.
 - For an HTML body, **Preview** shows the rendered page. Scripts don't run and nothing is loaded over the network, so only styles and images inside the page show. **Open in Browser** opens the response in your default browser, where its scripts run (the collapsible nodes of Laravel's `dd()`, for example). Styles and scripts the page refers to by a relative address don't load there.
 - **Headers**: the response headers.
-- **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
+- **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line. A text file larger than 1 MiB shows as its `< ./file` line, the first 64 KiB, and a note that it is shortened. Text written in the request itself is shown in full.
 - **Tests**: logs from a pre-request script, when it logged anything, and the response handler's tests and logs. The tab is there when the request had either.
 
 The toolbar has **Stop Request**, **Reload History**, **Cookies** and **Clear History**. The history keeps the last 100 exchanges per project.
@@ -196,7 +196,7 @@ Each project has its own jar of up to 300 cookies. It survives a restart and is 
 - TLS certificates are verified against the system trust store.
 - Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response. To get the redirect itself as the response, put `# @no-redirect` before the request line.
 - Cookies are kept between requests, see [Cookies](#cookies).
-- Connections time out after 30 seconds; there is no overall request timeout. To change this for one request, put a tag before its request line:
+- Connections time out after 30 seconds. Without `# @timeout`, a request fails when the server sends no data for 60 seconds; that wait is for the next bytes, not a limit on the whole request. Event streams (`text/event-stream`), WebSocket upgrades and gRPC streams are exempt, because they can stay quiet. There is no overall request timeout. To change this for one request, put a tag before its request line:
   - `# @connection-timeout 2 m`: how long connecting may take.
   - `# @timeout 600`: the longest wait for the response to start, connecting and sending the body included, and then for each next part of its body.
 

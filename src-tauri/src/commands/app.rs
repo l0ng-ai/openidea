@@ -496,6 +496,13 @@ pub(crate) fn project_current(window: Window) -> Option<ProjectInfo> {
     state.project(window.label()).ok().filter(|p| !p.light).map(|p| project_info(&p))
 }
 
+// Plugin tool discovery may call into Wasm, so keep it off the IPC thread.
+pub(crate) fn mcp_server_tools(window: Window) -> IdeResult<ide_agent::McpProbeResult> {
+    let state = window.state::<AppState>();
+    state.note_ipc();
+    ide_host::mcp::service::mcp_server_tools(&state.host, window.label())
+}
+
 // Off the IPC thread: Gradle source roots may walk the project for builds, slow on a network share.
 pub(crate) fn project_roots(window: Window) -> IdeResult<ide_workspace::ProjectRoots> {
     let state = window.state::<AppState>();

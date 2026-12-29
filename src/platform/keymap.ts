@@ -885,14 +885,15 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
   const ownWindow = el?.closest("[data-modeless-window]");
   if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
-  return {
-    ...ctx,
-    editorTextFocus: false,
-    diffEditorFocus: false,
-    embeddedEditorFocus: false,
-    suspendEditorKeys: true,
-  };
+  return { ...ctx, ...NO_EDITOR_FOCUS };
 }
+
+const NO_EDITOR_FOCUS: ContextKeys = {
+  editorTextFocus: false,
+  diffEditorFocus: false,
+  embeddedEditorFocus: false,
+  suspendEditorKeys: true,
+};
 
 /** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
 export function shortcutKeyWhen(
@@ -913,7 +914,21 @@ export function shortcutKeyWhen(
 export function actionForShortcut(id: string, binding?: string): Action | undefined {
   const action = getAction(id);
   if (!action?.sharedKeyWhen) return action;
-  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
+  const keyWhen =
+    binding && runsInFocusedEditor(binding)
+      ? action.sharedKeyWhen
+      : shortcutKeyWhen(action, useKeymap.getState(), binding);
+  return { ...action, keyWhen };
+}
+
+/** Whether `binding` now runs an action that needs the focused text editor, such as Delete Line. */
+function runsInFocusedEditor(binding: string): boolean {
+  const ctx = getContext();
+  const elsewhere: ContextKeys = { ...ctx, ...NO_EDITOR_FOCUS, editorFocus: false, textEditorActive: false };
+  return idsForBinding(binding).some((id) => {
+    const action = getAction(id);
+    return !!action && isActionKeyEnabled(action, ctx) && !isActionKeyEnabled(action, elsewhere);
+  });
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {

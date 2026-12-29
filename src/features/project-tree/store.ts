@@ -415,6 +415,7 @@ const withAllFiles = <T extends ProjectViewRootEntry>(entry: T): T => {
   const all: T = { ...entry, ...(entry.children && { children: entry.children.map(withAllFiles) }) };
   delete all.excludeNames;
   delete all.includeNames;
+  delete all.includePrefixes;
   return all;
 };
 
@@ -1786,9 +1787,19 @@ type RevealTarget =
 
 function excludedInFolder(
   path: string,
-  folder: { path?: string; excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  folder: {
+    path?: string;
+    excludeNames?: readonly string[];
+    includeNames?: readonly string[];
+    includePrefixes?: readonly string[];
+  },
 ): boolean {
-  if ((!folder.excludeNames?.length && !folder.includeNames) || !folder.path || path === folder.path) return false;
+  if (
+    (!folder.excludeNames?.length && !folder.includeNames && !folder.includePrefixes) ||
+    !folder.path ||
+    path === folder.path
+  )
+    return false;
   const first = path.slice(folder.path.length + 1).split("/")[0];
   return !!first && !entryListsName(folder, first);
 }
@@ -2334,13 +2345,14 @@ function memberRootOf(path: string): string | null {
 
 /** The contributed folder (scratches, a library root…) containing `path`, if any. */
 function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null {
-  for (const r of folders) if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
+  for (const r of folders)
+    if (r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r)) return r.path;
   return null;
 }
 
 const inScratches = (path: string) =>
   projectViewRoots(useProjectViewRoots.getState().roots).some(
-    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path),
+    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
   );
 
 /** A scratch the Project pane leaves out (Show Scratches and Consoles off); ones inside the project stay. */
@@ -2366,7 +2378,9 @@ export function modeShows(path: string, mode = get().mode): boolean {
         return false;
       if (state.root && unityViewRootFor(state.root, path)) return true;
       const contributed = paneViewRoots(state, projectViewRoots(useProjectViewRoots.getState().roots));
-      return extraFolders(contributed).some((r) => r.path !== undefined && isSameOrInside(path, r.path));
+      return extraFolders(contributed).some(
+        (r) => r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
+      );
     }
     case "unreal":
       return !!state.unreal && unrealPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);

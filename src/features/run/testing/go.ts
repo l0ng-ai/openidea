@@ -3,6 +3,8 @@
  * name only appears in the trailing `ok`/`FAIL` line, so events are buffered
  * per package and emitted under it once that line arrives.
  */
+import type { ConsoleChunk, ConsoleMark } from "../console";
+import { TestifyBlock } from "./testify";
 import { parseDuration, TestStdout, type TestEvent, type TestOutputParser } from "./types";
 
 const RUN_RE = /^=== (?:RUN|CONT|PAUSE)\s+(\S+)/;
@@ -78,6 +80,9 @@ function plainGoParser(): TestOutputParser {
       }
       return [];
     },
+    clearOutput() {
+      buffer = buffer.filter((e) => e.type !== "output");
+    },
     end() {
       return flush(null);
     },
@@ -137,12 +142,74 @@ export function goJsonEvent(line: string): GoEvent | null {
   }
 }
 
+/** A test may print without ever ending the line: the rest of such a line is left out. */
+const MAX_LINE = 1024 * 1024;
+
+function joined(start: string, next: string): string {
+  if (start.length > MAX_LINE) return start;
+  const line = start + next;
+  return line.length > MAX_LINE ? line.slice(0, MAX_LINE) + "…" : line;
+}
+
+/** test2json can split a line across output records, even with other tests' records between them. */
+class GoLines {
+  private readonly pending = new Map<string, string>();
+
+  take(key: string, text?: string): string[] {
+    const prefix = this.pending.get(key);
+    if (text === undefined) {
+      this.pending.delete(key);
+      return prefix ? [prefix] : [];
+    }
+    const lines = text.split("\n");
+    if (prefix) lines[0] = joined(prefix, lines[0]!);
+    const rest = lines.pop()!;
+    if (rest) this.pending.set(key, rest);
+    else if (prefix) this.pending.delete(key);
+    for (let i = 0; i < lines.length; i++) if (lines[i]!.endsWith("\r")) lines[i] = lines[i]!.slice(0, -1);
+    return lines;
+  }
+
+  clear() {
+    this.pending.clear();
+  }
+
+  end() {
+    const rest = [...this.pending];
+    this.pending.clear();
+    return rest;
+  }
+}
+
 export function goParser(): TestOutputParser {
   const plain = plainGoParser();
   const located = new Set<string>();
   const finished = new Set<string>();
+  const output = new GoLines();
   const packages = new Map<string, GoPackage>();
   const totals = { passed: 0, failed: 0, skipped: 0 };
+
+  function outputEvents(path: string[], lines: string[]): TestEvent[] {
+    if (!lines.length) return [];
+    const events: TestEvent[] = lines.map((line) => ({ type: "output", path, line }));
+    const key = path.join("\0");
+    if (located.has(key)) return events;
+    const loc = lines.map((line) => /^\s*(\S.*\.go):(\d+)(?::(\d+))?:/.exec(line)).find(Boolean);
+    if (loc) {
+      located.add(key);
+      events.push({
+        type: "location",
+        path,
+        location: {
+          path: loc[1]!,
+          line: Number(loc[2]),
+          ...(loc[3] ? { col: Number(loc[3]) } : {}),
+          resolve: loc[1]!.startsWith("/") ? "path" : "name",
+        },
+      });
+    }
+    return events;
+  }
 
   function finish(pkg: GoPackage, path: string[], status: keyof typeof totals, durationMs?: number): TestEvent[] {
     const key = path.join("\0");
@@ -164,49 +231,34 @@ export function goParser(): TestOutputParser {
       const benchmark = e.Test?.startsWith("Benchmark") ? e.Test : undefined;
       const name = benchmark && e.Action !== "run" ? benchmarkName(pkg, benchmark) : e.Test;
       const path = [e.Package, ...(name ? name.split("/") : [])];
+      const key = path.join("\0");
+      const printing = e.Action === "output" || e.Action === "build-output";
+      const lines = output.take(key, printing ? (e.Output ?? "") : undefined);
+      const events = outputEvents(path, lines);
       if (name) pkg.tests = true;
       if (e.Action === "run") {
-        finished.delete(path.join("\0"));
+        finished.delete(key);
         if (benchmark) pkg.benchmarks.set(benchmark, false);
-        return [{ type: "start", path }];
+        return [...events, { type: "start", path }];
       }
       if (e.Action === "bench") {
         if (name) pkg.benchmarks.set(name, true);
-        return [];
+        return events;
       }
-      if (e.Action === "output" || e.Action === "build-output") {
-        if (!e.Output) return [];
+      if (printing) {
         if (e.Action === "output" && (!name || benchmark)) {
-          const measurement = BENCHMARK_RE.exec(e.Output)?.[1];
+          const measurement = BENCHMARK_RE.exec(e.Output ?? "")?.[1];
           if (measurement) {
             const measured = benchmarkName(pkg, measurement);
             if (pkg.benchmarks.has(measured) && (!name || name === measured)) pkg.benchmarks.set(measured, true);
           }
         }
-        const lines = e.Output.replace(/\n$/, "").split("\n");
-        const events: TestEvent[] = lines.map((line) => ({ type: "output", path, line }));
-        const key = path.join("\0");
-        const loc = lines.map((line) => /^\s*(.+\.go):(\d+)(?::(\d+))?:/.exec(line)).find(Boolean);
-        if (loc && !located.has(key)) {
-          located.add(key);
-          events.push({
-            type: "location",
-            path,
-            location: {
-              path: loc[1]!,
-              line: Number(loc[2]),
-              ...(loc[3] ? { col: Number(loc[3]) } : {}),
-              resolve: loc[1]!.startsWith("/") ? "path" : "name",
-            },
-          });
-        }
         return events;
       }
-      if (!["pass", "fail", "skip", "build-fail"].includes(e.Action)) return [];
+      if (!["pass", "fail", "skip", "build-fail"].includes(e.Action)) return events;
       const status = e.Action === "pass" ? "passed" : e.Action === "skip" ? "skipped" : "failed";
       const durationMs =
         typeof e.Elapsed === "number" && Number.isFinite(e.Elapsed) && e.Elapsed >= 0 ? e.Elapsed * 1000 : undefined;
-      const events: TestEvent[] = [];
       if (!name) {
         // Quiet benchmarks can emit measurements without a terminal event. Wait for the
         // package result so a failure from a later CPU setting can take precedence.
@@ -219,7 +271,14 @@ export function goParser(): TestOutputParser {
       if (events.length) events.push({ type: "summary", ...totals });
       return events;
     },
-    end: () => plain.end?.() ?? [],
+    clearOutput() {
+      plain.clearOutput?.();
+      output.clear();
+    },
+    end: () => [
+      ...(plain.end?.() ?? []),
+      ...output.end().flatMap(([key, line]) => outputEvents(key.split("\0"), [line])),
+    ],
   };
 }
 
@@ -237,12 +296,87 @@ export function sharedPackagePath(packages: readonly string[]): string {
     .join("");
 }
 
-/** Decode stdout for the console while feeding complete, unsplit JSON records to the test parser. */
+interface PendingFailure {
+  block: TestifyBlock;
+  mark: ConsoleMark;
+  partial?: ConsoleMark;
+  path: string[];
+}
+
+/** Decode text for the console, tracking each test's failure while the parser gets the original JSON. */
 export class GoTestOutput extends TestStdout {
+  private readonly lines = new GoLines();
+  private readonly failures = new Map<string, PendingFailure>();
+
   constructor(feedLine: (line: string) => void) {
-    super(feedLine, (line) => {
-      const event = goJsonEvent(line);
-      return event ? (event.Output ?? "") : line + "\n";
-    });
+    super(feedLine, (line) => this.decode(line));
+  }
+
+  private finish(key: string, out: ConsoleChunk[]) {
+    const failure = this.failures.get(key);
+    if (!failure) return;
+    this.failures.delete(key);
+    const { block, mark, path } = failure;
+    const comparison = block.comparison();
+    if (!comparison) return;
+    if (!path.length && block.test) path.push(...block.test.split("/"));
+    if (!path.length) path.push("Go");
+    const name = path.at(-1)!;
+    out.push({ kind: "stdout", text: "", mark, diff: { path, name, comparison } });
+  }
+
+  private decode(raw: string): string | ConsoleChunk[] {
+    const event = goJsonEvent(raw);
+    const text = event ? (event.Output ?? "") : raw + "\n";
+    const key = event ? event.Package + "\0" + (event.Test ?? "") : "";
+    const printing = !event || event.Action === "output" || event.Action === "build-output";
+    const lines = this.lines.take(key, printing ? text : undefined);
+    if (!this.failures.has(key) && !lines.some((line) => line.includes("Error:"))) return text;
+
+    const result = RESULT_RE.exec(text)?.[1];
+    if (event?.Action === "pass" || event?.Action === "skip" || result === "PASS" || result === "SKIP") {
+      this.failures.delete(key);
+      return text;
+    }
+    const out: ConsoleChunk[] = [];
+    let from = 0;
+    for (const line of lines) {
+      const newline = text.indexOf("\n", from);
+      const end = newline < 0 ? text.length : newline + 1;
+      let failure = this.failures.get(key);
+      if (!failure?.block.add(line)) {
+        this.finish(key, out);
+        const block = TestifyBlock.start(line);
+        failure = block
+          ? { block, mark: {}, path: event ? [event.Package, ...(event.Test?.split("/") ?? [])] : [] }
+          : undefined;
+        if (failure) this.failures.set(key, failure);
+      }
+      if (end > from) out.push({ kind: "stdout", text: text.slice(from, end), mark: failure?.mark });
+      else if (failure?.partial) failure.mark = failure.partial;
+      from = end;
+    }
+    if (from < text.length) {
+      const failure = this.failures.get(key);
+      if (failure) failure.partial = {};
+      out.push({ kind: "stdout", text: text.slice(from), mark: failure?.partial });
+    }
+    if (!printing) this.finish(key, out);
+    return out;
+  }
+
+  override end(): ConsoleChunk[] {
+    const out = super.end();
+    for (const [key, line] of this.lines.end()) {
+      const failure = this.failures.get(key);
+      if (failure?.partial && failure.block.add(line)) failure.mark = failure.partial;
+    }
+    for (const key of this.failures.keys()) this.finish(key, out);
+    return out;
+  }
+
+  override clearOutput() {
+    this.lines.clear();
+    this.failures.clear();
   }
 }

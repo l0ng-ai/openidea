@@ -55,6 +55,7 @@ function isPython(config: Pick<RunConfig, "command" | "args" | "kind">): boolean
   const program = programName(config.command);
   return (
     config.kind === "python" ||
+    config.kind === "django" ||
     config.kind === "pytest" ||
     /^(python[\d.]*|py|pytest|py\.test)$/.test(program) ||
     ((program === "uv" || program === "poetry") && config.args[0] === "run")
