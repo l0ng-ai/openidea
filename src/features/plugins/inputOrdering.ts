@@ -33,13 +33,14 @@ export class InputOrdering {
   private eligible = false;
   private armed = false;
   private query = 0;
-  private prepared: { id: string; owner: FocusedEditorContext } | null = null;
+  private prepared: { id: string; owner: FocusedEditorContext; retry: boolean } | null = null;
   private current: Navigation | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private bridge: Bridge,
     private focused: (sample: FocusedEditorContext) => boolean,
+    private requeue: (id: string) => void,
   ) {}
 
   private isCurrent(navigation: Navigation) {
@@ -126,7 +127,7 @@ export class InputOrdering {
   }
 
   /** The native gate installs the generation before forwarding the original arrow. */
-  prepare(id: string) {
+  prepare(id: string, previous?: string) {
     const owner = this.sample;
     if (!this.armed || !owner || !this.focused(owner)) {
       // Native is already holding the original arrow. Decline by releasing
@@ -134,8 +135,9 @@ export class InputOrdering {
       this.setArmed(false, Boolean(owner?.view.hasFocus), true);
       return;
     }
+    const retry = this.current?.id === previous && this.current?.transitioned === true;
     this.cancel();
-    this.prepared = { id, owner };
+    this.prepared = { id, owner, retry };
     void this.bridge.prepare(id).catch(() => {
       if (this.prepared?.id === id) this.prepared = null;
     });
@@ -171,27 +173,37 @@ export class InputOrdering {
       return;
     }
     const nav: Navigation = {
-      ...prepared,
+      id: prepared.id,
+      owner: prepared.owner,
       transitioned: false,
       attempted: false,
       finished: new Set(),
     };
     this.current = nav;
-    // The observer runs synchronously when the caret actually changes syntax
-    // class. If it did not, this is ordinary navigation with no switch requested.
+    // Same-context moves are deduplicated. Only retry a switch still pending
+    // at the native gate, after the new caret position has been observed.
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.isCurrent(nav) && !nav.transitioned) this.complete(nav);
+      if (!this.isCurrent(nav) || nav.transitioned) return;
+      if (!prepared.retry) return this.complete(nav);
+      nav.transitioned = true;
+      this.requeue(nav.id);
     }, 0);
   }
 
   async post(events: WorkbenchEvent[], navigation?: string): Promise<void> {
     const nav = this.current;
-    if (!navigation || !nav || nav.id !== navigation || !this.isCurrent(nav)) {
+    if (!navigation) {
       await pluginsBackend().postEvents(events);
       return;
     }
-    const expected = this.bridge.post(events, navigation).then((ids) => new Set(ids));
+    // A delayed sample must never produce an unscoped input command.
+    const admission = this.bridge.post(events, navigation);
+    if (!nav || nav.id !== navigation || !this.isCurrent(nav)) {
+      await admission;
+      return;
+    }
+    const expected = admission.then((ids) => new Set(ids));
     nav.expected = expected;
     try {
       await expected;
@@ -254,7 +266,9 @@ const bridge: Bridge = {
   complete: (navigation) => callDesktop("input_ordering_complete", { navigation }),
 };
 
-export function startInputOrdering(): { ordering: InputOrdering; dispose(): void } | undefined {
+export function startInputOrdering(
+  requeue: (id: string) => void,
+): { ordering: InputOrdering; dispose(): void } | undefined {
   if (!isTauri() || guessOs() !== "macos" || isRemoteWindow()) return;
   const focused = (sample: FocusedEditorContext) => {
     const { project, opening, openingPath } = useProject.getState();
@@ -268,9 +282,9 @@ export function startInputOrdering(): { ordering: InputOrdering; dispose(): void
       getContext().vimMode !== true,
     );
   };
-  const ordering = new InputOrdering(bridge, focused);
-  const host = window as Window & { __openideaPrepareInputNavigation?: (navigation: string) => void };
-  const prepare = (navigation: string) => ordering.prepare(navigation);
+  const ordering = new InputOrdering(bridge, focused, requeue);
+  const host = window as Window & { __openideaPrepareInputNavigation?: (navigation: string, previous: string) => void };
+  const prepare = (navigation: string, previous: string) => ordering.prepare(navigation, previous);
   const arrow = (event: KeyboardEvent) => ordering.arrow(event);
   host.__openideaPrepareInputNavigation = prepare;
   window.addEventListener("keydown", arrow, true);

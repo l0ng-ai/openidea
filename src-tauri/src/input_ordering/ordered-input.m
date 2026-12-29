@@ -5,7 +5,7 @@
 // Locally ordered original events. No global monitors, text logging or synthesis.
 @implementation OIInputGate {
     __weak NSView *editor;
-    void (^navigationStarted)(NSUInteger, NSEvent *);
+    void (^navigationStarted)(NSUInteger, NSUInteger);
     __weak NSResponder *responder;
     NSMutableArray<NSEvent *> *pending;
     NSEvent *navigationEvent;
@@ -17,7 +17,7 @@
     __weak NSTextInputContext *origin;
     NSTimeInterval deadline;
 }
-- (instancetype)initWithNavigation:(void (^)(NSUInteger, NSEvent *))begin {
+- (instancetype)initWithNavigation:(void (^)(NSUInteger, NSUInteger))begin {
     if ((self = [super init])) navigationStarted = [begin copy];
     return self;
 }
@@ -119,6 +119,9 @@
             if (navigationEvent) [self finish:YES];
             return event;
         }
+        // Only a live, unsatisfied switch can follow a second move in the same context.
+        NSUInteger previous = !navigationEvent && initialSource && !selectedSource && self.initialSourceIsCurrent
+            ? generation : 0;
         [self finish:YES];
         NSTextInputContext *context = NSTextInputContext.currentInputContext;
         if (!context || !OIPlainNavigation(event.keyCode, event.modifierFlags, event.isARepeat, context.client.hasMarkedText)) return event;
@@ -134,7 +137,7 @@
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
             [self expire:current];
         });
-        navigationStarted(current, event);
+        navigationStarted(current, previous);
         return nil;
     }
     // Shortcuts, editing commands and function keys must not overtake typing.

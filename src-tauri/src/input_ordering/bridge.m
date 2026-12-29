@@ -24,9 +24,8 @@ void OIInputOrderingArm(void *raw, bool active, bool deliver) {
     if (!NSApp.active || !window || window != NSApp.keyWindow ||
         ![responder isKindOfClass:NSView.class] || ![(NSView *)responder isDescendantOf:view]) return;
     if (!gate) {
-        gate = [[OIInputGate alloc] initWithNavigation:^(NSUInteger navigation, NSEvent *event) {
-            (void)event;
-            NSString *script = [NSString stringWithFormat:@"window.__openideaPrepareInputNavigation?.('%lu')", (unsigned long)navigation];
+        gate = [[OIInputGate alloc] initWithNavigation:^(NSUInteger navigation, NSUInteger previous) {
+            NSString *script = [NSString stringWithFormat:@"window.__openideaPrepareInputNavigation?.('%lu','%lu')", (unsigned long)navigation, (unsigned long)previous];
             [armedView evaluateJavaScript:script completionHandler:nil];
         }];
         [gate start];

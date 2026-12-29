@@ -40,9 +40,9 @@ static void prime(ExpiryGate *gate, NSView *owner, NSUInteger navigation) {
 }
 
 static void expiryRegression(NSView *owner) {
-    ExpiryGate *gate = [[ExpiryGate alloc] initWithNavigation:^(NSUInteger navigation, NSEvent *event) {
+    ExpiryGate *gate = [[ExpiryGate alloc] initWithNavigation:^(NSUInteger navigation, NSUInteger previous) {
         (void)navigation;
-        (void)event;
+        (void)previous;
     }];
     prime(gate, owner, 9);
     [gate setValue:@(NSProcessInfo.processInfo.systemUptime + 1) forKey:@"deadline"];
@@ -82,9 +82,9 @@ static void expiryRegression(NSView *owner) {
 
 int main(void) {
     @autoreleasepool {
-        RecordingGate *gate = [[RecordingGate alloc] initWithNavigation:^(NSUInteger generation, NSEvent *event) {
+        RecordingGate *gate = [[RecordingGate alloc] initWithNavigation:^(NSUInteger generation, NSUInteger previous) {
             (void)generation;
-            (void)event;
+            (void)previous;
         }];
         NSView *owner = [[NSView alloc] initWithFrame:NSZeroRect];
         NSView *other = [[NSView alloc] initWithFrame:NSZeroRect];
