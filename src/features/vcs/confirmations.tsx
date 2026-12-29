@@ -86,12 +86,23 @@ async function confirmFiles(
   return { ok: r.button === "ok", remember: r.checked };
 }
 
+/**
+ * Files deleted in the IDE are scheduled for deletion in a Subversion working copy before anyone is
+ * asked. The user keeps them there: take the schedule back, which leaves them missing on disk.
+ */
+async function keepInSubversion(files: readonly string[]): Promise<void> {
+  const { roots, kinds } = useVcs.getState();
+  const svn = files.filter((p) => kinds[rootOf(p, roots) ?? ""] === "subversion");
+  if (svn.length) await call(commands.vcsUnstage(svn));
+}
+
 async function handle(op: FileOperation, metadata: ReturnType<typeof createUnityMetadataStaging>) {
   const vcs = useVcs.getState();
   if (!vcs.available || !vcs.root || !isTauri()) return;
   const conf = workflowSettings().vcs.confirmation;
   const mode = op.kind === "created" ? conf.onCreate : conf.onDelete;
-  if (mode === "never") return;
+  const never = mode === "never";
+  if (never && (op.kind === "created" || !Object.values(vcs.kinds).includes("subversion"))) return;
   const paths = op.paths
     .map((p) => stripSlash(ipcPath(p)))
     .filter((p) => rootOf(p, vcs.roots) || isSameOrInside(p, vcs.root!));
@@ -101,6 +112,7 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
   if (!addition.current()) return;
   const files = matching(paths, op.kind === "created" ? "untracked" : "deleted");
   if (!files.length) return;
+  if (never) return keepInSubversion(files);
   const confirmed = addition.include(files);
   const { roots, kinds } = useVcs.getState();
   const system = vcsNameOf(confirmed, roots, kinds);
@@ -112,11 +124,7 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
       await rememberSetting(key, ok ? "silently" : "never");
     }
     if (!ok) {
-      // SVN schedules a disk deletion before this confirmation is shown. Undo only that
-      // schedule on cancel; leave the file missing so it remains an external `!` change.
-      if (op.kind === "deleted" && system === "SVN") {
-        await call(commands.vcsUnstage(confirmed));
-      }
+      if (op.kind === "deleted") await keepInSubversion(confirmed);
       return;
     }
   }

@@ -224,6 +224,26 @@ describe("SVN deleted-file confirmation", () => {
     expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith([path]);
     expect(mocks.stage).not.toHaveBeenCalled();
   });
+
+  it("unstages the deletion without asking when deleted files are never removed", async () => {
+    useVcs.setState({ kinds: { "/p": "subversion" } });
+    publish(file("/p/Old.java", null, "deleted"));
+    mocks.onDelete = "never";
+    notifyFileOperation({ kind: "deleted", paths: ["/p/Old.java"] });
+    await settle();
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith(["/p/Old.java"]);
+  });
+
+  it("leaves a Git deletion alone when it is cancelled", async () => {
+    useVcs.setState({ kinds: { "/p": "git" } });
+    publish(file("/p/Old.java", null, "deleted"));
+    mocks.onDelete = "ask";
+    mocks.ask.mockResolvedValue({ button: "cancel", checked: false });
+    notifyFileOperation({ kind: "deleted", paths: ["/p/Old.java"] });
+    await settle();
+    expect(mocks.unstage).not.toHaveBeenCalled();
+  });
 });
 
 describe("Unity new-file Git confirmations", () => {
