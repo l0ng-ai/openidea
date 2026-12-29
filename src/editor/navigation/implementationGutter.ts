@@ -1012,8 +1012,7 @@ class MarkersPlugin {
       // Other documents' markers may depend on this one.
       changes++;
       const ctx = docOf(u.view);
-      if (ctx?.language === "python")
-        invalidatePythonImports(ctx.path, u.startState.doc.toString().split("\n"), u.state.doc.toString().split("\n"));
+      if (ctx?.language === "python") invalidatePythonImports(ctx.path, u.startState.doc, u.state.doc);
       // A running pass stops before its next request instead of waiting for the debounce.
       this.generation++;
       this.cancelRequest();

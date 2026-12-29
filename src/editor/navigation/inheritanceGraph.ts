@@ -7,6 +7,7 @@
  * dependency project's classes would be invisible anyway. The IDE index knows every
  * `class X(Base)` of every content root, which is the whole answer this needs.
  */
+import type { Text } from "@codemirror/state";
 import { commands, type ClassInheritance, type Location, type OutlineItem } from "@/platform/ipc";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
@@ -192,6 +193,15 @@ export function importBindings(lines: readonly string[]): Map<string, ImportBind
     }
   }
   return out;
+}
+
+/** By document text: each keystroke compares with the text the one before it left. */
+const textBindings = new WeakMap<Text, Map<string, ImportBinding>>();
+
+function textImportBindings(text: Text): Map<string, ImportBinding> {
+  let bindings = textBindings.get(text);
+  if (!bindings) textBindings.set(text, (bindings = importBindings([...text.iterLines()])));
+  return bindings;
 }
 
 function sameImportBindings(before: Map<string, ImportBinding>, after: Map<string, ImportBinding>): boolean {
@@ -463,10 +473,10 @@ export function projectPythonIndex(): Promise<PythonIndex> {
 }
 
 /** An open buffer's imports can change before the saved declarations refresh the index. */
-export function invalidatePythonImports(path: string, before?: readonly string[], after?: readonly string[]) {
+export function invalidatePythonImports(path: string, before?: Text, after?: Text) {
   if (!indexCache) return;
-  // Comment and whitespace edits leave the from-import bindings alone: keep the subclass maps.
-  if (before && after && sameImportBindings(importBindings(before), importBindings(after))) return;
+  // The index keeps nothing else of a file's text, so other edits leave the subclass maps alone.
+  if (before && after && sameImportBindings(textImportBindings(before), textImportBindings(after))) return;
   void indexCache.pending.then(
     ({ index }) => index.invalidateImports(path),
     () => {},

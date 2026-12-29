@@ -295,7 +295,7 @@ it("keeps subclass caches when an unsaved edit does not change imports", async (
   expect(readFiles).toHaveBeenCalledTimes(1);
 
   const after = ["from first import (", "    Base,", ")", "class Child(Base):", "    pass  # note"];
-  invalidatePythonImports(child.path, before, after);
+  invalidatePythonImports(child.path, Text.of(before), Text.of(after));
   expect(await projectPythonIndex()).toBe(project);
   expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
   expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
@@ -317,7 +317,7 @@ it("clears subclass caches when an unsaved edit changes imports", async () => {
 
   const after = ["from second import Base", "class Child(Base):"];
   readFiles.mockResolvedValue(new Map([[child.path, after]]));
-  invalidatePythonImports(child.path, before, after);
+  invalidatePythonImports(child.path, Text.of(before), Text.of(after));
   expect(await projectPythonIndex()).toBe(project);
   expect((await index.subclassesIn(first.path)).size).toBe(0);
   expect((await index.subclassesIn(second.path)).get(declarationKey(second))).toEqual([child]);
