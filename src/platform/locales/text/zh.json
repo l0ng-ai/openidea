@@ -3255,6 +3255,7 @@
   "Could not load earlier commits": "无法加载更早的提交",
   "Could not load ignored files": "无法加载已忽略文件",
   "Could not load issue": "无法加载议题",
+  "Could not load this view": "无法加载此视图",
   "Could not load package information from PyPI.": "无法从 PyPI 加载软件包信息。",
   "Could not load providers.": "无法加载模型提供商。",
   "Could not load the direnv environment": "无法加载 direnv 环境",
