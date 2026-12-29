@@ -20,6 +20,7 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
+import { pythonRawStringIntentions } from "./rawString";
 import { pythonCopyStringIntentions } from "./copyString";
 import { pythonTripleQuotedIntentions } from "./tripleQuoted";
 import { pythonCollectionIntentions } from "./collections";
@@ -91,6 +92,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
+      ...pythonRawStringIntentions(view),
       ...pythonCopyStringIntentions(view),
       ...pythonTripleQuotedIntentions(view),
       ...pythonCollectionIntentions(view),

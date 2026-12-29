@@ -121,7 +121,6 @@ export function kindLabel(kind: string): string {
 }
 
 export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: string }): string {
-  if (config.isTest) return "check";
   switch (config.kind) {
     case "compound":
       return "gutter-run-all";
@@ -144,11 +143,15 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
       return "file-gradle";
     case "maven":
       return "file-maven";
+    case "make":
+      return "file-makefile";
+    case "cmake":
+      return "file-cmake";
     case "dotnet":
     case "dotnet-test":
       return "file-csharp";
     case "go":
-      return "file-go";
+      return config.isTest ? "go-test" : "file-go";
     case "rebar3":
     case "escript":
       return "file-erlang";
@@ -157,7 +160,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
     case "node":
       return "file-js";
     case "application":
-      return "class";
+      return config.isTest ? "jvm-test" : "class";
     case "java-file":
       return "file-java";
     case "rustc":
@@ -179,6 +182,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
       return "file-r";
     case "swift":
     case "swiftpm":
+    case "xcode-test":
       return "file-swift";
     case "dart":
       return "file-dart";
@@ -209,7 +213,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
     case "dart-command":
       return "file-dart";
     default:
-      return matchingType(config)?.icon ?? "terminal";
+      return matchingType(config)?.icon ?? (config.isTest ? "jvm-test" : "terminal");
   }
 }
 

@@ -5,7 +5,7 @@
  * assigned values and bracketed values are left alone.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
 import { topLevelBindings } from "@/editor/lsp/semantic/python/imports";
 import { projectModels } from "./models";
@@ -78,6 +78,10 @@ interface MetaLocation {
 const IDENTIFIER_PATH = /^(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*$/;
 const MODEL_FILES = /(?:^|\/)models(?:\/[^/]+)*\.py$/;
 const CLASS_HEADER = /^class\s+([A-Za-z_]\w*)\b/;
+const WORD_LINE = /^[ \t]*([A-Za-z_]\w*)?$/;
+const META_HEADER = /^\s*class\s+Meta\b/;
+const BLOCK_HEADER =
+  /^(?:class|def|async\s+(?:def|for|with)|if|elif|else|for|while|try|except|finally|with|match|case)\b/;
 const NON_MODEL_BASES = new Set([
   "object",
   "str",
@@ -334,7 +338,7 @@ function metaLocation(text: string, offset: number, path: string): MetaLocation 
   if (offset < 0 || offset > text.length) return null;
   const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
   const prefix = text.slice(lineStart, offset);
-  const wordAt = /^[ \t]*([A-Za-z_]\w*)?$/.exec(prefix);
+  const wordAt = WORD_LINE.exec(prefix);
   if (!wordAt) return null;
   const { code, bare, inString } = masks(text.slice(0, offset));
   if (inString) return null;
@@ -355,6 +359,68 @@ function metaLocation(text: string, offset: number, path: string): MetaLocation 
     imports,
     localModel: localModel(meta.parent, byName, imports, path),
   };
+}
+
+/** The triple-quoted string open at the end of `line`, from `open` at its start. */
+function tripleQuoteAfter(line: string, open: string): string {
+  let quote = open;
+  for (let i = 0; i < line.length; i++) {
+    if (quote) {
+      if (line[i] === "\\") i++;
+      else if (line.startsWith(quote, i)) {
+        quote = "";
+        i += 2;
+      }
+    } else {
+      const c = line[i]!;
+      if (c === "#") break;
+      if (c === '"' || c === "'") {
+        if (line.startsWith(c.repeat(3), i)) {
+          quote = c.repeat(3);
+          i += 2;
+        } else {
+          for (i++; i < line.length && line[i] !== c; i++) if (line[i] === "\\") i++;
+        }
+      }
+    }
+  }
+  return quote;
+}
+
+/**
+ * Whether `pos` can be a Meta option position: a bare word on a line inside a block whose enclosing
+ * header is `class Meta` (possibly a multi-line header). Walks the lines above the caret without
+ * copying the document; the full `metaLocation` check still decides after this gate.
+ */
+export function metaCandidateAt(doc: Text, pos: number): boolean {
+  if (pos < 0 || pos > doc.length) return false;
+  const line = doc.lineAt(pos);
+  const prefix = line.text.slice(0, pos - line.from);
+  if (!WORD_LINE.test(prefix)) return false;
+  const indent = leadingWhitespace(prefix);
+  if (indent === 0) return false;
+  // Walking upward, an unmatched triple quote on a line marks the end of a multi-line string above.
+  let quote = "";
+  for (let n = line.number - 1; n >= 1; n--) {
+    const text = doc.line(n).text;
+    const hasQuote = text.includes('"') || text.includes("'");
+    if (quote) {
+      if (hasQuote) quote = tripleQuoteAfter(text, quote);
+      continue;
+    }
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (leadingWhitespace(text) >= indent) {
+      if (hasQuote) quote = tripleQuoteAfter(text, "");
+      continue;
+    }
+    if (META_HEADER.test(text)) return true;
+    // Closing brackets, string content and continuation lines may be less indented than the
+    // caret line without closing the block; only a new compound statement does.
+    if (BLOCK_HEADER.test(trimmed) && /:\s*(?:#.*)?$/.test(trimmed)) return false;
+    if (hasQuote) quote = tripleQuoteAfter(text, "");
+  }
+  return false;
 }
 
 function projectBaseNames(location: MetaLocation): string[] {
@@ -382,6 +448,7 @@ export function metaAt(
 
 async function completeMeta(ctx: CompletionContext, path: string): Promise<CompletionResult | null> {
   if (ctx.aborted) return null;
+  if (!metaCandidateAt(ctx.state.doc, ctx.pos)) return null;
   const location = metaLocation(ctx.state.doc.toString(), ctx.pos, path);
   if (!location) return null;
   if (!location.localModel) {

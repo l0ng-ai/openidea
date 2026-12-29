@@ -64,7 +64,15 @@ import { projectFolder, relativePath, useProject } from "@/platform/project";
 export type { PathKind } from "@/platform/copyPath";
 
 /** Nodes that may be renamed, moved or deleted (not roots, groups, library sources or unavailable paths). */
-const mutable = (n: ProjectNode) => !n.root && !n.placeholder && !n.readOnly && !isUnavailablePath(n.path);
+const mutable = (n: ProjectNode) =>
+  !n.root &&
+  !n.placeholder &&
+  !n.group &&
+  !n.virtualFolder &&
+  !n.member &&
+  !n.readOnly &&
+  !isReadOnlyPath(n.path) &&
+  !isUnavailablePath(n.path);
 
 const get = () => useProjectTree.getState();
 const caseInsensitiveOs = (os: string) => os === "windows" || os === "macos";
@@ -271,11 +279,16 @@ export function openMoveDialog(nodes: ProjectNode[] = selectedNodes(), target?: 
 
 /** Copy… (F5): IDEA's Copy dialog for the selection, into the folder it is in. */
 export function openCopyDialog(nodes: ProjectNode[] = selectedNodes(), options: { forceOpenInEditor?: boolean } = {}) {
-  const copyable = nodes.filter((n) => !n.root && !n.group && !isUnavailablePath(n.path));
+  const copyable = nodes.filter(
+    (n) => !n.root && !n.group && !n.placeholder && !n.virtualFolder && !n.member && !isUnavailablePath(n.path),
+  );
   const paths = topLevelPaths(copyable);
   if (!paths.length) return;
   const single = paths.length === 1 && copyable.some((n) => n.path === paths[0] && n.dir);
-  openCopyDialogFor(paths, parentOf(paths[0]!), single, options);
+  const parent = parentOf(paths[0]!);
+  const fallback = get().root;
+  const target = isReadOnlyPath(parent) && fallback && !isReadOnlyPath(fallback) ? fallback : parent;
+  openCopyDialogFor(paths, target, single, options);
 }
 
 function openMoveDialogFor(paths: string[], target?: string, dir?: boolean, done?: () => void) {
@@ -988,6 +1001,7 @@ export async function transfer(
   name?: string,
   source: "project" | "local" | "clipboard" = "project",
 ): Promise<string | boolean> {
+  if (isReadOnlyPath(target)) return false;
   paths = assetPaths(paths);
   if (mode === "move") return moveInto(paths, target);
   const { root } = get();
@@ -1114,7 +1128,9 @@ export async function transfer(
  * the options last used in the Move dialog). Refuses to overwrite.
  */
 async function moveInto(paths: string[], target: string): Promise<boolean> {
-  paths = assetPaths(paths);
+  if (isReadOnlyPath(target)) return false;
+  paths = assetPaths(paths).filter((p) => !isReadOnlyPath(p));
+  if (!paths.length) return false;
   await loadDir(target);
   const caseInsensitive = caseInsensitiveOs(hostOs());
   const taken = new Set(siblingsOf(target).map((n) => (caseInsensitive ? n.toLowerCase() : n)));
@@ -1143,7 +1159,17 @@ export async function dropPaths(paths: string[], target: string, copy: boolean) 
   const movable = topLevelPaths(
     paths
       .map((p) => currentModel().byKey.get(currentModel().keyOfPath.get(p) ?? p))
-      .filter((n): n is ProjectNode => !!n && !isUnavailablePath(n.path) && (copy || !n.readOnly)),
+      .filter(
+        (n): n is ProjectNode =>
+          !!n &&
+          !n.root &&
+          !n.group &&
+          !n.placeholder &&
+          !n.virtualFolder &&
+          !n.member &&
+          !isUnavailablePath(n.path) &&
+          (copy || (!n.readOnly && !isReadOnlyPath(n.path))),
+      ),
   ).filter((p) => copy || parentOf(p) !== target);
   if (!movable.length) return;
   // IDEA opens the Move refactoring dialog for drops inside the project.
@@ -1305,7 +1331,7 @@ export function delegate(id: string, arg: unknown): boolean {
  * a directory or several nodes open the Reformat Code dialog. False when nothing applies.
  */
 export function reformatNodes(nodes: readonly ProjectNode[]): boolean {
-  const targets = nodes.filter((n) => !n.group && !n.readOnly && !isUnavailablePath(n.path));
+  const targets = nodes.filter((n) => !n.group && !n.readOnly && !isReadOnlyPath(n.path) && !isUnavailablePath(n.path));
   if (!targets.length) return false;
   if (targets.length === 1 && !targets[0]!.dir) return delegate("code.reformatFile", { path: targets[0]!.path });
   return delegate("code.reformatFiles", {

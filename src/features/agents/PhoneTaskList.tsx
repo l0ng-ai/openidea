@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
@@ -134,6 +134,11 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
   const [menu, setMenu] = useState<ActionTarget | null>(null);
   const [swipedId, setSwipedId] = useState<string | null>(null);
+  const closeSwipe = useCallback(() => setSwipedId(null), []);
+  const showActions = useCallback((id: string, opener: HTMLElement) => {
+    setSwipedId(null);
+    setMenu({ id, opener });
+  }, []);
   const listRef = useRef<HTMLDivElement>(null);
   const swipedIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -327,7 +332,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
               <span className={styles.count}>{section.tasks.length}</span>
             </>
           );
-          const rows = section.tasks.flatMap((task) => {
+          const rows = (folded ? [] : section.tasks).flatMap((task) => {
             const members = matches || pendingOnly ? undefined : swarmMembers.byCoordinator.get(task.id);
             const open =
               !!members &&
@@ -351,24 +356,9 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
                       : undefined
                   }
                   onSelect={onSelect}
-                  actions={
-                    picker
-                      ? undefined
-                      : (opener) => {
-                          setSwipedId(null);
-                          setMenu({ id: row.id, opener });
-                        }
-                  }
+                  actions={picker ? undefined : showActions}
                   swiped={!picker && swipedId === row.id}
-                  onCloseSwipe={() => setSwipedId(null)}
-                  onArchive={
-                    !picker && canArchive(tasks.get(row.id) ?? row)
-                      ? () => {
-                          setSwipedId(null);
-                          void archiveTask(row.id);
-                        }
-                      : undefined
-                  }
+                  onCloseSwipe={closeSwipe}
                 />
               );
             });
@@ -406,7 +396,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   );
 }
 
-function TaskRow({
+const TaskRow = memo(function TaskRow({
   task,
   head,
   unread,
@@ -420,7 +410,6 @@ function TaskRow({
   actions,
   swiped,
   onCloseSwipe,
-  onArchive,
 }: {
   task: AgentTask & TaskListState;
   head: string | null;
@@ -432,10 +421,9 @@ function TaskRow({
   member: boolean;
   team?: { count: number; expanded: boolean; toggle: () => void };
   onSelect: ListProps["onSelect"];
-  actions?: (opener: HTMLElement) => void;
+  actions?: (id: string, opener: HTMLElement) => void;
   swiped: boolean;
   onCloseSwipe: () => void;
-  onArchive?: () => void;
 }) {
   const tx = useTx();
   const workspace = useActiveWorkspace((s) => s.current);
@@ -468,14 +456,17 @@ function TaskRow({
   const showDetail = details.length > 0 || branchLabel !== null;
   return (
     <li className={clsx(styles.line, member && styles.member, swiped && styles.swiped)} data-agent-task-row={task.id}>
-      {onArchive && (
+      {actions && canArchive(task) && (
         <button
           type="button"
           data-swipe-action=""
           className={styles.swipeArchive}
           aria-label={tx("Archive")}
           tabIndex={swiped ? 0 : -1}
-          onClick={onArchive}
+          onClick={() => {
+            onCloseSwipe();
+            void archiveTask(task.id);
+          }}
         >
           <Icon name="archive" size={16} />
           <span>
@@ -510,7 +501,7 @@ function TaskRow({
             actions &&
             ((e) => {
               e.preventDefault();
-              actions(e.currentTarget);
+              actions(task.id, e.currentTarget);
             })
           }
         >
@@ -575,4 +566,4 @@ function TaskRow({
       </div>
     </li>
   );
-}
+});

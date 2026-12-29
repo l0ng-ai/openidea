@@ -89,7 +89,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 - 项目包含 `hatch.toml` 或在 `pyproject.toml` 中定义了 `[tool.hatch]` 表时，可以选择 **Hatch 环境**。选定环境后，IDE 会在项目中执行 `hatch env create <环境>`。Hatch 需要在 `PATH` 上，基础解释器通过 `HATCH_PYTHON` 传入。Hatch 会复用已有环境。如果环境与基础解释器的 Python 版本不同，对话框会提示。要重新创建环境，请先用 `hatch env remove <环境>` 删除它。解释器列表将 `default` 环境显示为 `Hatch: <项目>`，其他环境显示为 `Hatch: <项目>:<环境>`，包括 `hatch env find` 返回的自定义路径中的环境。
 - **Conda 环境**：执行 `conda create -n <名称>`，环境建在 conda 的 envs 目录中，Python 版本为所选版本。
 
-也可以直接选择已有的解释器或环境目录。新解释器会成为项目解释器。
+也可以直接选择已有的解释器，或浏览选择 Python 可执行文件或虚拟环境文件夹。新解释器会成为项目解释器。
 
 ### 软件包
 
@@ -142,6 +142,8 @@ Python 的实时模板包括 `main`、`def`、`class`、`ifmain`、`with`、`try
 
 将光标放在赋值或 `return` 中的 `a if c else b` 上，`⌥⏎` / `Alt+Enter` 会提供 **将条件表达式转换为 if/else 语句**：`x = a if c else b` 会变成包含 `x = a` 的 `if c:` 和包含 `x = b` 的 `else:`。`x: int = …` 的类型只在 `if` 上方声明一次。只有当条件表达式就是整个值，并且语句所在行除注释外没有其他内容时，才会提供该操作。条件表达式各部分之间有注释时不提供。
 
+反向操作：将光标放在简单的 `if`/`else` 语句中，`⌥⏎` / `Alt+Enter` 会提供 **将 'if' 语句替换为条件表达式**：包含 `x = a` 的 `if c:` 和包含 `x = b` 的 `else:` 会变为 `x = a if c else b`，`return a` / `return b` 会变为 `return a if c else b`。目标上的类型注解会保留，例如 `x: int = a if c else b`。两个分支都必须恰好包含一条语句，并且都是对同一目标（`x`、`self.x`、`d[k]`）的简单赋值，或者都是 `return` 语句。最后一个分支语句后的注释会保留在结果末尾；其他任何注释、内联分支、`elif`、缺少 `else` 或分支不匹配都不会提供该操作。需要括号的操作数（如嵌套条件表达式、lambda 或海象表达式）会自动加上括号。
+
 ### 快速文档中的导入语句
 
 对于模块中的函数、类或变量，悬停时以及 **快速文档**（`F1` / `Ctrl+Q`）显示的文档末尾会给出导入它的语句，例如 `from shop.pricing import total`，并提供 **复制导入语句** 按钮。模块取当前文件导入该符号时所用的模块，否则取声明它的项目模块。方法、局部名称和模块本身不显示这一行。
@@ -192,6 +194,10 @@ Python 的实时模板包括 `main`、`def`、`class`、`ifmain`、`with`、`try
 
 将光标放在字符串字面量内部，按 `⌥⏎` / `Alt+Enter` 会提供 **将字符串字面量内容复制到剪贴板**。它会复制字符串的值：`\n`、`\t`、`\xHH`、`\uXXXX` 和八进制等转义序列会被解码，原始字符串保留反斜杠。支持三引号、bytes 和隐式拼接的字面量，拼接的各部分会合并为一个字符串复制。在 f-string 中，每个 `{...}` 替换字段变为 `?`，双花括号变为单花括号。该操作在只读文件中也可用，且不会修改文档。
 
+### 原始字符串与普通字符串
+
+将光标放在单个字符串字面量中，按 `⌥⏎` / `Alt+Enter` 可在包含反斜杠的普通字符串、bytes 或 f-string 字面量上选择**转换为原始字符串字面量**，前提是转换后值不变：每个反斜杠都必须是 `\\` 转义的开头（`"C:\\Users\\me"` 变为 `r"C:\Users\me"`，`b"a\\b"` 变为 `rb"a\b"`，`f"a\\b {x}"` 变为 `rf"a\b {x}"`）。包含 `\n`、`\t`、`\"`、`\x41` 等其他转义、转换后会以奇数个反斜杠结尾、不含反斜杠、带 `u` 前缀或已经是原始字符串的字面量不提供该操作。对于原始字面量，**转换为普通字符串字面量**会去掉 `r` 前缀并将每个反斜杠写成双反斜杠（`r"\d+"` 变为 `"\\d+"`，`r'C:\Users'` 变为 `'C:\\Users'`），并让原始字面量中被转义的引号保持转义。两个操作都保留引号样式和其他前缀字母；隐式拼接、模板字符串、替换字段中含有反斜杠的 f-string、光标不在字面量内、存在选区或文档只读时不提供。
+
 ### 类型注释
 
 光标位于以类型注释结尾的赋值语句上时，`⌥⏎` / `Alt+Enter` 提供**转换为变量注解**：`x = []  # type: List[int]` 变为 `x: List[int] = []`。类型之后的注释（如 `# type: ignore`）会保留。Python 会对模块变量和类变量的注解求值，因此可能求值失败的类型会加上引号，例如用到了此处尚未定义的名称、仅在 `if TYPE_CHECKING:` 下导入的名称，或 `int | None` 这类比项目允许的最低 Python 版本（`requires-python`，或 Poetry 项目的 `python` 约束）更新的语法。以下情况不提供该操作：有多个目标（`a, b = …` 或 `a = b = …`）、名称声明为 `global`，或注解会给类增加字段（`NamedTuple`、`msgspec.Struct`，或带装饰器的类，如 dataclass）。
@@ -218,9 +224,9 @@ Python 的实时模板包括 `main`、`def`、`class`、`ifmain`、`with`、`try
 
 将光标放在 `from … import` 语句上，按 `⌥⏎` / `Alt+Enter` 会提供**将相对导入转换为绝对导入**和**将绝对导入转换为相对导入**。在 `one/two/test.py` 中，`from .three import foo` 会变为 `from one.two.three import foo`，反之亦然；在包的 `__init__.py` 中，`from .lib import foo` 会变为 `from pkg.lib import foo`，反之亦然。该操作使用文件在项目中的 Python 模块名，不会检查目标模块是否存在。只有模块路径会改变：导入的名称、别名、括号、注释和格式均保持原样。以下情况不提供该操作：普通 `import` 语句、`from __future__` 导入、没有可导入模块名或位于顶层而不属于任何包的文件、首段不是该文件所属包的绝对导入（例如标准库或第三方导入）、超出顶层包的相对导入、不需要点号的自导入，以及模块路径中包含空白或换行的语句。
 
-### 列表推导式
+### 推导式
 
-将光标放在作为赋值语句整个值的列表推导式中，按 `⌥⏎` / `Alt+Enter` 会提供 **将列表推导式转换为 for 循环**：`result = [x * 2 for x in items if x > 0]` 变为 `result = []`，并在其下依次嵌套 `for x in items:` 和 `if x > 0:`，最内层为 `result.append(x * 2)`。多个 `for` 和 `if` 子句按书写顺序嵌套。目标、可迭代对象、条件和元素都保持原样，语句末尾的注释保留在 `result = []` 这一行。以下情况不提供该操作：集合、字典或生成器推导式，元组或链式赋值（`a, b = …`、`a = b = …`），带类型注解的赋值，推导式只是值的一部分，推导式内部含注释，以及 `async for`。
+将光标放在作为赋值语句整个值的列表、集合或字典推导式中，按 `⌥⏎` / `Alt+Enter` 会提供 **将列表推导式转换为 for 循环**、**将集合推导式转换为 for 循环** 或 **将字典推导式转换为 for 循环**：`result = [x * 2 for x in items if x > 0]` 变为 `result = []`，并在其下依次嵌套 `for x in items:` 和 `if x > 0:`，最内层为 `result.append(x * 2)`；`result = {x for x in items if x > 0}` 变为 `result = set()`，并在其下依次嵌套 `for x in items:` 和 `if x > 0:`，最内层为 `result.add(x)`；`result = {k: v for k, v in items}` 变为 `result = {}`，其下为 `for k, v in items:`，最内层为 `result[k] = v`。多个 `for` 和 `if` 子句按书写顺序嵌套。目标、可迭代对象、条件、元素以及字典的键和值都保持原样，语句末尾的注释保留在 `result = …` 这一行。以下情况不提供该操作：生成器推导式，元组或链式赋值（`a, b = …`、`a = b = …`），带类型注解的赋值，推导式只是值的一部分，推导式内部含注释，以及 `async for`。
 
 反方向，将光标放在紧接在集合创建语句之后、用于填充该集合的 `for` 循环中时，按 `⌥⏎` / `Alt+Enter` 会提供 **转换为列表推导式**、**转换为集合推导式** 或 **转换为字典推导式**：`result = []` 后跟 `for x in items:` 和 `result.append(x * 2)` 会变为 `result = [x * 2 for x in items]`；`result = set()` 与 `result.add(x)` 变为 `result = {x for x in items}`；`result = {}` 与 `result[k] = v` 变为 `result = {k: v for k, v in pairs}`。嵌套的 `for` 循环和 `if` 过滤条件会按原顺序成为更多子句。以下情况不提供该操作：循环变量在循环之后仍被使用，循环读取了该集合，循环体包含其他语句、注释或 `break`、`continue`、`return` 以及除集合更新之外的赋值，循环包含 `else` 或为 `async`，集合带类型注解或不是紧邻循环上方创建的，任意操作数跨越多行，或循环直接位于类体中。
 
@@ -401,7 +407,7 @@ Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh
 
 工具栏包含 **重启控制台**（启动新的解释器并清空输出，变量随之丢失）、**停止控制台**（结束进程；已停止时禁用——之后的命令会启动新的解释器，保留已有输出）、**清除**（只清空输出，解释器和变量保留；在查找操作中为 **清空控制台**）和 **显示变量**（切换输出右侧的变量面板；默认显示并记住开关状态；查找操作中也有该项）。按钮旁边的文字显示解释器，例如 `Python 3.12.1 (IPython 8.20.0)`，设置好 Django 或 Flask 时还会加上对应的版本。
 
-在输出下方的输入框中输入代码，按 `Enter` 运行；`Shift+Enter` 换行。没有代码在运行时，光标位于输入框第一行或最后一行时可用 `↑` / `↓` 调出之前的命令；保留最近 200 条命令，连续重复的同一条命令只记一条。在输入框中按 `Tab` 或 `Ctrl+Space` 可补全控制台当前命名空间中的名称和属性：`↑` / `↓` 选择条目，`Enter` 或 `Tab` 插入，`Esc` 关闭列表。每条命令都以 `>>>` 和 `...` 提示符回显，输出保留 ANSI 颜色，错误输出为红色，进程结束时显示退出码。代码运行时，同一个输入框用来回答它的 `input()` 提示：按 `Enter` 把该行发送给正在运行的程序。代码运行期间用 **在 Python 控制台中执行选中内容** 提交的命令会排队，等当前命令结束后再运行。单击输出中的文件路径或 `File "…", line N` 链接会在编辑器中打开对应文件并定位到该行，单击 URL 会在浏览器中打开。
+在输出下方的输入框中输入代码，按 `Enter` 运行；`Shift+Enter` 换行。输入框会按当前编辑器主题的 Python 语法配色高亮显示。没有代码在运行时，光标位于输入框第一行或最后一行时可用 `↑` / `↓` 调出之前的命令；保留最近 200 条命令，连续重复的同一条命令只记一条。在输入框中按 `Tab` 或 `Ctrl+Space` 可补全控制台当前命名空间中的名称和属性：`↑` / `↓` 选择条目，`Enter` 或 `Tab` 插入，`Esc` 关闭列表。每条命令都以 `>>>` 和 `...` 提示符回显，输出保留 ANSI 颜色，错误输出为红色，进程结束时显示退出码。代码运行时，同一个输入框用来回答它的 `input()` 提示：按 `Enter` 把该行发送给正在运行的程序。代码运行期间用 **在 Python 控制台中执行选中内容** 提交的命令会排队，等当前命令结束后再运行。单击输出中的文件路径或 `File "…", line N` 链接会在编辑器中打开对应文件并定位到该行，单击 URL 会在浏览器中打开。
 
 解释器环境中装有 IPython 时，驱动用 IPython 运行代码，因此魔术命令和 `exit()` / `quit()` 都可用；没有 IPython 时使用带独立 `__main__` 的普通解释器，末尾表达式的值会像在 `>>>` 提示符下一样打印出来。`exit()` 和 `quit()` 会结束控制台进程。控制台中打开的 matplotlib 图形会显示在 **绘图** 工具窗口，详见[绘图](#绘图)。
 
@@ -421,7 +427,6 @@ Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh
 
 ### 控制台限制
 
-- 输入框是普通文本框：没有语法高亮。
 - 正在运行的命令无法中断：**停止控制台** 和 **重启控制台** 都会结束进程及其中的变量。
 - 命令历史按项目保存，重启 IDE 后仍可调出；输出和变量不保存。切换项目会停止控制台并清空它们。
 - 输出只保留最后 1,000,000 个字符。
@@ -447,13 +452,13 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。在模型的 `class Meta:`（或 `class Meta(Base.Meta):`）类体中，可设置的 Meta 选项（`ordering`、`db_table`、`constraints`、`indexes` 等）会补全并显示值类型；只读的 `label`/`label_lower` 和选项值不会补全。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包；`create(...)` 和 `update(...)` 的关键字参数也会补全同样的内容。在 `order_by`、`values`、`values_list`、`only`、`defer`、`distinct`、`select_related` 和 `prefetch_related` 的字符串参数中，会补全字段名和关联路径（`order_by("-created")` 在开头的 `-` 之后也会补全），其中 `select_related` 和 `prefetch_related` 只补全关联和关联路径。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。在模型的 `class Meta:`（或 `class Meta(Base.Meta):`）类体中，可设置的 Meta 选项（`ordering`、`db_table`、`constraints`、`indexes` 等）会补全并显示值类型；只读的 `label`/`label_lower` 和选项值不会补全。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
 
 ### Flask 和 FastAPI
 
 **Flask 服务器** 配置运行 `python -m flask run`，并设置所有 Flask 版本都能识别的 `FLASK_APP` 和 `FLASK_DEBUG`：**应用程序** 即 `FLASK_APP` 的值（模块或文件，可附带应用或工厂函数，如 `hello:create_app()`；留空时查找 `app.py` 或 `wsgi.py`），**调试模式** 设置 `FLASK_DEBUG=1`（自动重新加载和浏览器内调试器），**主机**、**端口** 和 **附加选项** 传给 `flask run`。**FastAPI** 配置运行 `python -m uvicorn <module:app>`，可设 **代码变更时重新加载**（`--reload`）、**主机**、**端口** 和其他 uvicorn 选项。两者都使用 Python 配置的解释器选择，并用 debugpy 调试；在 Flask 下 Jinja2 模板断点可用。
 
-在 Python 代码中，输入 `url_for("` 会补全项目的 Flask 端点名（`index`，或 `Blueprint("admin", __name__)` 蓝图路由的 `admin.index`），包括 `endpoint=` 覆盖和 `add_url_rule(...)`；对端点使用 **转到声明** 会打开对应视图的 `def` 或 `class`。
+在 Python 代码和 Jinja2 模板中，输入 `url_for("` 或 `url_for('` 会补全项目的 Flask 端点名（`index`，或 `Blueprint("admin", __name__)` 蓝图路由的 `admin.index`），包括 `endpoint=` 覆盖和 `add_url_rule(...)`；对端点使用 **转到声明** 会打开对应视图的 `def` 或 `class`。
 
 在调试器下，Flask 以 `--no-debugger` 运行，异常交给 debugpy 而不是浏览器内调试器。启用自动重新加载时，请求由子进程处理：**调试时自动附加到子进程**（默认开启，位于 **设置 › 构建、执行、部署 › Python 调试器**）开启时断点在子进程中生效；关闭时调试会去掉自动重新加载（`--no-reload`，不加 `--reload`）。
 
@@ -504,7 +509,7 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 如果上层最近的相关文件夹（声明 `django` 的文件夹、含 `package.json` 或 `.git` 的文件夹会终止向上查找）的 `pyproject.toml`、`requirements*.txt`、`Pipfile`、`setup.cfg` 或 `setup.py` 声明了 `flask`、`quart`、`fastapi`、`starlette` 或 `jinja2`，`templates` 文件夹下的 `.html` 文件也以 Jinja2 HTML 打开。Django 项目（有 `manage.py`）中它们仍是 Django 模板，**覆盖文件类型** 优先于两者。
 
-在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。`Flask`、`Quart` 和 `Blueprint` 声明的 `template_folder=` 文件夹也会读取，其中的文件按相对于该文件夹的名称解析。`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。已安装的包或项目其他文件夹中有的名称不提示；动态名称和带 `ignore missing` 的 include 也不提示。被导入模板中以 `{% macro %}` 定义的宏可以在 `{% from "path.html" import … %}` 的导入列表中补全，也可以在 `{% import "path.html" as alias %}` 的 `alias.` 之后补全。对导入的宏名或 `alias.macro` 使用 ⌘ 单击或 **转到声明** 会打开该模板中的 `{% macro %}` 定义。在 `{{ … }}` 和标签表达式中可以补全模板局部变量：外层 `{% for %}` 循环的目标变量（以及 `loop`，在 `loop.` 之后可补全其属性）、`{% set %}`（内联、元组或块形式）和 `{% with %}` 的变量，以及宏体内 `{% macro %}` 的参数和宏名。循环的目标变量和 `loop` 在循环的 `{% else %}` 分支中不补全，各块的变量在对应的 `{% endfor %}`、`{% endset %}`、`{% endwith %}` 或 `{% endmacro %}` 处结束。注释、raw 块、字符串、过滤器和标签名以及标签之外的 HTML 中不补全模板局部变量。
+在 Jinja2 模板中，`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 里的模板名可以补全，⌘ 单击或 **转到声明** 打开该文件。Python 中 `render_template`、`stream_template`、`get_template`、`select_template` 和 `TemplateResponse` 调用，以及 Django 的 `render(request, …)`、`render_to_string`、`@register.inclusion_tag(…)`、`template_name`（以及 `email_template_name`、`html_email_template_name` 和 `subject_template_name`）、`ModelAdmin` 与 `AdminSite` 的模板属性（如 `change_list_template`）里的模板名同样支持。Jinja2 标签中的模板名先在当前文件所在的 `templates` 文件夹中查找，再找最近的其他 `templates` 文件夹；Python 调用中的模板名先在项目的 `templates` 文件夹中查找，再找最近的 `templates` 文件夹。`Flask`、`Quart` 和 `Blueprint` 声明的 `template_folder=` 文件夹也会读取，其中的文件按相对于该文件夹的名称解析。`{% extends %}`、`{% include %}`、`{% import %}` 和 `{% from %}` 中解析不到任何模板的名称会标记为警告，按 Alt+Enter 可以选择 **创建模板 '…'**，在项目的 `templates` 文件夹中创建该模板并打开。已安装的包或项目其他文件夹中有的名称不提示；动态名称和带 `ignore missing` 的 include 也不提示。被导入模板中以 `{% macro %}` 定义的宏可以在 `{% from "path.html" import … %}` 的导入列表中补全，也可以在 `{% import "path.html" as alias %}` 的 `alias.` 之后补全。对导入的宏名或 `alias.macro` 使用 ⌘ 单击或 **转到声明** 会打开该模板中的 `{% macro %}` 定义。在 `{{ … }}` 和标签表达式中可以补全模板局部变量：外层 `{% for %}` 循环的目标变量（以及 `loop`，在 `loop.` 之后可补全其属性）、`{% set %}`（内联、元组或块形式）和 `{% with %}` 的变量，以及宏体内 `{% macro %}` 的参数和宏名。循环的目标变量和 `loop` 在循环的 `{% else %}` 分支中不补全，各块的变量在对应的 `{% endfor %}`、`{% endset %}`、`{% endwith %}` 或 `{% endmacro %}` 处结束。注释、raw 块、字符串、过滤器和标签名以及标签之外的 HTML 中不补全模板局部变量。`{{ … }}` 表达式和 `{% set %}` 标签中 `url_for(...)` 的第一个参数与 Python 中一样会补全项目的 Flask 端点名，支持 `endpoint=` 和跨行的调用，对端点使用 **转到声明** 会打开对应视图的 `def` 或 `class`。
 
 ### Celery
 

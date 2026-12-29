@@ -1,6 +1,7 @@
 /**
- * PyCharm's "Convert list comprehension to for loop": `result = [x * 2 for x in items if x > 0]`
- * becomes `result = []` followed by nested `for` and `if` clauses that append to `result`.
+ * PyCharm's "Convert list/set/dictionary comprehension to for loop": `result = [x * 2 for x in items if x > 0]`
+ * becomes `result = []` followed by nested `for` and `if` clauses that append to `result`; set and dictionary
+ * comprehensions become `set()` with `add` and `{}` with item assignment.
  */
 import { indentUnit } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
@@ -13,13 +14,27 @@ import { continuesLine, operandText } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
 import { pythonSyntax } from "./syntax";
 
+type Kind = "list" | "set" | "dict";
 type Clause = { kind: "for"; target: string; iterable: string } | { kind: "if"; condition: string };
+type Item = { kind: "list" | "set"; element: string } | { kind: "dict"; key: string; value: string };
 
 interface Plan {
   from: number;
   to: number;
   insert: string;
+  kind: Kind;
 }
+
+const KINDS: Record<string, Kind> = {
+  ArrayComprehensionExpression: "list",
+  SetComprehensionExpression: "set",
+  DictionaryComprehensionExpression: "dict",
+};
+const BRACKETS: Record<Kind, { open: string; close: string }> = {
+  list: { open: "[", close: "]" },
+  set: { open: "{", close: "}" },
+  dict: { open: "{", close: "}" },
+};
 
 function childrenOf(node: SyntaxNode): SyntaxNode[] {
   const children: SyntaxNode[] = [];
@@ -30,12 +45,12 @@ function childrenOf(node: SyntaxNode): SyntaxNode[] {
 /** Whether `name` starts a clause of a comprehension rather than belonging to its operand. */
 const isClauseKeyword = (name: string) => name === "for" || name === "if" || name === "async";
 
-/** The outermost list comprehension around `pos`, if there is one. */
+/** The outermost list, set or dictionary comprehension around `pos`, if there is one. */
 function comprehensionAt(tree: Tree, pos: number): SyntaxNode | null {
   let found: SyntaxNode | null = null;
   for (const side of [1, -1] as const) {
     for (let node: SyntaxNode | null = tree.resolveInner(pos, side); node; node = node.parent) {
-      if (node.name !== "ArrayComprehensionExpression") continue;
+      if (!KINDS[node.name]) continue;
       if (!found || node.from < found.from || (node.from === found.from && node.to > found.to)) found = node;
     }
   }
@@ -45,22 +60,31 @@ function comprehensionAt(tree: Tree, pos: number): SyntaxNode | null {
 /** The source text of consecutive operand nodes; one split over lines gets the parentheses it now needs. */
 function spanText(state: EditorState, nodes: SyntaxNode[]): string {
   if (nodes.length === 1) return operandText(state, nodes[0]!);
-  return state.sliceDoc(nodes[0]!.from, nodes[nodes.length - 1]!.to);
+  const text = state.sliceDoc(nodes[0]!.from, nodes[nodes.length - 1]!.to);
+  return /[\r\n]/.test(text) ? `(${text})` : text;
 }
 
-/** The element and clauses of `comprehension` in source order, or null for an unsupported shape. */
-function parseComprehension(
-  state: EditorState,
-  comprehension: SyntaxNode,
-): { element: string; clauses: Clause[] } | null {
+/** The item and clauses of `comprehension` in source order, or null for an unsupported shape. */
+function parseComprehension(state: EditorState, comprehension: SyntaxNode): { item: Item; clauses: Clause[] } | null {
+  const kind = KINDS[comprehension.name];
+  if (!kind) return null;
+  const brackets = BRACKETS[kind];
   const children = childrenOf(comprehension);
-  if (children[0]?.name !== "[" || children[children.length - 1]?.name !== "]") return null;
+  if (children[0]?.name !== brackets.open || children[children.length - 1]?.name !== brackets.close) return null;
   const inner = children.slice(1, -1);
   let i = 0;
-  const elements: SyntaxNode[] = [];
-  while (i < inner.length && !isClauseKeyword(inner[i]!.name)) elements.push(inner[i++]!);
-  // `[*x for x in items]` has a starred element; appending it would add the list as one item.
-  if (elements.length !== 1) return null;
+  const itemNodes: SyntaxNode[] = [];
+  while (i < inner.length && !isClauseKeyword(inner[i]!.name)) itemNodes.push(inner[i++]!);
+  let item: Item;
+  if (kind === "dict") {
+    // `{**d for d in items}` has no key to index with; only `key: value` can become `result[key] = value`.
+    if (itemNodes.length !== 3 || itemNodes[1]!.name !== ":") return null;
+    item = { kind, key: spanText(state, [itemNodes[0]!]), value: spanText(state, [itemNodes[2]!]) };
+  } else {
+    // `[*x for x in items]` and `{*x for x in items}` have a starred element; appending it would add it as one item.
+    if (itemNodes.length !== 1) return null;
+    item = { kind, element: spanText(state, [itemNodes[0]!]) };
+  }
   const clauses: Clause[] = [];
   while (i < inner.length) {
     const keyword = inner[i++]!;
@@ -96,7 +120,7 @@ function parseComprehension(
     return null;
   }
   if (!clauses.length || clauses[0]!.kind !== "for") return null;
-  return { element: spanText(state, [elements[0]!]), clauses };
+  return { item, clauses };
 }
 
 /** Whether `node` uses the assignment's own target, which the loop would find emptied. */
@@ -123,7 +147,7 @@ function planAt(view: EditorView): Plan | null {
   const parts = childrenOf(statement);
   if (parts.length !== 3) return null;
   const [target, assign, value] = parts;
-  if (assign?.name !== "AssignOp" || !value || value.name !== "ArrayComprehensionExpression") return null;
+  if (assign?.name !== "AssignOp" || !value || value.name !== comprehension.name) return null;
   if (value.from !== comprehension.from || value.to !== comprehension.to) return null;
   if (!target || (target.name !== "VariableName" && target.name !== "MemberExpression")) return null;
   // `items = [x for x in items]` reads the old list, which `items = []` would drop first.
@@ -148,22 +172,35 @@ function planAt(view: EditorView): Plan | null {
   if (!parsed) return null;
 
   const targetText = state.sliceDoc(target.from, target.to);
+  // `set = set()` would read the local name before it is bound; `{}` is an empty dict, not an empty set.
+  if (parsed.item.kind === "set" && target.name === "VariableName" && targetText === "set") return null;
   const unit = state.facet(indentUnit);
   const br = state.lineBreak;
   const note = trailing[1] ? `  ${trailing[1]}` : "";
-  const lines = [`${targetText} = []${note}`];
+  const init = parsed.item.kind === "list" ? "[]" : parsed.item.kind === "set" ? "set()" : "{}";
+  const lines = [`${targetText} = ${init}${note}`];
   let level = indent;
   for (const clause of parsed.clauses) {
     if (clause.kind === "for") lines.push(`${level}for ${clause.target} in ${clause.iterable}:`);
     else lines.push(`${level}if ${clause.condition}:`);
     level += unit;
   }
-  lines.push(`${level}${targetText}.append(${parsed.element})`);
+  const { item } = parsed;
+  if (item.kind === "dict") lines.push(`${level}${targetText}[${item.key}] = ${item.value}`);
+  else if (item.kind === "set") lines.push(`${level}${targetText}.add(${item.element})`);
+  else lines.push(`${level}${targetText}.append(${item.element})`);
   return {
     from: statement.from,
     to: lastLine.to,
     insert: lines.join(br),
+    kind: parsed.item.kind,
   };
+}
+
+function labelOf(kind: Kind): string {
+  if (kind === "list") return tx`Convert list comprehension to for loop`;
+  if (kind === "set") return tx`Convert set comprehension to for loop`;
+  return tx`Convert dictionary comprehension to for loop`;
 }
 
 export function pythonComprehensionIntentions(view: EditorView): ContributedIntention[] {
@@ -172,7 +209,7 @@ export function pythonComprehensionIntentions(view: EditorView): ContributedInte
   return [
     {
       id: "python.comprehensionToFor",
-      label: tx`Convert list comprehension to for loop`,
+      label: labelOf(listed.kind),
       icon: "bulb",
       run: () => {
         // The document or caret may have moved since the list was shown.

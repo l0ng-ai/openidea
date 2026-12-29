@@ -1159,7 +1159,12 @@ impl IndexData {
             let dir = dirs.iter().next().unwrap();
             self.by_path.keys().filter(|p| p.starts_with(dir)).map(|p| p.to_path_buf()).collect()
         } else {
-            self.by_path.keys().filter(|p| p.ancestors().any(|a| dirs.contains(a))).map(|p| p.to_path_buf()).collect()
+            let shortest = shortest_len(dirs);
+            self.by_path
+                .keys()
+                .filter(|p| ancestors_within(p, shortest).any(|a| dirs.contains(a)))
+                .map(|p| p.to_path_buf())
+                .collect()
         }
     }
 
@@ -1181,9 +1186,12 @@ impl IndexData {
         {
             self.key_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        let shortest = shortest_len(dirs.keys());
         self.by_path
             .keys()
-            .filter(|p| p.ancestors().skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir)))
+            .filter(|p| {
+                ancestors_within(p, shortest).skip(1).find(|a| dirs.contains_key(a)).is_some_and(|dir| stale(p, dir))
+            })
             .map(|p| p.to_path_buf())
             .collect()
     }
@@ -1310,6 +1318,17 @@ impl IndexData {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
         self.by_path.keys().map(Arc::as_ref)
     }
+}
+
+/// The length of the shortest of `dirs`, without trailing separators.
+pub(crate) fn shortest_len<P: AsRef<Path>>(dirs: impl IntoIterator<Item = P>) -> usize {
+    dirs.into_iter().map(|dir| dir.as_ref().components().as_path().as_os_str().len()).min().unwrap_or(0)
+}
+
+/// `path` and those of its ancestors that can be one of the folders `shortest` was taken from.
+/// Looking the others up, to the file system root, hashes each of them for every indexed file.
+pub(crate) fn ancestors_within(path: &Path, shortest: usize) -> impl Iterator<Item = &Path> {
+    path.ancestors().take_while(move |a| a.as_os_str().len() >= shortest)
 }
 
 /// Whether `extra` more bytes keep `arena` below [`arena_limit`].
