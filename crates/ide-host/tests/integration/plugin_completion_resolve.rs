@@ -99,3 +99,35 @@ async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
     assert_eq!(resolved.additional_edits[0].new_text, "// import\n");
     assert!(resolved.data.is_none());
 }
+
+/// Applying only part of an item's text or edits would damage the document.
+#[test]
+fn an_item_over_the_limits_is_left_out_and_its_late_edits_are_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = PluginHost::new(
+        tmp.path().join("plugins"),
+        Arc::new(|_: Option<&str>, _| {}),
+        Limits { edit_soft: Duration::from_secs(3), edit_hard: Duration::from_secs(5), ..Default::default() },
+    )
+    .unwrap();
+    p.install_from_dir(&fixture(), &Consent::all()).unwrap();
+    let doc = ide_plugin::ProviderDocument {
+        path: tmp.path().join("a.txt"),
+        language: "text".into(),
+        version: 1,
+        text: "limits".into(),
+    };
+    let items = p.provide_completion(&doc, Pos::new(0, 6), None);
+    let kept: Vec<_> =
+        items.iter().map(|(_, i)| (i.label.as_str(), i.insert_text.len(), i.additional_edits.len())).collect();
+    assert_eq!(kept, [("text-at-limit", 64 << 10, 0), ("edits-at-limit", 1, 100)]);
+
+    let resolved_edits = |n: usize| {
+        let item = items[0].1.clone();
+        let item_ref = ide_plugin::PluginCompletionItemRef { item, data: Some(format!("resolve:{n}")) };
+        let resolved = p.resolve_completion_item(&items[0].0, &doc, item_ref, ide_plugin::Invocation::default());
+        resolved.unwrap().additional_edits.len()
+    };
+    assert_eq!(resolved_edits(100), 100);
+    assert_eq!(resolved_edits(101), 0);
+}
