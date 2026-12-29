@@ -79,9 +79,13 @@ export const subagentWorking = (s: AgentSubagentStatus) => s === "running" || s 
 /** "Explore", else what it was started for. */
 export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "Subagent";
 
-/** The same title, for the summary a task lists without loading its conversation. */
+/**
+ * The one line a list shows for a subagent: the task it was given, else the agent's own title.
+ * OpenCode names a child session after its first message, which is often the command it ran, so
+ * the description it was started for reads better in a row.
+ */
 export const subagentSummaryTitle = (s: { title?: string | null; description?: string | null }) =>
-  s.title ?? s.description ?? "Subagent";
+  s.description ?? s.title ?? "Subagent";
 
 const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
 

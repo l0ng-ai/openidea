@@ -78,9 +78,12 @@ import {
   isBusy,
   isInterrupted,
   isWaitingForNetwork,
+  modelShortName,
   providerLogo,
   subagentStatusLabel,
   subagentSummaryTitle,
+  subagentWorking,
+  type SubagentEntry,
 } from "../model";
 import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import { asksInCard, type PermissionEntry } from "../permission";
@@ -123,7 +126,7 @@ import { useSwarmMentions } from "../swarmMentions";
 import { stripSwarmCommand } from "../swarm";
 import { SwarmToggle, useSwarmAvailable } from "../SwarmToggle";
 import { isReadOnlyChange } from "../worktreePath";
-import { PlanList, WorkingSubagents } from "./toolEntries";
+import { PlanList, SubagentStatusIcon } from "./toolEntries";
 
 const SWARM_HINT = "<task>";
 
@@ -341,7 +344,7 @@ function ActivityBar({
   const pending =
     !phone && entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
   const plan = entries?.findLast((e): e is Extract<AgentEntry, { type: "plan" }> => e.type === "plan");
-  const [drawer, setDrawer] = useState<"plan" | "edits" | "recorded" | null>(null);
+  const [drawer, setDrawer] = useState<"plan" | "edits" | "recorded" | "subagents" | null>(null);
   /** The background task whose output is open; it stays listed when it ends, until it is closed. */
   const [openOutput, setOpenOutput] = useState<{ task: string; background: AgentBackgroundTask } | null>(null);
   const done = plan?.items.filter((i) => i.status === "completed").length ?? 0;
@@ -378,17 +381,16 @@ function ActivityBar({
     !editsHidden &&
     !(phone && entries?.some(isOpenRequest));
 
-  const workingSubagents = (entries ?? []).some(
-    (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
-  );
+  const subagents = (entries ?? []).filter((e): e is SubagentEntry => e.type === "subagent");
+  const subagentsWorking = subagents.filter((e) => subagentWorking(e.status)).length;
+  const now = useNow(subagentsWorking > 0 ? 1000 : 60_000);
   const running = (task.background ?? []).filter((b) => b.kind !== "local_agent");
   const open = openOutput?.task === task.id ? openOutput.background : null;
   const background = open && !running.some((b) => b.id === open.id) ? [open, ...running] : running;
-  const hasSummaryRow = planShown || hasEdits;
+  const hasSummaryRow = planShown || hasEdits || subagents.length > 0;
   const hasAnything =
     !!pending ||
     hasSummaryRow ||
-    workingSubagents ||
     background.length > 0 ||
     schedules.length > 0 ||
     task.queue.length > 0 ||
@@ -399,7 +401,8 @@ function ActivityBar({
   const openDrawer =
     (drawer === "plan" && planShown) ||
     (drawer === "edits" && hasEdits && changeCount > 0) ||
-    (drawer === "recorded" && hasEdits && recordedCount > 0)
+    (drawer === "recorded" && hasEdits && recordedCount > 0) ||
+    (drawer === "subagents" && subagents.length > 0)
       ? drawer
       : null;
   const filesLabel =
@@ -413,6 +416,10 @@ function ActivityBar({
   const commitsLabel =
     commitCount > 0
       ? tx(commitCount === 1 ? "1 commit" : "{count} commits").replace("{count}", String(commitCount))
+      : "";
+  const subagentsLabel =
+    subagents.length > 0
+      ? tx(subagents.length === 1 ? "1 subagent" : "{count} subagents").replace("{count}", String(subagents.length))
       : "";
 
   return (
@@ -487,6 +494,28 @@ function ActivityBar({
               <button type="button" className={styles.activityChip} title={commitsLabel} onClick={onOpenChanges}>
                 <Icon name="commit" size={12} />
                 <span className={styles.activityChipText}>{commitsLabel}</span>
+              </button>
+            )}
+            {subagents.length > 0 && (
+              <button
+                type="button"
+                className={styles.activityChip}
+                aria-expanded={openDrawer === "subagents"}
+                title={subagentsLabel}
+                onClick={() => setDrawer((d) => (d === "subagents" ? null : "subagents"))}
+              >
+                <Icon
+                  name="chevron-right"
+                  size={11}
+                  className={clsx(styles.activityChevron, openDrawer === "subagents" && styles.activityChevronOpen)}
+                />
+                <Icon name="toolwindow-hierarchy" size={12} />
+                <span className={styles.activityChipText}>{subagentsLabel}</span>
+                {subagentsWorking > 0 && (
+                  <span className={styles.muted}>
+                    {tx("{count} running").replace("{count}", String(subagentsWorking))}
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -659,7 +688,31 @@ function ActivityBar({
           })}
         </div>
       )}
-      <WorkingSubagents taskId={task.id} entries={entries} onOpen={onOpenSubagent} />
+      {openDrawer === "subagents" && subagents.length > 0 && (
+        <div className={styles.activityDrawer} data-testid="subagent-drawer">
+          {subagents.map((sub) => {
+            const title = subagentSummaryTitle(sub);
+            const time = sub.startedMs == null ? null : Math.max(0, (sub.endedMs ?? now) - sub.startedMs);
+            return (
+              <div key={sub.id} className={styles.activityFileRow}>
+                <button
+                  type="button"
+                  className={styles.activityFileMain}
+                  title={[title, sub.model ? modelShortName(sub.model) : null, sub.activity]
+                    .filter(Boolean)
+                    .join("\n")}
+                  onClick={() => onOpenSubagent(sub.id)}
+                >
+                  <SubagentStatusIcon status={sub.status} />
+                  <span className={styles.subagentRowTitle}>{title}</span>
+                  <span className={styles.subagentRowStatus}>{tx(subagentStatusLabel(sub.status))}</span>
+                  <span className={styles.subagentRowTime}>{time != null ? formatDuration(time) : null}</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {background.length > 0 && (
         <BackgroundTasks
           key={task.id}

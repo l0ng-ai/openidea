@@ -1348,6 +1348,44 @@ describe("subagents in the task list", () => {
     expect(screen.queryByText("Explore")).toBeNull();
   });
 
+  it("shows a subagent the way its task row shows it: its title, status marker and time", () => {
+    const now = Date.now();
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              subagent("c1", {
+                title: "cd /repo/apps && audit",
+                description: "Audit apps/admin-portal",
+                status: "running",
+                activity: "rg --files",
+                startedMs: now - 60_000,
+                endedMs: null,
+                cancellable: true,
+              }),
+              subagent("c2", { title: "Explore", endedMs: now }),
+            ],
+          },
+        ],
+      ]),
+    });
+    setup();
+    const el = rowOf("Audit apps/admin-portal") as HTMLElement;
+    const line = el.querySelector('[data-subagent="c1"]')!;
+    // The task it was given reads better than the command OpenCode named the session after.
+    expect(within(el).queryByText("cd /repo/apps && audit")).toBeNull();
+    // Its live activity stays in the tooltip, not in the row.
+    expect(within(el).queryByText("rg --files")).toBeNull();
+    expect(line.getAttribute("title")).toContain("rg --files");
+    expect(within(el).getByText("1m")).toBeTruthy();
+    // A finished subagent keeps the same tick a finished task shows.
+    expect(within(rowOf("Explore") as HTMLElement).getByLabelText("Done")).toBeTruthy();
+  });
+
   it("offers a subagent only opening, stopping and copying it", () => {
     withSubagents();
     setup();

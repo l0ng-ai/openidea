@@ -79,7 +79,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A subagent row hangs under its task: a guide line on the indent boundary, and a quieter title. */
+/* A subagent row hangs under its task: a guide line on the indent boundary, and the title its
+   task row gives it. */
 .subagentLabel {
   display: flex;
   align-items: center;
@@ -89,9 +90,6 @@
   border-left: 1px solid var(--border-weak);
   padding-left: var(--space-1-5);
   margin-left: var(--space-3);
-}
-.subagentLabel .title {
-  color: var(--fg-muted);
 }
 .subagentIcon {
   flex: none;

@@ -1124,11 +1124,16 @@ function AgentsDesktopView() {
               );
             }
             case "subagent": {
+              // The same one line a task row shows: its title, its status marker and its time.
               const title = subagentSummaryTitle(n.sub);
               const status = tx(subagentStatusLabel(n.sub.status));
-              const detail = [status, n.sub.activity].filter(Boolean).join(" · ");
+              const at = n.sub.endedMs ?? n.sub.startedMs;
               return (
-                <span className={styles.row} title={`${title} · ${detail}`} data-subagent={n.sub.id}>
+                <span
+                  className={styles.row}
+                  title={[title, status, n.sub.activity].filter(Boolean).join(" · ")}
+                  data-subagent={n.sub.id}
+                >
                   <span className={styles.subagentLabel}>
                     <Icon
                       name="toolwindow-hierarchy"
@@ -1139,14 +1144,11 @@ function AgentsDesktopView() {
                     <span className={styles.title}>{title}</span>
                   </span>
                   <span className={styles.rowTail}>
-                    <span className={styles.detail}>{n.sub.activity ?? status}</span>
                     <span className={styles.status}>
                       <SubagentStatusIcon sub={n.sub} />
                     </span>
                     <span className={styles.rowEnd}>
-                      <span className={styles.age}>
-                        {n.sub.endedMs != null ? age(n.sub.endedMs) : n.sub.startedMs ? age(n.sub.startedMs) : null}
-                      </span>
+                      <span className={styles.age}>{at != null ? age(at) : null}</span>
                     </span>
                   </span>
                 </span>
