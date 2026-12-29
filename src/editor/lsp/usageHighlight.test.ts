@@ -289,7 +289,7 @@ describe("highlights of the element at the caret", () => {
     expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
   });
 
-  it("makes no request and clears the marks when the caret moves into whitespace or a newline", async () => {
+  it("makes no request and clears the marks when the caret moves into whitespace", async () => {
     cmd.lspDocumentHighlights.mockImplementationOnce(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
     const v = editor(0);
     click(v, at(6, 11));
@@ -299,10 +299,9 @@ describe("highlights of the element at the caret", () => {
     await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0));
     await new Promise((r) => setTimeout(r, 150));
     expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1);
-    // The line break after `{`: still no request.
+    // Directly after `{`: a server may have highlights for punctuation.
     v.dispatch({ selection: { anchor: at(0, 9) }, userEvent: "select" });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(2));
   });
 
   it("still requests highlights on and directly after an identifier", async () => {
@@ -320,7 +319,7 @@ describe("highlights of the element at the caret", () => {
   it("makes no request when clicking in whitespace", async () => {
     const v = editor(0);
     click(v, at(1, 0));
-    click(v, at(2, 8));
+    click(v, at(2, 4));
     await new Promise((r) => setTimeout(r, 150));
     expect(cmd.lspDocumentHighlights).not.toHaveBeenCalled();
   });
