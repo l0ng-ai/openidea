@@ -507,7 +507,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     );
 
     expect(screen.getByText("Waiting for network connection…")).toBeInTheDocument();
-    expect(screen.getByText(/Connection lost — probing in/)).toBeInTheDocument();
+    expect(screen.getByText(/Connection lost — probing in/, { ignore: "[role=status]" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Resume Now" }));
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith("n1"));
@@ -544,18 +544,18 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
         />,
       );
 
-      const visible = screen.getByText(/Connection lost — probing in/);
+      const visible = screen.getByText(/Connection lost — probing in/, { ignore: "[role=status]" });
       expect(visible).toBeInTheDocument();
       const visibleBefore = visible.textContent;
       const statuses = screen.getAllByRole("status");
-      const announced = statuses.map((el) => el.getAttribute("aria-label") ?? el.textContent);
+      const announced = statuses.map((el) => el.textContent);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2500);
       });
-      expect(screen.getByText(/Connection lost — probing in/).textContent).not.toBe(visibleBefore);
-      expect(screen.getAllByRole("status").map((el) => el.getAttribute("aria-label") ?? el.textContent)).toEqual(
-        announced,
+      expect(screen.getByText(/Connection lost — probing in/, { ignore: "[role=status]" }).textContent).not.toBe(
+        visibleBefore,
       );
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual(announced);
     } finally {
       vi.useRealTimers();
     }

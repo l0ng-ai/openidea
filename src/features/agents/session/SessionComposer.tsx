@@ -278,8 +278,10 @@ function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
   return (
     <div className={styles.banner}>
       <Icon name="clock" size={14} className={styles.bannerIcon} />
-      <span className={styles.srOnly} role="status" aria-label={announced} />
-      <span className={styles.bannerText} title={retry.error ?? undefined}>
+      <span className={styles.srOnly} role="status">
+        {announced}
+      </span>
+      <span className={styles.bannerText} title={retry.error ?? undefined} aria-hidden="true">
         {text}
       </span>
       <div className={styles.bannerActions}>
