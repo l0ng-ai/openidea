@@ -9,9 +9,10 @@ use ide_sdk::dotnet::DotnetStatus;
 use ide_sdk::python::PythonPackage;
 use ide_sdk::{Sdk, SdkKind};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod container_php;
@@ -37,6 +38,134 @@ pub struct ProjectInterpreter {
     pub sdk: Sdk,
 }
 
+/// How long a detected SDK list is reused before discovery runs again. Kept short so a newly
+/// created environment (in another folder or on `PATH`) shows up promptly.
+const SDK_DETECT_TTL: Duration = Duration::from_secs(5);
+
+/// Most cached lists kept before expired ones are swept on the next insert.
+const SDK_DETECT_CAP: usize = 64;
+
+/// Everything [`ide_sdk::detect`] and the configured / registered interpreter merge depend on.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SdkDetectKey {
+    kind: SdkKind,
+    root: Option<PathBuf>,
+    /// The project's resolved interpreter (configured or project virtualenv), merged into the list.
+    current: Option<PathBuf>,
+    /// User-registered interpreters of `kind`, in order.
+    registered: Vec<PathBuf>,
+    /// Environment fingerprint (see [`sdk_detect_env_fingerprint`]).
+    env: u64,
+}
+
+type SdkDetectCache = HashMap<SdkDetectKey, (Instant, Vec<Sdk>)>;
+
+static SDK_DETECT_CACHE: LazyLock<Mutex<SdkDetectCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Drops every cached [`sdk_detect`] list, so the next call runs discovery again.
+pub(crate) fn invalidate_sdk_detect_cache() {
+    sdk_detect_cache_clear(&SDK_DETECT_CACHE);
+}
+
+fn sdk_detect_cache_clear(cache: &Mutex<SdkDetectCache>) {
+    cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn sdk_detect_cache_get(cache: &Mutex<SdkDetectCache>, now: Instant, key: &SdkDetectKey) -> Option<Vec<Sdk>> {
+    let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, sdks) = guard.get(key)?;
+    (now.saturating_duration_since(*at) < SDK_DETECT_TTL).then(|| sdks.clone())
+}
+
+fn sdk_detect_cache_put(cache: &Mutex<SdkDetectCache>, now: Instant, key: SdkDetectKey, sdks: Vec<Sdk>) {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= SDK_DETECT_CAP {
+        guard.retain(|_, (at, _)| now.saturating_duration_since(*at) < SDK_DETECT_TTL);
+        if guard.len() >= SDK_DETECT_CAP {
+            guard.clear();
+        }
+    }
+    guard.insert(key, (now, sdks));
+}
+
+/// Runs `detect` unless `key` has a fresh cached answer. Failures are not cached.
+fn sdk_detect_cached(
+    cache: &Mutex<SdkDetectCache>,
+    key: SdkDetectKey,
+    detect: impl FnOnce() -> IdeResult<Vec<Sdk>>,
+) -> IdeResult<Vec<Sdk>> {
+    if let Some(sdks) = sdk_detect_cache_get(cache, Instant::now(), &key) {
+        return Ok(sdks);
+    }
+    let sdks = detect()?;
+    sdk_detect_cache_put(cache, Instant::now(), key, sdks.clone());
+    Ok(sdks)
+}
+
+/// Environment variables SDK discovery reads; `PATH` is also hashed as the resolved search path.
+const SDK_DETECT_ENV_VARS: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "PATH",
+    "PATHEXT",
+    "VIRTUAL_ENV",
+    "PYENV_ROOT",
+    "CONDA_PREFIX",
+    "CONDA_EXE",
+    "WORKON_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "PIPENV_CUSTOM_VENV_NAME",
+    "POETRY_CACHE_DIR",
+    "POETRY_VIRTUALENVS_PATH",
+    "HATCH_DATA_DIR",
+    "HATCH_ENV_TYPE_VIRTUAL_PATH",
+    "UV_PYTHON_INSTALL_DIR",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "SystemDrive",
+    "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_GLOBAL_CONFIG_FILE",
+    "ASDF_DATA_DIR",
+    "XDG_CONFIG_HOME",
+    "VFOX_HOME",
+    "RBENV_ROOT",
+    "rvm_path",
+    "NVM_HOME",
+    "NVM_SYMLINK",
+    "RUSTUP_HOME",
+    "JAVA_HOME",
+    "MAVEN_HOME",
+    "M2_HOME",
+    "GRADLE_USER_HOME",
+    "MVND_HOME",
+    "GOFLAGS",
+    "COMSPEC",
+];
+
+/// Fingerprint of the environment discovery reads, so Reload Environment or a changed `PATH`
+/// does not serve a stale list.
+fn sdk_detect_env_fingerprint() -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for &key in SDK_DETECT_ENV_VARS {
+        key.hash(&mut hasher);
+        match ide_core::process::host_var_os(key) {
+            Some(value) => {
+                true.hash(&mut hasher);
+                value.as_os_str().as_encoded_bytes().hash(&mut hasher);
+            }
+            None => false.hash(&mut hasher),
+        }
+    }
+    ide_core::tool_path::search_path().as_os_str().as_encoded_bytes().hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Installed interpreters / toolchains of `kind`; project-local ones first.
 #[command(trust = outside_restricted)]
 pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<Vec<Sdk>> {
@@ -55,25 +184,190 @@ pub async fn sdk_detect(host: &Host, window: &str, kind: SdkKind) -> IdeResult<V
     // Explicitly added interpreters belong to the user, not to the project being opened.
     // Include them in discovery for every selector, even after a different interpreter is chosen.
     let mut languages = host.global_settings.effective().languages;
-    let registered = match kind {
+    let registered: Vec<String> = match kind {
         SdkKind::Python => languages.python.interpreters,
         SdkKind::Jdk => Vec::new(), // Already included via apply_added_jdks.
         _ => serde_json::json!(kind).as_str().and_then(|key| languages.sdks.remove(key)).unwrap_or_default(),
     };
-    blocking_value(move || {
-        let mut sdks = ide_sdk::detect(kind, root.as_deref());
-        let registered = registered.into_iter().map(PathBuf::from).filter(|path| path.is_absolute());
-        for path in current.into_iter().chain(registered) {
-            if !sdks.iter().any(|s| *s.path == *path)
-                && let Some(sdk) = ide_sdk::inspect_sdk(kind, &path, root.as_deref())
-                && !sdks.iter().any(|s| s.path == sdk.path)
-            {
-                sdks.push(sdk);
+    let registered: Vec<PathBuf> =
+        registered.into_iter().map(PathBuf::from).filter(|path| path.is_absolute()).collect();
+    blocking(move || {
+        let key = SdkDetectKey {
+            kind,
+            root: root.clone(),
+            current: current.clone(),
+            registered: registered.clone(),
+            env: sdk_detect_env_fingerprint(),
+        };
+        let detect = || {
+            let mut sdks = ide_sdk::detect(kind, root.as_deref());
+            for path in current.into_iter().chain(registered) {
+                if !sdks.iter().any(|s| *s.path == *path)
+                    && let Some(sdk) = ide_sdk::inspect_sdk(kind, &path, root.as_deref())
+                    && !sdks.iter().any(|s| s.path == sdk.path)
+                {
+                    sdks.push(sdk);
+                }
             }
-        }
-        sdks
+            Ok(sdks)
+        };
+        // Only Python's run dialogs ask again and again. The other kinds are listed right after a
+        // toolchain was downloaded or removed, which a remembered list would not show.
+        if kind == SdkKind::Python { sdk_detect_cached(&SDK_DETECT_CACHE, key, detect) } else { detect() }
     })
     .await
+}
+
+#[cfg(test)]
+mod sdk_detect_cache_tests {
+    use super::*;
+    use crate::HostConfig;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn fake_venv(root: &Path, name: &str) -> PathBuf {
+        let venv = root.join(name);
+        let (bin, exe) = if cfg!(windows) { ("Scripts", "python.exe") } else { ("bin", "python") };
+        let python = venv.join(bin).join(exe);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\nversion = 3.12.1\n").unwrap();
+        std::fs::write(&python, "").unwrap();
+        python
+    }
+
+    fn detect_key(kind: SdkKind, root: Option<PathBuf>, registered: Vec<PathBuf>) -> SdkDetectKey {
+        SdkDetectKey { kind, root, current: None, registered, env: 7 }
+    }
+
+    fn sdk(path: &str) -> Sdk {
+        Sdk {
+            path: path.into(),
+            name: "Python 3.12".into(),
+            version: Some("3.12.1".into()),
+            source: "venv".into(),
+            home: None,
+            extra: None,
+        }
+    }
+
+    #[test]
+    fn cache_reuses_a_result_within_the_ttl_and_separates_keys() {
+        let cache: Mutex<SdkDetectCache> = Mutex::new(HashMap::new());
+        let calls = AtomicUsize::new(0);
+        let detect = |result: Vec<Sdk>| -> IdeResult<Vec<Sdk>> {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(result)
+        };
+        let first = detect_key(SdkKind::Python, Some(PathBuf::from("/work/app")), Vec::new());
+        let cached = sdk("/work/app/.venv/bin/python");
+        assert_eq!(
+            sdk_detect_cached(&cache, first.clone(), || detect(vec![cached.clone()])).unwrap(),
+            vec![cached.clone()]
+        );
+        assert_eq!(sdk_detect_cached(&cache, first, || detect(vec![sdk("/other")])).unwrap(), vec![cached]);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // Another registered interpreter (or root or kind) is another entry.
+        let other = detect_key(SdkKind::Python, Some(PathBuf::from("/work/app")), vec![PathBuf::from("/opt/python")]);
+        assert_eq!(
+            sdk_detect_cached(&cache, other, || detect(vec![sdk("/opt/python")])).unwrap(),
+            vec![sdk("/opt/python")]
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+        // Past the TTL the list is detected again; clearing drops it at once.
+        let now = Instant::now();
+        let node_key = detect_key(SdkKind::Node, None, Vec::new());
+        sdk_detect_cache_put(&cache, now, node_key.clone(), vec![sdk("/node")]);
+        assert!(sdk_detect_cache_get(&cache, now + Duration::from_millis(500), &node_key).is_some());
+        assert!(sdk_detect_cache_get(&cache, now + SDK_DETECT_TTL, &node_key).is_none());
+        sdk_detect_cache_clear(&cache);
+        assert!(sdk_detect_cache_get(&cache, now, &node_key).is_none());
+    }
+
+    fn attempt(calls: &AtomicUsize) -> IdeResult<Vec<Sdk>> {
+        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            Err(IdeError::invalid("detection failed"))
+        } else {
+            Ok(vec![sdk("/python")])
+        }
+    }
+
+    #[test]
+    fn cache_does_not_keep_a_failed_detection() {
+        let cache: Mutex<SdkDetectCache> = Mutex::new(HashMap::new());
+        let calls = AtomicUsize::new(0);
+        let key = detect_key(SdkKind::Python, None, Vec::new());
+        assert!(sdk_detect_cached(&cache, key.clone(), || attempt(&calls)).is_err());
+        assert_eq!(sdk_detect_cached(&cache, key.clone(), || attempt(&calls)).unwrap(), vec![sdk("/python")]);
+        // The success is cached now.
+        assert_eq!(sdk_detect_cached(&cache, key, || attempt(&calls)).unwrap(), vec![sdk("/python")]);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_detect_reuses_its_answer_until_settings_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let venv = fake_venv(&root, ".venv");
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+
+        let first = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert!(first.iter().any(|s| s.path.0 == venv), "{first:?}");
+
+        // A new project environment would be detected now; the cached list is reused.
+        let other = fake_venv(&root, "venv");
+        let again = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert_eq!(again, first);
+        assert!(!again.iter().any(|s| s.path.0 == other), "{again:?}");
+
+        // Registering an interpreter changes the key and runs detection again.
+        let registered = fake_venv(&base, "registered");
+        host.global_settings
+            .set(ide_workspace::SettingsScope::Global, "languages.python.interpreters", serde_json::json!([registered]))
+            .unwrap();
+        let refreshed = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert!(refreshed.iter().any(|s| s.path.0 == other), "{refreshed:?}");
+
+        // Changing the project's interpreter setting does too.
+        let third = fake_venv(&root, "env");
+        let cached = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert_eq!(cached, refreshed);
+        assert!(!cached.iter().any(|s| s.path.0 == third), "{cached:?}");
+        let configured = fake_venv(&root, ".venv-alt");
+        let project = host.project("main").unwrap();
+        project
+            .settings
+            .set(
+                ide_workspace::SettingsScope::Project,
+                "languages.python.interpreter",
+                serde_json::to_value(&configured).unwrap(),
+            )
+            .unwrap();
+        let detected = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert!(detected.iter().any(|s| s.path.0 == third), "{detected:?}");
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sdk_detect_does_not_cache_a_failed_call() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let venv = fake_venv(&root, ".venv");
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+        assert!(sdk_detect(&host, "main", SdkKind::Python).await.is_err());
+        host.set_project_trust(&root, true, false).await.unwrap();
+        let detected = sdk_detect(&host, "main", SdkKind::Python).await.unwrap();
+        assert!(detected.iter().any(|s| s.path.0 == venv), "{detected:?}");
+        host.close_project("main");
+    }
 }
 
 /// Inspect a path chosen in the SDK dialog before applying settings.
@@ -206,72 +500,17 @@ pub async fn sdk_python_user_path_problems(
     blocking_value(move || paths.iter().map(|p| ide_sdk::apply::user_path(p).err()).collect()).await
 }
 
-/// Memoized [`effective_python_recent`] answers per `(config_dir, project root, near)`, with the
-/// instant each was resolved (the answer itself is `None` when no interpreter applies).
-type EffectivePythonCache = HashMap<(PathBuf, PathBuf, Option<PathBuf>), (Instant, Option<PathBuf>)>;
-
-/// How long an effective-Python answer is reused before the workspace, settings files and
-/// virtualenvs are probed again.
-const EFFECTIVE_PYTHON_TTL: Duration = Duration::from_secs(1);
-
-/// Most entries kept before expired ones are swept on the next insert.
-const EFFECTIVE_PYTHON_CAP: usize = 256;
-
 /// The interpreter of the workspace member `near` belongs to, else the project's.
 ///
 /// Always reads the workspace file and settings, so runs, debug sessions, the Packages view and
 /// package installs see an interpreter change at once. Editor requests that repeat per keystroke
-/// use [`effective_python_recent`].
+/// use the short-lived Python environment cache in `python.rs`.
 pub(crate) fn effective_python(
     config_dir: &std::path::Path,
     project: &crate::Project,
     near: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
     effective_python_uncached(config_dir, project, near)
-}
-
-/// [`effective_python`] memoized for 1 second per `(config_dir, project root, near)`: library
-/// lookups on hover and import actions avoid re-reading the workspace file, merging settings
-/// files and probing ancestor virtualenvs on every call, while edits become visible within a
-/// second.
-pub(crate) fn effective_python_recent(
-    config_dir: &std::path::Path,
-    project: &crate::Project,
-    near: Option<&std::path::Path>,
-) -> Option<PathBuf> {
-    static CACHE: Mutex<Option<EffectivePythonCache>> = Mutex::new(None);
-    effective_python_cached(&CACHE, Instant::now(), config_dir, project, near)
-}
-
-fn effective_python_cached(
-    cache: &Mutex<Option<EffectivePythonCache>>,
-    now: Instant,
-    config_dir: &std::path::Path,
-    project: &crate::Project,
-    near: Option<&std::path::Path>,
-) -> Option<PathBuf> {
-    let key = (config_dir.to_path_buf(), project.root.clone(), near.map(std::path::Path::to_path_buf));
-    {
-        let guard = cache.lock().unwrap();
-        if let Some((at, python)) = guard.as_ref().and_then(|map| map.get(&key))
-            && now.saturating_duration_since(*at) < EFFECTIVE_PYTHON_TTL
-        {
-            return python.clone();
-        }
-    }
-    let python = effective_python_uncached(config_dir, project, near);
-    {
-        let mut guard = cache.lock().unwrap();
-        let map = guard.get_or_insert_with(HashMap::new);
-        if map.len() >= EFFECTIVE_PYTHON_CAP {
-            map.retain(|_, (at, _)| now.saturating_duration_since(*at) < EFFECTIVE_PYTHON_TTL);
-            if map.len() >= EFFECTIVE_PYTHON_CAP {
-                map.clear();
-            }
-        }
-        map.insert(key, (now, python.clone()));
-    }
-    python
 }
 
 fn effective_python_uncached(
@@ -650,6 +889,9 @@ pub async fn sdk_python_create_venv(
     })
     .await;
     host.end_request(request);
+    if result.is_ok() {
+        invalidate_sdk_detect_cache();
+    }
     result
 }
 
@@ -1374,200 +1616,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(found_jdk, "watcher should invalidate cached has_sources for nested .java creation");
-        host.close_project("main");
-    }
-}
-
-/// Cache tests for [`effective_python_recent`]. They only create virtualenv files and read
-/// settings, so they run on every platform (the module above needs Unix shell scripts).
-#[cfg(test)]
-mod effective_python_cache_tests {
-    use super::*;
-    use crate::HostConfig;
-    use std::path::Path;
-
-    fn fake_venv(root: &Path, name: &str) -> PathBuf {
-        let venv = root.join(name);
-        let (bin, exe) = if cfg!(windows) { ("Scripts", "python.exe") } else { ("bin", "python") };
-        let python = venv.join(bin).join(exe);
-        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\nversion = 3.12.1\n").unwrap();
-        std::fs::write(&python, "").unwrap();
-        python
-    }
-
-    fn effective_python_project(base: &Path, root: &Path) -> (Host, std::sync::Arc<crate::Project>) {
-        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(base) });
-        host.trust.decide(root, true, false).unwrap();
-        host.open_project("main", root).unwrap();
-        let project = host.project("main").unwrap();
-        (host, project)
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn effective_python_cache_keeps_its_answer_until_the_ttl_expires() {
-        use std::time::{Duration, Instant};
-        let temp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(temp.path()).unwrap();
-        let root = base.join("app");
-        let member = base.join("member");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(member.join("src")).unwrap();
-        let root_python = fake_venv(&root, ".venv");
-        let member_python = fake_venv(&member, ".venv");
-        ide_workspace::workspace::Workspace::attach(&root, "ws", vec![root.clone(), member.clone()]).unwrap();
-        let (host, project) = effective_python_project(&base, &root);
-        let config = host.config_dir.clone();
-        let cache: Mutex<Option<EffectivePythonCache>> = Mutex::new(None);
-        let near = member.join("src/app.py");
-        let start = Instant::now();
-
-        assert_eq!(effective_python_cached(&cache, start, &config, &project, Some(&near)), Some(member_python.clone()));
-
-        // Dropping the member from the workspace on disk would resolve to the primary
-        // project's interpreter; within the TTL the cached member answer stays.
-        ide_workspace::workspace::Workspace::save(&root, "ws", vec![root.clone()], false).unwrap();
-        assert_eq!(effective_python_uncached(&config, &project, Some(&near)), Some(root_python.clone()));
-        assert_eq!(
-            effective_python_cached(&cache, start + Duration::from_millis(500), &config, &project, Some(&near)),
-            Some(member_python)
-        );
-
-        // After the TTL the workspace is read again and the change is seen.
-        assert_eq!(
-            effective_python_cached(&cache, start + Duration::from_secs(2), &config, &project, Some(&near)),
-            Some(root_python)
-        );
-        host.close_project("main");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn effective_python_cache_rereads_member_settings_after_the_ttl() {
-        use std::time::{Duration, Instant};
-        let temp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(temp.path()).unwrap();
-        let root = base.join("app");
-        let member = base.join("member");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&member).unwrap();
-        let first = base.join("python-first");
-        let second = base.join("python-second");
-        for python in [&first, &second] {
-            std::fs::write(python, "#!/bin/sh\necho 3.12.1\n").unwrap();
-        }
-        ide_workspace::workspace::Workspace::attach(&root, "ws", vec![root.clone(), member.clone()]).unwrap();
-        let (host, project) = effective_python_project(&base, &root);
-        let config = host.config_dir.clone();
-        let set_member_python = |python: &Path| {
-            ide_workspace::SettingsStore::load(&config, Some(&member))
-                .set(
-                    ide_workspace::SettingsScope::Project,
-                    "languages.python.interpreter",
-                    serde_json::Value::String(python.to_string_lossy().into_owned()),
-                )
-                .unwrap();
-        };
-        set_member_python(&first);
-        let cache: Mutex<Option<EffectivePythonCache>> = Mutex::new(None);
-        let near = member.join("src/app.py");
-        let start = Instant::now();
-
-        assert_eq!(effective_python_cached(&cache, start, &config, &project, Some(&near)), Some(first.clone()));
-
-        // Rewriting the member's settings.toml would resolve to the second interpreter;
-        // within the TTL the cached answer stays, and the uncached path sees the change.
-        set_member_python(&second);
-        assert_eq!(effective_python_uncached(&config, &project, Some(&near)), Some(second.clone()));
-        assert_eq!(
-            effective_python_cached(&cache, start + Duration::from_millis(500), &config, &project, Some(&near)),
-            Some(first)
-        );
-
-        // After the TTL the settings file is read again and the change is seen.
-        assert_eq!(
-            effective_python_cached(&cache, start + Duration::from_secs(2), &config, &project, Some(&near)),
-            Some(second)
-        );
-        host.close_project("main");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn effective_python_cache_separates_near_paths_and_project_roots() {
-        use std::time::Instant;
-        let temp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(temp.path()).unwrap();
-        let (root, left, right, other) = (base.join("app"), base.join("left"), base.join("right"), base.join("other"));
-        for dir in [&root, &left, &right, &other] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let root_python = fake_venv(&root, ".venv");
-        let left_python = fake_venv(&left, ".venv");
-        let right_python = fake_venv(&right, ".venv");
-        let other_python = fake_venv(&other, ".venv");
-        ide_workspace::workspace::Workspace::attach(&root, "ws", vec![root.clone(), left.clone(), right.clone()])
-            .unwrap();
-
-        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
-        host.trust.decide(&root, true, false).unwrap();
-        host.trust.decide(&other, true, false).unwrap();
-        host.open_project("main", &root).unwrap();
-        host.open_project("second", &other).unwrap();
-        let project = host.project("main").unwrap();
-        let other_project = host.project("second").unwrap();
-        let cache: Mutex<Option<EffectivePythonCache>> = Mutex::new(None);
-        let now = Instant::now();
-        let near = |member: &Path| member.join("src/app.py");
-
-        // Same project root, different near paths: one entry per member.
-        assert_eq!(
-            effective_python_cached(&cache, now, &host.config_dir, &project, Some(&near(&left))),
-            Some(left_python)
-        );
-        assert_eq!(
-            effective_python_cached(&cache, now, &host.config_dir, &project, Some(&near(&right))),
-            Some(right_python)
-        );
-        assert_eq!(
-            effective_python_cached(&cache, now, &host.config_dir, &project, Some(&near(&root))),
-            Some(root_python.clone())
-        );
-        // Same config_dir and near, different project roots: separate entries too.
-        assert_eq!(effective_python_cached(&cache, now, &host.config_dir, &project, None), Some(root_python));
-        assert_eq!(effective_python_cached(&cache, now, &host.config_dir, &other_project, None), Some(other_python));
-        host.close_project("main");
-        host.close_project("second");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn effective_python_cache_memoizes_none_until_the_ttl_expires() {
-        use std::time::{Duration, Instant};
-        let temp = tempfile::tempdir().unwrap();
-        let base = ide_core::canonicalize(temp.path()).unwrap();
-        let root = base.join("app");
-        std::fs::create_dir_all(&root).unwrap();
-        let (host, project) = effective_python_project(&base, &root);
-        let config = host.config_dir.clone();
-        project
-            .settings
-            .set(ide_workspace::SettingsScope::Project, "languages.python.interpreter", serde_json::json!("target:web"))
-            .unwrap();
-        let cache: Mutex<Option<EffectivePythonCache>> = Mutex::new(None);
-        let start = Instant::now();
-
-        assert_eq!(effective_python_cached(&cache, start, &config, &project, None), None);
-
-        // An interpreter appears after the first call; the cached `None` stays until the TTL.
-        let python = fake_venv(&root, ".venv");
-        project
-            .settings
-            .set(ide_workspace::SettingsScope::Project, "languages.python.interpreter", serde_json::Value::Null)
-            .unwrap();
-        assert_eq!(effective_python_uncached(&config, &project, None), Some(python.clone()));
-        assert_eq!(effective_python_cached(&cache, start + Duration::from_millis(500), &config, &project, None), None);
-        assert_eq!(
-            effective_python_cached(&cache, start + Duration::from_secs(2), &config, &project, None),
-            Some(python)
-        );
         host.close_project("main");
     }
 }

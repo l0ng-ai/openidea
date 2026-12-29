@@ -128,9 +128,7 @@ export function neededImports(
   return [...out];
 }
 
-/** 0-based line before which new imports go: after the file's last top-level import, else before its first statement. */
-export function importLine(lines: readonly string[]): number {
-  const statements = topLevelStatements(lines);
+function importLineOf(lines: readonly string[], statements: readonly Statement[]): number {
   const body = statements.findIndex(({ code }) => /^(class|def|async\s+def|@)/.test(code));
   const last = statements.slice(0, body < 0 ? undefined : body).findLast(({ code }) => /^(import|from)\s/.test(code));
   if (last) return last.to + 1;
@@ -140,19 +138,19 @@ export function importLine(lines: readonly string[]): number {
   return statements[docstring ? 1 : 0]?.from ?? lines.length;
 }
 
-/**
- * Where `statements` go in `lines`: names imported `from` a module the file already imports from
- * on one line are added to that line (0-based number, text appended); the rest are new lines,
- * one per module, inserted at `importLine`.
- */
-export function placeImports(
+/** 0-based line before which new imports go: after the file's last top-level import, else before its first statement. */
+export function importLine(lines: readonly string[]): number {
+  return importLineOf(lines, topLevelStatements(lines));
+}
+
+function placeStatements(
   lines: readonly string[],
+  present: readonly Statement[],
   statements: readonly string[],
 ): { appended: Map<number, string>; added: string[] } {
   const appended = new Map<number, string>();
   const grouped = new Map<string, string[]>();
   const added: string[] = [];
-  const present = topLevelStatements(lines);
   for (const statement of statements) {
     const from = /^from\s+(\S+)\s+import\s+(.+)$/.exec(statement);
     if (!from) {
@@ -169,18 +167,49 @@ export function placeImports(
   return { appended, added };
 }
 
+/**
+ * Where `statements` go in `lines`: names imported `from` a module the file already imports from
+ * on one line are added to that line (0-based number, text appended); the rest are new lines,
+ * one per module, inserted at `importLine`.
+ */
+export function placeImports(
+  lines: readonly string[],
+  statements: readonly string[],
+): { appended: Map<number, string>; added: string[] } {
+  return placeStatements(lines, topLevelStatements(lines), statements);
+}
+
+/** A document's lines with a planner that places any number of import sets against them. */
+export interface ImportContext {
+  /** The document's lines. */
+  lines: string[];
+  /** The changes that add `statements` to the document, placed by `placeImports`. */
+  changes(statements: readonly string[]): { from: number; insert: string }[];
+}
+
+/** Reads `doc` once so many `changes` calls skip re-tokenizing it. */
+export function importContext(doc: Text): ImportContext {
+  const lines = doc.toJSON();
+  const present = topLevelStatements(lines);
+  const before = importLineOf(lines, present);
+  return {
+    lines,
+    changes(statements) {
+      const { appended, added } = placeStatements(lines, present, statements);
+      const changes = [...appended].map(([n, text]) => ({ from: doc.line(n + 1).to, insert: text }));
+      if (added.length) {
+        changes.push(
+          before < doc.lines
+            ? { from: doc.line(before + 1).from, insert: `${added.join("\n")}\n` }
+            : { from: doc.length, insert: `\n${added.join("\n")}` },
+        );
+      }
+      return changes;
+    },
+  };
+}
+
 /** The changes that add `statements` to `doc`, placed by `placeImports`. */
 export function importChanges(doc: Text, statements: readonly string[]): { from: number; insert: string }[] {
-  const lines = doc.toJSON();
-  const { appended, added } = placeImports(lines, statements);
-  const changes = [...appended].map(([n, text]) => ({ from: doc.line(n + 1).to, insert: text }));
-  if (added.length) {
-    const before = importLine(lines);
-    changes.push(
-      before < doc.lines
-        ? { from: doc.line(before + 1).from, insert: `${added.join("\n")}\n` }
-        : { from: doc.length, insert: `\n${added.join("\n")}` },
-    );
-  }
-  return changes;
+  return importContext(doc).changes(statements);
 }

@@ -6,7 +6,7 @@ import type { Text } from "@codemirror/state";
 import type { CompletionItem, CompletionKind, SymbolKind, SymbolMatch, TextEdit } from "@/bindings";
 import { pythonImportPath } from "@/editor/navigation/pythonTests";
 import { offsetsToRange } from "./positions";
-import { importChanges, topLevelBindings } from "./semantic/python/imports";
+import { importContext, topLevelBindings } from "./semantic/python/imports";
 
 /** Symbol kinds that can be imported from a Python module's top level. */
 const TOP_LEVEL_KINDS: ReadonlySet<SymbolKind> = new Set<SymbolKind>([
@@ -63,7 +63,8 @@ export function projectSymbolItems(
   ctx: { docPath: string; docText: Text; root: string | null; sourceRoots: readonly string[] },
 ): CompletionItem[] {
   if (!matches.length) return [];
-  const bound = topLevelBindings(ctx.docText.toJSON());
+  const imports = importContext(ctx.docText);
+  const bound = topLevelBindings(imports.lines);
   const seen = new Set<string>();
   const items: CompletionItem[] = [];
   for (const entry of matches as readonly unknown[]) {
@@ -81,7 +82,7 @@ export function projectSymbolItems(
     const key = `${name}\0${module}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const additionalEdits: TextEdit[] = importChanges(ctx.docText, [`from ${module} import ${name}`]).map((c) => ({
+    const additionalEdits: TextEdit[] = imports.changes([`from ${module} import ${name}`]).map((c) => ({
       range: offsetsToRange(ctx.docText, c.from, c.from),
       new_text: c.insert,
     }));

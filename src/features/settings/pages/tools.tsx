@@ -1138,7 +1138,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.reviewEdits",
             label: "Review edits in the editor",
-            hint: "Highlights the agent's edits so you can keep or undo each one. Works in modes that edit files without asking but ask before commands: Accept edits in Claude Code, Auto Edit in Gemini CLI. After an agent's first task, new tasks start in a mode that approves everything, where edits are not reviewed. Change that in Settings › Agents › Permissions.",
+            hint: "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
           },
         ],
       },

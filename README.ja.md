@@ -73,13 +73,14 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 ## コミュニティ
 
 - [Discord](https://discord.gg/AsZqMgxZm) — 質問、フィードバック、リリース情報。
+- [X（@l0ng_ai）](https://x.com/l0ng_ai) — OpenIDEA の開発状況を発信しています。
 - QQ グループ（ID `959996167`）— スキャンして参加：
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ グループ QR コード" width="200">
 
-- WeChat グループ — スキャンして参加：
+- WeChat で QR コードを読み取り、友だちに追加するとグループに招待されます。
 
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat グループ QR コード" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="WeChat の友だち追加用 QR コード" width="200">
 
 - コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
 
