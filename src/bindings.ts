@@ -2495,8 +2495,11 @@ export const commands = {
 	pluginLogTabSpawn: (pluginId: string, key: string, on: string[], cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_log_tab_spawn", { pluginId, key, on, cols, rows, onOutput })),
 	/**  The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read. */
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
-	/**  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page. */
-	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
+	/**
+	 *  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+	 *  Streams the bytes read to `on_progress`; cancellable through `request`.
+	 */
+	pluginMarketDownload: (id: string, version: string | null, request: RequestId, onProgress: Channel<UpdateProgress>) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version, request, onProgress })),
 	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
 	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
@@ -25869,7 +25872,7 @@ export type UpdateInfo = {
 	date: string | null,
 };
 
-/**  Progress of [`app_install_update`], streamed to the UI's background task. */
+/**  Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task. */
 export type UpdateProgress = 
 /**  Bytes received so far; `total` when the server sends a length. */
 { type: "downloading"; downloaded: number | null; total: number | null } | 

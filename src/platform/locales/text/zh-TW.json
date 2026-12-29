@@ -222,6 +222,7 @@
   "Issue link": "Issue 連結",
   "Subject": "主題",
   "Changed decoration": "已變更裝飾",
+  "Checking the package…": "正在檢查外掛包…",
   "HEAD tags decoration": "HEAD 標籤裝飾",
   "Local branch decoration": "本機分支裝飾",
   "master/main with remote": "有遠端的 master/main",

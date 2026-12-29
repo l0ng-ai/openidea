@@ -1,7 +1,8 @@
 /** Installed plugins, their UI contributions, the selected plugin theme, and the operations on them. */
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
-import { isErrorKind } from "@/platform/ipc";
+import { IpcError, isCancelled, isErrorKind } from "@/platform/ipc";
+import { formatUpdateProgress } from "@/platform/updateInstall";
 import type {
   ActiveTheme,
   CapabilityInfo,
@@ -14,8 +15,10 @@ import type {
   PluginInfo,
   PluginStatus,
   UiContribution,
+  UpdateProgress,
 } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
+import { upsertTask } from "@/workbench/tasks";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
 import type { GitActionContext } from "@/workbench/gitActions";
@@ -364,6 +367,60 @@ const setDownloading = (id: string, on: boolean) =>
     return { downloading: on ? { ...rest, [id]: true } : rest };
   });
 
+/** The background task the downloads of an install are shown as: in the status bar, the row and the details. */
+export const downloadTaskId = (id: string) => `plugins.download:${id}`;
+
+const marketName = (id: string) => usePlugins.getState().market?.find((p) => p.id === id)?.name ?? id;
+
+/** The packages one marketplace install downloads, as one background task whose Cancel stops them all. */
+function marketDownloads(id: string) {
+  const task = { id: downloadTaskId(id), title: tx`Installing ${marketName(id)}` };
+  const packages = new Map<string, { downloaded: number; total: number | null }>();
+  let running = 0;
+  let abort = new AbortController();
+  const progress = () => {
+    let downloaded = 0;
+    let total: number | null = 0;
+    for (const p of packages.values()) {
+      downloaded += p.downloaded;
+      total = total !== null && p.total ? total + p.total : null;
+    }
+    if (downloaded === 0) return { message: tx("Connecting…"), fraction: null };
+    if (downloaded === total) return { message: tx("Checking the package…"), fraction: null };
+    return formatUpdateProgress({ type: "downloading", downloaded, total });
+  };
+  const stop = () => abort.abort();
+  const show = () => upsertTask({ ...task, ...progress(), done: false, cancel: stop });
+  const fetch = async (plugin: string, version?: string): Promise<string> => {
+    if (running++ === 0) {
+      packages.clear();
+      abort = new AbortController();
+    }
+    const { signal } = abort;
+    const state = { downloaded: 0, total: null as number | null };
+    packages.set(plugin, state);
+    show();
+    let open = true;
+    try {
+      const onProgress = (p: UpdateProgress) => {
+        // Progress may come in after the answer.
+        if (!open || p.type !== "downloading") return;
+        state.downloaded = p.downloaded ?? 0;
+        state.total = p.total;
+        show();
+      };
+      const dir = await pluginsBackend().marketDownload(plugin, version, onProgress, signal);
+      if (!signal.aborted) return dir;
+      void pluginsBackend().releasePackagePreview(dir);
+      throw new IpcError({ kind: "cancelled", message: "Cancelled" });
+    } finally {
+      open = false;
+      if (--running === 0) upsertTask({ ...task, message: null, fraction: 1, done: true });
+    }
+  };
+  return { fetch, stop };
+}
+
 /** Install pages of finished downloads, one after another. */
 let installQueue: Promise<unknown> = Promise.resolve();
 function nextInstall<T>(install: () => Promise<T>): Promise<T> {
@@ -375,12 +432,13 @@ function nextInstall<T>(install: () => Promise<T>): Promise<T> {
 /** Downloads of one install, each kept until `release`. */
 function stagedDownloads(id: string) {
   const backend = pluginsBackend();
+  const downloads = marketDownloads(id);
   const folders = new Map<string, Promise<string>>();
   const resolveSet = async (optional: string[]) => {
     const set = await backend.marketInstallSet(id, optional);
     const dirs = set.plugins.map((p) => {
       const key = `${p.id}@${p.version}`;
-      const dir = folders.get(key) ?? backend.marketDownload(p.id, p.version);
+      const dir = folders.get(key) ?? downloads.fetch(p.id, p.version);
       folders.set(key, dir);
       // Tried again when asked for again.
       dir.catch(() => folders.delete(key));
@@ -396,6 +454,8 @@ function stagedDownloads(id: string) {
     },
     folder: (p: { id: string; version: string }) => folders.get(`${p.id}@${p.version}`)!,
     release: async () => {
+      // Another package failed, or the install page was closed: the rest is no longer needed.
+      downloads.stop();
       const done = await Promise.allSettled(folders.values());
       const dirs = done.flatMap((d) => (d.status === "fulfilled" ? [d.value] : []));
       await Promise.allSettled(dirs.map((dir) => backend.releasePackagePreview(dir)));
@@ -456,6 +516,7 @@ async function installWithDependencies(id: string, options: InstallOptions): Pro
       }
     });
   } catch (e) {
+    if (isCancelled(e)) return null;
     notifications().notify({ group: "plugins", level: "error", title: "Could not install plugin", body: errorText(e) });
     return null;
   } finally {
@@ -464,8 +525,7 @@ async function installWithDependencies(id: string, options: InstallOptions): Pro
 }
 
 async function explainProblem(id: string, problem: InstallProblem): Promise<void> {
-  const name = usePlugins.getState().market?.find((p) => p.id === id)?.name ?? id;
-  await installSetPrompt?.explain(name, problem);
+  await installSetPrompt?.explain(marketName(id), problem);
 }
 
 /**
@@ -489,8 +549,9 @@ export async function installFromMarket(id: string, options: InstallOptions = {}
         void refreshMarket(false);
         return installed;
       }
-      dir = await pluginsBackend().marketDownload(id);
+      dir = await marketDownloads(id).fetch(id);
     } catch (e) {
+      if (isCancelled(e)) return null;
       notifications().notify({
         group: "plugins",
         level: "error",

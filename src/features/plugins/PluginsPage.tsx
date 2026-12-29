@@ -27,6 +27,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  ProgressBar,
   SearchField,
   Select,
   Spinner,
@@ -39,6 +40,7 @@ import {
   T,
 } from "@/ui";
 import { useAccountAvailable } from "@/workbench/account";
+import { canCancel, cancelTask, useTasks, type BackgroundTask } from "@/workbench/tasks";
 import { Reviews } from "./Reviews";
 import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
@@ -50,6 +52,7 @@ import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginTe
 import { itemsOf, uiPoint } from "./projection";
 import {
   compareVersions,
+  downloadTaskId,
   isUpdate,
   grantPlugin,
   installFromDisk,
@@ -291,7 +294,7 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{plugin.name}</span>
           </span>
-          <span className={styles.rowMeta}>
+          <RowMeta id={plugin.id}>
             <span className={styles.rowVendor}>{vendorOf(plugin.authors) || plugin.id}</span>
             {plugin.source !== "installed" && (
               <span className={styles.devTag}>{plugin.source === "linked" ? tx("linked") : tx("dev")}</span>
@@ -308,7 +311,7 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
                 {tx("Needs permission")}
               </Badge>
             )}
-          </span>
+          </RowMeta>
         </span>
       </button>
       {update && <MarketAction entry={update} compact />}
@@ -935,7 +938,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
   const update = useMarketUpdate(plugin);
-  const updating = usePlugins((s) => !!update && !!s.downloading[update.id]);
+  const download = useDownload(plugin.id);
   const homepage = useHomepage(plugin);
   const listed = usePlugins((s) => plugin.source === "installed" && !!s.market?.some((m) => m.id === plugin.id));
   const status = STATUS[plugin.status];
@@ -1148,11 +1151,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
         </div>
         {(update || plugin.previousVersion || busy) && (
           <div className={styles.installedActions}>
-            {update && (
-              <Button variant="primary" disabled={busy || updating} onClick={() => void installFromMarket(update.id)}>
-                {tx`Update to ${update.version}`}
-              </Button>
-            )}
+            {update && <MarketAction entry={update} disabled={busy} />}
             {plugin.previousVersion && (
               <Button size="small" disabled={busy} onClick={() => void rollBackPlugin(plugin.id)}>
                 {tx`Roll Back to ${plugin.previousVersion}`}
@@ -1162,6 +1161,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           </div>
         )}
       </header>
+      {download && <DownloadProgress task={download} detail />}
       <DetailTabs
         notes={notes}
         overview={overview}
@@ -1400,20 +1400,59 @@ function CategoryFilter({
 
 const publisherOf = (m: MarketPlugin) => m.publisherName || m.publisher;
 
-/** Install / Update in a row or the details; what is installed otherwise. */
+/** The task showing how far the download of marketplace plugin `id` is, while it runs. */
+function useDownload(id: string): BackgroundTask | undefined {
+  return useTasks((s) => s.tasks.find((t) => t.id === downloadTaskId(id) && !t.done));
+}
+
+function DownloadProgress({ task, detail }: { task: BackgroundTask; detail?: boolean }) {
+  return (
+    <span className={clsx(styles.download, detail && styles.detailDownload)}>
+      <ProgressBar value={task.fraction} aria-label={task.title} />
+      <span className={styles.downloadText}>{task.message}</span>
+    </span>
+  );
+}
+
+/** The second line of a plugin's row; how far its download is, while it runs. */
+function RowMeta({ id, children }: { id: string; children: ReactNode }) {
+  const download = useDownload(id);
+  return download ? <DownloadProgress task={download} /> : <span className={styles.rowMeta}>{children}</span>;
+}
+
+/** Install / Update in a row or the details, Cancel while it downloads; what is installed otherwise. */
 function MarketAction({
   entry,
   compact,
   selected,
+  disabled,
   onInstalled,
 }: {
   entry: MarketPlugin;
   compact?: boolean;
   selected?: boolean;
+  disabled?: boolean;
   onInstalled?: (id: string) => void;
 }) {
   const downloading = usePlugins((s) => !!s.downloading[entry.id]);
+  const download = useDownload(entry.id);
   const update = isUpdate(entry);
+  if (download) {
+    return (
+      <Button
+        size={compact ? "small" : "normal"}
+        disabled={!canCancel(download)}
+        aria-label={compact ? tx`Cancel ${download.title}` : undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          // It takes the place of Install: the second click of a double click is not meant for it.
+          if (e.detail < 2) cancelTask(download.id);
+        }}
+      >
+        <T>Cancel</T>
+      </Button>
+    );
+  }
   if (!entry.compatible) {
     return compact ? <Badge tone="warning">{tx("Incompatible")}</Badge> : null;
   }
@@ -1426,7 +1465,7 @@ function MarketAction({
       size={compact ? "small" : "normal"}
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
-      disabled={downloading}
+      disabled={downloading || disabled}
       aria-label={compact ? installActionLabel(entry.name, update) : undefined}
       onClick={(e) => {
         e.stopPropagation();
@@ -1453,7 +1492,7 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{entry.name}</span>
           </span>
-          <span className={styles.rowMeta}>
+          <RowMeta id={entry.id}>
             {entry.downloads != null && (
               <span className={styles.downloads} title={tx`${entry.downloads} downloads`}>
                 <Icon name="download" size={12} />
@@ -1462,7 +1501,7 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
             )}
             {entry.rating && <RatingLabel rating={entry.rating} />}
             <span className={styles.rowVendor}>{publisherOf(entry)}</span>
-          </span>
+          </RowMeta>
         </span>
       </button>
       <MarketAction entry={entry} compact selected={selected} />
@@ -1517,6 +1556,7 @@ function MarketDetails({
   onInstalled: (id: string) => void;
 }) {
   const locale = useI18n((s) => s.locale);
+  const download = useDownload(entry.id);
   const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
   const notes = localizePluginText(entry.notes, entry.notesLocales, locale);
   const { authors, emails } = authorContacts(entry.authors ?? []);
@@ -1613,6 +1653,7 @@ function MarketDetails({
         </div>
         <MarketAction entry={entry} onInstalled={onInstalled} />
       </header>
+      {download && <DownloadProgress task={download} detail />}
       {!entry.compatible && (
         <p className={clsx(styles.notice, styles.detailsNotice)} role="note">
           <Icon name="info" size={14} />
