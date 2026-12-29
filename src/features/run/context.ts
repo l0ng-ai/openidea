@@ -181,9 +181,10 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
       relPath,
     );
   // A detected configuration says what the project uses; one made by hand only what it runs itself.
+  const pythonKind = (c: RunConfig) => c.kind === "python" || c.kind === "django";
   const py =
-    configs.find((c) => c.kind === "python" && c.detected) ??
-    configs.find((c) => c.kind === "python") ??
+    configs.find((c) => pythonKind(c) && c.detected) ??
+    configs.find(pythonKind) ??
     configs.find((c) => c.kind === "unittest");
   if (py) {
     // The interpreter part ends where the program starts: `-m`, or the script (`manage.py`). What follows
@@ -213,6 +214,7 @@ export const PYTHON_KINDS = [
   "unittest",
   "doctest",
   "django-test",
+  "django",
   "flask",
   "fastapi",
   "celery",

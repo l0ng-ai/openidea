@@ -417,7 +417,7 @@ d['b'] = 2
 
 即使项目没有声明任何测试配置，测试文件也可以用 pytest 运行（用项目解释器执行 `python -m pytest`，因此该解释器里要装有 pytest）。在 Django 项目中，`TestCase` 测试也可以用 `manage.py test` 运行。pytest 和 Django unittest 运行器的结果显示在测试树中，**重新运行失败的测试** 只重跑失败的用例。`assertEqual` 失败时，**显示差异** 会并排对比它的两个值，分别标为 **第一个** 和 **第二个**。
 
-也可以在 **运行 › 编辑配置…** 中新建 **Python**（脚本或模块）、**pytest** 和 **Django 测试** 配置。详见[运行配置](/zh/guide/run)和[测试](/zh/guide/testing)。
+也可以在 **运行 › 编辑配置…** 中新建 **Python**（脚本或模块）、**pytest**、**Django 测试** 和 **Django 服务器** 配置。详见[运行配置](/zh/guide/run)和[测试](/zh/guide/testing)。
 
 | 操作           | macOS | Windows / Linux  |
 | -------------- | ----- | ---------------- |
@@ -487,7 +487,9 @@ Python 调试使用 debugpy。开始调试时如果缺少 debugpy，OpenIDEA 会
 
 ## 框架支持
 
-Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包；`create(...)` 和 `update(...)` 的关键字参数也会补全同样的内容。在 `order_by`、`values`、`values_list`、`only`、`defer`、`distinct`、`select_related` 和 `prefetch_related` 的字符串参数中，会补全字段名和关联路径（`order_by("-created")` 在开头的 `-` 之后也会补全），其中 `select_related` 和 `prefetch_related` 只补全关联和关联路径。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。在模型的 `class Meta:`（或 `class Meta(Base.Meta):`）类体中，可设置的 Meta 选项（`ordering`、`db_table`、`constraints`、`indexes` 等）会补全并显示值类型；只读的 `label`/`label_lower` 和选项值不会补全。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+Django 有 `manage.py runserver` 和 `manage.py test` 运行配置、**Django 服务器** 配置类型（管理脚本、主机、端口、选项）、**Django 测试** 配置类型（目标、settings 模块、选项）、在左侧栏运行单个 `TestCase` 测试，以及调试器的 Django 模式。在 `Product.objects.filter(` 这样的查询中，关键字参数会补全模型的字段、关联（`brand__name`）和查找类型，这些信息读取自各应用的 `models.py` 或 `models` 包；`create(...)` 和 `update(...)` 的关键字参数也会补全同样的内容。在 `order_by`、`values`、`values_list`、`only`、`defer`、`distinct`、`select_related` 和 `prefetch_related` 的字符串参数中，会补全字段名和关联路径（`order_by("-created")` 在开头的 `-` 之后也会补全），其中 `select_related` 和 `prefetch_related` 只补全关联和关联路径。当从 `django.conf` 导入 `settings` 时（使用 `from django.conf import settings`、`from django import conf` 或 `import django.conf`，也支持别名），输入 `settings.` 会补全项目里的 `settings.py` 文件和 `settings` 包中赋值的模块级常量，对 `settings.NAME` 使用 **转到声明** 会打开对应的赋值（有多个声明时显示选择列表）。在模型的 `class Meta:`（或 `class Meta(Base.Meta):`）类体中，可设置的 Meta 选项（`ordering`、`db_table`、`constraints`、`indexes` 等）会补全并显示值类型；只读的 `label`/`label_lower` 和选项值不会补全。除下文的 Flask 和 FastAPI 外，其他框架按普通脚本或命令行入口运行。
+
+**Django 服务器** 配置类型（**运行 › 编辑配置…**）运行 `python manage.py runserver [host:port]`，使用 Python 配置的解释器选择，并用 debugpy 调试。**管理脚本** 是 `manage.py` 的路径（默认 `manage.py`），**主机** 和 **端口**（默认 `127.0.0.1` 和 `8000`；都留空则由 Django 决定地址）组成 `runserver` 的地址，**附加选项** 加在其后（如 `--noreload --settings mysite.settings`）。有 `manage.py` 的项目会自动检测出一个 `manage.py runserver` 的 Django 服务器配置。
 
 ### Flask 和 FastAPI
 
