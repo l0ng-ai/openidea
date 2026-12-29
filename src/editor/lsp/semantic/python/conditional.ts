@@ -2,13 +2,14 @@
  * PyCharm's "Transform conditional expression into if/else statement": `x = a if c else b` and
  * `return a if c else b` become an `if` with an assignment or `return` in each branch.
  */
-import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
+import { indentUnit } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
+import { pythonSyntax } from "./syntax";
 
 interface Plan {
   from: number;
@@ -58,7 +59,7 @@ export function continuesLine(state: EditorState, statement: SyntaxNode): boolea
 
 /** The assignment or `return` around `pos`. */
 function statementAt(state: EditorState, pos: number): SyntaxNode | null {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   for (const side of [1, -1] as const)
     for (let node: SyntaxNode | null = tree.resolveInner(pos, side); node; node = node.parent)
       if (/^(?:Assign|Return)Statement$/.test(node.name)) return node;

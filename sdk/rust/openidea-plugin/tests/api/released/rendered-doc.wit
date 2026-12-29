@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 /// Optional export for `rendered-doc` providers (API 1.25). An editor that
 /// renders a file's doc comments in place (Render Documentation Comments) asks

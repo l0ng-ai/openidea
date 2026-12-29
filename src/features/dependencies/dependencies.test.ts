@@ -362,6 +362,74 @@ describe("Python dependency versions", () => {
     const bound = compound.indexOf("5");
     expect(pythonVersionToken(compound, bound)).toEqual({ from: bound, to: bound + 1, typed: "" });
   });
+
+  it("finds the version token in a bare specifier without a package name", () => {
+    expect(pythonVersionToken(">=2.31", 3)).toEqual({ from: 2, to: 6, typed: "2" });
+    expect(pythonVersionToken(">=2.31", 2)).toEqual({ from: 2, to: 6, typed: "" });
+    expect(pythonVersionToken(">=2.0,<3", 7)).toEqual({ from: 7, to: 8, typed: "" });
+    expect(pythonVersionToken(">= 2.31", 4)).toEqual({ from: 3, to: 7, typed: "2" });
+    expect(pythonVersionToken("", 0)).toBeNull();
+    expect(pythonVersionToken("; python_version >= '3.10'", 3)).toBeNull();
+    expect(pythonVersionToken("@ https://example.com/pkg.whl", 3)).toBeNull();
+    expect(pythonVersionToken("*", 1)).toBeNull();
+    expect(pythonVersionToken('{extras = ["dotenv"]}', 4)).toBeNull();
+  });
+
+  const pipfileSource = [
+    "[packages]",
+    'requests = ">=2.31"',
+    'flask = {version = ">=2.0", extras = ["dotenv"]}',
+    "",
+  ].join("\n");
+  const pipfileRequirement = ">=2.31";
+  const pipfileFrom = pipfileSource.indexOf(pipfileRequirement);
+  const pipfileItem: DependencyVersions = {
+    dependency: {
+      package: "requests",
+      requirement: "requests>=2.31",
+      from: pipfileFrom,
+      to: pipfileFrom + pipfileRequirement.length,
+    },
+    versions: ["3.0.0", "2.32.3"],
+    update: { latest: "3.0.0", replacement: ">=3.0.0" },
+  };
+
+  it("opens a Pipfile, updates its specifier and completes the version token", async () => {
+    dependencyVersions.mockResolvedValue({ status: "ok", data: [pipfileItem] });
+    const view = editor("/p/Pipfile", false, pipfileSource);
+    view.dispatch({ selection: { anchor: pipfileFrom + 2 } });
+    await settle();
+    expect(dependencyVersions).toHaveBeenCalledWith(7, null, expect.any(Number));
+    expect(diagnosticsFor("/p/Pipfile")).toMatchObject([
+      {
+        severity: "info",
+        message: "A newer version is available: 3.0.0",
+        source: "Python",
+        range: { start: { line: 1, col: 12 }, end: { line: 1, col: 18 } },
+      },
+    ]);
+    const complete = view.state.languageDataAt<(ctx: CompletionContext) => Promise<CompletionResult | null>>(
+      "openideaCompletion",
+      pipfileFrom + 2,
+    )[0]!;
+    const result = await complete(new CompletionContext(view.state, pipfileFrom + 2, false, view));
+    expect(result).toMatchObject({
+      from: pipfileFrom + 2,
+      to: pipfileFrom + 6,
+      options: [
+        { label: "3.0.0", apply: "3.0.0" },
+        { label: "2.32.3", apply: "2.32.3" },
+      ],
+    });
+    if (!result) throw new Error("Missing version completions");
+    const applied =
+      pipfileSource.slice(0, result.from) + String(result.options[0]!.apply) + pipfileSource.slice(result.to);
+    expect(applied).toBe(pipfileSource.replace(pipfileRequirement, ">=3.0.0"));
+    const [fix] = contributedIntentions(view);
+    expect(fix?.label).toBe("Update to 3.0.0");
+    await fix!.run();
+    expect(view.state.doc.toString()).toBe(pipfileSource.replace(pipfileRequirement, ">=3.0.0"));
+  });
 });
 
 describe("Gradle version catalog dependency versions", () => {

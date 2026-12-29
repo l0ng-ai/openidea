@@ -283,9 +283,32 @@ function lastLineNumber(state: EditorState, node: SyntaxNode): number {
   return line.from === node.to && line.number > 1 ? line.number - 1 : line.number;
 }
 
+const WORD = /[\p{L}\p{M}\p{N}_]/u;
+
+function isWordChar(text: string, index: number): boolean {
+  if (index < 0 || index >= text.length) return false;
+  const code = text.charCodeAt(index);
+  const start = code >= 0xdc00 && code <= 0xdfff && index > 0 ? index - 1 : index;
+  return WORD.test(String.fromCodePoint(text.codePointAt(start)!));
+}
+
+/** Whether `name` occurs as a whole word at or after `from`. */
+export function wordUsed(state: EditorState, name: string, from = 0): boolean {
+  const first = state.doc.lineAt(from);
+  let at = from - first.from;
+  for (const text of state.doc.iterLines(first.number)) {
+    if (text.includes(name, at)) {
+      for (let found = text.indexOf(name, at); found >= 0; found = text.indexOf(name, found + 1)) {
+        if (!isWordChar(text, found - 1) && !isWordChar(text, found + name.length)) return true;
+      }
+    }
+    at = 0;
+  }
+  return false;
+}
+
 function usedAfter(state: EditorState, from: number, targets: string[]): boolean {
-  const words = new Set(state.sliceDoc(from).match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []);
-  return targets.some((target) => words.has(target));
+  return targets.some((target) => wordUsed(state, target, from));
 }
 
 function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null {

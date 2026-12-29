@@ -262,4 +262,63 @@ describe("pythonTypeHintIntentions", () => {
     expect(await pythonTypeHintIntentions(legacy, new AbortController().signal)).toEqual([]);
     expect(files.readFileLines).toHaveBeenCalledTimes(2);
   });
+
+  it("reuses hovered parameter types for the same document text", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockImplementation(async (_id: number, _doc: number, pos: { col: number }) =>
+      hover(pos.col < 20 ? "(parameter) host: str" : "(parameter) port: int"),
+    );
+    const source = 'def connect(host="h", port=1):\n    return None\n';
+    const view = mount(source, "connect");
+    const first = await pythonTypeHintIntentions(view, new AbortController().signal);
+    expect(first.map((i) => i.label)).toEqual(["Add type hints for function 'connect'"]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+    // Moving the caret within the same header keeps the Text snapshot, so the hover answers are reused.
+    view.dispatch({ selection: { anchor: source.indexOf("port") } });
+    expect(await run(view, "Add type hints for function 'connect'")).toEqual({
+      labels: ["Add type hints for function 'connect'"],
+      text: 'def connect(host: str = "h", port: int = 1):\n    return None\n',
+    });
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again after a while, as an edit in another file can change the type", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockResolvedValue(hover("(parameter) host: str"));
+    const view = mount('def connect(host="h"):\n    return None\n', "connect");
+    await pythonTypeHintIntentions(view, new AbortController().signal);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
+    await pythonTypeHintIntentions(view, new AbortController().signal);
+    now.mockRestore();
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops remaining parameter hovers when the signal aborts during the first one", async () => {
+    const controller = new AbortController();
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [hint(0, 40, "-> str", [[0, 40, " -> str"]])] });
+    ipc.lspHover.mockImplementation(async () => {
+      controller.abort();
+      return hover("(parameter) host: str");
+    });
+    const view = mount('def connect(host="h", port=1, retries=3):\n    return None\n', "connect");
+    expect(await pythonTypeHintIntentions(view, controller.signal)).toEqual([]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests parameter hovers again after a document edit", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockImplementation(async (_id: number, _doc: number, pos: { col: number }) =>
+      hover(pos.col < 20 ? "(parameter) host: str" : "(parameter) port: int"),
+    );
+    const source = 'def connect(host="h", port=1):\n    return None\n';
+    const view = mount(source, "connect");
+    const first = await pythonTypeHintIntentions(view, new AbortController().signal);
+    expect(first.map((i) => i.label)).toEqual(["Add type hints for function 'connect'"]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+    // An edit produces a new Text snapshot: the cache does not carry over.
+    view.dispatch({ changes: { from: source.length, insert: "# edited\n" } });
+    const edited = await pythonTypeHintIntentions(view, new AbortController().signal);
+    expect(edited.map((i) => i.label)).toEqual(["Add type hints for function 'connect'"]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(4);
+  });
 });
