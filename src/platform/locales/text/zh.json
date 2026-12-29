@@ -12565,6 +12565,7 @@
   "Target branch of {name}": "{name} 的目标分支",
   "Target changelist": "目标更改列表",
   "Target directory": "目标目录",
+  "Target directory is read-only": "目标目录为只读",
   "Target framework": "目标框架",
   "Target runtime": "目标运行时",
   "Target:": "目标：",
