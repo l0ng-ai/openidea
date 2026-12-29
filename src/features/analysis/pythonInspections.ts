@@ -14,6 +14,7 @@ import { pythonLoopTargetInspection } from "./pythonLoopTargetInspection";
 import { pythonMethodFirstArgAssignmentInspection } from "./pythonMethodFirstArgAssignment";
 import { pythonNestedDecoratorsInspection } from "./pythonNestedDecorators";
 import { pythonRedundantParenthesesInspection } from "./pythonRedundantParentheses";
+import { pythonSetFunctionToLiteralInspection } from "./pythonSetFunctionToLiteral";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonShadowingBuiltinsInspection } from "./pythonShadowingBuiltins";
 import { pythonSimplifyBooleanCheckInspection } from "./pythonSimplifyBooleanCheck";
@@ -40,6 +41,7 @@ const syntaxInspections = [
   pythonDecoratorOutsideClassInspection,
   pythonDefaultArgumentInspection,
   pythonDivisionByZeroInspection,
+  pythonSetFunctionToLiteralInspection,
 ];
 
 export function activate(): () => void {

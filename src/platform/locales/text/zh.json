@@ -16801,5 +16801,8 @@
   "Upload paused because the remote file changed": "远程文件已更改，上传已暂停",
   "Overwrite Remote": "覆盖远程文件",
   "Deployment settings changed. Upload the file again.": "部署设置已更改。请重新上传文件。",
-  "html": "html"
+  "html": "html",
+  "Function call can be replaced with set literal": "函数调用可以替换为集合字面量",
+  "Replace function call with set literal": "将函数调用替换为集合字面量",
+  "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.": "报告以单个非空列表、元组或集合字面量为参数的内置 set() 调用，例如 set([1, 2]) 或 set((1, 2))，它们可以写成 {1, 2} 这样的集合字面量。无参数调用、空字面量、字符串参数、set({1: 2}) 这样的字典字面量、生成器和推导式参数、带括号的非元组、带多个参数或关键字参数或 * 和 ** 解包的调用、内部含注释的调用、含语法错误的调用，以及文件中绑定或导入了名称 set 的调用都不作提示。Alt+Enter 会把该调用替换为集合字面量；多行调用会被报告但不提供该修复。与 PyCharm 不同，字典字面量不作报告，因为把 set({1: 2}) 改写成 {1: 2} 会把结果从集合变成字典。'# noinspection PySetFunctionToLiteral' 可抑制该检查。该检查只读取语法树。"
 }
