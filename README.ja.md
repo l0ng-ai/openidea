@@ -77,9 +77,9 @@ IDEA は Python をより深く解析するため、双方の「準備完了」�
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ グループ QR コード" width="200">
 
-- WeChat グループ — スキャンして参加：
+- WeChat で QR コードを読み取り、友だちに追加するとグループに招待されます。
 
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat グループ QR コード" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="WeChat の友だち追加用 QR コード" width="200">
 
 - コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
 

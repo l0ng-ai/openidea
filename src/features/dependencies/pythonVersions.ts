@@ -17,7 +17,7 @@ export interface VersionToken {
   typed: string;
 }
 
-/** The version token at `caret` in requirement `raw`, or `null` outside a specifier version. */
+/** The version token at `caret` in requirement `raw` or a bare specifier, or `null` outside a specifier version. */
 export function pythonVersionToken(raw: string, caret: number): VersionToken | null {
   if (caret < 0 || caret > raw.length) return null;
   const skipSpace = (at: number): number => {
@@ -27,12 +27,14 @@ export function pythonVersionToken(raw: string, caret: number): VersionToken | n
   let at = skipSpace(0);
   const nameStart = at;
   while (at < raw.length && NAME_CHAR.test(raw.charAt(at))) at++;
-  if (at === nameStart) return null;
-  at = skipSpace(at);
-  if (raw.charAt(at) === "[") {
-    const close = raw.indexOf("]", at + 1);
-    if (close < 0) return null;
-    at = skipSpace(close + 1);
+  // A Pipfile entry's span is only its specifier, with no package name in front of it.
+  if (at > nameStart) {
+    at = skipSpace(at);
+    if (raw.charAt(at) === "[") {
+      const close = raw.indexOf("]", at + 1);
+      if (close < 0) return null;
+      at = skipSpace(close + 1);
+    }
   }
   // Bare package names, direct references and markers have no version to complete.
   if (at >= raw.length || raw.charAt(at) === ";" || raw.charAt(at) === "@") return null;

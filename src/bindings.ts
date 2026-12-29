@@ -1127,10 +1127,11 @@ export const commands = {
 	 */
 	docOpenVirtual: (uri: string) => typedError<DocumentInfo, IdeError>(__TAURI_INVOKE("doc_open_virtual", { uri })),
 	/**
-	 *  Structure view: LSP document symbols when available (with tree-sitter
-	 *  visibility and type-alias kinds), tree-sitter otherwise.
-	 *  Normal files reuse the per-document tree cache. Large Markdown files use
-	 *  the syntax parser's size limit for heading outlines.
+	 *  Structure view: an open Python document answers directly from its syntax tree unless it is
+	 *  large; other documents and large Python documents use LSP document symbols when available
+	 *  (with tree-sitter visibility and type-alias kinds), tree-sitter otherwise. Normal files reuse
+	 *  the per-document tree cache. Large Markdown files use the syntax parser's size limit for
+	 *  heading outlines.
 	 */
 	docOutline: (doc: DocId) => typedError<OutlineItem[], IdeError>(__TAURI_INVOKE("doc_outline", { doc })),
 	/**  Python class facts for the inheritance inspections: tree-sitter, no language server. */
@@ -2804,8 +2805,8 @@ export const commands = {
 	 */
 	pypiSearch: (query: string, request: RequestId) => typedError<string[], IdeError>(__TAURI_INVOKE("pypi_search", { query, request })),
 	/**
-	 *  The requirements of a `requirements*.txt` / `pyproject.toml` the project's interpreter
-	 *  doesn't satisfy; `None` for other files, or with no local interpreter to ask.
+	 *  The requirements of a `requirements*.txt`, `pyproject.toml` or `Pipfile` the project's
+	 *  interpreter doesn't satisfy; `None` for other files, or with no local interpreter to ask.
 	 */
 	pythonRequirements: (doc: DocId, request: RequestId) => typedError<{
 	/**  The interpreter checked, which installs go to. */

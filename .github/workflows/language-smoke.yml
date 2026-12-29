@@ -251,7 +251,6 @@ jobs:
       CARGO_MANIFEST_DIR: ${{ github.workspace }}/crates/ide-host
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Tool versions, shared with the evals (pnpm eval).
       - run: grep -E '^[A-Z0-9_]+=' .github/tool-versions.env >> "$GITHUB_ENV"
       - if: contains(matrix.group.languages, 'rust')
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable

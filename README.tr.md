@@ -78,9 +78,9 @@ bak. Eklenti API'si hâlâ önizleme aşamasında.
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ grubu QR kodu" width="200">
 
-- WeChat grubu, katılmak için kodu okut:
+- Grup daveti için WeChat’te kodu okutup bizi arkadaş olarak ekle.
 
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat grubu QR kodu" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="WeChat’te arkadaş eklemek için QR kodu" width="200">
 
 - Katkıda bulunmak için: [CONTRIBUTING.md](CONTRIBUTING.md) ve [katkıcı belgeleri](https://openidea.sh/en/contribute/setup).
 

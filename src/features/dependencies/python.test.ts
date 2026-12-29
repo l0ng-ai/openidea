@@ -35,7 +35,7 @@ vi.mock("@/workbench/contributions", async (orig) => ({
   notifications: () => ({ notify }),
 }));
 const { activate } = await import("./index");
-const { useRequirements } = await import("./python");
+const { useRequirements, isPythonManifest } = await import("./python");
 const { editorContributions, contributedIntentions } = await import("@/editor/api");
 const { diagnosticsFor } = await import("@/editor/lsp/diagnostics");
 const { lspDoc } = await import("@/editor/lsp/lsp");
@@ -119,6 +119,7 @@ describe("Python requirements", () => {
     "/p/dev-requirements.txt",
     "/p/requirements/base.txt",
     "/p/pyproject.toml",
+    "/p/Pipfile",
   ])("checks %s", async (path) => {
     editor(path);
     await settle();
@@ -142,6 +143,42 @@ describe("Python requirements", () => {
     editor("/w/requirements/notes.txt");
     await settle();
     expect(pythonRequirements).not.toHaveBeenCalled();
+  });
+
+  it("recognizes a Pipfile as a Python manifest, not a Pipfile.lock", () => {
+    for (const path of ["/p/Pipfile", "/p/sub/Pipfile", "C:\\p\\Pipfile", "Pipfile"])
+      expect(isPythonManifest(path)).toBe(true);
+    for (const path of ["/p/Pipfile.lock", "/p/MyPipfile", "C:\\p\\Pipfile.lock"])
+      expect(isPythonManifest(path)).toBe(false);
+    expect(isPythonManifest("/p/sub/pyproject.toml")).toBe(true);
+  });
+
+  it("checks a Pipfile and offers only Ignore for its entries", async () => {
+    pythonRequirements.mockResolvedValue({
+      status: "ok",
+      data: {
+        python: "/p/.venv/bin/python",
+        options: [],
+        unsatisfied: [
+          {
+            dependency: { package: "requests", requirement: "requests>=2.31", ...span("requests") },
+            installed: "2.20.0",
+            install: null,
+          },
+        ],
+      },
+    });
+    editor("/p/Pipfile");
+    await settle();
+    expect(pythonRequirements).toHaveBeenCalledWith(3, expect.any(Number));
+    expect(diagnosticsFor("/p/Pipfile")).toMatchObject([
+      {
+        severity: "warning",
+        message: "Requirement requests>=2.31 is not satisfied: 2.20.0 is installed",
+        range: { start: { line: 2, col: 0 }, end: { line: 2, col: 8 } },
+      },
+    ]);
+    expect(banner("/p/Pipfile")?.actions?.map((a) => a.label)).toEqual(["Ignore"]);
   });
 
   it("installs one or all requirements with the manifest's options, then checks again", async () => {
