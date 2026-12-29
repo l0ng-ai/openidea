@@ -315,6 +315,11 @@ fn run_scripts(
     cmd.raw_arg("/D").raw_arg("/U").raw_arg("/S").raw_arg("/C").raw_arg(format!("\"{line}\""));
     if !inherit {
         cmd.env_clear();
+        // Without SystemRoot, cmd can run builtins but silently skip CALLs to batch files.
+        // Supply it only to the harness, before the caller's overrides and the first snapshot.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", root);
+        }
     }
     cmd.envs(env);
     let bytes = run_with_timeout(&mut cmd)?;
@@ -475,6 +480,7 @@ mod tests {
         assert_eq!(env["OPENIDEA_TEST_SECOND"], "second-from-script");
         assert_eq!(env["OPENIDEA_TEST_AFTER_FAIL"], "after");
         assert_eq!(env["OPENIDEA_TEST_USER"], "from-user");
+        assert!(!env.keys().any(|key| key.eq_ignore_ascii_case("SystemRoot")));
         assert_eq!(env["CONDA_PREFIX"], prefix.to_string_lossy());
         assert_eq!(env["CONDA_DEFAULT_ENV"], "ds");
         let path_key = env.keys().find(|key| key.eq_ignore_ascii_case("PATH")).unwrap();

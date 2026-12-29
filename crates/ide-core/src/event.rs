@@ -11,6 +11,16 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Identifies the exact version the user can choose to overwrite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentConflict {
+    pub server: String,
+    pub path: crate::IpcPath,
+    pub remote_path: String,
+    pub version: String,
+}
+
 /// The file-parsing pass that the user can pause or resume.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 pub struct IndexScan {
@@ -409,6 +419,9 @@ pub enum IdeEvent {
     Debug {
         session: DebugSessionId,
         event: DebugEvent,
+    },
+    DeploymentConflicts {
+        conflicts: Vec<DeploymentConflict>,
     },
     Notify {
         level: NotifyLevel,

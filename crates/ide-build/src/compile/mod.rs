@@ -6,6 +6,7 @@
 mod android;
 pub(crate) mod fingerprint;
 mod launch_resources;
+mod linked;
 mod modules;
 mod parse;
 mod single;
@@ -16,6 +17,7 @@ mod up_to_date;
 pub use android::AndroidSources;
 pub use fingerprint::{LaunchFingerprint, builds_outside, launch_fingerprint, menu_fingerprint};
 pub use launch_resources::process_launch_resources;
+pub use linked::{prepare_linked_launch, uses_linked_artifacts};
 pub use modules::record_module_build;
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
@@ -448,6 +450,7 @@ pub(super) fn maven_steps(
         s.args.extend(goals.iter().map(|g| (*g).to_owned()));
         s.env = p.env.clone();
         offer_local_parents(m, p, &mut s)?;
+        linked::enable_if_linked(&mut s)?;
         if kind != BuildKind::Artifacts && has_shaded_module(root, m, p) {
             add_shaded_jars(&mut s)?;
         }
@@ -1881,7 +1884,7 @@ fn launch_plan(
     let mut plan = plan(root, model, kind, Some(module), Some(settings), None, cancel)?;
     // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
     // why a module is left to Maven at all.
-    if plan.system == BuildSystem::Maven {
+    if plan.system == BuildSystem::Maven && kind != BuildKind::Artifacts {
         for step in &mut plan.steps {
             if let Some(goal) = step.args.last_mut() {
                 *goal = if test { "process-test-classes" } else { "process-classes" }.into();
