@@ -114,11 +114,19 @@ function saveUsagesPopupSize(size: { w: number; h: number }) {
   }
 }
 
+/** Usages with their lowercase line text and file name, so typing in the filter only scans them. */
+export function searchableUsages(items: readonly Usage[]) {
+  return items.map((usage) => ({
+    usage,
+    text: usage.text.toLowerCase(),
+    file: basename(usage.path).toLowerCase(),
+  }));
+}
+
 /** Usages whose file name or line text contains the typed text (case-insensitive). */
-export function filterUsages(items: readonly Usage[], filter: string): Usage[] {
+export function filterUsages(items: ReturnType<typeof searchableUsages>, filter: string): Usage[] {
   const q = filter.trim().toLowerCase();
-  if (!q) return items as Usage[];
-  return items.filter((u) => u.text.toLowerCase().includes(q) || basename(u.path).toLowerCase().includes(q));
+  return items.filter((i) => !q || i.text.includes(q) || i.file.includes(q)).map((i) => i.usage);
 }
 
 /** The popup's groups as locations for the Find Usages tool window. */
@@ -199,21 +207,8 @@ function UsagesPopupInner() {
     () => filterUsageAccess(all, accessOptions, fileSet, roots),
     [all, accessOptions, fileSet, roots],
   );
-  // Precompute the lowercase search keys once per access-filtered list so typing only scans them.
-  const searchable = useMemo(
-    () =>
-      accessible.map((usage) => ({
-        usage,
-        text: usage.text.toLowerCase(),
-        file: basename(usage.path).toLowerCase(),
-      })),
-    [accessible],
-  );
-  const items = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return accessible;
-    return searchable.filter((entry) => entry.text.includes(q) || entry.file.includes(q)).map((entry) => entry.usage);
-  }, [accessible, searchable, filter]);
+  const searchable = useMemo(() => searchableUsages(accessible), [accessible]);
+  const items = useMemo(() => filterUsages(searchable, filter), [searchable, filter]);
   const filePaths = useMemo(() => [...new Set(items.map((usage) => usage.path))], [items]);
   const rowCount = Math.max(1, visibleRowCount(items.length, preview));
   useEffect(

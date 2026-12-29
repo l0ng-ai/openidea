@@ -57,7 +57,8 @@ vi.mock("./usages", async (orig) => ({
 }));
 
 const { IpcError } = await import("@/platform/ipc");
-const { UsagesPopup, filterUsages, setUsagesPopupPreview, usageLocations } = await import("./UsagesPopup");
+const { UsagesPopup, filterUsages, searchableUsages, setUsagesPopupPreview, usageLocations } =
+  await import("./UsagesPopup");
 const { findUsages, showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope, resetUsages } =
   await import("./usages");
 
@@ -190,10 +191,11 @@ describe("Show Usages popup", () => {
   });
 
   it("matches file names and line text", () => {
-    const all = groups.flatMap((g) => g.usages);
+    const usages = groups.flatMap((g) => g.usages);
+    const all = searchableUsages(usages);
     expect(filterUsages(all, "b.ts")).toHaveLength(1);
     expect(filterUsages(all, "ORDER")).toHaveLength(2);
-    expect(filterUsages(all, "")).toBe(all);
+    expect(filterUsages(all, "")).toEqual(usages);
   });
 
   it("does not re-run the access filter when the speed search changes", () => {
