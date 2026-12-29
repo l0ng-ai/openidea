@@ -81,6 +81,41 @@ write('demo/NotSpring.java', '''package demo;
 @interface ConfigurationProperties { String prefix(); }
 @ConfigurationProperties(prefix="fake") class NotSpring { int timeOut; }
 ''')
+# CycleLeft and CycleRight refer to each other; the node mesh makes the old
+# path-local walk run past the 30 s lookup budget.
+nodes = []
+for i in range(12):
+    fields = '\n'.join(f'    Node{(i + j + 1) % 12} r{j};' for j in range(6))
+    getters = '\n'.join(f'    public Node{(i + j + 1) % 12} getR{j}() {{ return r{j}; }}' for j in range(6))
+    nodes.append(f'class Node{i} {{\n{fields}\n    String name;\n    public String getName() {{ return name; }}\n{getters}\n}}')
+write('demo/Cycle.java', '''package demo;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+@ConfigurationProperties("cycle")
+class CycleSettings {
+    CycleLeft left;
+    CycleRight right;
+    String title;
+    public CycleLeft getLeft() { return left; }
+    public CycleRight getRight() { return right; }
+    public String getTitle() { return title; }
+}
+class CycleLeft {
+    CycleRight peer;
+    Node0 mesh;
+    String name;
+    public CycleRight getPeer() { return peer; }
+    public Node0 getMesh() { return mesh; }
+    public String getName() { return name; }
+}
+class CycleRight {
+    CycleLeft peer;
+    Node1 mesh;
+    String name;
+    public CycleLeft getPeer() { return peer; }
+    public Node1 getMesh() { return mesh; }
+    public String getName() { return name; }
+}
+''' + '\n'.join(nodes) + '\n')
 local_metadata = project / 'src/main/resources/META-INF'
 local_metadata.mkdir(parents=True)
 (local_metadata / 'additional-spring-configuration-metadata.json').write_text(json.dumps({
@@ -192,9 +227,23 @@ try:
         if key == 'app':
             assert result['generation'] in warmed['completed'].values(), ('the first lookup rebuilt the warmed index', result, warmed)
         assert result['locations'], (key, result)
-    # The five @Value files above, Settings, NotSpring and the ConfigurationProperties and PropertyResolver stubs.
-    expected_units = 9 + (100 if os.environ.get('OPENIDEA_CONFIGURATION_STRESS') == '1' else 0)
+        if key == 'app.time-out':
+            assert not result['incomplete'], ('an ordinary class was marked incomplete', result)
+    # The five @Value files above, Settings, Cycle, NotSpring and the ConfigurationProperties and PropertyResolver stubs.
+    expected_units = 10 + (100 if os.environ.get('OPENIDEA_CONFIGURATION_STRESS') == '1' else 0)
     assert result['parsedUnits'] == expected_units, ('files without configuration keys were parsed', result['parsedUnits'], expected_units)
+    cycle_started = time.perf_counter()
+    for key in ['cycle.title', 'cycle.left.name', 'cycle.left.peer', 'cycle.left.peer.name', 'cycle.right.peer.name']:
+        result = query(key)
+        results[key] = {'seconds': time.perf_counter() - cycle_started, 'response': result}
+        assert result['locations'], (key, result)
+        assert result['incomplete'], ('keys under the capped cycle prefix should be incomplete', key, result)
+    cycle_seconds = time.perf_counter() - cycle_started
+    assert cycle_seconds < 30, ('cycle lookup exceeded the 30 s budget', cycle_seconds)
+    cached = query('cycle.title')
+    assert cached['generation'] == result['generation'], ('the finished index was rebuilt', cached, result)
+    assert query('app.nested.url')['generation'] == cached['generation']
+    assert not query('app.nested.url')['incomplete']
     attached = request('java/classFileContents', {'uri': results['vendor.port']['response']['locations'][0]['uri']})
     assert attached and 'LibrarySettings' in attached and 'port' in attached, attached
     if spring_jar:

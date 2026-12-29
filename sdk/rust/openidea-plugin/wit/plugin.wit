@@ -8,7 +8,7 @@
 /// `fs` and `workspace`, and everything else goes through the imports below,
 /// gated by the capabilities granted in `plugin.toml` (a missing one returns
 /// `error::denied`).
-package openidea:plugin@1.27.0;
+package openidea:plugin@1.28.0;
 
 world plugin {
     import log;
@@ -217,6 +217,7 @@ world language-injections { export injections; }
 world plugin-mcp { include plugin; export mcp-provider; }
 /// Export-only MCP tools, composed with the base plugin world.
 world mcp-tools { export mcp-provider; }
+world mcp-visibility { export mcp-tool-visibility; }
 
 /// A plugin that validates launches through its run targets (API 1.5).
 world plugin-run-target-validation { include plugin; export run-target-validation; }

@@ -1486,6 +1486,12 @@ impl Server {
         self.diagnostics.lock().get(path).cloned().unwrap_or_default()
     }
 
+    /// The stored diagnostics of `path` that `keep` accepts, cloned in their stored order.
+    pub fn diagnostics_matching(&self, path: &Path, keep: impl Fn(&lsp::Diagnostic) -> bool) -> Vec<lsp::Diagnostic> {
+        let d = self.diagnostics.lock();
+        d.get(path).map(|items| items.iter().filter(|d| keep(d)).cloned().collect()).unwrap_or_default()
+    }
+
     /// Every published diagnostic, by file.
     pub fn diagnostics_snapshot(&self) -> Vec<(PathBuf, lsp::Diagnostic)> {
         let d = self.diagnostics.lock();
@@ -2085,5 +2091,20 @@ mod tests {
         assert!(!s.release_transient(&path, 1));
         assert!(s.holds_transient(&path), "the current generation still holds the file");
         assert!(s.release_transient(&path, 2));
+    }
+
+    #[test]
+    fn diagnostics_matching_keeps_only_the_accepted_diagnostics_in_stored_order() {
+        let s = server();
+        let path = PathBuf::from("/p/a.mk");
+        let diag = |line: u32| lsp::Diagnostic {
+            range: lsp::Range::new(lsp::Position::new(line, 0), lsp::Position::new(line, 5)),
+            ..Default::default()
+        };
+        s.set_diagnostics(path.clone(), vec![diag(1), diag(5), diag(10)]);
+        let kept = s.diagnostics_matching(&path, |d| d.range.start.line >= 5);
+        let lines: Vec<u32> = kept.iter().map(|d| d.range.start.line).collect();
+        assert_eq!(lines, [5, 10], "the matching diagnostics keep their stored order");
+        assert!(s.diagnostics_matching(Path::new("/p/missing.mk"), |_| true).is_empty());
     }
 }

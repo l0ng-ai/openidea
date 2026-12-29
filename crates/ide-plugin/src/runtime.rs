@@ -80,7 +80,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.27";
+pub const API_VERSION: &str = "1.28";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -335,6 +335,8 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(), HostError> {
         Err(HostError::Failed("Maven execution is unavailable on this host".into()))
     }
+    /// The plugin's runtime visibility changed.
+    fn mcp_tools_changed(&self);
     /// Stdio argv only; no URL or bearer token.
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>>;
     /// What other plugins contributed to `point`, as (plugin id, JSON). Only the
@@ -1600,6 +1602,7 @@ struct Exports {
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
     test_results: Option<wit_tests::Guest>,
+    visibility: Option<crate::wit_host::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::Guest>,
     mcp: Option<crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest>,
 }
 
@@ -1844,9 +1847,15 @@ impl Runtime {
         let run_config_completion_indices = wit_rcc::GuestIndices::new(&pre).ok();
         let lf_indices = wit_lf::GuestIndices::new(&pre).ok();
         let inj_indices = wit_inj::GuestIndices::new(&pre).ok();
+        let visibility_indices =
+            crate::wit_host::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::GuestIndices::new(
+                &pre,
+            )
+            .ok();
         let mcp_indices =
             crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::GuestIndices::new(&pre).ok();
         let instance = pre.instantiate(&mut store).map_err(api_hint)?;
+        let visibility = visibility_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let mcp = mcp_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let run_configurations =
             configs_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -1977,6 +1986,7 @@ impl Runtime {
                 execution_configurations,
                 test_results,
                 mcp,
+                visibility,
                 file_actions,
             },
             limits: setup.limits,
@@ -4433,6 +4443,25 @@ impl Runtime {
             Ok(answer) => Ok(Ok(answer)),
             Err(e) => Ok(Err(e.into())),
         }
+    }
+
+    /// Query the optional visibility provider without granting interactive command privileges.
+    pub fn exposed_tools(&mut self, invocation: Invocation) -> Result<Vec<crate::ToolVisibility>, CallError> {
+        if self.exports.visibility.is_none() {
+            return Err(CallError::missing_export("mcp-tool-visibility"));
+        }
+        let result = self.call("mcp-visibility", invocation, self.limits.timeout, |e, store| {
+            let ctx = store.data_mut().new_invocation()?;
+            store.data_mut().in_mcp_call = true;
+            let result = e
+                .visibility
+                .as_ref()
+                .unwrap()
+                .call_exposed_tools(&mut *store, wasmtime::component::Resource::new_borrow(ctx.rep()));
+            store.data_mut().drop_invocation(ctx);
+            result
+        })?;
+        result.map_err(|e| CallError::Guest(e.into()))
     }
 
     /// Optional MCP export, with the same wall-clock and fuel budgets as commands.

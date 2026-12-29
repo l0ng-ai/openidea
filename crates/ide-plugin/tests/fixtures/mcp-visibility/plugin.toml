@@ -1,0 +1,37 @@
+id = "test.mcp-visibility"
+name = "MCP visibility fixture"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+required = ["project.read"]
+
+[contributes.settings]
+schema = "settings.json"
+
+[[contributes.commands]]
+id = "toggle"
+title = "Toggle MCP tools"
+
+[[contributes.mcpTools]]
+name = "first"
+description = "first tool"
+inputSchema = "arguments.json"
+readOnly = true
+destructive = false
+
+[[contributes.mcpTools]]
+name = "second"
+description = "second tool"
+inputSchema = "arguments.json"
+readOnly = true
+destructive = false
+
+[[contributes.mcpTools]]
+name = "third"
+description = "third tool"
+inputSchema = "arguments.json"
+readOnly = true
+destructive = false
