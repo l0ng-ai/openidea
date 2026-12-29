@@ -14,6 +14,8 @@ const ctrl = vi.hoisted(() => ({
   closeOthers: vi.fn(),
   togglePin: vi.fn(),
   detachTab: vi.fn(),
+  canReturnTab: () => false,
+  returnTab: vi.fn(),
   tabMenu: () => [],
 }));
 

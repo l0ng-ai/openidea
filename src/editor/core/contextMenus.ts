@@ -49,6 +49,8 @@ export interface TabMenuHost {
   togglePin(paneId: string, tabId: string): void;
   keepTab(paneId: string, tabId: string): void;
   detachTab(paneId: string, tabId: string): Promise<boolean>;
+  canReturnTab(tab: Tab): boolean;
+  returnTab(paneId: string, tabId: string): Promise<boolean>;
   tabText(tabId: string): string | undefined;
 }
 
@@ -366,6 +368,9 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
       (tab.input.path &&
         (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds))))
       ? ([{ label: "Open in New Window", run: () => void host.detachTab(paneId, tab.id) }] as MenuItem[])
+      : []),
+    ...(host.canReturnTab(tab)
+      ? ([{ label: "Move Tab to Main Window", run: () => void host.returnTab(paneId, tab.id) }] as MenuItem[])
       : []),
     { kind: "action", action: "bookmarks.bookmarkOpenTabs" },
     { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
