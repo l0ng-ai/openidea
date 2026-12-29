@@ -306,6 +306,7 @@ struct State {
     lsp_references: BTreeMap<(String, String, u32, u32), Vec<Location>>,
     lsp_hovers: BTreeMap<(String, String, u32, u32), String>,
     lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
+    mcp_tools_changes: usize,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
     plugin_apis: BTreeMap<(String, String), Result<String, Error>>,
@@ -1268,6 +1269,11 @@ impl MockHost {
     pub fn project(&self) -> crate::Project {
         self.invocation().project().expect("the mock has a project")
     }
+    /// Number of runtime tool list changes sent to the host.
+    pub fn mcp_tools_changes(&self) -> usize {
+        self.state.borrow().mcp_tools_changes
+    }
+
     /// Configures only argv discovery; the mock has no token or URL.
     pub fn set_mcp_stdio_command(&self, command: Option<Vec<String>>) {
         self.state.borrow_mut().mcp_stdio = command;
@@ -4357,6 +4363,10 @@ pub mod current {
             Ok(())
         })
     }
+    pub fn mcp_tools_changed() {
+        with(|s| s.mcp_tools_changes += 1);
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         with(|s| s.mcp_stdio.clone())
     }
