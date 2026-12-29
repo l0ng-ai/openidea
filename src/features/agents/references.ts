@@ -63,7 +63,7 @@ export function trackEditorCopies(): () => void {
     const handle = [...useEditorRegistry.getState().editors].find((h) =>
       h.view.contentDOM.contains(e.target as Node | null),
     );
-    if (!handle || isVirtualUri(handle.ctx.path)) return;
+    if (!handle || isVirtualUri(handle.ctx.path)) return noteCopySource("", null);
     const { state } = handle.view;
     const sel = state.selection.main;
     const first = state.doc.lineAt(sel.from);

@@ -96,7 +96,18 @@ describe("PHPStan inspections", () => {
       "builtin:php-isset-nested-access",
       "builtin:php-void-return-value",
       "builtin:php-array-push-single-element",
+      "builtin:php-str-functions",
+      "builtin:php-dirname-file",
+      "builtin:php-isset-coalesce",
+      "builtin:php-is-null",
+      "builtin:php-get-class",
+      "builtin:php-type-cast",
+      "builtin:php-combined-assignment",
+      "builtin:php-alias-function",
+      "builtin:php-short-ternary",
+      "builtin:php-redundant-cast",
       "builtin:php-unnecessary-else-branch",
+      "builtin:php-switch-match",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([

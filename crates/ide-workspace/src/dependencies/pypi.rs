@@ -72,8 +72,8 @@ pub fn parse_project(json: &str) -> Option<PypiPackage> {
         upload_time_iso_8601: String,
     }
     let project: Project = serde_json::from_str(json).ok()?;
-    // ponytail: ordered by upload time, not PEP 440, so a backport released after a newer
-    // major sorts above it. Parse the versions if that order turns out to matter.
+    // The package window lists releases by upload time; dependency updates use
+    // `sorted_versions` to order them by PEP 440.
     let mut releases: Vec<(String, String)> = project
         .releases
         .into_iter()
@@ -104,6 +104,18 @@ pub fn parse_project(json: &str) -> Option<PypiPackage> {
             .is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/markdown")),
         links,
     })
+}
+
+/// Releases ordered newest first by PEP 440; releases PEP 440 cannot parse are left out.
+pub fn sorted_versions(versions: &[String]) -> Vec<String> {
+    use pep508_rs::pep440_rs::Version;
+    use std::str::FromStr;
+    let mut parsed: Vec<(Version, &str)> = versions
+        .iter()
+        .filter_map(|version| Version::from_str(version).ok().map(|parsed| (parsed, version.as_str())))
+        .collect();
+    parsed.sort_by(|(a, _), (b, _)| b.cmp(a));
+    parsed.into_iter().map(|(_, version)| version.to_owned()).collect()
 }
 
 /// The Simple index; with [`SIMPLE_INDEX_ACCEPT`] it answers in JSON (PEP 691).
@@ -410,6 +422,15 @@ mod tests {
         for bad in ["", "-pip", "pip-", "a/b", "../x", "a b", "requests==2.0", "naïve", "a?b", &"a".repeat(129)] {
             assert_eq!(project_url(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn versions_sort_newest_first_by_pep_440() {
+        let raw: Vec<String> = ["2.0", "1.10.0", "1.9.0", "2.1rc1", "not-a-version", "1.0.post1", "1!1.0"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(sorted_versions(&raw), ["1!1.0", "2.1rc1", "2.0", "1.10.0", "1.9.0", "1.0.post1"]);
     }
 
     #[test]

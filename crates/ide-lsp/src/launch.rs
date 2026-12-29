@@ -175,7 +175,10 @@ impl Launcher for ProcessLauncher {
             .map(|peer| (peer, None));
         }
         let binary = binary.ok_or(LaunchError::Missing)?;
-        Peer::spawn(&binary.to_string_lossy(), &config.args, root, &env, handler, on_stderr)
+        // java-debug, inside jdtls, starts programs over jdtls's environment: each launch gets the
+        // proxy instead (`java_debug_auto_proxy`). A JVM doesn't read these variables itself.
+        let spawn = if crate::is_local_jdtls(config) { Peer::spawn_without_auto_proxy } else { Peer::spawn };
+        spawn(&binary.to_string_lossy(), &config.args, root, &env, handler, on_stderr)
             .map(|peer| (peer, Some(binary.clone())))
             .map_err(|e| LaunchError::Failed(format!("failed to start {}: {e}", binary.display())))
     }

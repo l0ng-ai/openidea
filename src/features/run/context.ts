@@ -207,7 +207,17 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
 }
 
 /** Kinds of a Python project's configurations. */
-export const PYTHON_KINDS = ["python", "pytest", "unittest", "doctest", "django-test", "flask", "fastapi", "celery"];
+export const PYTHON_KINDS = [
+  "python",
+  "pytest",
+  "unittest",
+  "doctest",
+  "django-test",
+  "flask",
+  "fastapi",
+  "celery",
+  "sphinx",
+];
 
 /**
  * Run a Python test module even when the project declares no test setup: `python -m pytest`

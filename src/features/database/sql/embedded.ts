@@ -1,4 +1,4 @@
-/** SQL taken out of another language's file: what the extractors (`csharp`, `mapper`) give the SQL tools. */
+/** SQL taken out of another language's file: what the extractors (`csharp`, `go`, `mapper`) give the SQL tools. */
 
 /** The SQL of a file, as one text the SQL tools read. */
 export interface EmbeddedSql {
