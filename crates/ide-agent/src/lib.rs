@@ -301,6 +301,8 @@ const MAX_DOCUMENT_INLINE_BYTES: u64 = 10 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the session import waits for an ACP agent to start and list its sessions.
 const SESSION_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound on one ACP `session/delete`.
+const SESSION_DELETE_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(5) };
 /// How long a scheduled turn waits for the agent to apply a setting. A Send Later or `/loop`
 /// message stays claimed until its settings are in place, and Send Now refuses while it is.
 const SCHEDULED_CONFIG_TIMEOUT: Duration =
@@ -3234,6 +3236,57 @@ impl AgentManager {
             }
         }
         sessions
+    }
+
+    /// Deletes `sessions` (children first) on a short-lived peer, for a task restored after a
+    /// restart: its own connection is gone, but the agent still keeps the sessions.
+    async fn delete_sessions_on_new_peer(
+        &self,
+        spec: &provider::ProviderSpec,
+        sessions: &[String],
+    ) -> AgentDeleteHistory {
+        let root = self.shared.paths.project_root.clone();
+        let launch = {
+            let (spec, cwd) = (spec.clone(), root.clone());
+            match tokio::task::spawn_blocking(move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)).await {
+                Ok(Ok(launch)) => launch,
+                _ => {
+                    return AgentDeleteHistory::Left {
+                        reason: "the agent could not be started".into(),
+                        sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
+                    };
+                }
+            }
+        };
+        let peer = match (self.shared.connector)(&launch, &root, Arc::new(ide_jsonrpc::NoopHandler), Box::new(|_| {})) {
+            Ok(peer) => peer,
+            Err(e) => {
+                return AgentDeleteHistory::Left {
+                    reason: format!("the agent could not be started: {e}"),
+                    sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
+                };
+            }
+        };
+        let deadline = SESSION_DELETE_TIMEOUT.saturating_mul(u32::try_from(sessions.len()).unwrap_or(1) + 1);
+        let outcome = tokio::time::timeout(deadline, async {
+            let reply = peer.request::<_, Value>("initialize", acp::initialize_params(&client_info()), None).await;
+            match reply {
+                Ok(reply) => {
+                    let init = acp::Negotiated::from_initialize(&reply);
+                    delete_sessions_over_acp(&peer, &init, sessions).await
+                }
+                Err(e) => AgentDeleteHistory::Left {
+                    reason: format!("the agent did not answer: {e}"),
+                    sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
+                },
+            }
+        })
+        .await;
+        peer.kill();
+        outcome.unwrap_or_else(|_| AgentDeleteHistory::Left {
+            reason: "the agent did not answer".into(),
+            sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
+        })
     }
 
     /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
@@ -6284,9 +6337,11 @@ impl AgentManager {
     }
 
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
-    /// `delete_session`: also moves what the agent's own CLI keeps of the session (Claude Code,
-    /// Codex and Copilot transcripts) to the trash, unless another task holds the same session.
-    pub async fn delete(&self, id: &str, remove_worktree: bool, delete_session: bool) -> IdeResult<()> {
+    /// `delete_session`: also delete what the agent keeps of the task's session and of every
+    /// subagent's — the recorded agents' transcripts to the trash, an ACP agent's sessions over
+    /// `session/delete` — unless another task holds the same session. What happened is reported
+    /// back: an agent that refuses, is gone or has nothing to remove never fails the deletion.
+    pub async fn delete(&self, id: &str, remove_worktree: bool, delete_session: bool) -> IdeResult<AgentDeleteOutcome> {
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
             return Err(IdeError::invalid("invalid agent task id"));
         }
@@ -6296,17 +6351,15 @@ impl AgentManager {
         let existing = self.tasks.read().get(id).cloned();
         let Some(task) = existing else {
             self.forget(id);
-            return Ok(());
+            return Ok(AgentDeleteOutcome { history: AgentDeleteHistory::NotApplicable });
         };
         // Invalidate queued opens before closing the connecting peer. Refresh publication
         // holds this same lock through its task event, so Removed always comes last.
         task.file.lock().deleted = true;
         task.retire_subagents();
-        let live = match task.take_live_for_close() {
-            Some(live) => Some(close_live(live).await),
-            None => None,
-        };
-        let (isolation, cwd, root, provider, session, deleted_batch_id) = {
+        // Captured before the live session goes away: the subagents' ids are what the agent has
+        // to forget besides the task's own session.
+        let (isolation, cwd, root, provider, session, deleted_batch_id, subagents) = {
             let s = task.state.lock();
             (
                 s.task.isolation,
@@ -6315,8 +6368,18 @@ impl AgentManager {
                 s.task.provider.clone(),
                 s.session_id.clone(),
                 s.task.batch.as_deref().filter(|b| b.role == AgentBatchRole::Attempt).map(|b| b.id.clone()),
+                s.history.conversation.subagent_session_ids(),
             )
         };
+        let history_kind = self.shared.spec(&provider).map(|spec| spec.session_history()).unwrap_or_default();
+        // Children before the parent: an agent that keeps children as sessions of their own would
+        // otherwise leave them behind as parentless sessions.
+        let mut sessions: Vec<String> = subagents.into_iter().rev().collect();
+        sessions.extend(session);
+        // Deleting the record alone is the default: history is only removed when asked for.
+        if !delete_session {
+            sessions.clear();
+        }
         // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
         // work in the same physical worktree checkout root.
         let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
@@ -6326,6 +6389,9 @@ impl AgentManager {
                     == target_root
         });
         self.tasks.write().remove(id);
+        // A session another task still holds (a copy of this task, say) must survive it.
+        let held = self.imported_session_ids();
+        sessions.retain(|session| !held.contains(session));
         let snapshot = task.state.lock().task.clone();
         self.forget_swarm_of(&snapshot);
         let remove_remote = snapshot.remote.as_deref().cloned().filter(|remote| {
@@ -6369,27 +6435,59 @@ impl AgentManager {
             }
         }
         self.forget(id);
-        let session = session.filter(|s| delete_session && !self.imported_session_ids().contains(s));
+        let live = task.take_live_for_close();
+        // The agent deletes its own sessions while its peer is up; the recorded agents' files are
+        // removed after the process exited, or it would write them again.
+        let mut history = if sessions.is_empty() || history_kind == SessionHistory::None {
+            AgentDeleteHistory::NotApplicable
+        } else {
+            AgentDeleteHistory::Removed { sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX) }
+        };
+        let live = match live {
+            Some(live) => {
+                if history_kind == SessionHistory::Protocol && !sessions.is_empty() {
+                    history = delete_sessions_over_acp(&live.peer, &live.init, &sessions).await;
+                }
+                Some(close_live(live).await)
+            }
+            None => None,
+        };
+        // A task restored after a restart has no peer: a short-lived one can still delete sessions.
+        if history_kind == SessionHistory::Protocol
+            && !sessions.is_empty()
+            && live.is_none()
+            && let Some(spec) = self.shared.spec(&provider)
+        {
+            history = self.delete_sessions_on_new_peer(&spec, &sessions).await;
+        }
         let remove_worktree = remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists();
         // On Windows the agent's processes lock the folder (their working directory, open
         // files) until they have exited, and a CLI still running would write its transcript again.
-        if (remove_worktree || session.is_some())
+        if (remove_worktree || history_kind == SessionHistory::Files && !sessions.is_empty())
             && let Some(peer) = live
         {
             let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
         }
-        if let Some(session) = session {
-            let files = self.agent_session_files(&provider, &session, &cwd);
-            let trashed = tokio::task::spawn_blocking(move || {
-                // To the trash: the CLI's history can be brought back from there.
-                let remove = if cfg!(test) { ide_vfs::delete_permanently } else { ide_vfs::delete };
-                files.iter().try_for_each(|file| remove(file))
-            })
-            .await;
-            match trashed {
-                Ok(result) => result?,
-                Err(e) => return Err(IdeError::internal(format!("deleting the agent's session: {e}"))),
-            }
+        if history_kind == SessionHistory::Files && !sessions.is_empty() {
+            let files: Vec<PathBuf> =
+                sessions.iter().flat_map(|session| self.agent_session_files(&provider, session, &cwd)).collect();
+            // Nothing on disk (a session the CLI already dropped): nothing to report as removed.
+            history = if files.is_empty() {
+                AgentDeleteHistory::NotApplicable
+            } else {
+                let removed = u32::try_from(sessions.len()).unwrap_or(u32::MAX);
+                let trashed = tokio::task::spawn_blocking(move || {
+                    // To the trash: the CLI's history can be brought back from there.
+                    let remove = if cfg!(test) { ide_vfs::delete_permanently } else { ide_vfs::delete };
+                    files.iter().try_for_each(|file| remove(file))
+                })
+                .await;
+                match trashed {
+                    Ok(result) => result?,
+                    Err(e) => return Err(IdeError::internal(format!("deleting the agent's session: {e}"))),
+                }
+                AgentDeleteHistory::Removed { sessions: removed }
+            };
         }
         if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
@@ -6404,7 +6502,7 @@ impl AgentManager {
                 }
             });
         }
-        Ok(())
+        Ok(AgentDeleteOutcome { history })
     }
 
     /// Searches what the user and the agents wrote in the store's saved conversations.
@@ -16281,6 +16379,36 @@ async fn read_changes<T: Send + 'static>(
 /// The sessions `peer` lists (`session/list`, following its cursor), or `None` when the agent
 /// can't list sessions or load one again. Asks for each of `roots` and keeps the sessions that ran in
 /// it; `None` asks for every session the agent has.
+/// Deletes `sessions` over ACP, parents last; every id is attempted, and what is left is reported
+/// rather than raised: deleting the task must not fail because the agent refused.
+async fn delete_sessions_over_acp(peer: &Peer, init: &acp::Negotiated, sessions: &[String]) -> AgentDeleteHistory {
+    let left = |reason: String, done: u32| AgentDeleteHistory::Left {
+        reason,
+        sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX).saturating_sub(done),
+    };
+    if !init.session("delete") {
+        return left("the agent does not delete its sessions".into(), 0);
+    }
+    let mut removed = 0u32;
+    let mut failure = None;
+    for session in sessions {
+        let reply = tokio::time::timeout(
+            SESSION_DELETE_TIMEOUT,
+            peer.request::<_, Value>("session/delete", json!({ "sessionId": session }), None),
+        )
+        .await;
+        match reply {
+            Ok(Ok(_)) => removed += 1,
+            Ok(Err(e)) => failure = Some(e.to_string()),
+            Err(_) => failure = Some("the agent did not answer in time".into()),
+        }
+    }
+    match failure {
+        None => AgentDeleteHistory::Removed { sessions: removed },
+        Some(reason) => left(reason, removed),
+    }
+}
+
 async fn list_sessions(
     peer: &Peer,
     provider: &str,
