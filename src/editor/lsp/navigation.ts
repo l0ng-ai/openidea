@@ -2636,6 +2636,11 @@ const highlightPlugin = ViewPlugin.fromClass(
               this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) }),
             );
         });
+      // Whitespace, indentation, a blank line or punctuation: there is no word to ask about.
+      if (!known && !u.state.wordAt(head)) {
+        clear();
+        return;
+      }
       // A click asks at once (IDEA highlights as the caret lands).
       if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
         this.request.cancel();
