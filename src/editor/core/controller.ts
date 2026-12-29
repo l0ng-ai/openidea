@@ -136,7 +136,7 @@ import { docBackend, type DocBackend } from "./backend";
 import { isClassFile, isLibraryJavaSource } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
-import type { Scheduler } from "./sync/DocSync";
+import { frameScheduler, type Scheduler } from "./sync/DocSync";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 import {
   equalizeSplits,
@@ -384,7 +384,7 @@ export class EditorController implements SlotHost {
   activeSlot: EditorSlot | null = null;
   private lastTextTabId: string | null = null;
   private previousPane: string | null = null;
-  private statusScheduled = false;
+  private pendingStatus: { cancel?: () => void } | null = null;
   private disposers: Array<() => void> = [];
   /** Project root (or {@link LIGHT_EDIT_SESSION}) whose editor session is being tracked (null while switching). */
   private sessionRoot: string | null = null;
@@ -669,6 +669,8 @@ export class EditorController implements SlotHost {
   }
 
   stop() {
+    this.pendingStatus?.cancel?.();
+    this.pendingStatus = null;
     this.saveSession();
     this.sessionRoot = null;
     ++this.projectGeneration;
@@ -1043,9 +1045,14 @@ export class EditorController implements SlotHost {
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
     if (slot.wantsFocus) {
-      slot.wantsFocus = false;
-      requestAnimationFrame(() => {
-        if (!slot.disposed && this.activeTabOf()?.id === slot.tabId) slot.focus();
+      // Don't take focus back from a field the user entered while the frame was pending.
+      const origin = document.activeElement && new WeakRef(document.activeElement);
+      slot.focusAfterMount(() => {
+        const current = document.activeElement;
+        return (
+          this.activeTabOf()?.id === slot.tabId &&
+          (!current || current === document.body || current === origin?.deref())
+        );
       });
     }
   }
@@ -1150,19 +1157,13 @@ export class EditorController implements SlotHost {
   // --- status / context ------------------------------------------------------------
 
   private scheduleStatus() {
-    if (this.statusScheduled) return;
-    this.statusScheduled = true;
-    let done = false;
-    const run = () => {
-      if (done) return;
-      done = true;
-      this.statusScheduled = false;
+    if (this.pendingStatus) return;
+    const pending: { cancel?: () => void } = {};
+    this.pendingStatus = pending;
+    pending.cancel = frameScheduler(() => {
+      this.pendingStatus = null;
       this.updateStatus();
-    };
-    // Animation frames pause while the window is hidden; the timeout keeps
-    // the status and caret events from going stale then.
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-    setTimeout(run, typeof requestAnimationFrame === "function" ? 100 : 0);
+    }, 100);
   }
 
   private updateStatus() {

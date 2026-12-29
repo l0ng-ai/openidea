@@ -224,6 +224,7 @@ caches_schedule_invalidation                 always             desktop      bin
 caches_set_local_data_dir                    outside_restricted desktop      bindings sync
 cancel_request                               always             project_host bindings sync
 cancel_task                                  always             project_host bindings sync
+cargo_dependency_features                    trusted            project_host bindings async
 clear_caches                                 always             desktop      bindings async
 clipboard_file_list                          always             desktop      bindings async
 clipboard_has_files                          always             desktop      bindings sync
@@ -680,6 +681,7 @@ maven_goto_declaration                       trusted            project_host bin
 maven_local_repository                       always             project_host bindings async
 maven_managed_declarations                   trusted            project_host bindings async
 maven_pom_model_problems                     trusted            project_host bindings async
+maven_property_usages                        trusted            project_host bindings async
 maven_spring_starters                        trusted            project_host bindings async
 maven_undefined_properties                   trusted            project_host bindings async
 maven_update_dependency_version              trusted            project_host bindings async
@@ -691,7 +693,7 @@ mcp_report_problems                          trusted            project_host bin
 mcp_respond                                  trusted            project_host bindings sync
 mcp_respond_with                             trusted            project_host bindings sync
 mcp_server_status                            outside_restricted project_host bindings sync
-mcp_server_tools                             always             project_host bindings sync
+mcp_server_tools                             always             project_host bindings spawn
 mcp_set_focused_editor                       trusted            project_host bindings sync
 mcp_set_open_editors                         trusted            project_host bindings sync
 mcp_ui_ready                                 trusted            project_host bindings sync
@@ -802,6 +804,7 @@ plugin_log_tab_spawn                         trusted            desktop      bin
 plugin_market                                always             desktop      bindings async
 plugin_market_download                       always             desktop      bindings async
 plugin_market_install_set                    always             desktop      bindings async
+plugin_market_read_at                        always             desktop      bindings sync
 plugin_market_screenshots                    always             desktop      bindings async
 plugin_market_url                            always             desktop      bindings sync
 plugin_navigation_files                      trusted            project_host bindings async
@@ -991,6 +994,7 @@ sbt_sync                                     trusted            project_host bin
 sbt_unlink_projects                          trusted            project_host bindings async
 scaffold_catalog                             always             project_host bindings sync
 scaffold_create                              always             project_host bindings async
+scaffold_create_new                          always             project_host bindings async
 scaffold_free_name                           always             project_host bindings async
 scaffold_options                             always             project_host bindings async
 scaffold_requirements                        always             project_host bindings async

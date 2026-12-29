@@ -34,7 +34,9 @@ pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
         Some(([BodyChunk::Binary { path, .. }], _)) => {
             parts.push(format!("--data-binary {}", quote(&format!("@{path}"))));
         }
-        Some(([] | [BodyChunk::Text(_)], body)) => parts.push(format!("--data-raw {}", quote(&body.display()))),
+        Some(([] | [BodyChunk::Text(_)] | [BodyChunk::LargeText { .. }], body)) => {
+            parts.push(format!("--data-raw {}", quote(&body.display())));
+        }
         // cURL joins several data options with `&`, so a mixed body is piped in.
         Some((chunks, _)) => {
             input = Some(chunks.iter().map(piped).collect::<String>());
@@ -71,7 +73,7 @@ fn to_grpcurl(req: &PreparedRequest, verify_certificate: bool) -> String {
 /// The shell command writing `chunk` to stdout, with its `;`.
 fn piped(chunk: &BodyChunk) -> String {
     match chunk {
-        BodyChunk::Text(text) => format!("printf %s {}; ", quote(text)),
+        BodyChunk::Text(text) | BodyChunk::LargeText { text, .. } => format!("printf %s {}; ", quote(text)),
         BodyChunk::Binary { path, .. } => format!("cat {}; ", quote(path)),
     }
 }

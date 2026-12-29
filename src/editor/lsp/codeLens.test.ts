@@ -707,6 +707,188 @@ describe("background usage counts", () => {
   });
 });
 
+describe("usages lens delay after an edit", () => {
+  async function startPass() {
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+  }
+
+  async function finishPass(pending: ReturnType<typeof deferred<ReturnType<typeof refs>>>, ms: number) {
+    await startPass();
+    await vi.advanceTimersByTimeAsync(ms);
+    pending.resolve(refs(2));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("waits for the last pass duration before recounting after an edit", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 4000);
+    expect(titles(view)).toEqual(["2 usages"]);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    expect(titles(view)).toEqual(["2 usages"]);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("keeps the 900 ms delay after a fast pass", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 50);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await vi.advanceTimersByTimeAsync(899);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("does not delay the next pass after an edit by more than 10 s", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 12_000);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("uses a cancelled pass's elapsed time so the next delay only grows", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await startPass();
+    await vi.advanceTimersByTimeAsync(4000);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    expect(ipc.cancelRequest).toHaveBeenCalledWith(ipc.lspReferences.mock.calls[0]![0]);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    first.resolve(refs(99));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("still recounts 900 ms after another document is edited", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 4000);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: "/p/b.rs", baseVersion: 1, version: 2, changes: [] });
+    await vi.advanceTimersByTimeAsync(900);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+});
+
+describe("what else changes the delay after an edit", () => {
+  /** Every reference request takes `ms` from now on; one declaration, so a pass takes as long. */
+  const answerIn = (ms: number) =>
+    ipc.lspReferences.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(refs(2)), ms)) as ReturnType<typeof ipc.lspReferences>,
+    );
+  const type = (view: EditorView) => view.dispatch({ changes: { from: view.state.doc.length, insert: "x" } });
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(900 + ms);
+  const requests = () => ipc.lspReferences.mock.calls.length;
+  /** How long after now the next request goes out, to 50 ms. */
+  async function nextRequestIn() {
+    const before = requests();
+    for (let ms = 50; ms <= 60_000; ms += 50) {
+      // oxlint-disable-next-line no-await-in-loop -- time passes in steps until the request goes out
+      await vi.advanceTimersByTimeAsync(50);
+      if (requests() > before) return ms;
+    }
+    return null;
+  }
+
+  it("starts over with every edit, and shortens again once a pass was quick", async () => {
+    answerIn(4_000);
+    const view = editor();
+    await pass(4_000);
+    type(view);
+    await vi.advanceTimersByTimeAsync(3_000);
+    type(view);
+    answerIn(50);
+    expect(await nextRequestIn()).toBe(4_000);
+    await vi.advanceTimersByTimeAsync(50);
+    type(view);
+    expect(await nextRequestIn()).toBe(900);
+  });
+
+  it("does not shrink after a pass that counted only what scrolling brought into view", async () => {
+    answerIn(4_000);
+    ipc.docOutline.mockResolvedValue(ok([item("f0", "function", 0), item("f110", "function", 110)]));
+    const extension = usagesLensExtension();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: Array.from({ length: 150 }, (_, i) => `fn f${i}() {}`).join("\n"),
+        extensions: [lspDoc.of(ctx), extension],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    const [, plugin] = extension as readonly [unknown, ViewPlugin<{ update(update: ViewUpdate): void }>];
+    const viewport = vi.spyOn(view, "viewport", "get");
+    viewport.mockReturnValue({ from: 0, to: view.state.doc.line(3).to });
+    await pass(4_000);
+    answerIn(50);
+    viewport.mockReturnValue({ from: 0, to: view.state.doc.line(112).to });
+    view.plugin(plugin)!.update({ viewportChanged: true, transactions: [] } as unknown as ViewUpdate);
+    expect(await nextRequestIn()).toBe(900);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(requests()).toBe(2);
+    type(view);
+    expect(await nextRequestIn()).toBe(4_000);
+  });
+
+  it("is not cut short by a file changed on disk, such as this one being saved", async () => {
+    answerIn(4_000);
+    const view = editor();
+    await pass(4_000);
+    type(view);
+    await vi.advanceTimersByTimeAsync(1_000);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [ctx.path], removed: [], ignoreRules: [] });
+    expect(await nextRequestIn()).toBe(3_000);
+  });
+
+  it("holds back nothing else: a scroll, a settings change, another document's edit", async () => {
+    answerIn(4_000);
+    const extension = usagesLensExtension();
+    const view = new EditorView({
+      state: EditorState.create({ doc: "fn f0() {}", extensions: [lspDoc.of(ctx), extension] }),
+      parent: document.body,
+    });
+    views.push(view);
+    const [, plugin] = extension as readonly [unknown, ViewPlugin<{ update(update: ViewUpdate): void }>];
+    await pass(4_000);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: "/p/b.rs", baseVersion: 1, version: 2, changes: [] });
+    expect(await nextRequestIn()).toBe(900);
+    await vi.advanceTimersByTimeAsync(4_000);
+    type(view);
+    view.plugin(plugin)!.update({ viewportChanged: true, transactions: [] } as unknown as ViewUpdate);
+    expect(await nextRequestIn()).toBe(900);
+    await vi.advanceTimersByTimeAsync(4_000);
+    type(view);
+    useProject.setState({
+      settings: { editor: { inlay: { codeVisionUsages: false, codeVisionAuthor: false } } } as never,
+    });
+    await settle();
+    expect(titles(view)).toEqual([]);
+  });
+});
+
 describe("recounting when the project's documents change", () => {
   it("recounts when another document is edited (the call sites)", async () => {
     const view = editor();

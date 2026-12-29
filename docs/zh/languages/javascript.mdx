@@ -41,7 +41,7 @@ TypeScript 服务器以 `tsconfig.json`、`jsconfig.json` 或 `package.json` 所
 - 项目中已安装的 `node_modules/typescript`。
 - 通过文件夹按钮选择任意 TypeScript `lib` 目录。
 
-Vue、Astro 和 Angular 服务器也会使用这里选择的版本。TypeScript 7（原生移植版）没有语言服务 API，因此 IDE 在安装 `typescript-language-server` 以及 Vue、Svelte、Astro 服务器时会一并安装 `typescript@6`。
+Vue、Astro 和 Angular 服务器也会使用这里选择的版本。在 Vue 项目中，**自动** 会跳过对 Vue 工具来说过旧的 TypeScript（`vtsls` 需要 5.0 及以上，`vue-language-server` 需要 5.3 及以上）。如果仍要使用，请选择项目的 `node_modules/typescript`。TypeScript 7（原生移植版）没有语言服务 API，因此 IDE 在安装 `typescript-language-server` 以及 Vue、Svelte、Astro 服务器时会一并安装 `typescript@6`。
 
 原生 TypeScript 7 服务器与基于 tsserver 的服务器共用 **JavaScript 和 TypeScript** 配色方案。模块级函数使用 **全局函数**，局部函数调用使用 **函数调用**。语言服务器将符号标记为标准库成员时，会应用 **预定义函数** 配色。TypeScript 7.0.2 在不区分大小写的文件系统上可能漏掉该标记（[TypeScript 修复](https://github.com/microsoft/typescript-go/pull/4654)）。
 
@@ -231,7 +231,7 @@ Cypress 运行时使用 Cypress 内置的 `teamcity` 报告器（配置里指定
 ## 框架支持
 
 - **React**：JSX 和 TSX 有各自的高亮模式，并获得完整的 TypeScript 服务器支持。输入 `>` 会自动闭合标签，修改开始或结束标签名会同步修改另一端，补全属性名或在属性名后输入 `=` 会按属性类型插入 `""`（字符串）或 `{}`（其他类型）。在元素的子内容中或 `return` / `=>` 之后，`⇥` / `Tab` 会展开 Emmet 缩写：`.card` 会变成 `<div className="card"></div>`。
-- **Vue**：`.vue` 文件按块高亮，由 Vue Language Server 以 hybrid 模式提供支持。没有 `tsconfig.json` 的 Vue CLI 项目会读取 webpack 的 `resolve.alias`（如 `@/`），让 import 能正确解析。Prettier 可格式化 `.vue` 文件，模板中可用 Emmet。
+- **Vue**：`.vue` 文件按块高亮，由 Vue Language Server 以 hybrid 模式提供支持。如果 `jsconfig.json` 既未设置 `target` 也未设置 `lib`，而 TypeScript 默认使用 ES5 类型库，OpenIDEA 会在代码分析时使用 ESNext 类型库，让模板中的事件处理函数能保留类型。项目构建不受影响。没有 `tsconfig.json` 的 Vue CLI 项目会读取 webpack 的 `resolve.alias`（如 `@/`），让 import 能正确解析。Prettier 可格式化 `.vue` 文件，模板中可用 Emmet。
 - **Svelte**：使用 Svelte Language Server；有专门的高亮模式：标记中的块（`{#if}`、`{#each}`）和表达式按 TypeScript 高亮，style 按 CSS、SCSS 或 Less 高亮；块还可以折叠，块内内容自动缩进。输入块标签（如 `{#if a}`）结尾的 `}` 时，会在光标后补上它的 `{/if}`（该块已有时除外）；在两者之间按 Enter 会在块内另起一个缩进的行。输入 `{/` 会补全最内层未关闭块的结束标签。标记部分可用 Emmet。
 - **Astro**：使用 Astro Language Server，有专门的高亮模式。它需要 Node.js，找不到时请在 **设置 › 语言和框架 › JavaScript 运行时** 中选择。
 - **Angular**：在含 `angular.json` 或已安装 `@angular/core` 的项目中，HTML 模板和组件里内联的 `template:` 字符串使用 Angular 高亮，Angular Language Server 提供模板补全、跳转和重命名，并按项目的 Angular 版本配置。

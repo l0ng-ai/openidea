@@ -195,7 +195,7 @@ export interface DebuggerSettingsValid {
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
   builtInServerPort: number;
-  python: { attachSubprocess: boolean; gevent: boolean };
+  python: { attachSubprocess: boolean; gevent: boolean; showReturnValues: boolean };
   cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
@@ -475,7 +475,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     hotSwapAfterCompile: "ask",
     builtInServerPort: 63342,
     cpp: { gdbExecutable: "", lldbDapExecutable: "" },
-    python: { attachSubprocess: true, gevent: false },
+    python: { attachSubprocess: true, gevent: false, showReturnValues: false },
   },
   run: {
     defaultTarget: "",
@@ -733,6 +733,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+      showReturnValues: bool(py.showReturnValues, d.python.showReturnValues),
     },
     cpp: {
       gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),

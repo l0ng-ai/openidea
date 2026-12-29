@@ -502,6 +502,68 @@ async fn intellij_java_formatter_preserves_manual_breaks_and_wraps_long_lines() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires jdtls on PATH and a compatible JDK"]
+async fn java_formatter_follows_a_changed_hard_wrap_without_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let line = r#"        convert(name, file.getAbsolutePath() + File.separator + name + ".json", target + File.separator + name + ".bin");"#;
+    assert!((121..160).contains(&line.len()));
+    let source = format!("class A {{\n    void f() {{\n{line}\n    }}\n}}\n");
+    let path = root.join("src/A.java");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &source).unwrap();
+    let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "jdtls");
+    let server = &mut java.language_servers[0];
+    if let Ok(bin) = std::env::var("OPENIDEA_TEST_JDTLS") {
+        server.command = bin;
+    }
+    server.args.extend(["-data".into(), root.join("jdtls-workspace").to_string_lossy().into_owned()]);
+    server.settings = Some(serde_json::json!({"java": {"autobuild": {"enabled": false}}}));
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![java]));
+    let style = Arc::new(Mutex::new(ide_core::editor_settings::LanguageCodeStyle::default()));
+    mgr.set_config_hook(Box::new({
+        let (root, style) = (root.clone(), style.clone());
+        move |cfg, _| {
+            ide_lsp::jdtls::configure_source_paths(cfg, Some(vec!["src".into()]));
+            ide_lsp::jdtls::configure_formatter(cfg, Some(&style.lock()), &root, &root.join("data"), None).unwrap();
+        }
+    }));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("java"), 1, &source);
+    retry("jdtls ready", Duration::from_secs(120), || {
+        let status = last_status(&events, "jdtls");
+        async move { matches!(status, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+    for formatter in [None, Some("intellij")] {
+        for (columns, kept) in [(120, false), (160, true), (100, false), (200, true)] {
+            {
+                let mut style = style.lock();
+                style.formatter = formatter.map(Into::into);
+                style.hard_wrap_at = Some(columns);
+            }
+            mgr.reconfigure().await;
+            retry(&format!("{formatter:?} wraps at {columns}"), Duration::from_secs(20), || async {
+                let options = ide_lsp::types::FormatOptions {
+                    tab_size: 4,
+                    insert_spaces: true,
+                    on_save: false,
+                    tool: None,
+                    lsp_only: false,
+                };
+                let edits = mgr.format(doc, None, options).await.ok()?;
+                let mut document = ide_text::Document::new(&source);
+                document.apply_edits(&edits).unwrap();
+                (document.text().contains(line.trim()) == kept).then_some(())
+            })
+            .await;
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn missing_binary_is_reported_with_install_hint() {
     let dir = tempfile::tempdir().unwrap();
     let server = LanguageServerConfig {

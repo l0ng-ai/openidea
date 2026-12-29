@@ -228,15 +228,6 @@ pub fn free_name(location: &Path, base: &str) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-/// The staging directory; removed on drop unless the project was moved out of it.
-struct Staging(PathBuf);
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn line_sink<'a>(emit: Emit<'a>) -> impl Fn(InstallEvent) + 'a {
     move |e| match e {
         InstallEvent::Line { text } => emit(ScaffoldEvent::Line { text: strip_ansi(&text) }),
@@ -485,7 +476,18 @@ pub fn create(
     emit: Emit,
 ) -> IdeResult<PathBuf> {
     let (owner, def) = def_entry(&req.generator).ok_or_else(|| unknown(&req.generator))?;
-    create_with_owner(&def, owner.as_deref(), req, goroot, cancel, emit)
+    create_with_owner(&def, owner.as_deref(), req, goroot, cancel, emit, false)
+}
+
+/// Like [`create`], but not even an empty folder may be there.
+pub fn create_new(
+    req: &CreateRequest,
+    goroot: Option<&Path>,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<PathBuf> {
+    let (owner, def) = def_entry(&req.generator).ok_or_else(|| unknown(&req.generator))?;
+    create_with_owner(&def, owner.as_deref(), req, goroot, cancel, emit, true)
 }
 
 #[cfg(test)]
@@ -496,7 +498,7 @@ pub(crate) fn create_with(
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<PathBuf> {
-    create_with_owner(def, None, req, goroot, cancel, emit)
+    create_with_owner(def, None, req, goroot, cancel, emit, false)
 }
 
 pub(crate) fn create_with_owner(
@@ -506,6 +508,7 @@ pub(crate) fn create_with_owner(
     goroot: Option<&Path>,
     cancel: &CancellationToken,
     emit: Emit,
+    new_only: bool,
 ) -> IdeResult<PathBuf> {
     let name = req.name.trim();
     if let Some(e) = name_error(name) {
@@ -530,6 +533,9 @@ pub(crate) fn create_with_owner(
         std::fs::create_dir_all(&location)?;
     }
     let target = location.join(&folder);
+    if new_only && target.try_exists()? {
+        return Err(IdeError::invalid(format!("{} already exists", target.display())));
+    }
     if target_taken(&target) {
         return Err(IdeError::invalid(format!("{} already exists and is not empty", target.display())));
     }
@@ -549,12 +555,10 @@ pub(crate) fn create_with_owner(
         return Err(IdeError::unavailable(format!("`{}`{need} is required to create this project", r.program)));
     }
 
-    let staging = Staging(location.join(format!(".{folder}.openidea-new-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&staging.0);
-    std::fs::create_dir_all(&staging.0)?;
-    let project = staging.0.join(&folder);
+    let staging = tempfile::Builder::new().prefix(".openidea-new-").tempdir_in(&location)?;
+    let project = staging.path().join(&folder);
 
-    download_service(def, &values, &staging.0, &project, cancel, emit)?;
+    download_service(def, &values, staging.path(), &project, cancel, emit)?;
     let creates_dir = def.steps.iter().any(|s| s.cwd == Cwd::Parent && s.applies(&values));
     if !creates_dir {
         std::fs::create_dir_all(&project)?;

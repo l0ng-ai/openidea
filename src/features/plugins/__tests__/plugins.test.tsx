@@ -1709,8 +1709,7 @@ describe("PluginsPage", () => {
     });
     render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
-    expect(await within(list).findByText("Index unreachable")).toBeInTheDocument();
-    expect(within(list).queryByText("[object Object]")).not.toBeInTheDocument();
+    expect(await screen.findByText("Update failed: Index unreachable")).toBeInTheDocument();
     expect(within(list).queryByText(new RegExp(NO_REPOSITORY))).not.toBeInTheDocument();
   });
 });

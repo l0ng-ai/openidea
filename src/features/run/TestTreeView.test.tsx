@@ -92,6 +92,37 @@ describe("TestTreeView", () => {
     );
   });
 
+  it("double-click jumps to a passed JVM test by its class when no stack frame located it", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["com.acme.MathTest", "adds"], status: "passed" }]);
+    r.finish(1);
+    render(<TestTreeView results={r} version={1} cwd="/p" selected={null} onSelect={() => {}} running={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show Passed" }));
+    fireEvent.doubleClick(screen.getByText("adds"));
+    expect(nav.openTarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "com/acme/MathTest.java",
+        resolve: "name",
+        className: "com.acme.MathTest",
+        test: ["com.acme.MathTest", "adds"],
+      }),
+      "/p",
+      true,
+      undefined,
+      undefined,
+    );
+  });
+
+  it("a passed test without a location that is not a JVM test does not jump", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["MathTest", "adds()"], status: "passed" }]);
+    r.finish(1);
+    render(<TestTreeView results={r} version={1} cwd="/p" selected={null} onSelect={() => {}} running={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show Passed" }));
+    fireEvent.doubleClick(screen.getByText("adds()"));
+    expect(nav.openTarget).not.toHaveBeenCalled();
+  });
+
   it("context menu: Run / Debug the test and Show Diff of an assertion failure", () => {
     const onRunTests = vi.fn();
     render(<Host onRunTests={onRunTests} />);

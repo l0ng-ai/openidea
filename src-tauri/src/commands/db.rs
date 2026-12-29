@@ -12,7 +12,20 @@ use tauri::{State, Window};
 #[specta::specta]
 pub async fn db_import_global_sources(state: State<'_, AppState>, sources: Vec<ide_db::DataSource>) -> IdeResult<u32> {
     let dir = state.host.data_dir.clone();
-    ide_host::ops::blocking(move || ide_db::source::import_global(&dir, sources)).await
+    let ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
+    let (added, imported) = ide_host::ops::blocking(move || {
+        let added = ide_db::source::import_global(&dir, sources)?;
+        let imported = ide_host::ops::db::import_jetbrains_consoles_best_effort(&dir, &ids);
+        Ok((added, imported))
+    })
+    .await?;
+    ide_host::ops::db::emit_imported_consoles(&state.host, imported);
+    if added > 0 {
+        for project in state.host.projects() {
+            project.sink.emit(ide_core::IdeEvent::DbSourcesChanged);
+        }
+    }
+    Ok(added)
 }
 
 /// Writes exported result data (CSV, JSON, SQL…) to `path`. Stays in the

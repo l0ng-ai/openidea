@@ -137,7 +137,9 @@ it("refuses what a sheet can't hold", async () => {
   const long = { ...orders, rows: [["1", "2", "x".repeat(32_768), null]] };
   await expect(xlsxFile(long, DEFAULT_EXPORT_OPTIONS)).rejects.toThrow(/C2/);
   const wide = { ...orders, rows: Array.from({ length: 16_384 }, () => ["1", null, null, null]) };
-  await expect(xlsxFile(wide, { ...DEFAULT_EXPORT_OPTIONS, transpose: true })).rejects.toThrow(/16,384/);
+  await expect(xlsxFile(wide, { ...DEFAULT_EXPORT_OPTIONS, transpose: true })).rejects.toThrow(
+    (16_384).toLocaleString(),
+  );
 });
 
 it("writes characters XML forbids the way Office does", async () => {

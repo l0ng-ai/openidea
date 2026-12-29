@@ -1150,10 +1150,19 @@ for (const mode of ["Preview Only", "Editor and Preview"] as const) {
     await expect(count).toHaveText("2/2");
     await expect
       .poll(() =>
-        page.evaluate(() => ({
-          current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
-          other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
-        })),
+        page.evaluate(() => {
+          const textOf = (r: AbstractRange) => {
+            if (r instanceof Range) return r.toString();
+            const live = document.createRange();
+            live.setStart(r.startContainer, r.startOffset);
+            live.setEnd(r.endContainer, r.endOffset);
+            return live.toString();
+          };
+          return {
+            current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map(textOf),
+            other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map(textOf),
+          };
+        }),
       )
       .toEqual({ current: ["needle"], other: ["needle"] });
     // Let any post-return animation frames settle before confirming scrollTop stayed put.

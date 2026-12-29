@@ -201,7 +201,7 @@ export function activate(): () => void {
       await javaRoutes.load();
       return import("./spring/activation");
     }),
-    activateForLanguages("http.python", ["python"], async () => {
+    activateForLanguages("http.python", ["python", "jinja", "jinja-html"], async () => {
       await pythonRoutes.load();
       return import("./python/activation");
     }),

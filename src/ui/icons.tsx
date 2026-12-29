@@ -37,6 +37,9 @@ const RAW: Record<string, string> = { ...coreRaw };
 const loadingFolders = new Set<string>();
 const settledFolders = new Set<string>();
 let repaintQueued = false;
+/** Bumped only for theme/provider changes; folder loads only fill pending empty SVGs. */
+let themeRevision = 0;
+let lastThemeRevision = 0;
 
 /**
  * Whether `file` is in a folder of the icon set still to load; asking starts loading it. The core
@@ -155,6 +158,7 @@ const ICONS = {
   tomcat: "openidea/runConfigurations/tomcat",
   server: "openidea/runConfigurations/tomcat",
   visualgc: "openidea/runConfigurations/visualgc",
+  "go-test": "openidea/runConfigurations/goTest",
   file: "fileTypes/text",
   "file-unknown": "fileTypes/unknown",
   "file-code": "fileTypes/anyType",
@@ -668,6 +672,8 @@ const ICONS = {
   "thread-running": "openidea/debugger/threadRunning",
   "thread-suspended": "openidea/debugger/threadSuspended",
   "thread-breakpoint": "openidea/debugger/threadBreakpoint",
+  "debug-listen": "openidea/debugger/listen",
+  "debug-listening": "openidea/debugger/listening",
   "thread-dump": "openidea/debugger/threadDump",
   "step-over": "run/stepOver",
   "step-into": "run/stepInto",
@@ -1005,7 +1011,7 @@ export const useFileIconRevision = create<number>(() => 0);
 export function setFileIconTheme(theme: FileIconTheme | null) {
   if (fileIconTheme === theme) return;
   fileIconTheme = theme;
-  useFileIconRevision.setState((n) => n + 1, true);
+  bumpFileIconRevision();
 }
 
 /**
@@ -1117,15 +1123,15 @@ function prepareFor(name: string, path: string, large: boolean): Prepared | null
   return out;
 }
 
+const QUOTE_PREPARED: Prepared = {
+  viewBox: "0 0 16 16",
+  html: '<path d="M3 3v10M6.5 4.5H13M6.5 8H13M6.5 11.5H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>',
+  hasIds: false,
+  mono: true,
+};
+
 function prepare(path: string, large: boolean): Prepared | null {
-  if (path === ICONS.quote) {
-    return {
-      viewBox: "0 0 16 16",
-      html: '<path d="M3 3v10M6.5 4.5H13M6.5 8H13M6.5 11.5H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>',
-      hasIds: false,
-      mono: true,
-    };
-  }
+  if (path === ICONS.quote) return QUOTE_PREPARED;
   const key = `${path}|${large ? 20 : 16}`;
   let out = prepared.get(key);
   if (out !== undefined) return out;
@@ -1157,7 +1163,12 @@ function fillIcon(svg: SVGSVGElement, html: string, shared: boolean) {
     source.innerHTML = html;
     if (shared) parsed.set(html, source);
   }
-  svg.replaceChildren(...Array.from(source.childNodes, (n) => n.cloneNode(true)));
+  const doc = svg.ownerDocument;
+  svg.replaceChildren(
+    ...Array.from(source.childNodes, (n) =>
+      doc === source.ownerDocument ? n.cloneNode(true) : doc.importNode(n, true),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1335,13 +1346,42 @@ function markupData(name: string, size: number, className?: string) {
   return `data-icon="${attr(name)}" data-icon-size="${size}"${cls}`;
 }
 
+const renderedMarkup = new WeakMap<Element, { p: Prepared; className: string | undefined }>();
+
+function resolveMarkupPrepared(name: string, size: number): Prepared | null {
+  const path = iconPath(name);
+  const direct = path && prepareFor(name, path, size >= 18);
+  if (direct) return direct;
+  if (name.startsWith("symbol-")) return null;
+  return prepareFor("file", ICONS.file, size >= 18);
+}
+
 function repaintMarkup() {
   if (typeof document === "undefined") return;
+  const themeChanged = themeRevision !== lastThemeRevision;
+  lastThemeRevision = themeRevision;
+  const selector = themeChanged ? "[data-icon][data-icon-size]" : "svg[data-icon][data-icon-size]:empty";
   for (const doc of workbenchDocuments()) {
-    for (const el of doc.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
+    for (const el of doc.querySelectorAll<HTMLElement | SVGElement>(selector)) {
       const name = el.getAttribute("data-icon") ?? "";
       const size = Number(el.getAttribute("data-icon-size")) || 16;
       const className = el.getAttribute("data-icon-class") ?? undefined;
+      const p = resolveMarkupPrepared(name, size);
+      const isSvg = el.localName === "svg";
+      if (p) {
+        if (isSvg) {
+          const prev = renderedMarkup.get(el);
+          if ((prev && prev.p === p && prev.className === className) || (!p.html && !el.firstChild)) continue;
+          const cls = clsx(styles.icon, p.mono && styles.mono, className);
+          if (el.getAttribute("class") !== cls) el.setAttribute("class", cls);
+          if (el.getAttribute("viewBox") !== p.viewBox) el.setAttribute("viewBox", p.viewBox);
+          fillIcon(el as SVGSVGElement, withIds(p, `m${++markupSeq}-`), !p.hasIds);
+          renderedMarkup.set(el, { p, className });
+          continue;
+        }
+      } else if (!isSvg) {
+        continue;
+      }
       el.outerHTML = iconMarkupOrFallback(name, size, className);
     }
   }
@@ -1646,6 +1686,7 @@ let fileIconProviders: ReadonlyArray<(fileName: string, path: string | null) => 
 
 /** Bumps the file-icon revision so mounted trees and editor tabs re-resolve icons. */
 export function bumpFileIconRevision() {
+  themeRevision++;
   useFileIconRevision.setState((n) => n + 1, true);
 }
 

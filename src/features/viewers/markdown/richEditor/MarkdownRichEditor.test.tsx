@@ -388,8 +388,15 @@ describe("MarkdownRichEditor (TipTap strictly-Markdown WYSIWYG)", () => {
       document.dispatchEvent(new Event("selectionchange"));
     });
 
-    const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights;
-    expect([...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])].map((r) => r.toString())).toEqual(["yolo", "yolo"]);
+    const registry = (globalThis as unknown as { CSS: { highlights: Map<string, Set<AbstractRange>> } }).CSS.highlights;
+    expect(
+      [...(registry.get(SELECTION_MATCH_HIGHLIGHT) ?? [])].map((r) => {
+        const live = document.createRange();
+        live.setStart(r.startContainer, r.startOffset);
+        live.setEnd(r.endContainer, r.endOffset);
+        return live.toString();
+      }),
+    ).toEqual(["yolo", "yolo"]);
 
     // Respects disabling editor.codeEditing.highlightSelection.
     act(() => {

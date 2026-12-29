@@ -470,6 +470,14 @@ export const PHP_SHORT_TERNARY_PRODUCER = "php-short-ternary";
 export const PHP_SHORT_TERNARY_INSPECTION = "builtin:php-short-ternary";
 export const PHP_REDUNDANT_CAST_PRODUCER = "php-redundant-cast";
 export const PHP_REDUNDANT_CAST_INSPECTION = "builtin:php-redundant-cast";
+export const PHP_STATIC_CLOSURE_PRODUCER = "php-static-closure";
+export const PHP_STATIC_CLOSURE_INSPECTION = "builtin:php-static-closure";
+export const PHP_NULLSAFE_PRODUCER = "php-nullsafe";
+export const PHP_NULLSAFE_INSPECTION = "builtin:php-nullsafe";
+export const PHP_FIRST_CLASS_CALLABLE_PRODUCER = "php-first-class-callable";
+export const PHP_FIRST_CLASS_CALLABLE_INSPECTION = "builtin:php-first-class-callable";
+export const PHP_IMPLODE_ORDER_PRODUCER = "php-implode-order";
+export const PHP_IMPLODE_ORDER_INSPECTION = "builtin:php-implode-order";
 
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
@@ -517,6 +525,25 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 /** PyCharm's "Division by zero" inspection (`features/analysis/pythonDivisionByZero.ts`). */
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
+
+/**
+ * PyCharm's "Function call can be replaced with set literal" inspection
+ * (`features/analysis/pythonSetFunctionToLiteral.ts`).
+ */
+export const PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER = "python-set-function-to-literal";
+export const PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION = "builtin:python-set-function-to-literal";
+
+/** PyCharm's "Overly broad 'except' clause" inspection (`features/analysis/pythonBroadException.ts`). */
+export const PYTHON_BROAD_EXCEPTION_PRODUCER = "python-broad-exception";
+export const PYTHON_BROAD_EXCEPTION_INSPECTION = "builtin:python-broad-exception";
+
+/** PyCharm's "Incorrect property definition" inspection (`features/analysis/pythonPropertyDefinition.ts`). */
+export const PYTHON_PROPERTY_DEFINITION_PRODUCER = "python-property-definition";
+export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-definition";
+
+/** PyCharm's "Dictionary contains duplicate keys" inspection (`features/analysis/pythonDuplicateDictKeys.ts`). */
+export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
+export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
 
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
@@ -1358,6 +1385,46 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION,
+    suppressId: "PySetFunctionToLiteral",
+    producer: PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER,
+    name: "Function call can be replaced with set literal",
+    group: "Python",
+    description:
+      "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_BROAD_EXCEPTION_INSPECTION,
+    suppressId: "PyBroadException",
+    producer: PYTHON_BROAD_EXCEPTION_PRODUCER,
+    name: "Overly broad 'except' clause",
+    group: "Python",
+    description:
+      "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_PROPERTY_DEFINITION_INSPECTION,
+    suppressId: "PyPropertyDefinition",
+    producer: PYTHON_PROPERTY_DEFINITION_PRODUCER,
+    name: "Incorrect property definition",
+    group: "Python",
+    description:
+      "Reports incorrect property definitions in a class body: a method decorated with '@property' is checked as a getter, and one decorated with '@name.setter' or '@name.deleter' is checked as a setter or deleter when its name matches the decorator, otherwise the mismatch is reported on the decorator. Getter and deleter signatures should be (self) and setter signatures (self, value); a getter should return a value, yield or raise, while a setter or deleter should not return a value or yield. Abstract methods (abstractmethod and abstractproperty decorators) and classes based on Protocol or typing.Protocol are skipped by the return checks. In a class-body 'name = property(...)' call, a non-string literal doc argument and a non-callable literal fget, fset or fdel argument other than None are reported; names, lambdas and calls are not resolved. Parameter lists with *, ** or / markers or syntax errors are skipped. Alt+Enter offers 'Update parameters' to replace the parameter list while keeping the existing first parameter (or self) and, for a setter, the second parameter (or value), and the return annotation; the fix is not offered for a multi-line parameter list or one with comments. The check reads only the syntax tree and, unlike PyCharm, does not resolve named callables passed to property() or check their signatures and return types. '# noinspection PyPropertyDefinition' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DUPLICATE_DICT_KEYS_INSPECTION,
+    suppressId: "PyDictDuplicateKeys",
+    producer: PYTHON_DUPLICATE_DICT_KEYS_PRODUCER,
+    name: "Dictionary contains duplicate keys",
+    group: "Python",
+    description:
+      "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
     suppressId: "ExtendsTagPosition",
     producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
@@ -1553,6 +1620,43 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "PHP",
     description:
       "Reports casts that change nothing: a cast of the same cast, such as '(int) (int) $x', and a cast of a literal that already has the type, such as '(int) 5', '(string) 'a'', '(bool) true' or '(array) []'. Alt+Enter offers 'Remove redundant cast'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_STATIC_CLOSURE_INSPECTION,
+    producer: PHP_STATIC_CLOSURE_PRODUCER,
+    name: "Closure can be static",
+    group: "PHP",
+    description:
+      "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_NULLSAFE_INSPECTION,
+    producer: PHP_NULLSAFE_PRODUCER,
+    name: "Ternary can be replaced with '?->'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as '$a !== null ? $a->b() : null' and '$a === null ? null : $a->b', which the nullsafe operator spells as '$a?->b()'. Alt+Enter offers 'Replace with '?->''. The checked expression must be a variable, property, array element or static property without calls, 'new', '++'/'--' or assignments, the other branch must be 'null', and the value must access a member of the checked expression with '->', possibly followed by more calls, properties or array elements. Only strict comparisons are reported; comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_FIRST_CLASS_CALLABLE_INSPECTION,
+    producer: PHP_FIRST_CLASS_CALLABLE_PRODUCER,
+    name: "'Closure::fromCallable()' can be replaced with a first-class callable",
+    group: "PHP",
+    description:
+      "Reports 'Closure::fromCallable()' calls with a function name, a 'Class::method' string, '[$this, 'method']', '[Foo::class, 'method']' or '['Foo', 'method']', which the first-class callable syntax spells as 'strlen(...)', '$this->method(...)' or 'Foo::method(...)'. Alt+Enter offers 'Replace with first-class callable'. A name taken from a string gets a leading '\\' in a file with a namespace or 'use' imports, since a string is always fully qualified. Other variables, which may hold an object or a class name, and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.1. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_IMPLODE_ORDER_INSPECTION,
+    producer: PHP_IMPLODE_ORDER_PRODUCER,
+    name: "Legacy 'implode()' argument order",
+    group: "PHP",
+    description:
+      "Reports 'implode()' and 'join()' calls whose separator, a string literal, comes last, such as 'implode($pieces, ',')'. PHP 7.4 deprecated this order and PHP 8.0 removed it. Alt+Enter offers 'Swap arguments', which gives 'implode(',', $pieces)'. Calls whose first argument is also a string literal are left alone. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
   },
   {
