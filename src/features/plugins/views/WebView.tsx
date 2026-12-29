@@ -188,9 +188,10 @@ export const RUN_CONFIG_QUERY = "openidea=run-config";
 /** The query that gives a keyed web tab's page `openidea.tab` (frame-bridge.js). */
 export const WEB_TAB_QUERY = "openidea=web-tab";
 
-/** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
+/** A plugin dialog's frame: its page can close or resize the dialog (`openidea.dialog`). */
 export interface FrameDialog {
   close(): void;
+  resize?(args: Record<string, unknown>): { width: number; height: number };
   takesFocus?: boolean;
 }
 
@@ -697,6 +698,10 @@ export function WebView({
           if (!pluginDialog) throw new Error("this view is not a dialog");
           pluginDialog.close();
           return [null];
+        }
+        case "dialog.resize": {
+          if (!pluginDialog?.resize) throw new Error("this view is not a dialog");
+          return [pluginDialog.resize(args)];
         }
         case "overlay.get":
         case "overlay.place": {

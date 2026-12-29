@@ -21,7 +21,7 @@ crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, mi
 crates/ide-host/src/bin/openidea-plugin/theme-template/  # the theme new themes start from
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.27.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.28.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -562,6 +562,12 @@ are always available. Calling a gated function without its capability returns
 (Git Toolbox still shows the branch without `vcs.write`).
 
 ## 3. Writing code (Rust SDK)
+
+### API 1.28
+
+Plugins can implement [MCP tool visibility](../docs/en/plugins/guides/mcp.mdx) with
+`McpToolVisibility` and register `mcp, mcp_visibility`. The host refreshes the cached
+list on settings changes. Call `host::mcp_tools_changed()` for other runtime changes.
 
 ### API 1.27
 
@@ -1530,6 +1536,7 @@ then run `openidea-plugin check`.
 | `host::pick_search(title, initial, multiple, search)`                                                          | `ui.pick-search`, `ui.pick-reply`            | API 1.26. Search and page through remote choices in a window command or event. Returns all chosen keys, or `None` on dismissal.                                                                                                                                                                                                                                                                                                             |
 | `host::input(prompt, value)`                                                                                   | `ui.input`                                   | A one-line text box pre-filled with `value`; `None` when dismissed. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                   |
 | `host::input_multiline(prompt, value)`                                                                         | `ui.input-multiline`                         | A multi-line text box pre-filled with `value`; `None` when dismissed; Cmd/Ctrl+Enter confirms. Only from a command or event of a window.                                                                                                                                                                                                                                                                                                    |
+| `host::read_key()` → `Option<String>`                                                                          | `ui.read-key`                                | API 1.28: waits for the next key pressed in the calling window's focused editor and returns its DOM `KeyboardEvent.key` (`"a"`, `"Escape"`, `"ArrowUp"`, …), or `None` when the editor loses focus or the prompt closes. The editor does not handle the key; auto-repeat, IME composition and bare modifiers are ignored. Requires `events.input`; same window rules as `pick`, and waiting is outside the budget.                          |
 | `host::confirm(title, body)`                                                                                   | `ui.confirm`                                 | OK / Cancel; `true` on OK. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `host::message(kind, title, body)`                                                                             | `ui.message`                                 | API 1.23: info, warning or error dialog with one OK button. OK / Escape succeeds; request or window cancellation returns an error. Same window and budget rules as `confirm`.                                                                                                                                                                                                                                                               |
 | `host::locale()`                                                                                               | `ui.locale`                                  | The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`); no capability. See _Translations_.                                                                                                                                                                                                                                                                                                                                             |
@@ -1547,6 +1554,7 @@ then run `openidea-plugin check`.
 | `host::start(cmd, project)` → `Child`                                                                          | `process.start`                              | API 1.3: `poll(max_bytes)`, `write(text)`, `close_stdin()`, `wait(timeout_ms)`, `kill()`; at most 8 handles; dropping one kills its process.                                                                                                                                                                                                                                                                                                |
 | `host::refresh_view(view)`                                                                                     | `views.refresh`                              | The view (or custom editors) render again; call it when the content changed.                                                                                                                                                                                                                                                                                                                                                                |
 | `host::reveal_view(view)`                                                                                      | `views.reveal`                               | Brings one of your declared `[[contributes.views]]` to the front in the calling window.                                                                                                                                                                                                                                                                                                                                                     |
+| `host::reveal_view_at(view, path, range)`                                                                      | `views.reveal-at`                            | API 1.28: opens a declared `popup = true` dialog anchored to `range` in `path` when that file's editor is visible in the invoking window (or moves it there if already open), falling back to the centred popup otherwise. Interactive window calls only.                                                                                                                                                                                   |
 | `host::set_view_badge(view, badge)`                                                                            | `views.set-badge`                            | API 1.21: sets (`Some`) or clears (`None`, `""`, `"0"`) the stripe badge of one of your declared `[[contributes.views]]` in the invoking window; no capability required. At most 4 characters (longer values fail with `Invalid`); numeric strings above 99 render as `"99+"`. Cleared on disable, reload, or uninstall, and follows _Show tool window badges_.                                                                             |
 | `host::post_view_message(view, text)`                                                                          | `views.post-message`                         | To the script of the view's `html` body.                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `host::open_terminal(title, program, args)`                                                                    | `views.open-terminal`                        | A terminal tab in the invoking window running the approved `process:<program>` in the project root: output that keeps coming, interactive sessions.                                                                                                                                                                                                                                                                                         |
@@ -4378,6 +4386,14 @@ Everywhere: the title heads the popup instead of a title bar, and a click outsid
 it or switching to another window closes it as well (with the same `closed`
 event). Leave it off for a dialog that holds input the user shouldn't lose to a
 stray click.
+
+With API 1.28, `host::reveal_view_at("preview", path, range)` (`views.reveal-at`)
+opens a `popup = true` dialog anchored to `range` in `path` when that file's
+editor is visible in the invoking window (or moves it there if already open),
+falling back to the centred popup when the editor is not shown or `range` is out
+of bounds. A dialog's page can also adjust its size to fit its content with
+`openidea.dialog.resize({ width?, height? })`, which clamps to the dialog's
+bounds and resolves with `{ width, height }`.
 
 With API 1.24, `modeless = true` declares a persistent dialog that keeps the
 workbench interactive and does not take keyboard focus when it opens. A background

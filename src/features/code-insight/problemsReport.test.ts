@@ -148,4 +148,12 @@ describe("reportProblems", () => {
       [false, [["/p/b.rs", 2]]],
     ]);
   });
+
+  it("reports nothing when an equal list is republished", async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reports).toHaveLength(1);
+    applyDiagnosticsEvent("/p/a.rs", "ra", [d(1), d(2)]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reports).toHaveLength(1);
+  });
 });

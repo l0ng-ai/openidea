@@ -145,6 +145,54 @@ async fn returns_all_python_classes_and_bases() {
     assert!(of.iter().all(|c| c.path.0 == extra), "only extra.pyi: {of:#?}");
 }
 
+/// An open Python buffer's classes replace the index's view of its file, matched by the
+/// canonical path even when the buffer was opened under another spelling; unopened
+/// indexed files still answer from the index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_python_buffer_replaces_indexed_classes() {
+    let p = open().await;
+    let project = p.host.project(WINDOW).unwrap();
+    // Open through a non-canonical spelling so matching the index's canonical path has to
+    // canonicalize the open path rather than every indexed path.
+    let opened = p.root.join("src").join("..").join("src").join("app.py");
+    let doc = project.documents.open(&opened).unwrap().id;
+    project
+        .documents
+        .replace_all(
+            doc,
+            concat!(
+                "class Base:\n",
+                "    pass\n",
+                "\n",
+                "class Mixin:\n",
+                "    pass\n",
+                "\n",
+                "class Child(Base):\n",
+                "    pass\n",
+                "\n",
+                "class OpenOnly(Mixin):\n",
+                "    pass\n",
+            ),
+        )
+        .unwrap();
+
+    let all = ops::nav::nav_inheritance(&p.host, WINDOW).await.unwrap();
+
+    // The live text wins: `Child` lost the disk file's `Mixin` base, and the classes only
+    // the disk file had are gone.
+    assert_eq!(find(&all, "Child").bases, vec!["Base".to_string()]);
+    assert_eq!(find(&all, "OpenOnly").bases, vec!["Mixin".to_string()]);
+    assert!(all.iter().all(|c| c.name != "Qualified" && c.name != "Generic"), "stale indexed classes: {all:#?}");
+    // The open file's classes appear once, under the index's canonical path.
+    let app = p.root.join("src/app.py");
+    let mut live: Vec<&str> = all.iter().filter(|c| c.path.0 == app).map(|c| c.name.as_str()).collect();
+    live.sort_unstable();
+    assert_eq!(live, ["Base", "Child", "Mixin", "OpenOnly"]);
+    // Unopened indexed files still answer from the index.
+    assert_eq!(find(&all, "Stub").bases, vec!["Base".to_string()]);
+    assert!(find(&all, "DepBase").bases.is_empty());
+}
+
 /// A class of an installed package is not indexed: its file and the packages beside it answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn classes_of_installed_packages_are_found_on_request() {

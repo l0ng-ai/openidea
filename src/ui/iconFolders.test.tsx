@@ -59,3 +59,29 @@ it("draws icon markup again in detached tool windows too", async () => {
   expect(detached.querySelector("path")).not.toBeNull();
   unregister();
 });
+
+it("fills pending markup in place without replacing existing SVG elements in the document", async () => {
+  load.mockResolvedValue(files);
+  const existing = document.createElement("div");
+  existing.innerHTML =
+    icons.iconMarkup("chevron-right", 14) ?? '<svg data-icon="existing" data-icon-size="14"><path d="M0 0h1z"/></svg>';
+  const existingSvg = existing.querySelector("svg")!;
+  const existingPath = existingSvg.querySelector("path")!;
+
+  const pendingHost = document.createElement("div");
+  pendingHost.innerHTML = icons.iconMarkup("file-java", 14)!;
+  const pendingSvg = pendingHost.querySelector("svg")!;
+  document.body.append(existing, pendingHost);
+
+  try {
+    expect(pendingSvg.querySelector("path")).toBeNull();
+    await act(async () => {});
+    expect(pendingHost.querySelector("svg")).toBe(pendingSvg);
+    expect(pendingSvg.querySelector("path")).not.toBeNull();
+    expect(existing.querySelector("svg")).toBe(existingSvg);
+    expect(existingSvg.querySelector("path")).toBe(existingPath);
+  } finally {
+    existing.remove();
+    pendingHost.remove();
+  }
+});

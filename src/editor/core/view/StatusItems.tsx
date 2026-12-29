@@ -5,7 +5,7 @@ import { useShallow } from "zustand/react/shallow";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, dirname, projectFolder, relativePath, useProject } from "@/platform/project";
-import type { LineEnding, OutlineItem } from "@/platform/ipc";
+import { call, commands, type LineEnding, type OutlineItem } from "@/platform/ipc";
 import {
   BarButton,
   Button,
@@ -18,11 +18,12 @@ import {
   badgeKind,
   fileIconName,
   revealHorizontally,
+  type MenuItem,
 } from "@/ui";
 import { notifications, projectItemMenu, useEditorNavigation, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
-import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
+import { ENCODING_CHOICES, editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
   bytecodeOf,
@@ -37,7 +38,7 @@ import {
 } from "@/platform/virtualDocs";
 import { isAbsolutePath } from "@/platform/paths";
 import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
-import { useBreadcrumbOverrides } from "../breadcrumbs";
+import { clearBreadcrumbOverride, useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
@@ -392,6 +393,29 @@ export function StatusBarBreadcrumbs() {
   return <Breadcrumbs className={`${styles.status} ${styles.statusCrumbs}`} inStatusBar />;
 }
 
+/** Writes a breadcrumb preference to the global editor settings, keeping the store in sync. */
+async function setBreadcrumbsOption(option: "top" | "bottom" | "hidden"): Promise<void> {
+  try {
+    const save = async (key: string, value: unknown) => {
+      const settings = await call(commands.settingsSet("global", `editor.${key}`, JSON.stringify(value)));
+      useProject.setState({ settings });
+      return settings;
+    };
+    if (option === "hidden") {
+      await save("breadcrumbs.show", false);
+      return;
+    }
+    const settings = await save("breadcrumbs.placement", option);
+    if (!editorPrefs(settings).breadcrumbs.show) await save("breadcrumbs.show", true);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 /**
  * Settings › Editor › General › Breadcrumbs: the code structure at the caret
  * (class › method …) above or below the editor of `tabId`.
@@ -439,14 +463,33 @@ export function CodeBreadcrumbs({
     if (!outline) return;
     setPopup({ nav: siblingSegment(path, chain, i), anchor });
   };
+  const chooseBreadcrumbOption = (option: "top" | "bottom" | "hidden") => {
+    clearBreadcrumbOverride(tabId);
+    void setBreadcrumbsOption(option);
+  };
+  const breadcrumbsMenu = (): MenuItem => ({
+    label: "Breadcrumbs",
+    submenu: [
+      { label: "Top", checked: prefs.show && prefs.placement === "top", run: () => chooseBreadcrumbOption("top") },
+      {
+        label: "Bottom",
+        checked: prefs.show && prefs.placement === "bottom",
+        run: () => chooseBreadcrumbOption("bottom"),
+      },
+      { label: "Don't Show", checked: !prefs.show, run: () => chooseBreadcrumbOption("hidden") },
+    ],
+  });
   const crumbMenu = (
     i: number,
     crumb: HTMLElement,
-    e: { clientX: number; clientY: number; preventDefault: () => void },
+    e: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation: () => void },
   ) => {
     e.preventDefault();
-    if (outline)
-      showContextMenu(e, [{ id: "chooseSymbol", label: "Choose Symbol…", run: () => chooseSiblings(i, crumb) }]);
+    e.stopPropagation();
+    const items: MenuItem[] = [];
+    if (outline) items.push({ label: "Choose Symbol…", run: () => chooseSiblings(i, crumb) }, { kind: "separator" });
+    items.push(breadcrumbsMenu());
+    showContextMenu(e, items);
   };
   return (
     <BreadcrumbStrip
@@ -455,6 +498,10 @@ export function CodeBreadcrumbs({
       className={clsx(styles.codeCrumbs, position === "top" ? styles.codeCrumbsTop : styles.codeCrumbsBottom)}
       aria-label={tx("Code breadcrumbs")}
       onActivateAltDown={(crumb) => chooseSiblings(Number(crumb.dataset.crumbIndex), crumb)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        showContextMenu(e, [breadcrumbsMenu()]);
+      }}
     >
       {chain.map((item, i) => (
         <BarButton

@@ -18,6 +18,33 @@
   flex: none;
   padding: 0 var(--space-2) var(--space-1);
 }
+/* Gives way to the rest of the header: its text is cut before anything wraps. */
+.listStatus {
+  display: flex;
+  flex: 1 1 60px;
+  max-width: max-content;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+/* In a narrow window it has room below the tabs. */
+.page > .topBar > .listStatus {
+  flex: 0 1 auto;
+}
+.listStatus > :not(.listStatusText) {
+  flex: none;
+}
+.listStatusText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.listFresh {
+  color: var(--success);
+}
 .sourceTabs {
   border-bottom: 0;
 }
@@ -183,6 +210,8 @@
 }
 .rowSelected,
 .rowSelected:hover {
+  /* The outline of Cancel; the usual one is lost on the selection of dark themes. */
+  --border-button: color-mix(in srgb, var(--fg) 30%, transparent);
   background: var(--bg-selected);
 }
 .selectedInstall {
@@ -222,6 +251,27 @@
 }
 .rowMeta > :not(.rowVendor) {
   flex-shrink: 0;
+}
+/* In a row it takes the place of .rowMeta, so the row keeps its height. */
+.download {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+.download > :first-child {
+  flex: 1 0 40px;
+}
+.downloadText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detailDownload {
+  margin: 12px 0 4px;
 }
 .devTag {
   padding: 0 4px;

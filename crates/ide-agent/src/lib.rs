@@ -222,6 +222,9 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 const SESSION_CLOSE_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(2) };
 /// Agents whose recorded sessions can become tasks (import, fork).
 const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode"];
+/// Agents that open a sign-in page in the browser as soon as they start signed out: listing
+/// sessions starts them only once this project used or probed them.
+const SIGN_IN_ON_START_AGENTS: [&str; 1] = ["gemini"];
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
@@ -610,6 +613,9 @@ struct Shared {
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
     /// import doesn't start them again.
     no_session_list: Mutex<HashSet<String>>,
+    /// ACP agents that failed to list their sessions (signed out, no answer in time): not started
+    /// again for a listing until this project used or probed them.
+    failed_session_list: Mutex<HashSet<String>>,
     /// What the ACP agents listed last (`session/list`), which an import picks from.
     listed_sessions: Mutex<Vec<ExternalSession>>,
     history_loads: Arc<HistoryLoads>,
@@ -698,6 +704,29 @@ struct Known {
 impl Shared {
     fn next_turn_seq(&self) -> u64 {
         self.turn_seq.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// The project, then the trusted projects attached to it.
+    fn project_folders(&self) -> Vec<PathBuf> {
+        let mut folders = vec![self.paths.project_root.clone()];
+        let hook = self.workspace_roots.read().clone();
+        folders.extend(hook.iter().flat_map(|hook| hook()).filter(|r| *r != self.paths.project_root));
+        folders
+    }
+
+    /// The project a session that ran in `cwd` belongs to: the innermost one holding `cwd`, or the
+    /// main checkout of the worktree it is in. The window's project when none does.
+    fn project_of(&self, cwd: &Path, linked: Option<&worktree::LinkedWorktree>) -> PathBuf {
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let folders: Vec<(PathBuf, PathBuf)> = self.project_folders().into_iter().map(|f| (canonical(&f), f)).collect();
+        let holding = |at: &Path| {
+            let at = canonical(at);
+            let holding = folders.iter().filter(|(f, _)| at.starts_with(f));
+            holding.max_by_key(|(f, _)| f.components().count()).map(|(_, f)| f.clone())
+        };
+        holding(cwd)
+            .or_else(|| holding(linked?.main_root.as_deref()?))
+            .unwrap_or_else(|| self.paths.project_root.clone())
     }
 
     /// The workspace roots offered to a session besides its own directory and project, for an
@@ -2225,6 +2254,7 @@ impl AgentManager {
             limits: RwLock::new(HashMap::new()),
             limits_changed_hook: RwLock::new(None),
             no_session_list: Mutex::default(),
+            failed_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
             history_loads: Arc::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
@@ -2966,8 +2996,8 @@ impl AgentManager {
 
     /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
     /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
-    /// ran in the open project, [`SessionScope::Repository`] those of every worktree of its
-    /// repository; [`SessionScope::All`] lists every project on the machine.
+    /// ran in the open project or one attached to it, [`SessionScope::Repository`] those of every
+    /// worktree of their repositories; [`SessionScope::All`] lists every project on the machine.
     pub fn external_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
         let folders = session_folders(&self.shared, scope)?;
@@ -3021,9 +3051,10 @@ impl AgentManager {
         let shared = self.shared.clone();
         let folders = blocking(move || session_folders(&shared, scope)).await?;
         let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
-        for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec, roots.as_deref()).await);
-        }
+        let agents = self.session_list_agents();
+        // At once, so an agent that doesn't answer doesn't hold up the others.
+        let listed = agents.iter().map(|spec| self.list_agent_sessions(spec, roots.as_deref())).collect();
+        out.extend(swarm::join_all(listed).await.into_iter().flatten());
         if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
             external::place_sessions(&mut out, &folders);
         }
@@ -3039,12 +3070,13 @@ impl AgentManager {
     /// The ACP agents [`Self::listed_sessions`] asks: installed, not covered by a transcript
     /// scanner, and not known to lack `session/list`. One launched through a package runner
     /// (`npx`, `uvx`) is asked only once this project used or probed it, so listing never
-    /// downloads an agent.
+    /// downloads an agent; so is one that opens its sign-in page or failed the last listing.
     fn session_list_agents(&self) -> Vec<provider::ProviderSpec> {
         self.shared.resolve_provider_env();
         let used: HashSet<String> = self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let probed: HashSet<String> = self.shared.probes.lock().keys().cloned().collect();
         let unsupported = self.shared.no_session_list.lock().clone();
+        let failed = self.shared.failed_session_list.lock().clone();
         self.shared
             .providers
             .read()
@@ -3056,6 +3088,8 @@ impl AgentManager {
                     && (used.contains(&p.id)
                         || probed.contains(&p.id)
                         || (!provider::is_unlisted(p)
+                            && !failed.contains(&p.id)
+                            && !SIGN_IN_ON_START_AGENTS.contains(&p.base_id())
                             && !provider::uses_package_runner(&p.command)
                             && provider::installed_with_env(p.executable(), &p.env)))
             })
@@ -3093,9 +3127,13 @@ impl AgentManager {
             }
             Ok(Err(e)) => {
                 tracing::debug!("listing {} sessions: {e}", spec.id);
+                self.shared.failed_session_list.lock().insert(spec.id.clone());
                 Vec::new()
             }
-            Err(_) => Vec::new(),
+            Err(_) => {
+                self.shared.failed_session_list.lock().insert(spec.id.clone());
+                Vec::new()
+            }
         }
     }
 
@@ -3135,6 +3173,7 @@ impl AgentManager {
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
         let linked = inspect_linked_worktree_safe(&self.shared, &root, &cwd);
+        let project = self.shared.project_of(&cwd, linked.as_ref());
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -3143,7 +3182,7 @@ impl AgentManager {
             imported: true,
             expired_checkpoints: None,
             previous_agents: Box::default(),
-            project_root: Some(IpcPath(root)),
+            project_root: Some(IpcPath(project)),
             id,
             title: found.title,
             provider: spec.id.clone(),
@@ -3244,6 +3283,7 @@ impl AgentManager {
         }
         let root = self.shared.paths.project_root.clone();
         let linked = inspect_linked_worktree_safe(&self.shared, &root, &recorded);
+        let project = self.shared.project_of(&recorded, linked.as_ref());
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -3254,7 +3294,7 @@ impl AgentManager {
             imported: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
-            project_root: Some(IpcPath(root)),
+            project_root: Some(IpcPath(project)),
             id,
             title: found.title,
             provider: spec.id.clone(),
@@ -16078,7 +16118,9 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
 fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec<external::SessionFolder>>> {
     let root = &shared.paths.project_root;
     match scope {
-        SessionScope::Project => Ok(Some(vec![external::SessionFolder { path: root.clone(), worktree: None }])),
+        SessionScope::Project => Ok(Some(
+            shared.project_folders().into_iter().map(|path| external::SessionFolder { path, worktree: None }).collect(),
+        )),
         SessionScope::Repository => {
             if !git_enabled(shared) {
                 return Err(IdeError::unavailable("Git integration is disabled"));
@@ -16088,9 +16130,13 @@ fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec
                 // Several when they lie below the project's folder.
                 let repos = match known_repos(shared, root) {
                     Some((_, repos)) => repos.all().to_vec(),
-                    None => Repo::discover(root)?.map(Arc::new).into_iter().collect(),
+                    None => {
+                        let found: Vec<_> =
+                            shared.project_folders().iter().map(|f| Repo::discover(f)).collect::<IdeResult<_>>()?;
+                        found.into_iter().flatten().map(Arc::new).collect()
+                    }
                 };
-                external::repository_folders(root, &repos).map(Some)
+                external::repository_folders(&shared.project_folders(), &repos).map(Some)
             })
         }
         SessionScope::All => Ok(None),

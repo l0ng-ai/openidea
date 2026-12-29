@@ -60,7 +60,7 @@ import { hasMachineRoute, invokeLocal } from "@/platform/tauriCore";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { isMacHost, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
+import { bindingsFor, isMacHost, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { isWebMode } from "@/platform/webBridge";
@@ -135,6 +135,7 @@ import {
   type FileRef,
 } from "./composerModel";
 import {
+  codeLanguageButton,
   composerImageExtensions,
   composerImages,
   lineDirectionExtensions,
@@ -410,6 +411,10 @@ function FileChip({
 /** True when this client has no direct filesystem access to the project host (web, remote, or phone). */
 const usesUploadAttachments = () =>
   !isTauri() || isWebMode() || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere();
+
+/** Show Context Actions, which in a code block of the composer changes its language. */
+const isIntentionsStroke = (stroke: string | null) =>
+  bindingsFor("code.showIntentions").some((binding) => normalizeBinding(binding) === stroke);
 
 export function Composer(props: ComposerProps) {
   const { id, root, projectRoot } = props;
@@ -1912,6 +1917,7 @@ export function Composer(props: ComposerProps) {
         )
           return true;
         if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey) return true;
+        if (isIntentionsStroke(stroke) && codeLanguageButton(box)) return true;
         const key = e.key.toLowerCase();
         const historyKey = isMacHost() ? e.metaKey && key === "z" : e.ctrlKey && (key === "z" || key === "y");
         if (historyKey && !e.altKey) return true;
@@ -2080,6 +2086,11 @@ export function Composer(props: ComposerProps) {
       (isNextSuggestion || isPrevSuggestion)
     ) {
       cycleSuggestion(isNextSuggestion ? 1 : -1);
+      return handled();
+    }
+    const language = codeLanguageButton(view.dom);
+    if (language && isIntentionsStroke(strokeOf(e))) {
+      language.click();
       return handled();
     }
     // Inside a fenced code block or list item, Tab / Shift+Tab indents instead of cycling mode.

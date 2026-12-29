@@ -250,6 +250,15 @@ function inProgressPartialTag(text: string, offset: number, raw: readonly RawSpa
 /** Completion in `{% partial %}` of the template's own `{% partialdef %}` names. */
 export function partialCompletion(): (ctx: CompletionContext) => CompletionResult | null {
   return (ctx) => {
+    // Cheap gate before copying and scanning the document. Django's own template lexer matches tags
+    // with a single-line regex (no DOTALL), so a `{%` on an earlier line can never be an open tag;
+    // the `\s` in PARTIAL_TAG_HEAD only matched such invalid multi-line tags by accident. Tags in
+    // `{# … #}` comments and `{% comment %}` / `{% verbatim %}` blocks are still rejected below
+    // through `scan.raw`.
+    const line = ctx.state.doc.lineAt(ctx.pos);
+    const before = ctx.state.sliceDoc(line.from, ctx.pos);
+    const start = before.lastIndexOf("{%");
+    if (start < 0 || before.includes("%}", start) || !PARTIAL_TAG_HEAD.test(before.slice(start))) return null;
     const text = ctx.state.doc.toString();
     const scan = scanTemplate(text);
     const open = inProgressPartialTag(text, ctx.pos, scan.raw);

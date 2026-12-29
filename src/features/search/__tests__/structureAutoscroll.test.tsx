@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { _emitEditorEvent, setShownLine } from "@/editor/api";
@@ -28,6 +29,23 @@ const item = (name: string, kind: OutlineItem["kind"], line: number, children: O
   ...section(name, line, children),
   kind,
 });
+const span = (
+  name: string,
+  kind: OutlineItem["kind"],
+  start: number,
+  end: number,
+  children: OutlineItem[] = [],
+): OutlineItem => ({
+  name,
+  detail: null,
+  kind,
+  range: { start: { line: start, col: 0 }, end: { line: end, col: 0 } },
+  selection_range: { start: { line: start, col: 4 }, end: { line: start, col: 8 } },
+  children,
+});
+const counterOutline = () => [
+  span("Counter", "class", 0, 20, [span("inc", "method", 2, 5), span("dec", "method", 10, 13)]),
+];
 const selected = () => screen.getAllByRole("treeitem").find((r) => r.getAttribute("aria-selected") === "true");
 
 describe("Structure Autoscroll from Source", () => {
@@ -59,6 +77,67 @@ describe("Structure Autoscroll from Source", () => {
 
     act(() => setShownLine(path, null));
     expect(selected()?.textContent).toContain("H1");
+  });
+
+  it("does not re-render the outline on caret moves while Autoscroll from Source is off", () => {
+    const codePath = "/p/Counter.java";
+    const preferences = useStructureOptions.getState();
+    useOutline.setState({
+      path: codePath,
+      doc: 1,
+      language: "java",
+      loading: false,
+      error: null,
+      items: counterOutline(),
+      flutter: null,
+      inheritedSupported: false,
+      inherited: null,
+    });
+    useStructureOptions.setState({ autoscrollFromSource: false, alphabetical: false });
+    useTracking.setState({ caret: { path: codePath, doc: 1, line: 3, col: 0, offset: 10 } });
+    let commits = 0;
+    render(
+      <Profiler id="structure" onRender={() => commits++}>
+        <StructureView />
+      </Profiler>,
+    );
+    expect(screen.getAllByRole("treeitem").map((row) => row.textContent)).toEqual(["Counter", "inc", "dec"]);
+    commits = 0;
+    try {
+      act(() => useTracking.setState({ caret: { path: codePath, doc: 1, line: 11, col: 0, offset: 20 } }));
+      act(() => useTracking.setState({ caret: { path: codePath, doc: 1, line: 0, col: 0, offset: 0 } }));
+      expect(commits).toBe(0);
+    } finally {
+      act(() => useStructureOptions.setState(preferences));
+    }
+  });
+
+  it("follows the caret once Autoscroll from Source is enabled", () => {
+    const codePath = "/p/Counter.java";
+    const preferences = useStructureOptions.getState();
+    useOutline.setState({
+      path: codePath,
+      doc: 1,
+      language: "java",
+      loading: false,
+      error: null,
+      items: counterOutline(),
+      flutter: null,
+      inheritedSupported: false,
+      inherited: null,
+    });
+    useStructureOptions.setState({ autoscrollFromSource: false, alphabetical: false });
+    useTracking.setState({ caret: { path: codePath, doc: 1, line: 3, col: 0, offset: 10 } });
+    try {
+      render(<StructureView />);
+      expect(selected()).toBeUndefined();
+      act(() => useStructureOptions.setState({ autoscrollFromSource: true }));
+      expect(selected()?.textContent).toContain("inc");
+      act(() => useTracking.setState({ caret: { path: codePath, doc: 1, line: 11, col: 0, offset: 20 } }));
+      expect(selected()?.textContent).toContain("dec");
+    } finally {
+      act(() => useStructureOptions.setState(preferences));
+    }
   });
 });
 
