@@ -17649,6 +17649,31 @@ async fn a_queued_member_that_can_no_longer_start_leaves_the_roster_and_its_boss
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn listing_sessions_starts_no_agent_that_would_ask_to_sign_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let installed = std::env::current_exe().unwrap();
+    for id in ["gemini", "opencode"] {
+        provider::set_builtin_command(&tmp.path().join("agents"), None, id, Some(&installed.to_string_lossy()))
+            .unwrap();
+    }
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    mgr.providers();
+    let asked = |id: &str| mgr.session_list_agents().iter().any(|p| p.id == id);
+    assert!(asked("opencode"));
+    assert!(!asked("gemini"), "Gemini CLI opens its sign-in page when it starts signed out");
+
+    // An agent that failed is not started again on every listing.
+    mgr.shared.failed_session_list.lock().insert("opencode".into());
+    assert!(!asked("opencode"));
+
+    // Both work here once they answered a probe.
+    for id in ["gemini", "opencode"] {
+        mgr.probe(id, false).await.unwrap();
+        assert!(asked(id), "{id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_an_acp_agent_lists_are_imported_and_loaded() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_string_lossy().into_owned();

@@ -496,7 +496,7 @@ describe("context configuration", () => {
 
   it("takes the interpreter from a Django runserver config without its arguments", () => {
     const runserver = (command: string, args: string[]) =>
-      cfg({ id: "django:runserver", kind: "python", command, args: [...args, "manage.py", "runserver"] });
+      cfg({ id: "django:runserver", kind: "django", command, args: [...args, "manage.py", "runserver"] });
     expect(contextConfig("tools/seed.py", [runserver(".venv/bin/python", [])])).toMatchObject({
       command: "../.venv/bin/python",
       cwd: "tools",

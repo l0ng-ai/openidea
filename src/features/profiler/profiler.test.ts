@@ -58,6 +58,7 @@ describe("profiler model", () => {
     expect(profilerSupports(cfg("node", ["a.js"]), false)).toBe(true);
     expect(profilerSupports(cfg("java", ["-cp", "x", "A"], "application"), false)).toBe(true);
     expect(profilerSupports(cfg(".venv/bin/python", ["main.py"]), false)).toBe(true);
+    expect(profilerSupports(cfg("runner", ["manage.py", "runserver"], "django"), false)).toBe(true);
     expect(profilerSupports(cfg("cargo", ["run"]), false)).toBe(false);
     expect(profilerSupports(cfg("cargo", ["run"]), true)).toBe(true);
     expect(profilerSupports(cfg("./app", [], "native"), true)).toBe(true);
@@ -80,6 +81,7 @@ describe("profiler model", () => {
     // Python (memray) except on Windows; live objects stay JVM only.
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), false)).toBe(true);
     expect(allocationProfilerSupports(cfg("uv", ["run", "python", "main.py"]), false)).toBe(true);
+    expect(allocationProfilerSupports(cfg("runner", ["manage.py", "runserver"], "django"), false)).toBe(true);
     expect(allocationProfilerSupports(cfg(".venv/bin/pytest", ["tests"]), false)).toBe(true);
     expect(allocationProfilerSupports(cfg("uv", ["sync"]), false)).toBe(false);
     expect(allocationProfilerSupports(cfg("python", ["main.py"]), true)).toBe(false);

@@ -766,6 +766,7 @@ fn python_projects() {
     assert_eq!(pytest.debug_adapter.as_deref(), Some("debugpy"));
     assert_eq!(cmdline(find(&c, "python:module:mypkg")), "uv run python -m mypkg");
     assert_eq!(cmdline(find(&c, "django:runserver")), "uv run python manage.py runserver");
+    assert_eq!(find(&c, "django:runserver").kind, "django");
     let django = find(&c, "django:test");
     assert_eq!(cmdline(django), "uv run python manage.py test");
     assert_eq!(django.kind, "django-test");

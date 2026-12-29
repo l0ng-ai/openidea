@@ -26,6 +26,7 @@ import {
   type TestResults,
   type TestStatus,
 } from "./testing";
+import { openTestDiff } from "./testConsole";
 import { nodeComparison } from "./testing/comparison";
 import { sharedPackagePath } from "./testing/go";
 import { jvmFrameTarget, type FileTarget } from "./links";
@@ -91,12 +92,7 @@ function saveTestFilters(f: TestFilters) {
 export function showTestDiff(node: TestNode): boolean {
   const c = nodeComparison(node);
   if (!c) return false;
-  void executeAction("diff.compareTexts", {
-    path: `${node.path.join("/")}.txt`,
-    title: tx`Comparison Failure: ${node.name}`,
-    left: { text: c.expected, label: c.labels?.expected ?? "Expected" },
-    right: { text: c.actual, label: c.labels?.actual ?? "Actual" },
-  });
+  openTestDiff({ path: node.path, name: node.name, comparison: c });
   return true;
 }
 
