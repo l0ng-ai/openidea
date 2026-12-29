@@ -450,7 +450,9 @@ fn download_service(
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<()> {
-    let Some(service) = def.service.as_ref().filter(|s| s.provider != Provider::DotnetNew) else {
+    let Some(service) =
+        def.service.as_ref().filter(|s| !matches!(s.provider, Provider::DotnetNew | Provider::MavenArchetype))
+    else {
         return Ok(());
     };
     let url = providers::download_url(service.provider, values);
