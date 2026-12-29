@@ -249,9 +249,9 @@ function bodyEffects(body: SyntaxNode): BodyEffects {
   return effects;
 }
 
+/** Only the number of parameters counts: the first one may have another name, as `cls` in a metaclass. */
 function signatureProblem(role: AccessorRole, names: readonly string[]): boolean {
-  if (role === "setter") return names.length !== 2 || names[0] !== "self";
-  return names.length !== 1 || names[0] !== "self";
+  return names.length !== (role === "setter" ? 2 : 1);
 }
 
 function replacedParameters(role: AccessorRole, params: FunctionParams): string {

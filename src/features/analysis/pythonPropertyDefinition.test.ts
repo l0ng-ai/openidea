@@ -63,7 +63,6 @@ describe("propertyDefinitionFindings", () => {
     ]);
     expect(check("class C:\n    @property\n    def x():\n        return 1\n")).toEqual(["getterSignature:x"]);
     expect(check("class C:\n    @x.setter\n    def x(self):\n        pass\n")).toEqual(["setterSignature:x"]);
-    expect(check("class C:\n    @x.setter\n    def x(a, value):\n        pass\n")).toEqual(["setterSignature:x"]);
     expect(check("class C:\n    @x.deleter\n    def x(self, other):\n        pass\n")).toEqual(["deleterSignature:x"]);
     expect(check("class C:\n    @x.deleter\n    def x():\n        pass\n")).toEqual(["deleterSignature:x"]);
   });
@@ -74,6 +73,11 @@ describe("propertyDefinitionFindings", () => {
     expect(check("class C:\n    @x.deleter\n    def x(self):\n        pass\n")).toEqual([]);
     expect(check('class C:\n    @x.setter\n    def x(self: "C", value: int = 0):\n        pass\n')).toEqual([]);
     expect(check('class C:\n    @property\n    def x(self: "C" = 0):\n        return 1\n')).toEqual([]);
+  });
+
+  it("accepts any name for the instance parameter", () => {
+    expect(check("class M(type):\n    @property\n    def x(cls):\n        return 1\n")).toEqual([]);
+    expect(check("class C:\n    @x.setter\n    def x(this, value):\n        pass\n")).toEqual([]);
   });
 
   it("skips signature checks for * and / markers and parameter syntax errors", () => {
