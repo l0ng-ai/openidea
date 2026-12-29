@@ -1229,8 +1229,9 @@ fn fs_write_session_rejects_an_arrival_or_change_after_save_as_confirmation() {
     run_and_answer_for(&f, "test.private-dir", "choose-save", None, Some(&[path]), Duration::ZERO).0.unwrap();
     f.run("test.private-dir", "replace-error", Some(&args)).unwrap();
     assert_eq!(std::fs::read(target).unwrap(), b"WARNING");
-    assert!(f.take_events().iter().any(|(_, event)| matches!(event,
-        PluginEvent::Notification { body, .. } if body.contains("out.txt") && body.contains(".bak")
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "successful Save As left a backup");
+    assert!(!f.take_events().iter().any(|(_, event)| matches!(event,
+        PluginEvent::Notification { title, .. } if title == "File save"
     )));
 }
 
@@ -1311,6 +1312,50 @@ fn fs_write_session_discards_uncommitted_output_when_the_plugin_stops() {
         assert_eq!(std::fs::read(&source).unwrap(), b"original");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "staged output survived stop");
     }
+}
+
+#[test]
+fn fs_write_session_editor_save_waits_for_commit_then_succeeds() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+
+    let (f, dir) = write_session_fixture();
+    let target = dir.join("events.txt");
+    std::fs::write(&target, "original").unwrap();
+    f.run("test.private-dir", "hold-write", target.to_str()).unwrap();
+
+    // Pause commit at the dirty-buffer check, after it has taken the target lock.
+    let timeout = Duration::from_secs(10);
+    let (locked, wait_locked) = channel();
+    let (resume, wait_resume) = channel();
+    *f.workspace.on_write_check.lock() = Some(Box::new(move || {
+        locked.send(()).unwrap();
+        wait_resume.recv_timeout(timeout).unwrap();
+    }));
+    let (committed, wait_commit) = channel();
+    let commit = std::thread::spawn(move || {
+        let result = f.run("test.private-dir", "commit-held", None);
+        committed.send(result).unwrap();
+        f
+    });
+    wait_locked.recv_timeout(timeout).unwrap();
+
+    let (started, wait_start) = channel();
+    let (saved, wait_save) = channel();
+    let path = target.clone();
+    let editor = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        saved.send(ide_vfs::save_text(&path, "editor", "utf-8", false)).unwrap();
+    });
+    wait_start.recv_timeout(timeout).unwrap();
+    assert!(matches!(wait_save.recv_timeout(Duration::from_millis(150)), Err(RecvTimeoutError::Timeout)));
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    resume.send(()).unwrap();
+    wait_commit.recv_timeout(timeout).expect("commit deadlocked").unwrap();
+    wait_save.recv_timeout(timeout).expect("editor save deadlocked").unwrap();
+    editor.join().unwrap();
+    let _fixture = commit.join().unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"editor");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[test]

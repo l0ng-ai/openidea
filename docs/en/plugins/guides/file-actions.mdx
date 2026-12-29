@@ -195,11 +195,10 @@ and rescan. Unsaved target edits return `Error::Invalid`. The most recent writab
 Save As choice in this plugin instance is also checked when the session starts.
 The host syncs and verifies staged bytes in chunks, then checks the published file
 against the original digest. Dropping the session, cancelling, or stopping the
-plugin discards pending output before replacement starts. Each overwrite retains
-the displaced file beside the target (`.openidea-tmp-*.bak`). This can consume
-one old file's worth of space per save. Use the path in the notification to
-remove it manually after confirming the result. On failure, check the recovery
-paths before retrying. Recovery never overwrites an occupied path. Regular saves
+plugin discards pending output before replacement starts. After a verified
+overwrite, the host silently removes the backup if it still matches the expected
+old file. If it changed or cleanup fails, the host reports its path. On failure,
+check the recovery paths before retrying. Recovery never overwrites an occupied path. Regular saves
 and streaming commits serialize by target within the host, not across external writers.
 
 ### The private directory

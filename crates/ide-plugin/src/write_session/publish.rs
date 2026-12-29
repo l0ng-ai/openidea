@@ -1,4 +1,4 @@
-//! Never remove the last recovery name in the transaction that publishes a replacement.
+//! Discard a backup only after verifying both the published bytes and the displaced file.
 use super::{HostError, Staged, Version, io_error, open, source_version, verify, version_of};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -12,7 +12,7 @@ pub(super) struct Publication<'a> {
 }
 
 impl Publication<'_> {
-    fn confirm(&self, id: (u64, u128)) -> Result<(), HostError> {
+    fn confirm(&self, id: (u64, u128)) -> Result<Version, HostError> {
         let mut file = open(self.target).map_err(io_error)?;
         if version_of(&file).map_err(io_error)?.id != id {
             return Err(HostError::Stale);
@@ -21,7 +21,7 @@ impl Publication<'_> {
         if source_version(self.target)? != actual {
             return Err(HostError::Stale);
         }
-        Ok(())
+        Ok(actual)
     }
 
     pub fn create(&self, output: Staged) -> Result<Option<String>, HostError> {
@@ -66,14 +66,7 @@ impl Publication<'_> {
         // A Windows writer's mtime can settle on close. Never use that new timestamp as proof of the content.
         let result = replace(target, &staged, &backup).map_err(io_error).and_then(|()| self.confirm(self.verified.id));
         let error = match result {
-            Ok(()) => {
-                let status = if source_version(&backup).as_ref() == Ok(old) {
-                    "Previous file"
-                } else {
-                    "Check concurrent changes in backup"
-                };
-                return Ok(Some(format!("Saved {}. {status}: {}", target.display(), backup.display())));
-            }
+            Ok(confirmed) => return finish_overwrite(target, &confirmed, &backup, old, |path| fs::remove_file(path)),
             Err(error) => error,
         };
 
@@ -132,8 +125,35 @@ impl Publication<'_> {
         let copy = recovery.retain();
         create_new(&copy, self.target)
             .map_err(|e| HostError::Failed(format!("{e}; recovery copy: {}", copy.display())))?;
-        self.confirm(verified.id)
+        self.confirm(verified.id).map(drop)
     }
+}
+
+pub(super) fn finish_overwrite(
+    target: &Path,
+    confirmed: &Version,
+    backup: &Path,
+    old: &Version,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<Option<String>, HostError> {
+    if source_version(backup).as_ref() != Ok(old) {
+        return Ok(Some(format!(
+            "Saved {}. Check concurrent changes in backup: {}",
+            target.display(),
+            backup.display()
+        )));
+    }
+    // External writers do not share the target lock. Recheck the name before discarding the old bytes.
+    if source_version(target).as_ref() != Ok(confirmed) {
+        return Err(HostError::Failed(format!(
+            "Could not confirm {} before cleanup. Original backup: {}",
+            target.display(),
+            backup.display()
+        )));
+    }
+    Ok(remove(backup)
+        .err()
+        .map(|e| format!("Saved {}. Could not remove backup {}: {e}", target.display(), backup.display())))
 }
 
 fn missing(path: &Path) -> bool {

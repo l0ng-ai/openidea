@@ -190,17 +190,36 @@ fn swapped_staging_entry_is_neither_published_nor_deleted() {
 }
 
 #[test]
-fn truncation_after_verified_publish_still_leaves_a_recoverable_original() {
+fn verified_overwrite_removes_the_unchanged_backup_silently() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("日志.xml");
     let mut session = pending(&target);
-    let backup = session.output.path().with_extension("bak");
     session.copy_range(1, 3, || Ok(())).unwrap();
-    let notice = session.commit(|| Ok(()), |_, _| Ok(false)).unwrap().unwrap();
-    assert!(notice.contains(backup.to_str().unwrap()));
+    assert_eq!(session.commit(|| Ok(()), |_, _| Ok(false)), Ok(None));
     assert_eq!(fs::read(&target).unwrap(), b"complete replacementrig");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn cleanup_preserves_the_original_on_truncation_or_removal_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("log");
+    let backup = dir.path().join("old.bak");
+    fs::write(&backup, b"original").unwrap();
+    let old = source_version(&backup).unwrap();
+    fs::write(&target, b"replacement").unwrap();
+    let confirmed = source_version(&target).unwrap();
+    let warning = publish::finish_overwrite(&target, &confirmed, &backup, &old, |_| {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "busy"))
+    })
+    .unwrap()
+    .unwrap();
+    assert!(warning.contains(backup.to_str().unwrap()) && warning.contains("busy"));
+    assert_eq!(fs::read(&target).unwrap(), b"replacement");
     fs::write(&target, b"").unwrap();
-    assert_eq!(fs::read(backup).unwrap(), b"original");
+    let err = publish::finish_overwrite(&target, &confirmed, &backup, &old, |p| fs::remove_file(p)).unwrap_err();
+    assert!(matches!(err, HostError::Failed(m) if m.contains(backup.to_str().unwrap())));
+    assert_eq!(fs::read(&backup).unwrap(), b"original");
 }
 
 #[test]

@@ -565,6 +565,10 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+Use `engines.openidea = "^1.28"` for `host::fs::begin_write`. A write session
+can copy unchanged byte ranges from the source and append replacement bytes
+without sending the whole file through the plugin.
+
 Plugins can implement [MCP tool visibility](../docs/en/plugins/guides/mcp.mdx) with
 `McpToolVisibility` and register `mcp, mcp_visibility`. The host refreshes the cached
 list on settings changes. Call `host::mcp_tools_changed()` for other runtime changes.

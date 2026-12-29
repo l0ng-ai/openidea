@@ -40,6 +40,7 @@ fn try_claim(targets: &mut BTreeSet<Arc<PathBuf>>, key: &Arc<PathBuf>) -> Option
 
 /// Blocks until no other writer holds this target. Not reentrant; acquire once
 /// before checking the target, and hold through publication or rollback.
+/// A streaming commit holds this lock for a full read of the published file to verify its contents.
 pub fn lock_target(path: &Path) -> TargetGuard {
     let key = target_key(path);
     let mut targets = TARGETS.lock().unwrap();
