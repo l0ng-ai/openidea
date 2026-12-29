@@ -160,11 +160,14 @@ function packageRoots(): string[] {
     .map((r) => r.path);
 }
 
+/** `C:/` too: a walk up from a folder below it ends at the root it was given. */
+const trimSlash = (dir: string) => dir.replace(/\/+$/, "");
+
 /** The namespace from the nearest composer.json between `directory` and the project root (PSR-4). */
 async function composerNamespace(directory: string, root: string | null): Promise<string> {
   if (!isTauri()) return "";
-  let dir = directory.replace(/\/+$/, "");
-  const top = root?.replace(/\/+$/, "") ?? null;
+  let dir = trimSlash(directory);
+  const top = root === null ? null : trimSlash(root);
   for (;;) {
     let text: string | null = null;
     try {
@@ -175,7 +178,7 @@ async function composerNamespace(directory: string, root: string | null): Promis
     }
     if (text !== null) return inferPhpNamespace(directory.slice(dir.length), composerPsr4(text));
     if (!top || dir === top || !dir.startsWith(`${top}/`)) return "";
-    dir = dirname(dir);
+    dir = trimSlash(dirname(dir));
   }
 }
 
@@ -183,9 +186,9 @@ async function composerNamespace(directory: string, root: string | null): Promis
 async function csharpNamespace(directory: string, root: string | null): Promise<{ name: string; fileScoped: boolean }> {
   const none = { name: "", fileScoped: true };
   if (!isTauri()) return none;
-  const start = directory.replace(/\/+$/, "");
-  const top = root?.replace(/\/+$/, "") ?? null;
-  for (let dir = start; ; dir = dirname(dir)) {
+  const start = trimSlash(directory);
+  const top = root === null ? null : trimSlash(root);
+  for (let dir = start; ; dir = trimSlash(dirname(dir))) {
     // oxlint-disable-next-line no-await-in-loop -- nearest .csproj wins; ancestors are listed in order and stop at the first
     const csproj = await call(commands.fsReadDir(dir)).then(
       (entries) => entries.find((e) => e.kind === "file" && /\.csproj$/i.test(e.name)),
