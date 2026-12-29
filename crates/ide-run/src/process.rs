@@ -1278,11 +1278,15 @@ impl ProcessManager {
                     // Read the pid on its own: a guard held through the chain would deadlock
                     // `exits_within`, which locks the pid again.
                     let pid = *entry.pid.lock();
-                    if entry.pty.is_none()
-                        && let Some(pid) = pid
-                        && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
-                        && exits_within(grace)
-                    {
+                    let interrupted = if entry.pty.is_some() {
+                        // Typed into the terminal, ^C reaches the program as Ctrl+C.
+                        entry.stdin.lock().as_ref().is_some_and(|stdin| stdin.write(b"\x03").is_ok())
+                    } else {
+                        pid.is_some_and(|pid| {
+                            entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                        })
+                    };
+                    if interrupted && exits_within(grace) {
                         return;
                     }
                     if current_group_alive(&entry) {
