@@ -15,6 +15,13 @@ logo paths from [Simple Icons](https://github.com/simple-icons/simple-icons) (`p
 PostgreSQL elephant is filled, and the MySQL dolphin is drawn without the wordmark and with a thicker
 line. The logos remain trademarks of their owners.
 
+## Powerline signs of JetBrains Mono
+
+`src/styles/jetbrains-mono-powerline.woff2` holds the glyphs U+E0A0–E0A2 and U+E0B0–E0B3 of
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 Regular (Copyright 2020 The
+JetBrains Mono Project Authors), licensed under the
+[SIL Open Font License 1.1](https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt).
+
 ## DuckDB symbol
 
 DuckDB is a trademark of the DuckDB Foundation. The data source icon uses the
