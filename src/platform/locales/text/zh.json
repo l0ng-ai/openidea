@@ -6260,6 +6260,7 @@
   "Invert Boolean…": "反转布尔值…",
   "Invert if statement": "反转 if 语句",
   "Transform conditional expression into if/else statement": "将条件表达式转换为 if/else 语句",
+  "Replace 'if' statement with conditional expression": "将 'if' 语句替换为条件表达式",
   "Invocations": "调用次数",
   "Is Android Studio installed? It could not open {dir}/android.": "Android Studio 是否已安装？它无法打开 {dir}/android。",
   "Is Xcode installed? It could not open {project}.": "Xcode 是否已安装？它无法打开 {project}。",
