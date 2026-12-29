@@ -18,12 +18,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWriteExt, BufWriter};
 
-/// Bodies above this are cut (the full size is still reported).
+/// Bodies above this are cut in the viewer. The rest is still read so history can keep it and
+/// `>>` / `>>!` can write it, until [`MAX_RAW_HISTORY_BODY`] when there is no redirect.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
 /// Maximum size of an ad-hoc raw response body kept alongside history (`<id>.bin`) when no
 /// explicit `>>` / `>>!` redirect was written. Explicit redirects write straight to disk without
-/// this cap.
+/// this cap. Without a redirect, reading stops once the body passes this size: nothing further
+/// is kept.
 pub const MAX_RAW_HISTORY_BODY: usize = 256 * 1024 * 1024;
 /// Coalescing window for rapid body chunks so fast streams do not flood IPC while sparse SSE
 /// chunks still flush immediately.
@@ -136,8 +138,13 @@ pub struct HttpResponse {
     /// Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
     /// for binary bodies.
     pub body: Option<String>,
-    /// Size in bytes as received (after decompression).
+    /// Size in bytes as received (after decompression). When [`Self::size_at_least`] is set, this
+    /// is only how many bytes were read before stopping at [`MAX_RAW_HISTORY_BODY`].
     pub size: f64,
+    /// True when reading stopped at the history size cap and the response had no usable
+    /// `Content-Length`, so the full size is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub size_at_least: bool,
     pub truncated: bool,
     /// File written by a `>>` / `>>!` response redirect directive, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,8 +153,8 @@ pub struct HttpResponse {
     /// the viewer can save binary or truncated responses without re-sending the request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw_body_saved: bool,
-    /// True when the user stopped a streaming response after headers arrived; `body` holds what
-    /// had been received before stopping.
+    /// True when the user stopped the request after headers arrived; `body` holds what had been
+    /// received before stopping.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
     /// Request start → response headers.
@@ -864,7 +871,8 @@ pub async fn execute(
 /// Like [`execute`], also writing the body where `sink` says. With `stream` (the request as sent
 /// and the receiver) it emits [`HttpStreamEvent::Head`] once response headers arrive and
 /// [`HttpStreamEvent::Chunk`] as body bytes arrive, and cancelling or a mid-body error after the
-/// headers preserves the partial response received so far instead of discarding it.
+/// headers preserves the partial response received so far instead of discarding it. Without a
+/// `>>` / `>>!` redirect, the body is not read past [`MAX_RAW_HISTORY_BODY`].
 pub(crate) async fn execute_with_sink(
     req: &PreparedRequest,
     cookies: &mut RequestCookies,
@@ -932,6 +940,9 @@ pub(crate) async fn execute_with_sink(
         .collect();
     let content_type =
         response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    // `None` when the length is unknown or the body is decoded (gzip and the like), so the
+    // header's compressed length is not used as the decompressed size.
+    let declared_size = response.content_length();
     let ct_class = classify_content_type(content_type.as_deref());
     let known_binary = ct_class == Some(false);
     let attachment = has_attachment_disposition(&headers);
@@ -982,6 +993,7 @@ pub(crate) async fn execute_with_sink(
     let mut pending_dirty = false;
     let mut last_emit: Option<Instant> = None;
     let mut stopped = false;
+    let mut capped = false;
     let mut stream_error: Option<String> = None;
     let mut chunk_deadline = next_deadline(tags.timeout);
 
@@ -1014,9 +1026,7 @@ pub(crate) async fn execute_with_sink(
         let chunk_res = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                if !streaming {
-                    return Err(IdeError::cancelled());
-                }
+                // Headers have arrived: keep what was received, streaming or not.
                 stopped = true;
                 break;
             }
@@ -1132,6 +1142,11 @@ pub(crate) async fn execute_with_sink(
                 emit_chunk(emit, &mut pending_text, &mut pending_dirty, &mut last_emit, size, kept(size, bytes.len()));
             }
         }
+        // Past the history cap nothing is kept unless `>>` / `>>!` is writing the file.
+        if redirect_writer.is_none() && size > MAX_RAW_HISTORY_BODY {
+            capped = true;
+            break;
+        }
     }
 
     if let Some(emit) = on_event {
@@ -1189,6 +1204,14 @@ pub(crate) async fn execute_with_sink(
 
     let total = started.elapsed();
     let body = is_textual.then(|| charset::decode(content_type.as_deref(), &bytes));
+    let (reported_size, size_at_least) = if capped {
+        match declared_size {
+            Some(len) => (len as f64, false),
+            None => (size as f64, true),
+        }
+    } else {
+        (size as f64, false)
+    };
     Ok(StreamedResponse {
         response: HttpResponse {
             status: status.as_u16(),
@@ -1198,7 +1221,8 @@ pub(crate) async fn execute_with_sink(
             content_type,
             redirects,
             body,
-            size: size as f64,
+            size: reported_size,
+            size_at_least,
             truncated: is_textual && size > bytes.len(),
             saved_to,
             raw_body_saved,
