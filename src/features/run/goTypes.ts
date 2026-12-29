@@ -94,6 +94,7 @@ export const goTestType: RunConfigTypeContribution = {
   ...goBuildType,
   id: "go-test",
   label: "Go Test",
+  icon: "go-test",
   description: "Run Go tests",
   defaults: { goKind: "test", scope: "package", target: ".", useTags: "true" },
 };

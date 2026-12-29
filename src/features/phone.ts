@@ -5,6 +5,7 @@
  */
 import { activate as editor } from "@/editor/core";
 import { activate as editorLsp } from "@/editor/lsp";
+import { holdRegistrations } from "@/platform/registryStore";
 import { activate as mcp } from "./mcp";
 import { activate as projectTrust } from "./project-trust";
 import { activate as app } from "./app";
@@ -169,15 +170,20 @@ export function activatePhoneFeatures(): { dispose: () => void; start: (toolWind
   const started = new Set<string>();
   const disposers: Array<() => void> = [];
   const start = (list: Array<[string, Activate]>) => {
-    for (const [name, activate] of list) {
-      if (started.has(name)) continue;
-      started.add(name);
-      try {
-        const d = activate();
-        if (d) disposers.push(d);
-      } catch (e) {
-        console.error(`feature of ${name} failed to activate`, e);
+    const release = holdRegistrations();
+    try {
+      for (const [name, activate] of list) {
+        if (started.has(name)) continue;
+        started.add(name);
+        try {
+          const d = activate();
+          if (d) disposers.push(d);
+        } catch (e) {
+          console.error(`feature of ${name} failed to activate`, e);
+        }
       }
+    } finally {
+      release();
     }
   };
   start(STARTUP);

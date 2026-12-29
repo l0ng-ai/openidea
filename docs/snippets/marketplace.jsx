@@ -119,7 +119,11 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
     "other",
   ];
 
-  const formatCount = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : `${n}`);
+  const formatCount = (n) => {
+    const short = (value, unit) => `${value.toFixed(1).replace(/\.0$/, "")}${unit}`;
+    if (n >= 999_950) return short(n / 1_000_000, "M");
+    return n >= 1000 ? short(n / 1000, "k") : `${n}`;
+  };
 
   // Called as a function: snippet components cannot use each other as JSX tags.
 

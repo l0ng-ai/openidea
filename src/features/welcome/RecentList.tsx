@@ -29,7 +29,7 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
-import { ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
+import { badgedRemote, ProjectAvatar, RemoteKindTag, RemoteProjectCorner } from "@/workbench/ProjectBadge";
 import { canChangeProjectIcon, hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
@@ -79,7 +79,7 @@ export function ProjectBadge({
   missing?: boolean;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = parseRemoteLocation(path);
+  const remote = badgedRemote(path);
   return (
     <span
       className={clsx(styles.tile, remote && styles.tileRemote, missing && styles.tileMissing, className)}
@@ -117,7 +117,8 @@ async function resetProjectIcon(root: string) {
 
 /**
  * IDEA's project widget and Welcome screen: Change Project Color…, and for a local
- * project or the remote one open in this window Change Project Icon… (with Reset Project Icon once it has one).
+ * project, the remote one open in this window or, on Windows, any WSL one Change Project Icon… (with Reset
+ * Project Icon once it is known to have one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [

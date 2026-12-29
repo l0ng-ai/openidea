@@ -14,6 +14,7 @@ import {
   extendsPositionProblems,
   templateSyntaxInspectionExtension,
 } from "./templateSyntaxInspections";
+import { templateTree } from "./templateSnapshot";
 
 const PATH = "/p/app/templates/shop/list.html";
 
@@ -445,6 +446,13 @@ describe("analyzeTemplateSyntax", () => {
     ]);
     expect(found.extendsPosition).toEqual([range(text, '{% extends "base.html" %}')]);
     expect(found.comparisonWhitespace).toEqual([{ kind: "both", ...range(text, "==") }]);
+  });
+
+  it("gives the same syntax problems with a pre-parsed tree", () => {
+    const text = "{% block content %}\n{% if a==b %}x{% endif %}\n{% endblock %}";
+    const doc = EditorState.create({ doc: text }).doc;
+    expect(analyzeTemplateSyntax(text, templateTree(doc))).toEqual(analyzeTemplateSyntax(text));
+    expect(comparisonWhitespaceProblems(text, templateTree(doc))).toEqual(comparisonWhitespaceProblems(text));
   });
 });
 

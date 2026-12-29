@@ -1,7 +1,7 @@
 /**
- * Flask endpoint names in Python code: in `url_for("admin.index")` (and `flask.url_for`,
- * `current_app.url_for`, with `endpoint=`) the endpoint completes from the project's Flask
- * routes and Go to Declaration opens the view's `def` or `class`.
+ * Flask endpoint names in Python code and Jinja2 templates: in `url_for("admin.index")` (and
+ * `flask.url_for`, `current_app.url_for`, with `endpoint=`) the endpoint completes from the
+ * project's Flask routes and Go to Declaration opens the view's `def` or `class`.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
@@ -101,8 +101,12 @@ export async function urlForCompletion(ctx: CompletionContext): Promise<Completi
   };
 }
 
+export function isUrlForLanguage(language: string): boolean {
+  return language === "python" || language === "jinja" || language === "jinja-html";
+}
+
 export function urlForCompletionExtension(doc: EditorDocContext): Extension {
-  return doc.language === "python" && !doc.virtual && !doc.readOnly
+  return isUrlForLanguage(doc.language) && !doc.virtual && !doc.readOnly
     ? EditorState.languageData.of(() => [{ openideaCompletion: urlForCompletion }])
     : [];
 }

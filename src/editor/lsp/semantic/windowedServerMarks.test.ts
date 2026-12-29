@@ -145,6 +145,22 @@ describe("Python server colours after an edit", () => {
     expect(marks(view)).toEqual(marks(fresh));
   });
 
+  it("shares repeated server marks in the edited window", async () => {
+    const source = pythonSource(300);
+    const view = await openPython(source, [tokensFor(source)]);
+    const insert = "fetch() + fetch()\n";
+    view.dispatch({ changes: { from: 0, insert } });
+    server.answers.push(tokensFor(insert + source));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const calls: unknown[] = [];
+    semanticHighlights(view.state).between(0, insert.length, (_from, _to, mark) => {
+      if (mark.spec.symbol === "fetch") calls.push(mark);
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toBe(calls[1]);
+  });
+
   it("recolours lines off screen that the edit gave another meaning", async () => {
     const source = pythonSource(500);
     const view = await openPython(source, [tokensFor(source)]);

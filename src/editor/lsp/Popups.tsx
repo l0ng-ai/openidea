@@ -54,7 +54,9 @@ import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
+import { isImeKey } from "@/platform/ime";
 import { useRowHeight } from "@/ui/density";
+import { topPopupElement } from "@/ui/popupState";
 import { screenInsets } from "@/ui/screenInsets";
 import { FilePreviewPopup } from "./FilePreviewPopup";
 
@@ -773,6 +775,29 @@ function DocPopup({ popup }: { popup: Extract<LspPopup, { kind: "doc" }> }) {
     if (focusSeq !== opened.current)
       scope.current?.querySelector<HTMLElement>("[data-lsp-doc]")?.focus({ preventScroll: true });
   }, [focusSeq]);
+  useEffect(() => {
+    // Vim stops Escape at the editor when leaving Insert or Visual mode, before Popup's document listener.
+    const doc = scope.current?.ownerDocument;
+    if (!doc) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || !e.cancelBubble || isImeKey(e)) return;
+      if (topPopupElement()?.contains(scope.current)) closePopup();
+    };
+    let editor: HTMLElement | null = null;
+    const syncEditor = () => {
+      const next = doc.activeElement?.closest<HTMLElement>("[data-openidea-vim] .cm-content") ?? null;
+      if (next === editor) return;
+      editor?.removeEventListener("keydown", onKey);
+      editor = next;
+      editor?.addEventListener("keydown", onKey);
+    };
+    syncEditor();
+    doc.addEventListener("focusin", syncEditor);
+    return () => {
+      doc.removeEventListener("focusin", syncEditor);
+      editor?.removeEventListener("keydown", onKey);
+    };
+  }, []);
   const [initialSize] = useState(loadDocSize);
   return (
     <Popup

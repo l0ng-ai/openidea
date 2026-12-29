@@ -1761,6 +1761,44 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     },
   );
 
+  it.each([
+    ["postgres", "manual", '[42P01] relation "t" does not exist', true],
+    ["postgres", "manual", "All manual transaction slots are in use", false],
+    ["postgres", "auto", '[42P01] relation "t" does not exist', false],
+    ["mysql", "manual", "[42S02] Table 't' doesn't exist", false],
+  ] as const)(
+    "a failed first statement on %s in Tx: %s (%s) enables Roll Back: %s",
+    async (driver, mode, error, open) => {
+      backend.driver = driver;
+      useDatabase.setState({
+        sources: [{ id: "pg", name: "Local", driver, options: { transaction: mode } }],
+        manualCommit: new Set(driver === "mysql" ? ["pg"] : []),
+      });
+      backend.execute.mockImplementationOnce((_r: unknown, _id: unknown, [statement]: SqlStatement[]) =>
+        Promise.resolve({ status: "ok", data: [{ statement, result: null, error }] }),
+      );
+      await runIn("a.sql", "SELECT * FROM t");
+      expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(open);
+      expect(consoleHasPending(useDatabase.getState(), "pg", "b.sql")).toBe(false);
+      if (!open) return;
+      await finishTransaction("pg", false, "a.sql");
+      expect(backend.finishConsoleTransaction).toHaveBeenLastCalledWith("pg", "a.sql", false);
+      expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(false);
+    },
+  );
+
+  it("enables Roll Back after an Explain Plan that failed in a manual PostgreSQL console", async () => {
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
+    });
+    backend.explain.mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message: '[42P01] relation "t" does not exist', data: null },
+    });
+    await explainConsole("a.sql", "SELECT * FROM t", 0, 0);
+    expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(true);
+  });
+
   it("keeps PostgreSQL transaction modes and pending writes separate across consoles", async () => {
     useDatabase.setState({
       sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
@@ -2029,6 +2067,34 @@ describe("a console request in flight", () => {
     });
     expect(screen.queryByText(/Executing in/)).toBeNull();
     expect(useDatabase.getState().executions).toEqual({});
+  });
+
+  it("does not put the ticking elapsed time in the executing status live region", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    useDatabase.setState({ results: [], activeResult: null, consoles: { "console.sql": "pg" } });
+    const finish = hold();
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT pg_sleep(5)", 0, 0);
+      await vi.waitFor(() => expect(backend.execute).toHaveBeenCalled());
+    });
+    const statuses = screen.getAllByRole("status");
+    const announced = statuses.map((el) => el.textContent);
+    expect(announced.some((text) => text?.includes("Executing in console.sql…"))).toBe(true);
+    for (const status of statuses) {
+      expect(status.textContent).not.toMatch(/\d+ ms|\d+\.\d+ s/);
+      expect(status.querySelector('[role="status"]')).toBeNull();
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual(announced);
+    expect(screen.getByText("Executing in console.sql…").parentElement).toHaveTextContent(/\d+ ms$/);
+    await act(async () => {
+      finish();
+      await pending;
+    });
   });
 
   it("keeps the previous result visible while the next run executes", async () => {

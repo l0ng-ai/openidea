@@ -19,6 +19,7 @@ import {
   pythonAncestorsWithLibraries,
   pythonSubtypes,
   type LibraryDeps,
+  type PythonHierarchy,
 } from "@/editor/navigation/pythonHierarchy";
 import { whenAllSynced } from "@/editor/api";
 import { incompleteNote } from "@/editor/lsp/lsp";
@@ -389,6 +390,30 @@ const PYTHON_LIBRARIES: LibraryDeps = {
     }),
 };
 
+/** A server without type hierarchy can still resolve an annotation to a class name. */
+async function pythonClassDefinition(hierarchy: PythonHierarchy, doc: number, pos: Pos, generation: number) {
+  try {
+    const targets = await lspRequest(() => commands.lspGoto(doc, pos, "definition", true));
+    if (useHierarchy.getState().generation !== generation) return null;
+    const target = targets[0];
+    if (!target || targets.length !== 1 || !isPythonPath(target.path)) return null;
+    const classes = hierarchy.index.byPath.get(target.path) ?? (await PYTHON_LIBRARIES.fileClasses(target.path));
+    const { line, col } = target.range.start;
+    return classes.find((c) => c.line === line && c.col === col) ?? null;
+  } catch (e) {
+    if (!(e instanceof IpcError)) throw e;
+    if (isUnavailable(e) || e.kind === "notFound") return null;
+    // Both the LSP timeout and a missing command on an older server arrive as protocol errors.
+    if (
+      e.kind === "protocol" &&
+      (e.message.endsWith(": textDocument/definition timed out") ||
+        e.message === "command nav_python_file_classes is not available remotely")
+    )
+      return null;
+    throw e;
+  }
+}
+
 /**
  * Type hierarchy of the type at `pos`. A Python server's answer is merged with the
  * IDE's inheritance graph rather than trusted: pyrefly answers only what it resolved in
@@ -400,7 +425,7 @@ async function typeHierarchy(
   doc: number,
   pos: Pos,
   direction: HierarchyDirection,
-  rooted: boolean,
+  rootGeneration?: number,
 ): Promise<TypeHierarchy> {
   const python = isPythonPath(path);
   // Read before the server's answer: in the text `pos` is in, for `classAt`.
@@ -412,7 +437,7 @@ async function typeHierarchy(
   let unavailable = false;
   try {
     served = await inflightRequest(async (id) => {
-      if (rooted) {
+      if (rootGeneration !== undefined) {
         try {
           return await lspRequest(() => commands.lspRootedTypeHierarchy(id, doc, pos, direction));
         } catch (e) {
@@ -436,14 +461,22 @@ async function typeHierarchy(
   const { root } = served;
   if (root && (root.path !== path || root.selectionRange.start.line !== pos.line)) return served;
   const hierarchy = await graphed;
-  const cls = classAt(hierarchy, path, pos);
   // Supertypes are the whole chain, subtypes only the direct ones: each node expands lazily.
-  const graph =
-    direction === "incoming"
-      ? await pythonAncestorsWithLibraries(hierarchy, PYTHON_LIBRARIES, path, pos)
-      : cls
-        ? await pythonSubtypes(hierarchy, cls)
-        : await librarySubtypes(hierarchy, PYTHON_LIBRARIES, path, pos);
+  const relations = async (file: string, at: Pos) => {
+    if (direction === "incoming") return pythonAncestorsWithLibraries(hierarchy, PYTHON_LIBRARIES, file, at);
+    const cls = classAt(hierarchy, file, at);
+    return cls ? pythonSubtypes(hierarchy, cls) : librarySubtypes(hierarchy, PYTHON_LIBRARIES, file, at);
+  };
+  if (rootGeneration !== undefined && useHierarchy.getState().generation !== rootGeneration) return served;
+  const graph = await relations(path, pos);
+  if (!graph && rootGeneration === useHierarchy.getState().generation && !root && !served.items.length) {
+    const cls = await pythonClassDefinition(hierarchy, doc, pos, rootGeneration);
+    if (cls && rootGeneration === useHierarchy.getState().generation) {
+      const item = classItem(cls);
+      const related = await relations(item.path, item.selectionRange.start);
+      if (related) return { root: item, items: related.map(classItem) };
+    }
+  }
   if (!graph) {
     if (unavailable) throw new IpcError({ kind: "notFound", message: "No type at the caret" });
     return served;
@@ -457,9 +490,9 @@ async function request(
   path: string,
   pos: Pos,
   direction: HierarchyDirection,
-  rooted = false,
+  rootGeneration?: number,
 ): Promise<CallHierarchy> {
-  if (mode !== "call") return { ...(await typeHierarchy(path, doc, pos, direction, rooted)), incomplete: null };
+  if (mode !== "call") return { ...(await typeHierarchy(path, doc, pos, direction, rootGeneration)), incomplete: null };
   return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, pos, direction)));
 }
 
@@ -597,7 +630,7 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     const opened = openedAt(root);
     const ancestor = { path: opened.path, name: opened.name, place: rootPlace(opened) };
     const answer = await withDocument(opened.path, (doc) =>
-      askAt([ancestor], (pos) => request(s.mode, doc, opened.path, pos, s.direction, true)),
+      askAt([ancestor], (pos) => request(s.mode, doc, opened.path, pos, s.direction, generation)),
     );
     const { root: called, items, incomplete, edits } = answer;
     if (useHierarchy.getState().generation !== generation) return "stale";

@@ -1,11 +1,12 @@
 /** Actions of the project view (Find Action, keymap, other features via `executeAction`). */
-import { activeEditor, focusedCellEditor, libraryNavigationOrigin } from "@/editor/api";
+import { activeEditor, focusedCellEditor, isLibraryPath, libraryNavigationOrigin } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { FILE_COLOR_NAMES } from "@/platform/fileColors";
 import { archiveContainerPath, canRevealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { dirname, useProject } from "@/platform/project";
+import { isArchivePath } from "@/platform/paths";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import {
@@ -65,6 +66,7 @@ import {
   expandAll,
   expandSelected,
   hasVisibleSelection,
+  isReadOnlyPath,
   isUnavailablePath,
   modeAvailable,
   modeShows,
@@ -104,6 +106,7 @@ function nodesFrom(arg: unknown): ProjectNode[] {
       ignored: false,
       excluded: false,
       symlink: false,
+      ...(isReadOnlyPath(p) && { readOnly: true }),
     };
   });
 }
@@ -250,8 +253,9 @@ export function selectInTargets(path: string, dir?: boolean): MenuItem[] {
 export function showNewPopupForEditor(orRoot = false): boolean {
   const editor = activeEditor();
   const path = editor && !editor.ctx.virtual ? editor.ctx.path : null;
+  if (path && (isLibraryPath(path) || isArchivePath(path) || isReadOnlyPath(path))) return false;
   const directory = path ? dirname(path) : orRoot ? (useProject.getState().project?.root ?? null) : null;
-  if (!directory) return false;
+  if (!directory || isReadOnlyPath(directory)) return false;
   const coords = path ? editor!.view.coordsAtPos(editor!.view.state.selection.main.head) : null;
   const at = coords
     ? { x: coords.left, y: coords.bottom + 2 }
@@ -445,9 +449,11 @@ export function registerProjectActions(): () => void {
         // in an editor (where Generate does not apply) it opens for the file's directory.
         if (arg === undefined && ctx[FOCUS] && showNewPopup()) return;
         if (arg === undefined && ctx.editorFocus && showNewPopupForEditor()) return;
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         // No focus request: the inline editor takes focus itself.
         showProjectView(false);
-        return beginNew("file", folderFrom(arg));
+        return beginNew("file", folder);
       },
     },
     {
@@ -471,8 +477,10 @@ export function registerProjectActions(): () => void {
       hidden: true,
       when: OPEN,
       run: ({ arg }) => {
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         showProjectView(false);
-        return beginNew("file", folderFrom(arg));
+        return beginNew("file", folder);
       },
     },
     {
@@ -483,9 +491,11 @@ export function registerProjectActions(): () => void {
       when: OPEN,
       keywords: ["create", "folder", "directory"],
       run: ({ arg }) => {
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         // No focus request: the inline editor takes focus itself.
         showProjectView(false);
-        return beginNew("dir", folderFrom(arg));
+        return beginNew("dir", folder);
       },
     },
     {
@@ -763,7 +773,8 @@ export function registerProjectActions(): () => void {
       when: FOCUS,
       run: ({ arg }) => {
         const node = nodesFrom(arg)[0];
-        if (node && !node.dir) delegate("code.optimizeImportsFile", { path: node.path });
+        if (node && !node.dir && !node.readOnly && !isReadOnlyPath(node.path))
+          delegate("code.optimizeImportsFile", { path: node.path });
       },
     },
     {

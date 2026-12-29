@@ -376,7 +376,7 @@ async function prepareAndCommit(
     const head = heads[repo]?.headCommit;
     if (!head || head === before || operations[repo]) return undefined;
     if (finished.draftMessage !== undefined)
-      finishCommitDraft(messageDraft, plan.included, clearMessage, finished.draftMessage);
+      finishCommitDraft(messageDraft, plan.included, clearMessage, new Set(), finished.draftMessage);
     return [{ repo, id: head, continuedApply: true }];
   }
   if (!message.trim() && !amend) {
@@ -511,6 +511,7 @@ async function prepareAndCommit(
   const title = amend ? "Amend commit" : "Commit";
   const commits: CommittedRepository[] = [];
   let committing = false;
+  const partial = new Set(selection.repositories.flatMap((r) => (r.options.partial ?? []).map((file) => file.path)));
   const session = projectSession();
   const committed = await runOp(
     title,
@@ -560,7 +561,7 @@ async function prepareAndCommit(
         const data = error instanceof IpcError ? error.data : null;
         if (draft.amendTarget && data?.type === "amendConflict" && projectIsOpen()) {
           offerAmendRecovery(data.commit, draft.amendTarget, projectIsOpen, () => {
-            if (current()) finishCommitDraft(messageDraft, plan.included, clearMessage);
+            if (current()) finishCommitDraft(messageDraft, plan.included, clearMessage, partial);
             else if (projectIsOpen() && useCommit.getState().amendTarget === draft.amendTarget) void setAmend(false);
           });
           return true;
@@ -618,7 +619,7 @@ async function prepareAndCommit(
   );
   if (testSelection?.enabled && testTargets.length && projectIsOpen()) startPostCommitTests(testTargets, testSelection);
   if (committed !== undefined) {
-    finishCommitDraft(messageDraft, plan.included, clearMessage);
+    finishCommitDraft(messageDraft, plan.included, clearMessage, partial);
     void closeCommittedDiffs(plan.included.map((file) => file.path));
   }
   // A Git commit moves HEAD, which reloads the Log; another system's working copy has no HEAD to watch.
@@ -631,6 +632,8 @@ function finishCommitDraft(
   draft: ReturnType<typeof captureCommitDraft>,
   included: readonly FileStatus[],
   clear: boolean,
+  /** The included files committed without some of their blocks or lines. */
+  partial: ReadonlySet<string>,
   message = draft.message,
 ) {
   rememberMessage(message, draft.root);
@@ -639,16 +642,17 @@ function finishCommitDraft(
   // What the user left out of this commit stays left out; only the committed changes start over.
   const { dialogList, checks: userChecks, excludedHunks, excludedHunkLines } = useCommit.getState();
   const checks = remainingOverrides(userChecks, included);
-  if (dialogList)
-    for (const { path } of included) {
-      const check = userChecks.get(path);
-      const newBlocks =
-        excludedHunks.get(path) !== draft.excludedHunks.get(path) ||
-        excludedHunkLines.get(path) !== draft.excludedHunkLines.get(path);
-      // Left out since the commit started, by a dialog reopened meanwhile. Blocks left out of a file
-      // may not match its new HEAD, so all of the file stays out.
-      if (check === "none" || (check === "hunks" && newBlocks)) checks.set(path, "none");
-    }
+  for (const { path } of included) {
+    const committedInPart = partial.has(stripSlash(path));
+    if (!committedInPart && !dialogList) continue;
+    const check = userChecks.get(path);
+    const newBlocks =
+      excludedHunks.get(path) !== draft.excludedHunks.get(path) ||
+      excludedHunkLines.get(path) !== draft.excludedHunkLines.get(path);
+    // Left out of this commit, or since it started by a dialog reopened meanwhile. Blocks left out of
+    // a file may not match its new HEAD, so all of the file stays out.
+    if (check === "none" || (check === "hunks" && (committedInPart || newBlocks))) checks.set(path, "none");
+  }
   useCommit.setState({
     checks,
     excludedHunks: remainingOverrides(excludedHunks, included),

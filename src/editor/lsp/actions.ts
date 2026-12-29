@@ -161,10 +161,14 @@ const fixStylelintProblems = (v: EditorView) =>
 const REMOVE_UNUSED_IMPORTS_FIRST = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
 
 /** Removes unused imports where the server keeps that apart from organizing them; true when it did. */
-export async function removeUnusedImports(target: EditorView | DocumentAttachment): Promise<boolean> {
+export async function removeUnusedImports(
+  target: EditorView | DocumentAttachment,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
   const language = ("context" in target ? target.context() : docOf(target))?.language;
   if (!language || !REMOVE_UNUSED_IMPORTS_FIRST.has(language)) return false;
-  return applyKindSilently(target, "source.removeUnusedImports");
+  return applyKindSilently(target, "source.removeUnusedImports", signal);
 }
 
 const optimizeImports = async (v: EditorView) => {
@@ -281,27 +285,40 @@ export interface CleanupOptions {
 }
 
 /** Code Cleanup of one document: the server's fix-all, organize imports, then reformat (whose result it returns). */
-async function cleanup(target: EditorView | DocumentAttachment, o: CleanupOptions): Promise<FormatResult | null> {
-  if (o.fixAll !== false) await applyKindSilently(target, "source.fixAll");
+async function cleanup(
+  target: EditorView | DocumentAttachment,
+  o: CleanupOptions,
+  signal?: AbortSignal,
+): Promise<FormatResult | null> {
+  if (signal?.aborted) return null;
+  if (o.fixAll !== false) await applyKindSilently(target, "source.fixAll", signal);
+  if (signal?.aborted) return null;
   if (o.optimizeImports !== false) {
-    await removeUnusedImports(target);
-    await applyKindSilently(target, "source.organizeImports");
+    await removeUnusedImports(target, signal);
+    if (signal?.aborted) return null;
+    await applyKindSilently(target, "source.organizeImports", signal);
   }
-  if (o.reformat === false) return null;
+  if (signal?.aborted || o.reformat === false) return null;
   const ranges = o.changedTextOnly ? await vcsChangedRanges(target) : undefined;
+  if (signal?.aborted) return null;
   return "context" in target
-    ? formatAttachedDocument(target, ranges)
-    : formatDocument(target, { explicit: false, selectionOnly: false, ranges });
+    ? formatAttachedDocument(target, ranges, signal)
+    : formatDocument(target, { explicit: false, selectionOnly: false, ranges, signal });
 }
 
 /** Clean up and save one file of a background batch through its shared document. */
-export async function cleanupFile(path: string, o: CleanupOptions): Promise<FormatResult | null> {
+export async function cleanupFile(path: string, o: CleanupOptions, signal?: AbortSignal): Promise<FormatResult | null> {
+  if (signal?.aborted) return null;
   const doc = await attachDocument(path, { preserveTabHistory: true }).catch(() => null);
   if (!doc) return null;
   try {
-    const result = await cleanup(doc, o);
-    // Save actions could reformat the entire file after a changed-text-only reformat.
-    await doc.save({ exact: true });
+    if (signal?.aborted) return null;
+    const before = doc.contents();
+    const result = await cleanup(doc, o, signal);
+    // Save only when cleanup actually edited the document: avoids saving unrelated
+    // unsaved edits in untouched open tabs or writing a file cancelled before edits,
+    // while still flushing an earlier completed step so unopened models do not leak dirty.
+    if (!doc.contents().eq(before)) await doc.save({ exact: true });
     return result;
   } finally {
     doc.release();
