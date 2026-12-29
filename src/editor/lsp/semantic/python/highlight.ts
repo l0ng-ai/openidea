@@ -579,6 +579,15 @@ class WindowSymbols implements SymbolInfo {
     return kindForNode(node, this.doc, this);
   }
 
+  /** The kind `pythonSymbolKinds` records for an identifier with exactly this range, if any. */
+  kindAt(from: number, to: number): PythonSymbolKind | undefined {
+    if (from >= to) return undefined;
+    const node = this.tree.resolveInner(from, 1);
+    if (node.from !== from || node.to !== to) return undefined;
+    if (node.name !== "VariableName" && node.name !== "PropertyName") return undefined;
+    return this.kindFor(node);
+  }
+
   private bindingOf(owner: SyntaxNode, name: string): PythonSymbolKind | undefined {
     return this.bindingsFor(owner).get(name);
   }
@@ -757,6 +766,11 @@ function windowSymbols(tree: Tree, doc: Text): WindowSymbols {
   const symbols = new WindowSymbols(tree, doc);
   symbolsOf.set(tree, { doc, symbols });
   return symbols;
+}
+
+/** The `pythonSymbolKinds` entry at `from..to`, computed lazily like `pythonRangesIn`. */
+export function pythonSymbolKindAt(tree: Tree, doc: Text, from: number, to: number): PythonSymbolKind | undefined {
+  return windowSymbols(tree, doc).kindAt(from, to);
 }
 
 /** Python categories absent from LSP tokens, derived from the editor's existing parse tree. */

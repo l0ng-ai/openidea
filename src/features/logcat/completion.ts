@@ -14,6 +14,8 @@ export interface LogcatCompletion {
   /** Replacement text written into `[replaceFrom, replaceTo]`. */
   insert: string;
   kind: "key" | "value";
+  /** Offsets of the typed text in `label`. */
+  indices: number[];
   replaceFrom: number;
   replaceTo: number;
 }
@@ -21,20 +23,28 @@ export interface LogcatCompletion {
 interface KeySpec {
   key: string;
   detail: string;
+  /** Matches text, so `key~:` takes a regular expression. */
+  text?: boolean;
 }
 
 const FILTER_KEYS: readonly KeySpec[] = [
-  { key: "tag:", detail: "Log tag" },
-  { key: "package:", detail: "App package or mine" },
-  { key: "line:", detail: "Whole log line" },
-  { key: "message:", detail: "Log message" },
+  { key: "tag:", detail: "Log tag", text: true },
+  { key: "package:", detail: "App package or mine", text: true },
+  { key: "line:", detail: "Whole log line", text: true },
+  { key: "message:", detail: "Log message", text: true },
   { key: "level:", detail: "Minimum or exact level" },
-  { key: "process:", detail: "Process name" },
-  { key: "subsystem:", detail: "iOS subsystem" },
+  { key: "process:", detail: "Process name", text: true },
+  { key: "subsystem:", detail: "iOS subsystem", text: true },
   { key: "pid:", detail: "Process or thread id" },
   { key: "age:", detail: "Recent window (e.g. 5m)" },
   { key: "is:", detail: "crash or stacktrace" },
 ];
+
+/** The offsets of `typed` in `label`, for highlighting. */
+function matchOf(label: string, typed: string): number[] {
+  const at = typed ? label.toLowerCase().indexOf(typed) : -1;
+  return at < 0 ? [] : Array.from(typed, (_, i) => at + i);
+}
 
 const LEVEL_VALUES: readonly string[] = ["verbose", "debug", "info", "warn", "error", "fatal"];
 const IS_VALUES: readonly string[] = ["crash", "stacktrace"];
@@ -146,6 +156,7 @@ export function logcatCompletions(
           detail: entry.detail,
           insert: quoteIfNeeded(entry.value),
           kind: "value" as const,
+          indices: matchOf(entry.value, prefix),
           replaceFrom,
           replaceTo,
         }));
@@ -165,6 +176,7 @@ export function logcatCompletions(
         label: value,
         insert: value,
         kind: "value" as const,
+        indices: matchOf(value, segmentPrefix),
         replaceFrom: segmentFrom,
         replaceTo,
       }));
@@ -202,15 +214,26 @@ export function logcatCompletions(
   }
 
   const prefix = token.text.toLowerCase();
-  if (!prefix && !explicit) return [];
-  return FILTER_KEYS.filter((spec) => spec.key.startsWith(prefix)).map((spec) => ({
-    label: spec.key,
-    detail: spec.detail,
-    insert: spec.key,
-    kind: "key",
-    replaceFrom: token.start,
-    replaceTo: token.end,
-  }));
+  const negated = query[token.start - 1] === "-";
+  if (!prefix && !explicit && !negated) return [];
+  // The plain keys first; what is typed narrows the list, so only then list the other forms too.
+  const forms = (spec: KeySpec) => {
+    const keys = spec.text && prefix ? [spec.key, spec.key.replace(":", "~:")] : [spec.key];
+    if (negated) return keys.map((key) => ({ label: `-${key}`, insert: key }));
+    const all = prefix ? [...keys, ...keys.map((key) => `-${key}`)] : keys;
+    return all.map((key) => ({ label: key, insert: key }));
+  };
+  return FILTER_KEYS.filter((spec) => spec.key.startsWith(prefix)).flatMap((spec) =>
+    forms(spec).map(({ label, insert }) => ({
+      label,
+      detail: spec.detail,
+      insert,
+      kind: "key" as const,
+      indices: matchOf(label, prefix),
+      replaceFrom: token.start,
+      replaceTo: token.end,
+    })),
+  );
 }
 
 /** Applies a chosen completion and returns the updated query string and caret offset. */

@@ -104,6 +104,11 @@ impl ReactorModel {
 }
 
 impl ProjectModel {
+    /// Whether the build skips compiling the tests (`maven.test.skip`).
+    pub fn skips_tests(&self) -> bool {
+        self.test.compiler.as_ref().is_some_and(|c| c.skip == Some(true))
+    }
+
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
     }

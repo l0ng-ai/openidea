@@ -1363,7 +1363,12 @@ pub(crate) fn project_python(root: &Path) -> (String, Vec<String>) {
     PyEnv::detect(root).python()
 }
 
-fn py_config(
+fn py_config(id: String, name: String, kind: &str, python: (String, Vec<String>), extra: &[&str]) -> RunConfig {
+    py_run_config(id, name, kind, python, extra).debug("debugpy")
+}
+
+/// Like [`py_config`] for commands `debugpy` cannot launch (`python -c`), so they run only.
+fn py_run_config(
     id: String,
     name: String,
     kind: &str,
@@ -1373,7 +1378,7 @@ fn py_config(
     args.extend(extra.iter().map(|a| (*a).to_owned()));
     let mut c = config(id, name, kind, &command, &[]);
     c.args = args;
-    c.debug("debugpy")
+    c
 }
 
 /// The variable a module-level `name = Flask(...)` / `name = FastAPI(...)` assigns, if any.
@@ -1381,13 +1386,212 @@ fn web_app(text: &str, class: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let (var, value) = line.split_once('=')?;
         let var = var.trim_end().split(':').next()?.trim_end();
-        let value = value.trim_start();
-        // `Flask(…)` or `flask.Flask(…)`.
-        let value = value.strip_prefix(&format!("{}.", class.to_lowercase())).unwrap_or(value);
-        let call = value.strip_prefix(class)?.trim_start();
-        let ident = !var.is_empty() && var.chars().all(|c| c.is_alphanumeric() || c == '_');
-        (ident && call.starts_with('(')).then(|| var.to_owned())
+        (is_ident(var) && is_web_app_call(value, class)).then(|| var.to_owned())
     })
+}
+
+/// Whether `value` starts with a `Flask(...)` / `FastAPI(...)` or `flask.Flask(...)` / `fastapi.FastAPI(...)` call.
+fn is_web_app_call(value: &str, class: &str) -> bool {
+    let value = value.trim_start();
+    let value = value.strip_prefix(&format!("{}.", class.to_lowercase())).unwrap_or(value);
+    value.strip_prefix(class).is_some_and(|call| call.trim_start().starts_with('('))
+}
+
+fn is_ident(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// The names Flask CLI and uvicorn call when they are given a module: `module:create_app()` / `--factory`.
+const WEB_APP_FACTORIES: [&str; 2] = ["create_app", "make_app"];
+
+/// The module-level `create_app` / `make_app` factory returning a `Flask(...)` / `FastAPI(...)`
+/// instance, if any. A factory that also returns something else, or is a method or nested
+/// function, is ignored; only straight-line code in the function's own body is examined.
+fn web_app_factory(text: &str, class: &str) -> Option<&'static str> {
+    let lines = python_code_lines(text);
+    for factory in WEB_APP_FACTORIES {
+        let prefix = format!("def {factory}(");
+        let Some(start) = lines.iter().position(|(indent, code)| *indent == 0 && code.starts_with(prefix.as_str()))
+        else {
+            continue;
+        };
+        let mut end = lines.len();
+        for (j, (indent, code)) in lines.iter().enumerate().skip(start + 1) {
+            if *indent == 0 && !code.is_empty() {
+                end = j;
+                break;
+            }
+        }
+        let body = &lines[start + 1..end];
+        let Some(base) = body.iter().find(|entry| !entry.1.is_empty()).map(|entry| entry.0) else {
+            continue;
+        };
+        if base > 0 && is_factory_body(body, base, class) {
+            return Some(factory);
+        }
+    }
+    None
+}
+
+/// Whether a factory body with its statements at indentation `base` returns a `class` instance:
+/// directly (`return Flask(...)`) or through a variable assigned to one (`app = Flask(...)`;
+/// `return app`). Every return must match one of those forms.
+fn is_factory_body(lines: &[(usize, String)], base: usize, class: &str) -> bool {
+    let mut assigned: Option<String> = None;
+    let mut returns = 0usize;
+    let mut other_return = false;
+    let mut skip_indent: Option<usize> = None;
+    for (indent, code) in lines {
+        if code.is_empty() {
+            continue;
+        }
+        if let Some(skip) = skip_indent {
+            if *indent > skip {
+                continue;
+            }
+            skip_indent = None;
+        }
+        // A nested function or class may have returns of its own; ignore its whole body.
+        if code.starts_with("def ") || code.starts_with("async def ") || code.starts_with("class ") {
+            skip_indent = Some(*indent);
+            continue;
+        }
+        if let Some(expr) = return_expr(code) {
+            returns += 1;
+            let factory = if expr.is_empty() {
+                false
+            } else if is_ident(expr) && assigned.as_deref() == Some(expr) {
+                true
+            } else {
+                is_web_app_call(expr, class)
+            };
+            if !factory {
+                other_return = true;
+            }
+            continue;
+        }
+        if *indent == base
+            && let Some((var, value)) = assignment_parts(code)
+        {
+            if is_web_app_call(value, class) {
+                assigned = Some(var.to_owned());
+            } else if assigned.as_deref() == Some(var) {
+                assigned = None;
+            }
+        }
+    }
+    returns > 0 && !other_return
+}
+
+/// Lines of Python code with comments removed and string literals blanked, paired with their
+/// leading whitespace width. This keeps calls in comments and docstrings out of the scan.
+fn python_code_lines(text: &str) -> Vec<(usize, String)> {
+    let mut lines = Vec::new();
+    let mut triple: Option<char> = None;
+    for raw in text.lines() {
+        let indent = raw.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let chars: Vec<char> = raw.chars().collect();
+        let mut code = String::new();
+        let mut quote: Option<char> = None;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if let Some(q) = triple {
+                if c == '\\' {
+                    i += 2;
+                } else if c == q && i + 2 < chars.len() && chars[i + 1] == q && chars[i + 2] == q {
+                    triple = None;
+                    code.push_str("\"\"");
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(q) = quote {
+                if c == '\\' {
+                    i += 2;
+                } else if c == q {
+                    quote = None;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            match c {
+                '#' => break,
+                '"' | '\'' => {
+                    if i + 2 < chars.len() && chars[i + 1] == c && chars[i + 2] == c {
+                        triple = Some(c);
+                        code.push_str("\"\"");
+                        i += 3;
+                    } else {
+                        quote = Some(c);
+                        code.push_str("\"\"");
+                        i += 1;
+                    }
+                }
+                _ => {
+                    code.push(c);
+                    i += 1;
+                }
+            }
+        }
+        lines.push((indent, code.trim().to_owned()));
+    }
+    lines
+}
+
+/// The expression of a `return` statement (empty for a bare `return`), if `line` is one.
+fn return_expr(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("return")?;
+    if let Some(c) = rest.chars().next()
+        && (c.is_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some(rest.trim())
+}
+
+/// `name = value` or `name: Type = value` on one line, where `name` is an identifier.
+fn assignment_parts(line: &str) -> Option<(&str, &str)> {
+    for (i, _) in line.match_indices('=') {
+        let prev = line[..i].chars().next_back();
+        let next = line[i + 1..].chars().next();
+        if next == Some('=')
+            || matches!(prev, Some('=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '@' | ':'))
+        {
+            continue;
+        }
+        let var = line[..i].trim_end().split(':').next()?.trim_end();
+        return is_ident(var).then_some((var, line[i + 1..].trim_start()));
+    }
+    None
+}
+
+/// The `run` configuration for a FastAPI app or factory: `python -m uvicorn module:name [--factory] --reload`.
+fn fastapi_config(dir: &str, module: &str, target: &str, factory: bool, python: (String, Vec<String>)) -> RunConfig {
+    let app = format!("{module}:{target}");
+    let mut args = vec!["-m", "uvicorn", app.as_str()];
+    if factory {
+        args.push("--factory");
+    }
+    args.push("--reload");
+    if !dir.is_empty() {
+        args.extend(["--app-dir", "src"]);
+    }
+    py_config(format!("fastapi:{dir}{app}"), format!("uvicorn {app}"), "fastapi", python, &args)
+}
+
+/// The `flask run` configuration for the given `FLASK_APP` value.
+fn flask_config(app: String, python: (String, Vec<String>)) -> RunConfig {
+    // `FLASK_APP` / `FLASK_DEBUG`, which every Flask reads (`--app` / `--debug` need 2.2).
+    let mut c =
+        py_config(format!("flask:{app}"), format!("flask run ({app})"), "flask", python, &["-m", "flask", "run"]);
+    c.env.insert("FLASK_APP".into(), app);
+    c.env.insert("FLASK_DEBUG".into(), "1".into());
+    c
 }
 
 fn uses_pytest(root: &Path) -> bool {
@@ -1438,6 +1642,102 @@ fn uses_unittest(root: &Path) -> bool {
     found
 }
 
+/// A `module:qualname` entry point of a `pyproject.toml` script, both dotted identifiers.
+fn entry_point_target(target: &str) -> Option<(&str, &str)> {
+    let (module, qualname) = target.split_once(':')?;
+    (dotted_identifier(module) && dotted_identifier(qualname)).then_some((module, qualname))
+}
+
+fn dotted_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|part| {
+            let mut chars = part.chars();
+            matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+                && chars.all(|c| c.is_alphanumeric() || c == '_')
+        })
+}
+
+/// The target of a Poetry script: a string, or a table with a `reference` and a console type.
+/// GUI scripts (`type = "gui"`) open no terminal and are not run configurations.
+fn poetry_script_reference(value: &toml::Value) -> Option<&str> {
+    match value {
+        toml::Value::String(reference) => Some(reference),
+        toml::Value::Table(table) => {
+            let kind = match table.get("type") {
+                None => "console",
+                Some(kind) => kind.as_str()?,
+            };
+            if kind != "console" {
+                return None;
+            }
+            table.get("reference").and_then(toml::Value::as_str)
+        }
+        _ => None,
+    }
+}
+
+fn valid_script_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn add_console_script(
+    scripts: &mut BTreeMap<String, String>,
+    targets: &mut HashSet<String>,
+    name: &str,
+    reference: &str,
+) {
+    if !valid_script_name(name) || scripts.contains_key(name) || entry_point_target(reference).is_none() {
+        return;
+    }
+    if !targets.insert(reference.to_owned()) {
+        return;
+    }
+    scripts.insert(name.to_owned(), reference.to_owned());
+}
+
+/// The project's console scripts from `pyproject.toml`: PEP 621 `[project.scripts]` and
+/// `[project.gui-scripts]`, and Poetry `[tool.poetry.scripts]`. Sorted by script name; a name or
+/// target listed twice (in both layouts, for example) is offered once.
+fn console_scripts(manifest: &toml::Table) -> Vec<(String, String)> {
+    let mut scripts = BTreeMap::new();
+    let mut targets = HashSet::new();
+    let project = manifest.get("project").and_then(toml::Value::as_table);
+    for section in ["scripts", "gui-scripts"] {
+        let table = project.and_then(|p| p.get(section)).and_then(toml::Value::as_table);
+        for (name, value) in table.into_iter().flatten() {
+            if let Some(reference) = value.as_str() {
+                add_console_script(&mut scripts, &mut targets, name, reference);
+            }
+        }
+    }
+    let poetry = manifest
+        .get("tool")
+        .and_then(toml::Value::as_table)
+        .and_then(|tool| tool.get("poetry"))
+        .and_then(toml::Value::as_table)
+        .and_then(|poetry| poetry.get("scripts"))
+        .and_then(toml::Value::as_table);
+    for (name, value) in poetry.into_iter().flatten() {
+        if let Some(reference) = poetry_script_reference(value) {
+            add_console_script(&mut scripts, &mut targets, name, reference);
+        }
+    }
+    scripts.into_iter().collect()
+}
+
+/// The `python -c` code importing `module` and calling `qualname` (through `getattr` for a
+/// dotted name), exiting with its return value as the wrapper `pip` installs for a console
+/// script does.
+fn console_script_code(name: &str, module: &str, qualname: &str) -> String {
+    // Its name, not `-c`, is what the script's usage text shows.
+    let mut code = format!("import importlib, sys; sys.argv[0] = '{name}'; fn = importlib.import_module('{module}');");
+    for attr in qualname.split('.') {
+        code.push_str(&format!(" fn = getattr(fn, '{attr}');"));
+    }
+    code.push_str(" sys.exit(fn())");
+    code
+}
+
 /// Python configurations of the project at `root`, a folder of the opened project `top`.
 fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
     let markers = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pytest.ini", "tox.ini", "manage.py"];
@@ -1459,35 +1759,36 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
     }
     // `src/main.py` runs as `main` with `src` on the path (uvicorn `--app-dir`, a file path for `FLASK_APP`).
     let apps = [("app.py", "app"), ("wsgi.py", "wsgi"), ("main.py", "main"), ("app/main.py", "app.main")];
-    for (dir, (file, module)) in ["", "src/"].into_iter().flat_map(|dir| apps.map(|app| (dir, app))) {
-        let Some(text) = read(&root.join(format!("{dir}{file}"))) else { continue };
-        if let Some(var) = web_app(&text, "FastAPI") {
-            let app = format!("{module}:{var}");
-            let mut args = vec!["-m", "uvicorn", &app, "--reload"];
-            if !dir.is_empty() {
-                args.extend(["--app-dir", "src"]);
-            }
-            out.push(py_config(
-                format!("fastapi:{dir}{app}"),
-                format!("uvicorn {app}"),
-                "fastapi",
-                env.python(),
-                &args,
-            ));
-        } else if let Some(var) = web_app(&text, "Flask") {
-            // `FLASK_APP` / `FLASK_DEBUG`, which every Flask reads (`--app` / `--debug` need 2.2).
+    let candidates: Vec<(&str, &str, &str, String)> = ["", "src/"]
+        .into_iter()
+        .flat_map(|dir| apps.map(|(file, module)| (dir, file, module)))
+        .filter_map(|(dir, file, module)| {
+            read(&root.join(format!("{dir}{file}"))).map(|text| (dir, file, module, text))
+        })
+        .collect();
+    // A module-level assignment wins over a factory, even one in another candidate file.
+    let mut explicit = false;
+    for (dir, file, module, text) in &candidates {
+        let (dir, file, module, text) = (*dir, *file, *module, text.as_str());
+        if let Some(var) = web_app(text, "FastAPI") {
+            explicit = true;
+            out.push(fastapi_config(dir, module, var.as_str(), false, env.python()));
+        } else if let Some(var) = web_app(text, "Flask") {
+            explicit = true;
             let target = if dir.is_empty() { module.to_owned() } else { format!("{dir}{file}") };
             let app = if var == "app" { target } else { format!("{target}:{var}") };
-            let mut c = py_config(
-                format!("flask:{app}"),
-                format!("flask run ({app})"),
-                "flask",
-                env.python(),
-                &["-m", "flask", "run"],
-            );
-            c.env.insert("FLASK_APP".into(), app);
-            c.env.insert("FLASK_DEBUG".into(), "1".into());
-            out.push(c);
+            out.push(flask_config(app, env.python()));
+        }
+    }
+    if !explicit {
+        for (dir, file, module, text) in &candidates {
+            let (dir, file, module, text) = (*dir, *file, *module, text.as_str());
+            if let Some(factory) = web_app_factory(text, "FastAPI") {
+                out.push(fastapi_config(dir, module, factory, true, env.python()));
+            } else if let Some(factory) = web_app_factory(text, "Flask") {
+                let target = if dir.is_empty() { module.to_owned() } else { format!("{dir}{file}") };
+                out.push(flask_config(format!("{target}:{factory}()"), env.python()));
+            }
         }
     }
     let mut modules = Vec::new();
@@ -1510,6 +1811,21 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
             env.python(),
             &["-m", &m],
         ));
+    }
+    if let Some(manifest) = read_toml(&root.join("pyproject.toml")) {
+        for (name, target) in console_scripts(&manifest) {
+            let Some((module, qualname)) = entry_point_target(&target) else { continue };
+            let code = console_script_code(&name, module, qualname);
+            // `debugpy` has no launch conversion for `python -c` (`src/features/debugger/launch.ts`),
+            // so project console scripts run only.
+            out.push(py_run_config(
+                format!("python:script:{name}"),
+                format!("python {name}"),
+                "python",
+                env.python(),
+                &["-c", &code],
+            ));
+        }
     }
     // Only an environment of the folder itself makes it a pytest project: one borrowed from a
     // parent would give every folder with a `requirements.txt` its own pytest run. Runner
@@ -2189,5 +2505,162 @@ mod tests {
         write_file(root, "tests/test_x.py", "import unittest\n");
         let ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
         assert_eq!(ids, vec!["unittest".to_owned()]);
+    }
+
+    #[test]
+    fn python_console_scripts_from_pyproject_are_run_only_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(
+            root,
+            "pyproject.toml",
+            r#"[project]
+name = "demo"
+
+[project.scripts]
+cli = "myapp.cli:main"
+
+[project.gui-scripts]
+app = "myapp.gui:run"
+
+[tool.poetry.scripts]
+tool = "pkg.mod:run"
+helper = { reference = "pkg.mod:Helper.run", type = "console" }
+cli = "other.mod:main"
+# After `tool` in the table's (sorted) key order, so `tool` is the one offered for this target.
+zdrop = "pkg.mod:run"
+gui = { reference = "pkg.gui:main", type = "gui" }
+bad = "not a target"
+url = "https://example.com"
+empty = ""
+padded = " pkg.mod:run"
+broken = { type = "console" }
+number = 3
+"#,
+        );
+        let configs = detect(root);
+        let listed: Vec<(&str, &str)> = configs.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect();
+        assert_eq!(
+            listed,
+            [
+                ("python:script:app", "python app"),
+                ("python:script:cli", "python cli"),
+                ("python:script:helper", "python helper"),
+                ("python:script:tool", "python tool"),
+            ]
+        );
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        for c in &configs {
+            assert_eq!(c.kind, "python");
+            assert_eq!(c.command, python);
+            assert_eq!(c.args.len(), 2);
+            assert_eq!(c.args[0], "-c");
+            assert!(c.detected && !c.is_test);
+            assert_eq!(c.debug_adapter, None);
+        }
+        assert_eq!(
+            configs[1].args[1],
+            concat!(
+                "import importlib, sys; sys.argv[0] = 'cli'; ",
+                "fn = importlib.import_module('myapp.cli'); fn = getattr(fn, 'main'); sys.exit(fn())"
+            )
+        );
+        assert_eq!(
+            configs[2].args[1],
+            concat!(
+                "import importlib, sys; sys.argv[0] = 'helper'; ",
+                "fn = importlib.import_module('pkg.mod'); fn = getattr(fn, 'Helper'); fn = getattr(fn, 'run'); sys.exit(fn())"
+            )
+        );
+    }
+
+    #[test]
+    fn python_console_scripts_use_the_project_venv() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = if cfg!(windows) { "Scripts" } else { "bin" };
+        let exe = if cfg!(windows) { "python.exe" } else { "python" };
+        let python = format!(".venv/{bin}/{exe}");
+        write_file(root, &python, "");
+        write_file(
+            root,
+            "pyproject.toml",
+            "[project]\nname = \"demo\"\n\n[project.scripts]\ncli = \"myapp.cli:main\"\n",
+        );
+        let configs = detect(root);
+        let cli = configs.iter().find(|c| c.id == "python:script:cli").expect("cli script");
+        assert_eq!(cli.name, "python cli");
+        assert_eq!(cli.kind, "python");
+        assert_eq!(cli.command, python);
+        assert_eq!(
+            cli.args,
+            [
+                "-c".to_owned(),
+                concat!(
+                    "import importlib, sys; sys.argv[0] = 'cli'; ",
+                    "fn = importlib.import_module('myapp.cli'); fn = getattr(fn, 'main'); sys.exit(fn())"
+                )
+                .to_owned(),
+            ]
+        );
+        assert_eq!(cli.debug_adapter, None);
+    }
+
+    #[test]
+    fn web_app_assignments_and_factories() {
+        assert_eq!(web_app("app = Flask(__name__)\n", "Flask").as_deref(), Some("app"));
+        assert_eq!(web_app("import flask\nserver = flask.Flask(__name__)\n", "Flask").as_deref(), Some("server"));
+        assert_eq!(web_app("api: FastAPI = FastAPI(title='x')\n", "FastAPI").as_deref(), Some("api"));
+        assert_eq!(web_app("FlaskApp = 1\n", "Flask"), None);
+
+        let flask = concat!(
+            "from flask import Flask\n\n",
+            "def create_app(config=None):\n",
+            "    app = Flask(__name__)\n",
+            "    app.config.from_object(config)\n",
+            "    return app\n",
+        );
+        assert_eq!(web_app_factory(flask, "Flask"), Some("create_app"));
+        assert_eq!(web_app_factory(flask, "FastAPI"), None);
+
+        let app_var = "def make_app():\n    application = Flask(__name__)\n    return application\n";
+        assert_eq!(web_app_factory(app_var, "Flask"), Some("make_app"));
+        let direct = "import fastapi\n\ndef create_app():\n    return fastapi.FastAPI()\n";
+        assert_eq!(web_app_factory(direct, "FastAPI"), Some("create_app"));
+        let routed = concat!(
+            "def create_app():\n",
+            "    app = Flask(__name__)\n",
+            "    @app.route('/')\n",
+            "    def index():\n",
+            "        return 'hi'\n",
+            "    return app\n",
+        );
+        assert_eq!(web_app_factory(routed, "Flask"), Some("create_app"));
+
+        // Other returns, other functions, methods, comments and docstrings don't count.
+        assert_eq!(web_app_factory("def create_app():\n    app = Flask(__name__)\n    return None\n", "Flask"), None);
+        assert_eq!(web_app_factory("def create_app():\n    return 1\n", "Flask"), None);
+        assert_eq!(web_app_factory("def helper():\n    return Flask(__name__)\n", "Flask"), None);
+        let method = "class App:\n    def create_app(self):\n        return Flask(__name__)\n";
+        assert_eq!(web_app_factory(method, "Flask"), None);
+        assert_eq!(web_app_factory("# def create_app():\n#     return Flask(__name__)\n", "Flask"), None);
+        let docstring = "doc = \"\"\"\ndef create_app():\n    return Flask(__name__)\n\"\"\"\n";
+        assert_eq!(web_app_factory(docstring, "Flask"), None);
+        let other_branch = concat!(
+            "def create_app(fail=False):\n",
+            "    app = Flask(__name__)\n",
+            "    if fail:\n",
+            "        return\n",
+            "    return app\n",
+        );
+        assert_eq!(web_app_factory(other_branch, "Flask"), None);
+        let docstring_body = concat!(
+            "def create_app():\n",
+            "    \"\"\"\n",
+            "    return Flask(__name__)\n",
+            "    \"\"\"\n",
+            "    return None\n",
+        );
+        assert_eq!(web_app_factory(docstring_body, "Flask"), None);
     }
 }

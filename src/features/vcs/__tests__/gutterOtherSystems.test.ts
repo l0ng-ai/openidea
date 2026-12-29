@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls = vi.hoisted(() => [] as string[]);
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -9,6 +9,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     isTauri: () => true,
     commands: {
       ...real.commands,
+      vcsRoots: async () => ({ status: "ok", data: [] }),
       vcsLineHunks: (path: string) => {
         calls.push(`base:${path}`);
         return Promise.resolve({ status: "ok", data: [hunk] });
@@ -31,21 +32,33 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { getAction, isActionEnabled } from "@/platform/actions";
+import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { _addEditor, _removeEditor, _setActiveEditor, documentSynced, type EditorDocContext } from "@/editor/api";
+import { getFileDecoration, setFileDecorations } from "@/workbench/contributions";
+import {
+  _emitEditorEvent,
+  _addEditor,
+  _removeEditor,
+  _setActiveEditor,
+  documentSynced,
+  type EditorDocContext,
+} from "@/editor/api";
 import { registerVcsActions } from "../actions";
 import { changeMarkers, editorHunks } from "../gutter";
-import { useVcs } from "../store";
+import { installVcsStore, useVcs } from "../store";
+
+beforeEach(() => installVcsStore());
 
 afterEach(() => {
-  useVcs.setState({ available: false, roots: [], kinds: {}, byPath: new Map() });
+  useVcs.setState(useVcs.getInitialState(), true);
   useProject.setState({ project: null, settings: null });
   vi.useRealTimers();
   calls.length = 0;
+  vi.restoreAllMocks();
 });
 
 function openEditor(path: string) {
-  const ctx = { path } as EditorDocContext;
+  const ctx = { path, doc: 1 } as EditorDocContext;
   const sync = vi.fn(async () => {});
   const view = new EditorView({
     parent: document.body,
@@ -98,6 +111,43 @@ it("keeps the staging gutter empty when an ordinary Git file has no index entry"
     expect(calls).toEqual([`index:${path}`, `history:${path}`, `index:${path}`]);
   } finally {
     close();
+  }
+});
+
+it("decorates a changed linked document without adding it to the project's changes", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  const folder = "/p/linked";
+  useProject.setState({ project: { root: "/p" } as never });
+  const { view, close } = openEditor(path);
+  setFileDecorations("problems", new Map([[path, { error: true, propagate: true }]]));
+  try {
+    await vi.advanceTimersByTimeAsync(40);
+    expect(editorHunks(view.state)).toHaveLength(1);
+    expect(getFileDecoration(path)).toMatchObject({ color: "var(--vcs-modified)", error: true });
+    expect(getFileDecoration(folder)).toEqual({ error: true });
+    expect(useVcs.getState().status).toEqual([]);
+    useProject.setState({ settings: { vcs: { showDirtyDirectories: true } } as never });
+    expect(getFileDecoration(folder)).toEqual({ color: "var(--vcs-modified)", error: true });
+
+    vi.spyOn(commands, "vcsLineHunks").mockResolvedValueOnce({ status: "ok", data: [] });
+    view.dispatch({ changes: { from: 0, to: 3, insert: "old" } });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(getFileDecoration(path)?.color).toBeUndefined();
+    expect(getFileDecoration(folder)).toEqual({ error: true });
+
+    view.dispatch({ changes: { from: 0, to: 3, insert: "new" } });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(getFileDecoration(folder)?.color).toBe("var(--vcs-modified)");
+    setFileDecorations("vcs", new Map([[path, { color: "var(--vcs-conflict)" }]]));
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-conflict)");
+    setFileDecorations("vcs", new Map());
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+    _emitEditorEvent({ type: "docClosed", doc: 1, path });
+    expect(getFileDecoration(folder)).toEqual({ error: true });
+  } finally {
+    close();
+    setFileDecorations("problems", new Map());
   }
 });
 
@@ -157,6 +207,7 @@ describe("change markers of a working copy's file in a project with Git's stagin
     try {
       await vi.waitFor(() => expect(editorHunks(view.state)).toHaveLength(1));
       expect(calls).toEqual([`base:${path}`]);
+      expect(getFileDecoration(path)?.color).toBeUndefined();
     } finally {
       view.destroy();
     }

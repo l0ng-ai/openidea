@@ -4,7 +4,7 @@
  * VM options Maven / Gradle configurations hand to the JVM the build forks
  * (`spring-boot:run`, tests, `bootRun`) rather than to the build tool's own JVM.
  */
-import { call, commands, type RunConfig } from "@/platform/ipc";
+import { call, commands, nextRequestId, type RunConfig, type WorkspaceSymbol } from "@/platform/ipc";
 import { CLASSPATH, parseJavaArgs, TEST_CLASSPATH } from "@/platform/javaLaunch";
 import { hostOs } from "@/platform/remote";
 import { basename, useProject } from "@/platform/project";
@@ -54,6 +54,130 @@ function mainClasses(configs: readonly RunConfig[]): string[] {
     if (main) out.add(main);
   }
   return [...out];
+}
+
+const CLASS_SUGGESTION_LIMIT = 50;
+const TYPE_KINDS: Readonly<Record<string, true>> = { class: true, interface: true, enum: true, struct: true };
+const DOTTED_NAME = /^[\p{L}_$][\p{L}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{N}_$]*)*$/u;
+const PACKAGE_LINE = /^[ \t]*package[ \t]+([\p{L}\p{M}\p{N}_$.`]+)/mu;
+
+/** The package in a symbol container; servers may put a library before it (`app.jar com.x`). */
+function packageFromContainer(container: string | null): string {
+  const last = (container ?? "").trim().split(/\s+/).pop() ?? "";
+  return DOTTED_NAME.test(last) ? last : "";
+}
+
+/** Index symbols keep an enclosing type in `container`; only a lower-case container reads as a package. */
+function packageFromIndexContainer(container: string | null): string {
+  const name = packageFromContainer(container);
+  if (!name) return "";
+  const simple = name.slice(name.lastIndexOf(".") + 1);
+  return /^[a-z_$]/.test(simple) ? name : "";
+}
+
+function qualifiedClassName(name: string, pkg: string): string {
+  const simple = name.trim();
+  if (!simple) return "";
+  const qualified = pkg ? `${pkg}.${simple}` : simple;
+  return DOTTED_NAME.test(qualified) ? qualified : "";
+}
+
+function classesFromWorkspaceSymbols(symbols: readonly WorkspaceSymbol[]): string[] {
+  const out: string[] = [];
+  for (const symbol of symbols) {
+    if (!Object.hasOwn(TYPE_KINDS, symbol.kind)) continue;
+    const name = symbol.name?.trim() ?? "";
+    if (!name) continue;
+    const qualified = qualifiedClassName(name, packageFromContainer(symbol.container));
+    if (qualified) out.push(qualified);
+  }
+  return out;
+}
+
+async function workspaceClassNames(query: string, signal?: AbortSignal): Promise<string[]> {
+  if (signal?.aborted) return [];
+  const request = nextRequestId();
+  const cancel = () => {
+    try {
+      // Cancelling is best effort: stale results are ignored by the form anyway.
+      void Promise.resolve(commands.cancelRequest(request)).catch(() => {});
+    } catch {
+      // A mock or disconnected host may not expose cancelRequest.
+    }
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const symbols = await call(commands.lspWorkspaceSymbols(request, query));
+    return signal?.aborted ? [] : classesFromWorkspaceSymbols(symbols);
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+async function sourcePackage(path: string, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return "";
+  try {
+    const text = (await call(commands.fsReadText(path))).slice(0, 20_000).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+    return PACKAGE_LINE.exec(text)?.[1]?.replace(/`/g, "") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+async function indexedClassNames(query: string, signal?: AbortSignal): Promise<string[]> {
+  const symbols = await call(commands.findSymbols(query, "types", CLASS_SUGGESTION_LIMIT));
+  if (signal?.aborted) return [];
+  const candidates = symbols.filter((symbol) => Object.hasOwn(TYPE_KINDS, symbol.kind) && !!symbol.name?.trim());
+  candidates.splice(CLASS_SUGGESTION_LIMIT);
+  const packages = new Map<string, Promise<string>>();
+  const declaredPackage = (path: string) => {
+    let pending = packages.get(path);
+    if (!pending) {
+      pending = sourcePackage(path, signal);
+      packages.set(path, pending);
+    }
+    return pending;
+  };
+  const names = await Promise.all(
+    candidates.map(async (symbol) => {
+      const fromContainer = packageFromIndexContainer(symbol.container);
+      const pkg = fromContainer || (await declaredPackage(String(symbol.path)));
+      if (signal?.aborted) return "";
+      return qualifiedClassName(symbol.name, pkg);
+    }),
+  );
+  return names.filter(Boolean);
+}
+
+async function projectClassNames(query: string, signal?: AbortSignal): Promise<string[]> {
+  if (signal?.aborted) return [];
+  let names = await workspaceClassNames(query, signal).catch(() => []);
+  if (signal?.aborted) return [];
+  if (!names.length) names = await indexedClassNames(query, signal).catch(() => []);
+  return names;
+}
+
+/** Existing configurations' main classes followed by the project's classes matching `query`. */
+async function loadMainClassSuggestions(
+  query: string,
+  configs: readonly RunConfig[],
+  _params: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  for (const name of mainClasses(configs)) add(name);
+  const typed = query.trim();
+  if (typed && !signal?.aborted) {
+    for (const name of await projectClassNames(typed, signal)) add(name);
+  }
+  return out.slice(0, CLASS_SUGGESTION_LIMIT);
 }
 
 /** The module of the project root in the `module` param (`RunConfig.module` is `""` for it). */
@@ -143,6 +267,7 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
         required: true,
         placeholder: "e.g. com.example.Application",
         suggestions: mainClasses,
+        loadSuggestions: loadMainClassSuggestions,
       },
       vmOptionsField(),
       { key: "programArgs", label: "Program arguments", control: "arguments", mono: true },

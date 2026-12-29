@@ -480,6 +480,12 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
   await page.mouse.move(0, 0);
   await copies.first().focus();
   await page.keyboard.press("Tab");
+  // Only the shell block can run; its button follows Copy Code.
+  const run = preview.getByRole("button", { name: "Run in Terminal", exact: true });
+  await expect(run).toHaveCount(1);
+  await expect(run).toBeFocused();
+  await expect(run).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Tab");
   await expect(copies.nth(1)).toBeFocused();
   await expect(copies.nth(1)).toHaveCSS("opacity", "1");
   await page.keyboard.press("Enter");

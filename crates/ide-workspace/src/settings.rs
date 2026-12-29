@@ -1182,7 +1182,8 @@ const JETBRAINS_LISTED_DIRS: [&str; 9] = [
 fn read_jetbrains_folder(dir: &Path) -> IdeResult<JetBrainsSettings> {
     use std::io::Read;
     let real_dir = |path: &Path| path.symlink_metadata().is_ok_and(|m| m.is_dir());
-    if !real_dir(dir) || !real_dir(&dir.join("options")) {
+    // The folder itself can be a link: IDE settings moved to another drive.
+    if !dir.is_dir() || !real_dir(&dir.join("options")) {
         return Err(IdeError::invalid("not a JetBrains settings folder"));
     }
     let mut entries = Vec::new();
@@ -2602,6 +2603,9 @@ mod tests {
         let read = read_jetbrains_settings(&config).unwrap();
         assert!(read.entries.is_empty());
         assert!(read.files.is_empty());
+        // The settings folder itself can be one.
+        symlink(&config, tmp.path().join("linked")).unwrap();
+        assert!(read_jetbrains_settings(&tmp.path().join("linked")).is_ok());
 
         // A plugin folder whose lib/ is a link.
         std::fs::remove_file(config.join("plugins")).unwrap();

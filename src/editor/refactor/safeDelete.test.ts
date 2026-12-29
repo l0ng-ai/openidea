@@ -18,10 +18,16 @@ let goto: Answer<Location[]> = ok([]);
 let outline: Answer<OutlineItem[]> = ok([]);
 /** Outlines of the documents opened for a search, by document id (others answer `outline`). */
 let outlinesByDoc: Record<number, OutlineItem[]> = {};
+/** Python outlines read by path for the inheritance lookups. */
+let pythonOutlines: Record<string, OutlineItem[]> = {};
 /** Called with the position searched from. */
 let references: (pos: Pos) => ReturnType<Answer<Location[]>> = ok([]);
 const lspGoto = vi.fn(async () => goto());
 const docOutline = vi.fn(async (doc: number) => (outlinesByDoc[doc] ? ok(outlinesByDoc[doc])() : outline()));
+const docPythonOutlineAt = vi.fn(async (path: string) => ({
+  status: "ok" as const,
+  data: pythonOutlines[path] ?? [],
+}));
 const lspReferences = vi.fn(async (_request: number, _doc: number, pos: Pos) => {
   const r = references(pos);
   return r.status === "ok" ? { status: "ok" as const, data: { locations: r.data, incomplete: null } } : r;
@@ -54,6 +60,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       ...actual.commands,
       lspGoto,
       docOutline,
+      docPythonOutlineAt,
       lspReferences,
       lspFileReferences,
       lspCodeActions,
@@ -148,6 +155,7 @@ beforeEach(() => {
   goto = ok([]);
   outline = ok([]);
   outlinesByDoc = {};
+  pythonOutlines = {};
   python.hierarchy = null;
   references = ok([]);
   locals = { status: "noIdentifier" };
@@ -347,7 +355,7 @@ describe("safeDelete in the editor", () => {
     const base = "class Repository(ABC):\n    @abstractmethod\n    def save(self): ...\n";
     const abstract = item(base, "save", "def save(self): ...", "method");
     docIds["/p/base.py"] = 7;
-    outlinesByDoc[7] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
+    pythonOutlines["/p/base.py"] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
     // `self._repo.save()` with `_repo: Repository` is a reference of the base's method only.
     const call: Location = { path: "/p/service.py", range: { start: { line: 9, col: 19 }, end: { line: 9, col: 23 } } };
     references = (pos) => ok(pos.line === abstract.selection_range.start.line ? [call] : [])();
@@ -357,6 +365,7 @@ describe("safeDelete in the editor", () => {
     expect(ask.mock.calls[0]![0].title).toBe("Usages Detected");
     expect(executeAction).toHaveBeenCalledWith("find.showUsageResults", { symbol: "save", locations: [call] });
     expect(v.state.doc.toString()).toBe(impl);
+    expect(docPythonOutlineAt).toHaveBeenCalledWith("/p/base.py");
     // The base's method is searched in its own document, under the same request.
     const calls = lspReferences.mock.calls.map(([request, doc, pos]) => ({ request, doc, pos }));
     expect(calls.map((c) => [c.doc, c.pos])).toEqual([
@@ -381,7 +390,7 @@ describe("safeDelete in the editor", () => {
     const base = "class Repository(ABC):\n    @abstractmethod\n    def save(self): ...\n";
     const abstract = item(base, "save", "def save(self): ...", "method");
     docIds["/p/base.py"] = 7;
-    outlinesByDoc[7] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
+    pythonOutlines["/p/base.py"] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
     references = (pos) =>
       pos.line === abstract.selection_range.start.line
         ? { status: "error", error: { kind: "protocol", message: "boom" } }

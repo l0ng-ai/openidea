@@ -1023,6 +1023,14 @@ impl Host {
                         vcs_status_flight.invalidate();
                         libraries_flight.invalidate();
                     }
+                    if !batch.created.is_empty()
+                        || !batch.removed.is_empty()
+                        || !batch.ignore_rules.is_empty()
+                        || !batch.excluded_dirs.is_empty()
+                        || batch.modified.iter().any(|p| ide_build::maven::is_load_input_path(p))
+                    {
+                        ide_build::maven::invalidate_loads(&root);
+                    }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
                     index.update(&reported(batch, &changed, &ignored), &reported(batch, &batch.removed, &ignored_gone));
@@ -1047,6 +1055,7 @@ impl Host {
                     }
                     // Atomic saves by external tools surface as `created`.
                     documents.on_disk_changed(&[&changed[..], &ignored].concat());
+                    documents.invalidate_closed_file_text(&batch.removed);
                     // Dropped events: an open file's own may be among them.
                     if let Some(scope) = &batch.rescan {
                         documents.on_events_dropped(|path| scope.covers_file(path));
@@ -1375,6 +1384,7 @@ impl Host {
                     Box::new(move |batch| {
                         let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
                         documents.on_disk_changed(&changed);
+                        documents.invalidate_closed_file_text(&batch.removed);
                         if let Some(scope) = &batch.rescan {
                             documents.on_events_dropped(|path| scope.covers_file(path));
                         }
@@ -2264,6 +2274,7 @@ impl Project {
         self.run_configs_flight.invalidate();
         self.vcs_status_flight.invalidate();
         self.libraries_flight.invalidate();
+        ide_build::maven::invalidate_loads(&self.root);
         *self.observability_catalog.lock() = None;
         *self.observability_index.lock() = None;
     }
@@ -2389,6 +2400,8 @@ fn light_watcher(
         Box::new(move |batch| {
             let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
             documents.on_disk_changed(&changed);
+            documents.invalidate_closed_file_text(&batch.removed);
+            documents.invalidate_closed_file_text(&batch.ignored);
             if let Some(scope) = &batch.rescan {
                 documents.on_events_dropped(|path| scope.covers_file(path));
             }
@@ -3881,7 +3894,14 @@ impl Project {
                 continue;
             }
             let lsp = Arc::downgrade(&self.lsp);
+            let documents = self.documents.clone();
             let on_change = Box::new(move |batch: &ide_vfs::FsBatch| {
+                documents.invalidate_closed_file_text(
+                    &[&batch.created[..], &batch.modified, &batch.removed, &batch.ignored].concat(),
+                );
+                if batch.rescan.is_some() {
+                    documents.clear_closed_file_text();
+                }
                 if let Some(lsp) = lsp.upgrade() {
                     watched_files_changed(&lsp, batch);
                 }
@@ -3897,10 +3917,17 @@ impl Project {
     #[cfg(windows)]
     fn watch_for_language_servers(&self, roots: Vec<PathBuf>) {
         let lsp = Arc::downgrade(&self.lsp);
+        let documents = self.documents.clone();
         let closed = self.closed.clone();
         let mut watchers = self.lsp_watchers.lock();
         let roots = if closed.is_cancelled() { Vec::new() } else { roots };
         watchers.replace(roots, move |batch| {
+            documents.invalidate_closed_file_text(
+                &[&batch.created[..], &batch.modified, &batch.removed, &batch.ignored].concat(),
+            );
+            if batch.rescan.is_some() {
+                documents.clear_closed_file_text();
+            }
             if !closed.is_cancelled()
                 && let Some(lsp) = lsp.upgrade()
             {
@@ -3956,6 +3983,7 @@ fn content_root_watcher(
                 phpstan.files_removed(batch.removed.iter());
             }
             documents.on_disk_changed(&[&changed[..], &ignored].concat());
+            documents.invalidate_closed_file_text(&batch.removed);
             if let Some(scope) = &batch.rescan {
                 documents.on_events_dropped(|path| scope.covers_file(path));
             }
@@ -4634,9 +4662,15 @@ impl DocumentObserver for ReviewObserver {
         }
     }
 
-    fn restored(&self, roots: &[PathBuf]) {
+    fn restoring(&self, roots: &[PathBuf]) {
         if let Some(agents) = self.0.upgrade() {
-            agents.review_restored(roots);
+            agents.review_restoring(roots);
+        }
+    }
+
+    fn restored(&self, files: &[(PathBuf, PathBuf)]) {
+        if let Some(agents) = self.0.upgrade() {
+            agents.review_restored(files);
         }
     }
 
@@ -4895,6 +4929,11 @@ fn delete_deployed(
 
 /// Reports a failed automatic transfer (successes stay quiet).
 fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult<ide_remote::TransferReport>) {
+    if let Ok(report) = &result
+        && !report.conflicts.is_empty()
+    {
+        sink.emit(IdeEvent::DeploymentConflicts { conflicts: report.conflicts.clone() });
+    }
     let body = match result {
         Ok(r) if r.errors.is_empty() => return,
         Ok(r) => r.errors.iter().map(|e| format!("{}: {}", e.path, e.message)).collect::<Vec<_>>().join("\n"),

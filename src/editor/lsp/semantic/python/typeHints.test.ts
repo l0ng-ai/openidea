@@ -126,12 +126,12 @@ describe("pythonTypeHintIntentions", () => {
     data: { contents: { kind: "markdown", value: text }, range: null },
   });
 
-  function mount(doc: string, caret: string, delta = 0) {
+  function mount(doc: string, caret: string, delta = 0, path = ctx.path) {
     const state = completedSyntaxState(
       EditorState.create({
         doc,
         selection: { anchor: doc.indexOf(caret) + delta },
-        extensions: [support!, lspDoc.of(ctx)],
+        extensions: [support!, lspDoc.of({ ...ctx, path })],
       }),
     );
     const view = new EditorView({ state, parent: document.body });
@@ -232,5 +232,93 @@ describe("pythonTypeHintIntentions", () => {
     ipc.lspHover.mockResolvedValue(hover("(variable) count: int"));
     const view = mount("count = 1\n", "count");
     expect((await run(view, "Add type annotation ': int'")).text).toEqual("count: int = 1\n");
+  });
+
+  it("reads requires-python from the file's workspace member and caches it per member", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        workspace: { version: 1, name: "ws", projects: ["/ws", "/ws/py310", "/ws/py38"] },
+      },
+    } as never);
+    files.readFileLines.mockImplementation(async (path: string) => {
+      if (path === "/ws/pyproject.toml") return ['requires-python = ">=3.8"'];
+      if (path === "/ws/py310/pyproject.toml") return ['requires-python = ">=3.10"'];
+      if (path === "/ws/py38/pyproject.toml") return ['requires-python = ">=3.8"'];
+      return null;
+    });
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [hint(0, 5, ": str | None", [[0, 5, ": str | None"]])] });
+    // The workspace root allows only 3.8; the member allows 3.10, so the pipe syntax is offered.
+    const modern = mount("maybe = find()\n", "maybe", 0, "/ws/py310/a.py");
+    expect((await run(modern, "Add type annotation ': str | None'")).text).toBe("maybe: str | None = find()\n");
+    // A second file in the same member reuses the cached pyproject.toml read.
+    const sibling = mount("maybe = find()\n", "maybe", 0, "/ws/py310/b.py");
+    expect((await run(sibling, "Add type annotation ': str | None'")).text).toBe("maybe: str | None = find()\n");
+    expect(files.readFileLines).toHaveBeenCalledWith("/ws/py310/pyproject.toml");
+    expect(files.readFileLines).not.toHaveBeenCalledWith("/ws/pyproject.toml");
+    expect(files.readFileLines).toHaveBeenCalledTimes(1);
+    // A member that allows only 3.8 lacks the pipe syntax.
+    const legacy = mount("maybe = find()\n", "maybe", 0, "/ws/py38/a.py");
+    expect(await pythonTypeHintIntentions(legacy, new AbortController().signal)).toEqual([]);
+    expect(files.readFileLines).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses hovered parameter types for the same document text", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockImplementation(async (_id: number, _doc: number, pos: { col: number }) =>
+      hover(pos.col < 20 ? "(parameter) host: str" : "(parameter) port: int"),
+    );
+    const source = 'def connect(host="h", port=1):\n    return None\n';
+    const view = mount(source, "connect");
+    const first = await pythonTypeHintIntentions(view, new AbortController().signal);
+    expect(first.map((i) => i.label)).toEqual(["Add type hints for function 'connect'"]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+    // Moving the caret within the same header keeps the Text snapshot, so the hover answers are reused.
+    view.dispatch({ selection: { anchor: source.indexOf("port") } });
+    expect(await run(view, "Add type hints for function 'connect'")).toEqual({
+      labels: ["Add type hints for function 'connect'"],
+      text: 'def connect(host: str = "h", port: int = 1):\n    return None\n',
+    });
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again after a while, as an edit in another file can change the type", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockResolvedValue(hover("(parameter) host: str"));
+    const view = mount('def connect(host="h"):\n    return None\n', "connect");
+    await pythonTypeHintIntentions(view, new AbortController().signal);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);
+    await pythonTypeHintIntentions(view, new AbortController().signal);
+    now.mockRestore();
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops remaining parameter hovers when the signal aborts during the first one", async () => {
+    const controller = new AbortController();
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [hint(0, 40, "-> str", [[0, 40, " -> str"]])] });
+    ipc.lspHover.mockImplementation(async () => {
+      controller.abort();
+      return hover("(parameter) host: str");
+    });
+    const view = mount('def connect(host="h", port=1, retries=3):\n    return None\n', "connect");
+    expect(await pythonTypeHintIntentions(view, controller.signal)).toEqual([]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests parameter hovers again after a document edit", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockImplementation(async (_id: number, _doc: number, pos: { col: number }) =>
+      hover(pos.col < 20 ? "(parameter) host: str" : "(parameter) port: int"),
+    );
+    const source = 'def connect(host="h", port=1):\n    return None\n';
+    const view = mount(source, "connect");
+    const first = await pythonTypeHintIntentions(view, new AbortController().signal);
+    expect(first.map((i) => i.label)).toEqual(["Add type hints for function 'connect'"]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(2);
+    // An edit produces a new Text snapshot: the cache does not carry over.
+    view.dispatch({ changes: { from: source.length, insert: "# edited\n" } });
+    const edited = await pythonTypeHintIntentions(view, new AbortController().signal);
+    expect(edited.map((i) => i.label)).toEqual(["Add type hints for function 'connect'"]);
+    expect(ipc.lspHover).toHaveBeenCalledTimes(4);
   });
 });

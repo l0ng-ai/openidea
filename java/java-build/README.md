@@ -49,6 +49,11 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   uses such a line leaves `<file>.used`. The reader is Maven's `ide` workspace reader (`LinkedWorkspace`), so
   Maven's own resolution (plugins that resolve dependencies, imported BOMs) sees the linked projects
   too.
+  For delegated Maven launches, the IDE packages upstream reactors first. With
+  `-Dopenidea.launch.record=<file>`, the extension records each packaged artifact's coordinates,
+  extension, classifier and path. The consuming build and classpath probe read these files with
+  `-Dopenidea.launch.artifacts=<file>`, so a custom final name or attached jar resolves without
+  installing the project in the local repository.
   The reactor's own projects that aren't installed resolve to their output folders as well, for a
   goal that makes Maven resolve dependencies before the compile phase (the Apache parent POM's
   `maven-remote-resources-plugin:process`). The prepare run compiles nothing, so those folders are

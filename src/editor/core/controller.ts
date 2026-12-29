@@ -230,6 +230,7 @@ async function languageFilters(): Promise<SaveDialogFilter[]> {
     .then((languages) => [
       TXT_FILTER,
       ...languages
+        .filter((l) => l.extensions.length > 0)
         .map((l) => ({ name: `${l.name} (${l.extensions.map((e) => `*.${e}`).join(", ")})`, extensions: l.extensions }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       { name: "All files (*.*)", extensions: ["*"] },

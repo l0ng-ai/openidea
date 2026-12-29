@@ -28,9 +28,12 @@ import { lazyComponent } from "@/ui";
 import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
+import { downloadArtifactArg, downloadMavenArtifact } from "./downloadArtifact";
+import { generateMavenWrapper } from "./generateWrapper";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
 import { pomModelInspectionsExtension } from "./pomModelInspections";
+import { registerPomUsages } from "./pomUsages";
 import { pomUndefinedPropertiesExtension } from "./pomUndefinedProperties";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
@@ -324,6 +327,7 @@ export function activate(): () => void {
   const scheduleLoad = () => schedule(true);
   const scheduleRecheck = () => schedule(false);
   const disposers: Array<() => void> = [
+    registerPomUsages(),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
     useRemote.subscribe((s, prev) => {
       if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });
@@ -527,6 +531,16 @@ export function activate(): () => void {
         },
       },
       {
+        id: "maven.generateWrapper",
+        title: "Generate Maven Wrapper",
+        description: "Writes mvnw, mvnw.cmd and .mvn/wrapper into the project (mvn -N wrapper:wrapper)",
+        category: "Maven",
+        icon: "maven-goal",
+        when: MAVEN_WHEN,
+        keywords: ["maven", "wrapper", "mvnw", "generate"],
+        run: ({ arg }) => generateMavenWrapper(analyzerPom(arg)),
+      },
+      {
         id: "maven.showEffectivePom",
         title: "Show Effective POM",
         description: "Opens the effective POM of a Maven project from the last sync in a read-only editor",
@@ -540,6 +554,17 @@ export function activate(): () => void {
           const pom = typeof given === "string" ? given : (current.maven ?? model?.maven?.projects[0]?.pom ?? null);
           if (!pom) return;
           return editorService().openFile(effectivePomUri(pom), { focus: true });
+        },
+      },
+      {
+        id: "maven.downloadArtifact",
+        title: "Download Sources / Documentation",
+        category: "Maven",
+        hidden: true,
+        when: MAVEN_WHEN,
+        run: ({ arg }) => {
+          const parsed = downloadArtifactArg(arg);
+          return parsed ? downloadMavenArtifact(parsed) : undefined;
         },
       },
       {

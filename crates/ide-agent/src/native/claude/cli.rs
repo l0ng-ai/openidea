@@ -108,7 +108,7 @@ impl Cli for Process {
     fn launch(&self, l: &Launch, on_stderr: OnStderr) -> std::io::Result<CliIo> {
         use std::process::Stdio;
         let mut cmd = tokio::process::Command::new(&l.program);
-        ide_core::process::prepare(cmd.as_std_mut());
+        ide_core::process::prepare_with(cmd.as_std_mut(), l.env.iter().map(|(name, _)| name));
         // `claude` may be a wrapper (`claude.cmd` → node): stopping it stops what it started.
         ide_core::process::own_group(cmd.as_std_mut());
         cmd.args(&l.args)
