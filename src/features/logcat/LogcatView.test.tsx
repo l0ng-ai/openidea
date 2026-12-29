@@ -136,9 +136,11 @@ describe("Logcat streams", () => {
     vi.useFakeTimers();
     await act(async () => void render(<LogcatView />));
     const first = streams[0]!;
-    connectedDevices = [];
+    connectedDevices = devices.slice(1);
     await act(async () => first.fail({ kind: "internal", message: "device offline", data: null }));
-    expect(useLogcat.getState().serial).toBeNull();
+    await act(async () => vi.advanceTimersByTime(4000));
+    expect(useLogcat.getState().serial).toBe("A");
+    expect(streams, "not the other device's").toHaveLength(1);
 
     connectedDevices = devices;
     await act(async () => vi.advanceTimersByTime(2000));

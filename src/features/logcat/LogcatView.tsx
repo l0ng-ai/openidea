@@ -30,6 +30,7 @@ import {
   setPaused,
   setStatus,
   simulatorUdid,
+  usableSerials,
   useLogcat,
 } from "./store";
 import styles from "./Logcat.module.css";
@@ -99,14 +100,19 @@ export function LogcatView() {
     refreshDevices();
   }, [refreshDevices]);
 
-  // A disconnected device makes adb logcat exit. Keep probing while the stream is
-  // stopped so reconnecting the same device starts a fresh stream automatically.
+  // A disconnected device makes adb logcat exit. Keep looking for it and start again once it is
+  // back; another connected device is the user's to pick.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (status !== "error") return;
     const retry = window.setInterval(refreshDevices, 2000);
-    void refreshDevices();
     return () => window.clearInterval(retry);
   }, [refreshDevices, status]);
+  useEffect(() => {
+    const { status, serial } = useLogcat.getState();
+    if (status === "error" && serial !== null && usableSerials(devices, simulators).includes(serial))
+      setAttempt((n) => n + 1);
+  }, [devices, simulators]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -147,7 +153,7 @@ export function LogcatView() {
   // One stream per device: switching devices (or closing the window) cancels it.
   useEffect(() => {
     if (!serial) {
-      if (useLogcat.getState().status !== "error") setStatus("idle");
+      setStatus("idle");
       return;
     }
     if (bufferedFor !== serial) {
@@ -178,18 +184,13 @@ export function LogcatView() {
       .catch((e) => {
         if (!isCurrent()) return;
         if (isCancelled(e)) setStatus("idle");
-        else {
-          // Let the device refresh choose the reconnected device again instead
-          // of leaving the failed serial unchanged and never restarting.
-          useLogcat.setState({ serial: null });
-          setStatus("error", message(e));
-        }
+        else setStatus("error", message(e));
       });
     return () => {
       active = false;
       void commands.cancelRequest(request);
     };
-  }, [serial, refreshDevices]);
+  }, [serial, attempt, refreshDevices]);
 
   // `age:` counts back from when the filter was applied, as in Android Studio: the lines being read stay in view.
   const filter = useMemo(() => ({ query, applied, at: Date.now() }), [query, applied]);
