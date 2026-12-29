@@ -180,6 +180,87 @@ describe("a hidden tab's kept view", () => {
     expect(view.scrollDOM.scrollTop).toBe(400);
   });
 
+  async function fullCache() {
+    const { model } = await open("/p/a.txt", "alpha");
+    const tabs = { ...host, activeSlot: null as EditorSlot | null };
+    const slots = Array.from({ length: 9 }, (_, i) => new EditorSlot(model, `tab${i}`, tabs));
+    cleanups.unshift(() => slots.forEach((slot) => slot.dispose()));
+    const views = slots.map((slot) => {
+      const view = slot.mount(document.body);
+      if (slot !== slots.at(-1)) slot.unmount();
+      return view;
+    });
+    return { tabs, slots, views };
+  }
+
+  it("reuses all nine views across tab switches and immediate remounts", async () => {
+    const { tabs, slots, views } = await fullCache();
+    let previous = slots.at(-1)!;
+    for (const [i, incoming] of slots.entries()) {
+      tabs.activeSlot = incoming;
+      previous.unmount();
+      expect(incoming.mount(document.body) === views[i]).toBe(true);
+      // React can detach and mount this very view again in the same commit.
+      incoming.unmount();
+      expect(incoming.mount(document.body) === views[i]).toBe(true);
+      previous = incoming;
+    }
+    await Promise.resolve();
+    expect(releaseKeptViews()).toBe(8);
+    expect(previous.view).toBe(views.at(-1));
+  });
+
+  it("still evicts the oldest tab if the incoming view never mounts", async () => {
+    const { tabs, slots } = await fullCache();
+    tabs.activeSlot = slots[0]!;
+    slots.at(-1)!.unmount();
+    await Promise.resolve();
+    expect(slots[0]!.live).toBeNull();
+    expect(releaseKeptViews()).toBe(8);
+  });
+
+  it("trims a second overflow synchronously and tolerates a cache clear before the microtask", async () => {
+    const { tabs, slots } = await fullCache();
+    const extra = new EditorSlot(slots[0]!.model, "extra", tabs);
+    cleanups.unshift(() => extra.dispose());
+    extra.mount(document.body);
+    tabs.activeSlot = slots[0]!;
+    slots.at(-1)!.unmount();
+    extra.unmount();
+    expect(releaseKeptViews()).toBe(8);
+    await Promise.resolve();
+    expect(releaseKeptViews()).toBe(0);
+  });
+
+  it("finishes a hidden redo even if its dirty notification mounts the view", async () => {
+    const { slot, model } = await open("/p/a.txt", "old");
+    const off = useDocMeta.subscribe(() => {
+      if (model.getMeta().dirty && !slot.view) slot.mount(document.body);
+    });
+    try {
+      slot.dispatchLocal({ changes: { from: 0, insert: "new " }, userEvent: "redo" });
+      expect(slot.view?.state.doc.toString()).toBe("new old");
+    } finally {
+      off();
+    }
+  });
+
+  it("does not retain the old snapshot alongside a rebuilt view", async () => {
+    const { slot, reload } = await open("/p/a.txt", "old");
+    slot.mount(document.body);
+    slot.unmount();
+    releaseKeptViews();
+    const snapshot = slot.state;
+    const rebuilt = slot.mount(document.body);
+    reload("changed");
+    expect(slot.state).toBe(rebuilt.state);
+    expect(Object.values(slot).includes(snapshot)).toBe(false);
+    slot.unmount();
+    reload("latest");
+    releaseKeptViews();
+    expect(slot.mount(document.body).state.doc.toString()).toBe("latest");
+  });
+
   it("releases kept views on cache clear while preserving document state and selection", async () => {
     const { slot } = await open("/p/a.txt", "alpha\nbeta\ngamma\n");
     const view = slot.mount(document.body);

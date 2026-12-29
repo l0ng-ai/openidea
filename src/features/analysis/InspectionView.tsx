@@ -64,22 +64,26 @@ function mergeKinds(
   groups: ReturnType<typeof groupInspection>,
 ): Array<InspectionKindGroup & { severity: SeverityKey }> {
   const byKind = new Map<string, InspectionKindGroup & { severity: SeverityKey }>();
+  const filesByKind = new Map<string, Map<string, InspectionKindGroup["files"][number]>>();
   for (const g of groups) {
     for (const k of g.kinds) {
       const prev = byKind.get(k.kind);
       if (!prev) {
-        byKind.set(k.kind, {
-          ...k,
-          files: k.files.map((f) => ({ ...f, problems: [...f.problems] })),
-          severity: g.severity,
-        });
+        const files = k.files.map((f) => ({ ...f, problems: [...f.problems] }));
+        byKind.set(k.kind, { ...k, files, severity: g.severity });
+        filesByKind.set(k.kind, new Map(files.map((f) => [f.path, f])));
         continue;
       }
       prev.count += k.count;
+      const byPath = filesByKind.get(k.kind)!;
       for (const f of k.files) {
-        const same = prev.files.find((x) => x.path === f.path);
+        const same = byPath.get(f.path);
         if (same) same.problems.push(...f.problems);
-        else prev.files.push({ ...f, problems: [...f.problems] });
+        else {
+          const copy = { ...f, problems: [...f.problems] };
+          prev.files.push(copy);
+          byPath.set(f.path, copy);
+        }
       }
     }
   }
@@ -196,9 +200,48 @@ export function InspectionHeaderActions() {
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
+/** Progress and the run summary; subscribes to `done` so the results tree does not. */
+function InspectionStatus() {
+  const running = useInspection((s) => s.running);
+  const total = useInspection((s) => s.total);
+  const done = useInspection((s) => s.done);
+  const summary = useInspection((s) => s.summary);
+  const scopeLabel = useInspection((s) => s.scopeLabel);
+  const maskFallback = useInspection((s) => s.maskFallback);
+  const excluded = useInspection((s) => s.excluded);
+  const status = running
+    ? total
+      ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total} files`
+      : `Inspecting ${scopeLabel ?? ""}… ${plural(done, "file")}`
+    : summary
+      ? `${scopeLabel}: ${plural(summary.problems, "problem")}` +
+        (maskFallback
+          ? ` (${tx("file mask applied to results only")})`
+          : ` in ${plural(summary.files, "file")}` +
+            (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
+            (summary.failed ? `, ${summary.failed} failed` : "")) +
+        (summary.cancelled ? " (stopped)" : "") +
+        (excluded.size ? `, ${excluded.size} excluded` : "")
+      : null;
+  if (!status) return null;
+  return (
+    <div className={styles.status} role="status">
+      <span className={styles.statusText}>{status}</span>
+      {running && (
+        <ProgressBar value={total ? done / total : null} className={styles.progress} aria-label="Inspection progress" />
+      )}
+    </div>
+  );
+}
+
 export function InspectionView() {
-  const { files, running, total, done, summary, scopeLabel, error, excluded, toggled, expandAll, maskFallback } =
-    useInspection();
+  const files = useInspection((s) => s.files);
+  const running = useInspection((s) => s.running);
+  const summary = useInspection((s) => s.summary);
+  const error = useInspection((s) => s.error);
+  const excluded = useInspection((s) => s.excluded);
+  const toggled = useInspection((s) => s.toggled);
+  const expandAll = useInspection((s) => s.expandAll);
   const bySeverity = useInspectionOptions((o) => o.groupBySeverity);
   const root = useProject((s) => s.project?.root ?? "");
   const roots = useMemo(() => buildInspectionNodes(groupInspection(files.values()), bySeverity), [files, bySeverity]);
@@ -288,35 +331,9 @@ export function InspectionView() {
     }
   };
 
-  const status = running
-    ? total
-      ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total} files`
-      : `Inspecting ${scopeLabel ?? ""}… ${plural(done, "file")}`
-    : summary
-      ? `${scopeLabel}: ${plural(summary.problems, "problem")}` +
-        (maskFallback
-          ? ` (${tx("file mask applied to results only")})`
-          : ` in ${plural(summary.files, "file")}` +
-            (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
-            (summary.failed ? `, ${summary.failed} failed` : "")) +
-        (summary.cancelled ? " (stopped)" : "") +
-        (excluded.size ? `, ${excluded.size} excluded` : "")
-      : null;
-
   return (
     <div className={styles.view}>
-      {status && (
-        <div className={styles.status} role="status">
-          <span className={styles.statusText}>{status}</span>
-          {running && (
-            <ProgressBar
-              value={total ? done / total : null}
-              className={styles.progress}
-              aria-label="Inspection progress"
-            />
-          )}
-        </div>
-      )}
+      <InspectionStatus />
       <div className={styles.body} onKeyDown={onKeyDown}>
         <SplitGroup
           orientation="horizontal"
