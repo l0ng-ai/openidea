@@ -1810,11 +1810,19 @@ pub struct BackgroundImageSettings {
     /// Where the image is anchored: `center`, `top-left`, `top`, `top-right`, `left`, `right`,
     /// `bottom-left`, `bottom`, `bottom-right`.
     pub anchor: String,
+    /// `surfaces` (the editor and tool windows) | `window` (the whole window).
+    pub scope: String,
 }
 
 impl Default for BackgroundImageSettings {
     fn default() -> Self {
-        Self { path: String::new(), opacity: 15, fill: "scale".into(), anchor: "center".into() }
+        Self {
+            path: String::new(),
+            opacity: 15,
+            fill: "scale".into(),
+            anchor: "center".into(),
+            scope: "surfaces".into(),
+        }
     }
 }
 

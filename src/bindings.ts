@@ -8394,6 +8394,8 @@ export type BackgroundImageSettings = {
 	 *  `bottom-left`, `bottom`, `bottom-right`.
 	 */
 	anchor?: string,
+	/**  `surfaces` (the editor and tool windows) | `window` (the whole window). */
+	scope?: string,
 };
 
 /**  A step run before a configuration launches; a failing step aborts the launch. */
