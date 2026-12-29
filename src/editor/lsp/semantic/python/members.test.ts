@@ -1,20 +1,72 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { indentUnit } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { languages } from "@codemirror/language-data";
+import type { EditorDocContext } from "@/editor/api";
+import type { Location } from "@/platform/ipc";
+import { completedSyntaxState } from "@/test/syntax";
+import { lspDoc } from "../../lsp";
 import {
   type PythonBase,
   classBases,
   classMembers,
   enclosingClass,
   forwardedArgs,
+  implementPythonAbstractMethods,
   insertMembers,
   linearize,
   memberStubs,
   overrideChoices,
+  overridePythonMethods,
   overrideText,
+  pythonMemberIntentions,
   signatureNames,
 } from "./members";
+
+const ipc = vi.hoisted(() => ({ lspGoto: vi.fn() }));
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
+});
+const files = vi.hoisted(() => ({ readFileLines: vi.fn() }));
+vi.mock("../../files", async (orig) => ({ ...(await orig<typeof import("../../files")>()), ...files }));
+vi.mock("../../lsp", async (orig) => ({
+  ...(await orig<typeof import("../../lsp")>()),
+  lspRequest: (run: () => Promise<unknown>) => run(),
+}));
+// The chooser picks every member offered.
+vi.mock("../../memberChooser", () => ({
+  chooseMembers: async (_view: unknown, { members }: { members: Array<{ id: string }> }) => members.map((m) => m.id),
+}));
+
+const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
+const ctx: EditorDocContext = { doc: 3, path: "/p/m.py", language: "python", uiMode: "Python", readOnly: false };
+const views: EditorView[] = [];
+
+beforeEach(() => {
+  vi.resetAllMocks();
+});
+
+afterEach(() => {
+  for (const view of views.splice(0)) view.destroy();
+  vi.restoreAllMocks();
+});
+
+/** `marked` with the caret at `|`. */
+function mount(marked: string, context: EditorDocContext = ctx) {
+  const anchor = marked.indexOf("|");
+  const state = completedSyntaxState(
+    EditorState.create({
+      doc: marked.slice(0, anchor) + marked.slice(anchor + 1),
+      selection: { anchor },
+      extensions: [python, lspDoc.of(context)],
+    }),
+  );
+  const view = new EditorView({ state });
+  views.push(view);
+  return view;
+}
 
 const src = `from abc import ABC, abstractmethod
 
@@ -354,5 +406,75 @@ describe("python members around strings and comments", () => {
   it("finds a method below a line continued by mistake", () => {
     const lines = ["class A:", "    x = 1 + \\", "    def f(self): ..."];
     expect(classMembers(lines, 1).map((m) => m.name)).toEqual(["f"]);
+  });
+});
+
+describe("python member intentions cache", () => {
+  const source = `from abc import ABC, abstractmethod
+
+
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> float: ...
+
+
+class Square(Shape):
+    pass
+`;
+
+  it("materializes the document lines once per snapshot", () => {
+    const view = mount(source.replace("class Square(Shape):", "|class Square(Shape):"));
+    const calls = vi.spyOn(Object.getPrototypeOf(view.state.doc), "toJSON");
+    expect(pythonMemberIntentions(view)).toHaveLength(1);
+    expect(pythonMemberIntentions(view)).toHaveLength(1);
+    expect(calls).toHaveBeenCalledTimes(1);
+    view.dispatch({ changes: { from: 0, insert: " " } });
+    expect(pythonMemberIntentions(view)).toHaveLength(1);
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("python member actions edit safety", () => {
+  const square = "class Square(Shape):\n    pass\n";
+  const marked = `|${square}`;
+  const shapeAbstract = ["class Shape(ABC):", "    @abstractmethod", "    def area(self) -> float: ...", ""];
+  const shapePlain = ["class Shape:", "    @abstractmethod", "    def area(self) -> float: ...", ""];
+  const shapeLocation: Location = {
+    path: "/p/shape.py",
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } },
+  };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it("leaves the document alone when it is edited while abstract methods load", async () => {
+    const view = mount(marked);
+    const goto = deferred<Location[]>();
+    ipc.lspGoto.mockReturnValueOnce(goto.promise);
+    files.readFileLines.mockResolvedValueOnce(shapeAbstract);
+    const pending = implementPythonAbstractMethods(view);
+    view.dispatch({ changes: { from: 0, insert: "# edited\n" } });
+    goto.resolve([shapeLocation]);
+    expect(await pending).toBe(true);
+    expect(view.state.doc.toString()).toBe(`# edited\n${square}`);
+    expect(ipc.lspGoto).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the document alone when it is edited while overrides load", async () => {
+    const view = mount(marked);
+    const goto = deferred<Location[]>();
+    ipc.lspGoto.mockReturnValueOnce(goto.promise);
+    files.readFileLines.mockResolvedValueOnce(shapePlain);
+    const pending = overridePythonMethods(view);
+    view.dispatch({ changes: { from: 0, insert: "# edited\n" } });
+    goto.resolve([shapeLocation]);
+    expect(await pending).toBe(true);
+    expect(view.state.doc.toString()).toBe(`# edited\n${square}`);
+    expect(ipc.lspGoto).toHaveBeenCalledTimes(1);
   });
 });

@@ -41,6 +41,12 @@ If rust-analyzer is missing, OpenIDEA shows a **rust-analyzer is not installed**
 
 Crates and the Rust standard library appear under **External Libraries** in the Project view.
 
+### Features of dependencies
+
+In the `features = […]` of a dependency in `Cargo.toml`, `⌃Space` / `Ctrl+Space` lists the features the crate offers that are not in the list yet, with what each one turns on. `⌘B` / `Ctrl+B`, or `⌘`-click / `Ctrl`-click, on a feature opens the `Cargo.toml` of the crate where the feature is declared.
+
+Both work for crates from a registry or Git, path dependencies and `workspace = true`. The crate has to be downloaded: Cargo does that on the first build after you add it.
+
 ### Cargo features
 
 In a `Cargo.toml` of the project, a checkbox in the gutter beside each entry of `[features]` shows whether code is analyzed with that feature. Click it, or use **Enable feature … in code analysis** from the context actions (`⌥↵` / `Alt+Enter`), to turn the feature on or off: code behind `#[cfg(feature = "…")]` then gets completion, navigation and diagnostics, or is greyed out as inactive.

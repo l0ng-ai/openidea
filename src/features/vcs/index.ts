@@ -41,6 +41,7 @@ import {
 import { registerPerforce } from "./perforce";
 import { useStagingArea } from "./staging";
 import {
+  concludeMerge,
   controlLabel,
   controlOperation,
   inProgress,
@@ -95,7 +96,6 @@ import {
   refreshNow,
   repoName,
   repoOf,
-  selectRepo,
   useVcs,
 } from "./store";
 import { installRootSync } from "./rootSync";
@@ -103,7 +103,6 @@ import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { projectSession } from "@/platform/projectSession";
 import { openOnRemoteActions, registerOpenOnRemote } from "./openOnRemote";
 import { copyBranchNameActions } from "./copyBranchName";
 import { copyRepositoryPathActions, registerCopyRepositoryPath } from "./copyRepositoryPath";
@@ -406,7 +405,6 @@ export function activate(): () => void {
     const repo = selected && roots.includes(selected) ? selected : (roots[0] ?? null);
     const op = repo && inProgress(operations[repo] ?? null);
     resolvedNoticeRepo = op ? repo : null;
-    const session = projectSession();
     if (op && repo)
       notifications().notify({
         group: "vcs",
@@ -417,14 +415,7 @@ export function activate(): () => void {
         actions: [
           ...(resolvedConflicts.size ? [{ label: "Review Resolved Conflicts…", run: showConflictsDialog }] : []),
           op === "merge"
-            ? {
-                label: "Commit…",
-                run: async () => {
-                  if (session !== projectSession()) return;
-                  await selectRepo(repo);
-                  if (session === projectSession()) await executeAction("vcs.commit");
-                },
-              }
+            ? concludeMerge(repo)
             : { label: controlLabel(op, "continue"), run: () => void controlOperation("continue", op, repo) },
           { label: controlLabel(op, "abort"), run: () => void controlOperation("abort", op, repo) },
         ],

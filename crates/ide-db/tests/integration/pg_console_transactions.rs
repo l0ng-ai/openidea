@@ -124,6 +124,17 @@ async fn console_transactions_have_independent_commit_stop_and_release() -> IdeR
         db.finish_postgres_console_transaction(TARGET, C, false).await?;
         assert_eq!(observer.rows(rows, 10).await?, [[Some("2".into())], [Some("3".into())]], "{end}");
     }
+    // A failed statement that may change the schema has it set again, which a failed transaction refuses.
+    let ddl = "ALTER TABLE public.no_such_table ADD c int";
+    run(&db, C, "SAVEPOINT s", &cancel).await?;
+    let error = run(&db, C, ddl, &cancel).await.unwrap_err();
+    assert!(error.message.starts_with("[42P01]"), "{error:?}");
+    let error = run(&db, C, "SELECT 1", &cancel).await.unwrap_err();
+    assert!(error.message.starts_with("[25P02]"), "{error:?}");
+    run(&db, C, "ROLLBACK TO SAVEPOINT s", &cancel).await?;
+    assert_eq!(run(&db, C, "SELECT current_schema()", &cancel).await?.rows, [[Some("public".into())]]);
+    run(&db, C, ddl, &cancel).await.unwrap_err();
+    run(&db, C, "ROLLBACK", &cancel).await?;
     // The connection stays, with its temporary tables.
     run(&db, C, "CREATE TEMP TABLE kept (id int)", &cancel).await?;
     run(&db, C, "COMMIT", &cancel).await?;

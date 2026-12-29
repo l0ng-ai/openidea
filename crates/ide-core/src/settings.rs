@@ -1810,11 +1810,19 @@ pub struct BackgroundImageSettings {
     /// Where the image is anchored: `center`, `top-left`, `top`, `top-right`, `left`, `right`,
     /// `bottom-left`, `bottom`, `bottom-right`.
     pub anchor: String,
+    /// `surfaces` (the editor and tool windows) | `window` (the whole window).
+    pub scope: String,
 }
 
 impl Default for BackgroundImageSettings {
     fn default() -> Self {
-        Self { path: String::new(), opacity: 15, fill: "scale".into(), anchor: "center".into() }
+        Self {
+            path: String::new(),
+            opacity: 15,
+            fill: "scale".into(),
+            anchor: "center".into(),
+            scope: "surfaces".into(),
+        }
     }
 }
 
@@ -3063,6 +3071,9 @@ pub struct ArtifactConfig {
     pub main_class: String,
     /// Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest).
     pub include_libraries: Vec<String>,
+    /// Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extract_libraries: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -3892,14 +3903,25 @@ mod tests {
             output_directory: "out/artifacts/backend_war_exploded".into(),
             main_class: String::new(),
             include_libraries: vec!["custom-lib".into()],
+            extract_libraries: false,
         });
 
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["languages"]["java"]["languageLevel"], "21");
         assert_eq!(value["projectStructure"]["compilerOutput"], "out/production");
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
+        assert!(value["projectStructure"]["artifacts"][0].get("extractLibraries").is_none());
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+
+        // Old artifact JSON without `extractLibraries` defaults to false; true round-trips.
+        let legacy: ArtifactConfig =
+            serde_json::from_str(r#"{"name":"app","kind":"jar","module":".","includeLibraries":["deps"]}"#).unwrap();
+        assert!(!legacy.extract_libraries);
+        let fat = ArtifactConfig { extract_libraries: true, ..legacy };
+        let fat_val = serde_json::to_value(&fat).unwrap();
+        assert_eq!(fat_val["extractLibraries"], true);
+        assert_eq!(serde_json::from_value::<ArtifactConfig>(fat_val).unwrap(), fat);
     }
 
     #[test]

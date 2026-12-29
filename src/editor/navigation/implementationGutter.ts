@@ -313,6 +313,8 @@ export interface MarkerCache {
   unsupportedGotos: Set<GotoKind>;
   /** A request was withdrawn or failed: a save or a focus runs the pass again. */
   incomplete?: boolean;
+  /** The last inheritors lookup `fillSharedMarkers` queued; never rejects. */
+  filling?: Promise<void>;
 }
 
 export const emptyCache = (): MarkerCache => ({
@@ -572,6 +574,34 @@ export async function fillMarkers(
       entry(c).supers = rustSupersMarker(c, targets, files, required);
     }),
   );
+}
+
+const INHERITORS: ReadonlySet<MarkerGroup> = new Set<MarkerGroup>(["inheritors"]);
+const SUPERS: ReadonlySet<MarkerGroup> = new Set<MarkerGroup>(["supers"]);
+
+/**
+ * `fillMarkers` for the passes that share a document's `cache` (the gutter's and the implementations
+ * lens's): their inheritors lookups take turns, batch by batch, and each asks only what the ones before
+ * left missing (all of it when they were cancelled or failed). Super methods keep nobody waiting.
+ */
+export async function fillSharedMarkers(
+  path: string,
+  candidates: readonly MarkerCandidate[],
+  groups: ReadonlySet<MarkerGroup>,
+  deps: MarkerDeps,
+  cache: MarkerCache,
+): Promise<void> {
+  if (groups.has("inheritors")) {
+    const previous = cache.filling;
+    const lookup = (async () => {
+      await previous;
+      if (deps.wanted?.() !== false) await fillMarkers(path, candidates, INHERITORS, deps, cache);
+    })();
+    cache.filling = lookup.catch(() => {});
+    await lookup;
+    if (deps.wanted?.() === false) return;
+  }
+  if (groups.has("supers")) await fillMarkers(path, candidates, SUPERS, deps, cache);
 }
 
 /** Whether one of the trait methods at `targets` is required (declared without a body), by its trait file's outline. */
@@ -1012,7 +1042,7 @@ class MarkersPlugin {
       // Other documents' markers may depend on this one.
       changes++;
       const ctx = docOf(u.view);
-      if (ctx?.language === "python") invalidatePythonImports(ctx.path);
+      if (ctx?.language === "python") invalidatePythonImports(ctx.path, u.startState.doc, u.state.doc);
       // A running pass stops before its next request instead of waiting for the debounce.
       this.generation++;
       this.cancelRequest();
@@ -1072,7 +1102,7 @@ class MarkersPlugin {
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
-        await fillMarkers(
+        await fillSharedMarkers(
           ctx.path,
           batch,
           groups,

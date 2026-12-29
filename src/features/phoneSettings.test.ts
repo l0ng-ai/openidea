@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { getAction } from "@/platform/actions";
+import { getAction, useActions } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { useSettingsPages } from "@/workbench/contributions";
 import { activatePhoneFeatures } from "./phone";
@@ -17,7 +17,14 @@ it("registers phone settings before More without starting their tool windows or 
     phone.start("todo");
     expect(getAction("todo.refresh")).toBeDefined();
     expect(getAction("tools.install")).toBeUndefined();
-    phone.start();
+    let notifications = 0;
+    const stop = useActions.subscribe(() => notifications++);
+    try {
+      phone.start();
+    } finally {
+      stop();
+    }
+    expect(notifications).toBe(1);
     expect(getAction("tools.install")).toBeDefined();
 
     expect([...pages().keys()].filter((id) => !initial.has(id))).toEqual([]);

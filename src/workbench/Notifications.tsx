@@ -10,15 +10,15 @@ import {
   dismissBalloon,
   markAllNotificationsRead,
   removeNotification,
+  setBalloonListOpen,
   suppressKey,
   suppressKeyInProject,
   useNotifications,
+  visibleBalloons,
   type IdeNotification,
 } from "./notificationStore";
 import { useEffectiveVisible, useToolWindows } from "./toolwindows/visible";
 import styles from "./Notifications.module.css";
-
-const MAX_BALLOONS = 3;
 
 function timeLabel(t: number) {
   const d = new Date(t);
@@ -116,10 +116,11 @@ function Balloon({ n }: { n: IdeNotification }) {
 export function Balloons() {
   const items = useNotifications((s) => s.items);
   const listOpen = useListVisible();
-  const balloons = items
-    .filter((n) => n.balloon && (!listOpen || !n.logged))
-    .slice(0, MAX_BALLOONS)
-    .reverse();
+  useEffect(() => {
+    setBalloonListOpen(listOpen);
+    return () => setBalloonListOpen(false);
+  }, [listOpen]);
+  const balloons = visibleBalloons(items, listOpen).reverse();
   if (!balloons.length) return null;
   return (
     <div className={styles.stack} aria-live="polite">

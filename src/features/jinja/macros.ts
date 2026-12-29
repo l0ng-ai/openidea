@@ -4,24 +4,12 @@
  * and going to the definition of an imported macro from `alias.macro` or a bare macro name.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import { editorsFor, type EditorDocContext, type NavigationMatch } from "@/editor/api";
 import { isTemplateSource, resolveTemplate, templateFiles } from "@/editor/templateResolution";
 import { call, commands } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
-
-interface JinjaToken {
-  /** Offset of `{%` or `{{`. */
-  start: number;
-  /** The text between the delimiters. */
-  contentStart: number;
-  contentEnd: number;
-}
-
-interface JinjaScan {
-  tags: JinjaToken[];
-  expressions: JinjaToken[];
-}
+import { docScan, inString, scanJinja, type JinjaScan, type JinjaToken } from "./scan";
 
 interface ModuleImport {
   alias: string;
@@ -65,87 +53,11 @@ interface MacroDefinition {
   col: number;
 }
 
-const RAW_OPEN = /^\s*[-+]?\s*raw\s*[-+]?\s*$/;
 const IMPORT_TAG = /^\s*[-+]?\s*import\s+(['"])([^'"\r\n]*)\1\s+as\s+([A-Za-z_]\w*)/;
 const FROM_TAG = /^\s*[-+]?\s*from\s+(['"])([^'"\r\n]*)\1\s+import\b([\s\S]*)$/;
 const STATEMENT_TAG = /^\s*[-+]?\s*(?:import|from)\b/;
 
 const isJinjaTemplate = (language: string) => isTemplateSource(language) && language !== "python";
-
-function nextDelimiter(text: string, from: number): number {
-  let best = -1;
-  for (const open of ["{{", "{%", "{#"]) {
-    const at = text.indexOf(open, from);
-    if (at >= 0 && (best < 0 || at < best)) best = at;
-  }
-  return best;
-}
-
-/** Offset of `close` from `from`, skipping quoted strings; -1 when unclosed. */
-function closeOf(text: string, from: number, close: string): number {
-  let quote: string | null = null;
-  for (let i = from; i < text.length; i++) {
-    const c = text[i]!;
-    if (quote) {
-      if (c === "\\") i++;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (text.startsWith(close, i)) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/** Whether a Jinja string literal is open between `from` and `at`. */
-function inString(text: string, from: number, at: number): boolean {
-  let quote: string | null = null;
-  for (let i = from; i < at; i++) {
-    const c = text[i]!;
-    if (quote) {
-      if (c === "\\") i++;
-      else if (c === quote) quote = null;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    }
-  }
-  return quote !== null;
-}
-
-/** The `{% %}` tags and `{{ }}` expressions of a template, skipping comments and `{% raw %}` blocks. */
-function scanJinja(text: string): JinjaScan {
-  const tags: JinjaToken[] = [];
-  const expressions: JinjaToken[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const at = nextDelimiter(text, i);
-    if (at < 0) break;
-    const open = text.slice(at, at + 2);
-    if (open === "{#") {
-      const close = text.indexOf("#}", at + 2);
-      i = close < 0 ? text.length : close + 2;
-      continue;
-    }
-    const close = closeOf(text, at + 2, open === "{{" ? "}}" : "%}");
-    const contentEnd = close < 0 ? text.length : close;
-    if (open === "{{") {
-      expressions.push({ start: at, contentStart: at + 2, contentEnd });
-      i = close < 0 ? text.length : close + 2;
-      continue;
-    }
-    if (RAW_OPEN.test(text.slice(at + 2, contentEnd))) {
-      const endRaw = /\{%[-+]?\s*endraw\s*[-+]?%\}/g;
-      endRaw.lastIndex = close < 0 ? text.length : close + 2;
-      const match = endRaw.exec(text);
-      i = match ? match.index + match[0].length : text.length;
-      continue;
-    }
-    tags.push({ start: at, contentStart: at + 2, contentEnd });
-    i = close < 0 ? text.length : close + 2;
-  }
-  return { tags, expressions };
-}
 
 /** The imported macros of a `from` tag after its `import` keyword, with `as` aliases resolved. */
 function fromItems(rest: string): Array<{ macro: string; local: string }> {
@@ -189,6 +101,29 @@ function readImports(text: string, scan: JinjaScan): JinjaImports {
       imports.macros.push({ local: item.local, macro: item.macro, template: from[2]!, start: token.start });
   }
   return imports;
+}
+
+interface DocImports {
+  text: string;
+  scan: JinjaScan;
+  imports: JinjaImports;
+}
+
+/**
+ * Per-document scan and imports, keyed by the immutable CodeMirror `Text`: a new document after
+ * every edit, so entries never go stale and old ones are collected with their document. It
+ * shares the document scan with the variable completion source and parses the imports once.
+ */
+const importsByDoc = new WeakMap<Text, DocImports>();
+
+function docImports(doc: Text): DocImports {
+  let cached = importsByDoc.get(doc);
+  if (!cached) {
+    const { text, scan } = docScan(doc);
+    cached = { text, scan, imports: readImports(text, scan) };
+    importsByDoc.set(doc, cached);
+  }
+  return cached;
 }
 
 /** The last binding before `offset`, else the last one in the document. */
@@ -278,36 +213,119 @@ function macroDefinitions(text: string): MacroDefinition[] {
   return out;
 }
 
-async function readTemplateTexts(paths: readonly string[]): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  const disk: string[] = [];
-  for (const path of new Set(paths)) {
-    const open = editorsFor(path)[0];
-    if (open) out.set(path, open.view.state.doc.toString());
-    else disk.push(path);
+interface ParsedMacros {
+  definitions: MacroDefinition[];
+  /** Sorted unique macro names. */
+  names: string[];
+}
+
+/** Parsed templates by their text, least recently used first. */
+const macroCache = new Map<string, ParsedMacros>();
+const MACRO_CACHE_SIZE = 32;
+
+/**
+ * A template's macro definitions and names, parsed from its text and cached by that text. An
+ * edited template has different text and so a new entry; stale entries age out of the bounded
+ * cache without invalidation.
+ */
+function parseMacros(text: string): ParsedMacros {
+  const cached = macroCache.get(text);
+  if (cached) {
+    // Move it to the most recently used end.
+    macroCache.delete(text);
+    macroCache.set(text, cached);
+    return cached;
   }
-  if (!disk.length) return out;
+  const definitions = macroDefinitions(text);
+  const parsed: ParsedMacros = {
+    definitions,
+    names: [...new Set(definitions.map((definition) => definition.name))].sort(),
+  };
+  if (macroCache.size >= MACRO_CACHE_SIZE) macroCache.delete(macroCache.keys().next().value!);
+  macroCache.set(text, parsed);
+  return parsed;
+}
+
+/** Template texts read from disk by path, least recently used first. */
+const diskTexts = new Map<string, string>();
+const DISK_TEXTS_SIZE = 64;
+/** Counts the clears: a read started before one may hold the text from before the change. */
+let diskGeneration = 0;
+
+function cachedDiskText(path: string): string | undefined {
+  const text = diskTexts.get(path);
+  if (text === undefined) return undefined;
+  // Move it to the most recently used end.
+  diskTexts.delete(path);
+  diskTexts.set(path, text);
+  return text;
+}
+
+function rememberDiskText(path: string, text: string): void {
+  diskTexts.delete(path);
+  if (diskTexts.size >= DISK_TEXTS_SIZE) diskTexts.delete(diskTexts.keys().next().value!);
+  diskTexts.set(path, text);
+}
+
+/** Drops the cached disk template texts and parsed macros. */
+export function forgetMacroCache(): void {
+  diskGeneration++;
+  diskTexts.clear();
+  macroCache.clear();
+}
+
+/** Exported for tests: the number of cached parsed templates and disk template texts. */
+export function macroCacheSizes(): { parsed: number; diskTexts: number } {
+  return { parsed: macroCache.size, diskTexts: diskTexts.size };
+}
+
+async function readDiskTexts(paths: readonly string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
   const batch = await Promise.resolve()
-    .then(() => call(commands.fsReadTexts(disk)))
+    .then(() => call(commands.fsReadTexts([...paths])))
     .catch(() => null);
   if (Array.isArray(batch)) {
-    disk.forEach((path, i) => {
+    paths.forEach((path, i) => {
       const text = batch[i];
       if (typeof text === "string") out.set(path, text);
     });
     return out;
   }
   const single = await Promise.all(
-    disk.map((path) =>
+    paths.map((path) =>
       Promise.resolve()
         .then(() => call(commands.fsReadText(path)))
         .catch(() => null),
     ),
   );
-  disk.forEach((path, i) => {
+  paths.forEach((path, i) => {
     const text = single[i];
     if (typeof text === "string") out.set(path, text);
   });
+  return out;
+}
+
+async function readTemplateTexts(paths: readonly string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const disk: string[] = [];
+  for (const path of new Set(paths)) {
+    const open = editorsFor(path)[0];
+    if (open) {
+      // The open editor's document always wins over the disk cache, so unsaved edits show at once.
+      out.set(path, docScan(open.view.state.doc).text);
+      continue;
+    }
+    const cached = cachedDiskText(path);
+    if (cached !== undefined) out.set(path, cached);
+    else disk.push(path);
+  }
+  if (!disk.length) return out;
+  const generation = diskGeneration;
+  const read = await readDiskTexts(disk);
+  for (const [path, text] of read) {
+    if (generation === diskGeneration) rememberDiskText(path, text);
+    out.set(path, text);
+  }
   return out;
 }
 
@@ -317,16 +335,14 @@ async function macroNames(template: string, from: string): Promise<string[]> {
   if (!targets.length) return [];
   const texts = await readTemplateTexts(targets);
   const names = new Set<string>();
-  for (const text of texts.values()) for (const definition of macroDefinitions(text)) names.add(definition.name);
+  for (const text of texts.values()) for (const name of parseMacros(text).names) names.add(name);
   return [...names].sort();
 }
 
 /** Completion source for the macros of the templates imported in a Jinja2 template. */
 export function macroCompletion(path: string) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-    const text = ctx.state.doc.toString();
-    const scan = scanJinja(text);
-    const imports = readImports(text, scan);
+    const { text, scan, imports } = docImports(ctx.state.doc);
     const request = fromImportRequest(text, ctx.pos, scan) ?? aliasMemberRequest(text, ctx.pos, scan, imports);
     if (!request) return null;
     const names = await macroNames(request.template, path);
@@ -396,12 +412,11 @@ function macroReferenceAt(text: string, offset: number, scan: JinjaScan, imports
 export async function macroNavigation(
   language: string,
   path: string,
-  text: string,
+  doc: Text,
   offset: number,
 ): Promise<NavigationMatch | null> {
   if (!isJinjaTemplate(language)) return null;
-  const scan = scanJinja(text);
-  const imports = readImports(text, scan);
+  const { text, scan, imports } = docImports(doc);
   const ref = macroReferenceAt(text, offset, scan, imports);
   if (!ref) return null;
   const files = await templateFiles();
@@ -412,7 +427,7 @@ export async function macroNavigation(
   for (const target of targets) {
     const content = texts.get(target);
     if (content === undefined) continue;
-    for (const definition of macroDefinitions(content)) {
+    for (const definition of parseMacros(content).definitions) {
       if (definition.name !== ref.macro) continue;
       matches.push({
         path: target,

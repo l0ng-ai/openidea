@@ -97,8 +97,8 @@ export function pythonTestDefaults(
   const target = existing ?? path;
   const dir = dirname(target);
   return {
-    // dirname("C:/test.py") is a bare drive, which validation rejects: keep its root slash.
-    directory: /^[A-Za-z]:$/.test(dir) ? `${dir}/` : dir,
+    // Drive-root directories need a trailing slash; native `C:\` is stored as `C:/`.
+    directory: ipcPath(/^[A-Za-z]:$/.test(dir) ? `${dir}/` : dir),
     fileName: basename(target),
     className: pythonTestClassName(subjectPath),
     framework: implicitPythonRunner(existing ? (existingText ?? "") : ""),

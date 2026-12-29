@@ -39,6 +39,9 @@ import type { MenuItem } from "@/ui/Menu";
 
 const KEY = "debug.hotswap";
 const JAVA_ANALYZER = "java-analyzer";
+/** Above this many changed classes a redefine request outlasts the adapter's two-minute timeout;
+ * a change that large is treated as a structural change and reloads the application instead. */
+const MAX_HOT_SWAP_CLASSES = 200;
 const JAVA_BUILD_SYSTEMS = new Set(["maven", "gradle", "javac"]);
 /** Our own builds and reloads (and the saves they make) are not worth a prompt. */
 let quietUntil = 0;
@@ -232,12 +235,16 @@ interface ReloadOptions {
   outputDirs?: string[];
   /** Only an explicit update can reload the webapp if the VM rejects a schema change. */
   onStructuralChange?: () => Promise<void>;
+  /** Update Application already applied the module's classes and resources: with no classes to
+   * redefine, report "Application updated" (`"notify"`) or stay quiet (`"silent"`) instead of
+   * "Loaded classes are up to date. Nothing to reload." */
+  updated?: "notify" | "silent";
 }
 
 /** Compiles (unless `build` is false) and reloads changed classes into Java debug sessions. */
 export async function reloadChangedClasses(
   build = true,
-  { configId, allowBuildErrors, built, classFiles, outputDirs, onStructuralChange }: ReloadOptions = {},
+  { configId, allowBuildErrors, built, classFiles, outputDirs, onStructuralChange, updated }: ReloadOptions = {},
 ): Promise<void> {
   if (reloading) return;
   let sessions = hotSwapSessions().filter((s) => !configId || s.runConfig?.id === configId);
@@ -269,6 +276,37 @@ export async function reloadChangedClasses(
   /** The class files the build wrote: reloaded as they are, instead of scanning the outputs. */
   const sessionFiles = new Map<DebugSessionId, string[]>();
   try {
+    if (built && classFiles && classFiles.length > MAX_HOT_SWAP_CLASSES) {
+      if (onStructuralChange) {
+        try {
+          await onStructuralChange();
+          for (const s of sessions) unapplied.delete(s.id);
+          notifications().notify({
+            group: "run",
+            level: "info",
+            key: KEY,
+            title: "Tomcat application reload requested",
+          });
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            key: KEY,
+            title: "Hot Swap failed",
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+        return;
+      }
+      notifications().notify({
+        group: "run",
+        level: "warning",
+        key: KEY,
+        title: "Too many classes changed for Hot Swap",
+        body: tx`${classFiles.length} classes changed. Restart the application to apply them.`,
+      });
+      return;
+    }
     if (build) {
       // A reload of every session saves and compiles pending saves itself; a scoped reload
       // (one configuration's update) leaves them for their own prompt.
@@ -496,6 +534,13 @@ export async function reloadChangedClasses(
       } catch (e) {
         errors.push(e instanceof Error ? e.message : String(e));
       }
+    }
+    if (changed.size === 0 && errors.length === 0 && updated) {
+      // Only resources changed: the update already applied them, so the classes being current
+      // is not a "nothing to reload" outcome.
+      if (updated === "notify")
+        notifications().notify({ group: "run", level: "info", key: KEY, title: "Application updated" });
+      return;
     }
     const affected = obsolete.flatMap((id) => useDebug.getState().sessions[id] ?? []);
     const m = hotSwapMessage(

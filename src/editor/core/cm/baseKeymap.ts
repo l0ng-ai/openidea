@@ -4,6 +4,7 @@
  * ⌘/Ctrl+Enter is Split Line, Ctrl+M / ⌃L Scroll to Center, Ctrl+[ / ] code
  * block navigation, ⌥⌘↑↓ / Ctrl+Alt+↑↓ Previous / Next Occurrence.
  * Line up / down (with ⇧ too) keep the caret's visible column (`verticalMotion`).
+ * Enter keeps the indent of a line that has nothing else (`newline`).
  * With sticky selection on, a caret move runs its ⇧ variant.
  */
 import { EditorState, Prec, type Extension } from "@codemirror/state";
@@ -18,6 +19,7 @@ import {
   indentLess,
   indentMore,
   insertBlankLine,
+  insertNewlineAndIndent,
   redo,
   selectLine,
   selectLineDown as cmSelectLineDown,
@@ -27,6 +29,7 @@ import {
 } from "@codemirror/commands";
 import { isEditorActionKey } from "@/platform/keymap";
 import { guessOs } from "@/platform/osInfo";
+import { newlineAndIndent } from "./newline";
 import { stickyMove } from "./stickySelection";
 import { cursorLineDown, cursorLineUp, selectLineDown, selectLineUp } from "./verticalMotion";
 
@@ -40,16 +43,17 @@ const DROPPED = new Set<unknown>([
   indentMore, // Mod-]
 ]);
 
-const VERTICAL = new Map<Command | undefined, Command>([
+const REPLACED = new Map<Command | undefined, Command>([
+  [insertNewlineAndIndent, newlineAndIndent],
   [cmCursorLineUp, cursorLineUp],
   [cmCursorLineDown, cursorLineDown],
   [cmSelectLineUp, selectLineUp],
   [cmSelectLineDown, selectLineDown],
 ]);
 
-const vertical = (b: KeyBinding): KeyBinding =>
-  VERTICAL.has(b.run) || VERTICAL.has(b.shift)
-    ? { ...b, run: VERTICAL.get(b.run) ?? b.run, shift: VERTICAL.get(b.shift) ?? b.shift }
+const replaced = (b: KeyBinding): KeyBinding =>
+  REPLACED.has(b.run) || REPLACED.has(b.shift)
+    ? { ...b, run: REPLACED.get(b.run) ?? b.run, shift: REPLACED.get(b.shift) ?? b.shift }
     : b;
 
 const standardHistoryKeys: readonly KeyBinding[] = [
@@ -98,7 +102,7 @@ export const editorHistoryKeymap = editorHistoryBindings(undo, redo);
 export const editorBaseKeymap: readonly KeyBinding[] = [
   ...defaultKeymap
     .filter((b) => !DROPPED.has(b.run))
-    .map(vertical)
+    .map(replaced)
     .map(stickyMove),
   ...editorHistoryKeymap,
 ];

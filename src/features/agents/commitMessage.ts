@@ -22,6 +22,7 @@ import {
   type CommitMessageTarget,
   type NotificationService,
 } from "@/workbench/contributions";
+import { removeTask, upsertTask } from "@/workbench/tasks";
 import { REGISTRY_PAGE, isBusy } from "./model";
 import { modeIcon, modeOption } from "./composerModel";
 import {
@@ -306,14 +307,20 @@ function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "key" | "g
 
 let running = false;
 
+function progress(message: string) {
+  upsertTask({ id: NOTIFICATION_KEY, title: tx("Generating commit message"), message, fraction: null, done: false });
+}
+
 /** Asks the agent for the message of the commit being prepared and puts it in the commit field. */
 export async function generateCommitMessage(target?: CommitMessageTarget): Promise<void> {
   if (running) return;
   running = true;
   try {
+    progress(tx("Reading included changes"));
     await generate(target ?? maybeCommitService());
   } finally {
     running = false;
+    removeTask(NOTIFICATION_KEY);
   }
 }
 
@@ -399,6 +406,7 @@ async function generate(service: CommitMessageTarget | undefined): Promise<void>
     commit.agentInstructions,
   );
   try {
+    progress(tx("Waiting for a reply"));
     const reply = agent ? await askAgent(agent, prompt) : await askProvider(provider!, commit.agentModel, prompt);
     const message = commitMessageOf(reply);
     if (!message) throw new Error(tx("The agent did not reply with a commit message"));
@@ -409,6 +417,7 @@ async function generate(service: CommitMessageTarget | undefined): Promise<void>
       const now = await service.changes().catch(() => null);
       return now && now.patch === changes.patch ? now.revision : null;
     };
+    progress(tx("Checking for edits to the commit"));
     const at = await unchanged();
     if (at === null || !service.setMessage(at, message)) {
       notify({
