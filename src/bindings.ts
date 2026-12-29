@@ -744,6 +744,21 @@ export const commands = {
 	 *  has ended or can't be cancelled.
 	 */
 	cancelTask: (id: TaskId) => __TAURI_INVOKE<boolean>("cancel_task", { id }),
+	/**
+	 *  The features offered to the `features = […]` string at UTF-16 `offset` of a `Cargo.toml`, read
+	 *  from the dependency's downloaded sources; `None` elsewhere, or when it isn't downloaded.
+	 */
+	cargoDependencyFeatures: (doc: DocId, offset: number, request: RequestId) => typedError<{
+	package: string,
+	/**  UTF-16 offsets of the string's contents (quotes excluded). */
+	from: number,
+	to: number,
+	/**  The other features the array lists. */
+	listed: string[],
+	/**  The dependency's own manifest, which `features` have their ranges in. */
+	manifest: IpcPath,
+	features: CargoPackageFeature[],
+} | null, IdeError>(__TAURI_INVOKE("cargo_dependency_features", { doc, offset, request })),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
@@ -9017,6 +9032,28 @@ export type CaretMoved = {
 	col: number,
 	/**  The caret came to rest at this position; plugins may load what a hover needs. */
 	settled?: boolean,
+};
+
+/**  The feature string at a position of a `Cargo.toml` and what its dependency offers. */
+export type CargoDependencyFeatures = {
+	package: string,
+	/**  UTF-16 offsets of the string's contents (quotes excluded). */
+	from: number,
+	to: number,
+	/**  The other features the array lists. */
+	listed: string[],
+	/**  The dependency's own manifest, which `features` have their ranges in. */
+	manifest: IpcPath,
+	features: CargoPackageFeature[],
+};
+
+/**  A feature a package offers its dependents. */
+export type CargoPackageFeature = {
+	name: string,
+	/**  The features and dependencies it turns on. */
+	enables: string[],
+	/**  Its key in the package's manifest; the dependency's, for an optional dependency's feature. */
+	range: Range,
 };
 
 export type CargoTarget = {
