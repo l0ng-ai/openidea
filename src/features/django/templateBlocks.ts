@@ -126,12 +126,18 @@ interface CachedBase {
   text: string;
   info: ParsedTemplate;
 }
-/** Base templates read before, keyed by path; reused while their text is unchanged. */
+/** Base templates parsed before, keyed by path; reused while their text is unchanged. */
 const bases = new Map<string, CachedBase>();
+/** Texts read from disk, by path; never the unsaved text of an open editor. */
+const diskTexts = new Map<string, string>();
+/** Counts the clears: a read started before one may hold the text from before the change. */
+let diskGeneration = 0;
 
 /** Drops the cached base templates; called when template files change on disk. */
 export function forgetTemplateBlocks() {
+  diskGeneration++;
   bases.clear();
+  diskTexts.clear();
 }
 
 function parsedBase(path: string, text: string): ParsedTemplate {
@@ -151,26 +157,28 @@ async function readTemplateTexts(paths: readonly string[]): Promise<Map<string, 
       out.set(path, open.view.state.doc.toString());
       continue;
     }
-    const cached = bases.get(path);
-    if (cached) {
-      out.set(path, cached.text);
-      continue;
-    }
-    disk.push(path);
+    const cached = diskTexts.get(path);
+    if (cached === undefined) disk.push(path);
+    else out.set(path, cached);
   }
   if (!disk.length) return out;
+  const generation = diskGeneration;
+  const read = (path: string, text: string) => {
+    out.set(path, text);
+    if (generation === diskGeneration) diskTexts.set(path, text);
+  };
   const batch = await call(commands.fsReadTexts(disk)).catch(() => null);
   if (Array.isArray(batch)) {
     disk.forEach((path, i) => {
       const text = batch[i];
-      if (typeof text === "string") out.set(path, text);
+      if (typeof text === "string") read(path, text);
     });
     return out;
   }
   const single = await Promise.all(disk.map((path) => call(commands.fsReadText(path)).catch(() => null)));
   disk.forEach((path, i) => {
     const text = single[i];
-    if (typeof text === "string") out.set(path, text);
+    if (typeof text === "string") read(path, text);
   });
   return out;
 }

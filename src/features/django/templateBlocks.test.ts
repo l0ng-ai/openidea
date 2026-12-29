@@ -214,6 +214,32 @@ describe("Django template block names", () => {
     expect(state.fsReadTexts).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the disk text of a base template closed without saving", async () => {
+    const marked = '{% extends "base.html" %}\n{% block | %}';
+    state.editorsFor.mockImplementation((path: string) =>
+      path === BASE_PATH ? [{ view: { state: { doc: { toString: () => "{% block unsaved %}{% endblock %}" } } } }] : [],
+    );
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["unsaved"]);
+    state.editorsFor.mockReturnValue([]);
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["content", "sidebar", "title"]);
+  });
+
+  it("does not cache a text whose read was overtaken by a change", async () => {
+    const marked = '{% extends "base.html" %}\n{% block | %}';
+    let release = () => {};
+    state.fsReadTexts.mockImplementationOnce((paths: string[]) => {
+      const answer = ok(paths.map((path) => state.files[path] ?? null));
+      return new Promise((resolve) => (release = () => resolve(answer)));
+    });
+    const pending = complete(marked);
+    await vi.waitFor(() => expect(state.fsReadTexts).toHaveBeenCalledTimes(1));
+    state.files[BASE_PATH] = "{% block header %}{% endblock %}";
+    forgetTemplateBlocks();
+    release();
+    await pending;
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["header"]);
+  });
+
   it("skips copying the document when the caret line has no tag", async () => {
     const spy = vi.spyOn(Text.prototype, "toString");
     const result = await complete('{% extends "base.html" %}\n<p>hel|lo</p>');
