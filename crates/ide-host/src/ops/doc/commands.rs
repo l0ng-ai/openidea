@@ -144,11 +144,11 @@ pub async fn doc_set_line_ending(host: &Host, window: &str, doc: DocId, line_end
 /// Outline of an open Python document from its syntax tree at the current version; `None` for
 /// a large document, whose outline stays on the language-server path.
 fn open_python_outline(project: &Project, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
-    let snap = project.documents.text_snapshot(doc)?;
-    if snap.large {
+    let view = project.documents.text_view(doc)?;
+    if view.large {
         return Ok(None);
     }
-    Ok(Some(Arc::unwrap_or_clone(project.syntax.outline(doc, &python_language(), snap.version, &snap.text))))
+    Ok(Some(Arc::unwrap_or_clone(project.syntax.outline(doc, &python_language(), view.version, view.text.as_str()))))
 }
 
 /// Structure view: an open Python document answers directly from its syntax tree unless it is
@@ -181,16 +181,16 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
     };
     let lsp = lsp.filter(|v| !v.is_empty());
     blocking(move || {
-        let snap = match project.documents.text_snapshot(doc) {
-            Ok(snap) => snap,
+        let view = match project.documents.text_view(doc) {
+            Ok(view) => view,
             Err(e) => return lsp.ok_or(e),
         };
-        let syntax = || project.syntax.outline(doc, &snap.language, snap.version, &snap.text);
+        let syntax = || project.syntax.outline(doc, &view.language, view.version, view.text.as_str());
         Ok(match lsp {
             // Server symbols carry no visibility, nor a kind for type aliases; borrow them from
             // the syntax tree.
             Some(mut items) => {
-                if !snap.large {
+                if !view.large {
                     let syntax = syntax();
                     ide_language::merge_visibility(&mut items, &syntax);
                     ide_language::merge_kinds(&mut items, &syntax);
@@ -199,7 +199,7 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
                 }
                 items
             }
-            None if snap.large && !matches!(snap.language.as_str(), "markdown" | "mdx") => Vec::new(),
+            None if view.large && !matches!(view.language.as_str(), "markdown" | "mdx") => Vec::new(),
             None => Arc::unwrap_or_clone(syntax()),
         })
     })
@@ -217,17 +217,18 @@ pub async fn doc_flutter_outline(host: &Host, window: &str, doc: DocId) -> IdeRe
 pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<FoldRange>> {
     let project = host.project(window)?;
     blocking(move || {
-        let snap = project.documents.text_snapshot(doc)?;
-        if snap.large {
+        let view = project.documents.text_view(doc)?;
+        if view.large {
             return Ok(Vec::new());
         }
-        let mut folds = Arc::unwrap_or_clone(project.syntax.folding(doc, &snap.language, snap.version, &snap.text));
+        let mut folds =
+            Arc::unwrap_or_clone(project.syntax.folding(doc, &view.language, view.version, view.text.as_str()));
         if let Some(plugins) = crate::plugins::editor_providers_for(crate::plugins::ProviderKind::Folding) {
             let d = ide_plugin::ProviderDocument {
                 path: project.documents.identity(doc)?.0,
-                language: snap.language.0,
-                version: u64::from(snap.version),
-                text: snap.text,
+                language: view.language.0,
+                version: u64::from(view.version),
+                text: view.text.as_str().to_owned(),
             };
             folds.extend(plugins.language_folding(&d).into_iter().map(|f| FoldRange {
                 start_line: f.start_line,
@@ -252,11 +253,11 @@ pub async fn doc_folding(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
 pub async fn doc_script_ranges(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<u32>> {
     let project = host.project(window)?;
     blocking(move || {
-        let snap = project.documents.text_snapshot(doc)?;
-        if snap.large {
+        let view = project.documents.text_view(doc)?;
+        if view.large {
             return Ok(Vec::new());
         }
-        Ok(project.syntax.script_ranges(doc, &snap.language, snap.version, &snap.text))
+        Ok(project.syntax.script_ranges(doc, &view.language, view.version, view.text.as_str()))
     })
     .await
 }
@@ -267,11 +268,11 @@ pub async fn doc_script_ranges(host: &Host, window: &str, doc: DocId) -> IdeResu
 pub async fn doc_highlights(host: &Host, window: &str, doc: DocId) -> IdeResult<SyntaxHighlights> {
     let project = host.project(window)?;
     blocking(move || {
-        let snap = project.documents.text_snapshot(doc)?;
-        if snap.large {
+        let view = project.documents.text_view(doc)?;
+        if view.large {
             return Ok(SyntaxHighlights::default());
         }
-        Ok(project.syntax.highlights(doc, &snap.language, snap.version, &snap.text))
+        Ok(project.syntax.highlights(doc, &view.language, view.version, view.text.as_str()))
     })
     .await
 }
@@ -334,9 +335,9 @@ pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResul
             &PYTHON_FACTS,
             || project.documents.version(doc),
             || {
-                let snap = project.documents.text_snapshot(doc)?;
-                let facts = project.syntax.python_facts(doc, &snap.language, snap.version, &snap.text);
-                Ok((snap.version, facts))
+                let view = project.documents.text_view(doc)?;
+                let facts = project.syntax.python_facts(doc, &view.language, view.version, view.text.as_str());
+                Ok((view.version, facts))
             },
         )
     })
@@ -945,6 +946,14 @@ mod tests {
         assert_eq!(title.kind, ide_core::SymbolKind::Field);
         assert_eq!(title.selection_range.start, ide_core::Pos::new(2, 13));
         assert_eq!(title.selection_range.end, ide_core::Pos::new(2, 18));
+        assert!(!server.requests.lock().unwrap().iter().any(|method| method == "textDocument/documentSymbol"));
+
+        // An edit refreshes the outline from the new version's text.
+        let edit =
+            ChangeSet { changes: vec![TextChange { from: 0, to: 0, insert: "def added():\n    pass\n\n".into() }] };
+        project.documents.edit(info.id, info.version, edit).unwrap();
+        let outline = doc_outline(&host, "main", info.id).await.unwrap();
+        assert_eq!(outline.first().map(|item| item.name.as_str()), Some("added"));
         assert!(!server.requests.lock().unwrap().iter().any(|method| method == "textDocument/documentSymbol"));
 
         // A non-Python open document still asks the language server for its symbols.
