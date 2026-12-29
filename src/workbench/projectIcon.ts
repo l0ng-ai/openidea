@@ -4,12 +4,17 @@
  * Read from `.openidea/` (Change Project Icon… writes there) and then from IntelliJ's `.idea/`,
  * `icon_dark.*` first in a dark theme; SVG before PNG. A remote project's
  * files are read and written over the connection of the window it is open in, and read over the phone
- * app's connections; everywhere else it shows the icon it had when last read.
+ * app's connections; everywhere else it shows the icon it had when last read. On Windows a WSL
+ * project's icon can be changed there too, through the distribution's share.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { toBase64 } from "@/platform/base64";
 import { readDesktopFile, writeDesktopBase64 } from "@/platform/desktopFiles";
+import { commandsRunElsewhere } from "@/platform/choosePath";
+import { fileManagerPath } from "@/platform/fileManager";
 import { hostSupports } from "@/platform/hostCommands";
+import { usePlatform } from "@/platform/platformInfo";
+import { isWebMode } from "@/platform/webBridge";
 import { call, callDesktop, commands, isErrorKind } from "@/platform/ipc";
 import { parseRemoteLocation, remoteIconKey, remoteLocation, useRemote } from "@/platform/remote";
 import { subscribeTheme } from "@/platform/themeWatch";
@@ -54,6 +59,17 @@ function projectFolder(root: string): { path: string; remote: Omit<ProjectIconSo
   return source && { path: source.path, remote: source };
 }
 
+/**
+ * The `\\wsl.localhost` folder of a WSL project that is not open in this window, on Windows. Only for
+ * a change the user asks for: using it starts the distribution, which showing a list must not do.
+ */
+function wslShare(root: string): string | null {
+  const remote = parseRemoteLocation(root);
+  if (remote?.target.kind !== "wsl" || projectFolder(root)) return null;
+  if (usePlatform.getState().os !== "windows" || isWebMode() || commandsRunElsewhere()) return null;
+  return fileManagerPath(remote.path, "windows", remote.target);
+}
+
 /** The remote connections whose server can write an icon. */
 const writable = new WeakSet<object>();
 
@@ -72,7 +88,8 @@ async function checkWritable(session: object): Promise<void> {
 /** Whether `root`'s icon can be changed from this window. */
 export function canChangeProjectIcon(root: string): boolean {
   const folder = projectFolder(root);
-  return !!folder && (!folder.remote || writable.has(useRemote.getState().session!));
+  if (!folder) return wslShare(root) !== null;
+  return !folder.remote || writable.has(useRemote.getState().session!);
 }
 
 /** The size limit of `fs_read_image` (64 MiB) as base64. */
@@ -188,8 +205,11 @@ export async function setProjectIcon(root: string, file: string | null): Promise
   const ext = file?.toLowerCase().split(".").pop();
   if (file && !PROJECT_ICON_EXTENSIONS.includes(ext as (typeof PROJECT_ICON_EXTENSIONS)[number]))
     throw new Error("A project icon is an SVG or PNG image");
-  const folder = projectFolder(root);
+  const share = wslShare(root);
+  const folder = share ? { path: share, remote: null } : projectFolder(root);
   if (!folder || !canChangeProjectIcon(root)) throw new Error("The project's icon can't be changed from this window");
+  // Writing creates missing folders: a project that is gone must not come back as an empty one.
+  if (share) await callDesktop("fs_entry_kind", { path: share });
   // Written before the old icons go: that can fail, and `file` can be one of them.
   const target = file && childPath(folder.path, ".openidea", `icon.${ext}`);
   if (target) {
@@ -209,6 +229,11 @@ export async function setProjectIcon(root: string, file: string | null): Promise
         ).catch(() => undefined),
       ),
   );
+  if (share)
+    rememberIcon(
+      root,
+      target ? await readRemoteIcon(target, (path) => callDesktop<string>("fs_read_image", { path })) : null,
+    );
   for (const key of [...icons.keys()]) if (key.startsWith(`${root}|`)) icons.delete(key);
   emit();
 }

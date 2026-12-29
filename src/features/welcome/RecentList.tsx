@@ -117,7 +117,8 @@ async function resetProjectIcon(root: string) {
 
 /**
  * IDEA's project widget and Welcome screen: Change Project Color…, and for a local
- * project or the remote one open in this window Change Project Icon… (with Reset Project Icon once it has one).
+ * project, the remote one open in this window or, on Windows, any WSL one Change Project Icon… (with Reset
+ * Project Icon once it is known to have one).
  */
 export function projectAppearanceMenu(project: Pick<RecentProject, "path" | "name">): MenuItem[] {
   const items: MenuItem[] = [
