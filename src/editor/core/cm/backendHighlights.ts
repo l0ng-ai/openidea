@@ -45,8 +45,13 @@ export function requestHighlights(
     request();
     return {
       update(u: ViewUpdate) {
-        if (textOf(u.startState) === textOf(u.state)) return;
+        if (
+          u.startState.facet(highlightedPath) === u.state.facet(highlightedPath) &&
+          textOf(u.startState) === textOf(u.state)
+        )
+          return;
         clearTimeout(timer);
+        ticket++;
         timer = setTimeout(request, 300);
       },
       destroy() {

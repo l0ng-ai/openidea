@@ -112,7 +112,7 @@ export class ChunkRows extends WidgetType {
         start + this.text.length,
       );
     else
-      view.state.field(originalHighlights).between(start, start + this.text.length, (from, to, mark) => {
+      view.state.field(originalHighlights, false)?.between(start, start + this.text.length, (from, to, mark) => {
         tokens.push({ from: from - start, to: to - start, classes: mark.spec.class });
       });
     const words = this.words ? this.chunk.changes.filter((c) => c.fromA < c.toA) : [];
@@ -168,8 +168,13 @@ const drawnRows = new WeakMap<Element, ChunkRows>();
 const colourDrawnRows = EditorView.updateListener.of(({ view, transactions }) => {
   if (!transactions.some((tr) => tr.effects.some((e) => e.is(setOriginalHighlights)))) return;
   for (const block of view.contentDOM.querySelectorAll(".cm-diffChunkRows")) {
-    const rows = drawnRows.get(block)!.toDOM(view).querySelectorAll(".cm-diffChunkRow");
-    block.querySelectorAll(".cm-diffChunkRow").forEach((row, i) => row.replaceChildren(...rows[i]!.childNodes));
+    const widget = drawnRows.get(block);
+    if (!widget) continue;
+    const rows = widget.toDOM(view).querySelectorAll(".cm-diffChunkRow");
+    block.querySelectorAll(".cm-diffChunkRow").forEach((row, i) => {
+      const next = rows[i];
+      if (next) row.replaceChildren(...next.childNodes);
+    });
   }
   view.requestMeasure();
 });
