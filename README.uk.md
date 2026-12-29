@@ -77,13 +77,14 @@ API плагінів поки що в статусі preview.
 ## Спільнота
 
 - [Discord](https://discord.gg/AsZqMgxZm): питання, відгуки та новини про релізи.
+- [@l0ng_ai у X](https://x.com/l0ng_ai) — нотатки про розробку OpenIDEA.
 - Група QQ (ID `959996167`), вхід за QR-кодом:
 
   <img src=".github/assets/qq-group-qr.png" alt="QR-код групи OpenIDEA у QQ" width="200">
 
-- Група WeChat, вхід за QR-кодом:
+- Додайте нас у друзі за QR-кодом у WeChat, щоб отримати запрошення до групи.
 
-  <img src=".github/assets/wechat-group-9.png" alt="QR-код групи WeChat" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="QR-код для додавання в друзі у WeChat" width="200">
 
 - Хочете допомогти проєкту? Почніть з [CONTRIBUTING.md](CONTRIBUTING.md) і [документації для контриб'юторів](https://openidea.sh/en/contribute/setup).
 
