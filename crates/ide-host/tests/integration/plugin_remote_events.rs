@@ -135,3 +135,67 @@ async fn remote_problems_paths_cross_the_protocol() {
     assert_eq!(wait_drain(&peer, "the remote legacy event").await, "paths:true:");
     plugins.host().shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_index_settled_catches_up_after_package_sync_without_frontend_event() {
+    let _providers = common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let desktop =
+        PluginHost::new(tmp.path().join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default())
+            .unwrap();
+    let id = "test.index-settled";
+    desktop.install_from_dir(&fixture("index-settled"), &Consent::all()).unwrap();
+
+    let project = tmp.path().join("remote/demo");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = ide_core::canonicalize(&project).unwrap();
+    let source = project.join("server-only.idx");
+    std::fs::write(&source, "def example").unwrap();
+
+    let base = tmp.path().join("server");
+    let peer_slot = Arc::new(OnceLock::new());
+    let sink_peer = peer_slot.clone();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_peer.clone(), Some(w.to_owned()))),
+        ..common::host_config(&base)
+    }));
+    let plugins = RemotePlugins::start(&base.join("data"), &host, peer_slot.clone()).unwrap();
+    let mut dispatcher = Dispatcher::standard();
+    plugins.register(&mut dispatcher);
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host.clone(), dispatcher, peer_slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client));
+    let _: Value = peer.request("initialize", json!({ "version": rpc::PROTOCOL_VERSION }), None).await.unwrap();
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let idx = host.project("main").unwrap().index.clone();
+    assert!(tokio::task::spawn_blocking(move || idx.wait_idle(Duration::from_secs(30))).await.unwrap());
+    let report = sync(&peer, &desktop, &[id]).await;
+    assert_eq!(report.installed, [id], "{report:?}");
+    // The desktop never posts an index-settled event. The remote project
+    // host and real guest produce the answer on their own.
+    let kinds = invoke(&peer, "plugin_event_kinds", json!({})).await.unwrap();
+    assert!(kinds.as_array().unwrap().contains(&json!("index-settled")));
+    let expected = json!([{ "project": to_ipc(&project), "files": [to_ipc(&source)] }]);
+    let mut actual = Value::Null;
+    for _ in 0..250 {
+        let response = invoke(
+            &peer,
+            "plugin_run_command",
+            json!({"pluginId": id, "commandId": "events", "arg": null, "editor": null}),
+        )
+        .await
+        .unwrap();
+        if let Some(s) = response.as_str() {
+            actual = serde_json::from_str(s).unwrap();
+            if actual == expected {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(actual, expected);
+    plugins.host().shutdown();
+}

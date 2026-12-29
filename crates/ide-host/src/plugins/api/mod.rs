@@ -274,6 +274,14 @@ pub trait PluginWorkspace: Send + Sync {
     }
     /// Root of the project open in `window`.
     fn project_of(&self, window: &str) -> Option<PathBuf>;
+    /// Real project windows with a successfully settled file index, one per project.
+    fn settled_indexes(&self) -> Vec<(PathBuf, String, u64)> {
+        Vec::new()
+    }
+    /// Re-check a pending notification against the window's live project and scan.
+    fn settled_index_of(&self, _window: &str, _plugin: &str) -> Option<(PathBuf, u64)> {
+        None
+    }
     /// Windows showing the open project at `root`, the most recently focused first.
     fn project_windows(&self, _root: &Path) -> Vec<String> {
         Vec::new()

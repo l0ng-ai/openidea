@@ -382,6 +382,8 @@ pub enum EventKind {
     ProjectTreeExpanded,
     /// A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`).
     BuildSynced,
+    /// The project file index settled (API 1.28): JSON `{project}` (`Event::Other`).
+    IndexSettled,
     /// A Java debug session redefined classes through HotSwap (API 1.23):
     /// JSON `{session, config, classes, error}` (`Event::Other`).
     JavaClassesRedefined,
@@ -397,7 +399,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -426,6 +428,7 @@ impl EventKind {
         Self::WatchedFilesChanged,
         Self::ProjectTreeExpanded,
         Self::BuildSynced,
+        Self::IndexSettled,
         Self::JavaClassesRedefined,
         Self::AgentLimitsChanged,
         Self::HttpEnvironmentChanged,
@@ -463,6 +466,7 @@ impl EventKind {
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::BuildSynced => "build-synced",
+            Self::IndexSettled => "index-settled",
             Self::JavaClassesRedefined => "java-classes-redefined",
             Self::AgentLimitsChanged => "agent-limits-changed",
             Self::HttpEnvironmentChanged => "http-environment-changed",
@@ -786,6 +790,11 @@ pub enum WorkbenchEvent {
         tool: String,
         ok: bool,
     },
+    /// A successful project file index scan settled. Revision stays host-side to reject stale deliveries.
+    IndexSettled {
+        project: String,
+        revision: u64,
+    },
     /// A Java debug session redefined classes through HotSwap (API 1.23).
     JavaClassesRedefined(JavaClassesRedefined),
     /// An agent provider's cached usage limits changed or were cleared (API 1.24).
@@ -828,6 +837,7 @@ impl WorkbenchEvent {
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
             Self::BuildSynced { .. } => EventKind::BuildSynced,
+            Self::IndexSettled { .. } => EventKind::IndexSettled,
             Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
             Self::AgentLimitsChanged(_) => EventKind::AgentLimitsChanged,
             Self::HttpEnvironmentChanged(_) => EventKind::HttpEnvironmentChanged,
