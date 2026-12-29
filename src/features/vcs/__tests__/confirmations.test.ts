@@ -3,6 +3,7 @@ import type { FileStatus, ProjectInfo } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   stage: vi.fn(),
+  unstage: vi.fn(),
   ask: vi.fn(),
   refresh: vi.fn(),
   notify: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock("@/platform/ipc", async (original) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, vcsStage: mocks.stage },
+    commands: { ...real.commands, vcsStage: mocks.stage, vcsUnstage: mocks.unstage },
   };
 });
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask }));
@@ -145,6 +146,7 @@ beforeEach(() => {
   mocks.settings.length = 0;
   mocks.ask.mockResolvedValue({ button: "ok", checked: false });
   mocks.refresh.mockResolvedValue(undefined);
+  mocks.unstage.mockResolvedValue({ status: "ok", data: null });
   mocks.stage.mockImplementation(async (paths: string[]) => {
     publish(
       ...useVcs
@@ -209,6 +211,18 @@ describe("SVN deleted-file confirmation", () => {
         body: "Do you want to remove the following file from SVN?\nOld.java",
       }),
     );
+  });
+
+  it("unstages the deletion when Remove File from SVN is cancelled", async () => {
+    const path = "/p/Old.java";
+    useVcs.setState({ kinds: { "/p": "subversion" } });
+    publish(file(path, null, "deleted"));
+    mocks.onDelete = "ask";
+    mocks.ask.mockResolvedValue({ button: "cancel", checked: false });
+    notifyFileOperation({ kind: "deleted", paths: [path] });
+    await settle();
+    expect(mocks.unstage).toHaveBeenCalledExactlyOnceWith([path]);
+    expect(mocks.stage).not.toHaveBeenCalled();
   });
 });
 

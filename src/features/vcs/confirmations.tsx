@@ -111,7 +111,14 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
       const key = op.kind === "created" ? "vcs.confirmation.onCreate" : "vcs.confirmation.onDelete";
       await rememberSetting(key, ok ? "silently" : "never");
     }
-    if (!ok) return;
+    if (!ok) {
+      // SVN schedules a disk deletion before this confirmation is shown. Undo only that
+      // schedule on cancel; leave the file missing so it remains an external `!` change.
+      if (op.kind === "deleted" && system === "SVN") {
+        await call(commands.vcsUnstage(confirmed));
+      }
+      return;
+    }
   }
   const stageFiles = await addition.beforeStage(files);
   if (!addition.current() || !stageFiles.length) return;
