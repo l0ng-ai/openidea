@@ -222,6 +222,9 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 const SESSION_CLOSE_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(2) };
 /// Agents whose recorded sessions can become tasks (import, fork).
 const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode"];
+/// Agents that open a sign-in page in the browser as soon as they start signed out: listing
+/// sessions starts them only once this project used or probed them.
+const SIGN_IN_ON_START_AGENTS: [&str; 1] = ["gemini"];
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
@@ -610,6 +613,9 @@ struct Shared {
     /// ACP agents that answered `initialize` without `session/list` + `session/load`: the session
     /// import doesn't start them again.
     no_session_list: Mutex<HashSet<String>>,
+    /// ACP agents that failed to list their sessions (signed out, no answer in time): not started
+    /// again for a listing until this project used or probed them.
+    failed_session_list: Mutex<HashSet<String>>,
     /// What the ACP agents listed last (`session/list`), which an import picks from.
     listed_sessions: Mutex<Vec<ExternalSession>>,
     history_loads: Arc<HistoryLoads>,
@@ -2225,6 +2231,7 @@ impl AgentManager {
             limits: RwLock::new(HashMap::new()),
             limits_changed_hook: RwLock::new(None),
             no_session_list: Mutex::default(),
+            failed_session_list: Mutex::default(),
             listed_sessions: Mutex::default(),
             history_loads: Arc::default(),
             terminal_auth_args: RwLock::new(HashMap::new()),
@@ -3021,9 +3028,10 @@ impl AgentManager {
         let shared = self.shared.clone();
         let folders = blocking(move || session_folders(&shared, scope)).await?;
         let roots: Option<Vec<PathBuf>> = folders.as_ref().map(|f| f.iter().map(|f| f.path.clone()).collect());
-        for spec in self.session_list_agents() {
-            out.extend(self.list_agent_sessions(&spec, roots.as_deref()).await);
-        }
+        let agents = self.session_list_agents();
+        // At once, so an agent that doesn't answer doesn't hold up the others.
+        let listed = agents.iter().map(|spec| self.list_agent_sessions(spec, roots.as_deref())).collect();
+        out.extend(swarm::join_all(listed).await.into_iter().flatten());
         if let Some(folders) = folders.filter(|_| scope == SessionScope::Repository) {
             external::place_sessions(&mut out, &folders);
         }
@@ -3039,12 +3047,13 @@ impl AgentManager {
     /// The ACP agents [`Self::listed_sessions`] asks: installed, not covered by a transcript
     /// scanner, and not known to lack `session/list`. One launched through a package runner
     /// (`npx`, `uvx`) is asked only once this project used or probed it, so listing never
-    /// downloads an agent.
+    /// downloads an agent; so is one that opens its sign-in page or failed the last listing.
     fn session_list_agents(&self) -> Vec<provider::ProviderSpec> {
         self.shared.resolve_provider_env();
         let used: HashSet<String> = self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let probed: HashSet<String> = self.shared.probes.lock().keys().cloned().collect();
         let unsupported = self.shared.no_session_list.lock().clone();
+        let failed = self.shared.failed_session_list.lock().clone();
         self.shared
             .providers
             .read()
@@ -3056,6 +3065,8 @@ impl AgentManager {
                     && (used.contains(&p.id)
                         || probed.contains(&p.id)
                         || (!provider::is_unlisted(p)
+                            && !failed.contains(&p.id)
+                            && !SIGN_IN_ON_START_AGENTS.contains(&p.base_id())
                             && !provider::uses_package_runner(&p.command)
                             && provider::installed_with_env(p.executable(), &p.env)))
             })
@@ -3093,9 +3104,13 @@ impl AgentManager {
             }
             Ok(Err(e)) => {
                 tracing::debug!("listing {} sessions: {e}", spec.id);
+                self.shared.failed_session_list.lock().insert(spec.id.clone());
                 Vec::new()
             }
-            Err(_) => Vec::new(),
+            Err(_) => {
+                self.shared.failed_session_list.lock().insert(spec.id.clone());
+                Vec::new()
+            }
         }
     }
 
