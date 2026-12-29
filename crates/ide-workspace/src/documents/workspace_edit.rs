@@ -355,6 +355,17 @@ fn differs_from_disk(state: &DocState) -> IdeResult<bool> {
     }
 }
 
+/// A running group of workspace edits that becomes one undo record on commit.
+#[derive(Clone)]
+pub struct WorkspaceEditTransaction {
+    state: Arc<Mutex<TransactionState>>,
+}
+
+struct TransactionState {
+    record: Option<Record>,
+    closed: bool,
+}
+
 impl Documents {
     /// Capture disk and unsaved-buffer contents before returning an edit for preview.
     /// Existing preconditions must survive preview filtering and code-action resolution.
@@ -465,6 +476,239 @@ impl Documents {
     /// File moves already own a combined move/reference undo record.
     pub fn apply_file_move_edits(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
         self.apply_workspace_edit_inner(edit, false, &mut |_| Ok(()))
+    }
+
+    /// Starts a group of workspace edits applied one after another, committed as one undo record.
+    pub fn begin_workspace_edit_transaction(&self) -> WorkspaceEditTransaction {
+        WorkspaceEditTransaction { state: Arc::new(Mutex::new(TransactionState { record: None, closed: false })) }
+    }
+
+    /// Applies `edit` to the current state inside `tx`, keeping the group's original snapshot.
+    pub fn apply_workspace_edit_in_transaction(
+        &self,
+        tx: &WorkspaceEditTransaction,
+        edit: &WorkspaceEdit,
+    ) -> IdeResult<()> {
+        let _operation = self.operations.lock();
+        let mut state = tx.state.lock();
+        if state.closed {
+            return Err(IdeError::invalid("workspace edit transaction is closed"));
+        }
+        if edit.files.is_empty() {
+            return Ok(());
+        }
+        if state.record.is_none() {
+            let record = self.backup(&[])?;
+            fs::write(record.directory.path().join("recovery"), b"transaction in progress")?;
+            state.record = Some(record);
+        }
+        crate::file_ops::validate_workspace_edit_paths(edit)?;
+        let moves = edit.moves();
+        let mut edit = normalize_edit(edit)?;
+        let captured = !edit.preconditions.is_empty();
+        crate::file_ops::expand_workspace_edit(&mut edit)?;
+        if !edit.preconditions.is_empty() {
+            self.validate_preconditions(&edit.preconditions)?;
+        }
+        for file in &edit.files {
+            if let FileEdit::Edit { path, version: Some(version), .. } = file {
+                match self.by_path(path) {
+                    Some(doc) if i64::from(self.version(doc)?) != i64::from(*version) => return Err(stale(path)),
+                    Some(_) => {}
+                    None if captured => {}
+                    None => return Err(stale(path)),
+                }
+            }
+        }
+        edit.deduplicate();
+        let roots = paths(&edit)?;
+        for id in self.open_documents() {
+            self.with_doc(id, |state| {
+                if !state.dirty
+                    && roots.iter().any(|root| text_path(&state.path).is_ok_and(|path| path.starts_with(root)))
+                {
+                    let loaded = Self::load_as(&state.path, &state.encoding, state.native_to_ascii)?;
+                    if ide_text::normalize_line_endings(&loaded.text) != state.doc.text() {
+                        return Err(stale(&state.path));
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        let record = state.record.as_mut().expect("transaction record exists");
+        Self::extend_transaction_record(self, record, &roots)?;
+        if !moves.is_empty() {
+            record.moves.extend(moves);
+        }
+        self.apply_sequence(&edit, &mut |_| Ok(()), &mut record.written, false)?;
+        self.invalidate_closed_file_text(&roots);
+        Ok(())
+    }
+
+    /// Commits all edits staged in `tx` as one undo record; `None` when nothing was applied.
+    pub fn commit_workspace_edit_transaction(&self, tx: &WorkspaceEditTransaction) -> IdeResult<Option<u32>> {
+        let _operation = self.operations.lock();
+        let mut state = tx.state.lock();
+        if state.closed {
+            return Err(IdeError::invalid("workspace edit transaction is closed"));
+        }
+        state.closed = true;
+        let Some(mut record) = state.record.take() else { return Ok(None) };
+        let roots: Vec<PathBuf> = record.paths.iter().map(|saved| saved.path.clone()).collect();
+        let after = match self.fingerprints(&roots) {
+            Ok(after) => after,
+            Err(error) => {
+                let _ = self.rollback_record(record);
+                return Err(error);
+            }
+        };
+        let writes = match self.external_writes(&roots) {
+            Ok(writes) => writes.into_iter().map(|(id, writes, _)| (id, writes)).collect(),
+            Err(error) => {
+                let _ = self.rollback_record(record);
+                return Err(error);
+            }
+        };
+        if let Err(error) = fs::remove_file(record.directory.path().join("recovery")) {
+            let _ = self.rollback_record(record);
+            return Err(error.into());
+        }
+        record.after = after;
+        record.writes = writes;
+        record.created = SystemTime::now();
+        record.undone = false;
+        let moves = record.moves.clone();
+        let mut affected: Vec<ide_core::IpcPath> = roots.into_iter().map(Into::into).collect();
+        affected.extend(record.documents.iter().map(|(_, state, _)| state.path.clone().into()));
+        affected.sort();
+        affected.dedup();
+        let mut history = self.workspace_edits.lock();
+        history.next += 1;
+        let id = history.next;
+        history.records.push_back((id, record));
+        if !history.reaper {
+            history.reaper = true;
+            let weak = Arc::downgrade(&self.workspace_edits);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    let Some(history) = weak.upgrade() else { break };
+                    let mut history = history.lock();
+                    history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
+                    if history.records.is_empty() {
+                        history.reaper = false;
+                        break;
+                    }
+                }
+            });
+        }
+        history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
+        drop(history);
+        self.notify_moved(&moves);
+        self.sink.emit(IdeEvent::WorkspaceEditApplied { id, paths: affected, moves, by_agent: false });
+        Ok(Some(id))
+    }
+
+    /// Discards all edits staged in `tx`, restoring every touched file to its pre-transaction state.
+    pub fn rollback_workspace_edit_transaction(&self, tx: &WorkspaceEditTransaction) -> IdeResult<()> {
+        let _operation = self.operations.lock();
+        let mut state = tx.state.lock();
+        if state.closed {
+            return Err(IdeError::invalid("workspace edit transaction is closed"));
+        }
+        state.closed = true;
+        let Some(record) = state.record.take() else { return Ok(()) };
+        self.rollback_record(record)
+    }
+
+    fn rollback_record(&self, mut record: Record) -> IdeResult<()> {
+        let mut written = std::mem::take(&mut record.written);
+        let mut left = Vec::new();
+        let restored = self.restore(&record, record.directory.path(), &mut left, true, &mut written);
+        if restored.is_ok() && !left.iter().any(|left| left.damaged) {
+            self.notify_restored(&record, |path| !left.iter().any(|left| left.path == *path));
+            return Ok(());
+        }
+        let error = restored
+            .err()
+            .unwrap_or_else(|| IdeError::internal("workspace edit rollback could not restore every file"));
+        let directory = record.directory.keep();
+        Err(IdeError::new(error.kind, format!("{error}. Recovery files: {}", directory.display())))
+    }
+
+    fn extend_transaction_record(&self, record: &mut Record, roots: &[PathBuf]) -> IdeResult<()> {
+        let mut fresh = Vec::new();
+        for root in roots {
+            if record.paths.iter().any(|saved| saved.path == *root || root.starts_with(&saved.path)) {
+                continue;
+            }
+            if record.paths.iter().any(|saved| saved.path.starts_with(root)) {
+                return Err(IdeError::invalid("overlapping workspace edit paths cannot be grouped in one transaction"));
+            }
+            fresh.push(root.clone());
+        }
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        let mut new_paths = Vec::new();
+        for root in fresh {
+            let index = record.paths.len() + new_paths.len();
+            let exists = fs::symlink_metadata(&root).is_ok();
+            let size = if exists { snapshot_bytes(&root)? } else { 0 };
+            if record.bytes.saturating_add(size) > MAX_HISTORY_BYTES {
+                return Err(IdeError::invalid("workspace edit exceeds the 256 MiB recovery snapshot limit"));
+            }
+            let backup = if exists {
+                let backup = record.directory.path().join(format!("before-{index}"));
+                copy_snapshot(&root, &backup)?;
+                Some(backup)
+            } else {
+                None
+            };
+            let named = linked_file(&root);
+            let file = match (&backup, named) {
+                (Some(backup), Some(named)) if holds(&root, named, backup) => Some(named),
+                _ => None,
+            };
+            record.bytes += size;
+            new_paths.push(SavedPath { path: root, backup, file });
+        }
+        record.paths.extend(new_paths);
+        let mut added_docs = Vec::new();
+        let roots: Vec<PathBuf> = record.paths.iter().map(|saved| saved.path.clone()).collect();
+        for id in self.open_documents() {
+            if record.documents.iter().any(|(doc, _, _)| *doc == id) {
+                continue;
+            }
+            self.with_doc(id, |state| {
+                if roots.iter().any(|root| text_path(&state.path).is_ok_and(|path| path.starts_with(root))) {
+                    added_docs.push((id, state.clone(), ide_core::canonicalize(&state.path).ok()));
+                }
+                Ok(())
+            })?;
+        }
+        record.bytes = record
+            .bytes
+            .saturating_add(added_docs.iter().map(|(_, state, _)| u64::from(state.doc.len_utf16()) * 2).sum::<u64>());
+        if record.bytes > MAX_HISTORY_BYTES {
+            return Err(IdeError::invalid("workspace edit exceeds the 256 MiB recovery snapshot limit"));
+        }
+        record.documents.extend(added_docs);
+        let manifest: Vec<_> = record
+            .paths
+            .iter()
+            .map(|saved| {
+                (
+                    ide_core::IpcPath::from(saved.path.clone()),
+                    saved.backup.as_ref().map(|path| ide_core::IpcPath::from(path.clone())),
+                )
+            })
+            .collect();
+        fs::write(
+            record.directory.path().join("paths.json"),
+            serde_json::to_vec(&manifest).map_err(|error| IdeError::internal(error.to_string()))?,
+        )?;
+        Ok(())
     }
 
     fn apply_workspace_edit_inner(
@@ -2412,5 +2656,123 @@ mod tests {
         assert_eq!(copies, [b"new\n".to_vec()], "the opened file's bytes are kept");
         assert!(fs::read(&link).unwrap().is_empty(), "the opened file is left truncated");
         fs::remove_dir_all(recovery).unwrap();
+    }
+
+    fn replace_edit(path: &Path, from: &str, to: &str) -> WorkspaceEdit {
+        WorkspaceEdit {
+            files: vec![FileEdit::Edit {
+                path: path.into(),
+                version: None,
+                edits: vec![TextEdit {
+                    range: Range::new(Pos::new(0, 0), Pos::new(0, from.encode_utf16().count() as u32)),
+                    new_text: to.into(),
+                }],
+            }],
+            preconditions: Vec::new(),
+        }
+    }
+
+    fn transaction_docs() -> (tempfile::TempDir, Arc<Documents>, Arc<Mutex<Vec<IdeEvent>>>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let docs = Arc::new(Documents::new(
+            Arc::new(move |event| sink.lock().push(event)),
+            Box::new(|_, _| ide_core::LanguageId::plain_text()),
+        ));
+        (tmp, docs, events)
+    }
+
+    #[test]
+    fn transaction_applies_two_edits_as_one_undo_record() {
+        let (tmp, docs, events) = transaction_docs();
+        let a = tmp.path().join("a.txt");
+        let b = tmp.path().join("b.txt");
+        fs::write(&a, "old a\n").unwrap();
+        fs::write(&b, "old b\n").unwrap();
+        let ia = docs.open(&a).unwrap();
+        let ib = docs.open(&b).unwrap();
+        let tx = docs.begin_workspace_edit_transaction();
+        docs.apply_workspace_edit_in_transaction(&tx, &replace_edit(&a, "old a", "new a")).unwrap();
+        docs.apply_workspace_edit_in_transaction(&tx, &replace_edit(&b, "old b", "new b")).unwrap();
+        let id = docs.commit_workspace_edit_transaction(&tx).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "new a\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "new b\n");
+        let applied: Vec<_> = events
+            .lock()
+            .iter()
+            .filter_map(|event| match event {
+                IdeEvent::WorkspaceEditApplied { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(applied, vec![id]);
+        docs.undo_workspace_edit(id).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "old a\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "old b\n");
+        assert_eq!(docs.snapshot(ia.id).unwrap().text, "old a\n");
+        assert_eq!(docs.snapshot(ib.id).unwrap().text, "old b\n");
+    }
+
+    #[test]
+    fn transaction_edits_the_same_file_twice_and_undoes_to_the_original() {
+        let (tmp, docs, events) = transaction_docs();
+        let file = tmp.path().join("file.txt");
+        fs::write(&file, "abcde\n").unwrap();
+        let info = docs.open(&file).unwrap();
+        let tx = docs.begin_workspace_edit_transaction();
+        docs.apply_workspace_edit_in_transaction(&tx, &replace_edit(&file, "abc", "xy")).unwrap();
+        docs.apply_workspace_edit_in_transaction(&tx, &replace_edit(&file, "xy", "Z")).unwrap();
+        let id = docs.commit_workspace_edit_transaction(&tx).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Zde\n");
+        let applied =
+            events.lock().iter().filter(|event| matches!(event, IdeEvent::WorkspaceEditApplied { .. })).count();
+        assert_eq!(applied, 1);
+        docs.undo_workspace_edit(id).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "abcde\n");
+        assert_eq!(docs.snapshot(info.id).unwrap().text, "abcde\n");
+    }
+
+    #[test]
+    fn transaction_rolls_back_when_aborted_after_an_edit() {
+        let (tmp, docs, events) = transaction_docs();
+        let file = tmp.path().join("file.txt");
+        fs::write(&file, "old\n").unwrap();
+        let info = docs.open(&file).unwrap();
+        let tx = docs.begin_workspace_edit_transaction();
+        docs.apply_workspace_edit_in_transaction(&tx, &replace_edit(&file, "old", "new")).unwrap();
+        docs.rollback_workspace_edit_transaction(&tx).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old\n");
+        assert_eq!(docs.snapshot(info.id).unwrap().text, "old\n");
+        assert!(
+            !events.lock().iter().any(|event| matches!(event, IdeEvent::WorkspaceEditApplied { .. })),
+            "a rolled-back transaction must not leave an undo record"
+        );
+    }
+
+    #[test]
+    fn transaction_does_not_commit_a_failed_second_edit() {
+        let (tmp, docs, events) = transaction_docs();
+        let a = tmp.path().join("a.txt");
+        let b = tmp.path().join("b.txt");
+        fs::write(&a, "old a\n").unwrap();
+        fs::write(&b, "old b\n").unwrap();
+        docs.open(&a).unwrap();
+        let ib = docs.open(&b).unwrap();
+        let tx = docs.begin_workspace_edit_transaction();
+        docs.apply_workspace_edit_in_transaction(&tx, &replace_edit(&a, "old a", "new a")).unwrap();
+        let stale = WorkspaceEdit {
+            files: vec![FileEdit::Edit {
+                path: b.clone().into(),
+                version: Some(ib.version as i32 + 1),
+                edits: vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 5)), new_text: "new b".into() }],
+            }],
+            preconditions: Vec::new(),
+        };
+        assert!(docs.apply_workspace_edit_in_transaction(&tx, &stale).is_err());
+        docs.rollback_workspace_edit_transaction(&tx).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "old a\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "old b\n");
+        assert!(!events.lock().iter().any(|event| matches!(event, IdeEvent::WorkspaceEditApplied { .. })));
     }
 }
