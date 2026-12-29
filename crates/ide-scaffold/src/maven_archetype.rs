@@ -60,11 +60,20 @@ impl Archetype {
     }
 }
 
-/// The `archetype` choice options: one per `groupId:artifactId`, then the "Custom…" escape hatch.
+/// The `archetype` choice options: "Custom…" first so it stays reachable above thousands of
+/// Maven Central entries, then the built-in popular archetypes in curated order, then the rest.
 pub(crate) fn options(archetypes: &[Archetype]) -> Vec<ChoiceOption> {
-    let mut out: Vec<ChoiceOption> =
-        archetypes.iter().map(|a| ChoiceOption { value: a.coordinates(), label: label(a) }).collect();
+    let popular_order = |a: &Archetype| {
+        POPULAR.iter().position(|(coords, _)| {
+            let mut parts = coords.split(':');
+            parts.next() == Some(a.group.as_str()) && parts.next() == Some(a.artifact.as_str())
+        })
+    };
+    let mut ordered: Vec<&Archetype> = archetypes.iter().collect();
+    ordered.sort_by_key(|a| (popular_order(a).is_none(), popular_order(a).unwrap_or(usize::MAX)));
+    let mut out = Vec::with_capacity(ordered.len() + 1);
     out.push(ChoiceOption { value: CUSTOM.to_owned(), label: "Custom…".to_owned() });
+    out.extend(ordered.into_iter().map(|a| ChoiceOption { value: a.coordinates(), label: label(a) }));
     out
 }
 
@@ -407,13 +416,33 @@ mod tests {
     }
 
     #[test]
-    fn options_end_with_the_custom_escape_hatch() {
-        let options = options(&popular());
-        assert_eq!(options.len(), POPULAR.len() + 1);
-        assert_eq!(options[0].value, POPULAR[0].0);
-        assert!(options[0].label.starts_with("maven-archetype-quickstart 1.5 (org.apache.maven.archetypes)"));
-        assert!(options[0].label.ends_with("An archetype that contains a sample Maven project."));
-        assert_eq!(options.last().map(|o| o.value.as_str()), Some(CUSTOM));
+    fn options_put_custom_and_popular_archetypes_first() {
+        let merged = merge(vec![
+            popular(),
+            vec![
+                Archetype {
+                    group: "com.acme".into(),
+                    artifact: "alexa-custom-skill".into(),
+                    version: "1.0".into(),
+                    description: "Custom skill archetype".into(),
+                },
+                Archetype {
+                    group: "org.apache.maven.archetypes".into(),
+                    artifact: "maven-archetype-quickstart".into(),
+                    version: "1.6".into(),
+                    description: "An archetype that contains a sample Maven project.".into(),
+                },
+            ],
+        ]);
+        let options = options(&merged);
+        assert_eq!(options.len(), POPULAR.len() + 2);
+        assert_eq!(options[0].value, CUSTOM);
+        assert_eq!(options[0].label, "Custom…");
+        assert_eq!(options[1].value, "org.apache.maven.archetypes:maven-archetype-quickstart:1.6");
+        assert!(options[1].label.starts_with("maven-archetype-quickstart 1.6 (org.apache.maven.archetypes)"));
+        assert!(options[1].label.ends_with("An archetype that contains a sample Maven project."));
+        assert_eq!(options[2].value, POPULAR[1].0);
+        assert_eq!(options.last().map(|o| o.value.as_str()), Some("com.acme:alexa-custom-skill:1.0"));
     }
 
     #[test]
