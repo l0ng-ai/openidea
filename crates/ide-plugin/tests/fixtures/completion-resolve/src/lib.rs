@@ -33,11 +33,17 @@ impl CompletionResolveProvider for Fixture {
             ];
             return ResolvableCompletionList { items, incomplete: false };
         }
+        let mut listed = CompletionItem::new("listedEdit", CompletionKind::Method);
+        listed.additional_edits = edits_at_start(1);
         ResolvableCompletionList {
-            items: vec![ResolvableCompletionItem {
-                item: CompletionItem::new("selectByKey", CompletionKind::Method),
-                data: Some("token:selectByKey".into()),
-            }],
+            items: vec![
+                ResolvableCompletionItem {
+                    item: CompletionItem::new("selectByKey", CompletionKind::Method),
+                    data: Some("token:selectByKey".into()),
+                },
+                // Listed with one edit, resolves to more than the host takes.
+                ResolvableCompletionItem { item: listed, data: Some("resolve:101".into()) },
+            ],
             incomplete: false,
         }
     }

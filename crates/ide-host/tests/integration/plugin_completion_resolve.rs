@@ -91,6 +91,7 @@ async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
         ops::lsp::lsp_completion(&host, "main", RequestId(2), doc.id, Pos::new(0, 6), None, ops::Channel::new(|_| {}))
             .await
             .unwrap();
+    let listed = list.items.iter().find(|i| i.label == "listedEdit").expect("plugin completion item").clone();
     let item = list.items.into_iter().find(|i| i.label == "selectByKey").expect("plugin completion item");
     let resolved = ops::lsp::lsp_resolve_completion(&host, "main", doc.id, item).await.unwrap();
     assert_eq!(resolved.detail.as_deref(), Some("Resolved:token:selectByKey"));
@@ -98,6 +99,11 @@ async fn completion_resolve_preserves_data_and_resolves_with_capabilities() {
     assert_eq!(resolved.additional_edits.len(), 1);
     assert_eq!(resolved.additional_edits[0].new_text, "// import\n");
     assert!(resolved.data.is_none());
+
+    // 3. An answer with too many edits leaves the listed one in place.
+    assert_eq!(listed.additional_edits.len(), 1);
+    let resolved = ops::lsp::lsp_resolve_completion(&host, "main", doc.id, listed.clone()).await.unwrap();
+    assert_eq!(resolved.additional_edits, listed.additional_edits);
 }
 
 /// Applying only part of an item's text or edits would damage the document.
