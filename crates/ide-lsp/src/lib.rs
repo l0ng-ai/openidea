@@ -7630,6 +7630,11 @@ impl LspManager {
             self.close_external_project(server, &run).await;
             peer.request::<_, Value>("shutdown", (), None).await.ok();
             peer.notify("exit", ()).ok();
+            // A server of ours reads EOF only once we close the write end; clangd waits for
+            // it in a thread of its own and would otherwise never exit.
+            if peer.pid().is_some() {
+                peer.close_input();
+            }
             peer.closed().await;
         };
         let budget = graceful_stop_budget(&server.config);
