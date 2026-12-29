@@ -597,6 +597,10 @@ const visible = new Map<string, number>();
 const windowFocused = () => document.visibilityState !== "hidden" && document.hasFocus();
 const viewing = (task: string) => (visible.has(task) && windowFocused()) || taskWindowFocused(task);
 
+const attentionKey = (task: string) => `agent:${task}`;
+/** Tasks whose last popup asks for an answer. */
+const askedInPopup = new Set<string>();
+
 function setUnread(task: string, value: boolean, syncBackend = true) {
   const s = useAgents.getState();
   if (s.unread.has(task) === value) return;
@@ -604,6 +608,7 @@ function setUnread(task: string, value: boolean, syncBackend = true) {
   if (value) unread.add(task);
   else {
     unread.delete(task);
+    notifications().expire?.(attentionKey(task));
     if (syncBackend && isTauri()) void commands.agentMarkRead?.(task)?.catch(() => {});
   }
   useAgents.setState({ unread });
@@ -1320,6 +1325,8 @@ function onEvent(e: AgentEvent) {
           isWaitingForNetwork(prev) !== isWaitingForNetwork(e.task))
       )
         notifyTabTitlesChanged();
+      if (e.task.status !== "needsInput" && askedInPopup.delete(e.task.id))
+        notifications().expire?.(attentionKey(e.task.id));
       if (e.task.unread && !prev?.unread) markUnread(e.task.id);
       else if (prev?.unread && !e.task.unread) setUnread(e.task.id, false, false);
       if (e.task.status === "archived") {
@@ -1489,7 +1496,9 @@ function notifyAttention(taskId: string, eventId: string, reason: "finished" | "
       : reason === "failed"
         ? (task?.error ?? "The agent stopped")
         : "Finished";
-  const key = `agent:${taskId}`;
+  const key = attentionKey(taskId);
+  if (reason === "input") askedInPopup.add(taskId);
+  else askedInPopup.delete(taskId);
   // Whatever the popup type of the group; only muting the notification itself silences it.
   const silent = !isMuted({ key }) && playAgentSound(eventId, reason);
   notifications().notify({
@@ -2271,12 +2280,8 @@ function buildTargetRequest(
 ): NewAgentBatchTarget | null {
   const providers = useAgents.getState().providers;
   const provider = providers.find((p) => p.id === providerId);
-  const slotDraft: Draft = {
-    ...draft,
-    provider: providerId,
-    config: slotConfig,
-  };
-  const options = draftConfig(provider, slotDraft);
+  const slotChoices: AgentConfigChoice[] = Object.entries(slotConfig).map(([id, value]) => ({ id, value }));
+  const options = draftConfig(provider, slotChoices);
   if (
     options.some(
       (o) =>
@@ -2285,7 +2290,7 @@ function buildTargetRequest(
   ) {
     return null;
   }
-  const config = sessionChoices(options, providerDefaults(providerId).service_tier);
+  const config = sessionChoices(options, slotConfig.service_tier ?? providerDefaults(providerId).service_tier);
   return {
     provider: providerId,
     config,

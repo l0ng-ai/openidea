@@ -73,6 +73,13 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
     },
     [dismissPicker],
   );
+  const selectRow = useCallback(
+    (next: TaskTarget, row: HTMLButtonElement) => {
+      listRef.current = row;
+      select(next);
+    },
+    [select],
+  );
 
   useLayoutEffect(() => {
     if (!shown || !loaded || !target || useActiveWorkspace.getState().target !== target) return;
@@ -172,10 +179,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
           key={pendingOnly ? "pending" : "all"}
           pendingOnly={pendingOnly}
           toggleFilter={() => setPendingOnly((v) => !v)}
-          onSelect={(next, row) => {
-            listRef.current = row;
-            select(next);
-          }}
+          onSelect={selectRow}
         />
       </PhoneStack>
       {shown && docked && picker && (

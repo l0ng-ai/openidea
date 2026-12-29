@@ -6,14 +6,21 @@
 import type { Endpoint } from "./endpoints";
 import { allClasses, parseSource, type ClassDecl, type SourceFile } from "./source";
 
+/** Only an odd number of backslashes immediately before the line break continues a property. */
+function continues(line: string): boolean {
+  let n = 0;
+  while (n < line.length && line[line.length - 1 - n] === "\\") n++;
+  return n % 2 === 1;
+}
+
 /** Flat `key → value` of a `.properties` file (`=`, `:` or space separated; `#` / `!` comments). */
 export function parseProperties(text: string): Map<string, string> {
   const out = new Map<string, string>();
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i]!.trim();
+    let line = lines[i]!.trimStart();
     if (!line || line.startsWith("#") || line.startsWith("!")) continue;
-    while (line.endsWith("\\") && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trim();
+    while (continues(line) && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trimStart();
     const m = /^((?:\\.|[^=:\s])+)\s*[=:\s]\s*(.*)$/.exec(line);
     if (m && !out.has(m[1]!)) out.set(m[1]!.replace(/\\(.)/g, "$1"), m[2]!.trim());
   }
@@ -61,6 +68,16 @@ export function resolveConfigValue(value: string | undefined): string | null {
   return out;
 }
 
+/** Spring Boot binds these spellings within each file before consulting lower-priority sources. */
+function springPropertyNames(key: string): string[] {
+  return [
+    key,
+    key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
+    key.replaceAll("-", "_"),
+    key.replaceAll("-", ""),
+  ];
+}
+
 /** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus / Micronaut configuration (first file with a value wins). */
 export function hostFromConfig(configs: Map<string, string>[]): string {
   const get = (...keys: string[]) => {
@@ -79,7 +96,7 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
     quarkusHttps ||
     micronautHttps ||
     /^true$/i.test(enabled) ||
-    (!/^false$/i.test(enabled) && !!get("server.ssl.key-store"));
+    (!/^false$/i.test(enabled) && !!get(...springPropertyNames("server.ssl.key-store")));
   const port = quarkusHttps
     ? (get("quarkus.http.ssl-port") ?? "8443")
     : micronautHttps
@@ -89,9 +106,9 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
   const portNum = port && /^\d+$/.test(port) && port !== "0" ? Number(port) : 8080;
   const context = [
     get(
-      "server.servlet.context-path",
-      "server.context-path",
-      "spring.webflux.base-path",
+      ...springPropertyNames("server.servlet.context-path"),
+      ...springPropertyNames("server.context-path"),
+      ...springPropertyNames("spring.webflux.base-path"),
       "quarkus.http.root-path",
       "micronaut.server.context-path",
     ) ?? "",
@@ -238,7 +255,12 @@ export function configCandidates(sourcePath: string, projectRoot: string | null,
   );
 }
 
-export async function findHost(sourcePath: string, projectRoot: string | null, fs: SourceReader): Promise<string> {
+export async function findHost(
+  sourcePath: string,
+  projectRoot: string | null,
+  fs: SourceReader,
+  spring = true,
+): Promise<string> {
   const read = async (paths: string[]) => {
     // Independent reads: collect them together, then parse in candidate order so the first file with a value still wins.
     const texts = await Promise.all(paths.map((path) => fs.read(path).catch(() => null)));
@@ -251,9 +273,10 @@ export async function findHost(sourcePath: string, projectRoot: string | null, f
     return configs;
   };
   const base = await read(configCandidates(sourcePath, projectRoot));
-  // `spring.profiles.active=dev`: `application-dev.*` overrides the base files (the last profile wins).
-  const active = base.map((c) => resolveConfigValue(c.get("spring.profiles.active"))).find(Boolean);
-  const profiles = (active ?? "")
+  // Active profiles replace the configured defaults, even when their files are missing. The last profile wins.
+  const setting = (key: string) => base.map((c) => resolveConfigValue(c.get(key))).find(Boolean);
+  const active = setting("spring.profiles.active");
+  const profiles = (active ?? (spring ? (setting("spring.profiles.default") ?? "default") : ""))
     .split(",")
     .map((p) => p.trim())
     .filter((p) => /^[\w.-]+$/.test(p))

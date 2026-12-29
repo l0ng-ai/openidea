@@ -1,4 +1,5 @@
 import type { JavaBuildFollower } from "@/platform/javaLaunch";
+import type { StartupState } from "@/platform/serverPort";
 import type { ComponentType, ReactNode } from "react";
 import type { BuildKind, RequestId, RunConfig, RunId } from "@/bindings";
 import { notifyEach } from "@/platform/listeners";
@@ -437,6 +438,12 @@ export interface DebugServiceSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the console reported one. */
   httpPath?: string;
+  /** Application startup phase for long-booting services (e.g. Spring Boot). */
+  startupState?: StartupState;
+  /** The debuggee's exit code once it has exited, if reported by the adapter. */
+  exitCode?: number | null;
+  /** Stopped by the user; a non-zero exit code then isn't a failure. */
+  stopped?: boolean;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;

@@ -256,7 +256,7 @@
   overflow-wrap: anywhere;
 }
 .statusNote {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--space-1-5);
   margin: 4px 0;

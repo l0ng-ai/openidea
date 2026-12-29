@@ -114,6 +114,42 @@ async fn console_transactions_have_independent_commit_stop_and_release() -> IdeR
     assert_eq!(stale_commit.kind, ErrorKind::OutOfSync);
     assert_eq!(run(&db, C, rows, &cancel).await?.rows, [[Some("2".into())], [Some("3".into())]]);
     db.finish_postgres_console_transaction(TARGET, C, false).await?;
+
+    // A typed end, also of a failed transaction: what follows still waits for Commit.
+    for end in ["rollback;", "COMMIT", "-- back to the start\nROLLBACK"] {
+        run(&db, C, "SELECT * FROM public.no_such_table", &cancel).await.unwrap_err();
+        run(&db, C, end, &cancel).await?;
+        run(&db, C, "INSERT INTO public.console_tx VALUES (100)", &cancel).await?;
+        assert_eq!(observer.rows(rows, 10).await?, [[Some("2".into())], [Some("3".into())]], "{end}");
+        db.finish_postgres_console_transaction(TARGET, C, false).await?;
+        assert_eq!(observer.rows(rows, 10).await?, [[Some("2".into())], [Some("3".into())]], "{end}");
+    }
+    // A failed statement that may change the schema has it set again, which a failed transaction refuses.
+    let ddl = "ALTER TABLE public.no_such_table ADD c int";
+    run(&db, C, "SAVEPOINT s", &cancel).await?;
+    let error = run(&db, C, ddl, &cancel).await.unwrap_err();
+    assert!(error.message.starts_with("[42P01]"), "{error:?}");
+    let error = run(&db, C, "SELECT 1", &cancel).await.unwrap_err();
+    assert!(error.message.starts_with("[25P02]"), "{error:?}");
+    run(&db, C, "ROLLBACK TO SAVEPOINT s", &cancel).await?;
+    assert_eq!(run(&db, C, "SELECT current_schema()", &cancel).await?.rows, [[Some("public".into())]]);
+    run(&db, C, ddl, &cancel).await.unwrap_err();
+    run(&db, C, "ROLLBACK", &cancel).await?;
+    // The connection stays, with its temporary tables.
+    run(&db, C, "CREATE TEMP TABLE kept (id int)", &cancel).await?;
+    run(&db, C, "COMMIT", &cancel).await?;
+    run(&db, C, "INSERT INTO kept VALUES (1)", &cancel).await?;
+    // A COMMIT that fails ends it too.
+    let deferred =
+        "ALTER TABLE public.console_tx ADD ref int REFERENCES public.console_tx DEFERRABLE INITIALLY DEFERRED";
+    db.finish_postgres_console_transaction(TARGET, C, false).await?;
+    observer.rows(deferred, 1).await?;
+    run(&db, C, "INSERT INTO public.console_tx VALUES (100, 999)", &cancel).await?;
+    run(&db, C, "COMMIT", &cancel).await.unwrap_err();
+    run(&db, C, "INSERT INTO public.console_tx VALUES (100)", &cancel).await?;
+    assert_eq!(observer.rows(rows, 10).await?, [[Some("2".into())], [Some("3".into())]]);
+    db.finish_postgres_console_transaction(TARGET, C, false).await?;
+    assert_eq!(observer.rows(rows, 10).await?, [[Some("2".into())], [Some("3".into())]]);
     db.disconnect(TARGET).await;
     println!(
         "Stop A rolled back only A. B committed afterward, and releasing A rolled back its next transaction and freed a slot."

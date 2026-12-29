@@ -28,6 +28,7 @@ import {
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
 import { decoratedStatement } from "./pythonMethodFirstArgAssignment";
 import { decoratorInfo, removalRange, signatureHasError, type DecoratorInfo } from "./pythonNestedDecorators";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -94,11 +95,7 @@ export function decoratorOutsideClassFindings(state: EditorState, tree?: Tree): 
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: DecoratorOutsideClassFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "FunctionDefinition") visitFunction(ref.node, doc, out);
-    },
-  });
+  for (const node of nodesNamed(tree, "FunctionDefinition")) visitFunction(node, doc, out);
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

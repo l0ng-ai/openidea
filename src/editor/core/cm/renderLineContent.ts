@@ -22,6 +22,12 @@ export const previewHighlights = Facet.define<(state: EditorState) => Decoration
  */
 export const previewLineMarks = Facet.define<(state: EditorState, from: number, to: number) => ClassMark[]>();
 
+/**
+ * The `data-language` of the text at `pos` where it isn't the editor's own (the `<script>` of a Vue component),
+ * so a line preview gets that language's Color Scheme colours, as the line has in the editor.
+ */
+export const previewLanguage = Facet.define<(state: EditorState, pos: number) => string | null>();
+
 /** A class over `from..to`, painted inside the syntax token spans. */
 export interface ClassMark {
   from: number;
@@ -68,6 +74,10 @@ export function renderLineContent(
 ) {
   const line = state.doc.line(lineNo);
   const end = Math.min(line.to, line.from + MAX_PREVIEW_LINE_LENGTH);
+  for (const source of state.facet(previewLanguage)) {
+    const language = source(state, line.from);
+    if (language) target.dataset.language = language;
+  }
   renderSyntaxRange(
     state.doc,
     syntaxTree(state),

@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 import com.google.gson.*;
 import org.eclipse.core.resources.ResourcesPlugin;
@@ -30,6 +31,9 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
     private static final String PROPERTIES = "org.springframework.boot.context.properties.ConfigurationProperties";
     private static final String VALUE = "org.springframework.beans.factory.annotation.Value";
     private static final String RESOLVER = "org.springframework.core.env.PropertyResolver";
+    /** An annotation whose simple name is Value, whatever makes the name visible: an import, the
+     * same package or a qualified name. The word alone is in every getValue(). */
+    private static final Pattern VALUE_ANNOTATION = Pattern.compile("@\\s*(?:\\w+\\s*\\.\\s*)*Value\\b");
     private static final int MAX_UNITS = 20_000, MAX_ENTRIES = 100_000, MAX_BYTES = 2 * 1024 * 1024;
     private static final AtomicLong REVISION = new AtomicLong(), GENERATION = new AtomicLong();
     private static final Map<String, Index> CACHE = new LinkedHashMap<>();
@@ -283,7 +287,8 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
                         if (source.length() > MAX_BYTES) { builder.incomplete = true; continue; }
                         // Cheap lexical filter only chooses candidates; all accepted symbols
                         // below are verified by JDT bindings, including constants and imports.
-                        if (source.contains("ConfigurationProperties") || source.contains("Value") || source.contains("getProperty") || source.contains("getRequiredProperty"))
+                        if (source.contains("ConfigurationProperties") || source.contains("getProperty") || source.contains("getRequiredProperty")
+                                || VALUE_ANNOTATION.matcher(source).find())
                             builder.parse(unit);
                     }
                 }

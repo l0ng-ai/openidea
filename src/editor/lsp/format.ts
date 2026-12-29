@@ -129,6 +129,8 @@ interface FormatDocumentOptions {
   ranges?: readonly OffsetRange[];
   /** Runs Ruff's safe lint fixes on the whole document instead of any formatting provider. */
   safeFix?: boolean;
+  /** Stops before requesting or applying formatting when aborted (batch cleanup / reformat). */
+  signal?: AbortSignal;
 }
 
 interface OffsetRange {
@@ -173,8 +175,9 @@ export async function formatDocument(
 export function formatAttachedDocument(
   doc: DocumentAttachment,
   ranges?: readonly OffsetRange[],
+  signal?: AbortSignal,
 ): Promise<FormatResult> {
-  return format(doc, { explicit: false, selectionOnly: false, ranges });
+  return format(doc, { explicit: false, selectionOnly: false, ranges, signal });
 }
 
 /** Ruff's safe lint fixes on save, before the file is written and independently of formatting. */
@@ -183,6 +186,7 @@ export async function fixRuffDocument(view: EditorView): Promise<FormatResult> {
 }
 
 async function format(target: EditorView | DocumentAttachment, opts: FormatDocumentOptions): Promise<FormatResult> {
+  if (opts.signal?.aborted) return NOTHING;
   const { project, settings } = useProject.getState();
   const guard = formatGuardOptions(settings);
   const view = "context" in target ? null : target;
@@ -197,6 +201,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   if ("context" in target) {
     if (target.readOnly) return NOTHING;
     await target.synced();
+    if (opts.signal?.aborted) return NOTHING;
   }
   const stateBeforeSync = "context" in target ? target.formattingState() : target.state;
   const own = contributedAt<ContributedFormatter>(stateBeforeSync, CONTRIBUTED_FORMAT, 0);
@@ -208,6 +213,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   if (snapshot === null && (!doc || doc.readOnly)) return NOTHING;
   // The server formats the backend's copy: let pending keystrokes reach it first.
   if (view && doc) await whenSynced(view);
+  if (opts.signal?.aborted) return NOTHING;
   const state = view?.state ?? stateBeforeSync;
   const targets = targetRanges(state, opts);
   if (!targets.length) return NOTHING;
@@ -272,6 +278,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
     } else reportLspError(view, e, opts.explicit);
     return isUnavailable(e) ? { ...NOTHING, noFormatter: true } : NOTHING;
   }
+  if (opts.signal?.aborted) return NOTHING;
   const unchanged = "context" in target ? target.contents().eq(state.doc) : target.state.doc === state.doc;
   if (!unchanged) {
     if (view && opts.explicit) showHint(view, "The file changed while formatting; try again");

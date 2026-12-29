@@ -1,9 +1,10 @@
 /**
- * Django field lookups in Python code: in `Coffee.objects.filter(` (and `exclude`, `get`, `Q(`
- * inside them, …) the keyword completes the model's fields, `__` follows a relation to its model's
- * fields, and after a field come its lookups (`name__icontains`). Models are read from the
- * project's `models.py` files and `models` packages; fields and managers on instances come from
- * basedpyright with django-types.
+ * Django field lookups in Python code: in `Coffee.objects.filter(` (and `exclude`, `get`, `create`,
+ * `update`, …) the keyword completes the model's fields, `__` follows a relation to its model's
+ * fields, and after a field come its lookups (`name__icontains`). In the string arguments of
+ * `order_by`, `values`, `select_related` and similar methods, fields and relation paths complete.
+ * Models are read from the project's `models.py` files and `models` packages; fields and managers
+ * on instances come from basedpyright with django-types.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
@@ -58,7 +59,20 @@ const LOOKUPS = [
 const RELATION_LOOKUPS = ["exact", "in", "isnull", "gt", "gte", "lt", "lte"];
 const DATE_LOOKUPS = ["date", "year", "iso_year", "month", "day", "week", "week_day", "iso_week_day", "quarter"];
 const TIME_LOOKUPS = ["time", "hour", "minute", "second"];
-const QUERIES = new Set(["filter", "exclude", "get", "get_or_create", "update_or_create"]);
+const QUERIES = new Set(["filter", "exclude", "get", "get_or_create", "update_or_create", "create", "update"]);
+/** Query methods whose string arguments name fields or relation paths. */
+const STRING_QUERIES = new Set([
+  "order_by",
+  "values",
+  "values_list",
+  "only",
+  "defer",
+  "distinct",
+  "select_related",
+  "prefetch_related",
+]);
+/** String-argument methods that take relations and relation paths only. */
+const RELATION_QUERIES = new Set(["select_related", "prefetch_related"]);
 
 const indent = (line: string) => line.length - line.trimStart().length;
 const count = (line: string, chars: RegExp) => line.match(chars)?.length ?? 0;
@@ -216,7 +230,7 @@ export function modelKey(fields: Map<string, ModelField[]>, name: string, apps: 
 }
 
 /** The model of `Model.objects[.method(…)…].query(` whose `(` is at `open` in `bare`. */
-function queryModel(bare: string, open: number): string | null {
+function queryModel(bare: string, open: number, methods: ReadonlySet<string> = QUERIES): string | null {
   let i = open;
   const word = () => {
     const m = /(\w+)\s*$/.exec(bare.slice(0, i));
@@ -229,7 +243,7 @@ function queryModel(bare: string, open: number): string | null {
     if (m) i -= m[0].length;
     return !!m;
   };
-  if (!QUERIES.has(word() ?? "")) return null;
+  if (!methods.has(word() ?? "")) return null;
   for (let steps = 0; steps < 20 && dot(); steps++) {
     while (i > 0 && /\s/.test(bare[i - 1]!)) i--;
     if (bare[i - 1] === ")") {
@@ -249,10 +263,73 @@ function queryModel(bare: string, open: number): string | null {
   return null;
 }
 
-/** The model and the lookup typed so far, when the caret is at a keyword of a query (or of a `Q(` inside one). */
-export function lookupAt(before: string): { model: string; path: string[]; word: string } | null {
+export interface Lookup {
+  model: string;
+  path: string[];
+  word: string;
+  /** Set in a string argument of a query method: the method, and `order_by`'s leading `-`. */
+  string?: { method: string; minus: boolean };
+}
+
+/** The opening quote and text of the single-line string literal `text` ends in, else null. */
+function openString(text: string): { at: number; text: string } | null {
+  for (let i = 0; i < text.length;) {
+    const c = text[i]!;
+    if (c === "#") {
+      const end = text.indexOf("\n", i);
+      if (end < 0) return null;
+      i = end + 1;
+    } else if (c === '"' || c === "'") {
+      const quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + quote.length;
+      while (j < text.length && !text.startsWith(quote, j) && (quote.length === 3 || text[j] !== "\n")) {
+        j += text[j] === "\\" ? 2 : 1;
+      }
+      if (j >= text.length) return quote.length === 1 ? { at: i, text: text.slice(i + 1) } : null;
+      i = j + quote.length;
+    } else i++;
+  }
+  return null;
+}
+
+/** The model and typed field path when the caret is in a string argument of a query method's field list. */
+function stringLookup(before: string, bare: string): Lookup | null {
+  const quote = openString(before);
+  if (!quote) return null;
+  // The string must be a whole positional argument, not part of a larger expression or a keyword value.
+  const prev = bare.slice(0, quote.at).trimEnd().at(-1);
+  if (prev !== "(" && prev !== ",") return null;
+  const opens: number[] = [];
+  for (let i = 0; i < quote.at; i++) {
+    const c = bare[i];
+    if (c === "(" || c === "[" || c === "{") opens.push(i);
+    else if (c === ")" || c === "]" || c === "}") opens.pop();
+  }
+  const paren = opens.at(-1);
+  if (paren === undefined || bare[paren] !== "(") return null;
+  const method = /(\w+)\s*$/.exec(bare.slice(0, paren))?.[1];
+  if (!method || !STRING_QUERIES.has(method)) return null;
+  const model = queryModel(bare, paren, STRING_QUERIES);
+  if (!model) return null;
+  const minus = method === "order_by" && quote.text.startsWith("-");
+  const body = minus ? quote.text.slice(1) : quote.text;
+  if (!/^(?:\w+__)*\w*$/.test(body)) return null;
+  const parts = body.split("__");
+  return {
+    model,
+    path: parts.slice(0, -1),
+    word: parts[parts.length - 1]!,
+    string: { method, minus },
+  };
+}
+
+/**
+ * The model and the lookup typed so far, when the caret is at a keyword of a query (or of a `Q(`
+ * inside one), or in a string argument of a query method that names fields.
+ */
+export function lookupAt(before: string): Lookup | null {
   const { bare, inString } = masks(before);
-  if (inString) return null;
+  if (inString) return stringLookup(before, bare);
   const opens: number[] = [];
   const commas: number[] = [];
   let comma = -1;
@@ -278,6 +355,26 @@ export function lookupAt(before: string): { model: string; path: string[]; word:
   if (!model) return null;
   const parts = kw[1]!.split("__");
   return { model, path: parts.slice(0, -1), word: parts[parts.length - 1]! };
+}
+
+const isRelation = (f: ModelField) => f.type === "reverse" || RELATIONS.has(f.type);
+
+/** Fields (or only relations) of the model `path` leads to, for the string arguments of query methods. */
+export function fieldOptions(
+  fields: Map<string, ModelField[]>,
+  key: string,
+  path: readonly string[],
+  relationsOnly = false,
+): Array<{ label: string; detail?: string; field: boolean }> {
+  let current = fields.get(key);
+  for (const name of path) {
+    const field = current?.find((f) => f.name === name);
+    current = field?.to ? fields.get(field.to) : undefined;
+  }
+  if (!current) return [];
+  return current
+    .filter((f) => !relationsOnly || isRelation(f))
+    .map((f) => ({ label: f.name, detail: f.to?.split(".").pop() ?? f.type, field: true }));
 }
 
 /** What may follow `path` on model `key`: fields of the model the path leads to (and the lookups of a relation), or a field's lookups. */
@@ -400,14 +497,19 @@ export function lookupCompletion(path: string) {
     if (!at) return null;
     const { fields, apps } = await projectModels();
     const key = modelKey(fields, at.model, appFolders(ipcPath(path), apps).map(basename));
-    const options = key ? lookupOptions(fields, key, at.path) : [];
+    const options = key
+      ? at.string
+        ? fieldOptions(fields, key, at.path, RELATION_QUERIES.has(at.string.method))
+        : lookupOptions(fields, key, at.path)
+      : [];
     if (ctx.aborted || !options.length) return null;
     // The whole keyword (`category__name`), so the list merges with sources completing the word.
     const prefix = at.path.map((p) => `${p}__`).join("");
+    const lead = at.string?.minus ? "-" : "";
     return {
-      from: ctx.pos - prefix.length - at.word.length,
+      from: ctx.pos - (lead + prefix).length - at.word.length,
       options: options.map((o) => ({
-        label: prefix + o.label,
+        label: lead + prefix + o.label,
         detail: o.detail,
         type: o.field ? "property" : "keyword",
         // Above the language server's names (auto-imports) at a query keyword.

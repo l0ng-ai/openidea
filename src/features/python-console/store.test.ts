@@ -84,8 +84,14 @@ const {
   useConsole,
 } = await import("./store");
 const { completeRequest, fileRequest, request } = await import("./protocol");
-// Long enough for the first start to load the driver.
-const settle = () => new Promise((r) => setTimeout(r, 20));
+// Waits for the async start (SDK lookups, the driver import) to reach `runStart` or give up, then lets
+// the microtasks it queued run. A fixed delay raced the first driver import under load.
+const settle = async () => {
+  await vi.waitFor(() => expect(ipc.started !== null || useConsole.getState().status !== "starting").toBe(true), {
+    timeout: 2000,
+  });
+  await new Promise((r) => setTimeout(r, 0));
+};
 const text = () =>
   useConsole
     .getState()

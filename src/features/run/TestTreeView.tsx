@@ -26,8 +26,10 @@ import {
   type TestResults,
   type TestStatus,
 } from "./testing";
+import { openTestDiff } from "./testConsole";
 import { nodeComparison } from "./testing/comparison";
 import { sharedPackagePath } from "./testing/go";
+import { jvmFrameTarget, type FileTarget } from "./links";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { AUTO_TEST_DELAYS, autoTestDelay, setAutoTestDelay } from "./autoRerun";
 import { ExportTestResultsDialog } from "./ExportTestResultsDialog";
@@ -90,13 +92,22 @@ function saveTestFilters(f: TestFilters) {
 export function showTestDiff(node: TestNode): boolean {
   const c = nodeComparison(node);
   if (!c) return false;
-  void executeAction("diff.compareTexts", {
-    path: `${node.path.join("/")}.txt`,
-    title: tx`Comparison Failure: ${node.name}`,
-    left: { text: c.expected, label: c.labels?.expected ?? "Expected" },
-    right: { text: c.actual, label: c.labels?.actual ?? "Actual" },
-  });
+  openTestDiff({ path: node.path, name: node.name, comparison: c });
   return true;
+}
+
+/** The first segment of a JVM test node's path: a qualified class name (`com.acme.OrderTest`). */
+const JVM_CLASS_RE = /^(?:[\w$]+\.)+[A-Z][\w$]*$/;
+
+/**
+ * Where a JVM test leads when no stack frame located it: a passed test's reports name only its
+ * class and method, so find the file by the class and the line by the test chain in it.
+ */
+function jvmNodeTarget(n: TestNode): FileTarget | null {
+  const cls = n.path[0];
+  if (!cls || !JVM_CLASS_RE.test(cls)) return null;
+  const file = `${cls.slice(cls.lastIndexOf(".") + 1).split("$")[0]}.java`;
+  return { ...jvmFrameTarget(cls, file, undefined), test: n.path.slice(0, 2) };
 }
 
 export function StatusIcon({ status }: { status: TestStatus | null }) {
@@ -285,7 +296,7 @@ export function TestTreeView({
   );
 
   const jumpToSource = (n: TestNode, focus = true) => {
-    const target = n.location ?? firstLocated(n)?.location;
+    const target = n.location ?? firstLocated(n)?.location ?? jvmNodeTarget(n);
     if (target) void openTarget(target, cwd, focus, module, container);
   };
   // Set while the view selects a test itself (tracking, first failure, next / previous failed),
@@ -302,7 +313,7 @@ export function TestTreeView({
 
   // The agents feature's action: the failure becomes a draft the user reviews and sends.
   const diagnose = async (n: TestNode, name: string) => {
-    const located = n.location ?? firstLocated(n)?.location;
+    const located = n.location ?? firstLocated(n)?.location ?? jvmNodeTarget(n);
     const path = located ? await resolveTarget(located, cwd, module, container).catch(() => null) : null;
     // Rust's `left` / `right` don't say which side is expected; the output excerpt shows them as written.
     const parsed = nodeComparison(n);
@@ -321,7 +332,7 @@ export function TestTreeView({
     if (!node) return;
     const ids = sel.has(node.id) ? [...sel] : [node.id];
     const name = ids.length === 1 ? (results.get(ids[0]!)?.name ?? node.name) : `${ids.length} tests`;
-    const located = node.location ?? firstLocated(node)?.location;
+    const located = node.location ?? firstLocated(node)?.location ?? jvmNodeTarget(node);
     e.preventDefault();
     const supported = onRunTests ? (canRunTests?.(ids) ?? true) : false;
     const itemsFor = (enabled: boolean) => {
