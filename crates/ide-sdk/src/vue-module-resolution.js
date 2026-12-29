@@ -40,6 +40,25 @@ module.exports = ({ typescript }) => ({
         return undefined;
       }
     };
+    // With no target or lib, TS 5 gives a jsconfig the ES5 library, without Map
+    // and WeakMap. Spreading toRefs() can then make the whole setup() result `any` (#14658).
+    // Change only the default library: raising target also changes module resolution.
+    const getDefaultLib = host.getDefaultLibFileName?.bind(host);
+    if (getDefaultLib) {
+      host.getDefaultLibFileName = (options) => {
+        const file = getDefaultLib(options);
+        if (
+          /(?:^|[\\/])jsconfig\.json$/i.test(options?.configFilePath) &&
+          options.target === undefined &&
+          options.lib === undefined &&
+          /(?:^|[\\/])lib\.d\.ts$/.test(file) &&
+          host.getScriptFileNames().some((name) => name.endsWith(VUE))
+        ) {
+          return ts.getDefaultLibFilePath({ target: ts.ScriptTarget.Latest });
+        }
+        return file;
+      };
+    }
     // Volar wraps Vue 2.6 options in Vue.extend. In JS, omitted data or computed
     // infer `any`, making the entire instance intersection `any` (#10116).
     // Default these overloads to TS's `unknown` in the resolved package's snapshot.
