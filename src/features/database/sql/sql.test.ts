@@ -514,6 +514,16 @@ describe("analysis", () => {
     expect(at("select na| from users").fromInsert).toBeNull();
   });
 
+  it("does not read a row-lock clause as a table position", () => {
+    const a = at("select id from users where id > 10 for update skip locked|", "postgres");
+    expect(a.refs.map((x) => x.name)).toEqual(["users"]);
+    expect(at("select * from users for update |", "postgres").context.kind).not.toBe("table");
+    // The verb forms keep their tables and contexts.
+    expect(at("update |").context).toEqual({ kind: "table", join: false });
+    expect(at("explain update |").context).toEqual({ kind: "table", join: false });
+    expect(at("insert into users (id) values (1) on duplicate key update |", "mysql").context.kind).toBe("column");
+  });
+
   it("follows the statement's keyword case", () => {
     expect(at("select * from |").lowerKeywords).toBe(true);
     expect(at("SELECT * FROM |").lowerKeywords).toBe(false);
@@ -1079,6 +1089,20 @@ describe("resolve", () => {
     expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
   });
 
+  it("keeps the row-lock clause out of the FROM list", () => {
+    expect(problems("select id from users where id > 10 for update skip locked;", "postgres")).toEqual([]);
+    expect(problems("select id from users order by id for update of email;", "postgres")).toEqual([]);
+    expect(problems("select id from users for update of users, email;", "postgres")).toEqual([]);
+    expect(problems("select id from users where id = 1 for update nowait;", "postgres")).toEqual([]);
+    expect(
+      new SqlResolver("insert into users (id) values (1) on duplicate key update id = 2;", "mysql", model).problems(),
+    ).toEqual([]);
+    // A genuinely unresolved name stays flagged.
+    expect(problems("select nope from users for update skip locked;", "postgres")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+  });
+
   it("accepts output aliases defined after CASE…END", () => {
     expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by grp;")).toEqual([]);
     const sql = "select id, case when id > 1 then 1 else 2 end grp from users order by grp;";
@@ -1313,6 +1337,25 @@ describe("names", () => {
     expect(kinds("select id integer from users")).toEqual(["id=column", "users=table"]);
     expect(kinds("select id count from users")).toEqual(["id=column", "users=table"]);
     expect(kinds("select count(*) as count from users")).toEqual(["users=table"]);
+  });
+
+  it("paints a row-lock clause without a phantom table or alias", () => {
+    expect(kinds("select id from users where id > 10 for update skip locked")).toEqual([
+      "id=column",
+      "users=table",
+      "id=column",
+    ]);
+    expect(kinds("select id from users order by id for update of email")).toEqual([
+      "id=column",
+      "users=table",
+      "id=column",
+      "of=column",
+    ]);
+    expect(kinds("insert into users (id) values (1) on duplicate key update id = 2", "mysql")).toEqual([
+      "users=table",
+      "id=column",
+      "id=column",
+    ]);
   });
 
   it("sees no alias outside the output list or after a word that needs a name", () => {
