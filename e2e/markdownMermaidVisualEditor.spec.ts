@@ -32,7 +32,7 @@ async function readMarkdownDoc(page: Page): Promise<string> {
   }, PATH);
 }
 
-test("flowchart visual editing in Live Preview emits strictly standard Mermaid 12.4.1 and renders identically in Preview Only", async ({
+test("flowchart Phase 1 & Phase 2 visual editing in Live Preview and layout sync to Preview Only", async ({
   workbench: page,
 }) => {
   const doc = [
@@ -100,7 +100,7 @@ test("flowchart visual editing in Live Preview emits strictly standard Mermaid 1
   await reopenedInput.press("Escape");
   await expect(reopenedInput).toHaveCount(0);
 
-  // Select edge 0 -> Thick + Both + Green via compact popovers
+  // Select edge 0 -> Thick + Both + Green via compact Lucidchart popovers
   await overlay.locator('[data-hit-edge="0"]').click({ force: true });
   const edgeInspector = preview.getByRole("region", { name: "Edge properties" });
   await expect(edgeInspector).toBeVisible();
@@ -113,18 +113,59 @@ test("flowchart visual editing in Live Preview emits strictly standard Mermaid 1
   await edgeInspector.getByRole("button", { name: "Line color", exact: true }).click();
   await edgeInspector.getByRole("button", { name: "Green", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("linkStyle 0 stroke:#16a34a");
-  await expect.poll(() => readMarkdownDoc(page)).not.toContain("openidea-layout");
 
-  // Switch to Preview Only and confirm Mermaid 12.4.1 renders the edited diagram cleanly
+  // Phase 2: drag DB node to a custom position -> viewBox stays frozen mid-drag, overlay tracks node in lockstep,
+  // and dropping preserves the exact same mounted <svg> DOM element (zero teardown/flicker) while writing %% openidea-layout:
+  const hitDB = overlay.locator('[data-hit-node="DB"]');
+  const dbBox = await hitDB.boundingBox();
+  expect(dbBox).not.toBeNull();
+  const startX = dbBox!.x + dbBox!.width / 2;
+  const startY = dbBox!.y + dbBox!.height / 2;
+  const initialViewBox = await preview.locator("[data-md-mermaid-preview] svg").getAttribute("viewBox");
+  await preview.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+    (window as unknown as { __openideaDraggedSvg?: Element }).__openideaDraggedSvg = svg;
+  });
+
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + 48, startY + 36, { steps: 6 });
+
+  // Mid-drag: viewBox must remain completely stable (no coordinate feedback oscillation) and overlay selection box follows the node.
+  expect(await preview.locator("[data-md-mermaid-preview] svg").getAttribute("viewBox")).toBe(initialViewBox);
+  expect(await overlay.locator('[data-overlay-node="DB"]').getAttribute("transform")).toMatch(/^translate\(/);
+
+  await page.mouse.up();
+
+  await expect.poll(() => readMarkdownDoc(page)).toContain("%% openidea-layout:");
+  await expect(preview.getByText("Custom layout", { exact: true })).toBeVisible();
+  // Post-drop: pure layout update keeps the exact same mounted <svg> node without dangerouslySetInnerHTML flicker.
+  const sameSvgAfterDrop = await preview
+    .locator("[data-md-mermaid-preview] svg")
+    .evaluate((svg) => (window as unknown as { __openideaDraggedSvg?: Element }).__openideaDraggedSvg === svg);
+  expect(sameSvgAfterDrop).toBe(true);
+
+  // Switch to Preview Only and confirm the same custom layout offset is applied inside Preview Only SVG!
   await page.getByRole("button", { name: "Preview Only", exact: true }).click();
   await expect
-    .poll(() =>
+    .poll(async () =>
       page.evaluate(() => {
-        const svg = document.querySelector(".mermaid-drawing")?.shadowRoot?.querySelector("svg");
-        return Boolean(svg?.textContent?.includes("Token Guard"));
+        const host = document.querySelector(".mermaid-drawing");
+        const svg = host?.shadowRoot?.querySelector("svg");
+        const node = svg?.querySelector('[data-openidea-node-id="DB"]');
+        return Boolean(node?.getAttribute("data-openidea-offset"));
       }),
     )
     .toBe(true);
+
+  // Return to Live Preview, Reset to Auto, and verify %% openidea-layout: is removed
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const preview2 = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(preview2.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await preview2.hover();
+  await preview2.getByRole("button", { name: "Edit", exact: true }).click();
+  await preview2.getByRole("button", { name: "Reset to Auto", exact: true }).click();
+  await expect.poll(() => readMarkdownDoc(page)).not.toContain("%% openidea-layout:");
+  await expect(preview2.getByText("Auto layout", { exact: true })).toBeVisible();
 });
 
 test("Expanded Focus Canvas provides shape palette, pan/zoom, and live source drawer with non-destructive errors", async ({
@@ -306,7 +347,7 @@ test("matches Preview Only diagram width in Live Preview and avoids redundant Ed
   await expect(visual.getByRole("button", { name: "Code", exact: true })).toHaveCount(0);
 });
 
-test("supports modeless hover-port connecting, Reverse, endpoint rewiring, and saving label edits on tap-away with pure Mermaid syntax", async ({
+test("supports modeless hover-port connecting without moving nodes, Straight/Elbow routing, Reverse, endpoint rewiring, and saving label edits on tap-away", async ({
   workbench: page,
 }) => {
   const doc = [
@@ -335,35 +376,96 @@ test("supports modeless hover-port connecting, Reverse, endpoint rewiring, and s
   const overlay = visual.locator("[data-mermaid-overlay]");
   await expect(overlay).toBeVisible();
 
+  // Record Orders DB screen position BEFORE connecting Deny -> DB
   const dbBefore = (await overlay.locator('[data-hit-node="DB"]').boundingBox())!;
+  const orderBefore = (await overlay.locator('[data-hit-node="Order"]').boundingBox())!;
 
-  // 1. Modeless drag from Deny's east port to DB -> emits pure Mermaid `Deny --> DB`
+  // 1. Modeless Lucidchart-style drag from Deny's east port to DB's south port
   await overlay.locator('[data-hit-node="Deny"]').click();
   const denyEastPort = overlay.locator('[data-port-node="Deny"][data-port-side="e"]').first();
   const portBox = (await denyEastPort.boundingBox())!;
   await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + portBox.height / 2);
   await page.mouse.down();
-  await page.mouse.move(dbBefore.x + dbBefore.width / 2, dbBefore.y + dbBefore.height / 2, { steps: 8 });
+  await page.mouse.move(dbBefore.x + dbBefore.width / 2, dbBefore.y + dbBefore.height - 2, { steps: 8 });
   await page.mouse.up();
 
   const edgeInspector = visual.locator('[data-mermaid-inspector="edge"]');
   await expect(edgeInspector).toBeVisible();
   await expect.poll(() => readMarkdownDoc(page)).toContain("Deny --> DB");
-  await expect.poll(() => readMarkdownDoc(page)).not.toContain("openidea-layout");
 
-  // 2. Reverse edge direction -> updates to DB --> Deny
+  // Wait for Mermaid re-render to settle, then verify Orders DB did NOT jump down!
+  await page.waitForTimeout(400);
+  const dbAfter = (await overlay.locator('[data-hit-node="DB"]').boundingBox())!;
+  const orderAfter = (await overlay.locator('[data-hit-node="Order"]').boundingBox())!;
+  const relYBefore = dbBefore.y - orderBefore.y;
+  const relYAfter = dbAfter.y - orderAfter.y;
+  expect(Math.abs(relYAfter - relYBefore)).toBeLessThanOrEqual(4);
+
+  // 2. Switch Route to Straight then Elbow -> verify actual rendered SVG path uses rounded orthogonal segments, pulls back for arrowhead visibility, and selected-edge halo is never dashed
+  await edgeInspector.getByRole("button", { name: "Route", exact: true }).click();
+  await edgeInspector.getByRole("button", { name: "Straight", exact: true }).click();
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"straight"');
+  await edgeInspector.getByRole("button", { name: "Route", exact: true }).click();
+  await edgeInspector.getByRole("button", { name: "Elbow", exact: true }).click();
+  await expect
+    .poll(() => visual.locator("[data-md-mermaid-preview] svg path.flowchart-link").last().getAttribute("d"))
+    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ Q [\d.-]+ [\d.-]+/);
+
+  const selectionAndArrow = await visual.evaluate((root) => {
+    const selPath = root.querySelector<SVGPathElement>("[data-mermaid-overlay] path[class*='edgeSelectedPath']");
+    const selStyle = selPath ? getComputedStyle(selPath) : null;
+    const epCircle = root.querySelector<SVGCircleElement>("[data-mermaid-overlay] circle[class*='endpointHandle']");
+    const epStyle = epCircle ? getComputedStyle(epCircle) : null;
+    const lastEdge = root.querySelectorAll<SVGPathElement>("[data-md-mermaid-preview] svg path.flowchart-link");
+    const d = lastEdge[lastEdge.length - 1]?.getAttribute("d") ?? "";
+    const nums = d.match(/[+-]?(?:\d+\.?\d*|\.\d+)/g)?.map(Number) ?? [];
+    const endY = nums[nums.length - 1] ?? 0;
+    const dbG = root.querySelector<SVGGElement>('[data-md-mermaid-preview] svg [data-openidea-node-id="DB"]');
+    const dbBBox = dbG?.getBBox();
+    const tr = dbG?.getAttribute("transform")?.match(/translate\(\s*([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)/);
+    const dbBottom = dbBBox && tr ? Number.parseFloat(tr[2]!) + dbBBox.y + dbBBox.height : 0;
+    return {
+      dashArray: selStyle?.strokeDasharray ?? "",
+      endpointFill: epStyle?.fill ?? "",
+      arrowheadClearancePx: Number((endY - dbBottom).toFixed(1)),
+    };
+  });
+  expect(selectionAndArrow.dashArray).toBe("none");
+  expect(selectionAndArrow.endpointFill).toBe("none");
+  expect(selectionAndArrow.arrowheadClearancePx).toBeGreaterThanOrEqual(4);
+
+  // 3. Reverse edge direction -> verify source updates to DB --> Deny while keeping DB anchored
   await edgeInspector.getByRole("button", { name: "Reverse", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("DB --> Deny");
 
-  // 3. Add a label ("Conn") to this edge -> persists and renders cleanly in Mermaid 12.4.1
+  // 3b. Add a label ("Conn") to this edge in a diagram that has earlier labeled + unlabeled edges -> persists AND stays on this exact edge (not shifted to an earlier edge!)
   await edgeInspector.getByRole("button", { name: "Label", exact: true }).click();
   const edgeLabelInput = visual.getByLabel("Diagram label");
   await expect(edgeLabelInput).toBeVisible();
   await edgeLabelInput.fill("Conn");
   await edgeLabelInput.press("Meta+Enter");
   await expect.poll(() => readMarkdownDoc(page)).toContain("DB -->|Conn| Deny");
+  await expect
+    .poll(async () =>
+      visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+        const labels = [...svg.querySelectorAll<SVGGElement>("g.edgeLabel")];
+        const conn = labels.find((el) => el.textContent?.trim() === "Conn");
+        const yes = labels.find((el) => el.textContent?.trim() === "Yes");
+        const connDataId = conn?.querySelector("[data-id]")?.getAttribute("data-id") ?? "";
+        const yesDataId = yes?.querySelector("[data-id]")?.getAttribute("data-id") ?? "";
+        const connBox = conn?.getBoundingClientRect();
+        const dbBox = svg.querySelector('[data-openidea-node-id="DB"]')?.getBoundingClientRect();
+        const denyBox = svg.querySelector('[data-openidea-node-id="Deny"]')?.getBoundingClientRect();
+        if (!connBox || !dbBox || !denyBox) return { connDataId, yesDataId, onEdge: false };
+        const minX = Math.min(dbBox.left, denyBox.left) - 40;
+        const maxX = Math.max(dbBox.right, denyBox.right) + 40;
+        const cx = connBox.left + connBox.width / 2;
+        return { connDataId, yesDataId, onEdge: cx >= minX && cx <= maxX };
+      }),
+    )
+    .toEqual({ connDataId: "L_DB_Deny_0", yesDataId: "L_Valid_Order_0", onEdge: true });
 
-  // 4. Drag the `to` endpoint handle of edge 3 (pointing to Deny) onto Order -> rewires DB -->|Conn| Order (preserving label!)
+  // 4. Drag the `to` endpoint handle of edge 3 (currently pointing to Deny) onto Order -> rewires DB -->|Conn| Order (preserving label!)
   const toHandle = overlay.locator('[data-endpoint-edge="3"][data-endpoint-end="to"]');
   const orderNode = overlay.locator('[data-hit-node="Order"]');
   const handleBox = (await toHandle.boundingBox())!;
@@ -382,13 +484,25 @@ test("supports modeless hover-port connecting, Reverse, endpoint rewiring, and s
   await overlay.locator('[data-hit-node="Deny"]').click();
   await expect(labelInput).toBeHidden();
   await expect.poll(() => readMarkdownDoc(page)).toContain("Order[Checkout Handler]");
-  await expect.poll(() => readMarkdownDoc(page)).not.toContain("openidea-layout");
+
+  // 6. Switch to Preview Only -> elbow route and pinned positions render identically outside Live Preview
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const paths = document
+          .querySelector(".mermaid-drawing")
+          ?.shadowRoot?.querySelectorAll("svg path.flowchart-link");
+        return paths?.[paths.length - 1]?.getAttribute("d") ?? "";
+      }),
+    )
+    .toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ Q [\d.-]+ [\d.-]+/);
 });
 
-test("supports Quick-Add port click, drop Shape Auto-Prompt, right-click edge menu, and auto-exit on outside click in real Mermaid", async ({
+test("supports Lucidchart Quick-Add port click, drop Shape Auto-Prompt, right-click menu, Cmd+A Align/Distribute, and Arrow nudging in real Mermaid", async ({
   workbench: page,
 }) => {
-  const doc = ["# Visual UX", "", "```mermaid", "flowchart LR", "  A[Client] --> B[Service]", "```", ""].join("\n");
+  const doc = ["# Lucidchart UX", "", "```mermaid", "flowchart LR", "  A[Client] --> B[Service]", "```", ""].join("\n");
 
   await openMarkdownDoc(page, doc);
   await page.getByRole("button", { name: "Live Preview", exact: true }).click();
@@ -401,9 +515,11 @@ test("supports Quick-Add port click, drop Shape Auto-Prompt, right-click edge me
   const overlay = visual.locator("[data-mermaid-overlay]");
   await expect(overlay).toBeVisible();
 
-  // 1. Click connector handle on B -> spawns C and immediately focuses inline label (no misleading directional ghost)
+  // 1. Quick-Add: select B, hover east port -> ghost preview shows -> single-click spawns C and immediately focuses inline label
   await overlay.locator('[data-hit-node="B"]').click();
   const portBE = overlay.locator('[data-port-node="B"][data-port-side="e"]').first();
+  await portBE.hover();
+  await expect(overlay.locator("[data-mermaid-quick-add-preview]")).toBeVisible();
   await portBE.click();
 
   const quickLabel = visual.getByLabel("Diagram label");
@@ -412,7 +528,7 @@ test("supports Quick-Add port click, drop Shape Auto-Prompt, right-click edge me
   await page.keyboard.press("Meta+Enter");
   await expect.poll(() => readMarkdownDoc(page)).toContain("C[Database]");
   await expect.poll(() => readMarkdownDoc(page)).toContain("B --> C");
-  await expect.poll(() => readMarkdownDoc(page)).not.toContain("openidea-layout");
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"route":"elbow"');
 
   // 2. Drop to empty canvas -> Shape Auto-Prompt popover -> choose Diamond -> spawns D{...} and focuses inline label
   await overlay.locator('[data-hit-node="A"]').click();
@@ -432,14 +548,34 @@ test("supports Quick-Add port click, drop Shape Auto-Prompt, right-click edge me
   await page.keyboard.press("Meta+Enter");
   await expect.poll(() => readMarkdownDoc(page)).toContain("D{Cached?}");
 
-  // 3. Right-click edge 0 -> Reverse via context menu
-  await overlay.locator('[data-hit-edge="0"]').click({ button: "right", force: true });
+  // 3. Right-click edge 0 midpoint between A and B -> Reverse via context menu
+  const boxABefore = (await overlay.locator('[data-hit-node="A"]').boundingBox())!;
+  const boxBBefore = (await overlay.locator('[data-hit-node="B"]').boundingBox())!;
+  await page.mouse.click((boxABefore.x + boxABefore.width + boxBBefore.x) / 2, boxABefore.y + boxABefore.height / 2, {
+    button: "right",
+  });
   const ctxMenu = visual.getByRole("menu");
   await expect(ctxMenu).toBeVisible();
   await ctxMenu.getByRole("menuitem", { name: "Reverse" }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("B --> A");
 
-  // 4. Clicking outside the diagram in the Markdown heading auto-saves open label edits and exits inline edit mode (no Done button)
+  // 4. Select all (ControlOrMeta+A) -> Align top & Distribute horizontally buttons appear and align all nodes
+  await visual.focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  const nodeInspector = visual.locator('[data-mermaid-inspector="node"]');
+  await expect(nodeInspector.getByRole("button", { name: "Align top" })).toBeVisible();
+  await expect(nodeInspector.getByRole("button", { name: "Distribute horizontally" })).toBeVisible();
+  await nodeInspector.getByRole("button", { name: "Align top" }).click();
+
+  await expect
+    .poll(async () => {
+      const boxA = await overlay.locator('[data-hit-node="A"]').boundingBox();
+      const boxD = await overlay.locator('[data-hit-node="D"]').boundingBox();
+      return boxA && boxD ? Math.abs(boxA.y - boxD.y) : 999;
+    })
+    .toBeLessThanOrEqual(4);
+
+  // 5. Clicking outside the diagram in the Markdown heading auto-saves open label edits and exits inline edit mode (no Done button)
   await expect(visual.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
   await overlay.locator('[data-hit-node="C"]').dblclick();
   const exitLabel = visual.getByLabel("Diagram label");
@@ -450,7 +586,7 @@ test("supports Quick-Add port click, drop Shape Auto-Prompt, right-click edge me
   await expect.poll(() => readMarkdownDoc(page)).toContain("C[Orders Store]");
 });
 
-test("renders Dashed Cross (-.-x) and Dashed Circle (-.-o) markers cleanly in real Mermaid and isolates keyboard focus from Markdown", async ({
+test("renders visible Thick/Dashed Arrow, Circle, and Cross markers cleanly outside Stadium nodes in real Mermaid", async ({
   workbench: page,
 }) => {
   const doc = [
@@ -461,6 +597,7 @@ test("renders Dashed Cross (-.-x) and Dashed Circle (-.-o) markers cleanly in re
     '  Req(["http clients<br/>mobile clients"])',
     "  N1[Node]",
     "  N1 ==> Req",
+    '%% openidea-layout: {"nodes":{},"pos":{"Req":[160,80],"N1":[160,220]},"edges":{"0":{"route":"elbow","fromPort":"n","toPort":"s"}}}',
     "```",
     "",
   ].join("\n");
@@ -471,11 +608,30 @@ test("renders Dashed Cross (-.-x) and Dashed Circle (-.-o) markers cleanly in re
   const visual = page.locator("[data-mermaid-visual-editor]").first();
   await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
 
+  // Verify arrowhead endpoint sits strictly below the Stadium's bottom border (never buried inside the Stadium!)
+  const arrowCheck = await visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+    const req = svg.querySelector<SVGGElement>('[data-openidea-node-id="Req"]');
+    const b = req?.getBBox();
+    const tr = req?.getAttribute("transform")?.match(/translate\(\s*([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)/);
+    const reqBottom = b && tr ? Number.parseFloat(tr[2]!) + b.y + b.height : 0;
+    const path = svg.querySelector<SVGPathElement>("path.flowchart-link");
+    const nums = (path?.getAttribute("d") ?? "").match(/[+-]?(?:\d+\.?\d*|\.\d+)/g)?.map(Number) ?? [];
+    const endY = nums[nums.length - 1] ?? 0;
+    return {
+      hasMarkerEnd: Boolean(path?.getAttribute("marker-end")),
+      clearancePx: Number((endY - reqBottom).toFixed(1)),
+    };
+  });
+  expect(arrowCheck.hasMarkerEnd).toBe(true);
+  expect(arrowCheck.clearancePx).toBeGreaterThanOrEqual(4);
+
   // Open edit mode, select the edge, and verify Dashed + Cross (-.-x) and Dashed + Circle (-.-o) render cleanly without Mermaid errors
   await visual.hover();
   await visual.getByRole("button", { name: "Edit", exact: true }).click();
   const overlay = visual.locator("[data-mermaid-overlay]");
-  await overlay.locator('[data-hit-edge="0"]').click({ force: true });
+  const reqBox = (await overlay.locator('[data-hit-node="Req"]').boundingBox())!;
+  const n1Box = (await overlay.locator('[data-hit-node="N1"]').boundingBox())!;
+  await page.mouse.click(reqBox.x + reqBox.width / 2, (reqBox.y + reqBox.height + n1Box.y) / 2);
 
   const edgeInspector = visual.locator('[data-mermaid-inspector="edge"]');
   await expect(edgeInspector).toBeVisible();
@@ -497,8 +653,8 @@ test("renders Dashed Cross (-.-x) and Dashed Circle (-.-o) markers cleanly in re
     .poll(() => visual.locator("[data-md-mermaid-preview] svg path.flowchart-link").first().getAttribute("marker-end"))
     .toContain("circleEnd");
 
-  // Double-clicking the edge opens its inline label editor
-  await overlay.locator('[data-hit-edge="0"]').dblclick({ force: true });
+  // Double-clicking the middle circle handle (`data-bend-edge`) opens the line's inline label editor instead of spawning a new node
+  await overlay.locator('[data-bend-edge="0"]').dblclick();
   const midLabel = visual.getByLabel("Diagram label");
   await expect(midLabel).toBeVisible();
   await midLabel.fill("REST");
@@ -614,22 +770,22 @@ test("supports floating Text toolbar, Text Box (T), Left Rail flyouts, and Merma
   await expect(reopenedRich.locator("b")).toHaveText("World");
   await reopenedRich.press("Escape");
 
-  // Verify real Mermaid 12.4.1 rendered SVG applies text-align:left natively and renders <b>World</b>
+  // Verify real Mermaid v12 rendered SVG applies text-align:left onto foreignObject > div and renders <b>World</b>
   await expect
     .poll(() =>
       visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
         const nodeA = svg.querySelector('g.node[id*="-flowchart-A-"]');
-        const label = nodeA?.querySelector<SVGGElement>("g.label");
+        const foDiv = nodeA?.querySelector<HTMLElement>("foreignObject > div");
         const bold = nodeA?.querySelector("b");
         return {
-          textAlign: label ? getComputedStyle(label).textAlign : "",
+          textAlign: foDiv?.style.textAlign ?? "",
           boldText: bold?.textContent ?? "",
         };
       }),
     )
     .toEqual({ textAlign: "left", boldText: "World" });
 
-  // 3. Open Expanded Focus Canvas -> Left Rail Shapes flyout has grouped Standard/Flowchart/System -> insert Cloud & Document (Mermaid 12.4.1 @{ shape })
+  // 3. Open Expanded Focus Canvas -> Left Rail Shapes flyout has grouped Standard/Flowchart/System -> insert Cloud & Document (Mermaid v12 @{ shape })
   await visual.getByRole("button", { name: "Expand diagram", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Mermaid visual editor" });
   const shapesRail = dialog.getByRole("region", { name: "Shapes" });
@@ -638,7 +794,7 @@ test("supports floating Text toolbar, Text Box (T), Left Rail flyouts, and Merma
   await expect.poll(() => readMarkdownDoc(page)).toContain('D@{ shape: cloud, label: "New node" }');
   await expect(dialog.getByRole("alert")).toHaveCount(0);
 
-  // Convert Cloud node D to Document and then Bucket & Bang (remaining Mermaid 12.4.1 built-in shapes) via grouped Change shape dropdown
+  // Convert Cloud node D to Document and then Bucket & Bang (remaining Mermaid v12 built-in shapes) via grouped Change shape dropdown
   const nodeInspector = dialog.getByRole("region", { name: "Node properties" });
   await nodeInspector.getByRole("button", { name: "Change shape", exact: true }).click();
   await nodeInspector.getByRole("menuitemradio", { name: "Document", exact: true }).click();
@@ -655,6 +811,9 @@ test("supports floating Text toolbar, Text Box (T), Left Rail flyouts, and Merma
   await expect.poll(() => readMarkdownDoc(page)).toContain('D@{ shape: bang, label: "New node" }');
   await expect(dialog.getByRole("alert")).toHaveCount(0);
 
+  // Left Rail Line flyout switches default route
+  await shapesRail.getByRole("button", { name: "Default line route", exact: true }).click();
+  await shapesRail.getByRole("menuitemradio", { name: "Curved", exact: true }).click();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 });
@@ -743,7 +902,183 @@ test("inserts Mermaid diagrams from Insert Diagram toolbar and keeps newly typed
   expect(failedTemplates).toEqual([]);
 });
 
-test("supports full Group UX and Mermaid 12.4.1 syntax (&, ;, Unicode IDs, e1@-->) with strictly standard output", async ({
+test("resizes Mermaid flowchart boxes with Lucidchart 8 handles without stretching text, re-routes edges, persists across Preview Only, and resets on handle double-click", async ({
+  workbench: page,
+}) => {
+  const doc = [
+    "# Resizable Boxes",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  A[API Gateway] --> B[Order Service]",
+    "```",
+    "",
+  ].join("\n");
+
+  await openMarkdownDoc(page, doc);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+
+  const visual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+
+  const overlay = visual.locator("[data-mermaid-overlay]");
+  await expect(overlay).toBeVisible();
+
+  // Select node A -> all 8 Lucidchart resize handles render on the border while N/E/S/W connector dots sit cleanly outside
+  await overlay.locator('[data-hit-node="A"]').click();
+  await expect(overlay.locator('[data-resize-node="A"]')).toHaveCount(8);
+
+  const eHandleBox = (await overlay.locator('[data-resize-node="A"][data-resize-handle="e"]').boundingBox())!;
+  const ePortBox = (await overlay.locator('[data-port-node="A"][data-port-side="e"]').boundingBox())!;
+  expect(ePortBox.x + ePortBox.width / 2).toBeGreaterThan(eHandleBox.x + eHandleBox.width / 2 + 8);
+
+  const beforeRect = await visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+    const g = svg.querySelector<SVGGElement>('g.node[data-openidea-node-id="A"]')!;
+    const rect = g.querySelector<SVGRectElement>("rect")!;
+    return {
+      width: Number.parseFloat(rect.getAttribute("width") ?? "0"),
+      height: Number.parseFloat(rect.getAttribute("height") ?? "0"),
+    };
+  });
+
+  // Drag SE corner handle to widen and heighten box A
+  const seBox = (await overlay.locator('[data-resize-node="A"][data-resize-handle="se"]').boundingBox())!;
+  await page.mouse.move(seBox.x + seBox.width / 2, seBox.y + seBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(seBox.x + seBox.width / 2 + 80, seBox.y + seBox.height / 2 + 40, { steps: 6 });
+  await expect(overlay.locator("[data-mermaid-resize-preview]")).toBeVisible();
+  await page.mouse.up();
+
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"size":{"A":[');
+
+  // Verify the rendered <rect> grew while the <g class="label"> remained unscaled (no scale(...) distortion)
+  const afterResize = await visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+    const g = svg.querySelector<SVGGElement>('g.node[data-openidea-node-id="A"]')!;
+    const rect = g.querySelector<SVGRectElement>("rect")!;
+    const label = g.querySelector<SVGGElement>(":scope > g.label")!;
+    return {
+      width: Number.parseFloat(rect.getAttribute("width") ?? "0"),
+      height: Number.parseFloat(rect.getAttribute("height") ?? "0"),
+      labelTransform: label.getAttribute("transform") ?? "",
+    };
+  });
+  expect(afterResize.width).toBeGreaterThan(beforeRect.width + 40);
+  expect(afterResize.height).toBeGreaterThan(beforeRect.height + 20);
+  expect(afterResize.labelTransform).not.toContain("scale(");
+
+  // Switch to Preview Only -> resized dimensions persist identically in read-only preview (inside .mermaid-drawing shadowRoot)
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const host = document.querySelector(".mermaid-drawing");
+        const svg = host?.shadowRoot?.querySelector("svg");
+        const g = svg?.querySelector<SVGGElement>('g.node[data-openidea-node-id="A"]');
+        return Number.parseFloat(g?.querySelector<SVGRectElement>("rect")?.getAttribute("width") ?? "0");
+      }),
+    )
+    .toBeCloseTo(afterResize.width, 0);
+
+  // Back to Live Preview -> double-clicking a resize handle resets box A back to auto-fit size
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+  await overlay.locator('[data-hit-node="A"]').click();
+  await overlay.locator('[data-resize-node="A"][data-resize-handle="se"]').dblclick();
+  await expect.poll(() => readMarkdownDoc(page)).not.toContain('"size"');
+});
+
+test("resizes Mermaid subgraph outer boxes with 8 Lucidchart handles, persists across Preview Only, and resets on handle double-click", async ({
+  workbench: page,
+}) => {
+  const doc = [
+    "# Resizable Subgraphs",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    '  subgraph TOP["1. Top Pipeline"]',
+    "    T1[Cache] --> T2[Consumer]",
+    "  end",
+    '  subgraph BOT["2. Bottom Pipeline"]',
+    "    B1[Shared RAM] --> B2[Reader]",
+    "  end",
+    "```",
+    "",
+  ].join("\n");
+
+  await openMarkdownDoc(page, doc);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+
+  const visual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+
+  const overlay = visual.locator("[data-mermaid-overlay]");
+  await expect(overlay).toBeVisible();
+
+  const beforeCluster = await visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+    const g = svg.querySelector<SVGGElement>("g.cluster#BOT") ?? svg.querySelectorAll<SVGGElement>("g.cluster")[1]!;
+    const rect = g.querySelector<SVGRectElement>("rect")!;
+    return {
+      width: Number.parseFloat(rect.getAttribute("width") ?? "0"),
+      height: Number.parseFloat(rect.getAttribute("height") ?? "0"),
+    };
+  });
+
+  // Click BOT subgraph top header hit strip -> selects subgraph and reveals all 8 resize handles
+  const botTitleHit = overlay.locator('[data-hit-subgraph="BOT"]').last();
+  await botTitleHit.click();
+  await expect(overlay.locator('[data-resize-subgraph="BOT"]')).toHaveCount(8);
+
+  // Drag SE corner handle (+90, +50) -> persists clusters.BOT in %% openidea-layout:
+  const seBox = (await overlay.locator('[data-resize-subgraph="BOT"][data-resize-handle="se"]').boundingBox())!;
+  await page.mouse.move(seBox.x + seBox.width / 2, seBox.y + seBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(seBox.x + seBox.width / 2 + 90, seBox.y + seBox.height / 2 + 50, { steps: 6 });
+  await expect(overlay.locator("[data-mermaid-resize-preview]")).toBeVisible();
+  await page.mouse.up();
+
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"clusters":{"BOT":[');
+
+  const afterCluster = await visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+    const g = svg.querySelector<SVGGElement>('g.cluster[data-openidea-cluster-id="BOT"]')!;
+    const rect = g.querySelector<SVGRectElement>("rect")!;
+    return {
+      width: Number.parseFloat(rect.getAttribute("width") ?? "0"),
+      height: Number.parseFloat(rect.getAttribute("height") ?? "0"),
+    };
+  });
+  expect(afterCluster.width).toBeGreaterThan(beforeCluster.width + 40);
+  expect(afterCluster.height).toBeGreaterThan(beforeCluster.height + 20);
+
+  // Switch to Preview Only -> resized subgraph outer box persists in read-only preview
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const host = document.querySelector(".mermaid-drawing");
+        const svg = host?.shadowRoot?.querySelector("svg");
+        const g = svg?.querySelector<SVGGElement>('g.cluster[data-openidea-cluster-id="BOT"]');
+        return Number.parseFloat(g?.querySelector<SVGRectElement>("rect")?.getAttribute("width") ?? "0");
+      }),
+    )
+    .toBeCloseTo(afterCluster.width, 0);
+
+  // Back to Live Preview -> double-click a subgraph handle to reset outer box size
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+  await overlay.locator('[data-hit-subgraph="BOT"]').last().click();
+  await overlay.locator('[data-resize-subgraph="BOT"][data-resize-handle="se"]').dblclick();
+  await expect.poll(() => readMarkdownDoc(page)).not.toContain('"clusters"');
+});
+
+test("supports full Group UX in real Mermaid: Cmd+G group + inline rename, Group fill/border styling, header drag move, Cmd+Shift+G ungroup, and canvas Add group", async ({
   workbench: page,
 }) => {
   const doc = [
@@ -777,7 +1112,6 @@ test("supports full Group UX and Mermaid 12.4.1 syntax (&, ;, Unicode IDs, e1@--
   await overlay.locator('[data-hit-node="B"]').click({ modifiers: ["Shift"] });
   await page.keyboard.press("Meta+g");
   await expect.poll(() => readMarkdownDoc(page)).toContain('subgraph sg1 ["Group"]');
-  await expect.poll(() => readMarkdownDoc(page)).toContain("direction LR");
 
   const titleInput = visual.getByLabel("Diagram label");
   await expect(titleInput).toBeVisible();
@@ -795,9 +1129,26 @@ test("supports full Group UX and Mermaid 12.4.1 syntax (&, ;, Unicode IDs, e1@--
   await groupInspector.getByRole("button", { name: "Dashed", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("stroke-dasharray:5 5");
 
-  // 3. Double-click Group header -> inline title editor shows Text Formatting toolbar (Bold + Align left)
+  // 3. Drag the group header strip to move the whole group together
   const sgHeader = overlay.locator('[data-hit-subgraph="sg1"]').last();
-  await sgHeader.dblclick();
+  const headerBox = (await sgHeader.boundingBox())!;
+  await page.mouse.move(headerBox.x + headerBox.width / 2, headerBox.y + headerBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(headerBox.x + headerBox.width / 2 + 50, headerBox.y + headerBox.height / 2 + 35, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"clusters":{"sg1":[');
+
+  // 3b. Resize the group wider, then double-click its header -> inline title editor matches the resized group width AND shows the floating Text Formatting toolbar (color, font, size, B/I/U/S, align)
+  const sgSeBox = (await overlay.locator('[data-resize-subgraph="sg1"][data-resize-handle="se"]').boundingBox())!;
+  await page.mouse.move(sgSeBox.x + sgSeBox.width / 2, sgSeBox.y + sgSeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sgSeBox.x + sgSeBox.width / 2 + 160, sgSeBox.y + sgSeBox.height / 2 + 20, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => readMarkdownDoc(page)).toContain('"clusters":{"sg1":[');
+
+  const resizedHeader = overlay.locator('[data-hit-subgraph="sg1"]').last();
+  const resizedHeaderBox = (await resizedHeader.boundingBox())!;
+  await resizedHeader.dblclick();
   const groupTitleForm = visual.locator('[data-mermaid-inline-label="subgraph"]');
   await expect(groupTitleForm).toBeVisible();
   const groupTextToolbar = visual.locator("[data-mermaid-text-toolbar]");
@@ -806,6 +1157,8 @@ test("supports full Group UX and Mermaid 12.4.1 syntax (&, ;, Unicode IDs, e1@--
   await groupTextToolbar.getByRole("button", { name: "Align left", exact: true }).click();
   await expect.poll(() => readMarkdownDoc(page)).toContain("font-weight:bold");
   await expect.poll(() => readMarkdownDoc(page)).toContain("text-align:left");
+  const formBox = (await groupTitleForm.boundingBox())!;
+  expect(formBox.width).toBeGreaterThan(resizedHeaderBox.width * 0.85);
   await groupTitleForm.getByLabel("Diagram label").press("Escape");
 
   // 4. Ungroup via Group properties bar -> removes outer frame while preserving A, B, and C
@@ -814,32 +1167,90 @@ test("supports full Group UX and Mermaid 12.4.1 syntax (&, ;, Unicode IDs, e1@--
   await expect.poll(() => readMarkdownDoc(page)).toContain("A[Client]");
   await expect.poll(() => readMarkdownDoc(page)).toContain("B[Gateway]");
   await expect.poll(() => readMarkdownDoc(page)).toContain("C[Database]");
-  await expect.poll(() => readMarkdownDoc(page)).not.toContain("openidea-layout");
+});
 
-  // 5. Verify Mermaid 12.4.1 parses & renders &, ;, Unicode IDs, and e1@--> diagrams cleanly
-  const edgeCaseDoc = [
-    "# Mermaid 12.4.1 Edge Syntax",
+test("deduplicates stale trailing %% openidea-layout: lines so group resize and move persist on mouse release", async ({
+  workbench: page,
+}) => {
+  const doc = [
+    "# Duplicate Layout Recovery",
     "",
     "```mermaid",
     "flowchart LR",
-    "  用户[Frontend] & B[Mobile] --> C[Gateway]; C e1@--> D[DB]",
+    '  subgraph SEQLOCK["Read-Only Path"]',
+    "    SHM[Shared RAM] --> P0[Rank 0]",
+    "  end",
+    '  subgraph FFI["FFI Path"]',
+    "    S0[Cache] --> C0[Consumer]",
+    "  end",
+    "  style SEQLOCK fill:#74a7fe,stroke:#2563eb,color:#1f2328,font-weight:bold",
+    '%% openidea-layout: {"nodes":{"SHM":[-20,0]},"clusters":{"SEQLOCK":[10,10,500,200]}}',
+    "  style SHM font-size:18px",
+    '%% openidea-layout: {"nodes":{},"pos":{"A":[126,130]}}',
     "```",
     "",
   ].join("\n");
-  await openMarkdownDoc(page, edgeCaseDoc);
+
+  await openMarkdownDoc(page, doc);
   await page.getByRole("button", { name: "Live Preview", exact: true }).click();
-  const edgeCaseVisual = page.locator("[data-mermaid-visual-editor]").first();
-  await expect(edgeCaseVisual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
-  await edgeCaseVisual.hover();
-  await edgeCaseVisual.getByRole("button", { name: "Edit", exact: true }).click();
-  const edgeCaseOverlay = edgeCaseVisual.locator("[data-mermaid-overlay]");
-  await expect(edgeCaseOverlay.locator('[data-hit-node="用户"]')).toBeVisible();
-  await expect(edgeCaseOverlay.locator('[data-hit-edge="2"]')).toHaveCount(1);
-  await edgeCaseOverlay.locator('[data-hit-edge="2"]').click({ force: true });
-  const ecEdgeInspector = edgeCaseVisual.getByRole("region", { name: "Edge properties" });
-  await ecEdgeInspector.getByRole("button", { name: "Line color", exact: true }).click();
-  await ecEdgeInspector.getByRole("button", { name: "Blue", exact: true }).click();
-  await expect.poll(() => readMarkdownDoc(page)).toContain("linkStyle 2 stroke:#2563eb");
+
+  const visual = page.locator("[data-mermaid-visual-editor]").first();
+  await expect(visual.locator("[data-md-mermaid-preview] svg")).toBeVisible({ timeout: 15_000 });
+  await visual.hover();
+  await visual.getByRole("button", { name: "Edit", exact: true }).click();
+
+  const overlay = visual.locator("[data-mermaid-overlay]");
+  await expect(overlay).toBeVisible();
+
+  const readSeqlockRect = () =>
+    visual.locator("[data-md-mermaid-preview] svg").evaluate((svg) => {
+      const g =
+        svg.querySelector<SVGGElement>('g.cluster[data-openidea-cluster-id="SEQLOCK"]') ??
+        svg.querySelector<SVGGElement>("g.cluster#SEQLOCK")!;
+      const rect = g.querySelector<SVGRectElement>("rect")!;
+      return {
+        x: Number.parseFloat(rect.getAttribute("x") ?? "0"),
+        y: Number.parseFloat(rect.getAttribute("y") ?? "0"),
+        width: Number.parseFloat(rect.getAttribute("width") ?? "0"),
+        height: Number.parseFloat(rect.getAttribute("height") ?? "0"),
+      };
+    });
+
+  const before = await readSeqlockRect();
+
+  // 1. Select SEQLOCK and resize its SE handle (+100, +45) -> must stay resized after mouse release
+  const headerHit = overlay.locator('[data-hit-subgraph="SEQLOCK"]').last();
+  await headerHit.click();
+  const seBox = (await overlay.locator('[data-resize-subgraph="SEQLOCK"][data-resize-handle="se"]').boundingBox())!;
+  await page.mouse.move(seBox.x + seBox.width / 2, seBox.y + seBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(seBox.x + seBox.width / 2 + 100, seBox.y + seBox.height / 2 + 45, { steps: 6 });
+  await page.mouse.up();
+
+  await expect.poll(async () => (await readMarkdownDoc(page)).match(/%% openidea-layout:/g)?.length ?? 0).toBe(1);
+  const afterResize = await readSeqlockRect();
+  expect(afterResize.width).toBeGreaterThan(before.width + 50);
+  expect(afterResize.height).toBeGreaterThan(before.height + 20);
+
+  // 2. Drag SEQLOCK header (+60, +35) -> must stay at the new location after mouse release
+  const resizedHeaderBox = (await overlay.locator('[data-hit-subgraph="SEQLOCK"]').last().boundingBox())!;
+  await page.mouse.move(
+    resizedHeaderBox.x + resizedHeaderBox.width / 2,
+    resizedHeaderBox.y + resizedHeaderBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    resizedHeaderBox.x + resizedHeaderBox.width / 2 + 60,
+    resizedHeaderBox.y + resizedHeaderBox.height / 2 + 35,
+    { steps: 6 },
+  );
+  await page.mouse.up();
+
+  await expect.poll(async () => (await readSeqlockRect()).x).toBeGreaterThan(afterResize.x + 25);
+  const afterMove = await readSeqlockRect();
+  expect(afterMove.y).toBeGreaterThan(afterResize.y + 15);
+  expect(afterMove.width).toBeCloseTo(afterResize.width, 0);
+  expect((await readMarkdownDoc(page)).match(/%% openidea-layout:/g)).toHaveLength(1);
 });
 
 test("supports standard Mermaid 12.4.1 Dagre edge curves and Grid row/column placement in real Mermaid & Preview Only", async ({

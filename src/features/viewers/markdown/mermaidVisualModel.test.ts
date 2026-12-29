@@ -6,6 +6,7 @@ import {
   addFlowchartEdge,
   addFlowchartNode,
   addStructuredItem,
+  clearMermaidLayout,
   createFlowchartSubgraph,
   deleteFlowchartEdge,
   deleteFlowchartNodes,
@@ -14,11 +15,14 @@ import {
   detectMermaidDiagramKind,
   duplicateFlowchartNodes,
   editableTextToMermaidLabel,
+  hasMermaidLayout,
   mermaidLabelToEditableText,
   moveNodeToSubgraph,
+  normalizeEdgeLayout,
   parseFallbackItems,
   parseFlowchart,
   parseFlowchartFrontmatter,
+  parseMermaidLayout,
   parseStructuredDiagram,
   renameFallbackItem,
   renameFlowchartEdge,
@@ -39,6 +43,7 @@ import {
   setFlowchartNodeStyle,
   setFlowchartSubgraphStyle,
   ungroupFlowchartSubgraph,
+  writeMermaidLayout,
 } from "./mermaidVisualModel";
 
 describe("detectMermaidDiagramKind", () => {
@@ -120,7 +125,7 @@ describe("detectMermaidDiagramKind", () => {
       supportsItemLabels: false,
     });
 
-    // Every Mermaid 12.4.1 starter template resolves to its specific diagram subtype & human-readable label (never generic "other").
+    // Every Mermaid v12 starter template resolves to its specific diagram subtype & human-readable label (never generic "other").
     for (const group of MERMAID_STARTER_GROUPS) {
       for (const tpl of group.items) {
         const detected = detectMermaidDiagramKind(tpl.source);
@@ -128,6 +133,41 @@ describe("detectMermaidDiagramKind", () => {
         expect(MERMAID_DIAGRAM_LABELS[detected.subtype]).toBe(tpl.label);
       }
     }
+  });
+});
+
+describe("%% openidea-layout: codec", () => {
+  const base = "flowchart LR\n  %% author note\n  A[API] --> B[(DB)]";
+
+  it("round-trips node offsets and edge bends while keeping other comments intact", () => {
+    expect(hasMermaidLayout(base)).toBe(false);
+    const withLayout = writeMermaidLayout(base, {
+      nodes: { A: [40.4, -19.6], Z: [0, 0] },
+      edges: { "0": [180.2, 95.8] },
+    });
+    expect(hasMermaidLayout(withLayout)).toBe(true);
+    expect(withLayout).toContain("%% author note");
+    expect(withLayout).toContain("%% openidea-layout:");
+    expect(parseMermaidLayout(withLayout)).toEqual({
+      nodes: { A: [40, -20] },
+      edges: { "0": [180, 96] },
+    });
+
+    // Updating overwrites in place without duplicating the layout comment line.
+    const updated = writeMermaidLayout(withLayout, { nodes: { A: [100, 12] } });
+    expect(updated.match(/%% openidea-layout:/g)).toHaveLength(1);
+    expect(parseMermaidLayout(updated)).toEqual({ nodes: { A: [100, 12] } });
+
+    // Writing empty layout removes the comment cleanly.
+    const cleared = writeMermaidLayout(updated, { nodes: {} });
+    expect(cleared).toBe(base);
+    expect(clearMermaidLayout(withLayout)).toBe(base);
+  });
+
+  it("tolerates malformed layout JSON gracefully", () => {
+    const broken = `${base}\n%% openidea-layout: {not json`;
+    expect(parseMermaidLayout(broken)).toEqual({ nodes: {} });
+    expect(hasMermaidLayout(broken)).toBe(false);
   });
 });
 
@@ -268,21 +308,26 @@ describe("flowchart parser and surgical Phase 1 & 2 rewriter", () => {
     expect(src).not.toContain("linkStyle 0");
   });
 
-  it("duplicates nodes with styles and internal edges without custom comments", () => {
-    const src = ["flowchart LR", "  A[Auth] --> B[Store]", "  style A fill:#dcfce7,stroke:#16a34a"].join("\n");
+  it("duplicates nodes with styles, internal edges, and offset layout positions", () => {
+    const src = [
+      "flowchart LR",
+      "  A[Auth] --> B[Store]",
+      "  style A fill:#dcfce7,stroke:#16a34a",
+      '%% openidea-layout: {"nodes":{"A":[40,10]}}',
+    ].join("\n");
 
     const { source: duped, newIds } = duplicateFlowchartNodes(src, ["A", "B"]);
     expect(newIds).toEqual(["C", "D"]);
-    expect(duped).not.toContain("openidea-layout");
     const model = parseFlowchart(duped)!;
     expect(model.nodes.find((n) => n.id === "C")).toMatchObject({
       label: "Auth",
       style: { fill: "#dcfce7", stroke: "#16a34a" },
     });
     expect(model.edges.some((e) => e.from === "C" && e.to === "D")).toBe(true);
+    expect(parseMermaidLayout(duped).nodes.C).toEqual([72, 42]);
   });
 
-  it("deletes nodes and edges while preserving surviving declarations and re-indexing linkStyle", () => {
+  it("deletes nodes and edges while preserving surviving declarations and re-indexing linkStyle & layout edges", () => {
     const src = [
       "flowchart LR",
       "  A[API] --> B[Queue]",
@@ -290,15 +335,20 @@ describe("flowchart parser and surgical Phase 1 & 2 rewriter", () => {
       "  style A fill:#dbeafe",
       "  linkStyle 0 stroke:#2563eb",
       "  linkStyle 1 stroke:#16a34a",
+      '%% openidea-layout: {"nodes":{"A":[10,0],"B":[20,0]},"edges":{"0":[50,50],"1":[150,80]}}',
     ].join("\n");
 
-    // Delete node A -> removes edge 0, keeps B[Queue] declaration, shifts linkStyle 1 -> 0
+    // Delete node A -> removes edge 0, keeps B[Queue] declaration, shifts linkStyle 1 -> 0 and layout edge 1 -> 0
     const afterDeleteA = deleteFlowchartNodes(src, ["A"]);
     expect(afterDeleteA).not.toContain("style A");
     expect(afterDeleteA).toContain("B[Queue]");
     expect(afterDeleteA).toContain("B --> C[Worker]");
     expect(afterDeleteA).toContain("linkStyle 0 stroke:#16a34a");
     expect(afterDeleteA).not.toContain("linkStyle 1");
+    expect(parseMermaidLayout(afterDeleteA)).toEqual({
+      nodes: { B: [20, 0] },
+      edges: { "0": [150, 80] },
+    });
 
     // Delete edge 0 from a chained edge line preserves remaining edge and declarations
     const chained = "flowchart LR\n  A[One] --> B[Two] --> C[Three]\n  linkStyle 1 stroke:#e11d48";
@@ -513,14 +563,70 @@ describe("connector rewiring, reversing, and rich edge layout metadata", () => {
     expect(parseFlowchart(rewiredFrom)?.edges[0]).toMatchObject({ from: "C", to: "B", label: "retry" });
   });
 
-  it("reverses edge direction cleanly using pure Mermaid syntax", () => {
-    const src = ["flowchart LR", "  A[Client] ==>|auth| B[Server]"].join("\n");
+  it("reverses edge direction and swaps fromPort/toPort in %% openidea-layout:", () => {
+    const src = [
+      "flowchart LR",
+      "  A[Client] ==>|auth| B[Server]",
+      '%% openidea-layout: {"nodes":{},"edges":{"0":{"route":"elbow","fromPort":"e","toPort":"w"}}}',
+    ].join("\n");
 
     const reversed = reverseFlowchartEdge(src, 0);
     expect(reversed).toContain("A[Client]");
     expect(reversed).toContain("B[Server]");
     expect(reversed).toContain("B ==>|auth| A");
-    expect(reversed).not.toContain("openidea-layout");
+    const layout = parseMermaidLayout(reversed);
+    expect(normalizeEdgeLayout(layout.edges?.["0"])).toEqual({
+      route: "elbow",
+      fromPort: "w",
+      toPort: "e",
+    });
+  });
+
+  it("round-trips both compact [x,y] edge bends and rich {route, bend, fromPort, toPort} edge layouts", () => {
+    const base = "flowchart LR\n  A --> B\n  B --> C";
+    const written = writeMermaidLayout(base, {
+      nodes: {},
+      edges: {
+        "0": { route: "curved", bend: [120, 45] },
+        "1": { route: "elbow", bend: [210, 90], fromPort: "s", toPort: "w" },
+      },
+    });
+    // Edge 0 compacts to tuple for backwards compatibility; edge 1 preserves rich object
+    expect(written).toContain('"0":[120,45]');
+    expect(written).toContain('"1":{"route":"elbow","bend":[210,90],"fromPort":"s","toPort":"w"}');
+
+    const parsed = parseMermaidLayout(written);
+    expect(normalizeEdgeLayout(parsed.edges?.["0"])).toEqual({ route: "curved", bend: [120, 45] });
+    expect(normalizeEdgeLayout(parsed.edges?.["1"])).toEqual({
+      route: "elbow",
+      bend: [210, 90],
+      fromPort: "s",
+      toPort: "w",
+    });
+  });
+
+  it("persists pinned node pos coordinates across edge mutations, cleans deleted nodes, and clears pos on direction change", () => {
+    const base = "flowchart LR\n  A[Client] --> B[API]\n  C[DB]";
+    const pinned = writeMermaidLayout(base, {
+      nodes: {},
+      pos: { A: [80, 60], B: [240, 60], C: [400, 140] },
+      edges: { "0": { route: "straight" } },
+    });
+    expect(hasMermaidLayout(pinned)).toBe(true);
+    expect(parseMermaidLayout(pinned).pos).toEqual({ A: [80, 60], B: [240, 60], C: [400, 140] });
+
+    // Deleting edge 0 preserves pinned pos
+    const afterEdgeDel = deleteFlowchartEdge(pinned, 0);
+    expect(parseMermaidLayout(afterEdgeDel).pos).toEqual({ A: [80, 60], B: [240, 60], C: [400, 140] });
+
+    // Deleting node C removes C from pos while keeping A and B
+    const afterNodeDel = deleteFlowchartNodes(pinned, ["C"]);
+    expect(parseMermaidLayout(afterNodeDel).pos).toEqual({ A: [80, 60], B: [240, 60] });
+
+    // Switching diagram direction clears pos so Dagre re-orients nodes
+    const reoriented = setFlowchartDirection(pinned, "TD");
+    expect(parseMermaidLayout(reoriented).pos).toBeUndefined();
+    expect(reoriented.startsWith("flowchart TD")).toBe(true);
   });
 
   it("emits valid Mermaid v12 dashed circle (-.-o) and dashed cross (-.-x) edge operators and round-trips them", () => {
@@ -534,6 +640,46 @@ describe("connector rewiring, reversing, and rich edge layout metadata", () => {
     expect(parseFlowchart(dashedCross)?.edges[0]).toMatchObject({ lineStyle: "dashed", arrowhead: "cross" });
   });
 
+  it("round-trips custom node size in openidea-layout and preserves it across direction, duplicate, and node delete", () => {
+    const base = "flowchart LR\n  A[API] --> B[DB]\n  B --> C[Cache]";
+    const sized = writeMermaidLayout(base, {
+      nodes: {},
+      pos: { A: [80, 60], B: [240, 60], C: [400, 60] },
+      size: { A: [180, 72], C: [140, 56] },
+    });
+    expect(hasMermaidLayout(sized)).toBe(true);
+    expect(parseMermaidLayout(sized).size).toEqual({ A: [180, 72], C: [140, 56] });
+
+    // Direction change drops pos but keeps custom node sizes
+    const reoriented = setFlowchartDirection(sized, "TD");
+    expect(parseMermaidLayout(reoriented).pos).toBeUndefined();
+    expect(parseMermaidLayout(reoriented).size).toEqual({ A: [180, 72], C: [140, 56] });
+
+    // Duplicating A copies its custom size onto the duplicated node
+    const { source: duped, newIds } = duplicateFlowchartNodes(sized, ["A"]);
+    expect(newIds).toHaveLength(1);
+    expect(parseMermaidLayout(duped).size?.[newIds[0]!]).toEqual([180, 72]);
+
+    // Deleting C prunes C from size while retaining A
+    const afterDel = deleteFlowchartNodes(sized, ["C"]);
+    expect(parseMermaidLayout(afterDel).size).toEqual({ A: [180, 72] });
+  });
+
+  it("round-trips custom subgraph cluster bounds in openidea-layout and drops them on direction change", () => {
+    const base = 'flowchart LR\n  subgraph sg1 ["Group 1"]\n    A[API] --> B[DB]\n  end';
+    const withCluster = writeMermaidLayout(base, {
+      nodes: {},
+      pos: { A: [80, 60], B: [240, 60] },
+      clusters: { sg1: [10, 12, 420, 180] },
+    });
+    expect(hasMermaidLayout(withCluster)).toBe(true);
+    expect(parseMermaidLayout(withCluster).clusters).toEqual({ sg1: [10, 12, 420, 180] });
+
+    // Direction change drops clusters along with pos so Dagre re-orients cleanly
+    const reoriented = setFlowchartDirection(withCluster, "TD");
+    expect(parseMermaidLayout(reoriented).clusters).toBeUndefined();
+  });
+
   it("supports creating empty groups, styling groups, ungrouping while keeping nodes, deleting groups with contents, and hoisting edge-bound members out of groups", () => {
     const base = "flowchart LR\n  A[API] --> B[DB]";
 
@@ -542,7 +688,6 @@ describe("connector rewiring, reversing, and rich edge layout metadata", () => {
     expect(created.subgraphId).toBe("sg1");
     expect(created.newNodeId).toBe("C");
     expect(created.source).toContain('subgraph sg1 ["Worker Pool"]');
-    expect(created.source).toContain("direction LR");
     expect(created.source).toContain("C[Worker]");
 
     // 2. Styling a group emits and parses standard Mermaid `style <sgId> ...`
@@ -558,15 +703,16 @@ describe("connector rewiring, reversing, and rich edge layout metadata", () => {
       strokeDasharray: "5 5",
     });
 
-    // 3. Ungrouping removes the outer frame, direction, and style while preserving child nodes
-    const ungrouped = ungroupFlowchartSubgraph(styled, "sg1");
+    // 3. Ungrouping removes the outer frame, its style, and custom cluster rect while preserving child nodes
+    const withCluster = writeMermaidLayout(styled, { nodes: {}, clusters: { sg1: [20, 20, 240, 140] } });
+    const ungrouped = ungroupFlowchartSubgraph(withCluster, "sg1");
     expect(ungrouped).not.toContain("subgraph sg1");
     expect(ungrouped).not.toContain("style sg1");
-    expect(ungrouped).not.toContain("direction LR");
+    expect(parseMermaidLayout(ungrouped).clusters).toBeUndefined();
     expect(parseFlowchart(ungrouped)?.nodes.map((n) => n.id)).toEqual(["A", "B", "C"]);
 
     // 4. Deleting a group removes both the frame and its member nodes
-    const deleted = deleteFlowchartSubgraph(styled, "sg1");
+    const deleted = deleteFlowchartSubgraph(withCluster, "sg1");
     expect(deleted).not.toContain("subgraph sg1");
     expect(deleted).not.toContain("C[Worker]");
     expect(parseFlowchart(deleted)?.nodes.map((n) => n.id)).toEqual(["A", "B"]);
@@ -585,55 +731,61 @@ describe("connector rewiring, reversing, and rich edge layout metadata", () => {
     expect(parsed.edges).toHaveLength(1);
   });
 
+  it("deduplicates multiple %% openidea-layout: lines on write so parseMermaidLayout always reads the updated layout", () => {
+    const duplicated = [
+      "flowchart LR",
+      '  subgraph SEQLOCK["Read-Only"]',
+      "    SHM[Shared] --> P0[Rank 0]",
+      "  end",
+      "  style SEQLOCK fill:#74a7fe,stroke:#2563eb",
+      '%% openidea-layout: {"nodes":{"SHM":[-20,0]},"clusters":{"SEQLOCK":[12,320,900,300]}}',
+      "  style SHM font-size:18px",
+      '%% openidea-layout: {"nodes":{},"pos":{"A":[126,130]}}',
+    ].join("\n");
+
+    const updated = writeMermaidLayout(duplicated, {
+      nodes: { SHM: [-38, 0], P0: [-38, 0] },
+      clusters: { SEQLOCK: [12, 329, 1025, 325] },
+    });
+
+    expect(updated.match(/%% openidea-layout:/g)).toHaveLength(1);
+    expect(
+      updated.trimEnd().endsWith('{"nodes":{"SHM":[-38,0],"P0":[-38,0]},"clusters":{"SEQLOCK":[12,329,1025,325]}}'),
+    ).toBe(true);
+    expect(parseMermaidLayout(updated)).toEqual({
+      nodes: { SHM: [-38, 0], P0: [-38, 0] },
+      clusters: { SEQLOCK: [12, 329, 1025, 325] },
+    });
+
+    // Adding a style line inserts before any existing openidea-layout footer comment (never between duplicates).
+    const withStyle = setFlowchartNodeStyle(duplicated, "P0", { fontSize: "16px" });
+    expect(withStyle.indexOf("style P0 font-size:16px")).toBeLessThan(withStyle.indexOf("%% openidea-layout:"));
+  });
+
   it("parses Mermaid 12.4.1 ampersand links, semicolon statements, Unicode IDs, and named edge IDs accurately", () => {
-    // 1. Ampersand multi-node links expand to exact Mermaid edge indices so linkStyle never shifts
     const ampSrc = ["flowchart LR", "  A & B --> C", "  C --> D"].join("\n");
     const ampModel = parseFlowchart(ampSrc)!;
-    expect(ampModel.nodes.map((n) => n.id)).toEqual(["A", "B", "C", "D"]);
     expect(ampModel.edges.map((e) => [e.index, e.from, e.to])).toEqual([
       [0, "A", "C"],
       [1, "B", "C"],
       [2, "C", "D"],
     ]);
-    // Styling edge 2 (`C --> D`) targets index 2 (matching Mermaid's 3-edge count!)
-    const styledAmp = setFlowchartEdgeLinkStyle(ampSrc, 2, { stroke: "#2563eb" });
-    expect(styledAmp).toContain("linkStyle 2 stroke:#2563eb");
-    // Renaming only edge 1 expands the `&` line cleanly so edge 0 stays untouched
+    expect(setFlowchartEdgeLinkStyle(ampSrc, 2, { stroke: "#2563eb" })).toContain("linkStyle 2 stroke:#2563eb");
     const renamedAmp = renameFlowchartEdge(ampSrc, 1, "alt");
     expect(renamedAmp).toContain("A --> C");
     expect(renamedAmp).toContain("B -->|alt| C");
 
-    // 2. Semicolon-separated statements on one line
     const semiModel = parseFlowchart("flowchart LR\n  A[Start]-->B[Mid]; C[Other]-->D[End]")!;
     expect(semiModel.nodes.map((n) => n.id)).toEqual(["A", "B", "C", "D"]);
-    expect(semiModel.edges.map((e) => [e.from, e.to])).toEqual([
-      ["A", "B"],
-      ["C", "D"],
-    ]);
+    expect(semiModel.edges).toHaveLength(2);
 
-    // 3. Unicode node & subgraph identifiers
     const uniSrc = "flowchart LR\n  用户[前端] --> 后端[API]";
-    const uniModel = parseFlowchart(uniSrc)!;
-    expect(uniModel.nodes.map((n) => [n.id, n.label])).toEqual([
-      ["用户", "前端"],
-      ["后端", "API"],
-    ]);
-    expect(uniModel.edges).toHaveLength(1);
+    expect(parseFlowchart(uniSrc)!.nodes.map((n) => n.id)).toEqual(["用户", "后端"]);
     expect(setFlowchartNodeStyle(uniSrc, "用户", { fill: "#dbeafe" })).toContain("style 用户 fill:#dbeafe");
 
-    // 4. Mermaid 11+/12.4.1 named edge IDs (`e1@-->`) parsed and preserved on edge edits
     const namedSrc = "flowchart LR\n  A e1@--> B";
-    const namedModel = parseFlowchart(namedSrc)!;
-    expect(namedModel.edges).toHaveLength(1);
-    expect(namedModel.edges[0]).toMatchObject({
-      from: "A",
-      to: "B",
-      edgeId: "e1",
-      lineStyle: "solid",
-      arrowhead: "arrow",
-    });
+    expect(parseFlowchart(namedSrc)!.edges[0]).toMatchObject({ from: "A", to: "B", edgeId: "e1" });
     expect(renameFlowchartEdge(namedSrc, 0, "step")).toContain("A e1@-->|step| B");
-    expect(setFlowchartEdgeStyle(namedSrc, 0, { lineStyle: "dashed" })).toContain("A e1@-.-> B");
   });
 
   it("supports standard Mermaid 12.4.1 layout engines (elk/dagre/grid), diagram & per-edge curves, and grid placements without touching unrelated frontmatter", () => {

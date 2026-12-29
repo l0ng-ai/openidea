@@ -259,6 +259,28 @@ export interface FlowchartModel {
 
 export type EdgePortSide = "n" | "e" | "s" | "w";
 
+export type EdgeRouteStyle = "auto" | "straight" | "curved" | "elbow";
+
+export interface MermaidEdgeLayout {
+  route?: Exclude<EdgeRouteStyle, "auto">;
+  bend?: [number, number];
+  fromPort?: EdgePortSide;
+  toPort?: EdgePortSide;
+}
+
+export type MermaidEdgeLayoutEntry = [number, number] | MermaidEdgeLayout;
+
+export interface MermaidLayoutData {
+  nodes: Record<string, [number, number]>;
+  /** Absolute SVG-root center coordinates pinning nodes across topology changes (connect, rewire, reverse, edge delete). */
+  pos?: Record<string, [number, number]>;
+  /** Custom node dimensions `[width, height]` in SVG user units. */
+  size?: Record<string, [number, number]>;
+  /** Custom subgraph outer-box bounds `[x, y, width, height]` in SVG root coordinates. */
+  clusters?: Record<string, [number, number, number, number]>;
+  edges?: Record<string, MermaidEdgeLayoutEntry>;
+}
+
 export interface StructuredItem {
   id: string;
   kind: "participant" | "message" | "state" | "transition" | "class" | "entity" | "relation";
@@ -275,6 +297,8 @@ export interface FallbackLabelItem {
   label: string;
   lineIndex: number;
 }
+
+export const LAYOUT_COMMENT_PREFIX = "%% openidea-layout:";
 
 /** All 14 flowchart shapes that have classic pre-v11.3 Mermaid bracket delimiters. */
 type ClassicFlowchartNodeShape = BasicFlowchartNodeShape | "dbl-circ" | "lean-l" | "trap-b" | "trap-t" | "odd";
@@ -877,6 +901,222 @@ export function detectMermaidDiagramKind(source: string): MermaidDiagramKind {
     return { mode: "fallback", subtype: "railroad", supportsItemLabels: false };
   }
   return { mode: "fallback", subtype: "other", supportsItemLabels: false };
+}
+
+// ---------------------------------------------------------------------------
+// `%% openidea-layout:` comment codec
+// ---------------------------------------------------------------------------
+
+function normalizePoint(raw: unknown): [number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 2) return null;
+  const x = Number(raw[0]);
+  const y = Number(raw[1]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return [Math.round(x), Math.round(y)];
+}
+
+function isPortSide(raw: unknown): raw is EdgePortSide {
+  return raw === "n" || raw === "e" || raw === "s" || raw === "w";
+}
+
+function isCustomRoute(raw: unknown): raw is Exclude<EdgeRouteStyle, "auto"> {
+  return raw === "straight" || raw === "curved" || raw === "elbow";
+}
+
+export function normalizeEdgeLayout(raw: unknown): MermaidEdgeLayout | null {
+  const legacyPt = normalizePoint(raw);
+  if (legacyPt) return { route: "curved", bend: legacyPt };
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const out: MermaidEdgeLayout = {};
+  if (isCustomRoute(obj.route)) out.route = obj.route;
+  const bend = normalizePoint(obj.bend);
+  if (bend) out.bend = bend;
+  if (isPortSide(obj.fromPort)) out.fromPort = obj.fromPort;
+  if (isPortSide(obj.toPort)) out.toPort = obj.toPort;
+  if (!out.route && !out.bend && !out.fromPort && !out.toPort) return null;
+  return out;
+}
+
+function serializeEdgeLayout(raw: MermaidEdgeLayoutEntry): MermaidEdgeLayoutEntry | null {
+  const norm = normalizeEdgeLayout(raw);
+  if (!norm) return null;
+  // Compact tuple form when only a curved bend point is set (preserves legacy layout format).
+  if (norm.bend && !norm.fromPort && !norm.toPort && (!norm.route || norm.route === "curved")) {
+    return norm.bend;
+  }
+  const compact: MermaidEdgeLayout = {};
+  if (norm.route) compact.route = norm.route;
+  if (norm.bend) compact.bend = norm.bend;
+  if (norm.fromPort) compact.fromPort = norm.fromPort;
+  if (norm.toPort) compact.toPort = norm.toPort;
+  return compact;
+}
+
+function normalizeSize(raw: unknown): [number, number] | null {
+  const pt = normalizePoint(raw);
+  if (!pt || pt[0] < 24 || pt[1] < 16) return null;
+  return pt;
+}
+
+function normalizeRectTuple(raw: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const nums = raw.map(Number);
+  if (!nums.every(Number.isFinite)) return null;
+  const [x, y, w, h] = nums as [number, number, number, number];
+  if (w < 48 || h < 36) return null;
+  return [Math.round(x), Math.round(y), Math.round(w), Math.round(h)];
+}
+
+export function parseMermaidLayout(source: string): MermaidLayoutData {
+  const lines = source.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed.startsWith(LAYOUT_COMMENT_PREFIX)) continue;
+    const jsonPart = trimmed.slice(LAYOUT_COMMENT_PREFIX.length).trim();
+    try {
+      const parsed = JSON.parse(jsonPart) as {
+        nodes?: Record<string, unknown>;
+        pos?: Record<string, unknown>;
+        size?: Record<string, unknown>;
+        clusters?: Record<string, unknown>;
+        edges?: Record<string, unknown>;
+      };
+      const nodes: Record<string, [number, number]> = {};
+      if (parsed && typeof parsed.nodes === "object" && parsed.nodes !== null) {
+        for (const [k, v] of Object.entries(parsed.nodes)) {
+          const pt = normalizePoint(v);
+          if (pt && (pt[0] !== 0 || pt[1] !== 0)) nodes[k] = pt;
+        }
+      }
+      const pos: Record<string, [number, number]> = {};
+      if (parsed && typeof parsed.pos === "object" && parsed.pos !== null) {
+        for (const [k, v] of Object.entries(parsed.pos)) {
+          const pt = normalizePoint(v);
+          if (pt) pos[k] = pt;
+        }
+      }
+      const size: Record<string, [number, number]> = {};
+      if (parsed && typeof parsed.size === "object" && parsed.size !== null) {
+        for (const [k, v] of Object.entries(parsed.size)) {
+          const sz = normalizeSize(v);
+          if (sz) size[k] = sz;
+        }
+      }
+      const clusters: Record<string, [number, number, number, number]> = {};
+      if (parsed && typeof parsed.clusters === "object" && parsed.clusters !== null) {
+        for (const [k, v] of Object.entries(parsed.clusters)) {
+          const rect = normalizeRectTuple(v);
+          if (rect) clusters[k] = rect;
+        }
+      }
+      const edges: Record<string, MermaidEdgeLayoutEntry> = {};
+      if (parsed && typeof parsed.edges === "object" && parsed.edges !== null) {
+        for (const [k, v] of Object.entries(parsed.edges)) {
+          const entry = serializeEdgeLayout(v as MermaidEdgeLayoutEntry);
+          if (entry) edges[k] = entry;
+        }
+      }
+      return {
+        nodes,
+        ...(Object.keys(pos).length > 0 ? { pos } : {}),
+        ...(Object.keys(size).length > 0 ? { size } : {}),
+        ...(Object.keys(clusters).length > 0 ? { clusters } : {}),
+        ...(Object.keys(edges).length > 0 ? { edges } : {}),
+      };
+    } catch {
+      continue;
+    }
+  }
+  return { nodes: {} };
+}
+
+export function hasMermaidLayout(source: string): boolean {
+  const layout = parseMermaidLayout(source);
+  return (
+    Object.keys(layout.nodes).length > 0 ||
+    (layout.pos ? Object.keys(layout.pos).length > 0 : false) ||
+    (layout.size ? Object.keys(layout.size).length > 0 : false) ||
+    (layout.clusters ? Object.keys(layout.clusters).length > 0 : false) ||
+    (layout.edges ? Object.keys(layout.edges).length > 0 : false)
+  );
+}
+
+export function clearMermaidLayout(source: string): string {
+  const lines = source.split("\n");
+  const filtered = lines.filter((line) => !line.trim().startsWith(LAYOUT_COMMENT_PREFIX));
+  return filtered.join("\n");
+}
+
+export function writeMermaidLayout(source: string, layout: MermaidLayoutData): string {
+  const nodes: Record<string, [number, number]> = {};
+  for (const [id, pt] of Object.entries(layout.nodes)) {
+    const clean = normalizePoint(pt);
+    if (clean && (clean[0] !== 0 || clean[1] !== 0)) nodes[id] = clean;
+  }
+  const pos: Record<string, [number, number]> = {};
+  if (layout.pos) {
+    for (const [id, pt] of Object.entries(layout.pos)) {
+      const clean = normalizePoint(pt);
+      if (clean) pos[id] = clean;
+    }
+  }
+  const size: Record<string, [number, number]> = {};
+  if (layout.size) {
+    for (const [id, sz] of Object.entries(layout.size)) {
+      const clean = normalizeSize(sz);
+      if (clean) size[id] = clean;
+    }
+  }
+  const clusters: Record<string, [number, number, number, number]> = {};
+  if (layout.clusters) {
+    for (const [id, rect] of Object.entries(layout.clusters)) {
+      const clean = normalizeRectTuple(rect);
+      if (clean) clusters[id] = clean;
+    }
+  }
+  const edges: Record<string, MermaidEdgeLayoutEntry> = {};
+  if (layout.edges) {
+    for (const [idx, raw] of Object.entries(layout.edges)) {
+      const clean = serializeEdgeLayout(raw);
+      if (clean) edges[idx] = clean;
+    }
+  }
+  const hasNodes = Object.keys(nodes).length > 0;
+  const hasPos = Object.keys(pos).length > 0;
+  const hasSize = Object.keys(size).length > 0;
+  const hasClusters = Object.keys(clusters).length > 0;
+  const hasEdges = Object.keys(edges).length > 0;
+  if (!hasNodes && !hasPos && !hasSize && !hasClusters && !hasEdges) return clearMermaidLayout(source);
+
+  const payload: MermaidLayoutData = {
+    nodes,
+    ...(hasPos ? { pos } : {}),
+    ...(hasSize ? { size } : {}),
+    ...(hasClusters ? { clusters } : {}),
+    ...(hasEdges ? { edges } : {}),
+  };
+  const commentLine = `${LAYOUT_COMMENT_PREFIX} ${JSON.stringify(payload)}`;
+  const lines = source.split("\n");
+  const cleaned: string[] = [];
+  let preservedIndent = "";
+  for (const line of lines) {
+    if (line.trim().startsWith(LAYOUT_COMMENT_PREFIX)) {
+      const indentMatch = line.match(/^(\s*)/);
+      preservedIndent = indentMatch ? indentMatch[1]! : "";
+      continue;
+    }
+    cleaned.push(line);
+  }
+  const formattedComment = `${preservedIndent}${commentLine}`;
+  // Keep a single canonical trailing `%% openidea-layout:` comment (before any trailing blank line).
+  const trailingBlank = cleaned.length > 0 && cleaned[cleaned.length - 1] === "";
+  if (trailingBlank) {
+    cleaned.splice(cleaned.length - 1, 0, formattedComment);
+  } else {
+    cleaned.push(formattedComment);
+  }
+  return cleaned.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2312,8 +2552,14 @@ function detectIndent(lines: string[], startAfter: number): string {
 function insertBeforeFooter(lines: string[], newLines: string[]): string[] {
   const out = [...lines];
   let insertAt = out.length;
-  // Insert before trailing blank lines.
+  // Insert before trailing blank lines and before any `%% openidea-layout:` footer line.
   while (insertAt > 0 && out[insertAt - 1]!.trim() === "") insertAt--;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i]!.trim().startsWith(LAYOUT_COMMENT_PREFIX)) {
+      insertAt = Math.min(insertAt, i);
+      break;
+    }
+  }
   out.splice(insertAt, 0, ...newLines);
   return out;
 }
@@ -2354,7 +2600,20 @@ export function setFlowchartDirection(source: string, direction: FlowchartDirect
       }
     }
   }
-  return lines.join("\n");
+  const next = lines.join("\n");
+  // Drop pinned absolute positions and cluster rects when changing diagram orientation so Dagre re-orients cleanly.
+  const layout = parseMermaidLayout(next);
+  if (
+    (layout.pos && Object.keys(layout.pos).length > 0) ||
+    (layout.clusters && Object.keys(layout.clusters).length > 0)
+  ) {
+    return writeMermaidLayout(next, {
+      nodes: layout.nodes,
+      ...(layout.size ? { size: layout.size } : {}),
+      ...(layout.edges ? { edges: layout.edges } : {}),
+    });
+  }
+  return next;
 }
 
 /** Sets or clears Mermaid 12.4.1's standard `config.layout` (`elk` / `dagre` / `grid`) in YAML frontmatter. */
@@ -2735,6 +2994,27 @@ function remapLinkStyleIndices(lines: string[], removedEdgeIndices: ReadonlySet<
   return out;
 }
 
+function remapLayoutEdges(layout: MermaidLayoutData, removedEdgeIndices: ReadonlySet<number>): MermaidLayoutData {
+  if (!layout.edges || removedEdgeIndices.size === 0) return layout;
+  const nextEdges: Record<string, MermaidEdgeLayoutEntry> = {};
+  for (const [k, entry] of Object.entries(layout.edges)) {
+    const oldIdx = Number.parseInt(k, 10);
+    if (Number.isNaN(oldIdx) || removedEdgeIndices.has(oldIdx)) continue;
+    let shift = 0;
+    for (const removed of removedEdgeIndices) {
+      if (removed < oldIdx) shift++;
+    }
+    nextEdges[String(oldIdx - shift)] = entry;
+  }
+  return {
+    nodes: layout.nodes,
+    ...(layout.pos ? { pos: layout.pos } : {}),
+    ...(layout.size ? { size: layout.size } : {}),
+    ...(layout.clusters ? { clusters: layout.clusters } : {}),
+    ...(Object.keys(nextEdges).length > 0 ? { edges: nextEdges } : {}),
+  };
+}
+
 export function rewireFlowchartEdge(source: string, edgeIndex: number, patch: { from?: string; to?: string }): string {
   const model = parseFlowchart(source);
   if (!model) return source;
@@ -2761,7 +3041,22 @@ export function reverseFlowchartEdge(source: string, edgeIndex: number): string 
   if (!model) return source;
   const edge = model.edges[edgeIndex];
   if (!edge || edge.from === edge.to) return source;
-  return rewireFlowchartEdge(source, edgeIndex, { from: edge.to, to: edge.from });
+
+  let next = rewireFlowchartEdge(source, edgeIndex, { from: edge.to, to: edge.from });
+  const layout = parseMermaidLayout(next);
+  const existing = layout.edges?.[String(edgeIndex)];
+  if (existing) {
+    const norm = normalizeEdgeLayout(existing);
+    if (norm && (norm.fromPort || norm.toPort)) {
+      layout.edges![String(edgeIndex)] = {
+        ...norm,
+        fromPort: norm.toPort,
+        toPort: norm.fromPort,
+      };
+      next = writeMermaidLayout(next, layout);
+    }
+  }
+  return next;
 }
 
 export function deleteFlowchartEdge(source: string, edgeIndex: number): string {
@@ -2782,7 +3077,10 @@ export function deleteFlowchartEdge(source: string, edgeIndex: number): string {
           edgeId: e.edgeId,
         },
   );
-  return remapLinkStyleIndices(lines, new Set([edgeIndex])).join("\n");
+  const removedSet = new Set([edgeIndex]);
+  const remapped = remapLinkStyleIndices(lines, removedSet).join("\n");
+  const layout = remapLayoutEdges(parseMermaidLayout(remapped), removedSet);
+  return writeMermaidLayout(remapped, layout);
 }
 
 export function deleteFlowchartNodes(source: string, nodeIds: readonly string[]): string {
@@ -2843,8 +3141,39 @@ export function deleteFlowchartNodes(source: string, nodeIds: readonly string[])
     nextLines.push(raw);
   }
 
-  const remapped = remapLinkStyleIndices(nextLines, removedEdges).join("\n");
-  return pruneFlowchartGridPlacements(remapped, targetSet);
+  const remapped = pruneFlowchartGridPlacements(remapLinkStyleIndices(nextLines, removedEdges).join("\n"), targetSet);
+  const prevLayout = parseMermaidLayout(remapped);
+  const nextNodesLayout: Record<string, [number, number]> = {};
+  for (const [id, pt] of Object.entries(prevLayout.nodes)) {
+    if (!targetSet.has(id)) nextNodesLayout[id] = pt;
+  }
+  let nextPosLayout: Record<string, [number, number]> | undefined;
+  if (prevLayout.pos) {
+    const filteredPos: Record<string, [number, number]> = {};
+    for (const [id, pt] of Object.entries(prevLayout.pos)) {
+      if (!targetSet.has(id)) filteredPos[id] = pt;
+    }
+    if (Object.keys(filteredPos).length > 0) nextPosLayout = filteredPos;
+  }
+  let nextSizeLayout: Record<string, [number, number]> | undefined;
+  if (prevLayout.size) {
+    const filteredSize: Record<string, [number, number]> = {};
+    for (const [id, sz] of Object.entries(prevLayout.size)) {
+      if (!targetSet.has(id)) filteredSize[id] = sz;
+    }
+    if (Object.keys(filteredSize).length > 0) nextSizeLayout = filteredSize;
+  }
+  const nextLayout = remapLayoutEdges(
+    {
+      nodes: nextNodesLayout,
+      ...(nextPosLayout ? { pos: nextPosLayout } : {}),
+      ...(nextSizeLayout ? { size: nextSizeLayout } : {}),
+      ...(prevLayout.clusters ? { clusters: prevLayout.clusters } : {}),
+      ...(prevLayout.edges ? { edges: prevLayout.edges } : {}),
+    },
+    removedEdges,
+  );
+  return writeMermaidLayout(remapped, nextLayout);
 }
 
 export function duplicateFlowchartNodes(
@@ -2898,6 +3227,24 @@ export function duplicateFlowchartNodes(
     }
   }
 
+  // Offset duplicated nodes slightly if layout offsets exist and preserve custom sizes.
+  const layout = parseMermaidLayout(current);
+  let touchedLayout = false;
+  for (const [origId, copyId] of idMap) {
+    const pt = layout.nodes[origId];
+    if (pt) {
+      layout.nodes[copyId] = [pt[0] + 32, pt[1] + 32];
+      touchedLayout = true;
+    }
+    const sz = layout.size?.[origId];
+    if (sz) {
+      layout.size = { ...(layout.size ?? {}), [copyId]: [sz[0], sz[1]] };
+      touchedLayout = true;
+    }
+  }
+  if (touchedLayout) {
+    current = writeMermaidLayout(current, layout);
+  }
   return { source: current, newIds };
 }
 
@@ -3034,7 +3381,17 @@ export function ungroupFlowchartSubgraph(source: string, subgraphId: string): st
     nextLines.push(line);
   }
 
-  return pruneFlowchartGridPlacements(nextLines.join("\n"), new Set([subgraphId]));
+  const ungrouped = pruneFlowchartGridPlacements(nextLines.join("\n"), new Set([subgraphId]));
+  const layout = parseMermaidLayout(ungrouped);
+  if (layout.clusters?.[subgraphId]) {
+    const nextClusters = { ...layout.clusters };
+    delete nextClusters[subgraphId];
+    return writeMermaidLayout(ungrouped, {
+      ...layout,
+      ...(Object.keys(nextClusters).length > 0 ? { clusters: nextClusters } : { clusters: undefined }),
+    });
+  }
+  return ungrouped;
 }
 
 export function deleteFlowchartSubgraph(source: string, subgraphId: string): string {
@@ -3078,7 +3435,19 @@ export function deleteFlowchartSubgraph(source: string, subgraphId: string): str
     current = nextLines.join("\n");
   }
 
-  return pruneFlowchartGridPlacements(current, targetSgs);
+  current = pruneFlowchartGridPlacements(current, targetSgs);
+  const layout = parseMermaidLayout(current);
+  if (layout.clusters) {
+    const nextClusters: Record<string, [number, number, number, number]> = {};
+    for (const [id, rect] of Object.entries(layout.clusters)) {
+      if (!targetSgs.has(id)) nextClusters[id] = rect;
+    }
+    return writeMermaidLayout(current, {
+      ...layout,
+      ...(Object.keys(nextClusters).length > 0 ? { clusters: nextClusters } : { clusters: undefined }),
+    });
+  }
+  return current;
 }
 
 export function moveNodeToSubgraph(source: string, nodeId: string, targetSubgraphId: string | null): string {
