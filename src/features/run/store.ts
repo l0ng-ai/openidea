@@ -111,7 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
-import { needsRemoteElevation, promptRemoteElevation, type RemoteElevation } from "@/workbench/elevation";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
@@ -1693,12 +1693,12 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
-    let elevation: RemoteElevation | null = null;
-    if (started.elevated && needsRemoteElevation()) {
-      elevation = await promptRemoteElevation();
+    let elevationPassword: string | null = null;
+    if (started.elevated && needsSudoPassword()) {
+      elevationPassword = await promptSudoPassword();
       if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
         return getSession(sessionId) ?? null;
-      if (elevation === null) {
+      if (elevationPassword === null) {
         enqueue(sessionId, { kind: "system", text: tx("Elevated launch cancelled.") + "\n" });
         flush(sessionId);
         patchSession(sessionId, { status: "failed", endedAt: Date.now() });
@@ -1710,9 +1710,9 @@ async function startRunIn(
     rt.resolveRequest = request;
     const info = await startWithRemedies(started, () => {
       request.controller.signal.throwIfAborted();
-      return elevation === null
+      return elevationPassword === null
         ? call(commands.runStart(started, channel, request.id))
-        : call(commands.runStartElevated(started, channel, request.id, elevation.password, elevation.username));
+        : call(commands.runStartElevated(started, channel, request.id, elevationPassword));
     }).finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });

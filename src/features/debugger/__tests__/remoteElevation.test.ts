@@ -48,7 +48,7 @@ it("starts with the sudo password on a remote Unix host", async () => {
   remoteOn("linux");
   prompt.mockResolvedValue(" pw ");
   await startSession(launch);
-  expect(ipc.debugStartElevated).toHaveBeenCalledWith(launch, " pw ", null);
+  expect(ipc.debugStartElevated).toHaveBeenCalledWith(launch, " pw ");
   expect(ipc.debugStart).not.toHaveBeenCalled();
 });
 
@@ -60,25 +60,8 @@ it("starts nothing when the password prompt is cancelled", async () => {
   expect(ipc.debugStart).not.toHaveBeenCalled();
 });
 
-it("starts with Windows administrator credentials on a remote Windows host", async () => {
-  remoteOn("windows");
-  prompt.mockResolvedValueOnce("admin").mockResolvedValueOnce(" pw ");
-  await startSession(launch);
-  expect(prompt).toHaveBeenCalledTimes(2);
-  expect(ipc.debugStartElevated).toHaveBeenCalledWith(launch, " pw ", "admin");
-  expect(ipc.debugStart).not.toHaveBeenCalled();
-});
-
-it("starts nothing when the Windows user name prompt is cancelled", async () => {
-  remoteOn("windows");
-  prompt.mockResolvedValueOnce(null);
-  expect(await startSession(launch)).toBeNull();
-  expect(prompt).toHaveBeenCalledTimes(1);
-  expect(ipc.debugStartElevated).not.toHaveBeenCalled();
-  expect(ipc.debugStart).not.toHaveBeenCalled();
-});
-
-it("asks for no password on a local host", async () => {
+it.each(["windows", null])("asks for no password on %s", async (os) => {
+  if (os) remoteOn(os);
   await startSession(launch);
   expect(prompt).not.toHaveBeenCalled();
   expect(ipc.debugStart).toHaveBeenCalledOnce();

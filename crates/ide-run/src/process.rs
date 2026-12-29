@@ -187,7 +187,7 @@ struct Entry {
     /// meaning along). `None` when the assignment failed; the kill then falls back to
     /// `taskkill /T /F` from the pid.
     #[cfg(windows)]
-    job: Option<ide_core::process::Job>,
+    job: Mutex<Option<ide_core::process::Job>>,
     stop: Option<StopCommand>,
     output: Mutex<RunOutputState>,
     sink: Mutex<SharedSink>,
@@ -657,8 +657,20 @@ impl ProcessManager {
         let extras = &config.extras;
         // An administrator SSH session starts the remote server with the elevated token.
         // Ordinary launches then run through the helper under the current user's filtered
-        // (medium-integrity) token; explicitly elevated launches keep the elevated path.
-        let de_elevated = !extras.elevated && ide_core::elevated::should_de_elevate_children();
+        // (medium-integrity) token; explicitly elevated launches inherit the server token.
+        let windows_server = ide_core::elevated::is_windows_server();
+        let server_elevated = ide_core::elevated::should_de_elevate_children();
+        if windows_server
+            && !server_elevated
+            && (extras.elevated || followup.as_ref().is_some_and(|(run, _)| run.extras.elevated))
+        {
+            return Err(IdeError::new(
+                ide_core::error::ErrorKind::PermissionDenied,
+                "elevated launches on Windows Remote Dev require an administrator SSH login",
+            ));
+        }
+        let elevated_direct = extras.elevated && windows_server && server_elevated;
+        let de_elevated = !extras.elevated && server_elevated;
         if extras.emulate_terminal && extras.stdin_file.is_some() {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
         }
@@ -744,7 +756,7 @@ impl ProcessManager {
         if extras.emulate_terminal && !de_elevated {
             return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp);
         }
-        if extras.elevated || de_elevated {
+        if (extras.elevated && !elevated_direct) || de_elevated {
             return self.start_elevated(
                 root,
                 config,
@@ -842,7 +854,7 @@ impl ProcessManager {
             pty: None,
             elevated: Mutex::new(None),
             #[cfg(windows)]
-            job,
+            job: Mutex::new(job),
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
@@ -1013,7 +1025,7 @@ impl ProcessManager {
             elevated: Mutex::new(None),
             // By pid, not by handle: the PTY's child exposes its id only.
             #[cfg(windows)]
-            job: child.process_id().and_then(ide_core::process::Job::for_pid),
+            job: Mutex::new(child.process_id().and_then(ide_core::process::Job::for_pid)),
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
@@ -1113,7 +1125,7 @@ impl ProcessManager {
             pty: None,
             elevated: Mutex::new(Some(proc.clone())),
             #[cfg(windows)]
-            job: None,
+            job: Mutex::new(None),
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
@@ -1305,11 +1317,15 @@ impl ProcessManager {
                     // Read the pid on its own: a guard held through the chain would deadlock
                     // `exits_within`, which locks the pid again.
                     let pid = *entry.pid.lock();
-                    if entry.pty.is_none()
-                        && let Some(pid) = pid
-                        && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
-                        && exits_within(grace)
-                    {
+                    let interrupted = entry.pty.is_none()
+                        && pid.is_some_and(|pid| {
+                            entry
+                                .job
+                                .lock()
+                                .as_ref()
+                                .is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                        });
+                    if interrupted && exits_within(grace) {
                         return;
                     }
                     if current_group_alive(&entry) {
@@ -1486,8 +1502,17 @@ fn run_followup(
     }
     let inv = invocation(config, cwd);
     let env = launch_env(root, config).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let de_elevated = !config.extras.elevated && ide_core::elevated::should_de_elevate_children();
-    if config.extras.elevated || de_elevated {
+    let windows_server = ide_core::elevated::is_windows_server();
+    let server_elevated = ide_core::elevated::should_de_elevate_children();
+    if windows_server && !server_elevated && config.extras.elevated {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "elevated launches on Windows Remote Dev require an administrator SSH login",
+        ));
+    }
+    let elevated_direct = config.extras.elevated && windows_server && server_elevated;
+    let de_elevated = !config.extras.elevated && server_elevated;
+    if (config.extras.elevated && !elevated_direct) || de_elevated {
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
         let proc = Arc::new(
             (if de_elevated {
@@ -1589,10 +1614,17 @@ fn run_followup(
         return Err(std::io::Error::other("run stopped after build"));
     }
     // The follow-up run continues the same launch: it joins the run's job, so a Stop
-    // reaches its tree too.
+    // reaches its tree too. A de-elevated build used a helper and has no job yet.
     #[cfg(windows)]
-    if let Some(job) = entry.job.as_ref() {
-        job.assign_pid(child.id());
+    {
+        let mut job = entry.job.lock();
+        if let Some(existing) = job.as_ref() {
+            existing.assign_pid(child.id());
+        } else {
+            *job = ide_core::process::Job::for_child(&child);
+        }
+        // The build helper has exited; the follow-up runs directly or through its own helper.
+        *entry.elevated.lock() = None;
     }
     *pid = Some(child.id());
     *entry.stdin.lock() = (|| -> std::io::Result<_> {
@@ -1973,7 +2005,8 @@ fn group_alive(_pid: u32, entry: &Entry) -> bool {
     }
     // The job sees what an exited launcher left behind; without one (the assignment
     // failed), a run is over when the launcher itself is.
-    match entry.job.as_ref() {
+    let job = entry.job.lock();
+    match job.as_ref() {
         Some(job) => job.is_running(),
         None => !entry.exited.load(Ordering::Acquire),
     }
@@ -2038,7 +2071,7 @@ fn kill_tree(entry: &Entry, _force: bool) {
     }
     // The job ends the whole launch kernel-side, members included that the launcher
     // started after any snapshot would have been taken.
-    if entry.job.as_ref().is_some_and(|job| job.terminate()) {
+    if entry.job.lock().as_ref().is_some_and(|job| job.terminate()) {
         return;
     }
     // Without a job the tree can only be found from the tracked root's pid.
@@ -2256,7 +2289,7 @@ fn spawn_pump(
         // Without a job the exited flag is the only probe, and it always reads "alive"
         // here: this thread is the one that sets it.
         #[cfg(windows)]
-        if entry.stopping.load(Ordering::Acquire) && entry.job.is_some() {
+        if entry.stopping.load(Ordering::Acquire) && entry.job.lock().is_some() {
             while group_alive(0, &entry) {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -2403,7 +2436,7 @@ mod tests {
             pty: None,
             elevated: Mutex::new(None),
             #[cfg(windows)]
-            job: None,
+            job: Mutex::new(None),
             stop: None,
             output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
             sink: Mutex::new(Arc::new(|_| {})),
@@ -2805,7 +2838,7 @@ mod tests {
             pty: None,
             elevated: Mutex::new(None),
             #[cfg(windows)]
-            job: None,
+            job: Mutex::new(None),
             stop: None,
             output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
             sink: Mutex::new(sink.clone()),

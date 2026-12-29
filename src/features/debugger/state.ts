@@ -3,7 +3,7 @@
  * (threads, frames, locals) after each stop.
  */
 import { tx } from "@/platform/i18n";
-import { needsRemoteElevation, promptRemoteElevation, type RemoteElevation } from "@/workbench/elevation";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
@@ -1109,10 +1109,10 @@ export async function startSession(
   }
   // Attaching to a JVM that may be gone: the finished session stays until the attach succeeds.
   const afterDetach = justDetached(options.process, launch.adapter);
-  let elevation: RemoteElevation | null = null;
-  if (launch.elevated && needsRemoteElevation() && !options.start) {
-    elevation = await promptRemoteElevation();
-    if (elevation === null) return null;
+  let elevationPassword: string | null = null;
+  if (launch.elevated && needsSudoPassword() && !options.start) {
+    elevationPassword = await promptSudoPassword();
+    if (elevationPassword === null) return null;
   }
   const previousActive = useDebug.getState().active;
   // The finished tab stays in place until the new session appears there.
@@ -1134,9 +1134,9 @@ export async function startSession(
     pendingConfigs.push(pending);
     const id = await (
       options.start?.() ??
-      (elevation === null
+      (elevationPassword === null
         ? call(commands.debugStart(launch))
-        : call(commands.debugStartElevated(launch, elevation.password, elevation.username)))
+        : call(commands.debugStartElevated(launch, elevationPassword)))
     ).finally(() => {
       // Its session took the entry when it was announced, unless it never was.
       const at = pendingConfigs.indexOf(pending);

@@ -23,29 +23,18 @@ use std::time::Duration;
 
 pub const HELPER_FLAG: &str = "--openidea-elevated-helper";
 
-/// One-shot credentials for an elevated Remote Dev launch. Kept out of `Debug`
+/// A one-shot sudo password for an elevated Remote Dev launch. Kept out of `Debug`
 /// output and never serialized into run configurations or launch requests.
 #[derive(Clone)]
-pub struct ElevationPassword {
-    username: Option<String>,
-    password: String,
-}
+pub struct ElevationPassword(String);
 
 impl ElevationPassword {
-    pub fn new(password: impl Into<String>) -> Self {
-        Self { username: None, password: password.into() }
-    }
-
-    pub fn with_username(username: impl Into<String>, password: impl Into<String>) -> Self {
-        Self { username: Some(username.into()), password: password.into() }
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
     }
 
     pub fn as_str(&self) -> &str {
-        &self.password
-    }
-
-    pub fn username(&self) -> Option<&str> {
-        self.username.as_deref()
+        &self.0
     }
 }
 
@@ -448,7 +437,8 @@ impl ElevatedProcess {
     ) -> IdeResult<Self> {
         #[cfg(windows)]
         {
-            spawn_elevated_process(exe, request, password, false)
+            let _ = password;
+            spawn_elevated_process(exe, request, None, false)
         }
         #[cfg(unix)]
         {
@@ -884,11 +874,9 @@ fn launch_helper(
     let _ = filtered;
     #[cfg(windows)]
     {
+        let _ = password;
         if filtered {
             return launch_helper_with_filtered_token(exe, port, secret_path);
-        }
-        if let Some(password) = password {
-            return launch_helper_with_credentials(exe, port, secret_path, password);
         }
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::CloseHandle;
@@ -983,87 +971,19 @@ fn launch_helper(
     }
 }
 
-#[cfg(windows)]
-fn launch_helper_with_credentials(
-    exe: &Path,
-    port: u16,
-    secret_path: &Path,
-    password: &ElevationPassword,
-) -> IdeResult<Option<ElevationLauncher>> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::{LOGON32_LOGON_BATCH, LOGON32_PROVIDER_DEFAULT, LogonUserW};
-    use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, LOGON_WITH_PROFILE,
-        PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
-
-    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
-    let wide_str = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let username = password.username().map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| {
-        IdeError::new(crate::error::ErrorKind::PermissionDenied, "Windows administrator user name is required")
-    })?;
-    let (user, domain) = windows_account_parts(username);
-    let user_w = wide_str(&user);
-    let domain_w = domain.as_deref().map(wide_str);
-    let password_w = wide_str(password.as_str());
-    let mut raw_token: HANDLE = std::ptr::null_mut();
-    let ok = unsafe {
-        LogonUserW(
-            user_w.as_ptr(),
-            domain_w.as_ref().map_or(std::ptr::null(), |domain| domain.as_ptr()),
-            password_w.as_ptr(),
-            LOGON32_LOGON_BATCH,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut raw_token,
-        )
-    };
-    if ok == 0 {
-        return Err(windows_elevation_error(io::Error::last_os_error(), "Windows administrator authentication failed"));
+/// Whether this process is the Windows Remote Dev server binary.
+pub fn is_windows_server() -> bool {
+    #[cfg(windows)]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().to_ascii_lowercase()))
+            .is_some_and(|stem| stem == "openidea-server")
     }
-    struct Token(HANDLE);
-    impl Drop for Token {
-        fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
-        }
+    #[cfg(not(windows))]
+    {
+        false
     }
-    let token = Token(raw_token);
-    let exe_text = exe.to_string_lossy();
-    let secret_text = secret_path.to_string_lossy();
-    let command = format!("{} {HELPER_FLAG} {port} {}", quote_windows_arg(&exe_text), quote_windows_arg(&secret_text));
-    let mut command_w = wide_str(&command);
-    let application_w = wide(exe.as_os_str());
-    let startup = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        dwFlags: STARTF_USESHOWWINDOW,
-        wShowWindow: SW_HIDE as u16,
-        ..unsafe { std::mem::zeroed() }
-    };
-    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let ok = unsafe {
-        CreateProcessWithTokenW(
-            token.0,
-            LOGON_WITH_PROFILE,
-            application_w.as_ptr(),
-            command_w.as_mut_ptr(),
-            CREATE_UNICODE_ENVIRONMENT | crate::process::CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-            std::ptr::null(),
-            std::ptr::null(),
-            &startup,
-            &mut info,
-        )
-    };
-    if ok == 0 {
-        return Err(windows_elevation_error(
-            io::Error::last_os_error(),
-            "could not start the elevated helper with the administrator account",
-        ));
-    }
-    unsafe { CloseHandle(info.hThread) };
-    let handle = unsafe { OwnedHandle::from_raw_handle(info.hProcess as _) };
-    Ok(Some(ElevationLauncher::Process(handle)))
 }
 
 /// Whether ordinary launches on this Windows server must use a filtered token: the server was
@@ -1071,11 +991,7 @@ fn launch_helper_with_credentials(
 pub fn should_de_elevate_children() -> bool {
     #[cfg(windows)]
     {
-        let is_server = std::env::current_exe()
-            .ok()
-            .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().to_ascii_lowercase()))
-            .is_some_and(|stem| stem == "openidea-server");
-        if !is_server {
+        if !is_windows_server() {
             return false;
         }
         static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1311,18 +1227,6 @@ fn launch_helper_with_filtered_token(
     unsafe { CloseHandle(info.hThread) };
     let handle = unsafe { OwnedHandle::from_raw_handle(info.hProcess as _) };
     Ok(Some(ElevationLauncher::Process(handle)))
-}
-
-#[cfg(windows)]
-fn windows_account_parts(input: &str) -> (String, Option<String>) {
-    if let Some((domain, user)) = input.split_once('\\') {
-        let domain = domain.trim();
-        (user.trim().to_owned(), (!domain.is_empty()).then(|| domain.to_owned()))
-    } else if input.contains('@') {
-        (input.trim().to_owned(), None)
-    } else {
-        (input.trim().to_owned(), Some(".".to_owned()))
-    }
 }
 
 #[cfg(windows)]

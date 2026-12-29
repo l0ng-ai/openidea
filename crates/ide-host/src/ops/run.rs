@@ -479,10 +479,10 @@ pub async fn run_start(
     on_output: Channel<OutputChunk>,
     request: Option<ide_core::RequestId>,
 ) -> IdeResult<RunInfo> {
-    run_start_with_password(host, window, config, on_output, request, None, None).await
+    run_start_with_password(host, window, config, on_output, request, None).await
 }
 
-/// [`run_start`] with one-shot credentials for elevated launches on Remote Dev hosts.
+/// [`run_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts.
 #[command(trust = trusted)]
 pub async fn run_start_elevated(
     host: &Host,
@@ -491,10 +491,8 @@ pub async fn run_start_elevated(
     on_output: Channel<OutputChunk>,
     request: Option<ide_core::RequestId>,
     elevation_password: String,
-    elevation_username: Option<String>,
 ) -> IdeResult<RunInfo> {
-    run_start_with_password(host, window, config, on_output, request, Some(elevation_password), elevation_username)
-        .await
+    run_start_with_password(host, window, config, on_output, request, Some(elevation_password)).await
 }
 
 async fn run_start_with_password(
@@ -504,17 +502,10 @@ async fn run_start_with_password(
     on_output: Channel<OutputChunk>,
     request: Option<ide_core::RequestId>,
     elevation_password: Option<String>,
-    elevation_username: Option<String>,
 ) -> IdeResult<RunInfo> {
     super::term::apply_output_rate(host, window);
-    let elevation_password = if config.extras.elevated {
-        elevation_password.map(|password| match elevation_username.filter(|username| !username.is_empty()) {
-            Some(username) => ide_core::elevated::ElevationPassword::with_username(username, password),
-            None => ide_core::elevated::ElevationPassword::new(password),
-        })
-    } else {
-        None
-    };
+    let elevation_password =
+        if config.extras.elevated { elevation_password.map(ide_core::elevated::ElevationPassword::new) } else { None };
     let operation = config.extras.params.get("plugin.operation").cloned();
     let plugin_debug =
         config.extras.params.contains_key("__pluginJavaDebug") || config.extras.params.contains_key("__pluginDebug");
