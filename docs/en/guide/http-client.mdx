@@ -196,7 +196,7 @@ Each project has its own jar of up to 300 cookies. It survives a restart and is 
 - TLS certificates are verified against the system trust store.
 - Redirects are followed (up to 50): a 303 continues as GET without the body, other redirects keep the method and body, and the hops are shown in the response. To get the redirect itself as the response, put `# @no-redirect` before the request line.
 - Cookies are kept between requests, see [Cookies](#cookies).
-- Connections time out after 30 seconds; there is no overall request timeout. To change this for one request, put a tag before its request line:
+- Connections time out after 30 seconds. Without `# @timeout`, a request fails when the server sends no data for 60 seconds; that wait is for the next bytes, not a limit on the whole request. Event streams (`text/event-stream`), WebSocket upgrades and gRPC streams are exempt, because they can stay quiet. There is no overall request timeout. To change this for one request, put a tag before its request line:
   - `# @connection-timeout 2 m`: how long connecting may take.
   - `# @timeout 600`: the longest wait for the response to start, connecting and sending the body included, and then for each next part of its body.
 
