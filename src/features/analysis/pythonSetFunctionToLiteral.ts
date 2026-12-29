@@ -214,7 +214,9 @@ function callFinding(node: SyntaxNode, doc: Text): SetFunctionToLiteralFinding |
   const literal = setLiteralFor(arg, doc);
   if (literal === null) return null;
   const singleLine = !/[\r\n]/.test(doc.sliceString(node.from, node.to));
-  return { from: node.from, to: node.to, replacement: singleLine ? literal : null };
+  // `{{` in an f-string is an escaped brace, so a literal opening a replacement field needs a space.
+  const gap = doc.sliceString(Math.max(0, node.from - 1), node.from) === "{" ? " " : "";
+  return { from: node.from, to: node.to, replacement: singleLine ? gap + literal : null };
 }
 
 /** `set(...)` calls that can be written as a set literal in `state`, in source order. */

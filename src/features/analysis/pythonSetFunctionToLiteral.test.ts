@@ -56,6 +56,11 @@ describe("setFunctionToLiteralFindings", () => {
     expect(setFunctionToLiteralFindings(stateOf(source))).toEqual([{ from, to: from + 11, replacement: "{1, 2}" }]);
   });
 
+  it("keeps an f-string replacement field when the literal opens it", () => {
+    expect(fixed('f"{set([1, 2])}"')).toBe('f"{ {1, 2}}"');
+    expect(fixed('f"{len(set([1, 2]))}"')).toBe('f"{len({1, 2})}"');
+  });
+
   it("reports calls in functions, classes and expressions in source order", () => {
     expect(check("def f():\n    return set([1])\nclass C:\n    x = set((2, 3))\n")).toEqual([
       "set([1])",
