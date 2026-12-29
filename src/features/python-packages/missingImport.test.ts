@@ -365,16 +365,17 @@ describe("install package quick fix", () => {
     await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 3));
   });
 
-  it.each(["navResolveModule", "fsEntryKind"] as const)("does not cache a failed %s check", async (command) => {
-    mocks[command].mockRejectedValueOnce(new Error("ipc unavailable"));
-    const view = editor("/p/pkg/app.py", "import requests\n");
-    publish(view, "requests");
-    await settled();
-    expect(offered(view)).toEqual([]);
-    publish(view, "requests");
-    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
-    expect(mocks.navResolveModule).toHaveBeenCalledTimes(2);
-  });
+  it.each(["navResolveModule", "fsEntryKind"] as const)(
+    "offers the fix after a failed %s check and checks again",
+    async (command) => {
+      mocks[command].mockRejectedValueOnce(new Error("ipc unavailable"));
+      const view = editor("/p/pkg/app.py", "import requests\n");
+      publish(view, "requests");
+      await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+      publish(view, "requests");
+      await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(2));
+    },
+  );
 
   it("re-checks modules after the backstop timeout", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

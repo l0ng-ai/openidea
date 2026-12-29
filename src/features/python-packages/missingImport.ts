@@ -418,17 +418,13 @@ const checker = (doc: EditorDocContext) =>
         const modules = [...new Set(missingImports(this.view).map((m) => m.module))];
         const installable = new Map<string, string>();
         if (root && !interpreter.trim().startsWith("target:")) {
-          try {
-            await Promise.all(
-              modules.map(async (module) => {
-                const pkg = packageFor(module);
-                if (pkg && !(await this.projectModule(module, root))) installable.set(module, pkg);
-              }),
-            );
-          } catch {
-            // A failed module check is evicted from the cache and retried on the next update.
-            return;
-          }
+          await Promise.all(
+            modules.map(async (module) => {
+              const pkg = packageFor(module);
+              // A check that failed says nothing about the project: the fix stays available.
+              if (pkg && !(await this.projectModule(module, root).catch(() => false))) installable.set(module, pkg);
+            }),
+          );
         }
         if (seq !== this.seq) return;
         const current = this.view.state.field(installableField, false);
