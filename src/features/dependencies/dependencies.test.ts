@@ -375,6 +375,18 @@ describe("Python dependency versions", () => {
     expect(pythonVersionToken('{extras = ["dotenv"]}', 4)).toBeNull();
   });
 
+  it("finds the version token in Poetry constraints and bare versions", () => {
+    expect(pythonVersionToken("^2.31", 3)).toEqual({ from: 1, to: 5, typed: "2." });
+    expect(pythonVersionToken("~1.2", 4)).toEqual({ from: 1, to: 4, typed: "1.2" });
+    expect(pythonVersionToken("^0.2", 3)).toEqual({ from: 1, to: 4, typed: "0." });
+    expect(pythonVersionToken("~1.2.3", 3)).toEqual({ from: 1, to: 6, typed: "1." });
+    expect(pythonVersionToken("~=1.4", 3)).toEqual({ from: 2, to: 5, typed: "1" });
+    expect(pythonVersionToken("1.2.3", 2)).toEqual({ from: 0, to: 5, typed: "1." });
+    expect(pythonVersionToken("1.2.*", 3)).toEqual({ from: 0, to: 5, typed: "1.2" });
+    expect(pythonVersionToken("1.2.3,<2", 3)).toEqual({ from: 0, to: 5, typed: "1.2" });
+    expect(pythonVersionToken("*", 1)).toBeNull();
+  });
+
   const pipfileSource = [
     "[packages]",
     'requests = ">=2.31"',

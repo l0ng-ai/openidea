@@ -249,3 +249,183 @@ X-Preview: {{preview}}
     assert_eq!(request.headers[0].1, "project");
     assert_eq!(request.body.unwrap().to_bytes(), b"project");
 }
+
+const TEXT_FILE_PREVIEW_OVER: usize = 1024 * 1024;
+const TEXT_FILE_PREVIEW_BYTES: usize = 64 * 1024;
+const TAIL: &str = "TAIL-MARKER-UNIQUE";
+
+fn large_text(fill: u8) -> Vec<u8> {
+    let mut bytes = vec![fill; TEXT_FILE_PREVIEW_OVER + 64];
+    bytes.extend_from_slice(TAIL.as_bytes());
+    bytes
+}
+
+fn shown_body(exchange: &HttpExchange) -> String {
+    serde_json::to_value(exchange).unwrap()["request"]["body"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn a_large_text_file_is_sent_in_full_and_shown_as_a_short_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = large_text(b'x');
+    std::fs::write(dir.path().join("payload.txt"), &bytes).unwrap();
+    let (exchange, seen) = run(dir.path(), "POST {{url}}/\n\n< ./payload.txt\n", vec![OK]).await;
+    assert_eq!(content_length(&seen[0].0), Some(bytes.len()));
+    assert_eq!(seen[0].1, bytes);
+
+    let shown = shown_body(&exchange);
+    assert!(shown.starts_with("< ./payload.txt\n"), "{shown}");
+    assert!(shown.contains("… shortened"), "{shown}");
+    assert!(!shown.contains(TAIL), "{shown}");
+    assert!(shown.len() < TEXT_FILE_PREVIEW_BYTES + 64, "{}", shown.len());
+    let preview = shown.trim_start_matches("< ./payload.txt\n").trim_end_matches("… shortened").trim_end_matches('\n');
+    assert_eq!(preview.len(), TEXT_FILE_PREVIEW_BYTES);
+    assert!(preview.bytes().all(|b| b == b'x'));
+
+    let encoded = serde_json::to_vec(&exchange).unwrap();
+    assert!(encoded.len() < 80 * 1024, "{}", encoded.len());
+    assert!(!contains(&encoded, TAIL.as_bytes()));
+
+    let history = History::new(dir.path().join("history"));
+    history.add(&exchange).unwrap();
+    let saved = std::fs::read(dir.path().join("history").join(format!("{}.json", exchange.entry.id))).unwrap();
+    assert!(saved.len() < 80 * 1024, "{}", saved.len());
+    assert!(!contains(&saved, TAIL.as_bytes()));
+    let loaded = history.get(&exchange.entry.id).unwrap();
+    assert_eq!(shown_body(&loaded), shown);
+}
+
+#[tokio::test]
+async fn a_text_file_of_one_mebibyte_is_shown_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = vec![b'y'; TEXT_FILE_PREVIEW_OVER];
+    std::fs::write(dir.path().join("one.txt"), &bytes).unwrap();
+    let (exchange, seen) = run(dir.path(), "POST {{url}}/\n\n< ./one.txt\n", vec![OK]).await;
+    assert_eq!(seen[0].1, bytes);
+    assert_eq!(shown_body(&exchange), String::from_utf8(bytes).unwrap());
+}
+
+#[tokio::test]
+async fn text_typed_in_the_request_is_never_shortened() {
+    let dir = tempfile::tempdir().unwrap();
+    let typed = "z".repeat(TEXT_FILE_PREVIEW_OVER + 64);
+    let (exchange, seen) = run(dir.path(), &format!("POST {{{{url}}}}/\n\n{typed}\n"), vec![OK]).await;
+    assert_eq!(seen[0].1, typed.as_bytes());
+    assert_eq!(shown_body(&exchange), typed);
+}
+
+#[tokio::test]
+async fn the_preview_limit_applies_to_each_included_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("small.txt"), "small-file-full\n").unwrap();
+    std::fs::write(dir.path().join("big.txt"), large_text(b'q')).unwrap();
+    let request = "POST {{url}}/\nContent-Type: multipart/form-data; boundary=xyz\n\n\
+        --xyz\nContent-Disposition: form-data; name=\"small\"\n\n< ./small.txt\n\
+        --xyz\nContent-Disposition: form-data; name=\"big\"\n\n< ./big.txt\n\
+        --xyz--\n";
+    let (exchange, seen) = run(dir.path(), request, vec![OK]).await;
+    assert!(contains(&seen[0].1, b"small-file-full\n"));
+    assert!(contains(&seen[0].1, TAIL.as_bytes()));
+    let shown = shown_body(&exchange);
+    assert!(shown.contains("small-file-full\n"), "{shown}");
+    assert!(shown.contains("< ./big.txt\n"), "{shown}");
+    assert!(shown.contains("… shortened"), "{shown}");
+    assert!(!shown.contains(TAIL), "{shown}");
+}
+
+#[tokio::test]
+async fn a_large_text_preview_is_cut_on_a_character_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = vec![b'a'; TEXT_FILE_PREVIEW_BYTES - 1];
+    bytes.extend_from_slice("€".as_bytes());
+    bytes.extend(std::iter::repeat_n(b'b', TEXT_FILE_PREVIEW_OVER));
+    std::fs::write(dir.path().join("utf8.txt"), &bytes).unwrap();
+    let (exchange, seen) = run(dir.path(), "POST {{url}}/\n\n< ./utf8.txt\n", vec![OK]).await;
+    assert_eq!(seen[0].1, bytes);
+    let shown = shown_body(&exchange);
+    assert!(!shown.contains('€'), "{shown}");
+    assert!(!shown.contains('\u{FFFD}'), "{shown}");
+    let preview = shown.trim_start_matches("< ./utf8.txt\n").trim_end_matches("… shortened").trim_end_matches('\n');
+    assert_eq!(preview.len(), TEXT_FILE_PREVIEW_BYTES - 1);
+    assert!(preview.bytes().all(|b| b == b'a'));
+}
+
+#[tokio::test]
+async fn rerunning_a_history_entry_reads_the_included_file_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = large_text(b'a');
+    std::fs::write(dir.path().join("payload.txt"), &first).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let text = format!("@url = http://{}\nPOST {{{{url}}}}/\n\n< ./payload.txt\n", listener.local_addr().unwrap());
+    let file = dir.path().join("requests.http");
+    std::fs::write(&file, &text).unwrap();
+    let server = tokio::spawn(serve(listener, vec![OK, OK]));
+    let cancel = CancellationToken::new();
+
+    let exchange = tokio::time::timeout(Duration::from_secs(10), async {
+        ide_http::run(RunInput::new(&text, 0, Some(&file), Some(dir.path()), None), &Default::default(), &cancel)
+            .await
+            .unwrap()
+            .0
+    })
+    .await
+    .unwrap();
+
+    let history = History::new(dir.path().join("history"));
+    history.add(&exchange).unwrap();
+    let loaded = history.get(&exchange.entry.id).unwrap();
+    let preview = shown_body(&loaded);
+    assert!(preview.contains("… shortened"), "{preview}");
+    // History keeps the preview, so sending the stored body would not resend the file.
+    assert_eq!(loaded.request.body.as_ref().unwrap().to_bytes(), preview.as_bytes());
+    assert_ne!(loaded.request.body.as_ref().unwrap().to_bytes(), first);
+
+    let second = large_text(b'c');
+    std::fs::write(dir.path().join("payload.txt"), &second).unwrap();
+    // Re-run from the request file the history entry names: prepare reads `< ./payload.txt` again.
+    let history_file = loaded.entry.file.as_deref().expect("history keeps the request file");
+    let rerun_text = std::fs::read_to_string(history_file).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        ide_http::run(
+            RunInput::new(&rerun_text, 0, Some(history_file), Some(dir.path()), None),
+            &Default::default(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let seen = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+    assert_eq!(seen[0].1, first);
+    assert_eq!(seen[1].1, second);
+    assert_ne!(seen[1].1, preview.as_bytes());
+}
+
+#[test]
+fn curl_inlines_a_large_text_file_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = large_text(b'm');
+    std::fs::write(dir.path().join("payload.txt"), &bytes).unwrap();
+    let command = to_curl(dir.path(), "POST http://h/\n\n< ./payload.txt\n");
+    assert!(command.contains(TAIL), "cURL must keep the whole file, not the preview");
+    assert!(!command.contains("… shortened"), "{command}");
+}
+
+#[test]
+fn a_script_preview_of_a_large_text_file_is_the_whole_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = large_text(b's');
+    std::fs::write(dir.path().join("payload.txt"), &bytes).unwrap();
+    let text = "< {% request.variables.set(\"preview\", request.body.tryGetSubstituted()); %}\n\
+        POST https://example.test/\nX-Preview: {{preview}}\n\n< ./payload.txt\n";
+    let file = dir.path().join("requests.http");
+    let request =
+        ide_http::prepare(&RunInput::new(text, 0, Some(&file), Some(dir.path()), None), &Default::default()).unwrap();
+    assert_eq!(request.headers[0].1.as_bytes(), bytes);
+    let body = request.body.unwrap();
+    assert_eq!(body.to_bytes(), bytes);
+    assert_eq!(body.display().as_bytes(), bytes);
+}
