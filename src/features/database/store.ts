@@ -77,7 +77,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
-import { nodeTarget, objectOf, tableFolder, type DbNode } from "./nodes";
+import { isTable, nodeTarget, objectOf, TABLE_KIND_SQL, tableFolder, type DbNode } from "./nodes";
 import { partitionAncestors } from "./partitions";
 import { MANAGED_CONSOLE_PATH, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, type TableRef } from "./tableInput";
@@ -1475,9 +1475,7 @@ export async function loadTableSizes(id: string, schema: string): Promise<void> 
 
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */
 export async function schemaSnapshot(id: string, schema: string, signal?: AbortSignal): Promise<TableSnapshot[]> {
-  const tables = (await withConnection(id, () => call(commands.dbTables(id, schema)))).filter(
-    (t) => t.kind === "table",
-  );
+  const tables = (await withConnection(id, () => call(commands.dbTables(id, schema)))).filter((t) => isTable(t.kind));
   const out: TableSnapshot[] = [];
   let next = 0;
   const worker = async () => {
@@ -1576,7 +1574,7 @@ export async function revealInTree(
   const objectFilter = source?.introspection?.objectFilter;
   const shownTables =
     tables?.status === "ok" ? tables.value.filter((entry) => passesObjectFilter(entry.name, objectFilter)) : [];
-  const ancestors = kind === "table" ? partitionAncestors(schema, table, shownTables, duck ? eq : undefined) : [];
+  const ancestors = isTable(kind) ? partitionAncestors(schema, table, shownTables, duck ? eq : undefined) : [];
   for (const ancestorName of ancestors) {
     if (!loaded(useDatabase.getState().details[detailsKey(id, schema, ancestorName, catalog)])) {
       // oxlint-disable-next-line no-await-in-loop -- each parent is loaded in order and checks staleness before proceeding
@@ -1588,7 +1586,7 @@ export async function revealInTree(
     await loadDetails(id, schema, table, catalog);
   if (!current()) return;
   const schemaNode = schemaNodeKey(id, schema, catalog);
-  const folder = `${schemaNode}/${tableFolder(kind)}`;
+  const folder = `${schemaNode}/${tableFolder(ancestors.length ? "table" : kind)}`;
   const parents: string[] = [];
   let within = folder;
   for (const name of ancestors) {
@@ -1829,7 +1827,7 @@ export async function loadDuckdbCatalog(id: string, wanted?: string): Promise<Sq
             .find((s) => eq(s.name, schema))
             ?.tables.map((table) => ({
               name: table.name,
-              view: table.kind !== "table",
+              view: !isTable(table.kind),
             })) ?? null)
         : null,
   };
@@ -2484,14 +2482,7 @@ function pruneDroppedSelection(id: string, dropped: readonly DbObjectRef[]) {
       if (ref && dropped.some((o) => sameObject(ref, o))) return true;
       if ("schema" in node && "table" in node && typeof node.table === "string") {
         const { schema, table } = node;
-        if (
-          dropped.some(
-            (o) =>
-              (o.kind === "table" || o.kind === "view" || o.kind === "materializedView") &&
-              o.schema === schema &&
-              o.name === table,
-          )
-        )
+        if (dropped.some((o) => Object.hasOwn(TABLE_KIND_SQL, o.kind) && o.schema === schema && o.name === table))
           return true;
       }
       return false;
