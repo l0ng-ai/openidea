@@ -9540,6 +9540,7 @@
   "OK": "OK",
   "Select the methods to test": "Select the methods to test",
   "Target directory": "Target directory",
+  "Target directory is read-only": "Target directory is read-only",
   "Test class name": "Test class name",
   "Test class name is not a valid identifier": "Test class name is not a valid identifier",
   "Test file name": "Test file name",
