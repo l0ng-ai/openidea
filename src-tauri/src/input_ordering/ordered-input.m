@@ -2,10 +2,14 @@
 #import "navigation.h"
 #import "source-transition.h"
 
+typedef NS_ENUM(NSUInteger, OIReleaseMode) {
+    OIDiscard, OIDeliver, OIAdvance, OIKeepCommand
+};
+
 // Locally ordered original events. No global monitors, text logging or synthesis.
 @implementation OIInputGate {
     __weak NSView *editor;
-    void (^navigationStarted)(NSUInteger, NSUInteger);
+    void (^navigationStarted)(NSUInteger);
     __weak NSResponder *responder;
     NSMutableArray<NSEvent *> *pending;
     NSEvent *navigationEvent;
@@ -17,7 +21,7 @@
     __weak NSTextInputContext *origin;
     NSTimeInterval deadline;
 }
-- (instancetype)initWithNavigation:(void (^)(NSUInteger, NSUInteger))begin {
+- (instancetype)initWithNavigation:(void (^)(NSUInteger))begin {
     if ((self = [super init])) navigationStarted = [begin copy];
     return self;
 }
@@ -30,28 +34,31 @@
         [(NSView *)r isDescendantOf:editor] && (!initialSource || r == responder);
 }
 
-- (void)releasePending:(BOOL)deliver preserveNavigation:(BOOL)preserve {
+- (void)releasePending:(OIReleaseMode)mode {
     if (!pending && !initialSource) return;
     NSArray *batch = navigationEvent ? [@[navigationEvent] arrayByAddingObjectsFromArray:pending] : pending;
-    BOOL valid = deliver && self.ownsEditor;
+    BOOL valid = mode != OIDiscard && self.ownsEditor;
     navigationEvent = nil;
     pending = nil;
-    if (!preserve || !valid) {
+    if (mode != OIKeepCommand || !valid) {
         origin = nil;
         initialSource = selectedSource = notifiedSource = nil;
         generation++;
     }
     if (!valid) return;
-    dispatching = YES;
     for (NSEvent *key in batch) {
         if (!self.ownsEditor || key.window != editor.window || responder != editor.window.firstResponder) break;
+        // Only normal completion may start another navigation. Cancellation
+        // and expiry drain the original events without opening another wait.
+        if (mode == OIAdvance && ![self filter:key]) continue;
+        dispatching = YES;
         [NSApp sendEvent:key];
+        dispatching = NO;
     }
-    dispatching = NO;
 }
 
 - (void)finish:(BOOL)deliver {
-    [self releasePending:deliver preserveNavigation:NO];
+    [self releasePending:deliver ? OIDeliver : OIDiscard];
 }
 
 - (BOOL)initialSourceIsCurrent {
@@ -60,16 +67,15 @@
         [initialSource isEqualToString:live.selectedKeyboardInputSource];
 }
 
-- (NSUInteger)unresolvedNavigation {
-    return initialSource && !selectedSource && self.initialSourceIsCurrent ? generation : 0;
-}
-
 - (void)expire:(NSUInteger)navigation {
     if (navigation != generation || !pending) return;
     // Bound key delivery, not an already acknowledged navigation's command.
     // A late command may still switch the same editor, but never replay keys.
-    BOOL keep = !navigationEvent && self.ownsEditor && self.unresolvedNavigation == navigation;
-    [self releasePending:YES preserveNavigation:keep];
+    BOOL keep = !navigationEvent && self.ownsEditor && !selectedSource && self.initialSourceIsCurrent;
+    for (NSEvent *key in pending) {
+        if (key.type == NSEventTypeKeyDown && key.keyCode >= 123 && key.keyCode <= 126) keep = NO;
+    }
+    [self releasePending:keep ? OIKeepCommand : OIDeliver];
 }
 
 - (void)completeIfReady:(NSUInteger)navigation {
@@ -78,7 +84,7 @@
     if (OIConfirmedSource(navigation, generation, live && live == origin,
                           NSProcessInfo.processInfo.systemUptime, deadline,
                           initialSource, selectedSource, notifiedSource,
-                          live.selectedKeyboardInputSource)) [self finish:YES];
+                          live.selectedKeyboardInputSource)) [self releasePending:OIAdvance];
 }
 
 - (void)changed {
@@ -114,33 +120,36 @@
         return event;
     }
     if (event.keyCode >= 123 && event.keyCode <= 126) {
+        // Serialize caret moves. A later arrow must not cancel the only
+        // plugin command for a transition shared by both destinations.
+        BOOL plain = !down || OIPlainNavigation(event.keyCode, event.modifierFlags, event.isARepeat, NO);
+        if (pending && pending.count < 32 && plain) {
+            [pending addObject:event];
+            return nil;
+        }
         if (!down) {
-            // A held arrow-down must never be overtaken by its key-up.
-            if (navigationEvent && pending && pending.count < 32) {
-                [pending addObject:event];
-                return nil;
-            }
-            if (navigationEvent) [self finish:YES];
+            if (pending) [self finish:YES];
             return event;
         }
-        // Only a live, unsatisfied switch can follow a second move in the same context.
-        NSUInteger previous = self.unresolvedNavigation;
         [self finish:YES];
         NSTextInputContext *context = NSTextInputContext.currentInputContext;
-        if (!context || !OIPlainNavigation(event.keyCode, event.modifierFlags, event.isARepeat, context.client.hasMarkedText)) return event;
+        if (!plain || !context || context.client.hasMarkedText) return event;
         NSString *initial = [context.selectedKeyboardInputSource copy];
         if (!navigationStarted || !initial) return event;
+        // Count time already spent queued behind an earlier move.
+        deadline = event.timestamp + 0.180;
+        NSTimeInterval remaining = deadline - NSProcessInfo.processInfo.systemUptime;
+        if (remaining <= 0) return event;
         initialSource = initial;
         origin = context;
-        deadline = NSProcessInfo.processInfo.systemUptime + 0.180;
         responder = event.window.firstResponder;
         pending = [NSMutableArray array];
         navigationEvent = event;
         NSUInteger current = ++generation;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(remaining * NSEC_PER_SEC)),dispatch_get_main_queue(),^{
             [self expire:current];
         });
-        navigationStarted(current, previous);
+        navigationStarted(current);
         return nil;
     }
     // Shortcuts, editing commands and function keys must not overtake typing.
@@ -195,7 +204,9 @@
 }
 
 - (void)unchangedInEditor:(NSView *)view navigation:(NSUInteger)navigation {
-    if (navigation == generation && editor == view && initialSource && !navigationEvent) [self finish:YES];
+    if (navigation == generation && editor == view && initialSource && !navigationEvent) {
+        [self releasePending:OIAdvance];
+    }
 }
 
 - (void)start {

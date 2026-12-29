@@ -637,7 +637,7 @@ function syncInputMethodWatch(announce = false) {
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
-  const ordering = startInputOrdering((id) => context.requeue(id));
+  const ordering = startInputOrdering();
   inputOrdering = ordering?.ordering;
   const context = trackSemanticContext(
     (events, navigation) =>

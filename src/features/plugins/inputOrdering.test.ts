@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { EditorView } from "@codemirror/view";
 import type { FocusedEditorContext } from "@/editor/focusedContext";
 import type { WorkbenchEvent } from "@/bindings";
-import { updateFocusedContext, clearFocusedContext } from "@/editor/focusedContext";
-import { trackSemanticContext } from "./semanticContext";
 import { InputOrdering } from "./inputOrdering";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -11,7 +9,7 @@ const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const ordinary = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("./backend", () => ({ pluginsBackend: () => ({ postEvents: ordinary }) }));
 
-async function setup(requeue?: (id: string) => void) {
+async function setup() {
   const contentDOM = document.createElement("div");
   const viewState = { contentDOM, hasFocus: true, compositionStarted: false };
   const view = viewState as unknown as EditorView;
@@ -37,7 +35,7 @@ async function setup(requeue?: (id: string) => void) {
     complete: vi.fn(async () => {}),
   };
   let focused = true;
-  const ordering = new InputOrdering(bridge, () => focused, requeue ?? vi.fn());
+  const ordering = new InputOrdering(bridge, () => focused);
   ordering.observe(scene);
   ordering.refresh(true);
   await tick();
@@ -212,33 +210,20 @@ describe("private input navigation association", () => {
     ordering.dispose();
   });
 
-  it("reissues an unresolved transition only for consecutive arrows in the same context", async () => {
-    const { bridge, ordering, arrow, sendArrow, context, events, resolveRecipients } = await setup((id) =>
-      tracker.requeue(id),
-    );
-    const tracker = trackSemanticContext(ordering.post.bind(ordering), ordering.observe.bind(ordering));
-    const sample = () => context("comment");
-    tracker.wanted(true);
-    try {
-      arrow("1");
-      updateFocusedContext(sample);
-      resolveRecipients(["subscriber"]);
-      await tick();
-      ordering.prepare("2", "1");
-      sendArrow();
-      updateFocusedContext(sample);
-      await tick();
-      expect(bridge.post).toHaveBeenLastCalledWith([{ kind: "editorContextChanged", value: null }, ...events], "2");
-      expect(bridge.complete).not.toHaveBeenCalled();
-      ordering.finished("1", "subscriber");
-      resolveRecipients(["subscriber"]);
-      expect(await ordering.command("1", "subscriber")).toBe(false);
-      expect(await ordering.command("2", "subscriber")).toBe(true);
-    } finally {
-      clearFocusedContext(sample);
-      tracker.dispose();
-      ordering.dispose();
-    }
+  it("does not request a duplicate decision after the preceding switch completed", async () => {
+    const { bridge, ordering, arrow, context, events, resolveRecipients } = await setup();
+    arrow("1");
+    const posting = ordering.post(events, ordering.observe(context("comment")));
+    resolveRecipients(["subscriber"]);
+    await posting;
+    expect(await ordering.command("1", "subscriber")).toBe(true);
+    arrow("2");
+    ordering.finished("1", "subscriber");
+    expect(ordering.observe(context("comment"))).toBeUndefined();
+    await tick();
+    expect(bridge.post).toHaveBeenCalledTimes(1);
+    expect(bridge.complete).toHaveBeenCalledExactlyOnceWith("2");
+    ordering.dispose();
   });
 
   it("keeps a delayed semantic event tagged after its navigation expired", async () => {

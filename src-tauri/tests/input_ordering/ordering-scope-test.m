@@ -20,7 +20,7 @@
 // context, tests expiry without registering a monitor or sending events.
 @interface OIInputGate (ExpiryTest)
 - (void)expire:(NSUInteger)navigation;
-- (NSUInteger)unresolvedNavigation;
+- (NSEvent *)filter:(NSEvent *)event;
 @end
 @interface ExpiryGate : OIInputGate
 @property(nonatomic) BOOL ownerValid;
@@ -41,17 +41,30 @@ static void prime(ExpiryGate *gate, NSView *owner, NSUInteger navigation) {
 }
 
 static void expiryRegression(NSView *owner) {
-    ExpiryGate *gate = [[ExpiryGate alloc] initWithNavigation:^(NSUInteger navigation, NSUInteger previous) {
+    ExpiryGate *gate = [[ExpiryGate alloc] initWithNavigation:^(NSUInteger navigation) {
         (void)navigation;
-        (void)previous;
     }];
-    // The next arrow flushes even an arrow still waiting for prepare.
-    prime(gate, owner, 8);
-    [gate setValue:[NSEvent new] forKey:@"navigationEvent"];
-    assert(gate.unresolvedNavigation == 8);
-    gate.sourceValid = NO;
-    assert(gate.unresolvedNavigation == 0);
-    [gate finish:NO];
+    // Both before and after prepare, an arrow and its key-up must stay
+    // behind the pending switch, with the first printable key after them.
+    for (int prepared = 0; prepared <= 1; prepared++) {
+        prime(gate, owner, 8);
+        [gate setValue:@(NSProcessInfo.processInfo.systemUptime + 1) forKey:@"deadline"];
+        if (!prepared) [gate setValue:[NSEvent new] forKey:@"navigationEvent"];
+        NSMutableArray *events = [NSMutableArray array];
+        for (int i = 0; i < 3; i++) {
+            NSEvent *event = [NSEvent keyEventWithType:i == 1 ? NSEventTypeKeyUp : NSEventTypeKeyDown
+                location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:0 context:nil characters:@"n" charactersIgnoringModifiers:@"n"
+                isARepeat:NO keyCode:i == 2 ? 45 : 125];
+            [events addObject:event];
+            assert([gate filter:event] == nil);
+        }
+        [gate unchangedInEditor:owner navigation:7];
+        assert([[gate valueForKey:@"pending"] isEqual:events]);
+        [gate expire:8];
+        assert(![gate canExecuteNavigation:8 inEditor:owner]);
+        assert(![gate valueForKey:@"pending"]);
+    }
 
     prime(gate, owner, 9);
     [gate setValue:@(NSProcessInfo.processInfo.systemUptime + 1) forKey:@"deadline"];
@@ -84,7 +97,6 @@ static void expiryRegression(NSView *owner) {
 
     prime(gate, owner, 7);
     [gate setValue:@"source-b" forKey:@"selectedSource"];
-    assert(gate.unresolvedNavigation == 0);
     [gate expire:7];
     assert(![gate canExecuteNavigation:7 inEditor:owner]);
     assert(![gate valueForKey:@"pending"]);
@@ -92,9 +104,8 @@ static void expiryRegression(NSView *owner) {
 
 int main(void) {
     @autoreleasepool {
-        RecordingGate *gate = [[RecordingGate alloc] initWithNavigation:^(NSUInteger generation, NSUInteger previous) {
+        RecordingGate *gate = [[RecordingGate alloc] initWithNavigation:^(NSUInteger generation) {
             (void)generation;
-            (void)previous;
         }];
         NSView *owner = [[NSView alloc] initWithFrame:NSZeroRect];
         NSView *other = [[NSView alloc] initWithFrame:NSZeroRect];

@@ -10,7 +10,6 @@ export function trackSemanticContext(
   post: (events: WorkbenchEvent[], navigation?: string) => Promise<void>,
   observe?: (sample: FocusedEditorContext | null) => string | undefined,
 ): {
-  requeue(navigation: string): void;
   wanted(on: boolean): void;
   reset(): void;
   windowFocus(on: boolean): void;
@@ -66,15 +65,6 @@ export function trackSemanticContext(
     if (active) signal(null);
   };
   return {
-    requeue(navigation) {
-      if (!active) return;
-      // Supersede the previous host admission in the same batch. Otherwise
-      // the host deduplicates the unchanged sample and drops the retry.
-      invalidate = true;
-      pending = active;
-      pendingNavigation = navigation;
-      flush();
-    },
     wanted(on) {
       if (on && !off) off = observeFocusedEditorContext(signal);
       else if (!on) stop();
