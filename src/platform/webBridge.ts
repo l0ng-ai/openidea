@@ -200,6 +200,7 @@ interface PendingCall {
 
 const CONNECT_PAGE_ID = "web-connect";
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+const REFUSAL_CHECK_TIMEOUT_MS = 5_000;
 
 let retryNowHandler: (() => void) | null = null;
 let retryNowRequested = false;
@@ -248,7 +249,8 @@ function showConnectPage(kind: "retry" | "refused"): void {
   hideSplashForConnectPage();
   holdBootTimeout();
   let page = document.getElementById(CONNECT_PAGE_ID);
-  const created = !page;
+  // Later attempts keep the page as it is, so Retry now doesn't lose the focus.
+  if (page && kind === "retry") return;
   if (!page) {
     page = document.createElement("section");
     page.id = CONNECT_PAGE_ID;
@@ -278,18 +280,23 @@ function showConnectPage(kind: "retry" | "refused"): void {
   });
   actions.append(retry);
   page.append(title, hint, actions);
-  if (created) retry.focus();
+  retry.focus();
 }
 
 /** True when the page's server answers and rejects this browser (missing or wrong token). */
 async function serverRefusedConnection(): Promise<boolean> {
+  // A server that accepts the request but never answers must not hold up the next attempt.
+  const abort = new AbortController();
+  const timer = window.setTimeout(() => abort.abort(), REFUSAL_CHECK_TIMEOUT_MS);
   try {
     const url = new URL(window.location.href);
     url.hash = "";
-    const response = await fetch(url, { credentials: "include", cache: "no-store" });
+    const response = await fetch(url, { credentials: "include", cache: "no-store", signal: abort.signal });
     return response.status === 401 || response.status === 403;
   } catch {
     return false;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 

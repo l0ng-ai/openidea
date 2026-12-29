@@ -417,6 +417,32 @@ describe("webBridge", () => {
     expect(connectPage()).toBeNull();
   });
 
+  it("keeps Retry now focused over later failed attempts, even when the server never answers", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+    globalThis.fetch = vi.fn(
+      (_url: unknown, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        }),
+    ) as unknown as typeof fetch;
+
+    const boot = initWebRuntime();
+    await Promise.resolve();
+    FakeWebSocket.instances[0]!.fail();
+    const retry = (await waitForConnectPage()).querySelector("button");
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    FakeWebSocket.instances[1]!.fail();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(retry?.isConnected).toBe(true);
+    expect(document.activeElement).toBe(retry);
+
+    FakeWebSocket.instances[2]!.receive({ type: "ready", window: "main", instance: "a", server });
+    await expect(boot).resolves.toBe(true);
+  });
+
   it("stops retrying when the server refuses the connection", async () => {
     vi.useFakeTimers();
     activateWeb();
