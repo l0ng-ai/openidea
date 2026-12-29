@@ -195,10 +195,25 @@ function UsagesPopupInner() {
   const accessOptions = useUsageAccessOptions();
   const fileSet = useUsageFileSet(scope);
   const roots = useEffectiveRoots();
-  const items = useMemo(
-    () => filterUsages(filterUsageAccess(all, accessOptions, fileSet, roots), filter),
-    [all, filter, accessOptions, fileSet, roots],
+  const accessible = useMemo(
+    () => filterUsageAccess(all, accessOptions, fileSet, roots),
+    [all, accessOptions, fileSet, roots],
   );
+  // Precompute the lowercase search keys once per access-filtered list so typing only scans them.
+  const searchable = useMemo(
+    () =>
+      accessible.map((usage) => ({
+        usage,
+        text: usage.text.toLowerCase(),
+        file: basename(usage.path).toLowerCase(),
+      })),
+    [accessible],
+  );
+  const items = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return accessible;
+    return searchable.filter((entry) => entry.text.includes(q) || entry.file.includes(q)).map((entry) => entry.usage);
+  }, [accessible, searchable, filter]);
   const filePaths = useMemo(() => [...new Set(items.map((usage) => usage.path))], [items]);
   const rowCount = Math.max(1, visibleRowCount(items.length, preview));
   useEffect(
