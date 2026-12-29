@@ -80,7 +80,7 @@ export async function installCommonWindowBoot(): Promise<void> {
   installLongPressContextMenu();
   installPointerFocus();
   installLinkClicks();
-  installImeKeyGuard(window, { windowsEditorCommits: os === "windows" });
+  installImeKeyGuard(window, { windowsEditorCommits: os === "windows", macEditorBackspace: os === "macos" });
   // Every window can enter full screen. After the IME guard, before any feature's key handlers: it
   // wraps the Escape they see, while an IME's Escape stays the input method's.
   installFullscreenEscapeGuard();
