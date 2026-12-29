@@ -61,7 +61,7 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `project.structure`      | 高   | `Project::set_structure`：文件夹、库与模块 JDK；`Project::set_script_libraries`（1.26）：供代码洞察使用的 `.d.ts` / `.js` 库；仅限受信任的项目                                                                          | 1.24                       |
 | `storage`                | 低   | `host::storage`，每个插件 64 MiB                                                                                                                                                                                        | 1.0                        |
 | `events`                 | 低   | 文件打开、关闭、保存，文件变化，编辑器焦点变化，仓库变化，设置变化                                                                                                                                                      | 1.0                        |
-| `events.input`           | 中   | `action-performed`、`input-mode-changed` 和 `input-method-changed` 事件（按键、编辑器输入以及 Windows 下的 OS 输入法；API 1.25）                                                                                        | 1.0                        |
+| `events.input`           | 中   | `action-performed`、`input-mode-changed` 和 `input-method-changed` 事件（按键、编辑器输入以及 Windows OS 输入法；API 1.25）                                                                                             | 1.0                        |
 | `clipboard`              | 中   | `host::copy_to_clipboard`，以及插件 Web 视图中的剪贴板 API                                                                                                                                                              | 1.0                        |
 | `clipboard.read`         | 中   | `host::read_clipboard`：读取剪贴板的文本和图片，仅限用户运行的命令和视图操作（事件处理器等无人值守的调用会被拒绝）                                                                                                      | 1.11                       |
 | `agents`                 | 中   | `host::fork_agent_session`：把录制的原生 agent 会话（`claude`、`codex` 或 `copilot`）派生为当前窗口项目中的新任务；`host::start_agent_task`（1.21）：创建未发送的新任务，提示词已预填，由用户审阅后发送；仅限受信任项目 | 1.18（start-task：1.21）   |
@@ -88,6 +88,9 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 `host::current_input_method()`（API 1.26）同样需要 `events.input`。它只读取调用窗口当前的系统输入源，
 不订阅事件，也不切换键盘。无桌面的宿主、插件运行在远程项目的服务器上、无调用窗口或窗口未处于前台时返回 `None`；未授权则返回权限错误。
 输入源 ID 是不透明标识符；语言和输入法开启状态在平台无法报告时为空。
+
+`host::read_key()`（API 1.27）同样需要 `events.input`。它等待焦点编辑器中的一次按键并返回其 DOM `KeyboardEvent.key`，
+编辑器失焦或提示关闭时返回 `None`。等待期间状态栏会显示正在等待按键的插件。
 
 **API** 一列是声明该能力时清单最低可以兼容的插件 API。例如声明了 `net.http:` 的清单必须要求 `engines.openidea = "^1.4"` 或更高，否则安装和 `openidea-plugin check` 都会拒绝。
 

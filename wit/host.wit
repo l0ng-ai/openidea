@@ -235,7 +235,7 @@ interface ui {
     /// `"ArrowUp"`, …), or `none` when the editor loses focus, the call is
     /// cancelled or the prompt closes. Auto-repeat, IME composition and a bare
     /// modifier key are ignored; the editor does not handle the returned key.
-    /// Same window rules as `pick`, needs no capability, and waiting doesn't
+    /// Requires `events.input`. Same window rules as `pick`, and waiting doesn't
     /// count against the call's budget.
     read-key: func() -> result<option<string>, error>;
     /// Asks for confirmation with OK and Cancel: `true` on OK, `false` on

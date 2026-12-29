@@ -4621,6 +4621,21 @@ fn read_key_returns_the_pressed_key_and_excludes_the_wait_from_the_budget() {
 }
 
 #[test]
+fn read_key_requires_events_input() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+    f.host.set_capability("test.pick-at", "events.input", false).unwrap();
+    f.take_events();
+    let error = f.run("test.pick-at", "read-key", None).unwrap_err();
+    assert!(error.contains("events.input"), "{error}");
+    assert!(
+        f.take_events().iter().all(|(_, e)| !matches!(e, PluginEvent::PromptRequested { .. })),
+        "a denied call asks nothing"
+    );
+}
+
+#[test]
 fn read_key_requires_api_1_27() {
     let f = fixture(Limits::default());
     let copy = f._tmp.path().join("old-read-key");

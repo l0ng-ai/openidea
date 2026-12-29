@@ -3175,8 +3175,8 @@ pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<Strin
 /// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
 /// or `None` when the editor loses focus, the prompt closes or the call is
 /// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
-/// the editor does not handle the returned key. Same window rules as [`pick`],
-/// needs no capability, and waiting doesn't count against the call's budget.
+/// the editor does not handle the returned key. Requires `events.input`. Same
+/// window rules as [`pick`], and waiting doesn't count against the call's budget.
 pub fn read_key() -> Result<Option<String>, Error> {
     imp::read_key()
 }

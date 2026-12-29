@@ -5,6 +5,9 @@ engines.openidea = "^1.27"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
+[capabilities]
+optional = ["events.input"]
+
 [[contributes.commands]]
 id = "pick-at"
 title = "Anchored pick"

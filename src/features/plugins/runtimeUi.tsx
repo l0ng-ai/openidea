@@ -23,6 +23,7 @@ import {
   notifyMergeResolved,
   onHttpEnvironmentChanged,
   registerStatusItem,
+  holdStatusInfo,
 } from "@/workbench/contributions";
 import {
   contentTabData,
@@ -782,16 +783,15 @@ function focusedEditorView(): EditorView | null {
  * it or `signal` aborts. Auto-repeat, IME composition and a bare modifier key
  * are ignored; the returned key is consumed so the editor does not handle it.
  */
-function readEditorKey(signal: AbortSignal): Promise<string | null> {
+function readEditorKey(pluginName: string, signal: AbortSignal): Promise<string | null> {
   return new Promise((resolve) => {
     const view = focusedEditorView();
     if (!view || signal.aborted) {
       resolve(null);
       return;
     }
-    // The IDE keymap listens on the window before the editor sees a key; pause it
-    // so Escape, Enter and Backspace come back instead of running a workbench action.
-    const resumeKeys = suspendKeyboardDispatch();
+    const dismissStatus = holdStatusInfo(tx`${pluginName} is waiting for a key press`);
+    let resumeKeys: (() => void) | undefined;
     let settled = false;
     const finish = (key: string | null) => {
       if (settled) return;
@@ -801,7 +801,8 @@ function readEditorKey(signal: AbortSignal): Promise<string | null> {
       view.contentDOM.removeEventListener("focusout", onBlur);
       window.removeEventListener("blur", onBlur);
       signal.removeEventListener("abort", onAbort);
-      resumeKeys();
+      resumeKeys?.();
+      dismissStatus();
       resolve(key);
     };
     const onAbort = () => finish(null);
@@ -814,11 +815,19 @@ function readEditorKey(signal: AbortSignal): Promise<string | null> {
       if (event.repeat) return;
       finish(event.key);
     };
-    document.addEventListener("keydown", onKeyDown, true);
-    view.contentDOM.addEventListener("blur", onBlur);
-    view.contentDOM.addEventListener("focusout", onBlur);
-    window.addEventListener("blur", onBlur);
-    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      // The IDE keymap listens on the window before the editor sees a key; pause it
+      // so Escape, Enter and Backspace come back instead of running a workbench action.
+      resumeKeys = suspendKeyboardDispatch();
+      document.addEventListener("keydown", onKeyDown, true);
+      view.contentDOM.addEventListener("blur", onBlur);
+      view.contentDOM.addEventListener("focusout", onBlur);
+      window.addEventListener("blur", onBlur);
+      signal.addEventListener("abort", onAbort, { once: true });
+    } catch (error) {
+      finish(null);
+      console.warn("read-key prompt failed", error);
+    }
   });
 }
 
@@ -911,7 +920,8 @@ async function askUser(
       return text === null ? null : [text];
     }
     case "readKey": {
-      const key = await readEditorKey(signal);
+      const pluginName = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
+      const key = await readEditorKey(pluginName, signal);
       return key === null ? null : [key];
     }
     case "confirm":

@@ -16726,5 +16726,6 @@
   "Enter the password for sudo on the remote host:": "输入远程主机上 sudo 的密码：",
   "Password is required": "请输入密码",
   "Used once for this launch and not saved.": "仅用于本次启动，不会保存。",
-  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "高亮代理所做的更改，以便逐处保留或撤销；代理不会等待你的决定。适用于自动批准所有操作的模式，以及 Claude Code 的 Accept edits 和 Gemini CLI 的 Auto Edit。每次写入前都会询问的模式不在此列：你已经批准过更改。"
+  "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.": "高亮代理所做的更改，以便逐处保留或撤销；代理不会等待你的决定。适用于自动批准所有操作的模式，以及 Claude Code 的 Accept edits 和 Gemini CLI 的 Auto Edit。每次写入前都会询问的模式不在此列：你已经批准过更改。",
+  "{pluginName} is waiting for a key press": "{pluginName} 正在等待按键"
 }

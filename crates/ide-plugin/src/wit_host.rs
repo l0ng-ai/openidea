@@ -1280,6 +1280,7 @@ impl ui::Host for StoreData {
 
     fn read_key(&mut self) -> Fallible<Option<String>> {
         let answer = (|| {
+            self.require(Capability::InputEvents)?;
             self.host.require_api("ui.read-key", 27).map_err(to_wit)?;
             self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
         })();
