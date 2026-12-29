@@ -50,29 +50,17 @@ export interface DictCreationFinding {
   replacement: string;
 }
 
-function hasError(node: SyntaxNode): boolean {
-  let error = node.type.isError;
-  if (!error)
-    node.cursor().iterate((n) => {
-      if (n.type.isError) {
-        error = true;
-        return false;
-      }
-      return true;
-    });
-  return error;
-}
-
-function hasComment(node: SyntaxNode): boolean {
-  let found = false;
+function hasErrorOrComment(node: SyntaxNode): boolean {
+  if (node.type.isError || node.name === "Comment") return true;
+  let bad = false;
   node.cursor().iterate((n) => {
-    if (n.name === "Comment") {
-      found = true;
+    if (n.type.isError || n.name === "Comment") {
+      bad = true;
       return false;
     }
     return true;
   });
-  return found;
+  return bad;
 }
 
 function childrenOf(node: SyntaxNode): SyntaxNode[] {
@@ -111,7 +99,6 @@ function referencesName(node: SyntaxNode, name: string, doc: Text): boolean {
  * `key: value` pairs (comments, `**` entries, a trailing comma, errors or line breaks).
  */
 function dictionaryLiteral(doc: Text, literal: SyntaxNode): string | null {
-  if (hasError(literal) || hasComment(literal)) return null;
   if (/[\r\n]/.test(doc.sliceString(literal.from, literal.to))) return null;
   const inner = bracketed(literal, "{", "}", doc);
   if (!inner) return null;
@@ -136,7 +123,7 @@ function dictionaryLiteral(doc: Text, literal: SyntaxNode): string | null {
 
 /** The entry of `name[key] = value` in `statement`, or null when it is something else. */
 function subscriptAssignment(doc: Text, statement: SyntaxNode, target: string): string | null {
-  if (hasError(statement) || hasComment(statement)) return null;
+  if (hasErrorOrComment(statement)) return null;
   const parts = childrenOf(statement);
   if (parts.length !== 3) return null;
   const [access, op, value] = parts;
@@ -156,12 +143,12 @@ function subscriptAssignment(doc: Text, statement: SyntaxNode, target: string): 
 }
 
 function findingForAssignment(node: SyntaxNode, doc: Text): DictCreationFinding | null {
-  if (hasError(node) || hasComment(node)) return null;
   const parts = childrenOf(node);
   if (parts.length !== 3) return null;
   const [targetNode, op, literal] = parts;
   if (targetNode!.name !== "VariableName" || op!.name !== "AssignOp") return null;
   if (doc.sliceString(op!.from, op!.to) !== "=" || literal!.name !== "DictionaryExpression") return null;
+  if (hasErrorOrComment(node)) return null;
   const inner = dictionaryLiteral(doc, literal!);
   if (inner === null) return null;
   const target = doc.sliceString(targetNode!.from, targetNode!.to);
