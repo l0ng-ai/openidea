@@ -596,8 +596,8 @@ pub trait HostApi: Send + Sync {
     fn open_project(&self, client: Option<&str>, path: String, new_window: bool) -> Result<(), HostError>;
     /// Shows `prompt` in `client`'s window and waits for the answer until the
     /// user gives one or `cancel` fires: the chosen keys (`QuickPick`), the
-    /// text (`Input`, one element) or any value (`Confirm`: OK); `None` when
-    /// dismissed.
+    /// text (`Input`, one element), the pressed DOM key (`ReadKey`, one element)
+    /// or any value (`Confirm`: OK, `Message`); `None` when dismissed.
     fn ask(
         &self,
         client: Option<&str>,
@@ -614,8 +614,15 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Box<dyn crate::PickerSession>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     /// When `allow_dialogs` is `false` (non-interactive MCP presentation), only declared
-    /// tool-window views are allowed.
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError>;
+    /// tool-window views are allowed. When `anchor` is `Some`, only a `popup = true` dialog
+    /// may be opened, anchored to that editor range (API 1.27).
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<crate::RevealAnchor>,
+    ) -> Result<(), HostError>;
     /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
     fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
     /// Opens Settings in `client`'s window at one of the plugin's own pages

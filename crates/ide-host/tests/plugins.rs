@@ -4012,7 +4012,7 @@ fn grouped_views_fixture_renders_and_scopes_context_and_reveal() {
         f.run("grouped-views", "reveal", Some(view)).unwrap();
         assert!(f.take_events().iter().any(|(client, event)| matches!(
             event,
-            PluginEvent::RevealView { plugin_id, view: target }
+            PluginEvent::RevealView { plugin_id, view: target, anchor: None }
                 if client.as_deref() == Some("main") && plugin_id == "grouped-views" && target == view
         )));
     }
@@ -4512,6 +4512,46 @@ fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
 }
 
 #[test]
+fn reveal_at_fixture_anchors_popup_dialogs_and_rejects_other_views() {
+    use ide_plugin::RevealAnchor;
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("reveal-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    f.take_events();
+    let res = f.run("test.reveal-at", "reveal-at", Some("card|/work/a.rs")).unwrap();
+    assert_eq!(res.as_deref(), Some("card:/work/a.rs"));
+    let expected = RevealAnchor {
+        path: "/work/a.rs".into(),
+        range: ide_core::Range { start: ide_core::Pos { line: 3, col: 4 }, end: ide_core::Pos { line: 3, col: 12 } },
+    };
+    assert!(f.take_events().iter().any(|(client, event)| matches!(
+        event,
+        PluginEvent::RevealView { plugin_id, view, anchor }
+            if client.as_deref() == Some("main")
+                && plugin_id == "test.reveal-at"
+                && view == "card"
+                && anchor.as_ref() == Some(&expected)
+    )));
+
+    // Only `popup = true` dialogs can use `reveal-at`.
+    let err = f.run("test.reveal-at", "reveal-at", Some("modal|/work/a.rs")).unwrap_err();
+    assert!(err.contains("popup = true"), "{err}");
+    let err = f.run("test.reveal-at", "reveal-at", Some("panel|/work/a.rs")).unwrap_err();
+    assert!(err.contains("popup = true"), "{err}");
+    let err = f.run("test.reveal-at", "reveal-at", Some("missing|/work/a.rs")).unwrap_err();
+    assert!(err.contains("declares no dialog"), "{err}");
+    let err = f.run("test.reveal-at", "reveal-at", Some("card|relative.rs")).unwrap_err();
+    assert!(err.contains("absolute"), "{err}");
+
+    // Requires an invoking window (not a background call).
+    let no_window = Invocation { client: None, ..f.inv() };
+    let err =
+        f.host.run_command("test.reveal-at", "reveal-at", Some("card|/work/a.rs"), no_window).unwrap_err().message;
+    assert!(err.contains("window"), "{err}");
+}
+
+#[test]
 fn search_picker_uses_one_component_call_and_only_its_own_window() {
     let f = fixture(Limits::default());
     f.install(&sample("pick-at"));
@@ -4574,11 +4614,78 @@ fn search_picker_requires_api_1_26() {
     let copy = f._tmp.path().join("old-picker");
     copy_dir(&sample("pick-at"), &copy);
     let manifest = copy.join("plugin.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.26", "^1.22");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.28", "^1.22");
     std::fs::write(manifest, text).unwrap();
     f.install(&copy);
     let error = f.run("test.pick-at", "pick-search", None).unwrap_err();
     assert!(error.contains("ui.pick-search") && error.contains("1.26"), "{error}");
+}
+
+#[test]
+fn read_key_returns_the_pressed_key_and_excludes_the_wait_from_the_budget() {
+    use ide_plugin::Prompt;
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let ask = |answer: Option<&[&str]>, delay: Duration| {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| f.run("test.pick-at", "read-key", None));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let (client, prompt_id, prompt) = loop {
+                let asked = f.take_events().into_iter().find_map(|(client, e)| match e {
+                    PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
+                    _ => None,
+                });
+                if let Some(asked) = asked {
+                    break asked;
+                }
+                assert!(Instant::now() < deadline && !running.is_finished(), "the command never asked");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(client.as_deref(), Some("main"));
+            std::thread::sleep(delay);
+            let answer = answer.map(|a| a.iter().map(|s| (*s).to_owned()).collect());
+            assert!(f.host.answer_prompt(&prompt_id, answer));
+            (running.join().unwrap(), prompt)
+        })
+    };
+
+    let (result, prompt) = ask(Some(&["Escape"]), Duration::from_millis(1200));
+    assert_eq!(prompt, Prompt::ReadKey);
+    assert_eq!(result.unwrap().as_deref(), Some("Escape"), "the wait is not part of the 500 ms budget");
+
+    let (result, prompt) = ask(None, Duration::ZERO);
+    assert_eq!(prompt, Prompt::ReadKey);
+    assert_eq!(result.unwrap().as_deref(), Some("none"), "dismissed when the editor loses focus");
+}
+
+#[test]
+fn read_key_requires_events_input() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+    f.host.set_capability("test.pick-at", "events.input", false).unwrap();
+    f.take_events();
+    let error = f.run("test.pick-at", "read-key", None).unwrap_err();
+    assert!(error.contains("events.input"), "{error}");
+    assert!(
+        f.take_events().iter().all(|(_, e)| !matches!(e, PluginEvent::PromptRequested { .. })),
+        "a denied call asks nothing"
+    );
+}
+
+#[test]
+fn read_key_requires_api_1_28() {
+    let f = fixture(Limits::default());
+    let copy = f._tmp.path().join("old-read-key");
+    copy_dir(&sample("pick-at"), &copy);
+    let manifest = copy.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.28", "^1.27");
+    std::fs::write(manifest, text).unwrap();
+    f.install(&copy);
+    let error = f.run("test.pick-at", "read-key", None).unwrap_err();
+    assert!(error.contains("ui.read-key") && error.contains("1.28"), "{error}");
 }
 
 #[test]
@@ -4641,7 +4748,7 @@ fn commands_ask_the_user_and_reveal_their_views() {
     f.take_events();
     f.run("jobs", "reveal", Some("jobs")).unwrap();
     let revealed = f.take_events().into_iter().find_map(|(client, e)| match e {
-        PluginEvent::RevealView { plugin_id, view } => Some((client, plugin_id, view)),
+        PluginEvent::RevealView { plugin_id, view, anchor: None } => Some((client, plugin_id, view)),
         _ => None,
     });
     assert_eq!(revealed, Some((Some("main".into()), "jobs".into(), "jobs".into())));
