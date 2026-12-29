@@ -90,17 +90,22 @@ const TEST_SPLIT_DEFAULTS = {
 };
 
 function failed(s: RunSession): boolean {
-  return s.status === "failed" || (s.status === "finished" && s.exitCode !== 0 && !s.stopped);
+  if (s.stopped) return false;
+  return (
+    s.status === "failed" ||
+    s.startupState === "failed" ||
+    (s.status === "finished" && s.exitCode !== null && s.exitCode !== 0)
+  );
 }
 
 /**
- * Tab icon, IDEA's three states: the green execution arrow while the process is alive,
- * the red error badge for a failed exit, and once the process ended the run
- * configuration's own icon (Services keeps the same model, see services.tsx).
+ * Tab icon, IDEA's three states: the red error badge for a failed startup or exit,
+ * the green execution arrow while the process is alive, and once the process ended
+ * the run configuration's own icon (Services keeps the same model, see services.tsx).
  */
 export function sessionIcon(s: RunSession): string {
-  if (isLive(s)) return s.config.isTest ? "check" : "run";
   if (failed(s)) return "error";
+  if (isLive(s)) return s.config.isTest ? "check" : "run";
   // Ended (exit or stop): the configuration's own icon — the green arrow stays "still running".
   return configIcon(s.config);
 }
