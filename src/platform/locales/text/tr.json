@@ -8448,7 +8448,7 @@
   "Unexpected token": "Beklenmeyen token",
   "Syntax": "Sözdizimi",
   "Syntax errors": "Sözdizimi hataları",
-  "Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.": "Dahili ayrıştırıcının okuyamadığı kodları, dil sunucusunun denetlemediği dosyalarda bildirir (dil için sunucu yapılandırılmamış ya da yüklenmemiş, durmuş veya çökmüştür). Çalışan dil sunucusu sözdizimi hatalarını kendisi bildirir.",
+  "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.": "Python söz dizimini yerel olarak denetler. Diğer dillerde dil sunucusu çalışmıyorsa dosyaları yerleşik ayrıştırıcı denetler.",
   "Some items could not be restored": "Bazı öğeler geri yüklenemedi",
   "Show All Commits": "Tüm Commit'leri Göster",
   "Pin": "Sabitle",

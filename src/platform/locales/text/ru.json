@@ -7434,7 +7434,7 @@
   "Unexpected token": "Неожиданный токен",
   "Syntax": "Синтаксис",
   "Syntax errors": "Синтаксические ошибки",
-  "Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.": "Сообщает о коде, который встроенный парсер не может прочитать, в файлах, не проверяемых языковым сервером (сервер не настроен для этого языка, не установлен, остановлен или аварийно завершил работу). Запущенный языковой сервер сам сообщает о синтаксических ошибках.",
+  "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.": "Проверяет синтаксис Python локально. Для других языков встроенный анализатор проверяет файлы, когда языковой сервер не запущен.",
   "Some items could not be restored": "Не удалось восстановить некоторые элементы",
   "Check the system Trash for these items. {names}": "Проверьте системную корзину на наличие этих элементов. {names}",
   "Show All Commits": "Показать все коммиты",

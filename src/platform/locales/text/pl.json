@@ -5779,7 +5779,7 @@
   "Unexpected token": "Niekontrolowany token",
   "Syntax": "Składnia",
   "Syntax errors": "Błędy składni",
-  "Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.": "Zgłasza kod, którego wbudowany parser nie jest w stanie odczytać, w plikach niekontrolowanych przez żaden serwer językowy (brak skonfigurowanego serwera, serwer niezainstalowany, zatrzymany lub uległ awarii). Uruchomiony serwer językowy sam zgłasza błędy składniowe.",
+  "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.": "Sprawdza składnię Pythona lokalnie. W przypadku innych języków wbudowany analizator sprawdza pliki, gdy serwer języka nie jest uruchomiony.",
   "Some items could not be restored": "Niektórych elementów nie udało się przywrócić",
   "Show All Commits": "Pokaż wszystkie zatwierdzenia",
   "Pin": "Przypnij",

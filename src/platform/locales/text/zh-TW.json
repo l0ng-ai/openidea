@@ -9460,7 +9460,7 @@
   "Unexpected token": "意外的標記",
   "Syntax": "語法",
   "Syntax errors": "語法錯誤",
-  "Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.": "報告內建解析器無法解析的程式碼，僅針對沒有語言伺服器檢查的檔案（該語言未設定語言伺服器，或未安裝、已停止、已崩潰）。語言伺服器執行時由它自己報告語法錯誤。",
+  "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.": "在本機檢查 Python 語法。其他語言在沒有執行中的語言伺服器時使用內建剖析器檢查檔案。",
   "Some items could not be restored": "部分項目無法還原",
   "Check the system Trash for these items. {names}": "請在系統垃圾桶中檢視這些項目。{names}",
   "Check without fetching": "僅檢查",

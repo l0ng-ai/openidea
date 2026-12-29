@@ -18,6 +18,7 @@ import {
   pickedCompletion,
   selectedCompletion,
   selectedCompletionIndex,
+  setSelectedCompletion,
   startCompletion,
   type Completion,
   type CompletionInfo,
@@ -73,6 +74,7 @@ import {
 } from "./completionItems";
 import { applySnippet } from "@/editor/core/cm/linkedSnippet";
 import { lspSnippetToCm, lspSnippetToPlainWithCaret, snippetVariables } from "./snippet";
+import { pythonLocalCompletion } from "./pythonLocalCompletion";
 import {
   buildFStringVirtualRequestFromDoc,
   pythonFStringOccurrenceInState,
@@ -406,6 +408,10 @@ export function applyLspCompletion(
   // Edits since the request, wherever they are (an import added above, text typed at the caret);
   // without the history, everything typed since is taken to be at the caret.
   const since = changesSince(state, req.text);
+  if (!since && state.field(recentChanges, false)) {
+    startCompletion(view);
+    return;
+  }
   const mapOld = (offset: number, assoc = 1) =>
     since
       ? since.mapPos(Math.min(offset, req.text.length), assoc)
@@ -1056,13 +1062,18 @@ interface ServerList {
   items: CompletionItem[];
 }
 
-/** An answer still on its way for a caret whose list shows only the plugins' items so far. */
+interface ServerAnswer {
+  sent: Pick<RequestContext, "text" | "pos">;
+  list: ServerList;
+}
+
+/** The trigger snapshot identifies reusable requests. Only the answer knows the synced snapshot. */
 interface Remainder {
   doc: Text;
   pos: number;
   id: number;
-  sent: { text: Text; pos: number };
-  list: Promise<ServerList>;
+  answer: Promise<ServerAnswer>;
+  local: CompletionResult | null;
 }
 
 const remainders = new WeakMap<EditorView, Remainder>();
@@ -1074,6 +1085,8 @@ function remainderAt(view: EditorView | undefined, state: EditorState, pos: numb
   const pending = view && remainders.get(view);
   if (!pending) return null;
   if (pending.doc === state.doc && pending.pos === pos) return pending;
+  // Once the edit history rolls over, a new request must supply current ranges.
+  if (!state.field(recentChanges, false)?.some((entry) => entry.doc === pending.doc)) return null;
   const typed = pos - pending.pos;
   if (typed <= 0 || state.doc.length - pending.doc.length !== typed) return null;
   const word = new CompletionContext(state, pos, false).matchBefore(WORD_BEFORE);
@@ -1108,6 +1121,45 @@ function languageServerTriggers(doc: object & { doc: number }): Promise<Set<stri
   return pending;
 }
 
+function localCandidates(ctx: CompletionContext, word: { from: number; text: string }, rest: Remainder | null) {
+  if (rest && rest.doc === ctx.state.doc && rest.pos === ctx.pos) return rest.local;
+  const result = pythonLocalCompletion(ctx, word.from);
+  const { matchCase, caseSensitivity } = editorPrefs().completion;
+  return result?.options.some((o) => optionMatch(o, word.text, matchCase ? caseSensitivity : undefined))
+    ? result
+    : null;
+}
+
+function sameBinding(binding: Completion, option: Completion): boolean {
+  if (binding.label !== option.label) return false;
+  if (binding.type === option.type) return true;
+  // An imported name has no local kind. A proposed new import is a different binding.
+  return !binding.type && isLsp(option) && option.lsp.kind !== "snippet" && !option.lsp.additionalEdits.length;
+}
+
+function mergeCandidates(semantic: LspCompletion[], local: CompletionResult | null, from: number): Completion[] {
+  if (!local || local.from !== from) return semantic;
+  const remaining = new Map(local.options.map((o) => [o.label, o]));
+  for (const option of semantic) {
+    const binding = remaining.get(option.label);
+    if (!binding) continue;
+    // ty can omit the kind for an unannotated parameter or unresolved import.
+    if (binding.type && !option.lsp.kind && option.lsp.insertText === option.label) option.type = binding.type;
+    if (sameBinding(binding, option)) remaining.delete(option.label);
+  }
+  return [...semantic, ...remaining.values()];
+}
+
+function keepRemainder(view: EditorView, rest: Remainder) {
+  remainders.set(view, rest);
+  rest.answer.then(
+    () => setTimeout(() => dropRemainder(view, rest), REMAINDER_KEPT_MS),
+    () => dropRemainder(view, rest),
+  );
+  // A sole provisional item must not auto-insert.
+  explicitPending.delete(view);
+}
+
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.readOnly) return null;
@@ -1128,8 +1180,13 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   if (!occurrence && !ctx.explicit && !word && !trigger) return null;
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
-  if (!occurrence && !ctx.explicit && completionBackoff.active(doc.doc)) return smart ? null : fallback(ctx);
   const remainder = remainderAt(ctx.view, ctx.state, ctx.pos);
+  const local =
+    doc.language === "python" && !smart && !occurrence && word && !ctx.state.field(projectLookup, false)
+      ? localCandidates(ctx, word, remainder)
+      : null;
+  const withoutServer = () => (occurrence || smart ? null : (local ?? fallback(ctx)));
+  if (!occurrence && !ctx.explicit && completionBackoff.active(doc.doc)) return withoutServer();
   if (!remainder) {
     if (ctx.view) remainders.delete(ctx.view);
     cancelInflight();
@@ -1141,9 +1198,21 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   });
   // The server answers from the document as synced when the request goes out, which may
   // already hold edits made since this source was asked (an import added above the caret).
-  let sent = remainder?.sent ?? { text: ctx.state.doc, pos: ctx.pos };
+  let sent = { text: ctx.state.doc, pos: ctx.pos };
   let fstringRequest: FStringVirtualRequest | null = null;
   let list: ServerList;
+  // Only the original request updates backoff, even if its provisional list has already closed.
+  const track = <T>(request: Promise<T>) =>
+    request.then(
+      (value) => {
+        if (inflight === id) completionBackoff.clear(doc.doc);
+        return value;
+      },
+      (error: unknown) => {
+        if (inflight === id && isUnavailable(error)) completionBackoff.mark(doc.doc);
+        throw error;
+      },
+    );
   let superseded = false;
   let early = false;
   try {
@@ -1152,61 +1221,61 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       // snapshot request sends it to the server without touching the open document.
       fstringRequest = buildFStringVirtualRequestFromDoc(ctx.state.doc, occurrence);
       const request = fstringRequest;
-      const items = await lspRequest(
-        () => commands.lspSnapshotCompletion(doc.path, request.text, request.pos, id),
-        () => inflight === id,
+      const items = await track(
+        lspRequest(
+          () => commands.lspSnapshotCompletion(doc.path, request.text, request.pos, id),
+          () => inflight === id,
+        ),
       );
       list = { isIncomplete: false, items };
     } else if (remainder) {
-      list = await remainder.list;
+      ({ list, sent } = await remainder.answer);
       // After a newer keystroke, the lookup for that one takes the answer.
       if (ctx.view?.state.doc === ctx.state.doc) dropRemainder(ctx.view, remainder);
     } else {
-      let showEarly: (list: ServerList) => void = () => {};
-      const first = new Promise<ServerList>((resolve) => (showEarly = resolve));
-      const all = lspRequest(
-        () => {
-          const now = ctx.view?.state;
-          const since = now ? changesSince(now, ctx.state.doc) : null;
-          if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
-          const onEarly = new Channel<ServerList>();
-          // Smart Type picks from the whole list.
-          if (ctx.view && !smart) onEarly.onmessage = showEarly;
-          return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger, onEarly);
-        },
-        () => inflight === id,
-      );
-      list = await Promise.race([all, first.then((items) => ((early = true), items))]);
-      if (early && ctx.view) {
-        const { view } = ctx;
-        const rest: Remainder = { doc: ctx.state.doc, pos: ctx.pos, id, sent, list: all };
-        remainders.set(view, rest);
-        all.then(
-          () => setTimeout(() => dropRemainder(view, rest), REMAINDER_KEPT_MS),
-          () => dropRemainder(view, rest),
-        );
-        // The only item so far need not be the only one.
-        explicitPending.delete(ctx.view);
+      // Local candidates already fill the provisional list. Smart Type needs the whole answer.
+      let showEarly: ((list: ServerList) => void) | undefined;
+      const first = ctx.view && !local && !smart ? new Promise<ServerList>((resolve) => (showEarly = resolve)) : null;
+      const all = track(
+        lspRequest(
+          () => {
+            const now = ctx.view?.state;
+            const since = now ? changesSince(now, ctx.state.doc) : null;
+            if (now && !since) throw new Error("Completion snapshot expired");
+            if (now && since) sent = { text: now.doc, pos: since.mapPos(ctx.pos, 1) };
+            const onEarly = new Channel<ServerList>();
+            if (showEarly) onEarly.onmessage = showEarly;
+            return commands.lspCompletion(id, doc.doc, offsetToPos(sent.text, sent.pos), trigger, onEarly);
+          },
+          () => inflight === id,
+        ),
+      ).then((list) => ({ sent, list }));
+      const rest = { doc: ctx.state.doc, pos: ctx.pos, id, answer: all, local };
+      if (ctx.view && local) {
+        early = true;
+        keepRemainder(ctx.view, rest);
+        earlyResults.add(local);
+        return local;
       }
+      list = first
+        ? await Promise.race([all.then((answer) => answer.list), first.then((items) => ((early = true), items))])
+        : (await all).list;
+      if (early && ctx.view) keepRemainder(ctx.view, rest);
     }
-    completionBackoff.clear(doc.doc);
   } catch (e) {
-    if (isUnavailable(e)) {
-      completionBackoff.mark(doc.doc);
-      return occurrence || smart ? null : fallback(ctx);
-    }
-    return null;
+    return isUnavailable(e) ? withoutServer() : local;
   } finally {
     superseded = inflight !== id;
     if (inflight === id && !early) inflight = null;
   }
   // Guard against a newer completion request (re-entrancy) superseding this f-string one.
   if (ctx.aborted || (occurrence && superseded)) return occurrence || list.items.length || smart ? null : fallback(ctx);
+  if (ctx.view && !changesSince(ctx.view.state, sent.text)) return local;
   const missing =
     occurrence || smart
       ? []
       : (languageSemantics(doc.uiMode)?.missingKeywords?.(ctx.state, word?.from ?? ctx.pos) ?? []);
-  if (!list.items.length && !missing.length) return occurrence || smart ? null : fallback(ctx);
+  if (!list.items.length && !missing.length) return withoutServer();
   if (fstringRequest) {
     const request = fstringRequest;
     list = { ...list, items: list.items.map((item) => request.mapItem(item)) };
@@ -1277,15 +1346,17 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const names = new Set(own?.options.map((o) => o.label));
     if (names.size) items = items.filter((it) => it.kind !== "snippet" || !names.has(it.label));
   }
-  const listed = items.map((item): Completion => {
+  const listed = items.map((item) => {
     const option = makeCompletion(item, req);
     // Smart Type: an item that may fit (`Any`) follows the ones that do.
     if (lower.has(item)) option.boost = -10;
     return option;
   });
+  const options = mergeCandidates(listed, local, completionFrom);
+  for (const label of added) options.push({ label, type: "keyword" });
   const result: CompletionResult = {
     from: completionFrom,
-    options: [...listed, ...added.map((label) => ({ label, type: "keyword" }))],
+    options,
     // "All letters" must re-check case on every keystroke; Smart Type resolved only what matched the typed letters.
     validFor:
       (prefs.matchCase && prefs.caseSensitivity === "all") || (smart && typed)
@@ -1315,6 +1386,7 @@ interface Refresh {
   doc: Text;
   pos: number;
   fresh?: CompletionResult;
+  select?: Completion;
 }
 
 const refreshes = new WeakMap<EditorView, Refresh>();
@@ -1344,13 +1416,28 @@ function refreshing(
 }
 
 /**
- * `result` with its option for the same item as `kept` replaced by `kept` itself, since CodeMirror
- * keeps the selection on an identical option only; `null` when it doesn't list that item.
+ * Keep the selected overload by identity. A local name can instead upgrade to a unique
+ * semantic option, selected by its final index once all sources have merged.
  */
-function keepingOption(result: CompletionResult, kept: Completion): CompletionResult | null {
+function keepingOption(
+  result: CompletionResult,
+  kept: Completion,
+  rest: Remainder,
+  refresh: Refresh,
+): CompletionResult | null {
   const { lsp } = kept as Partial<LspCompletion>;
   // A live template belongs to another source, whose list stays.
-  if (!lsp) return result;
+  if (!lsp) {
+    if (!rest.local?.options.includes(kept)) return result;
+    const matches = result.options.filter((o) => sameBinding(kept, o));
+    if (matches.length === 1) {
+      refresh.select = matches[0];
+      return result;
+    }
+    refresh.select = kept;
+    // A name alone cannot decide between imports. Keep the plain local insertion too.
+    return { ...result, options: [...result.options, kept] };
+  }
   const at = result.options.findIndex((option) => {
     const other = (option as Partial<LspCompletion>).lsp;
     return (
@@ -1387,8 +1474,11 @@ function askAgain(view: EditorView, explicit: boolean, source: CompletionSource,
       if (!result || !current() || !view.dom.isConnected || view.composing) return;
       if (!completionStatus(view.state)) return;
       // The rest of an early list joins it around the item the user moved to.
-      const moved = (selectedCompletionIndex(view.state) ?? 0) > 0 ? selectedCompletion(view.state) : null;
-      const fresh = moved && rest ? keepingOption(result, moved) : moved ? null : result;
+      const moved =
+        lookupFocus.get(view) === "navigated" || (selectedCompletionIndex(view.state) ?? 0) > 0
+          ? selectedCompletion(view.state)
+          : null;
+      const fresh = moved && rest ? keepingOption(result, moved, rest, refresh) : moved ? null : result;
       if (!fresh) return;
       refresh.fresh = fresh;
       // A typing transaction with no change makes the list consult `update`, which hands it over.
@@ -1502,12 +1592,17 @@ function matchTier(label: string, typed: string, ranges: readonly number[]): num
   return 6;
 }
 
-export function sortByNearest(result: CompletionResult, typed: string): CompletionResult {
+function optionMatch(option: Completion, typed: string, caseMode?: string) {
+  if (caseMode && !isLsp(option) && !matchesCase(option.label, typed, caseMode)) return null;
+  return matchRanges(option.label, typed);
+}
+
+export function sortByNearest(result: CompletionResult, typed: string, caseMode?: string): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
   const tiers = new Map<Completion, number>();
   for (const o of result.options) {
-    const m = matchRanges(o.label, typed);
+    const m = optionMatch(o, typed, caseMode);
     if (m) {
       matched.set(o, o.displayLabel ? [] : m);
       tiers.set(o, matchTier(o.label, typed, m));
@@ -1528,19 +1623,19 @@ export function sortByNearest(result: CompletionResult, typed: string): Completi
             typeof validFor === "function"
               ? validFor(text, from, to, ctx.state)
               : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
-          return ok ? sortByNearest({ ...result, from }, text) : null;
+          return ok ? sortByNearest({ ...result, from }, text, caseMode) : null;
         }
       : undefined,
   };
 }
 
 /** IDEA sorts start matches and other matches separately by their displayed names. */
-export function sortAlphabetically(result: CompletionResult, typed: string): CompletionResult {
+export function sortAlphabetically(result: CompletionResult, typed: string, caseMode?: string): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
   const starts = new Set<Completion>();
   for (const o of result.options) {
-    const m = matchRanges(o.label, typed);
+    const m = optionMatch(o, typed, caseMode);
     if (!m) continue;
     matched.set(o, o.displayLabel ? [] : m);
     // A CamelHumps start counts (gv → getValue), a loose subsequence doesn't (bu → blockquote).
@@ -1568,7 +1663,7 @@ export function sortAlphabetically(result: CompletionResult, typed: string): Com
             typeof validFor === "function"
               ? validFor(text, from, to, ctx.state)
               : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
-          return ok ? sortAlphabetically({ ...result, from }, text) : null;
+          return ok ? sortAlphabetically({ ...result, from }, text, caseMode) : null;
         }
       : undefined,
   };
@@ -1750,9 +1845,14 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     if (source === contributedSource) return contributedItems(ctx, exact, sort);
     return Promise.resolve(source(ctx)).then((r) => {
       if (!r) return r;
-      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos));
+      const prefs = editorPrefs().completion;
+      const caseMode =
+        source === claimingLspSource && prefs.matchCase && ctx.state.facet(lspDoc)?.language === "python"
+          ? prefs.caseSensitivity
+          : undefined;
+      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos), caseMode);
       const { view } = ctx;
-      if (view && earlyResults.has(r)) {
+      if (view && earlyResults.delete(r)) {
         // Nothing the plugins sent matches what is typed: there is no list to add to, so wait.
         if (!sorted.options.length) return gatedSelf(ctx);
         setTimeout(() => askAgain(view, ctx.explicit, gatedSelf, true), 0);
@@ -1784,7 +1884,7 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
 export const COMMIT_CHARS = [".", ",", ";", "=", " ", ":", "("];
 
 /** Lookups the user engaged with: opened explicitly (⌃Space) or navigated with ↑/↓. */
-const focusedLookups = new WeakSet<EditorView>();
+const lookupFocus = new WeakMap<EditorView, "explicit" | "navigated">();
 /** Explicit invocations waiting for their first result (single candidate → insert it). */
 const explicitPending = new WeakSet<EditorView>();
 /** Lookups requested explicitly by any entry point (⌃Space, ⌘J, a snippet field), not opened by typing. */
@@ -1808,14 +1908,14 @@ const lookupKeys = Prec.highest(
     keydown(e, view) {
       if (e.isComposing || completionStatus(view.state) !== "active") return false;
       if (NAVIGATION_KEYS.has(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        focusedLookups.add(view);
+        lookupFocus.set(view, "navigated");
         return false;
       }
       if (e.key.length !== 1 || e.metaKey || e.ctrlKey || e.altKey) return false;
       const selected = selectedCompletion(view.state);
       if (!selected) return false;
       const itemChars = isLsp(selected) ? selected.lsp.commitCharacters : (selected.commitCharacters ?? []);
-      if (!commitsLookup(e.key, focusedLookups.has(view), editorPrefs().completion.insertOnSpecialKeys, itemChars))
+      if (!commitsLookup(e.key, lookupFocus.has(view), editorPrefs().completion.insertOnSpecialKeys, itemChars))
         return false;
       if (!acceptCompletion(view)) return false;
       // A call snippet or inserted parentheses already opened the call: the typed one is consumed.
@@ -1835,7 +1935,7 @@ const lookupKeys = Prec.highest(
 /** Moves the open lookup's selection down or up; false when no lookup is open. */
 export function moveLookup(view: EditorView, forward: boolean): boolean {
   if (completionStatus(view.state) !== "active") return false;
-  focusedLookups.add(view);
+  lookupFocus.set(view, "navigated");
   return moveCompletionSelection(forward)(view);
 }
 
@@ -1874,8 +1974,21 @@ const lookupTracker = ViewPlugin.fromClass(
       if ((status === "active") !== (prev === "active")) setContext(LOOKUP_VISIBLE, status === "active");
       if (status === prev && status !== "active") return;
       const view = this.view;
+      // Other sources can leave the list pending during the swap. Use the final, merged index.
+      const refresh = refreshes.get(view);
+      if (status === "active" && refresh?.select && !refresh.fresh) {
+        const target = refresh.select;
+        refresh.select = undefined;
+        queueMicrotask(() => {
+          if (refreshes.get(view) !== refresh || view.state.doc !== refresh.doc || !view.dom.isConnected) return;
+          const index = currentCompletions(view.state).indexOf(target);
+          if (index >= 0) view.dispatch({ effects: setSelectedCompletion(index) });
+        });
+      }
       if (status === null) {
-        focusedLookups.delete(view);
+        refreshes.delete(view);
+        remainders.delete(view);
+        lookupFocus.delete(view);
         explicitLookups.delete(view);
         resetLookupDocs();
         if (explicitPending.has(view)) {
@@ -1918,7 +2031,7 @@ export function explicitCompletion(view: EditorView): boolean {
   explicitPending.add(view);
   const started = startCompletion(view);
   if (!started) explicitPending.delete(view);
-  else focusedLookups.add(view);
+  else lookupFocus.set(view, "explicit");
   return started;
 }
 
@@ -2121,7 +2234,7 @@ const projectSymbolSource: CompletionSource = async (ctx) => {
   return { from: word.from, options: items.map((item) => makeCompletion(item, req)), validFor: VALID_FOR };
 };
 
-export function completionExtension() {
+export function completionExtension(language?: string | null) {
   return [
     lookupKeys,
     prefetchResolve,
@@ -2129,6 +2242,7 @@ export function completionExtension() {
     projectLookup,
     endLookupModes,
     autocompletion({
+      ...(language === "python" ? { activateOnTypingDelay: 15, updateSyncTime: 5 } : {}),
       override: [
         gated(contributedSource, true),
         gated(claimingLspSource),
@@ -2173,7 +2287,7 @@ export function completionExtension() {
             // A lookup that typing opened, refused only by CodeMirror's interactionDelay: close it so Tab
             // does what it does without one (expand a template, move to a field) instead of inserting
             // a tab. A lookup the user requested or navigated keeps Tab.
-            if (selectedCompletion(view.state) && !explicitLookups.has(view) && !focusedLookups.has(view))
+            if (selectedCompletion(view.state) && !explicitLookups.has(view) && !lookupFocus.has(view))
               closeCompletion(view);
             return false;
           },

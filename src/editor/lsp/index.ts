@@ -149,7 +149,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     inspectionWidgetExtension(),
     hoverExtension(),
     signatureExtension(),
-    completionExtension(),
+    completionExtension(ctx.language),
     inplaceRenameExtension(),
     historyGroupExtension,
     navigationExtension(),
@@ -190,7 +190,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
     diagnosticsExtension(),
     hoverExtension(),
     signatureExtension(),
-    completionExtension(),
+    completionExtension(ctx.language),
     navigationExtension(),
     intentionsExtension(),
     ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
@@ -222,7 +222,7 @@ export function revisionLspExtensions(target: WorkingCopyResolver): Extension[] 
 function editableDiffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [
     signatureExtension(),
-    completionExtension(),
+    completionExtension(ctx.language),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
