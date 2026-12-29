@@ -5,7 +5,7 @@
  * built-ins and are included); built-in filters are included in filter events and left to the
  * inspection to skip.
  */
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 
 const IDENTIFIER = /^[A-Za-z_]\w*$/;
@@ -170,8 +170,7 @@ function filterTagEvents(text: string, node: SyntaxNode, tagName: SyntaxNode, ou
 }
 
 /** The load, tag and filter uses of a Django template, in source order. */
-export function parseTemplateUsage(text: string): TemplateUsage {
-  const tree = djangoTemplateParser.parse(text);
+export function parseTemplateUsage(text: string, tree: Tree = djangoTemplateParser.parse(text)): TemplateUsage {
   const events: TemplateUsageEvent[] = [];
   let extendsTag: { from: number; to: number } | null = null;
 
