@@ -79,9 +79,9 @@ Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ qrupunun QR kodu" width="200">
 
-- WeChat qrupu, qoşulmaq üçün kodu skan edin:
+- Qrupa dəvət almaq üçün WeChat-da kodu skan edib bizi dost kimi əlavə edin.
 
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat qrupunun QR kodu" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="WeChat-da dost əlavə etmək üçün QR kodu" width="200">
 
 - Töhfə vermək üçün: [CONTRIBUTING.md](CONTRIBUTING.md) və [töhfəçilər üçün sənədlər](https://openidea.sh/en/contribute/setup).
 

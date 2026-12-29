@@ -520,9 +520,10 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         // so one of the server would stand for a prompt of this machine.
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. } => false,
-        IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } | IdeEvent::PluginServerLaunchFailed { .. } => {
-            trusted
-        }
+        IdeEvent::McpRequest { .. }
+        | IdeEvent::McpRequestClosed { .. }
+        | IdeEvent::DeploymentConflicts { .. }
+        | IdeEvent::PluginServerLaunchFailed { .. } => trusted,
         // Without a path it opens a URL in this machine's browser.
         IdeEvent::LspShowDocument { path, .. } => trusted || path.is_some(),
         IdeEvent::DbSourcesChanged

@@ -13,6 +13,7 @@ pub mod mapping;
 pub mod service;
 pub mod target;
 pub mod upload;
+mod versions;
 pub mod wsl;
 
 pub use deploy::{
