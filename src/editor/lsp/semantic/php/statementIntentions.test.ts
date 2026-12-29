@@ -95,6 +95,8 @@ describe("Remove braces", () => {
     expect(ids("i¦f ($a) { function g() {} }")).not.toContain("php.removeBraces");
     // The else would move to the inner if.
     expect(ids("i¦f ($a) { if ($b) f(); } else g();")).not.toContain("php.removeBraces");
+    expect(ids("i¦f ($a) { foreach ($b as $c) if ($c) f(); } else g();")).not.toContain("php.removeBraces");
+    expect(ids("i¦f ($a) { foreach ($b as $c) { if ($c) f(); } } else g();")).toContain("php.removeBraces");
   });
 });
 
