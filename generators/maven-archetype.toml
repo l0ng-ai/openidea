@@ -38,7 +38,7 @@ default = "org.apache.maven.archetypes:maven-archetype-quickstart:1.5"
 id = "archetype-group"
 label = "Archetype groupId:"
 type = "text"
-pattern = '^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
+pattern = '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'
 visible = { archetype = [""] }
 
 [[fields]]

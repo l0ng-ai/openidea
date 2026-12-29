@@ -138,8 +138,11 @@ fn newer(a: &str, b: &str) -> bool {
             (Some(x), Some(y)) => match (x.parse::<u64>(), y.parse::<u64>()) {
                 (Ok(x), Ok(y)) if x != y => return x > y,
                 (Ok(_), Ok(_)) => {}
-                _ if x != y => return x > y,
-                _ => {}
+                // A numeric release segment beats a pre-release qualifier (`1.0.0` > `1.0-alpha`).
+                (Ok(_), Err(_)) => return true,
+                (Err(_), Ok(_)) => return false,
+                (Err(_), Err(_)) if x != y => return x > y,
+                (Err(_), Err(_)) => {}
             },
         }
     }
@@ -155,12 +158,7 @@ pub(crate) fn fields(_values: &Values, cancel: &CancellationToken) -> IdeResult<
     if chosen.is_empty() {
         return Ok(Vec::new());
     }
-    let default = chosen
-        .iter()
-        .find(|a| a.coordinates() == POPULAR[0].0)
-        .or_else(|| chosen.first())
-        .map(|a| a.coordinates())
-        .unwrap_or_default();
+    let default = default_coordinates(&chosen);
     Ok(vec![Field {
         id: "archetype".into(),
         label: "Archetype:".into(),
@@ -170,6 +168,17 @@ pub(crate) fn fields(_values: &Values, cancel: &CancellationToken) -> IdeResult<
         hint: String::new(),
         remember: true,
     }])
+}
+
+fn default_coordinates(chosen: &[Archetype]) -> String {
+    let mut parts = POPULAR[0].0.split(':');
+    let (default_group, default_artifact) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    chosen
+        .iter()
+        .find(|a| a.group == default_group && a.artifact == default_artifact)
+        .or_else(|| chosen.first())
+        .map(|a| a.coordinates())
+        .unwrap_or_default()
 }
 
 fn popular() -> Vec<Archetype> {
@@ -365,10 +374,36 @@ mod tests {
         assert!(newer("2.0-rc.1", "2.0-rc.0"));
         assert!(newer("2.0", "2.0-rc.1"));
         assert!(newer("1.5", "1.5-SNAPSHOT"));
+        assert!(newer("1.0.0", "1.0-alpha"));
+        assert!(newer("1.0.0", "1.0-SNAPSHOT"));
         assert!(!newer("2.0-rc.1", "2.0"));
         assert!(!newer("1.5-SNAPSHOT", "1.5"));
+        assert!(!newer("1.0-alpha", "1.0.0"));
+        assert!(!newer("1.0-SNAPSHOT", "1.0.0"));
         assert!(!newer("1.4", "1.4"));
         assert!(!newer("1.4", "1.5"));
+    }
+
+    #[test]
+    fn default_coordinates_tracks_newer_quickstart_version() {
+        let merged = merge(vec![
+            popular(),
+            vec![
+                Archetype {
+                    group: "com.acme".into(),
+                    artifact: "aaa".into(),
+                    version: "1.0".into(),
+                    description: String::new(),
+                },
+                Archetype {
+                    group: "org.apache.maven.archetypes".into(),
+                    artifact: "maven-archetype-quickstart".into(),
+                    version: "1.6".into(),
+                    description: String::new(),
+                },
+            ],
+        ]);
+        assert_eq!(default_coordinates(&merged), "org.apache.maven.archetypes:maven-archetype-quickstart:1.6");
     }
 
     #[test]
