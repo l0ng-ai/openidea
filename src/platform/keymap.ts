@@ -604,11 +604,15 @@ export function formatBinding(binding: string, mac = isMacHost()): string {
   if (isMouseBinding(binding)) {
     const parts = normalizeBinding(binding).split("+");
     const key = parts.pop();
-    let label = `${key} Click`;
+    let label: string;
     if (key === "WheelUp") label = tx("Wheel Up");
-    if (key === "WheelDown") label = tx("Wheel Down");
-    if (key === "Button1") label = "Left Click";
-    if (key === "Button2") label = tx("Middle Click");
+    else if (key === "WheelDown") label = tx("Wheel Down");
+    else if (key === "Button1") label = tx("Left Click");
+    else if (key === "Button2") label = tx("Middle Click");
+    else if (key === "Button3") label = tx("Button3 Click");
+    else if (key === "Button4") label = tx("Button4 Click");
+    else if (key === "Button5") label = tx("Button5 Click");
+    else label = `${key} Click`;
     return mac ? parts.map((p) => SYMBOLS[p] ?? p).join("") + label : [...parts, label].join("+");
   }
   if (!mac)
