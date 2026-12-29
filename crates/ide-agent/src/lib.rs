@@ -700,6 +700,29 @@ impl Shared {
         self.turn_seq.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    /// The project, then the trusted projects attached to it.
+    fn project_folders(&self) -> Vec<PathBuf> {
+        let mut folders = vec![self.paths.project_root.clone()];
+        let hook = self.workspace_roots.read().clone();
+        folders.extend(hook.iter().flat_map(|hook| hook()).filter(|r| *r != self.paths.project_root));
+        folders
+    }
+
+    /// The project a session that ran in `cwd` belongs to: the innermost one holding `cwd`, or the
+    /// main checkout of the worktree it is in. The window's project when none does.
+    fn project_of(&self, cwd: &Path, linked: Option<&worktree::LinkedWorktree>) -> PathBuf {
+        let canonical = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let folders: Vec<(PathBuf, PathBuf)> = self.project_folders().into_iter().map(|f| (canonical(&f), f)).collect();
+        let holding = |at: &Path| {
+            let at = canonical(at);
+            let holding = folders.iter().filter(|(f, _)| at.starts_with(f));
+            holding.max_by_key(|(f, _)| f.components().count()).map(|(_, f)| f.clone())
+        };
+        holding(cwd)
+            .or_else(|| holding(linked?.main_root.as_deref()?))
+            .unwrap_or_else(|| self.paths.project_root.clone())
+    }
+
     /// The workspace roots offered to a session besides its own directory and project, for an
     /// agent that takes them (`sessionCapabilities.additionalDirectories`).
     fn additional_directories(&self, init: &acp::Negotiated, cwd: &Path, project_root: Option<&Path>) -> Vec<String> {
@@ -2966,8 +2989,8 @@ impl AgentManager {
 
     /// Sessions on this machine that no task holds yet, newest first. Reads transcripts from
     /// disk: call it off the UI and command threads. [`SessionScope::Project`] keeps the ones that
-    /// ran in the open project, [`SessionScope::Repository`] those of every worktree of its
-    /// repository; [`SessionScope::All`] lists every project on the machine.
+    /// ran in the open project or one attached to it, [`SessionScope::Repository`] those of every
+    /// worktree of their repositories; [`SessionScope::All`] lists every project on the machine.
     pub fn external_sessions(&self, scope: SessionScope) -> IdeResult<Vec<ExternalSession>> {
         let mut out = Vec::new();
         let folders = session_folders(&self.shared, scope)?;
@@ -3135,6 +3158,7 @@ impl AgentManager {
         let root = self.shared.paths.project_root.clone();
         let cwd = found.cwd.map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| root.clone());
         let linked = inspect_linked_worktree_safe(&self.shared, &root, &cwd);
+        let project = self.shared.project_of(&cwd, linked.as_ref());
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -3143,7 +3167,7 @@ impl AgentManager {
             imported: true,
             expired_checkpoints: None,
             previous_agents: Box::default(),
-            project_root: Some(IpcPath(root)),
+            project_root: Some(IpcPath(project)),
             id,
             title: found.title,
             provider: spec.id.clone(),
@@ -3244,6 +3268,7 @@ impl AgentManager {
         }
         let root = self.shared.paths.project_root.clone();
         let linked = inspect_linked_worktree_safe(&self.shared, &root, &recorded);
+        let project = self.shared.project_of(&recorded, linked.as_ref());
         let config = self.shared.known_config(&spec.id);
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -3254,7 +3279,7 @@ impl AgentManager {
             imported: false,
             expired_checkpoints: None,
             previous_agents: Box::default(),
-            project_root: Some(IpcPath(root)),
+            project_root: Some(IpcPath(project)),
             id,
             title: found.title,
             provider: spec.id.clone(),
@@ -16078,7 +16103,9 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
 fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec<external::SessionFolder>>> {
     let root = &shared.paths.project_root;
     match scope {
-        SessionScope::Project => Ok(Some(vec![external::SessionFolder { path: root.clone(), worktree: None }])),
+        SessionScope::Project => Ok(Some(
+            shared.project_folders().into_iter().map(|path| external::SessionFolder { path, worktree: None }).collect(),
+        )),
         SessionScope::Repository => {
             if !git_enabled(shared) {
                 return Err(IdeError::unavailable("Git integration is disabled"));
@@ -16088,9 +16115,13 @@ fn session_folders(shared: &Shared, scope: SessionScope) -> IdeResult<Option<Vec
                 // Several when they lie below the project's folder.
                 let repos = match known_repos(shared, root) {
                     Some((_, repos)) => repos.all().to_vec(),
-                    None => Repo::discover(root)?.map(Arc::new).into_iter().collect(),
+                    None => {
+                        let found: Vec<_> =
+                            shared.project_folders().iter().map(|f| Repo::discover(f)).collect::<IdeResult<_>>()?;
+                        found.into_iter().flatten().map(Arc::new).collect()
+                    }
                 };
-                external::repository_folders(root, &repos).map(Some)
+                external::repository_folders(&shared.project_folders(), &repos).map(Some)
             })
         }
         SessionScope::All => Ok(None),
