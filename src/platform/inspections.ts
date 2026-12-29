@@ -470,6 +470,14 @@ export const PHP_SHORT_TERNARY_PRODUCER = "php-short-ternary";
 export const PHP_SHORT_TERNARY_INSPECTION = "builtin:php-short-ternary";
 export const PHP_REDUNDANT_CAST_PRODUCER = "php-redundant-cast";
 export const PHP_REDUNDANT_CAST_INSPECTION = "builtin:php-redundant-cast";
+export const PHP_STATIC_CLOSURE_PRODUCER = "php-static-closure";
+export const PHP_STATIC_CLOSURE_INSPECTION = "builtin:php-static-closure";
+export const PHP_NULLSAFE_PRODUCER = "php-nullsafe";
+export const PHP_NULLSAFE_INSPECTION = "builtin:php-nullsafe";
+export const PHP_FIRST_CLASS_CALLABLE_PRODUCER = "php-first-class-callable";
+export const PHP_FIRST_CLASS_CALLABLE_INSPECTION = "builtin:php-first-class-callable";
+export const PHP_IMPLODE_ORDER_PRODUCER = "php-implode-order";
+export const PHP_IMPLODE_ORDER_INSPECTION = "builtin:php-implode-order";
 
 /** PhpStorm's unnecessary else branch inspection (`editor/lsp/semantic/php/unnecessaryElseBranch.ts`). */
 export const PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER = "php-unnecessary-else-branch";
@@ -1553,6 +1561,43 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "PHP",
     description:
       "Reports casts that change nothing: a cast of the same cast, such as '(int) (int) $x', and a cast of a literal that already has the type, such as '(int) 5', '(string) 'a'', '(bool) true' or '(array) []'. Alt+Enter offers 'Remove redundant cast'. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_STATIC_CLOSURE_INSPECTION,
+    producer: PHP_STATIC_CLOSURE_PRODUCER,
+    name: "Closure can be static",
+    group: "PHP",
+    description:
+      "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+    defaultEnabled: false,
+  },
+  {
+    id: PHP_NULLSAFE_INSPECTION,
+    producer: PHP_NULLSAFE_PRODUCER,
+    name: "Ternary can be replaced with '?->'",
+    group: "PHP",
+    description:
+      "Reports ternaries such as '$a !== null ? $a->b() : null' and '$a === null ? null : $a->b', which the nullsafe operator spells as '$a?->b()'. Alt+Enter offers 'Replace with '?->''. The checked expression must be a variable, property, array element or static property without calls, 'new', '++'/'--' or assignments, the other branch must be 'null', and the value must access a member of the checked expression with '->', possibly followed by more calls, properties or array elements. Only strict comparisons are reported; comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.0. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_FIRST_CLASS_CALLABLE_INSPECTION,
+    producer: PHP_FIRST_CLASS_CALLABLE_PRODUCER,
+    name: "'Closure::fromCallable()' can be replaced with a first-class callable",
+    group: "PHP",
+    description:
+      "Reports 'Closure::fromCallable()' calls with a function name, a 'Class::method' string, '[$this, 'method']', '[Foo::class, 'method']' or '['Foo', 'method']', which the first-class callable syntax spells as 'strlen(...)', '$this->method(...)' or 'Foo::method(...)'. Alt+Enter offers 'Replace with first-class callable'. A name taken from a string gets a leading '\\' in a file with a namespace or 'use' imports, since a string is always fully qualified. Other variables, which may hold an object or a class name, and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 8.1. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PHP_IMPLODE_ORDER_INSPECTION,
+    producer: PHP_IMPLODE_ORDER_PRODUCER,
+    name: "Legacy 'implode()' argument order",
+    group: "PHP",
+    description:
+      "Reports 'implode()' and 'join()' calls whose separator, a string literal, comes last, such as 'implode($pieces, ',')'. PHP 7.4 deprecated this order and PHP 8.0 removed it. Alt+Enter offers 'Swap arguments', which gives 'implode(',', $pieces)'. Calls whose first argument is also a string literal are left alone. The check reads only the syntax tree.",
     defaultLevel: "weakWarning",
   },
   {
