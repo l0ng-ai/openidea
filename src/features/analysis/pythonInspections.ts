@@ -2,18 +2,22 @@
 import { registerEditorContribution } from "@/editor/api";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { pythonAugmentAssignmentInspection } from "./pythonAugmentAssignment";
+import { pythonBroadExceptionInspection } from "./pythonBroadException";
 import { pythonChainedComparisonsInspection } from "./pythonChainedComparisons";
 import { pythonComparisonWithNoneInspection } from "./pythonComparisonWithNone";
 import { pythonDecoratorOutsideClassInspection } from "./pythonDecoratorOutsideClass";
 import { pythonDefaultArgumentInspection } from "./pythonDefaultArgument";
 import { pythonDictCreationInspection } from "./pythonDictCreation";
 import { pythonDivisionByZeroInspection } from "./pythonDivisionByZero";
+import { pythonDuplicateDictKeysInspection } from "./pythonDuplicateDictKeys";
 import { pythonIncorrectDocstringInspection } from "./pythonIncorrectDocstring";
 import { pythonListCreationInspection } from "./pythonListCreation";
 import { pythonLoopTargetInspection } from "./pythonLoopTargetInspection";
 import { pythonMethodFirstArgAssignmentInspection } from "./pythonMethodFirstArgAssignment";
 import { pythonNestedDecoratorsInspection } from "./pythonNestedDecorators";
+import { pythonPropertyDefinitionInspection } from "./pythonPropertyDefinition";
 import { pythonRedundantParenthesesInspection } from "./pythonRedundantParentheses";
+import { pythonSetFunctionToLiteralInspection } from "./pythonSetFunctionToLiteral";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonShadowingBuiltinsInspection } from "./pythonShadowingBuiltins";
 import { pythonSimplifyBooleanCheckInspection } from "./pythonSimplifyBooleanCheck";
@@ -40,6 +44,10 @@ const syntaxInspections = [
   pythonDecoratorOutsideClassInspection,
   pythonDefaultArgumentInspection,
   pythonDivisionByZeroInspection,
+  pythonSetFunctionToLiteralInspection,
+  pythonBroadExceptionInspection,
+  pythonPropertyDefinitionInspection,
+  pythonDuplicateDictKeysInspection,
 ];
 
 export function activate(): () => void {

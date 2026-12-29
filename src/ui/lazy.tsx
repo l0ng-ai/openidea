@@ -1,4 +1,7 @@
-import { useEffect, useState, type ComponentType, type FunctionComponent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type FunctionComponent } from "react";
+import { Button } from "./Button";
+import { Dialog } from "./Dialog";
+import { EmptyState } from "./Feedback";
 
 /** Loaders of the components that opted into `prefetch`, in registration order. */
 const prefetched: Array<() => Promise<unknown>> = [];
@@ -16,6 +19,55 @@ type LazyOptions = {
 export type LazyComponent<P extends object = Record<string, never>> = FunctionComponent<P> & {
   preload(): Promise<ComponentType<P>>;
 };
+
+function reloadPage() {
+  window.location.reload();
+}
+
+/**
+ * Shown in place of a view whose code failed to load. Overlay hosts sit on the
+ * workbench frame, so those failures use a dialog the user can close; a tool
+ * window or editor keeps its own chrome and only fills the panel.
+ */
+function ViewLoadFailed() {
+  const probe = useRef<HTMLSpanElement>(null);
+  const [overlay, setOverlay] = useState<boolean | null>(null);
+  const [closed, setClosed] = useState(false);
+
+  useLayoutEffect(() => {
+    setOverlay(probe.current?.parentElement?.hasAttribute("data-project-frame") === true);
+  }, []);
+
+  if (closed) return null;
+  if (overlay === null) return <span ref={probe} hidden />;
+
+  if (overlay) {
+    return (
+      <Dialog
+        open
+        onClose={() => setClosed(true)}
+        title="Could not load this view"
+        buttons={[
+          { label: "Reload", role: "default", onClick: reloadPage },
+          { label: "Close", role: "cancel" },
+        ]}
+      >
+        {null}
+      </Dialog>
+    );
+  }
+
+  return (
+    <EmptyState
+      title="Could not load this view"
+      actions={
+        <Button autoFocus onClick={reloadPage}>
+          Reload
+        </Button>
+      }
+    />
+  );
+}
 
 /**
  * A component whose code loads on first render (rendering nothing until then),
@@ -41,18 +93,24 @@ export function lazyComponent<P extends object>(
 
   function LazyComponent(props: P) {
     const [Component, setComponent] = useState<ComponentType<P> | null>(() => loaded);
+    const [failed, setFailed] = useState(false);
     useEffect(() => {
-      if (Component) return;
+      if (Component || failed) return;
       let live = true;
       get().then(
         (c) => live && setComponent(() => c),
-        (e: unknown) => console.error("could not load view", e),
+        (e: unknown) => {
+          console.error("could not load view", e);
+          if (live) setFailed(true);
+        },
       );
       return () => {
         live = false;
       };
-    }, [Component]);
-    return Component ? <Component {...props} /> : null;
+    }, [Component, failed]);
+    if (Component) return <Component {...props} />;
+    if (failed) return <ViewLoadFailed />;
+    return null;
   }
   LazyComponent.preload = get;
   return LazyComponent;

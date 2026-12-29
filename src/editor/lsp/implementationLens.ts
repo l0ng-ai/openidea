@@ -3,7 +3,7 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { codeLenses, shownAgain, type CodeLens } from "@/editor/api";
 import {
   affectsMarkers,
-  fillMarkers,
+  fillSharedMarkers,
   markerBatches,
   markerDeps,
   markersOf,
@@ -98,6 +98,8 @@ class ImplementationsLensPlugin {
   private skipped = false;
   private yielded = false;
   private request: RequestId | null = null;
+  /** The pass's type hierarchy requests: the gutter's pass may be waiting for a cancelled one. */
+  private hierarchyRequests = new Set<RequestId>();
   private disposers: Array<() => void>;
 
   constructor(private view: EditorView) {
@@ -139,6 +141,8 @@ class ImplementationsLensPlugin {
   }
 
   private cancelRequest() {
+    for (const id of this.hierarchyRequests) void commands.cancelRequest(id).catch(() => {});
+    this.hierarchyRequests.clear();
     if (this.request === null) return;
     void commands.cancelRequest(this.request).catch(() => {});
     this.request = null;
@@ -174,11 +178,11 @@ class ImplementationsLensPlugin {
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
-        await fillMarkers(
+        await fillSharedMarkers(
           ctx.path,
           batch,
           INHERITOR_GROUPS,
-          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests),
           entry.cache,
         );
         if (this.request === request) this.request = null;

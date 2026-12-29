@@ -255,9 +255,26 @@ fn interchangeable_servers_list_their_alternatives() {
     assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
     assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
-    assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());
-    assert!(find(&list, "rust-analyzer").alternatives.is_empty());
+}
+
+#[test]
+fn a_languages_main_server_is_replaced_by_its_fallbacks_only() {
+    let langs = langs();
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
+    let list = env.tools().list(&langs);
+    for name in ["angular-language-server", "vue-language-server", "yaml-language-server", "gopls", "clangd"] {
+        assert_eq!(find(&list, name).alternatives, [name]);
+    }
+    for l in &langs {
+        let Some(first) = l.language_servers.first() else { continue };
+        assert!(find(&list, &first.name).alternatives.contains(&first.name), "{} in {}", first.name, l.name);
+    }
+    // These only add to the servers before them.
+    for name in ["eslint", "oxlint", "biome", "stylelint", "tailwindcss-language-server", "laravel-lsp", "djlsp"] {
+        assert!(find(&list, name).alternatives.is_empty(), "{name}");
+    }
 }
 
 #[cfg(unix)]

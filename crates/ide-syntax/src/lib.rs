@@ -27,6 +27,7 @@ mod makefile;
 mod nodes;
 mod ruby_blocks;
 mod ruby_conditions;
+mod shorthands;
 mod tree;
 mod types;
 mod xml_comments;
@@ -242,6 +243,77 @@ impl StructureService {
             return Ok(Locals::NoIdentifier);
         }
         self.run(snap, cancel, |cx| locals::locals(cx, pos))
+    }
+
+    /// Whether [`Self::split_shorthands`] knows `language`: JavaScript, TypeScript and pages
+    /// with `<script>`s.
+    pub fn has_shorthands(&self, language: &LanguageId) -> bool {
+        let syn = self.cache.syntax();
+        syn.web_grammar_name(language) == Some("html")
+            || syn.grammar_name(language).is_some_and(shorthands::has_shorthands)
+    }
+
+    /// How a rename of a JavaScript / TypeScript name changes each of `renamed`, the ranges
+    /// it replaces in one file, so that only the renamed side of a shorthand (`{ title }`)
+    /// changes. `origin` is where the rename was asked for, when that is in this file.
+    pub fn split_shorthands(
+        &self,
+        snap: &Snapshot,
+        renamed: &[Range],
+        origin: Option<Pos>,
+        cancel: &CancellationToken,
+    ) -> StructureResult<ShorthandEdits> {
+        let lines = Lines::new(snap.text);
+        let bytes: Vec<_> = renamed.iter().map(|r| lines.bytes(*r)).map(|(a, b)| a..b).collect();
+        let mut out =
+            ShorthandEdits { name: String::new(), edits: vec![ShorthandEdit::Whole; renamed.len()], certain: true };
+        // Most files have none: skip the parse.
+        if !bytes.iter().any(|r| shorthands::may_be_shorthand(snap.text, r)) {
+            return Ok(out);
+        }
+        let at = origin.map(|p| lines.byte(p));
+        if !self.has_shorthands(snap.language) {
+            return Err(StructureError::Unsupported);
+        }
+        if self.cache.syntax().web_grammar_name(snap.language) != Some("html") {
+            let origin = at.map_or(shorthands::Origin::Elsewhere, shorthands::Origin::Here);
+            return self.run(snap, cancel, |cx| shorthands::split(cx, &bytes, origin, false));
+        }
+        // Each `<script>` on its own; the template's edits stay as they are.
+        let mut done = vec![false; renamed.len()];
+        for i in 0..renamed.len() {
+            if done[i] {
+                continue;
+            }
+            done[i] = true;
+            self.with_script_tree(snap, (bytes[i].start, bytes[i].end), cancel, |cx, _, base| {
+                if !shorthands::has_shorthands(cx.grammar) {
+                    return Ok(());
+                }
+                let base = lines.byte(base);
+                let within = |b: usize| b >= base && b <= base + cx.text().len();
+                let inside: Vec<usize> =
+                    (i..bytes.len()).filter(|&j| within(bytes[j].start) && within(bytes[j].end)).collect();
+                let local: Vec<_> = inside.iter().map(|&j| bytes[j].start - base..bytes[j].end - base).collect();
+                let origin = match at {
+                    Some(at) if within(at) => shorthands::Origin::Here(at - base),
+                    Some(_) => shorthands::Origin::Template,
+                    None => shorthands::Origin::Elsewhere,
+                };
+                let template = origin == shorthands::Origin::Template || inside.len() < bytes.len();
+                let split = shorthands::split(cx, &local, origin, template)?;
+                out.certain &= split.certain;
+                if out.name.is_empty() {
+                    out.name = split.name;
+                }
+                for (j, edit) in inside.into_iter().zip(split.edits) {
+                    out.edits[j] = edit;
+                    done[j] = true;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(out)
     }
 
     /// Identifier tokens spelled `name`, excluding comments and string

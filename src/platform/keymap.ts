@@ -50,6 +50,7 @@ import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 import { featuresReady, featuresReadyNow } from "./startupReadiness";
+import { restoreSimulatedAltGr } from "./simulatedAltGr";
 
 export type Keymap = Record<string, string[]>;
 
@@ -604,11 +605,15 @@ export function formatBinding(binding: string, mac = isMacHost()): string {
   if (isMouseBinding(binding)) {
     const parts = normalizeBinding(binding).split("+");
     const key = parts.pop();
-    let label = `${key} Click`;
+    let label: string;
     if (key === "WheelUp") label = tx("Wheel Up");
-    if (key === "WheelDown") label = tx("Wheel Down");
-    if (key === "Button1") label = "Left Click";
-    if (key === "Button2") label = tx("Middle Click");
+    else if (key === "WheelDown") label = tx("Wheel Down");
+    else if (key === "Button1") label = tx("Left Click");
+    else if (key === "Button2") label = tx("Middle Click");
+    else if (key === "Button3") label = tx("Button3 Click");
+    else if (key === "Button4") label = tx("Button4 Click");
+    else if (key === "Button5") label = tx("Button5 Click");
+    else label = `${key} Click`;
     return mac ? parts.map((p) => SYMBOLS[p] ?? p).join("") + label : [...parts, label].join("+");
   }
   if (!mac)
@@ -880,14 +885,15 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
   const ownWindow = el?.closest("[data-modeless-window]");
   if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
-  return {
-    ...ctx,
-    editorTextFocus: false,
-    diffEditorFocus: false,
-    embeddedEditorFocus: false,
-    suspendEditorKeys: true,
-  };
+  return { ...ctx, ...NO_EDITOR_FOCUS };
 }
+
+const NO_EDITOR_FOCUS: ContextKeys = {
+  editorTextFocus: false,
+  diffEditorFocus: false,
+  embeddedEditorFocus: false,
+  suspendEditorKeys: true,
+};
 
 /** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
 export function shortcutKeyWhen(
@@ -908,7 +914,21 @@ export function shortcutKeyWhen(
 export function actionForShortcut(id: string, binding?: string): Action | undefined {
   const action = getAction(id);
   if (!action?.sharedKeyWhen) return action;
-  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
+  const keyWhen =
+    binding && runsInFocusedEditor(binding)
+      ? action.sharedKeyWhen
+      : shortcutKeyWhen(action, useKeymap.getState(), binding);
+  return { ...action, keyWhen };
+}
+
+/** Whether `binding` now runs an action that needs the focused text editor, such as Delete Line. */
+function runsInFocusedEditor(binding: string): boolean {
+  const ctx = getContext();
+  const elsewhere: ContextKeys = { ...ctx, ...NO_EDITOR_FOCUS, editorFocus: false, textEditorActive: false };
+  return idsForBinding(binding).some((id) => {
+    const action = getAction(id);
+    return !!action && isActionKeyEnabled(action, ctx) && !isActionKeyEnabled(action, elsewhere);
+  });
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
@@ -964,7 +984,7 @@ function typesCharacter(
 }
 
 /**
- * AltGr (reported as Ctrl+Alt on Windows) typing a character into a text field
+ * AltGr (not Ctrl+Alt, see `simulatedAltGr`) typing a character into a text field
  * or editor, e.g. `}` on a German or `ł` on a Polish layout: the character wins
  * over a Ctrl+Alt shortcut on the same key, as in IDEA.
  */
@@ -1206,6 +1226,7 @@ export function installKeyboardDispatcher(
   target: Window = window,
   now: () => number = () => performance.now(),
 ): () => void {
+  restoreSimulatedAltGr(target);
   dispatchers++;
   let pending: string[] = [];
   let pendingMenu: MenuShortcutScope | undefined;

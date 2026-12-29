@@ -32,6 +32,7 @@ import { cargoType, isCargoTest } from "./cargoType";
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
 import { celeryType } from "./celeryTypes";
+import { djangoServerType } from "./djangoServerType";
 import { djangoTestType } from "./djangoTypes";
 import { fastapiType, flaskType } from "./pythonWebTypes";
 import { sphinxType } from "./sphinxType";
@@ -638,6 +639,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   rakeType,
   rspecType,
   djangoTestType,
+  djangoServerType,
   flaskType,
   fastapiType,
   celeryType,

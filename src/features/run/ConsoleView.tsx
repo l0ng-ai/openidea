@@ -18,6 +18,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
+import { segmentSpans } from "@/ui/spanSegments";
 import { DOTNET_MESSAGE_INDENT, opensDotnetEntry } from "@/platform/logLevels";
 import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
@@ -31,11 +32,12 @@ import {
 } from "@/ui/consoleRules";
 import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
-import { CONSOLE_LEVELS, type ConsoleLine, type ConsoleModel } from "./console";
+import { CONSOLE_LEVELS, type ConsoleLine, type ConsoleModel, type TestDiff } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
+import { openTestDiff } from "./testConsole";
 import { useLoggerLinks } from "./useLoggerLinks";
-import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
+import { mergeSegmentLinks, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
@@ -90,6 +92,15 @@ function lineLinks(line: ConsoleLine) {
   return result;
 }
 
+type RunLink = SegmentLink | { kind: "diff"; start: number; end: number; diff: TestDiff };
+
+function openDiffOnEnter(e: KeyboardEvent, diff: TestDiff) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  e.stopPropagation();
+  openTestDiff(diff);
+}
+
 const Line = memo(
   function Line({
     line,
@@ -121,12 +132,17 @@ const Line = memo(
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
     const { links: outputLinks, frame } = lineLinks(line);
     const { links: allLinks, hover } = useLoggerLinks(line.text, outputLinks, module);
-    const links = line.kind === "system" ? [] : mergeSegmentLinks(allLinks, pluginLinks);
-    const segments = segmentLine(spans, links, marks);
-    const activate = (e: MouseEvent, link: SegmentLink) => {
+    const links: readonly RunLink[] = line.diff
+      ? [{ kind: "diff", start: 0, end: line.text.length, diff: line.diff }]
+      : line.kind === "system"
+        ? []
+        : mergeSegmentLinks(allLinks, pluginLinks);
+    const segments = segmentSpans(spans, links, marks);
+    const activate = (e: MouseEvent, link: RunLink) => {
       e.preventDefault();
       if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
-      if (link.kind === "plugin") {
+      if (link.kind === "diff") openTestDiff(link.diff);
+      else if (link.kind === "plugin") {
         const text = line.text.slice(link.start, link.end);
         void executeAction(
           `plugin.${link.pluginId}.${link.command}`,
@@ -140,6 +156,7 @@ const Line = memo(
     return (
       <>
         {segments.map((seg, i) => {
+          const diff = seg.link?.kind === "diff" ? seg.link.diff : undefined;
           const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           // A match keeps the span's colours but takes the search background (as IDEA does).
           const style = seg.mark
@@ -168,7 +185,8 @@ const Line = memo(
               }
               onClick={(e) => activate(e, seg.link!)}
               role="link"
-              tabIndex={-1}
+              tabIndex={diff && i === 0 ? 0 : -1}
+              onKeyDown={diff && ((e) => openDiffOnEnter(e, diff))}
               {...hover}
               {...marked}
             >

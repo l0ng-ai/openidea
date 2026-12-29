@@ -1,7 +1,8 @@
 # The Python Console's driver. Reads one JSON request per stdin line ({"code": ...} or
-# {"file": ...}), runs it in IPython when installed, else in a plain namespace, and after each
-# run writes a record-separator line (\x1e + JSON) with the console's variables. A completion
-# request ({"complete": {"id", "code", "cursor"}}) answers the same way without running it.
+# {"file": ...}), runs it in IPython when installed and enabled (OPENIDEA_CONSOLE_IPYTHON is
+# not "0"), else in a plain namespace, and after each run writes a record-separator line (\x1e + JSON)
+# with the console's variables. A completion request ({"complete": {"id", "code", "cursor"}})
+# answers the same way without running it.
 import json
 import os
 import reprlib
@@ -47,22 +48,27 @@ def _variables(namespace):
 
 
 _shell = None
-try:
-    from IPython.core.interactiveshell import InteractiveShell
-    import IPython
+_ipython = os.environ.get("OPENIDEA_CONSOLE_IPYTHON", "1") != "0"
+if _ipython:
+    try:
+        from IPython.core.interactiveshell import InteractiveShell
+        import IPython
 
-    _shell = InteractiveShell.instance(colors="Neutral")  # readable on light and dark themes
-    namespace = _shell.user_ns
-    _hidden = set(_shell.user_ns_hidden)  # what IPython put there itself (%who hides it too)
-    flavour = "IPython " + IPython.__version__
-    # exit() / quit() ask the shell to end, which only the terminal shell implements.
-    _shell.ask_exit = lambda: setattr(_shell, "exit_now", True)
+        _shell = InteractiveShell.instance(colors="Neutral")  # readable on light and dark themes
+        namespace = _shell.user_ns
+        _hidden = set(_shell.user_ns_hidden)  # what IPython put there itself (%who hides it too)
+        flavour = "IPython " + IPython.__version__
+        # exit() / quit() ask the shell to end, which only the terminal shell implements.
+        _shell.ask_exit = lambda: setattr(_shell, "exit_now", True)
 
-    def run(code):
-        _shell.run_cell(code, store_history=True)
-        return _shell.exit_now
+        def run(code):
+            _shell.run_cell(code, store_history=True)
+            return _shell.exit_now
 
-except ImportError:
+    except ImportError:
+        _ipython = False
+
+if not _ipython:
     import ast
     import code as _code
 

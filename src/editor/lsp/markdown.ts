@@ -119,7 +119,9 @@ function findLanguage(name: string): LanguageDescription | null {
     const known = LanguageDescription.matchLanguageName(languages, key, true);
     // A loose match in the first list wins only when the second has no such name.
     const own = ownModes.find((l) => l.name.toLowerCase() === key || l.alias.includes(key));
-    langCache.set(key, own && !isNamed(known, key) ? own : known);
+    const found = own && !isNamed(known, key) ? own : known;
+    // As in the editor, a mode of our own replaces the stock one of the same name.
+    langCache.set(key, ownModes.find((l) => l.name === found?.name) ?? found);
   }
   return langCache.get(key) ?? null;
 }

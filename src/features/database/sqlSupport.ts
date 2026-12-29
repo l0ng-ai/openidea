@@ -28,6 +28,7 @@ import { editorPrefs, sqlStyleOf } from "@/platform/editorSettings";
 import { SqlResolver, type SqlSymbol } from "./sql/resolve";
 import { useProject } from "@/platform/project";
 import { configuredSqlFileDialect } from "./sqlLanguage";
+import { relationModel } from "./virtualKeys";
 import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceById, useDatabase } from "./store";
 
 /** Producer id of the console's diagnostics (Problems view, hover). */
@@ -57,7 +58,7 @@ export function exceedsSqlCodeInsightLimit(doc: Text): boolean {
 
 export function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
   const id = consoleSource(path);
-  const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
+  const model = id ? relationModel(id) : null;
   // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
   const schema = consoleSchema(path);
   return {
