@@ -115,7 +115,8 @@ pub const FILTERS: &[&str] = &["path", "ident", "kebab", "snake", "pascal", "low
 /// Whether `name` is a filter the templates may use: a [`FILTERS`] entry, or `part:<n>`.
 #[cfg(test)]
 pub fn known_filter(name: &str) -> bool {
-    FILTERS.contains(&name) || name.strip_prefix("part:").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+    FILTERS.contains(&name)
+        || name.strip_prefix("part:").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn expand(expr: &str, values: &Values) -> String {
@@ -236,6 +237,7 @@ mod tests {
         // Not a segment index: an unknown filter leaves the value as it is.
         assert_eq!(render("{{gav|part:x}}", &v), "org.apache:maven-archetype-quickstart:1.5");
         assert_eq!(render("{{missing|part:0}}", &v), "");
+        assert!(known_filter("part:0") && !known_filter("part:") && !known_filter("part:x"));
     }
 
     #[test]

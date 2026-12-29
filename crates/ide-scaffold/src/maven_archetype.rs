@@ -238,18 +238,23 @@ fn local_repository_of(settings: &Path) -> Option<PathBuf> {
 /// a download whose deduped result is cached. Missing curl or a failed download just yields the
 /// built-in and local archetypes (a stale cache still counts).
 fn remote_catalogs(cancel: &CancellationToken) -> Vec<Archetype> {
-    static LISTINGS: OnceLock<Mutex<(Instant, Vec<Archetype>)>> = OnceLock::new();
-    let listings = LISTINGS.get_or_init(|| Mutex::new((Instant::now() - REMOTE_CACHE_FOR, Vec::new())));
-    if let Ok(guard) = listings.lock() {
-        if guard.0.elapsed() < REMOTE_CACHE_FOR {
-            return guard.1.clone();
-        }
+    type CachedCatalog = Option<(Instant, Vec<Archetype>)>;
+    static LISTINGS: OnceLock<Mutex<CachedCatalog>> = OnceLock::new();
+    let listings = LISTINGS.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = listings.lock()
+        && let Some((at, archetypes)) = guard.as_ref()
+        && at.elapsed() < REMOTE_CACHE_FOR
+    {
+        return archetypes.clone();
     }
     if let Some(archetypes) = read_disk_cache(REMOTE_CACHE_FOR) {
         if let Ok(mut guard) = listings.lock() {
-            *guard = (Instant::now(), archetypes.clone());
+            *guard = Some((Instant::now(), archetypes.clone()));
         }
         return archetypes;
+    }
+    if cancel.is_cancelled() {
+        return Vec::new();
     }
     // Offline or a failed download: an expired cache is still better than built-ins alone.
     let stale = || read_disk_cache(Duration::MAX).unwrap_or_default();
@@ -258,13 +263,14 @@ fn remote_catalogs(cancel: &CancellationToken) -> Vec<Archetype> {
     };
     let text = match http.get_text_limited(REMOTE, Some(MAX_CATALOG_BYTES), cancel) {
         Ok(text) => text,
+        Err(_) if cancel.is_cancelled() => return Vec::new(),
         Err(_) => return stale(),
     };
     let archetypes = merge(vec![parse_catalog(&text)]);
     if !archetypes.is_empty() {
         write_disk_cache(&archetypes);
         if let Ok(mut guard) = listings.lock() {
-            *guard = (Instant::now(), archetypes.clone());
+            *guard = Some((Instant::now(), archetypes.clone()));
         }
     }
     archetypes
