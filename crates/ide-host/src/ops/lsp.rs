@@ -3006,10 +3006,24 @@ pub async fn lsp_rename(
     pos: Pos,
     new_name: String,
 ) -> IdeResult<Renamed> {
+    let cancel = host.begin_request(request);
+    let result = scoped_rename_edit(host, window, doc, pos, new_name, cancel).await;
+    host.end_request(request);
+    result
+}
+
+/// Core of Rename used by both the interactive command and scoped rename fixes.
+pub(super) async fn scoped_rename_edit(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    new_name: String,
+    cancel: CancellationToken,
+) -> IdeResult<Renamed> {
     let project = host.project(window)?;
     let documents = project.documents.clone();
     let version = blocking(move || documents.version(doc)).await?;
-    let cancel = host.begin_request(request);
     let result = async {
         require_rename_policy(host, window, doc, pos, Some(new_name.clone())).await?;
         if cancel.is_cancelled() {
@@ -3131,7 +3145,6 @@ pub async fn lsp_rename(
         .await
     }
     .await;
-    host.end_request(request);
     result
 }
 

@@ -25,7 +25,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Files of `scope`, minus excluded roots and ignored names.
-fn files_in_scope(project: &Project, scope: &SearchScope, cancel: &CancellationToken) -> IdeResult<Vec<SourceFile>> {
+pub(crate) fn files_in_scope(
+    project: &Project,
+    scope: &SearchScope,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<SourceFile>> {
     let mask = FileMask::new(&[], &project.search_excludes())?;
     Ok(ide_search::scope_files(&project.root, scope, &mask, None, cancel)?
         .into_iter()

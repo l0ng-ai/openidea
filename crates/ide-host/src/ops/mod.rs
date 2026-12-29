@@ -46,6 +46,7 @@ pub mod routes;
 pub mod rst;
 pub mod run;
 pub mod scaffold;
+pub mod scoped_fix;
 pub mod sdk;
 pub mod search;
 pub mod settings_sync;
@@ -143,6 +144,7 @@ ide_command::domains!(
     run: crate::ops::run,
     run_commands: crate::ops::run::commands,
     scaffold: crate::ops::scaffold,
+    scoped_fix: crate::ops::scoped_fix,
     sdk: crate::ops::sdk,
     sdk_container_php: crate::ops::sdk::container_php,
     sdk_container_python: crate::ops::sdk::container_python,
