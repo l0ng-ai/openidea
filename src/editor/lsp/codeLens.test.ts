@@ -17,6 +17,7 @@ import {
 
 const ipc = vi.hoisted(() => ({
   docOutline: vi.fn(),
+  docPythonOutlineAt: vi.fn(),
   docOpen: vi.fn(),
   docClose: vi.fn(async () => ({ status: "ok" as const, data: null })),
   lspReferences: vi.fn(),
@@ -84,6 +85,7 @@ const settle = () => vi.advanceTimersByTimeAsync(1000);
 beforeEach(() => {
   vi.useFakeTimers();
   ipc.docOutline.mockReset().mockResolvedValue(ok([item("f0", "function", 0)]));
+  ipc.docPythonOutlineAt.mockReset();
   ipc.lspReferences.mockReset().mockResolvedValue(refs(2));
   ipc.cancelRequest.mockClear();
   executeAction.mockClear();
@@ -301,9 +303,10 @@ describe("Python usages through a base", () => {
     );
     const outlines: Record<number, OutlineItem[]> = {
       [impl.doc]: [py("MysqlRepository", "class", 0, 2, [py("save", "method", 1, 2)])],
-      [BASE_DOC]: [py("Repository", "class", 0, 2, [py("save", "method", 1, 2)])],
     };
+    const baseOutline = [py("Repository", "class", 0, 2, [py("save", "method", 1, 2)])];
     ipc.docOutline.mockImplementation(async (doc: number) => ok(outlines[doc] ?? []));
+    ipc.docPythonOutlineAt.mockImplementation(async (path: string) => ok(path === "/p/base.py" ? baseOutline : []));
     ipc.docOpen.mockImplementation(async (path: string) => ok({ id: path === "/p/base.py" ? BASE_DOC : 0 }));
     // `repo.save()` with `repo: Repository` binds to the base's declaration only.
     const call = { path: "/p/service.py", range: span(4, 13, 4) };
@@ -313,6 +316,7 @@ describe("Python usages through a base", () => {
     const view = editor(3, undefined, impl);
     await settle();
     expect(titles(view)).toEqual(["no usages", "1 usage"]);
+    expect(ipc.docPythonOutlineAt).toHaveBeenCalledWith("/p/base.py");
     expect(ipc.lspReferences.mock.calls.map((c) => [c[1], c[2]])).toEqual([
       [impl.doc, { line: 0, col: 6 }],
       [impl.doc, { line: 1, col: 8 }],

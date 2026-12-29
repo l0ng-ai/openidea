@@ -8,6 +8,7 @@ use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use tree_sitter::{Node, Tree};
 
 /// One Python module's classes, in source order.
@@ -54,6 +55,8 @@ pub struct PythonClassFacts {
     /// Base names as written, a qualified name reduced to its last segment.
     pub bases: Vec<String>,
     pub methods: Vec<PythonMethodFacts>,
+    /// Names its methods assign on their receiver (`self.size = 0`), which the outline lacks.
+    pub attributes: Vec<String>,
 }
 
 /// A method definition the inspections can reason about.
@@ -92,6 +95,15 @@ pub enum MethodBody {
     Other,
 }
 
+/// An attribute assigned on a method's receiver (`self.size = 0`), with the positions the
+/// outline needs: the whole assignment and the attribute identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PythonAttribute {
+    pub(super) name: String,
+    pub(super) range: crate::Range,
+    pub(super) selection: crate::Range,
+}
+
 impl Syntax {
     /// The classes of a Python `text` with the facts the inheritance checks need.
     /// Every other language returns an empty result.
@@ -121,6 +133,7 @@ fn extract(tree: &Tree, text: &str) -> PythonFacts {
             definition_line: definition_line(node),
             bases: super::inheritance::class_base_names(node, text),
             methods: methods_of(node, text, &idx, &imports),
+            attributes: attributes_of(node, text, &idx).into_iter().map(|attribute| attribute.name).collect(),
         });
     });
     PythonFacts {
@@ -209,21 +222,95 @@ fn statement_at(root: Node, byte: usize) -> Option<Node> {
     (node.start_byte() == byte && node.parent().is_some_and(|p| matches!(p.kind(), "module" | "block"))).then_some(node)
 }
 
+/// The definitions of the methods declared directly in `class`, each with the member it is in:
+/// itself, or the `decorated_definition` around it.
+fn method_definitions(class: Node) -> Vec<(Node, Node)> {
+    let Some(body) = class.child_by_field_name("body") else { return Vec::new() };
+    let mut cursor = body.walk();
+    body.named_children(&mut cursor)
+        .filter_map(|member| {
+            let method = match member.kind() {
+                "function_definition" => member,
+                "decorated_definition" => member.child_by_field_name("definition")?,
+                _ => return None,
+            };
+            (method.kind() == "function_definition").then_some((member, method))
+        })
+        .collect()
+}
+
+/// The attributes the methods of `class` assign on their first parameter, each once, in source
+/// order, with the assignment and attribute-name ranges the outline shows.
+fn attributes_of(class: Node, text: &str, idx: &LineIndex) -> Vec<PythonAttribute> {
+    let mut out: Vec<PythonAttribute> = Vec::new();
+    for (_, method) in method_definitions(class) {
+        let Some(params) = method.child_by_field_name("parameters") else { continue };
+        let Some(receiver) = params.named_child(0).and_then(|p| match p.kind() {
+            "identifier" => Some(p),
+            "typed_parameter" => p.named_child(0).filter(|n| n.kind() == "identifier"),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let receiver = &text[receiver.byte_range()];
+        let Some(body) = method.child_by_field_name("body") else { continue };
+        let mut cursor = body.walk();
+        visit(&mut cursor, &mut |node| {
+            if node.kind() != "assignment" {
+                return;
+            }
+            let Some(left) = node.child_by_field_name("left") else { return };
+            let mut inner = left.walk();
+            let targets = match left.kind() {
+                "pattern_list" | "tuple_pattern" | "list_pattern" => left.named_children(&mut inner).collect(),
+                _ => vec![left],
+            };
+            for target in targets {
+                let field = |name| target.child_by_field_name(name);
+                if target.kind() == "attribute"
+                    && field("object").is_some_and(|object| &text[object.byte_range()] == receiver)
+                    && let Some(name_node) = field("attribute")
+                    && let Some(name) = text.get(name_node.byte_range())
+                    && !out.iter().any(|known| known.name == name)
+                {
+                    out.push(PythonAttribute {
+                        name: name.to_owned(),
+                        range: idx.range(node.start_byte(), node.end_byte()),
+                        selection: idx.range(name_node.start_byte(), name_node.end_byte()),
+                    });
+                }
+            }
+        });
+    }
+    out
+}
+
+/// Each class's receiver-assigned attributes, keyed by the class name's selection range, in
+/// source order, for the syntax outline to nest under its class.
+pub(super) fn outline_attributes(
+    tree: &Tree,
+    text: &str,
+    idx: &LineIndex,
+) -> Vec<(crate::Range, Vec<PythonAttribute>)> {
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    visit(&mut cursor, &mut |node| {
+        if node.kind() != "class_definition" {
+            return;
+        }
+        let Some(name) = node.child_by_field_name("name") else { return };
+        let attributes = attributes_of(node, text, idx);
+        if !attributes.is_empty() {
+            out.push((idx.range(name.start_byte(), name.end_byte()), attributes));
+        }
+    });
+    out
+}
+
 /// The methods declared directly in `class`.
 fn methods_of(class: Node, text: &str, idx: &LineIndex, imports: &ImportBindings) -> Vec<PythonMethodFacts> {
-    let Some(body) = class.child_by_field_name("body") else { return Vec::new() };
     let mut out = Vec::new();
-    let mut cursor = body.walk();
-    for member in body.named_children(&mut cursor) {
-        // A decorated method is a `decorated_definition` wrapping the `function_definition`.
-        let method = match member.kind() {
-            "function_definition" => member,
-            "decorated_definition" => match member.child_by_field_name("definition") {
-                Some(inner) if inner.kind() == "function_definition" => inner,
-                _ => continue,
-            },
-            _ => continue,
-        };
+    for (member, method) in method_definitions(class) {
         let Some(name_node) = method.child_by_field_name("name") else { continue };
         let name = text_of(name_node, text);
         if name.is_empty() {
@@ -521,15 +608,64 @@ impl Scopes {
             }
         }
     }
+
+    /// Each scope's bindings keyed by name. A class scope resolves any non-definition binding
+    /// of a name, whichever binding appears first.
+    fn binding_indexes(&self) -> Vec<HashMap<&str, BindingKind>> {
+        self.scopes
+            .iter()
+            .map(|scope| {
+                let mut index: HashMap<&str, BindingKind> = HashMap::with_capacity(scope.bindings.len());
+                for binding in &scope.bindings {
+                    index
+                        .entry(binding.name.as_str())
+                        .and_modify(|kind| {
+                            if *kind == BindingKind::Definition && binding.kind != BindingKind::Definition {
+                                *kind = binding.kind;
+                            }
+                        })
+                        .or_insert(binding.kind);
+                }
+                index
+            })
+            .collect()
+    }
 }
 
 fn is_name_node(node: Node) -> bool {
     matches!(node.kind(), "identifier" | "keyword_identifier")
 }
 
-fn child_nodes(node: Node) -> Vec<Node> {
+struct NamedChildren<'tree> {
+    cursor: tree_sitter::TreeCursor<'tree>,
+    done: bool,
+}
+
+impl<'tree> Iterator for NamedChildren<'tree> {
+    type Item = Node<'tree>;
+
+    fn next(&mut self) -> Option<Node<'tree>> {
+        if self.done {
+            return None;
+        }
+        while !self.cursor.node().is_named() {
+            if !self.cursor.goto_next_sibling() {
+                self.done = true;
+                return None;
+            }
+        }
+        let node = self.cursor.node();
+        if !self.cursor.goto_next_sibling() {
+            self.done = true;
+        }
+        Some(node)
+    }
+}
+
+fn child_nodes(node: Node<'_>) -> NamedChildren<'_> {
     let mut cursor = node.walk();
-    node.named_children(&mut cursor).collect()
+    let done = !cursor.goto_first_child();
+    NamedChildren { cursor, done }
 }
 
 /// The outermost node before the enclosing block: the statement a warning is attached to.
@@ -546,6 +682,7 @@ fn enclosing_statement(mut node: Node) -> Node {
 fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonShadowing> {
     let mut scopes = Scopes::new();
     walk(tree.root_node(), 0, text, &mut scopes);
+    let binding_indexes = scopes.binding_indexes();
     let mut found = Vec::new();
     for scope in &scopes.scopes {
         if matches!(scope.kind, ScopeKind::Class | ScopeKind::Comprehension) {
@@ -557,7 +694,7 @@ fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonSha
             }
             let declared =
                 scope.globals.iter().any(|n| n == &binding.name) || scope.nonlocals.iter().any(|n| n == &binding.name);
-            if declared || !shadows_outer(&scopes.scopes, scope.parent, &binding.name) {
+            if declared || !shadows_outer(&scopes.scopes, &binding_indexes, scope.parent, &binding.name) {
                 continue;
             }
             found.push((
@@ -574,23 +711,28 @@ fn collect_shadowings(tree: &Tree, text: &str, idx: &LineIndex) -> Vec<PythonSha
     found.into_iter().map(|(_, shadowing)| shadowing).collect()
 }
 
-fn shadows_outer(scopes: &[Scope], mut scope: Option<usize>, name: &str) -> bool {
+fn shadows_outer(
+    scopes: &[Scope],
+    binding_indexes: &[HashMap<&str, BindingKind>],
+    mut scope: Option<usize>,
+    name: &str,
+) -> bool {
     while let Some(id) = scope {
         let current = &scopes[id];
         match current.kind {
             // PyCharm resolves a name to the comprehension's own variable and stops there.
             ScopeKind::Comprehension => {
-                if current.bindings.iter().any(|b| b.name.as_str() == name) {
+                if binding_indexes[id].contains_key(name) {
                     return false;
                 }
             }
             ScopeKind::Class => {
-                if current.bindings.iter().any(|b| b.name.as_str() == name && b.kind != BindingKind::Definition) {
+                if binding_indexes[id].get(name).is_some_and(|kind| *kind != BindingKind::Definition) {
                     return true;
                 }
             }
             ScopeKind::Module | ScopeKind::Function | ScopeKind::Lambda => {
-                if current.bindings.iter().any(|b| b.name.as_str() == name) {
+                if binding_indexes[id].contains_key(name) {
                     return true;
                 }
             }
@@ -736,14 +878,12 @@ fn walk(node: Node, scope: usize, text: &str, scopes: &mut Scopes) {
             return;
         }
         "global_statement" => {
-            let names: Vec<String> =
-                child_nodes(node).into_iter().filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
+            let names: Vec<String> = child_nodes(node).filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
             scopes.scopes[scope].globals.extend(names);
             return;
         }
         "nonlocal_statement" => {
-            let names: Vec<String> =
-                child_nodes(node).into_iter().filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
+            let names: Vec<String> = child_nodes(node).filter(|n| is_name_node(*n)).map(|n| text_of(n, text)).collect();
             scopes.scopes[scope].nonlocals.extend(names);
             return;
         }
@@ -867,12 +1007,12 @@ fn match_captures<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
             }
         }
         "keyword_pattern" => {
-            for child in child_nodes(node).into_iter().skip(1) {
+            for child in child_nodes(node).skip(1) {
                 match_captures(child, out);
             }
         }
         "class_pattern" => {
-            for child in child_nodes(node).into_iter().skip(1) {
+            for child in child_nodes(node).skip(1) {
                 match_captures(child, out);
             }
         }
@@ -1056,6 +1196,14 @@ mod tests {
     }
 
     #[test]
+    fn attributes_are_what_methods_assign_on_their_receiver() {
+        let f = facts(
+            "class C:\n    level = 1\n\n    def __init__(self, other):\n        self.a, self.b = 1, 2\n        self.a = 3\n        self.c: int = 0\n        other.d = 1\n        self.e.f = 1\n        if other:\n            self.g = self.h = 1\n        print(self.i)\n\n    @classmethod\n    def make(cls: type):\n        cls.j = 1\n\n    @staticmethod\n    def none():\n        pass\n",
+        );
+        assert_eq!(f.classes[0].attributes, ["a", "b", "c", "g", "h", "j"]);
+    }
+
+    #[test]
     fn parameters_are_names_in_order_and_none_for_splats() {
         let f = facts(
             "class C:\n    def a(self, x: int, y=2):\n        pass\n\n    def b(self, *args):\n        pass\n\n    def c(self, *, x):\n        pass\n",
@@ -1236,6 +1384,20 @@ mod tests {
             "def test_outer_comprehensions():\n    print(x for x in range(10))\n    print([y for y in range(10)])\n    def f(x, y):\n        pass\n",
         );
         assert!(f.shadowings.is_empty());
+    }
+
+    #[test]
+    fn comprehension_own_variable_hides_outer_bindings() {
+        let f = facts("value = 1\ndef f():\n    print([(lambda value: value) for value in range(3)])\n");
+        assert!(f.shadowings.is_empty());
+    }
+
+    #[test]
+    fn class_scope_shadows_on_any_value_binding_of_the_name() {
+        let f = facts(
+            "def outer():\n    class DefThenValue:\n        def value(self):\n            pass\n        value = 1\n        def m(self):\n            value = 2\n\nclass ValueThenDef:\n    value = 1\n    def value(self):\n        pass\n    def m(self):\n        value = 2\n\nclass DefOnly:\n    def value(self):\n        pass\n    def m(self):\n        value = 2\n",
+        );
+        assert_eq!(shadowed(&f), [("value".to_string(), 6, 12), ("value".to_string(), 13, 8)]);
     }
 
     #[test]

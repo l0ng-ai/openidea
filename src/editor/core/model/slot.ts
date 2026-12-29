@@ -32,7 +32,10 @@ import {
   type EditorDocContext,
   type TextEditorHandle,
 } from "@/editor/api";
+import { updateFocusedContext, clearFocusedContext, type FocusedEditorContext } from "@/editor/focusedContext";
+import { insertionContext } from "../cm/literals";
 import { showContextMenu } from "@/ui";
+import { isVirtualUri } from "@/platform/virtualDocs";
 import { usePlatform } from "@/platform/platformInfo";
 import { alignScrollOnWayland } from "../cm/alignScrollOnWayland";
 import {
@@ -152,8 +155,9 @@ export class EditorSlot {
   private contributionsVersion: number;
   private readonly contributions: BuiltContributions = new Map();
   disposed = false;
-  /** Focus the view as soon as it is mounted. */
-  wantsFocus = false;
+  /** A new request, or the guard from a cancelled frame when the same tab remounts. */
+  private focusIntent: boolean | (() => boolean) = false;
+  private pendingFocus: { id: number; canFocus: () => boolean } | null = null;
   /** Temporary changes (an IME composition's preedit) carried by the view but not the model. */
   private readonly transient = new TransientDoc();
   /** View update observers (find bar counter, etc.). */
@@ -276,6 +280,21 @@ export class EditorSlot {
     return true;
   }
 
+  private readonly readContext = (): FocusedEditorContext | null | undefined => {
+    const view = this.view;
+    if (!view?.hasFocus || this.disposed || this.model.closed || this.model.virtual || isVirtualUri(this.model.path))
+      return null;
+    if (this.transient.active) return undefined;
+    return {
+      view,
+      doc: this.model.doc,
+      path: this.model.path,
+      language: this.model.getMeta().language,
+      context: insertionContext(view.state, view.state.selection.main.head),
+      documentVersion: this.model.changeCounter,
+    };
+  };
+
   private slotExtensions() {
     return [
       usePlatform.getState().os === "linux" ? alignScrollOnWayland : [],
@@ -284,8 +303,14 @@ export class EditorSlot {
       EditorView.updateListener.of((u) => {
         for (const l of this.listeners) l(u);
         if (u.focusChanged) {
-          if (u.view.hasFocus) this.host.onFocus(this);
-          else this.host.onBlur(this);
+          if (u.view.hasFocus) {
+            this.host.onFocus(this);
+            // Document updates publish after the model accepts this transaction below.
+            if (!u.docChanged) updateFocusedContext(this.readContext);
+          } else {
+            clearFocusedContext(this.readContext);
+            this.host.onBlur(this);
+          }
         }
       }),
       Prec.highest(keymap.of([{ key: "Escape", run: () => this.host.onEscape?.(this) ?? false }])),
@@ -293,6 +318,7 @@ export class EditorSlot {
       // Ahead of the shared `document.body` parent (the tooltip space still comes from it).
       this.tooltipLayer ? Prec.highest(tooltips({ parent: this.tooltipLayer })) : [],
       EditorView.domEventObservers({
+        blur: () => clearFocusedContext(this.readContext),
         scroll: (_e, view) => {
           if (view === this.view) this.scrollPos = { top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
         },
@@ -377,10 +403,44 @@ export class EditorSlot {
     return view;
   }
 
+  get wantsFocus() {
+    return this.focusIntent !== false;
+  }
+
+  set wantsFocus(wanted: boolean) {
+    this.focusIntent = wanted;
+  }
+
+  /** A hidden window can suspend animation frames indefinitely. Only the current mount owns this request. */
+  focusAfterMount(canFocus: () => boolean) {
+    const intent = this.focusIntent;
+    this.focusIntent = false;
+    if (this.disposed || !intent || (typeof intent === "function" && !intent())) return;
+    if (this.pendingFocus) {
+      this.pendingFocus.canFocus = canFocus;
+      return;
+    }
+    const pending = { id: 0, canFocus };
+    this.pendingFocus = pending;
+    pending.id = requestAnimationFrame(() => {
+      if (this.pendingFocus !== pending) return;
+      this.pendingFocus = null;
+      if (!this.disposed && this.view && pending.canFocus()) this.focus();
+    });
+  }
+
   /** Hides the view: keeps it detached for the most recent tabs, else (or `keep: false`) destroys it. */
   unmount(keep = true) {
+    const pending = this.pendingFocus;
+    if (pending) {
+      this.pendingFocus = null;
+      cancelAnimationFrame(pending.id);
+      // Preserve the intent if React immediately remounts the same active tab.
+      if (keep && !this.wantsFocus && pending.canFocus()) this.focusIntent = pending.canFocus;
+    }
     const view = this.view;
     if (!view) return;
+    clearFocusedContext(this.readContext);
     this.restoreTransient(view);
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
@@ -420,6 +480,7 @@ export class EditorSlot {
     if (this.disposed) return;
     this.detachHistory();
     this.unmount(false);
+    this.wantsFocus = false;
     this.release();
     this.disposed = true;
     this.model.removeSlot(this);
@@ -472,6 +533,12 @@ export class EditorSlot {
       if (tr.selection || tr.docChanged) selection = true;
     }
     if (reindented) this.model.redetectIndent();
+    // After model.onLocal (so a changed buffer has its actual revision), not
+    // the animation-frame status notification. Async parser/reconfiguration
+    // transactions can resolve unknown or change language without moving.
+    if (view === this.view && view.hasFocus && !trs.some((tr) => tr.annotation(transientChange))) {
+      updateFocusedContext(this.readContext);
+    }
     if (selection) this.host.onSelection(this, navigatedFrom, vimOnlyJump);
     followLinkedSaveCleanup(trs, view);
   }

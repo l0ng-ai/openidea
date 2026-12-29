@@ -40,6 +40,7 @@ describe("languages settings", () => {
         jdtlsJdk: " /opt/jdk-25 ",
         maven: {
           runnerJre: " /opt/jdk-21 ",
+          vmOptions: " -Xmx4g ",
           home: " /opt/maven ",
           daemon: "yes",
           mvndHome: " /opt/mvnd ",
@@ -63,6 +64,7 @@ describe("languages settings", () => {
     expect(v.java.jdtlsJdk).toBe("/opt/jdk-25");
     expect(v.java.maven).toEqual({
       runnerJre: "/opt/jdk-21",
+      vmOptions: "-Xmx4g",
       home: "/opt/maven",
       userSettings: "",
       toolchains: "",
@@ -400,6 +402,15 @@ describe("languages settings", () => {
           mainClass: " com.example.Main ",
           includeLibraries: [" servlet-api ", "servlet-api", ""],
         },
+        {
+          name: " app:jar ",
+          kind: "jar",
+          module: ".",
+          outputDirectory: " out/artifacts/app_jar ",
+          mainClass: " Main ",
+          includeLibraries: ["deps"],
+          extractLibraries: true,
+        },
       ],
     });
     expect(ps.compilerOutput).toBe("out/production");
@@ -437,6 +448,15 @@ describe("languages settings", () => {
         outputDirectory: "target/app-exploded",
         mainClass: "com.example.Main",
         includeLibraries: ["servlet-api"],
+      },
+      {
+        name: "app:jar",
+        kind: "jar",
+        module: ".",
+        outputDirectory: "out/artifacts/app_jar",
+        mainClass: "Main",
+        includeLibraries: ["deps"],
+        extractLibraries: true,
       },
     ]);
   });

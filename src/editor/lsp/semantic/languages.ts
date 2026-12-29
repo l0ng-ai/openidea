@@ -47,6 +47,8 @@ export interface ConstructDoc {
 export interface LanguageSemantics {
   /** Classifies identifiers from the parse tree (`"from:to"` → kind). */
   symbolKinds?(tree: Tree, doc: Text): Map<string, string>;
+  /** With `rangesIn`: the `symbolKinds` entry for the identifier at `from..to`, resolved lazily. */
+  symbolKindAt?(tree: Tree, doc: Text, from: number, to: number): string | undefined;
   /** Parse-tree ranges styling what the LSP tokens do not cover; `format` is `editor.docstringFormat`. */
   syntaxRanges?(tree: Tree, doc: Text, symbols: Map<string, string>, format?: string): SemanticRange[];
   /** Fast local guesses shown while the server is pending. */
@@ -81,6 +83,8 @@ export interface LanguageSemantics {
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */
   constructDocumentation?(name: string): string | null;
+  /** Keywords that fit where a word starts at `from`, but that the language's servers don't list. */
+  missingKeywords?(state: EditorState, from: number): string[];
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
   /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */
@@ -158,6 +162,7 @@ const loaders: Record<string, keyof typeof modules> = {
   typescript: "javascript",
   typescriptreact: "javascript",
   svelte: "javascript",
+  vue: "javascript",
   json: "json",
   jsonc: "json",
   kotlin: "kotlin",

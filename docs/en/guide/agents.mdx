@@ -86,7 +86,7 @@ The task tab shows the conversation: your messages, the agent's replies, its rea
 - Messages you send are queued and delivered when the turn ends (**Queued messages**). Queued messages can be edited or removed.
 - `⌘↵` / `Ctrl+↵` sends a message right away (`⌘⇧↵` / `Ctrl+Shift+↵` when you send with `⌘↵`). For an agent that takes messages mid-turn, the button reads **Steer**: the message joins the running turn and the agent keeps going. For other agents it reads **Send now**: the current turn stops and the message is sent next. Claude Code, Codex and GitHub Copilot can be steered, and so can any ACP agent that advertises `_session/steering`.
 - To steer by default, set **Settings › Agents › General › While the agent works, sending** to **Sends it into the turn**. The shortcut then queues instead.
-- When a turn ends, Claude Code can suggest your next message: it shows in the empty message box, and **Tab** accepts it. To turn suggestions off, set `"promptSuggestionEnabled": false` in Claude Code's own settings.
+- When a turn ends, Claude Code can suggest your next message: it shows in the empty message box, and **Tab** accepts it. On a phone or tablet, tap **Use** or type a space instead. To turn suggestions off, set `"promptSuggestionEnabled": false` in Claude Code's own settings.
 - **Stop** ends the current turn.
 - Commands Claude Code runs in the background are listed above the message box. Click one to see its output as it grows; it stays readable when the command ends, until you close it.
 - `⌘F` / `Ctrl+F` finds text in the conversation.
@@ -125,7 +125,7 @@ Drag the pane's left edge to resize it. The width applies to every task and is r
 
 #### Review edits in the editor
 
-Turn on **Review edits in the editor** in **Settings › Agents › General** to read what an agent wrote in the ordinary editor and decide on it piece by piece. It is off by default, it is your own setting (a project cannot change it), and it covers every local task of a Git project. Edits are reviewed only in modes that write files without asking but still ask before commands: **Accept edits** in Claude Code and **Auto Edit** in Gemini CLI. In a mode that asks before writing, you have already approved the edit, and in a mode that approves everything there is no review. This matters after an agent's first task: new tasks then start in the mode that approves everything, so set **Settings › Agents › Permissions › New tasks start** to **Asking for approval** or pick the mode for the task. Worktree tasks are reviewed with **Show changes** as above.
+Turn on **Review edits in the editor** in **Settings › Agents › General** to read what an agent wrote in the ordinary editor and decide on it piece by piece. It is off by default, it is your own setting (a project cannot change it), and it covers every local task of a Git project. Edits are reviewed in the modes that approve everything (Claude Code's bypass permissions, Codex's Full access), which new tasks start in after an agent's first one, and in **Accept edits** in Claude Code and **Auto Edit** in Gemini CLI. The agent never waits for the review: it marks what is already written. In a mode that asks before each write there is no review, since you have already approved the edit. Worktree tasks are reviewed with **Show changes** as above.
 
 The editor highlights each pending change against the text before the agent, not against Git, shows the removed lines above it and marks the changed words. Two buttons stand under every change:
 

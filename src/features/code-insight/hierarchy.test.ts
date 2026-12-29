@@ -75,6 +75,18 @@ let typeRoot: (pos: { line: number; col: number }) => HierarchyItem | null = () 
 // The positions a hierarchy request is answered at; anything else is "no symbol".
 let servedAt = (pos: { line: number; col: number }) => pos.line === 2 && pos.col === 7;
 // Python: basedpyright and pyrefly declare no type hierarchy; the IDE's inheritance graph answers.
+const models = "/lib/langchain_core/language_models/chat_models.py";
+const library = [
+  { path: models, line: 0, col: 6, name: "BaseChatModel", bases: [] },
+  { path: models, line: 1, col: 6, name: "Alpha", bases: ["BaseChatModel"] },
+  { path: models, line: 2, col: 6, name: "Beta", bases: ["BaseChatModel"] },
+  { path: "/lib/other.py", line: 0, col: 6, name: "BaseChatModel", bases: [] },
+  { path: "/lib/other.py", line: 1, col: 6, name: "Wrong", bases: ["BaseChatModel"] },
+];
+const fileClasses = vi.fn(async (path: string) => library.filter((c) => c.path === path));
+const relatedClasses = vi.fn(async (path: string, pos: { line: number }) =>
+  library.some((c) => c.path === path && c.line === pos.line) ? library : [],
+);
 const graph = [
   { path: "/p/base.py", line: 0, col: 6, name: "Base", bases: [] },
   { path: "/p/mid.py", line: 0, col: 6, name: "Middle", bases: ["Base"] },
@@ -134,6 +146,8 @@ vi.mock("@/platform/ipc", async (orig) => {
       ...real.commands,
       docOutline: (doc: number) => docOutline(doc),
       cancelRequest,
+      navPythonFileClasses: fileClasses,
+      navPythonLibraryClasses: relatedClasses,
       lspGoto: async (_doc: number, pos: { line: number; col: number }) => definition(pos),
       lspRootedTypeHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         if (serverUnavailable) throw new real.IpcError({ kind: "unavailable", message: "no type hierarchy" });
@@ -773,6 +787,89 @@ describe("Python type hierarchy", () => {
     caret = { doc: 1, path: "/p/Orders.java", line: 4, col: 10, word: "x", view: null };
     useHierarchy.setState({ mode: "call", direction: "incoming" });
   };
+
+  const annotation = { ...pythonCaret("/p/sample.py", "BaseChatModel"), line: 2, col: 19 };
+  const modelDefinition = { path: models, range: range(0, 6, 0, 19) };
+  it.each([
+    ["declaration", pythonCaret(models, "BaseChatModel")],
+    ["imported parameter annotation", annotation],
+  ] as const)("shows only the imported class's subclasses at its %s", async (_, at) => {
+    serverUnavailable = true;
+    caret = at;
+    definition = (pos) => (pos.line === 2 && pos.col === 19 ? [modelDefinition] : []);
+    try {
+      useHierarchy.setState({ mode: "type", direction: "outgoing" });
+      await showHierarchy("type");
+      const s = useHierarchy.getState();
+      expect(s.children.get(ROOT_ID)?.map((n) => n.item.name)).toEqual(["Alpha", "Beta"]);
+      expect(s.root).toMatchObject({ path: models, line: 0, col: 6, name: "BaseChatModel" });
+    } finally {
+      definition = () => [];
+      restore();
+    }
+  });
+
+  it("does not pick the first of two same-named definitions", async () => {
+    serverUnavailable = true;
+    caret = annotation;
+    definition = () => [modelDefinition, { ...modelDefinition, path: "/lib/other.py" }];
+    try {
+      await showHierarchy("type");
+      expect(useHierarchy.getState().root?.path).toBe(annotation.path);
+      expect(useHierarchy.getState().children.has(ROOT_ID)).toBe(false);
+    } finally {
+      definition = () => [];
+      restore();
+    }
+  });
+
+  it.each([
+    ["definition", "basedpyright: textDocument/definition timed out"],
+    ["file", "command nav_python_file_classes is not available remotely"],
+  ])("falls back to the enclosing class when the optional %s lookup is unavailable", async (lookup, message) => {
+    const { IpcError } = await import("@/platform/ipc");
+    const error = new IpcError({ kind: "protocol", message });
+    serverUnavailable = true;
+    caret = { ...annotation, path: "/p/mid.py" };
+    outline = [outlineItem("Middle", "class", range(0, 0, 3, 12), [0, 6])];
+    definition = () => (lookup === "definition" ? Promise.reject(error) : [modelDefinition]);
+    if (lookup === "file") fileClasses.mockRejectedValueOnce(error);
+    try {
+      await showHierarchy("type");
+      const s = useHierarchy.getState();
+      expect(s.root?.name).toBe("Middle");
+      expect(s.children.get(ROOT_ID)?.map((n) => n.item.name)).toEqual(["Leaf"]);
+    } finally {
+      outline = OUTLINE;
+      definition = () => [];
+      restore();
+    }
+  });
+
+  it.each(["definition", "file"])("stops library queries after a reset during the %s lookup", async (lookup) => {
+    serverUnavailable = true;
+    caret = annotation;
+    fileClasses.mockClear();
+    relatedClasses.mockClear();
+    definition = () => {
+      if (lookup === "definition") resetHierarchy();
+      return [modelDefinition];
+    };
+    if (lookup === "file")
+      fileClasses.mockImplementationOnce(async () => {
+        resetHierarchy();
+        return library.filter((c) => c.path === models);
+      });
+    try {
+      await showHierarchy("type");
+      expect(useHierarchy.getState().root).toBeNull();
+      expect(fileClasses).toHaveBeenCalledTimes(lookup === "definition" ? 0 : 1);
+      expect(relatedClasses.mock.calls.map(([path]) => path)).toEqual([annotation.path]);
+    } finally {
+      definition = () => [];
+      restore();
+    }
+  });
 
   it("builds subtypes from the graph when the server answers unavailable", async () => {
     hint.mockClear();

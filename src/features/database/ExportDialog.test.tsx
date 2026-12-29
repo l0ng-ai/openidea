@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -60,6 +60,42 @@ it("creates the export on the paired host without the desktop file writer", asyn
   } finally {
     setMachineRoute(null);
   }
+});
+
+it("exports an Excel workbook to a file, with the sheet as preview", async () => {
+  const replace = vi.spyOn(commands, "fsReplaceFileBytes").mockResolvedValue({ status: "ok", data: null });
+  const text = vi.spyOn(commands, "dbExportFile");
+  const rows = Array.from({ length: 101 }, (_, i) => [String(i), i ? "x" : null]);
+  render(
+    <ExportDialog
+      data={{
+        columns: [
+          { name: "id", type: "bigint" },
+          { name: "note", type: "text" },
+        ],
+        rows,
+        table: "items",
+        driver: "postgres",
+      }}
+      source="items"
+    />,
+  );
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.csv"));
+  fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+  fireEvent.click(screen.getByRole("option", { name: "Excel" }));
+
+  expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.xlsx");
+  const preview = within(screen.getByRole("table", { name: "Export preview" }));
+  expect(preview.getAllByRole("row")).toHaveLength(102);
+  expect(preview.getByRole("columnheader", { name: "B" })).toBeInTheDocument();
+  expect(preview.getByRole("cell", { name: "note" })).toBeInTheDocument();
+  expect(screen.getByText("1 more rows")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copy to Clipboard" })).toBeDisabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Export to File" }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/home/test/items.xlsx", expect.any(String)));
+  expect(atob(replace.mock.calls[0]![1]).startsWith("PK")).toBe(true);
+  expect(text).not.toHaveBeenCalled();
 });
 
 describe("large value export", () => {

@@ -28,6 +28,8 @@ export interface IdeNotification {
   balloon: boolean;
   sticky: boolean;
   suppressGroupAction?: boolean;
+  /** The answer to a command the user ran. */
+  userInitiated?: boolean;
   group: string;
   /** Listed in the Notifications tool window (the group's "Show in tool window"). */
   logged: boolean;
@@ -127,13 +129,17 @@ export function isMuted(n: Parameters<typeof notificationSuppressionId>[0]): boo
   return [...mutedNotifications(), ...projectMutedNotifications(root)].some((m) => m.id === id);
 }
 
-/** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
+/**
+ * Errors and results of the user's own commands always show; other notifications offer Don't Show Again, which
+ * mutes this notification only (Settings › Notifications lists muted ones).
+ */
 export function canSuppress(
   n: Pick<IdeNotification, "level" | "group" | "muteId" | "key" | "suppressGroupAction"> &
-    Partial<Pick<IdeNotification, "title">>,
+    Partial<Pick<IdeNotification, "title" | "userInitiated">>,
 ): boolean {
   return (
     n.suppressGroupAction !== false &&
+    !n.userInitiated &&
     n.level !== "error" &&
     notificationPrefs(n.group).display !== "none" &&
     !isMuted(n)
@@ -303,6 +309,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     balloon,
     sticky,
     suppressGroupAction: n.suppressGroupAction,
+    userInitiated: n.userInitiated,
     group,
     logged: prefs.log,
   };

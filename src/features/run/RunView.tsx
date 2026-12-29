@@ -90,17 +90,22 @@ const TEST_SPLIT_DEFAULTS = {
 };
 
 function failed(s: RunSession): boolean {
-  return s.status === "failed" || (s.status === "finished" && s.exitCode !== 0 && !s.stopped);
+  if (s.stopped) return false;
+  return (
+    s.status === "failed" ||
+    s.startupState === "failed" ||
+    (s.status === "finished" && s.exitCode !== null && s.exitCode !== 0)
+  );
 }
 
 /**
- * Tab icon, IDEA's three states: the green execution arrow while the process is alive,
- * the red error badge for a failed exit, and once the process ended the run
- * configuration's own icon (Services keeps the same model, see services.tsx).
+ * Tab icon, IDEA's three states: the red error badge for a failed startup or exit,
+ * the green execution arrow while the process is alive, and once the process ended
+ * the run configuration's own icon (Services keeps the same model, see services.tsx).
  */
 export function sessionIcon(s: RunSession): string {
-  if (isLive(s)) return s.config.isTest ? "check" : "run";
   if (failed(s)) return "error";
+  if (isLive(s)) return s.config.isTest ? "check" : "run";
   // Ended (exit or stop): the configuration's own icon — the green arrow stays "still running".
   return configIcon(s.config);
 }
@@ -574,6 +579,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 cwd={cwd}
                 module={session.config.module}
                 container={container}
+                goPackages={!rt.pluginTests && frameworkFor(session.config) === "go"}
                 running={testsRunning}
                 name={session.config.name}
                 selected={selectedTest}
@@ -835,8 +841,11 @@ function PluginLogTailPane({
   useEffect(() => {
     if (!shown) return;
     let cancelled = false;
+    // A read slower than the interval must not start another one from the same offset.
+    let polling = false;
     const poll = async () => {
-      if (!isTauri()) return;
+      if (!isTauri() || polling) return;
+      polling = true;
       try {
         const chunk = await call(commands.pluginRunLogTail(pluginId, path, offsetRef.current, null));
         if (cancelled) return;
@@ -854,6 +863,8 @@ function PluginLogTailPane({
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        polling = false;
       }
     };
     void poll();

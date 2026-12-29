@@ -347,6 +347,11 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            if let Some(state) = window.try_state::<AppState>()
+                && let Ok(project) = state.host.project(window.label())
+            {
+                project.lsp.recheck_editor_attached_documents();
+            }
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);
@@ -373,6 +378,7 @@ pub fn run() {
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                plugin_web::forget_window(window.label());
                 state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());

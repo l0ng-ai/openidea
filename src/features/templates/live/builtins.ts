@@ -320,6 +320,20 @@ const python = group(
   ],
 );
 
+const flask = group(
+  "Flask",
+  "flask",
+  ["python"],
+  [
+    {
+      abbrev: "route",
+      description: "Flask route",
+      body: "@app.route('/$PATH$')\ndef $NAME$($ARGS$):\n\t$END$",
+      variables: [v("PATH"), v("NAME", undefined, '"index"'), v("ARGS")],
+    },
+  ],
+);
+
 const go = group(
   "Go",
   "go",
@@ -1048,6 +1062,7 @@ export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...reactComponents(true),
   ...django,
   ...python,
+  ...flask,
   ...go,
   ...zig,
   ...cFamily,

@@ -48,7 +48,11 @@ vi.mock("@/workbench/contributions", async (importOriginal) => ({
 }));
 
 const { useProject } = await import("@/platform/project");
+const { registerAction } = await import("@/platform/actions");
 const { PackagesView } = await import("./PackagesView");
+
+const reloadLibraries = vi.fn();
+let unregisterLibraries: () => void;
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 const INSTALLED = [
@@ -92,9 +96,15 @@ beforeEach(() => {
   mocks.container.mockResolvedValue(ok(null));
   mocks.index.mockResolvedValue(ok(null));
   mocks.active = null;
+  unregisterLibraries = registerAction({
+    id: "libraries.reload",
+    title: "Reload External Libraries",
+    run: reloadLibraries,
+  });
 });
 afterEach(() => {
   cleanup();
+  unregisterLibraries();
   vi.clearAllMocks();
 });
 
@@ -128,6 +138,7 @@ describe("Python Packages", () => {
     );
     // The list is read again once pip is done.
     await waitFor(() => expect(mocks.packages.mock.calls.filter((c) => c[1] === false)).toHaveLength(2));
+    await waitFor(() => expect(reloadLibraries).toHaveBeenCalledTimes(1));
   });
 
   it("installs a repository URL or a local directory, in editable mode when asked", async () => {
@@ -268,6 +279,16 @@ describe("Python Packages", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Uninstall" }));
     expect(await screen.findByText("pip failed")).toBeInTheDocument();
     await waitFor(() => expect(mocks.packages.mock.calls.filter((c) => c[1] === false)).toHaveLength(2));
+    expect(reloadLibraries).not.toHaveBeenCalled();
+  });
+
+  it("does not reload external libraries after a cancelled pip run", async () => {
+    mocks.pip.mockResolvedValue({ status: "error", error: { kind: "cancelled", message: "cancelled" } });
+    open();
+    select(await screen.findByText("requests"));
+    fireEvent.click(await screen.findByRole("button", { name: "Uninstall" }));
+    await waitFor(() => expect(mocks.packages.mock.calls.filter((c) => c[1] === false)).toHaveLength(2));
+    expect(reloadLibraries).not.toHaveBeenCalled();
   });
 
   it("lists PyPI projects whose names contain the search text", async () => {

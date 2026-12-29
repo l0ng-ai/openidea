@@ -82,7 +82,7 @@ fn sample(window: &WebviewWindow) -> Result<Option<ide_plugin::InputMethodSnapsh
     super::imp::plugin_snapshot(hwnd.0 as usize).map(Some).map_err(|e| ide_plugin::HostError::Failed(e.to_string()))
 }
 #[cfg(target_os = "macos")]
-fn focused(window: &WebviewWindow) -> bool {
+pub(super) fn focused(window: &WebviewWindow) -> bool {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     let Some(mtm) = MainThreadMarker::new() else { return false };
@@ -97,14 +97,12 @@ fn focused(window: &WebviewWindow) -> bool {
 }
 #[cfg(target_os = "macos")]
 fn sample(_: &WebviewWindow) -> Result<Option<ide_plugin::InputMethodSnapshot>, ide_plugin::HostError> {
-    Ok(macos::current().map(|(source_id, language)| ide_plugin::InputMethodSnapshot {
+    Ok(super::macos::current().map(|(source_id, language)| ide_plugin::InputMethodSnapshot {
         source_id,
         language,
         ime_open: None,
     }))
 }
-#[cfg(target_os = "macos")]
-mod macos;
 
 #[cfg(test)]
 mod tests {

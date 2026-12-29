@@ -21,7 +21,16 @@ import clsx from "clsx";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import type { VirtualElement } from "@floating-ui/react-dom";
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
-import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
+import {
+  Annotation,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Prec,
+  Transaction,
+  type SelectionRange,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCapabilities,
@@ -133,6 +142,7 @@ import {
   setCommands,
   setComposerImages,
   setReferences,
+  touchSuggestion,
 } from "./composerEditor";
 import {
   composerImageFiles,
@@ -151,6 +161,7 @@ import {
   stashComposerDraft,
   updateComposer,
   useAgents,
+  type ReferenceTarget,
   type StashedPrompt,
 } from "./store";
 import { firstEntry } from "./historyPage";
@@ -442,6 +453,7 @@ export function Composer(props: ComposerProps) {
   const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const pendingPastes = useRef(new Map<Text, SelectionRange>());
   const pendingImages = useRef(new Map<symbol, number>());
   const boxRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -501,6 +513,22 @@ export function Composer(props: ComposerProps) {
     if (view) replace(0, view.state.doc.length, value, caret);
   };
 
+  /** Fills in the suggestion. Leaves the focus alone, so a tap doesn't raise the on-screen keyboard. */
+  const acceptSuggestion = () => {
+    const view = viewRef.current;
+    if (!view || !activeSuggestion || view.state.readOnly) return;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: activeSuggestion },
+      selection: { anchor: activeSuggestion.length },
+      userEvent: "input.complete",
+    });
+  };
+  const cycleSuggestion = (delta: 1 | -1) =>
+    setSuggestionCycle({
+      key: suggestionsKey,
+      index: (suggestionIndex + delta + suggestions.length) % suggestions.length,
+    });
+
   // Late-bound handlers: the editor is created once per draft, the props change every render.
   const onKeyDownRef = useRef<(e: KeyboardEvent, view: EditorView) => boolean>(() => false);
   const pasteHistoryRef = useRef<(view: EditorView) => void>(() => {});
@@ -512,6 +540,7 @@ export function Composer(props: ComposerProps) {
     const host = hostRef.current;
     if (!host) return;
     const pending = pendingImages.current;
+    const pastes = pendingPastes.current;
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
@@ -583,6 +612,7 @@ export function Composer(props: ComposerProps) {
       disposeHover();
       disposePasteHistory();
       pending.clear();
+      pastes.clear();
       viewRef.current = null;
       view.destroy();
     };
@@ -590,6 +620,22 @@ export function Composer(props: ComposerProps) {
 
   useLayoutEffect(() => {
     let content: string | HTMLElement = tx(props.placeholder);
+    if (activeSuggestion && touch) {
+      viewRef.current?.dispatch({
+        effects: placeholderSlot.current.reconfigure(
+          touchSuggestion({
+            text: activeSuggestion,
+            useLabel: tx("Use"),
+            useHint: tx("Use suggestion"),
+            onUse: acceptSuggestion,
+            count: suggestions.length > 1 ? `${suggestionIndex + 1}/${suggestions.length}` : null,
+            nextHint: tx("Next suggestion"),
+            onNext: () => cycleSuggestion(1),
+          }),
+        ),
+      });
+      return;
+    }
     if (activeSuggestion) {
       const wrap = document.createElement("span");
       wrap.className = styles.ghostWrap ?? "";
@@ -610,7 +656,8 @@ export function Composer(props: ComposerProps) {
     viewRef.current?.dispatch({
       effects: placeholderSlot.current.reconfigure(placeholderText(content)),
     });
-  }, [props.placeholder, activeSuggestion, suggestions.length, suggestionIndex, tx, id]);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the callbacks only read what is listed
+  }, [props.placeholder, activeSuggestion, suggestionsKey, suggestionIndex, touch, tx, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.dispatch({
@@ -662,6 +709,13 @@ export function Composer(props: ComposerProps) {
   const onUpdate = (u: ViewUpdate) => {
     if (u.docChanged) {
       for (const [read, at] of pendingImages.current) pendingImages.current.set(read, u.changes.mapPos(at, -1));
+      const pastes = pendingPastes.current;
+      for (const [doc, range] of pastes) {
+        u.changes.iterChangedRanges((from, to) => {
+          if (from < range.to && to > range.from) pastes.delete(doc);
+        });
+        if (pastes.has(doc)) pastes.set(doc, range.map(u.changes));
+      }
       // The third backtick auto-creates a code block once it is in the document, also when an
       // input method committed it: a keydown trigger would race the open composition.
       const change =
@@ -1428,6 +1482,55 @@ export function Composer(props: ComposerProps) {
     stageFiles(others);
   };
 
+  /** Paste immediately. Only an untouched range can turn into references when the lookup finishes. */
+  const pasteWithReferences = async (
+    view: EditorView,
+    from: number,
+    to: number,
+    text: string,
+    mode: "replace" | "append",
+    resolve: () => Promise<(FileRef & ReferenceTarget)[]>,
+  ) => {
+    if (viewRef.current !== view || view.state.readOnly) return;
+    const insert = view.state.toText(text);
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      annotations: isolateHistory.of("full"),
+      userEvent: "input.paste",
+      scrollIntoView: true,
+    });
+    const doc = view.state.doc;
+    const end = from + insert.length;
+    const pending = pendingPastes.current;
+    // References after a block only need its end to stay.
+    pending.set(doc, EditorSelection.range(mode === "append" ? end - 1 : from, end));
+    const refs = await resolve().catch(() => []);
+    const range = pending.get(doc);
+    pending.delete(doc);
+    if (!range || !refs.length || viewRef.current !== view || view.state.readOnly) return;
+
+    const files = new Map(composerDraft(id).files.map((file) => [file.path, file]));
+    for (const { path, rel } of refs) if (!files.has(path)) files.set(path, { path, rel });
+    updateComposer(id, { files: [...files.values()] });
+
+    const start = mode === "append" ? range.to : range.from;
+    const before = view.state.sliceDoc(Math.max(0, start - 1), start);
+    const after = view.state.sliceDoc(range.to, range.to + 1);
+    const { empty, head } = view.state.selection.main;
+    const moveCaret = empty && head > range.from && head <= range.to;
+    const glue = before && !/\s/.test(before) ? " " : "";
+    const space = !moveCaret && /\s/.test(after) ? "" : " ";
+    const mentions = glue + refs.map((r) => mentionOf(r.rel, r.lines)).join(" ") + space;
+    view.dispatch({
+      changes: { from: start, to: range.to, insert: mentions },
+      ...(moveCaret && { selection: { anchor: start + mentions.length } }),
+      // One undo removes the paste with its references. Time 0 joins them past the isolation above.
+      annotations:
+        view.state.doc === doc ? [Transaction.time.of(0), isolateHistory.of("after")] : isolateHistory.of("full"),
+    });
+  };
+
   /**
    * Pasted paths of project files or folders (one per line, with `:10-20` lines, quoted or
    * `file://`) go in as references when they all exist; anything else is pasted as text.
@@ -1438,23 +1541,14 @@ export function Composer(props: ComposerProps) {
     // A mention ends at whitespace: a path with a space stays text.
     if (!found || found.some(({ ref }) => !ref || ref.rel === "." || /\s/.test(ref.rel))) return false;
     const { from, to } = view.state.selection.main;
-    void Promise.all(
-      found.map(async ({ lines, ref }) => {
-        const { path, rel } = ref!;
-        const kind = await call(commands.fsEntryKind(path));
-        const dir = kind === "dir";
-        return { path, rel: dir ? `${rel}/` : rel, lines: dir ? undefined : lines };
-      }),
-    ).then(
-      (refs) => {
-        const known = new Set(composerDraft(id).files.map((f) => f.path));
-        const added = refs.filter((r) => !known.has(r.path)).map(({ path, rel }) => ({ path, rel }) satisfies FileRef);
-        updateComposer(id, { files: [...composerDraft(id).files, ...added] });
-        const before = view.state.sliceDoc(Math.max(0, from - 1), from);
-        const glue = before && !/\s/.test(before) ? " " : "";
-        replace(from, to, `${glue}${refs.map((r) => mentionOf(r.rel, r.lines)).join(" ")} `);
-      },
-      () => replace(from, to, pasted),
+    void pasteWithReferences(view, from, to, pasted, "replace", () =>
+      Promise.all(
+        found.map(async ({ lines, ref }) => {
+          const { path, rel } = ref!;
+          const dir = (await call(commands.fsEntryKind(path))) === "dir";
+          return { path, rel: dir ? `${rel}/` : rel, lines: dir ? undefined : lines };
+        }),
+      ),
     );
     return true;
   };
@@ -1475,7 +1569,7 @@ export function Composer(props: ComposerProps) {
     }
     const link = blobLink(url);
     if (!link) return false;
-    void (async () => {
+    void pasteWithReferences(view, from, to, url, "replace", async () => {
       const remotes = await call(commands.vcsRemotes(root)).catch(() => []);
       if (
         !isRemoteOf(
@@ -1483,7 +1577,7 @@ export function Composer(props: ComposerProps) {
           link,
         )
       )
-        return null;
+        return [];
       // The ref may hold `/`: each split is tried, the shortest ref first.
       const found = await Promise.all(
         blobPathCandidates(link).map(async (rel) => {
@@ -1494,45 +1588,24 @@ export function Composer(props: ComposerProps) {
           return kind === "file" ? { ...ref, lines: link.lines } : null;
         }),
       );
-      return found.find((f) => f !== null) ?? null;
-    })().then(
-      (found) => {
-        if (!found) {
-          replace(from, to, url);
-          return;
-        }
-        const known = new Set(composerDraft(id).files.map((f) => f.path));
-        if (!known.has(found.path))
-          updateComposer(id, { files: [...composerDraft(id).files, { path: found.path, rel: found.rel }] });
-        const before = view.state.sliceDoc(Math.max(0, from - 1), from);
-        const glue = before && !/\s/.test(before) ? " " : "";
-        replace(from, to, `${glue}${mentionOf(found.rel, found.lines)} `);
-      },
-      () => replace(from, to, url),
-    );
+      const ref = found.find((f) => f !== null);
+      return ref ? [ref] : [];
+    });
     return true;
   };
 
-  /** The project files `text` names at a line, as `@rel:line` (existing files only). */
-  const projectPlaces = async (text: string): Promise<string[]> => {
+  /** The existing project files and line numbers mentioned in `text`. */
+  const projectPlaces = async (text: string) => {
     const found = await Promise.all(
       placesInText(text).map(async ({ path, line }) => {
         const absolute = /^(\/|[A-Za-z]:[\\/])/.test(path);
         const ref = refOf(absolute ? path : resolveTyped(root, path.replace(/^\.\//, "")));
         if (!ref || ref.rel === "." || /\s/.test(ref.rel)) return null;
         const kind = await call(commands.fsEntryKind(ref.path)).catch(() => null);
-        return kind === "file" ? { ...ref, line } : null;
+        return kind === "file" ? { ...ref, lines: { from: line, to: line } } : null;
       }),
     );
-    const refs = found.filter((r) => r !== null);
-    if (refs.length) {
-      const known = new Set(composerDraft(id).files.map((f) => f.rel));
-      const added = [...new Map(refs.map(({ path, rel }) => [rel, { path, rel }])).values()].filter(
-        (ref) => !known.has(ref.rel),
-      ) satisfies FileRef[];
-      updateComposer(id, { files: [...composerDraft(id).files, ...added] });
-    }
-    return refs.map((r) => mentionOf(r.rel, { from: r.line, to: r.line }));
+    return found.filter((r) => r !== null);
   };
 
   /**
@@ -1545,15 +1618,7 @@ export function Composer(props: ComposerProps) {
     const from = lineStart + view.state.sliceDoc(lineStart, start).replace(/[ \t]+$/, "").length;
     const before = view.state.sliceDoc(Math.max(0, from - 1), from);
     const insert = `${before && before !== "\n" ? "\n" : ""}${fenced(text, info)}\n`;
-    replace(from, to, insert);
-    const end = from + insert.length;
-    const doc = view.state.doc;
-    void projectPlaces(text).then((mentions) => {
-      if (!mentions.length) return;
-      // Right after the block, unless the text changed meanwhile: then at the end.
-      const at = view.state.doc === doc ? end : view.state.doc.length;
-      replace(at, at, `${mentions.join(" ")} `);
-    });
+    void pasteWithReferences(view, from, to, insert, "append", () => projectPlaces(text));
   };
 
   /** A stack trace, or text too long to read in the box, goes in as a block. */
@@ -2000,7 +2065,7 @@ export function Composer(props: ComposerProps) {
       !e.ctrlKey &&
       !e.altKey
     ) {
-      setText(activeSuggestion, activeSuggestion.length);
+      acceptSuggestion();
       return handled();
     }
     const isNextSuggestion = e.key === "]" || e.code === "BracketRight";
@@ -2014,9 +2079,7 @@ export function Composer(props: ComposerProps) {
       !e.ctrlKey &&
       (isNextSuggestion || isPrevSuggestion)
     ) {
-      const delta = isNextSuggestion ? 1 : -1;
-      const nextIndex = (suggestionIndex + delta + suggestions.length) % suggestions.length;
-      setSuggestionCycle({ key: suggestionsKey, index: nextIndex });
+      cycleSuggestion(isNextSuggestion ? 1 : -1);
       return handled();
     }
     // Inside a fenced code block or list item, Tab / Shift+Tab indents instead of cycling mode.

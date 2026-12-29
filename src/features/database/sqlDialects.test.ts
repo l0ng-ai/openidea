@@ -1,4 +1,4 @@
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { StandardSQL } from "@codemirror/lang-sql";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -17,7 +17,8 @@ const postgres = "DO $block$\nBEGIN\n  RAISE NOTICE 'ok'::text;\nEND;\n$block$;"
 const ctx = (path: string): EditorDocContext => ({ doc: 1, path, language: "sql", uiMode: "SQL", readOnly: false });
 const strings = (state: EditorState) => {
   const tokens: string[] = [];
-  syntaxTree(state).iterate({
+  // Creating a state parses for 20 ms only, which a busy machine can use up.
+  ensureSyntaxTree(state, state.doc.length, 10_000)!.iterate({
     enter(node) {
       if (node.name === "String") tokens.push(state.sliceDoc(node.from, node.to));
     },

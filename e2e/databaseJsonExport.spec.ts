@@ -9,6 +9,7 @@ async function seedResult(page: Page) {
   await page.evaluate(async () => {
     window.__ipc.handlers.clipboard_write_text = () => null;
     window.__ipc.handlers.db_export_file = () => null;
+    window.__ipc.handlers.fs_replace_file_bytes = () => null;
     window.__ipc.handlers["plugin:path|resolve_directory"] = () => "/tmp";
     const storePath = "/src/features/database/store.ts";
     const contributionsPath = "/src/workbench/contributions.ts";
@@ -88,4 +89,29 @@ test("Export Data preserves exact preview and exported file values", async ({ wo
   await dialog.getByRole("button", { name: "Export to File", exact: true }).click();
   await expect.poll(() => ipcCalls(page, "db_export_file")).toHaveLength(1);
   expect((await ipcCalls(page, "db_export_file"))[0]).toEqual({ path: "/tmp/exact-numbers.json", text: expected });
+});
+
+test("Export Data writes an Excel workbook that keeps long numbers as text", async ({ workbench: page }) => {
+  await seedResult(page);
+  await page.getByRole("button", { name: "Export Data", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Export Data…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Export Data", exact: true });
+  await dialog.getByRole("button", { name: "Extractor", exact: true }).click();
+  await page.getByRole("option", { name: "Excel", exact: true }).click();
+
+  const preview = dialog.getByRole("table", { name: "Export preview", exact: true });
+  await expect(preview.getByRole("columnheader")).toHaveText(["A", "B", "C", "D"]);
+  await expect(preview.getByRole("cell", { name: "9223372036854775807", exact: true })).toHaveAttribute(
+    "data-kind",
+    "text",
+  );
+  await expect(dialog.getByRole("button", { name: "Copy to Clipboard", exact: true })).toBeDisabled();
+
+  await dialog.getByRole("textbox", { name: "Output file", exact: true }).fill("/tmp/exact-numbers.xlsx");
+  await dialog.getByRole("button", { name: "Export to File", exact: true }).click();
+  await expect.poll(() => ipcCalls(page, "fs_replace_file_bytes")).toHaveLength(1);
+  const file = (await ipcCalls(page, "fs_replace_file_bytes"))[0]!;
+  expect(file.path).toBe("/tmp/exact-numbers.xlsx");
+  expect(atob(file.data as string).startsWith("PK")).toBe(true);
+  await expect(dialog).toHaveCount(0);
 });

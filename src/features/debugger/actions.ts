@@ -904,6 +904,7 @@ export function registerDebugActions(): () => void {
             "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
               ? (arg.onStructuralChange as () => Promise<void>)
               : undefined,
+          updated: "updated" in arg && (arg.updated === "notify" || arg.updated === "silent") ? arg.updated : undefined,
         });
       },
     },
@@ -1101,7 +1102,7 @@ export function registerDebugActions(): () => void {
       id: "debug.rerun",
       title: "Rerun",
       category: "Debug",
-      icon: "rerun",
+      icon: "restart-debug",
       when: "debugCanRerun",
       // ⌘R / Ctrl+F5 rerun only in the Debug tool window (⌘R is Replace in the editor).
       keyWhen: "activeToolWindow == 'debug'",

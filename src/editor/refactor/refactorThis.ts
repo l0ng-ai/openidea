@@ -41,12 +41,12 @@ import {
   applyIntroduceAction,
   chooseExpressionFirst,
   chooseOccurrences,
-  consumePostfixIntroduce,
   introducesName,
 } from "./serverIntroduce";
 import { safeDelete } from "./safeDelete";
 import { canInvertBoolean, invertBoolean } from "./invertBoolean";
 import { canInlinePythonVariable, pythonInlineFallback } from "./pythonInline";
+import { consumePostfixIntroduce } from "./postfixIntroduce";
 import { canIntroducePythonField } from "./pythonField";
 import { startHierarchyRefactoring } from "./hierarchy";
 import { SIGNATURE_LANGUAGES, startChangeSignature } from "./signature";

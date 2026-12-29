@@ -1,6 +1,5 @@
 {
   "Newer dependency version available": "Version plus récente de la dépendance disponible",
-  "Reports newer crate versions that Cargo.toml requirements do not already allow.": "Signale les versions de crate plus récentes que les contraintes de Cargo.toml n'autorisent pas encore.",
   "Update to {latest}": "Mettre à jour vers {latest}",
   "A newer version is available: {latest}": "Une version plus récente est disponible : {latest}",
   "Kotlin bridge requires a Maven build root": "Le pont Kotlin nécessite une racine de build Maven",
@@ -3055,7 +3054,6 @@
   "docker.io, ghcr.io, registry.example.com:5000": "docker.io, ghcr.io, registry.example.com:5000",
   "Unchanged": "Inchangé",
   "Password or access token": "Mot de passe ou jeton d'accès",
-  "Images from this registry are pulled with these credentials.": "Les images de ce registre sont récupérées avec ces identifiants.",
   "not running": "non démarré",
   "Remove Docker Connection": "Supprimer la connexion Docker",
   "Remove Docker Registry": "Supprimer le registre Docker",

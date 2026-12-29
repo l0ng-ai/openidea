@@ -23,6 +23,7 @@ pub mod go_fix;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;
+mod partial;
 mod pending;
 pub mod platform;
 #[cfg(any(windows, test))]
@@ -54,9 +55,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use moved_venv::drop_moved_venvs;
 pub use replace::recover_interrupted_installs;
@@ -192,6 +193,9 @@ fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
 /// The lock shared by every tool in the npm prefix, `<tools>/node_modules`.
 const NPM_LOCK: &str = "npm";
 
+/// How many `npm view` runs an update check has going at once: each is a Node process.
+const NPM_LOOKUPS: usize = 4;
+
 /// The methods that install into a folder of their own, `<tools>/<name>`.
 fn owns_folder(method: Method) -> bool {
     matches!(
@@ -243,7 +247,10 @@ pub fn extend_process_path(app_data: &Path) {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let extended = path_with_tools(app_data, &ide_core::process::with_user_path(&current));
     #[cfg(windows)]
-    let extended = ide_core::process::deduplicate_path(&extended);
+    let extended = {
+        ide_core::process::register_managed_bins(tools_bin_dirs(app_data));
+        ide_core::process::deduplicate_path(&extended)
+    };
     if extended != current {
         // SAFETY: documented to run at startup before any other thread reads the environment.
         unsafe { std::env::set_var("PATH", extended) };
@@ -594,6 +601,8 @@ pub struct Tools {
     runtime_commands: BTreeMap<String, PathBuf>,
     runtime_env: BTreeMap<String, String>,
     version_timeout: Duration,
+    /// How long one `npm view` of an update check may take.
+    npm_view_timeout: Duration,
     /// The project the tools are used for: tools that install into "the active runtime" (gems) run here,
     /// so a version manager picks the project's Ruby.
     work_dir: Option<PathBuf>,
@@ -627,6 +636,7 @@ impl Tools {
             runtime_commands: BTreeMap::new(),
             runtime_env: BTreeMap::new(),
             version_timeout: Duration::from_secs(4),
+            npm_view_timeout: Duration::from_secs(60),
             work_dir: None,
             vue_version: None,
             downloads: ToolDownloadSettings::default(),
@@ -1944,8 +1954,28 @@ impl Tools {
         cancel: &CancellationToken,
         emit: Emit,
     ) -> IdeResult<()> {
-        let archive = fetch_verified(&self.downloads, http, dl, staging, cancel, emit)?;
+        let archive = self.fetch_archive(http, dl, staging, cancel, emit)?;
         self.unpack_release(spec, dl, &archive, locate, staging, cancel, emit)
+    }
+
+    /// [`fetch_verified`], continuing a download of the same file that the network cut off.
+    fn fetch_archive(
+        &self,
+        http: &Http,
+        dl: &sources::Download,
+        staging: &Path,
+        cancel: &CancellationToken,
+        emit: Emit,
+    ) -> IdeResult<PathBuf> {
+        let partials = partial::dir(&self.root);
+        let result = fetch_continuing(Some(&partials), &self.downloads, http, dl, staging, cancel, emit);
+        // Done or cancelled: whatever its other sources left is of no more use.
+        if result.as_ref().err().is_none_or(|e| e.kind == ErrorKind::Cancelled) {
+            for source in mirror::candidates(&dl.url, &self.downloads) {
+                partial::forget(&partials, &source.url);
+            }
+        }
+        result
     }
 
     /// Puts the release `archive` (downloaded into `staging`) in place of the installed tool.
@@ -2034,11 +2064,32 @@ impl Tools {
                 Some((spec, method, self.installed_version(spec, method)?))
             })
             .collect();
+        let started = Instant::now();
+        let npm_slots = [const { Mutex::new(()) }; NPM_LOOKUPS];
+        let (npm_turn, npm_answered) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let latest_version = |method: Method| {
+            let tools = self.for_method(method);
+            if !matches!(method, Method::Npm { .. }) {
+                return tools.latest_version(method, cancel);
+            }
+            let _slot = npm_slots[npm_turn.fetch_add(1, Ordering::Relaxed) % NPM_LOOKUPS].lock();
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            // Offline, every lookup runs into the timeout: the ones still waiting would add it up.
+            if !npm_answered.load(Ordering::Relaxed) && started.elapsed() >= self.npm_view_timeout {
+                return Err(IdeError::unavailable("npm answered no lookup in time"));
+            }
+            let latest = tools.latest_version(method, cancel);
+            npm_answered.fetch_or(latest.is_ok(), Ordering::Relaxed);
+            latest
+        };
+        let latest_version = &latest_version;
         let lookups: Vec<IdeResult<Option<ToolUpdate>>> = std::thread::scope(|scope| {
             let lookups: Vec<_> = installed
                 .iter()
                 .map(|(spec, method, current)| {
-                    scope.spawn(move || match self.for_method(*method).latest_version(*method, cancel) {
+                    scope.spawn(move || match latest_version(*method) {
                         Ok(Some(latest)) if ide_core::updates::is_newer(&latest, current) => {
                             Ok(Some(ToolUpdate { name: spec.name.into(), current: current.clone(), latest }))
                         }
@@ -2091,7 +2142,7 @@ impl Tools {
                 let view = |extra: &[String]| {
                     let mut c = self.command(&manager);
                     c.args(["view", packages[0], "version"]).args(extra).current_dir(&self.root);
-                    run_quiet(c, Duration::from_secs(60))
+                    run_quiet(c, self.npm_view_timeout)
                 };
                 // The registry the user's npm configuration names (a mirror, a proxy). A cold npm
                 // on a slow registry takes several seconds per package, more when run side by side.
@@ -2241,9 +2292,25 @@ pub fn fetch_verified(
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<PathBuf> {
+    fetch_continuing(None, downloads, http, dl, staging, cancel, emit)
+}
+
+/// [`fetch_verified`], keeping in `partials` what each source delivered before the network failed
+/// and continuing from it the next time. Only with a published SHA-256: nothing else tells whether
+/// the two parts belong together.
+fn fetch_continuing(
+    partials: Option<&Path>,
+    downloads: &ToolDownloadSettings,
+    http: &Http,
+    dl: &sources::Download,
+    staging: &Path,
+    cancel: &CancellationToken,
+    emit: Emit,
+) -> IdeResult<PathBuf> {
     let archive = staging.join("download");
     let candidates = mirror::candidates(&dl.url, downloads);
     let expected = expected_sha256(http, dl, cancel)?;
+    let partials = partials.filter(|_| expected.is_some());
     let mut failures: Vec<String> = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if cancel.is_cancelled() {
@@ -2260,7 +2327,18 @@ pub fn fetch_verified(
                 text: format!("Trying {} ({} of {})…", candidate.describe(), index + 1, candidates.len()),
             });
         }
-        let attempt = http.download(&candidate.url, &archive, dl.size, cancel, emit);
+        let continued = partials.is_some_and(|dir| partial::take(dir, &candidate.url, &archive));
+        let mut attempt = http.download(&candidate.url, &archive, dl.size, cancel, emit);
+        // The kept part was damaged, or the file behind the URL changed: once more, from zero.
+        if continued && attempt.is_ok() && Some(sources::sha256_file(&archive)?) != expected {
+            attempt = http.download(&candidate.url, &archive, dl.size, cancel, emit);
+        }
+        if let Some(dir) = partials
+            && attempt.is_err()
+            && !cancel.is_cancelled()
+        {
+            partial::keep(dir, &candidate.url, &archive);
+        }
         if let Some(mirror) = &candidate.mirror
             && attempt.as_ref().err().is_none_or(|e| e.kind != ErrorKind::Cancelled)
         {

@@ -315,11 +315,33 @@ export function watchServiceRunningCount(): () => void {
 
 const busy = (s: RunSession) => isLive(s);
 
+function isRunFailed(s: RunSession | undefined): boolean {
+  if (!s || s.stopped) return false;
+  return (
+    s.status === "failed" ||
+    s.startupState === "failed" ||
+    (s.status === "finished" && s.exitCode !== null && s.exitCode !== 0)
+  );
+}
+
+function isDebugFailed(d: DebugServiceSession | undefined): boolean {
+  if (!d || d.stopped) return false;
+  return d.startupState === "failed" || (d.status === "terminated" && d.exitCode != null && d.exitCode !== 0);
+}
+
+function latestDebug(s: ServiceSession | undefined): DebugServiceSession | undefined {
+  return s?.debug.slice().sort((a, b) => b.startedAt - a.startedAt || b.id - a.id)[0];
+}
+
+function failedDetail(exitCode: number | null | undefined): string {
+  return exitCode == null || exitCode === 0 ? "Failed" : `Failed (exit ${exitCode})`;
+}
+
 export function sessionStatus(s: RunSession | undefined): string | undefined {
   if (!s) return undefined;
-  if (busy(s)) return s.status === "starting" ? "Starting" : "Running";
-  if (s.stopped) return "Stopped";
-  if (s.status === "failed") return s.exitCode === null ? "Failed" : `Failed (exit ${s.exitCode})`;
+  if (s.stopped && !busy(s)) return "Stopped";
+  if (isRunFailed(s)) return failedDetail(s.exitCode);
+  if (busy(s)) return s.status === "starting" || s.startupState === "starting" ? "Starting" : "Running";
   return "Finished";
 }
 
@@ -329,7 +351,9 @@ function portDetail(config: RunConfig, port: number, path?: string): string {
 
 /** A node's grey text: the HTTP address of a running web application, else the state. */
 export function sessionDetail(s: RunSession | undefined): string | undefined {
-  return s && busy(s) && s.httpPort ? portDetail(s.config, s.httpPort, s.httpPath) : sessionStatus(s);
+  return s && busy(s) && !isRunFailed(s) && s.httpPort
+    ? portDetail(s.config, s.httpPort, s.httpPath)
+    : sessionStatus(s);
 }
 
 function executionDetail(s: ServiceSession | undefined): string | undefined {
@@ -340,11 +364,43 @@ function executionDetail(s: ServiceSession | undefined): string | undefined {
     // The app's HTTP port: a Run owns the console for an attached debugger, a direct
     // debug launch announces it on the debug session's own console (#1718).
     const run = s.run && busy(s.run) ? s.run : undefined;
+    if (isDebugFailed(debug) || isRunFailed(run)) return failedDetail(debug.exitCode ?? run?.exitCode);
     const web = run?.httpPort ? run : debug;
     if (web.httpPort) return portDetail(s.config, web.httpPort, web.httpPath);
-    return debug.status === "starting" ? "Starting" : "Debugging";
+    if (debug.status === "starting" || debug.startupState === "starting" || run?.startupState === "starting") {
+      return "Starting";
+    }
+    return "Debugging";
   }
-  return s.run ? sessionDetail(s.run) : "Finished";
+  if (s.run) return sessionDetail(s.run);
+  const last = latestDebug(s);
+  if (last?.stopped) return "Stopped";
+  if (isDebugFailed(last)) return failedDetail(last?.exitCode);
+  return "Finished";
+}
+
+function serviceFailed(s: ServiceSession | undefined): boolean {
+  if (!s) return false;
+  const debug = serviceDebugger(s);
+  if (debug) {
+    if (debug.status === "paused") return false;
+    return isDebugFailed(debug) || isRunFailed(s.run && busy(s.run) ? s.run : undefined);
+  }
+  if (s.run) return isRunFailed(s.run);
+  return isDebugFailed(latestDebug(s));
+}
+
+function serviceLoading(s: ServiceSession | undefined): boolean {
+  if (!s || !liveServiceSession(s) || serviceFailed(s)) return false;
+  const debug = serviceDebugger(s);
+  if (debug) {
+    if (debug.status === "paused") return false;
+    const run = s.run && busy(s.run) ? s.run : undefined;
+    if (run?.httpPort || debug.httpPort) return false;
+    return debug.status === "starting" || debug.startupState === "starting" || run?.startupState === "starting";
+  }
+  if (!s.run || s.run.httpPort) return false;
+  return s.run.status === "starting" || s.run.startupState === "starting";
 }
 
 /**
@@ -392,10 +448,14 @@ export function runServiceItems(
     const labels = configLabels(visible);
     const item = (c: RunConfig): ServiceTreeItem => {
       const s = latest.get(c.id);
+      const failed = serviceFailed(s);
+      const loading = serviceLoading(s);
+      const icon = failed ? "error" : serviceDebugger(s) ? "debug" : s && liveServiceSession(s) ? "run" : configIcon(c);
       return {
         key: CONFIG_PREFIX + c.id,
         label: labels.get(c.id) ?? c.name,
-        icon: serviceDebugger(s) ? "debug" : s && liveServiceSession(s) ? "run" : configIcon(c),
+        icon,
+        ...(loading ? { loading: true } : {}),
         detail: executionDetail(s),
         dim: !s || !liveServiceSession(s),
       };
@@ -706,7 +766,7 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
     {
       id: "run",
       title: live ? "Rerun" : "Run",
-      icon: live ? "rerun" : "run",
+      icon: !live ? "run" : debugging ? "restart-debug" : "rerun",
       shortcut: shortcutLabel(live ? "run.rerun" : "run.run"),
       disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
       run: () => run(r),
@@ -843,7 +903,7 @@ function rowActions(item: ServiceTreeItem): ServiceItemAction[] {
       {
         id: "run",
         title: "Rerun",
-        icon: "rerun",
+        icon: debugging ? "restart-debug" : "rerun",
         shortcut: shortcutLabel("run.rerun"),
         disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
         run: () => run(r),

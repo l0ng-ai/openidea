@@ -436,14 +436,21 @@ export function changedLines(before: Text, after: Text): Array<{ from: number; t
  * asked again for the document as the previous one left it (VS Code's codeActionsOnSave):
  * vtsls and ESLint both answer `source.fixAll` for a TypeScript file.
  */
-export async function applyKindSilently(target: EditorView | DocumentAttachment, kind: string): Promise<boolean> {
+export async function applyKindSilently(
+  target: EditorView | DocumentAttachment,
+  kind: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
   const doc = "context" in target ? target.context() : docOf(target);
   if (!doc || doc.readOnly) return false;
   const text = () => ("context" in target ? target.contents() : target.state.doc);
   const fetch = async () => {
+    if (signal?.aborted) return [];
     if (!("context" in target)) return fetchActions(target, [kind], true);
     if (target.readOnly) return [];
     await target.synced();
+    if (signal?.aborted) return [];
     const content = target.contents();
     const range = offsetsToRange(content, 0, content.length);
     return lspRequest(() => commands.lspCodeActions(doc.doc, range, [kind]));
@@ -464,6 +471,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
     console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
     return false;
   }
+  if (signal?.aborted) return false;
   const first = pick(actions);
   if (!first) return false;
   const servers = kind.startsWith("source.fixAll")
@@ -471,6 +479,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
     : [first.server];
   let applied = false;
   for (const [i, server] of servers.entries()) {
+    if (signal?.aborted) break;
     let action: CodeAction | undefined = first;
     if (i > 0) {
       // The previous server's edit changed the document: this one's answer must be fresh.
@@ -481,8 +490,10 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
         console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
         continue;
       }
+      if (signal?.aborted) break;
       if (!action) continue;
     }
+    if (signal?.aborted) break;
     const before = text();
     // A resolved plugin action (server 0) can carry a file to show in its data.
     // Apply its edit in the background while leaving navigation where it is.
@@ -496,7 +507,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
       continue;
     }
     applied = true;
-    for (let i = 0; i < 25 && text() === before; i++) {
+    for (let j = 0; j < 25 && text() === before && !signal?.aborted; j++) {
       // oxlint-disable-next-line no-await-in-loop -- polls for this server's edit before moving to the next server
       await new Promise((r) => setTimeout(r, 20));
     }

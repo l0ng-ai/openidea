@@ -534,7 +534,8 @@ export async function initWebRuntime(): Promise<boolean> {
           settled = true;
           if (initialTimer !== null) window.clearTimeout(initialTimer);
           rejectInitial(new Error(`Could not connect to OpenIDEA server at ${wsUrl}`));
-          return;
+          // Only the first connection gives up: a later one that closes before "ready" is retried.
+          if (isInitial) return;
         }
         useWebConnection.setState({ status: "reconnecting" });
         const delay = Math.min(5_000, 500 * 2 ** reconnectAttempt);

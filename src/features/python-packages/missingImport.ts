@@ -15,6 +15,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import type { EditorDiagnostic } from "@/editor/lsp/diagnostics";
+import { executeAction, getAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { dirname, useProject } from "@/platform/project";
@@ -205,14 +206,25 @@ export function packageFor(module: string): string | null {
 }
 
 /**
- * Whether the top-level package of `module` is the project's own: next to the file, at the project
- * root or in its `src/`.
+ * Whether the top-level package of `module` is the project's own: in the project, one of its
+ * content roots or an attached dependency project, or — where navigation roots don't reach —
+ * next to the file or in the project's `src/`.
  */
-async function isProjectModule(module: string, dir: string, root: string): Promise<boolean> {
+async function isProjectModule(module: string, path: string, root: string): Promise<boolean> {
   const top = module.split(".")[0]!;
-  const folders = [...new Set([dir, root, `${root}/src`])];
-  const paths = folders.flatMap((f) => [`${f}/${top}`, `${f}/${top}.py`, `${f}/${top}.pyi`]);
-  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  if (await call(commands.navResolveModule(top, path)).catch(() => null)) return true;
+  const dir = dirname(path);
+  const src = `${root}/src`;
+  // `navResolveModule` covers `.py`, `.pyi`, `__init__.py` and `__init__.pyi` in the navigation
+  // roots but not namespace folders, and navigation roots don't include the file's folder or a
+  // `src/` layout.
+  const candidates: string[] = [];
+  const files = (folder: string) => [`${folder}/${top}.py`, `${folder}/${top}`, `${folder}/${top}.pyi`];
+  if (dir !== root) candidates.push(...files(dir));
+  candidates.push(`${root}/${top}`);
+  if (src !== dir) candidates.push(...files(src));
+  // One round of checks, as the navigation lookup was: they are only for layouts it doesn't search.
+  const kinds = await Promise.all(candidates.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
   return kinds.some(Boolean);
 }
 
@@ -261,6 +273,7 @@ export async function installMissingPackage(path: string, pkg: string): Promise<
         upsertTask({ id, title, message: null, fraction: 1, done: true });
       }
     });
+    if (getAction("libraries.reload")) void executeAction("libraries.reload");
     notifications().notify({ level: "info", title: tx`Package ${pkg} installed` });
   } catch (e) {
     if (!isCancelled(e))
@@ -289,21 +302,41 @@ function fixes(doc: EditorDocContext) {
   };
 }
 
+/** How long a module check is reused before newly created files or roots are looked at again. */
+const MODULE_CHECK_TTL_MS = 3_000;
+
 /** Finds which unresolved imports name an installable package each time the diagnostics change. */
 const checker = (doc: EditorDocContext) =>
   ViewPlugin.fromClass(
     class {
       private seq = 0;
+      private root: string | undefined;
+      /** By project root, document and top-level module, the in-flight or settled check. */
+      private readonly modules = new Map<string, { at: number; result: Promise<boolean> }>();
       constructor(private readonly view: EditorView) {}
       destroy() {
         this.seq++;
+        this.modules.clear();
       }
       update(u: ViewUpdate) {
         if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setDiagnosticsEffect)))) void this.check();
       }
+      private projectModule(module: string, root: string): Promise<boolean> {
+        const key = `${root}\0${doc.path}\0${module}`;
+        const now = Date.now();
+        const cached = this.modules.get(key);
+        if (cached && now - cached.at < MODULE_CHECK_TTL_MS) return cached.result;
+        const result = isProjectModule(module, doc.path, root);
+        this.modules.set(key, { at: now, result });
+        return result;
+      }
       private async check() {
         const seq = ++this.seq;
         const root = useProject.getState().project?.root;
+        if (root !== this.root) {
+          this.root = root;
+          this.modules.clear();
+        }
         // A run target's interpreter (Docker, WSL) is the image's: the IDE doesn't install into it.
         const interpreter = useProject.getState().settings?.languages?.python?.interpreter ?? "";
         const modules = [...new Set(missingImports(this.view).map((m) => m.module))];
@@ -312,7 +345,7 @@ const checker = (doc: EditorDocContext) =>
           await Promise.all(
             modules.map(async (module) => {
               const pkg = packageFor(module);
-              if (pkg && !(await isProjectModule(module, dirname(doc.path), root))) installable.set(module, pkg);
+              if (pkg && !(await this.projectModule(module, root))) installable.set(module, pkg);
             }),
           );
         }

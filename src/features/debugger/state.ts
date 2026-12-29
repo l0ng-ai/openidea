@@ -3,6 +3,7 @@
  * (threads, frames, locals) after each stop.
  */
 import { tx } from "@/platform/i18n";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { executeAction, getAction } from "@/platform/actions";
@@ -40,7 +41,7 @@ import {
   useDebugRunSessions,
   type AttachedModule,
 } from "@/workbench/contributions";
-import { startedServer, type StartedServer } from "@/platform/serverPort";
+import { springBootStartupEvent, startedServer, type StartedServer, type StartupState } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
@@ -128,6 +129,8 @@ export interface DebugSession {
   /** `stopped` events of this session; unlike the global `stopSeq`, no other session or value edit moves it. */
   stops: number;
   exitCode: number | null;
+  /** Stopped by the user; a non-zero exit code then isn't a failure. */
+  stopped?: boolean;
   /** What the adapter supports (fetched after start). */
   caps: DebugCapabilities | null;
   /** State of the backend that reads a JVM's objects; absent until the backend reports one. */
@@ -577,6 +580,10 @@ export function publishContext() {
       if (session.parent != null || !session.runConfig) return [];
       const paused =
         isLive(session) && retained.some((child) => child.status === "paused" && rootOf(child).id === session.id);
+      const startupState =
+        session.runConfig.kind === "spring-boot"
+          ? (announcedStartup.get(session.id) ?? (isLive(session) ? "starting" : undefined))
+          : undefined;
       return [
         {
           id: session.id,
@@ -584,8 +591,11 @@ export function publishContext() {
           startedAt: session.startedAt ?? 0,
           status: paused ? ("paused" as const) : session.status,
           processId: session.process,
-          httpPort: sessionHttpPort(session.id),
-          httpPath: sessionHttpPath(session.id),
+          httpPort: startupState === "failed" ? undefined : sessionHttpPort(session.id),
+          httpPath: startupState === "failed" ? "" : sessionHttpPath(session.id),
+          ...(startupState ? { startupState } : {}),
+          exitCode: session.exitCode,
+          ...(session.stopped ? { stopped: true } : {}),
           rerun: session.runConfig || session.launch ? () => void rerunSession(session.id) : null,
           rerunInPlace:
             session.runConfig || session.launch ? () => void rerunSession(session.id, { show: false }) : null,
@@ -658,6 +668,7 @@ export function publishContext() {
  * of the buffer.
  */
 const announcedServers = new Map<DebugSessionId, StartedServer>();
+const announcedStartup = new Map<DebugSessionId, StartupState>();
 
 function sessionServer(id: DebugSessionId): StartedServer | undefined {
   let found: StartedServer | undefined;
@@ -670,6 +681,21 @@ function sessionServer(id: DebugSessionId): StartedServer | undefined {
   return found;
 }
 
+function scanConsoleStartup(id: DebugSessionId): StartupState | undefined {
+  if (useDebug.getState().sessions[id]?.runConfig?.kind !== "spring-boot") return undefined;
+  let state = announcedStartup.get(id);
+  let sawEvent = false;
+  for (const line of useDebug.getState().console[id] ?? []) {
+    const event = springBootStartupEvent(line.text);
+    if (event) {
+      state = event;
+      sawEvent = true;
+    }
+  }
+  if (sawEvent && state) announcedStartup.set(id, state);
+  return announcedStartup.get(id);
+}
+
 export function sessionHttpPort(id: DebugSessionId): number | undefined {
   return sessionServer(id)?.port;
 }
@@ -679,11 +705,22 @@ export function sessionHttpPath(id: DebugSessionId): string {
   return sessionServer(id)?.path ?? "";
 }
 
-/** Republishes Services metadata only when a console announced an address it had not shown yet. */
+/** Republishes Services metadata only when a console announced an address or Spring Boot startup transition it had not shown yet. */
 function republishForPorts() {
   const published = useDebugRunSessions.getState().serviceSessions;
-  if (published.some((d) => d.httpPort !== sessionHttpPort(d.id) || (d.httpPath ?? "") !== sessionHttpPath(d.id)))
-    publishContext();
+  let changed = false;
+  for (const d of published) {
+    const prevStartup = announcedStartup.get(d.id);
+    const nextStartup = scanConsoleStartup(d.id);
+    if (nextStartup !== prevStartup && nextStartup !== d.startupState) {
+      changed = true;
+      continue;
+    }
+    const port = nextStartup === "failed" ? undefined : sessionHttpPort(d.id);
+    const path = nextStartup === "failed" ? "" : sessionHttpPath(d.id);
+    if (d.httpPort !== port || (d.httpPath ?? "") !== path) changed = true;
+  }
+  if (changed) publishContext();
 }
 
 /** Sessions attached to a process Run started: their Console follows its output. */
@@ -1108,6 +1145,11 @@ export async function startSession(
   }
   // Attaching to a JVM that may be gone: the finished session stays until the attach succeeds.
   const afterDetach = justDetached(options.process, launch.adapter);
+  let elevationPassword: string | null = null;
+  if (launch.elevated && needsSudoPassword() && !options.start) {
+    elevationPassword = await promptSudoPassword();
+    if (elevationPassword === null) return null;
+  }
   const previousActive = useDebug.getState().active;
   // The finished tab stays in place until the new session appears there.
   let replaced =
@@ -1126,7 +1168,12 @@ export async function startSession(
     const adapterStarted = performance.now();
     const pending = { name: launch.name, runConfig: options.runConfig, preparation: options.preparation?.id };
     pendingConfigs.push(pending);
-    const id = await (options.start?.() ?? call(commands.debugStart(launch))).finally(() => {
+    const id = await (
+      options.start?.() ??
+      (elevationPassword === null
+        ? call(commands.debugStart(launch))
+        : call(commands.debugStartElevated(launch, elevationPassword)))
+    ).finally(() => {
       // Its session took the entry when it was announced, unless it never was.
       const at = pendingConfigs.indexOf(pending);
       if (at >= 0) pendingConfigs.splice(at, 1);
@@ -1264,6 +1311,7 @@ export async function stopSession(id: DebugSessionId, options: { stopProcess?: b
   const preparation = preparations.get(root.id);
   if (preparation) {
     preparation.abort();
+    patch(root.id, { stopped: true });
     appendConsole(root.id, "system", tx("Launch cancelled.") + "\n");
     markTerminated(root.id);
     return;
@@ -1272,7 +1320,7 @@ export async function stopSession(id: DebugSessionId, options: { stopProcess?: b
   // keep it live (Run stays disabled) and let the toolbar show the spinner.
   for (const sid of new Set([root.id, s.id])) {
     const target = useDebug.getState().sessions[sid];
-    if (target && isLive(target)) patch(sid, { status: "stopping" });
+    if (target && isLive(target)) patch(sid, { status: "stopping", stopped: true });
   }
   const stoppingProcess =
     options.stopProcess !== false && root.process != null ? stopAssociatedProcess(root.process) : null;
@@ -2074,6 +2122,7 @@ export function resetSessions() {
   cancelOutputFlush();
   ansiStreams.clear();
   announcedServers.clear();
+  announcedStartup.clear();
   serverPages.clear();
   pendingDropped.clear();
   clearObjectMarks();

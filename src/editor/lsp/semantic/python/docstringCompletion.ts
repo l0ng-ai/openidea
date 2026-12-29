@@ -4,17 +4,18 @@
  * (Settings › Python › Docstrings). Only the first string expression of a module, class or
  * function is a docstring; ordinary strings, comments, bytes and f-strings are left alone.
  */
-import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
+import { indentUnit } from "@codemirror/language";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { editorPrefs } from "@/platform/editorSettings";
 import { stringExpression } from "./docstring";
+import { pythonSyntax } from "./syntax";
 
 /** Whether the caret at `pos` is inside a docstring's content (not its quotes). */
 function inDocstring(state: EditorState, pos: number): boolean {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   let node: SyntaxNode | null = tree.resolveInner(pos, -1);
   while (node && node.name !== "String") node = node.parent;
   if (!node) return false;
