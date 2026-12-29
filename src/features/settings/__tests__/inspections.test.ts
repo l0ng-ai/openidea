@@ -193,6 +193,7 @@ describe("inspections tree", () => {
       "builtin:python-set-function-to-literal",
       "builtin:python-broad-exception",
       "builtin:python-property-definition",
+      "builtin:python-duplicate-dict-keys",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
