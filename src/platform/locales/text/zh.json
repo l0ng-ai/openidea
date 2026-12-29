@@ -13708,6 +13708,7 @@
   "Update classes and resources": "更新类和资源",
   "Update depth permanently (--set-depth)": "永久更新深度 (--set-depth)",
   "Update failed": "更新失败",
+  "Update failed: {reason}": "更新失败：{reason}",
   "Update finished with {conflicted} conflicts": "更新完成，存在 {conflicted} 个冲突",
   "Update interval in seconds": "更新间隔（秒）",
   "Update method": "更新方式",

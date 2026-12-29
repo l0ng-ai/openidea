@@ -172,6 +172,8 @@ export interface PluginsBackend {
   commitChecks(selection: CommitSelection, checks: PluginCommitCheckRef[]): Promise<PluginCommitCheckResult[]>;
   /** Marketplace plugins: the index read again (`refresh`) or the last one read. */
   market(refresh: boolean): Promise<MarketPlugin[]>;
+  /** When the index was read (Unix ms). */
+  marketReadAt(): Promise<number | null>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
   /**
@@ -431,6 +433,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   commitChecks: (selection, checks) => call(commands.pluginCommitChecks(selection, checks, nextRequestId())),
   market: (refresh) => call(commands.pluginMarket(refresh)),
+  marketReadAt: () => commands.pluginMarketReadAt(),
   marketUrl: () => commands.pluginMarketUrl(),
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
@@ -946,6 +949,7 @@ export function createMemoryPluginsBackend(
     pickerAction: async () => null,
     answerPrompt: async () => {},
     market: async () => [],
+    marketReadAt: async () => null,
     marketUrl: async () => marketUrl,
     setMarketUrl: async (url) => {
       marketUrl = url;

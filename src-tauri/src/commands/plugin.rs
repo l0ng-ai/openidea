@@ -718,6 +718,15 @@ pub fn plugin_market_url(state: State<'_, AppState>) -> Option<String> {
     state.plugins.market_url()
 }
 
+/// When the marketplace's plugins were last read (Unix ms).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_market_read_at(state: State<'_, AppState>) -> Option<f64> {
+    let read = state.plugins.market_read_at()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(read.as_millis() as f64)
+}
+
 /// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -1037,6 +1046,7 @@ ide_command::desktop_domain!(
     plugin_market,
     plugin_market_download,
     plugin_market_install_set,
+    plugin_market_read_at,
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
