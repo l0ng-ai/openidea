@@ -1761,6 +1761,44 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     },
   );
 
+  it.each([
+    ["postgres", "manual", '[42P01] relation "t" does not exist', true],
+    ["postgres", "manual", "All manual transaction slots are in use", false],
+    ["postgres", "auto", '[42P01] relation "t" does not exist', false],
+    ["mysql", "manual", "[42S02] Table 't' doesn't exist", false],
+  ] as const)(
+    "a failed first statement on %s in Tx: %s (%s) enables Roll Back: %s",
+    async (driver, mode, error, open) => {
+      backend.driver = driver;
+      useDatabase.setState({
+        sources: [{ id: "pg", name: "Local", driver, options: { transaction: mode } }],
+        manualCommit: new Set(driver === "mysql" ? ["pg"] : []),
+      });
+      backend.execute.mockImplementationOnce((_r: unknown, _id: unknown, [statement]: SqlStatement[]) =>
+        Promise.resolve({ status: "ok", data: [{ statement, result: null, error }] }),
+      );
+      await runIn("a.sql", "SELECT * FROM t");
+      expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(open);
+      expect(consoleHasPending(useDatabase.getState(), "pg", "b.sql")).toBe(false);
+      if (!open) return;
+      await finishTransaction("pg", false, "a.sql");
+      expect(backend.finishConsoleTransaction).toHaveBeenLastCalledWith("pg", "a.sql", false);
+      expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(false);
+    },
+  );
+
+  it("enables Roll Back after an Explain Plan that failed in a manual PostgreSQL console", async () => {
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
+    });
+    backend.explain.mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message: '[42P01] relation "t" does not exist', data: null },
+    });
+    await explainConsole("a.sql", "SELECT * FROM t", 0, 0);
+    expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(true);
+  });
+
   it("keeps PostgreSQL transaction modes and pending writes separate across consoles", async () => {
     useDatabase.setState({
       sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
