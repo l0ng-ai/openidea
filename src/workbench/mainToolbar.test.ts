@@ -21,6 +21,34 @@ const item = (id: string, align: "left" | "right", priority: number): TitleItemC
 });
 const items = [item("run.widget", "right", 10), item("build.project", "right", 0), item(VCS_WIDGET, "left", 0)];
 
+describe("widgets added by hand", () => {
+  const listen = { ...item("debug.phpListening", "right", -2), defaultVisible: false };
+  const all = [...items, listen];
+
+  it("are not in the default toolbar, and are listed to add", () => {
+    expect(defaultToolbar(all)).toEqual({
+      left: ["project", VCS_WIDGET],
+      center: [],
+      right: ["build.project", "run.widget", SEARCH_ENTRY],
+      hidden: ["debug.phpListening"],
+    });
+    expect(resolveToolbar(null, all).right).toEqual(["build.project", "run.widget", SEARCH_ENTRY]);
+    expect(editableToolbar(null, all).hidden).toEqual(["debug.phpListening"]);
+  });
+
+  it("stay out of a saved toolbar until added, and stay where they were put", () => {
+    const saved = { left: ["project", VCS_WIDGET], right: ["build.project", "run.widget", SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(saved, all).right).toEqual(["build.project", "run.widget", SEARCH_ENTRY]);
+    expect(editableToolbar(saved, all).hidden).toEqual(["debug.phpListening"]);
+    const added = toggleWidget(editableToolbar(saved, all), "debug.phpListening", "right");
+    expect(added.right).toEqual(["build.project", "run.widget", SEARCH_ENTRY, "debug.phpListening"]);
+    expect(added.hidden).toEqual([]);
+    expect(resolveToolbar(added, all).right).toContain("debug.phpListening");
+    const removed = toggleWidget(added, "debug.phpListening", "right");
+    expect(removed.hidden).toEqual(["debug.phpListening"]);
+  });
+});
+
 describe("main toolbar layout", () => {
   it("defaults to the project and VCS widgets, contributed widgets by priority, then Search Everywhere", () => {
     expect(defaultToolbar(items)).toEqual({

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions } from "@/platform/actions";
+import { registerTitleItem } from "@/workbench/contributions";
 
 const io = vi.hoisted(() => ({
   open: vi.fn<() => Promise<string | null>>(),
@@ -56,6 +57,31 @@ describe("Customize Main Toolbar", () => {
     fireEvent.click(within(picker).getByText("Iconless Test Action"), { detail: 2 });
     return { left: screen.getByRole("listbox", { name: "Left group" }), ...icons };
   }
+
+  it("offers a widget left out of the default toolbar once, in place of the action it runs", () => {
+    const offAction = registerActions([{ id: "test.listen", title: "Listen Test Action", run: () => {} }]);
+    const offWidget = registerTitleItem({
+      id: "test.listenWidget",
+      title: "Listen Test Widget",
+      align: "right",
+      priority: 0,
+      defaultVisible: false,
+      action: "test.listen",
+      component: () => null,
+    });
+    try {
+      render(<MainToolbarDialogHost />);
+      act(() => showCustomizeToolbar());
+      expect(screen.queryByText("Listen Test Widget")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Add…" }));
+      const picker = screen.getByRole("listbox", { name: "Actions and widgets to add" });
+      expect(within(picker).getByText("Listen Test Widget")).toBeTruthy();
+      expect(within(picker).queryByText("Listen Test Action")).toBeNull();
+    } finally {
+      offWidget();
+      offAction();
+    }
+  });
 
   it("offers visible actions that have no icon of their own", () => {
     const { left } = open();

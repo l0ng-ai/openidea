@@ -484,8 +484,9 @@ function AddPicker({ hidden, present, onPick }: { hidden: string[]; present: str
       detail: "Widget",
       icon: widgetIcon(id, items),
     }));
+    const asWidgets = new Set([...items.values()].map((i) => i.action));
     const actions = allActions()
-      .filter((a) => !a.hidden && !present.includes(`${ACTION_PREFIX}${a.id}`))
+      .filter((a) => !a.hidden && !asWidgets.has(a.id) && !present.includes(`${ACTION_PREFIX}${a.id}`))
       .map((a) => ({
         id: `${ACTION_PREFIX}${a.id}`,
         label: a.title,
