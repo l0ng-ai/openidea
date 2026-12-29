@@ -1864,6 +1864,47 @@ fn npm_tools_report_a_newer_registry_version() {
     assert!(offline.updates(&cancel).is_err());
 }
 
+/// The update check runs a few npm lookups at a time, and offline does not wait for the timeout once per round.
+#[cfg(unix)]
+#[test]
+fn npm_update_lookups_take_turns() {
+    let env = Env::new();
+    let sdk = env._tmp.path().join("node-sdk/bin");
+    env.script(&sdk, "node", "exit 0");
+    let mut installed = 0;
+    for spec in TOOLS {
+        if let Method::Npm { packages } = spec.method
+            && npm_name(packages[0]) == packages[0]
+        {
+            let dir = env.root.join("node_modules").join(packages[0]);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
+            installed += 1;
+        }
+    }
+    assert!(installed > 2 * NPM_LOOKUPS);
+    let log = env._tmp.path().join("log");
+    let npm = |body: &str| env.script(&sdk, "npm", &format!("echo start >> '{log}'\n{body}", log = log.display()));
+    let tools = env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    let cancel = CancellationToken::new();
+
+    npm(&format!("/bin/sleep 0.2; echo end >> '{}'; echo 2.0.0", log.display()));
+    assert_eq!(tools.updates(&cancel).unwrap().len(), installed);
+    let (mut running, mut most) = (0, 0);
+    for line in fs::read_to_string(&log).unwrap().lines() {
+        running = if line == "start" { running + 1 } else { running - 1 };
+        most = most.max(running);
+    }
+    assert!(most <= NPM_LOOKUPS, "{most} npm processes at once");
+
+    fs::remove_file(&log).unwrap();
+    npm("exec /bin/sleep 30");
+    let offline = Tools { npm_view_timeout: Duration::from_secs(1), ..tools };
+    assert!(offline.updates(&cancel).is_err());
+    let started = fs::read_to_string(&log).unwrap().lines().count();
+    assert!(started <= NPM_LOOKUPS, "{started} lookups waited for the timeout");
+}
+
 /// Tools › Download sources: a configured mirror serves a GitHub release the official host
 /// cannot, and the official host is kept as the fallback.
 #[cfg(unix)]
