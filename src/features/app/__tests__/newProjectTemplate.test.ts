@@ -26,6 +26,14 @@ describe("new project field templates", () => {
     expect(render("{{ns|json}}", { ns: "Acme\\Shop" })).toBe("Acme\\\\Shop");
     expect(render("{{name|c99}} {{name|bundle}}", { name: "My App+2" })).toBe("My_App_2 My-App-2");
     expect(render("{{name|c99}}", { name: "1st" })).toBe("_1st");
+    const gav = { gav: "org.apache:maven-archetype-quickstart:1.5" };
+    expect(render("{{gav|part:0}}", gav)).toBe("org.apache");
+    expect(render("{{gav|part:1}}", gav)).toBe("maven-archetype-quickstart");
+    expect(render("{{gav|part:2}}", gav)).toBe("1.5");
+    expect(render("{{gav|part:3}}", gav)).toBe("");
+    // Not a segment index: an unknown filter leaves the value as it is.
+    expect(render("{{gav|part:x}}", gav)).toBe("org.apache:maven-archetype-quickstart:1.5");
+    expect(render("{{missing|part:0}}", gav)).toBe("");
   });
 
   it("fills defaults in field order and keeps edited values", () => {

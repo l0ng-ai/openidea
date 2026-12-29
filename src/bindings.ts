@@ -159,7 +159,7 @@ export const commands = {
 	 *  The installs agent `id`'s Executable setting can choose, with their versions, and the
 	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
-	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
+	agentExecutables: (id: string) => typedError<AgentExecutables_Serialize, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**
 	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
 	 *  (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
@@ -2073,6 +2073,11 @@ export const commands = {
 	 *  packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
 	 */
 	mavenPomModelProblems: (pom: string, request: RequestId) => typedError<PomModelProblem[], IdeError>(__TAURI_INVOKE("maven_pom_model_problems", { pom, request })),
+	/**
+	 *  Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
+	 *  every declaration and reference in the project's POMs and the parent chain.
+	 */
+	mavenPropertyUsages: (pom: string, pos: Pos, request: RequestId) => typedError<Location[] | null, IdeError>(__TAURI_INVOKE("maven_property_usages", { pom, pos, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
 	/**
@@ -5358,11 +5363,32 @@ export type AgentExecutable = {
  *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
  *  sign in to the one it launches from a terminal.
  */
-export type AgentExecutables = {
+export type AgentExecutables = AgentExecutables_Serialize | AgentExecutables_Deserialize;
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables_Deserialize = {
 	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
 	installs: AgentExecutable[],
 	/**  The executable used for sign-in. Environment values stay with the backend launch. */
 	loginProgram: string | null,
+	/**  Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it. */
+	signedIn?: boolean | null,
+};
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables_Serialize = {
+	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
+	installs: AgentExecutable[],
+	/**  The executable used for sign-in. Environment values stay with the backend launch. */
+	loginProgram: string | null,
+	/**  Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it. */
+	signedIn?: boolean | null,
 };
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
@@ -25000,10 +25026,17 @@ export type TomcatSyncResult = {
 	/**  The deployment now carries the module's current classes and web resources. */
 	synced: boolean,
 	/**
-	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
-	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 *  A class was added or removed, or a resource entry left a dependency module's archive:
+	 *  HotSwap cannot apply it, so the webapp needs a reload. A changed resource is copied to
+	 *  `WEB-INF/classes` instead and doesn't need one.
 	 */
 	reload: boolean,
+	/**
+	 *  The class files this sync wrote to the deployment, from the module output directories.
+	 *  Only these changed: a build can write every class of a module without changing them
+	 *  (e.g. a from-scratch build), and HotSwap must not try to redefine all of those.
+	 */
+	changedClasses?: string[],
 };
 
 /**  How tool calls between messages show. */

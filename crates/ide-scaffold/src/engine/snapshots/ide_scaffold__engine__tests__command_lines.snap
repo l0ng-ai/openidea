@@ -64,6 +64,8 @@ ktor:
   - gradle wrapper --no-daemon -q
 laravel:
   - composer create-project laravel/laravel my-app --prefer-dist --no-interaction
+maven-archetype:
+  - "mvn archetype:generate -B -DinteractiveMode=false -DarchetypeGroupId=org.apache.maven.archetypes -DarchetypeArtifactId=maven-archetype-quickstart -DarchetypeVersion=1.5 -DgroupId=com.example -DartifactId=my-app -Dversion=1.0-SNAPSHOT -Dpackage=com.example.myapp"
 nestjs:
   - npx --yes @nestjs/cli@latest new my-app --package-manager npm --skip-git --skip-install --language TS --strict
   - npm install

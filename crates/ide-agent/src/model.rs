@@ -1246,6 +1246,10 @@ pub struct AgentExecutables {
     pub installs: Vec<AgentExecutable>,
     /// The executable used for sign-in. Environment values stay with the backend launch.
     pub login_program: Option<String>,
+    /// Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub signed_in: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

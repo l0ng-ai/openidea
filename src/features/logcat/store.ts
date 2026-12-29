@@ -104,18 +104,24 @@ export function clearLines() {
 }
 
 /** Takes fresh device lists, keeping the watched device while it is still there. */
-export function setDevices(devices: AndroidDevice[], simulators: BootedSimulator[] = []) {
-  const { serial } = useLogcat.getState();
-  const usable = [
+/** The picker's devices that a log can be read from. */
+export function usableSerials(devices: readonly AndroidDevice[], simulators: readonly BootedSimulator[]): string[] {
+  return [
     ...devices.filter((d) => d.state === "device").map((d) => d.serial),
     ...simulators.map((s) => IOS_PREFIX + s.udid),
   ];
+}
+
+export function setDevices(devices: AndroidDevice[], simulators: BootedSimulator[] = []) {
+  const { serial, status } = useLogcat.getState();
+  const usable = usableSerials(devices, simulators);
   useLogcat.setState({
     devices,
     simulators,
     devicesError: null,
     loadingDevices: false,
-    serial: serial !== null && usable.includes(serial) ? serial : (usable[0] ?? null),
+    // A device whose stream broke stays selected until it is back.
+    serial: serial !== null && (status === "error" || usable.includes(serial)) ? serial : (usable[0] ?? null),
   });
 }
 
