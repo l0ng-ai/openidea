@@ -248,7 +248,7 @@ export function contextMenuItems(
     nodes = nodes.filter((n) => !n.virtualFolder);
     if (!nodes.length) return menuGroupItems("projectView", contributionContext);
   }
-  if (nodes.some((n) => n.readOnly || isReadOnlyPath(n.path)))
+  if (nodes.some((n) => n.readOnly || (!isUnavailablePath(n.path) && isReadOnlyPath(n.path))))
     return libraryMenuItems(
       nodes.filter((n) => !n.group),
       at,
