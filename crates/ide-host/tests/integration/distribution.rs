@@ -577,6 +577,33 @@ fn a_failing_download_without_a_fresh_entry_still_names_its_source() {
     assert!(err.message.contains("acme.hello-1.0.0.oiplugin"), "{}", err.message);
 }
 
+/// The list says when it was read, also after a restart, and a failed refresh leaves it as it is.
+#[test]
+fn the_marketplace_knows_when_it_was_read() {
+    let f = fixture();
+    assert_eq!(f.host.market_read_at(), None);
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let url = write_index(&market, &key, vec![], vec![], false);
+    f.host.set_market_url(Some(url.clone()));
+    let before = std::time::SystemTime::now();
+    f.host.refresh_market().unwrap();
+    let read = f.host.market_read_at().unwrap();
+    assert!(read >= before);
+
+    std::fs::remove_file(url).unwrap();
+    f.host.refresh_market().unwrap_err();
+    assert_eq!(f.host.market_read_at(), Some(read));
+
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let kept = std::fs::File::options().write(true).open(f.plugins_dir.join(MARKET_INDEX_FILE)).unwrap();
+    kept.set_modified(read - day).unwrap();
+    let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    let age = read.duration_since(again.market_read_at().unwrap()).unwrap();
+    assert!(age.abs_diff(day) < std::time::Duration::from_secs(1), "{age:?}");
+}
+
 #[test]
 fn a_failing_download_still_names_its_source_when_refresh_removes_the_offer() {
     let f = fixture();

@@ -6,7 +6,16 @@
  * There is no network repository: Available lists the plugin packages
  * available locally (`plugin_catalog`) and installs them from disk.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type {
   CapabilityInfo,
@@ -60,6 +69,7 @@ import {
   refreshCatalog,
   refreshPlugins,
   reloadPlugin,
+  rescanPlugins,
   setAllInstalledEnabled,
   setPluginCapability,
   revokePluginNetHost,
@@ -75,6 +85,7 @@ import {
   PERMISSIONS_FOCUS,
   REVIEWS_FOCUS,
 } from "./store";
+import { formatTimestamp } from "@/platform/dateFormat";
 import { useProject } from "@/platform/project";
 import { onIndexListChanged } from "@/platform/indexState";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -1312,11 +1323,8 @@ function gearMenu(plugins: readonly PluginInfo[], updates: number, actions: Gear
     {
       label: "Rescan Plugins",
       icon: "refresh",
-      run: () => {
-        void refreshPlugins();
-        void refreshCatalog();
-        void refreshMarket(true);
-      },
+      disabled: usePlugins.getState().marketRefreshing,
+      run: () => void rescanPlugins(),
     },
   ];
 }
@@ -1395,6 +1403,46 @@ function CategoryFilter({
       options={options}
       onChange={onChange}
     />
+  );
+}
+
+const MINUTE = 60_000;
+
+/** Behind the gear: reading the marketplace again, and when it was last read. */
+function ListStatus({ checked }: { checked: boolean }) {
+  // The first time it is opened, the list is still to come.
+  const refreshing = usePlugins((s) => s.marketRefreshing || (s.market === null && s.marketError === null));
+  const readAt = usePlugins((s) => s.marketReadAt);
+  const error = usePlugins((s) => s.marketError);
+  // The reason, without the address it starts with; the tooltip has both.
+  const reason = usePlugins((s) => s.marketError?.replace(`${s.marketUrl}: `, "") ?? "");
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const timer = setInterval(tick, MINUTE);
+    return () => clearInterval(timer);
+  }, []);
+  const failed = !refreshing && error !== null;
+  const fresh = !refreshing && !failed && readAt !== null && Date.now() - readAt < MINUTE;
+  const time = readAt === null ? null : formatTimestamp(readAt);
+  const text = refreshing
+    ? tx("Updating…")
+    : failed
+      ? tx`Update failed: ${reason}`
+      : time && (checked ? `${tx("Last checked")} ${time}` : tx`Last updated: ${time}`);
+  return (
+    <div className={styles.listStatus}>
+      <IconButton icon="refresh" title="Rescan Plugins" busy={refreshing} onClick={() => void rescanPlugins()} />
+      {fresh && <Icon name="check" size={14} className={styles.listFresh} />}
+      <span
+        className={clsx(styles.listStatusText, failed && styles.errorText)}
+        role="status"
+        // The outcome of a rescan is read out, its growing age isn't.
+        aria-live={refreshing || failed || fresh ? "polite" : "off"}
+        title={(failed ? error : text) ?? undefined}
+      >
+        {text}
+      </span>
+    </div>
   );
 }
 
@@ -1861,10 +1909,12 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           },
         ]}
       />
-      {(loading || installing || downloading) && (
+      <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
+      {(marketUrl || marketError) && <ListStatus checked={tab === "installed"} />}
+      {/* Last, so that nothing moves when it comes and goes. A rescan shows in its own button. */}
+      {((loading && !loaded) || installing || downloading) && (
         <Spinner size={14} label={installing || downloading ? tx("Installing plugin") : tx("Loading plugins")} />
       )}
-      <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
     </div>
   );
 
@@ -1919,7 +1969,6 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
             </ul>
           ) : (
             <ul ref={marketList} className={styles.list} aria-label={tx("Available plugins")}>
-              {marketError && <li className={clsx(styles.listEmpty, styles.errorText)}>{marketError}</li>}
               <MarketGroup
                 idPrefix="suggested"
                 collapsed={collapsed.has("suggested")}

@@ -7349,6 +7349,7 @@
   "Unexpected trailing characters after JSON value": "Caratteri finali imprevisti dopo il valore JSON",
   "Unterminated string literal": "Stringa letterale non terminata",
   "Unterminated variable placeholder": "Segnaposto di variabile non terminato",
+  "Update failed: {reason}": "Aggiornamento non riuscito: {reason}",
   "Video is sent as a file reference; the active agent may not inspect video natively": "Il video viene inviato come riferimento a un file; l'agente attivo potrebbe non analizzare i video in modo nativo",
   "Workspace Already Exists": "Il workspace esiste già",
   "Open Existing": "Apri esistente",

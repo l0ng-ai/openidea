@@ -7717,6 +7717,7 @@
   "Update channel": "Update channel",
   "Update depth permanently (--set-depth)": "Update depth permanently (--set-depth)",
   "Update failed": "Update failed",
+  "Update failed: {reason}": "Update failed: {reason}",
   "Update finished with {conflicted} conflicts": "Update finished with {conflicted} conflicts",
   "Update interval in seconds": "Update interval in seconds",
   "Update source": "Update source",

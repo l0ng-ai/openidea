@@ -18,6 +18,33 @@
   flex: none;
   padding: 0 var(--space-2) var(--space-1);
 }
+/* Gives way to the rest of the header: its text is cut before anything wraps. */
+.listStatus {
+  display: flex;
+  flex: 1 1 60px;
+  max-width: max-content;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+/* In a narrow window it has room below the tabs. */
+.page > .topBar > .listStatus {
+  flex: 0 1 auto;
+}
+.listStatus > :not(.listStatusText) {
+  flex: none;
+}
+.listStatusText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.listFresh {
+  color: var(--success);
+}
 .sourceTabs {
   border-bottom: 0;
 }

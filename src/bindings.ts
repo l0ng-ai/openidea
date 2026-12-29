@@ -2478,6 +2478,8 @@ export const commands = {
 	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
 	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
 	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
+	/**  When the marketplace's plugins were last read (Unix ms). */
+	pluginMarketReadAt: () => __TAURI_INVOKE<number | null>("plugin_market_read_at"),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
 	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),

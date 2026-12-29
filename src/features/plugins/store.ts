@@ -49,6 +49,10 @@ interface PluginsState {
   /** Plugins of the marketplace index; `null` until read. */
   market: MarketPlugin[] | null;
   marketError: string | null;
+  /** When `market` was read from the marketplace (Unix ms). */
+  marketReadAt: number | null;
+  /** The marketplace is being read again. */
+  marketRefreshing: boolean;
 }
 
 export const usePlugins = create<PluginsState>(() => ({
@@ -66,6 +70,8 @@ export const usePlugins = create<PluginsState>(() => ({
   marketUrl: null,
   market: null,
   marketError: null,
+  marketReadAt: null,
+  marketRefreshing: false,
 }));
 
 /** A rejection's message: an `Error`, or an `IdeError` object from a command without a result type. */
@@ -338,14 +344,23 @@ export async function refreshCatalog(): Promise<void> {
 /** The marketplace's plugins: the index read again with `refresh`. */
 export async function refreshMarket(refresh = true): Promise<void> {
   const backend = pluginsBackend();
+  if (refresh) usePlugins.setState({ marketRefreshing: true });
   try {
     const marketUrl = await backend.marketUrl();
     usePlugins.setState({ marketUrl });
     if (!marketUrl) return usePlugins.setState({ market: null, marketError: null });
-    usePlugins.setState({ market: await backend.market(refresh), marketError: null });
+    const market = await backend.market(refresh);
+    usePlugins.setState({ market, marketReadAt: await backend.marketReadAt(), marketError: null });
   } catch (e) {
     usePlugins.setState({ marketError: errorText(e) });
+  } finally {
+    if (refresh) usePlugins.setState({ marketRefreshing: false });
   }
+}
+
+/** Reads the installed plugins, the local packages and the marketplace again. */
+export async function rescanPlugins(): Promise<void> {
+  await Promise.all([refreshPlugins(), refreshCatalog(), refreshMarket()]);
 }
 
 export async function setMarketUrl(url: string | null): Promise<void> {

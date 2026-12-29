@@ -17,7 +17,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The default marketplace: the index the release workflow publishes with the app.
 pub const OFFICIAL_INDEX: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/plugins-index.json";
@@ -40,6 +40,9 @@ const MAX_SUGGESTIONS: usize = 8;
 #[serde(rename_all = "camelCase")]
 pub(super) struct CachedMarketIndex {
     source_url: Option<String>,
+    /// When it was read, which its file keeps as the time it was written.
+    #[serde(skip)]
+    read_at: Option<SystemTime>,
     #[serde(flatten)]
     pub(super) index: Index,
 }
@@ -257,10 +260,12 @@ impl PluginHost {
         struct CacheSource {
             source_url: Option<String>,
         }
-        let text = std::fs::read_to_string(dir.join(INDEX_FILE)).ok()?;
+        let path = dir.join(INDEX_FILE);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let read_at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let index = Index::parse(&text).map_err(|e| tracing::warn!("{INDEX_FILE}: {e}")).ok()?;
         let source_url = serde_json::from_str::<CacheSource>(&text).ok().and_then(|cache| cache.source_url);
-        Some(CachedMarketIndex { source_url, index: pinned(index, official_keys) })
+        Some(CachedMarketIndex { source_url, read_at, index: pinned(index, official_keys) })
     }
 
     /// Pins the official publisher to `keys` (base64) instead of the built-in
@@ -300,6 +305,11 @@ impl PluginHost {
         }
     }
 
+    /// When the index in use was read.
+    pub fn market_read_at(&self) -> Option<SystemTime> {
+        self.market.read().as_ref()?.read_at
+    }
+
     /// Reads the index again, keeps it, and applies its revocations. Announces
     /// updates of installed plugins it hasn't announced yet.
     pub fn refresh_market(&self) -> IdeResult<Vec<MarketPlugin>> {
@@ -310,7 +320,7 @@ impl PluginHost {
     fn refresh_market_at(&self, url: &str) -> IdeResult<(Arc<CachedMarketIndex>, Vec<MarketPlugin>)> {
         let index = read_index(url)?;
         let newer = index.is_newer().then_some(index.format);
-        let mut cache = CachedMarketIndex { source_url: Some(url.to_owned()), index };
+        let mut cache = CachedMarketIndex { source_url: Some(url.to_owned()), read_at: Some(SystemTime::now()), index };
         let json = serde_json::to_vec(&cache);
         cache.index = pinned(cache.index, &self.official_keys.read());
         let cache = Arc::new(cache);
