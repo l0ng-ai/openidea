@@ -185,6 +185,18 @@ pub fn project_libraries_stream(
     })
 }
 
+/// The packages from outside the project that the Cargo workspace of the manifest in `dir` resolves
+/// to, each named `name version`; the ones External Libraries lists. Never writes a lock file.
+pub fn cargo_packages(dir: &Path, project: &Path, settings: &Settings, cancel: &CancellationToken) -> Vec<LibraryRoot> {
+    let settings = module_settings(project, settings);
+    let bin = crate::apply::rust_bin(dir, &settings).map(|(bin, _)| bin);
+    let Some(cargo) = tool(bin, "cargo") else { return Vec::new() };
+    let workspace = cargo_workspace(dir, &cargo, cancel);
+    let project = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
+    let groups = rust_groups(&workspace, &project, &settings, true, cancel);
+    groups.into_iter().filter(|group| group.kind == "cargo").flat_map(|group| group.roots).collect()
+}
+
 fn library_project_roots(
     root: &Path,
     skip_dir: &dyn Fn(&Path) -> bool,
