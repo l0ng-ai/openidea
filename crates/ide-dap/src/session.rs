@@ -1419,6 +1419,10 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
             };
         }
     }
+    #[cfg(windows)]
+    if let Some(path) = cmd.get_env("PATH").and_then(ide_core::process::windows_run_path) {
+        cmd.env("PATH", path);
+    }
     if on_pipes(&s.adapter) {
         return run_on_pipes(s, &argv, &cmd);
     }

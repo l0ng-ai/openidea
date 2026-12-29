@@ -5,6 +5,10 @@ description: "OpenIDEA 如何借助 JDT LS、Kotlin LSP、Maven 和 Gradle 为 J
 
 OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 JetBrains 的 Kotlin LSP。Maven 和 Gradle 项目会自动导入，两种语言的运行、测试和调试都走同一套运行配置。与其他语言的对比见[语言支持总览](/zh/languages/index)。
 
+## 从 Maven 原型创建项目
+
+**文件 › 新建项目 › Maven 原型**（Java 分组）用 `mvn archetype:generate` 生成项目。**原型**列表合并了 IDE 内置原型、`~/.m2` 与本地仓库中的 `archetype-catalog.xml`，以及 Maven 中央仓库的目录（每天至多下载一次并缓存）。从列表中选择，或选**自定义…**并填写原型自身的 groupId、artifactId 和 version。表单中的**Group**、**Artifact**、**Version**、**Package** 是生成出的 POM 坐标，不是原型的坐标。需要 PATH 上有 `mvn` 3.6.3 或更高版本；原型自带的其他属性在非交互运行中取其默认值。
+
 ## 语言服务器
 
 | 语言                | 服务器                                 | 备选                                                                | 调试器                                                                  |

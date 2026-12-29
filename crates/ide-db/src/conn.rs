@@ -2275,7 +2275,7 @@ impl Held {
 
     fn after_statement(&mut self, sql: &str) {
         if let Held::Mysql(c) = self
-            && matches!(sql.trim().trim_end_matches(';').trim().to_ascii_uppercase().as_str(), "COMMIT" | "ROLLBACK")
+            && crate::console_session::ends_transaction(sql, DbDriver::Mysql)
         {
             c.in_transaction = false;
         }
@@ -2384,6 +2384,13 @@ impl Held {
             return self.end_read_only(commit).await;
         }
         self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await
+    }
+
+    /// A `COMMIT` in SQL Server ends only the innermost `BEGIN TRAN`. Unknown counts as open.
+    pub(crate) async fn in_nested_transaction(&mut self) -> bool {
+        let Held::SqlServer(c) = self else { return false };
+        let count = mssql_fetch(c, "SELECT @@TRANCOUNT", 0, 1).await;
+        !count.is_ok_and(|r| r.1.first().and_then(|row| row.first()).is_some_and(|n| n.as_deref() == Some("0")))
     }
 
     async fn run_command(&mut self, sql: &str) -> IdeResult<()> {
