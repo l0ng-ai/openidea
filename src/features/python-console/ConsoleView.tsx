@@ -123,11 +123,6 @@ const ConsoleOutput = memo(function ConsoleOutput() {
   }, [output]);
   const fontStyle = { fontFamily: font.family, fontSize: font.size, lineHeight: `${font.rowHeight}px` };
   const lines = useMemo(() => splitOutputLines(output), [output]);
-  const activate = (e: MouseEvent<HTMLAnchorElement>, link: OutputLink) => {
-    e.preventDefault();
-    if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
-    openOutputLink(link);
-  };
   return (
     <div
       ref={outputRef}
@@ -149,7 +144,13 @@ const ConsoleOutput = memo(function ConsoleOutput() {
   );
 });
 
-function OutputLineView({
+function activate(e: MouseEvent<HTMLAnchorElement>, link: OutputLink) {
+  e.preventDefault();
+  if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
+  openOutputLink(link);
+}
+
+const OutputLineView = memo(function OutputLineView({
   line,
   onActivate,
 }: {
@@ -183,7 +184,7 @@ function OutputLineView({
       {line.newline ? "\n" : null}
     </>
   );
-}
+});
 
 type CompletionList = { start: number; end: number; items: string[]; index: number };
 
