@@ -1723,7 +1723,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
         prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
       });
-      updateComposer(task.id, emptyDraft());
+      clearConsumedDraft(task.id, composer);
       await refreshAutomations();
     } catch (e: unknown) {
       notifications().notify({
@@ -1743,7 +1743,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
         prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "loop", intervalSecs },
       });
-      updateComposer(task.id, emptyDraft());
+      clearConsumedDraft(task.id, composer);
       await refreshAutomations();
     } catch (e: unknown) {
       notifications().notify({
@@ -1810,7 +1810,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
       icon: "plus",
       run: () => {
         const prefill = draftText.trim();
-        if (prefill) updateComposer(task.id, emptyDraft());
+        if (prefill) clearConsumedDraft(task.id, composer);
         openAutomationDialog({ prefillPrompt: prefill, prefillSettings: task });
       },
     },
