@@ -93,6 +93,11 @@ const open = (onAdded = vi.fn()) => {
   return onAdded;
 };
 
+const pickBrowseItem = async (item: "Python Executable…" | "Virtualenv Folder…") => {
+  fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+};
+
 describe("Add Python Interpreter", () => {
   it("hides the Hatch environment type for projects without Hatch configuration", async () => {
     mocks.hatchEnvs.mockResolvedValue(ok([]));
@@ -491,12 +496,42 @@ describe("Add Python Interpreter", () => {
     const onAdded = open();
     await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
     fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
-    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await pickBrowseItem("Virtualenv Folder…");
     await waitFor(() => expect(screen.getByRole("button", { name: "OK" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("/opt/pyenv/erp19py3.12/bin/python"));
     expect(mocks.interpreter).toHaveBeenNthCalledWith(1, "/opt/pyenv/erp19py3.12");
     expect(mocks.interpreter).toHaveBeenNthCalledWith(2, OUTSIDE.path);
+    await waitFor(() => expect(useSdks.getState().byKind.python?.some((s) => s.path === OUTSIDE.path)).toBe(true));
+  });
+
+  it("registers a Python executable picked from outside detection", async () => {
+    const OUTSIDE: Sdk = {
+      path: "/opt/python/3.12/bin/python3",
+      name: "Python 3.12",
+      version: "3.12.1",
+      source: "system",
+      home: "/opt/python/3.12",
+      extra: null,
+    };
+    mocks.interpreter.mockResolvedValue(ok(OUTSIDE));
+    mocks.choosePath.mockResolvedValue(OUTSIDE.path);
+    const onAdded = open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
+    await pickBrowseItem("Python Executable…");
+    await waitFor(() => expect(mocks.interpreter).toHaveBeenCalledWith(OUTSIDE.path));
+    expect(mocks.choosePath).toHaveBeenCalledWith({
+      directory: false,
+      multiple: false,
+      title: "Select Python Interpreter",
+      defaultPath: "/project",
+    });
+    await waitFor(() => expect(screen.getByLabelText("Interpreter:")).toHaveTextContent(OUTSIDE.path));
+    await waitFor(() => expect(screen.getByRole("button", { name: "OK" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith(OUTSIDE.path));
+    expect(mocks.interpreter).toHaveBeenLastCalledWith(OUTSIDE.path);
     await waitFor(() => expect(useSdks.getState().byKind.python?.some((s) => s.path === OUTSIDE.path)).toBe(true));
   });
 
@@ -510,7 +545,7 @@ describe("Add Python Interpreter", () => {
     mocks.choosePath.mockResolvedValue(folder);
     const onAdded = open();
     fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
-    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await pickBrowseItem("Virtualenv Folder…");
     await waitFor(() => expect(mocks.interpreter).toHaveBeenCalledWith(folder));
     expect(onAdded).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
@@ -554,7 +589,7 @@ describe("Add Python Interpreter", () => {
     mocks.choosePath.mockResolvedValue(VENV.path);
     const onAdded = open();
     fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
-    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await pickBrowseItem("Virtualenv Folder…");
     await waitFor(() => expect(mocks.interpreter).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await act(async () => finish(ok(VENV)));
@@ -570,7 +605,7 @@ describe("Add Python Interpreter", () => {
     mocks.choosePath.mockResolvedValue(VENV.path);
     const onAdded = open();
     fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
-    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await pickBrowseItem("Virtualenv Folder…");
     await waitFor(() => expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent(VENV.path));
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith(VENV.path));
@@ -586,7 +621,7 @@ describe("Add Python Interpreter", () => {
     mocks.choosePath.mockResolvedValue("/broken/bin/python");
     const onAdded = open();
     fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
-    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await pickBrowseItem("Virtualenv Folder…");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       result === "unusable" ? "Cannot run this Python interpreter" : "Cannot probe interpreter",
@@ -594,6 +629,33 @@ describe("Add Python Interpreter", () => {
     expect(onAdded).not.toHaveBeenCalled();
     expect(useSdks.getState().byKind.python?.some((s) => s.path === "/broken/bin/python")).toBe(false);
   });
+
+  it.each(["unusable", "failed"])(
+    "shows the existing error and keeps a non-Python file picked as Python executable out (%s)",
+    async (result) => {
+      mocks.interpreter.mockImplementation(() =>
+        result === "unusable" ? Promise.resolve(ok(null)) : Promise.reject(new Error("Cannot probe interpreter")),
+      );
+      mocks.choosePath.mockResolvedValue("/project/notes.txt");
+      const onAdded = open();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+      fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
+      await pickBrowseItem("Python Executable…");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        result === "unusable" ? "Cannot run this Python interpreter" : "Cannot probe interpreter",
+      );
+      expect(mocks.choosePath).toHaveBeenCalledWith({
+        directory: false,
+        multiple: false,
+        title: "Select Python Interpreter",
+        defaultPath: "/project",
+      });
+      expect(mocks.interpreter).toHaveBeenCalledWith("/project/notes.txt");
+      expect(onAdded).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+      expect(useSdks.getState().byKind.python?.some((s) => s.path === "/project/notes.txt")).toBe(false);
+    },
+  );
 
   it("deduplicates concurrent creations for the same location", async () => {
     let finish!: (v: unknown) => void;

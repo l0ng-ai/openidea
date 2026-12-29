@@ -819,6 +819,32 @@ describe("completion candidates", () => {
     expect(c[0]!.kind).toBe("join");
   });
 
+  it("infers both join directions from the table name and its single id key when no FK exists", () => {
+    const noKeys = { ...model, foreignKeys: [] };
+    for (const driver of ["mysql", "postgres", "sqlite"] as const) {
+      const joins = (sql: string) => labels(complete(sql, driver, noKeys), "join");
+      expect(joins("select * from users u join |")).toContain("orders o on u.id = o.user_id");
+      expect(joins("select * from orders o join users u on |")).toContain("o.user_id = u.id");
+      expect(joins("select * from users u join orders o |")).toContain("on u.id = o.user_id");
+      expect(joins("select * from users u join products p on |")).toEqual([]);
+      expect(joins("select * from order_items i join orders o on |")).toContain("i.order_id = o.id");
+    }
+  });
+
+  it("does not offer an inferred shortcut around a declared composite key", () => {
+    const scoped = {
+      ...model,
+      tables: model.tables.map((t) => ({ ...t, columns: [...t.columns, col("tenant_id")] })),
+      foreignKeys: [{ ...model.foreignKeys[0]!, columns: ["tenant_id", "user_id"], refColumns: ["tenant_id", "id"] }],
+    };
+    const c = complete("select * from orders o join users u on |", "mysql", scoped);
+    expect(labels(c, "join")).toEqual(["o.tenant_id = u.tenant_id and o.user_id = u.id"]);
+    const all = labels(complete("select * from orders o join |", "mysql", scoped), "join");
+    expect(all.filter((x) => x.startsWith("users "))).toEqual([
+      "users u on o.tenant_id = u.tenant_id and o.user_id = u.id",
+    ]);
+  });
+
   it("avoids alias clashes", () => {
     expect(aliasFor("users", new Set(["u"]))).toBe("u1");
     expect(aliasFor("order_items", new Set())).toBe("oi");
