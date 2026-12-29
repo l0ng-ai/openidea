@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
 </p>
 
 <p align="center">
@@ -86,13 +86,14 @@ The plugin API is still a preview.
 ## Community
 
 - [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
+- [@l0ng_ai on X](https://x.com/l0ng_ai) — notes on building OpenIDEA.
 - QQ group (ID `959996167`) — scan to join:
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ group QR code" width="200">
 
-- WeChat group — scan to join:
+- Scan to add us on WeChat for a group invite.
 
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat group QR code" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="QR code to add a WeChat contact" width="200">
 
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 
