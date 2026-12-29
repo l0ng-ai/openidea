@@ -182,9 +182,9 @@ impl Env<'_> {
     /// Values for `${…}` in activation conditions: the declaring POM's own properties, then the
     /// `-D` ones, then the JVM's; `${basedir}` is the project's.
     fn interpolation(&self, properties: &[(String, String)]) -> HashMap<String, String> {
-        let mut props: HashMap<String, String> = ["os.name", "os.arch", "user.home"]
+        let mut props: HashMap<String, String> = ["os.name", "os.arch", "user.home", "java.specification.version"]
             .into_iter()
-            .filter_map(|k| Some((k.to_owned(), system_property(k)?)))
+            .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk)?)))
             .collect();
         self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
@@ -219,7 +219,7 @@ impl Env<'_> {
             .get(name)
             .cloned()
             .or_else(|| (name == "packaging").then(|| self.packaging.to_owned()))
-            .or_else(|| system_property(name));
+            .or_else(|| system_property(name, self.activation.jdk));
         match p.value.as_deref().map(|v| interpolate(v, props)) {
             Some(value) => {
                 let (negated, value) = negation(&value);
@@ -315,7 +315,7 @@ fn os_arch() -> &'static str {
 
 /// The system properties of Maven's JVM that conditions use: the environment as `env.*`, and
 /// those of the JVM's own that are known here.
-fn system_property(name: &str) -> Option<String> {
+fn system_property(name: &str, jdk: Option<u32>) -> Option<String> {
     if let Some(var) = name.strip_prefix("env.") {
         return std::env::var(var).ok();
     }
@@ -323,6 +323,10 @@ fn system_property(name: &str) -> Option<String> {
         "os.name" => Some(os_name().to_owned()),
         "os.arch" => Some(os_arch().to_owned()),
         "user.home" => dirs::home_dir().map(|home| home.to_string_lossy().into_owned()),
+        "java.specification.version" => {
+            let version = jdk?;
+            Some(if version <= 8 { format!("1.{version}") } else { version.to_string() })
+        }
         _ => None,
     }
 }

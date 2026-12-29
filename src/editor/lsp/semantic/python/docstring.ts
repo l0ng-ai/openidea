@@ -8,6 +8,7 @@ import { pythonDocstringLines } from "@/editor/core/cm/docComment";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
+import { pythonSyntax } from "./syntax";
 
 interface FunctionTarget {
   owner: SyntaxNode;
@@ -58,7 +59,7 @@ function functionAtCaret(view: EditorView): FunctionTarget | null {
   // Most lookups aren't on a function name, so check around the caret before parsing the rest.
   const nearby = ensureSyntaxTree(state, Math.min(state.doc.length, head + 1), 50) ?? syntaxTree(state);
   if (!functionNamedAt(nearby.resolveInner(head, -1), head)) return null;
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   for (let node: SyntaxNode | null = tree.resolveInner(head, -1); node; node = node.parent) {
     if (node.name !== "FunctionDefinition") continue;
     const name = node.getChild("VariableName");

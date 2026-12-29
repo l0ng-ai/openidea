@@ -8,9 +8,10 @@ import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { cargoTargetsForFile, invalidateCargoTargets, loadCargoTargets, watchCargoTargets } from "./cargoTargets";
 import { activate } from "./index";
+import { unresolvedCandidates } from "./inheritedMain";
 import { gutterTestState, runGutter, targetMenuItems } from "./runGutter";
 import { useRun } from "./store";
-import { detectRunTargets, zigTargets } from "./targets";
+import { MAX_SCAN, detectRunTargets, zigTargets } from "./targets";
 import { phpunitParser, rubyParser, zigParser, jsParser, type TestOutputParser } from "./testing";
 import { TestResults } from "./testing/results";
 import { clearTestStates, recordTestStates } from "./testing/states";
@@ -35,12 +36,18 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
+vi.mock("./inheritedMain", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./inheritedMain")>();
+  return { ...actual, unresolvedCandidates: vi.fn(() => []) };
+});
+
 const ROOT = "/work/app";
 
 describe("runGutter", () => {
   beforeEach(() => {
     useProject.setState({ project: { name: "app", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
     useRun.setState({ configs: [] });
+    vi.mocked(unresolvedCandidates).mockClear();
   });
   afterEach(() => {
     useProject.setState({ project: null });
@@ -326,6 +333,60 @@ describe("runGutter", () => {
     } finally {
       view.destroy();
       clearTestStates();
+    }
+  });
+
+  it("skips detecting targets in a Python document larger than MAX_SCAN", async () => {
+    const path = `${ROOT}/big.py`;
+    const doc = `def test_big():\n    pass\n${"x = 1; ".repeat(Math.ceil((MAX_SCAN + 1) / 7))}\n`;
+    expect(doc.length).toBeGreaterThan(MAX_SCAN);
+    const view = new EditorView({
+      doc,
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "python", uiMode: null, readOnly: false })],
+    });
+    const icons = () => view.dom.querySelectorAll('[role="button"][aria-label^="Run"]');
+    try {
+      await new Promise((r) => setTimeout(r, 30));
+      expect(icons().length).toBe(0);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("still detects tests in a normal-sized Python document", async () => {
+    const path = `${ROOT}/test_math.py`;
+    const view = new EditorView({
+      doc: "def test_adds():\n    assert 1 + 1 == 2\n",
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "python", uiMode: null, readOnly: false })],
+    });
+    const label = () => view.dom.querySelector('[role="button"][aria-label^="Run"]')?.getAttribute("aria-label");
+    try {
+      await expect.poll(label).toBe("Run test 'test_adds'");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("does not resolve inherited Java mains when editing a non-Java file", async () => {
+    const path = `${ROOT}/test_math.py`;
+    const view = new EditorView({
+      doc: "def test_adds():\n    pass\n",
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "python", uiMode: null, readOnly: false })],
+    });
+    const labels = () =>
+      [...view.dom.querySelectorAll('[role="button"][aria-label^="Run"]')].map((m) => m.getAttribute("aria-label"));
+    try {
+      await expect.poll(labels).toEqual(["Run test 'test_adds'"]);
+      expect(vi.mocked(unresolvedCandidates)).not.toHaveBeenCalled();
+      const at = view.state.doc.length;
+      view.dispatch({ changes: { from: at, insert: "def test_more():\n    pass\n" } });
+      await expect.poll(labels).toEqual(["Run test 'test_adds'", "Run test 'test_more'"]);
+      expect(vi.mocked(unresolvedCandidates)).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
     }
   });
 });

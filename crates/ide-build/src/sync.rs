@@ -343,8 +343,8 @@ pub fn save_maven_profiles(cache_dir: &Path, profiles: &[String]) -> IdeResult<b
     save_if_changed(cache_dir, MAVEN_PROFILES, &profiles.to_vec())
 }
 
-/// Whether the project was last synced offline (`-o`): the Java language server then
-/// resolves it offline too.
+/// Whether the project was last synced offline (`-o`): the Java language server and IDE-driven
+/// Maven builds then resolve it offline too.
 pub fn maven_offline(cache_dir: &Path) -> bool {
     read_cache(cache_dir, MAVEN_OFFLINE).unwrap_or(false)
 }

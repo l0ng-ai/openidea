@@ -7,6 +7,7 @@ import { create } from "zustand";
 import type { UnrealProjectInfo, UnityProjectInfo } from "@/bindings";
 import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
+import { isLibraryPath } from "@/editor/api";
 import { withDocument } from "@/editor/lsp/files";
 import { fromBase64 } from "@/platform/base64";
 import { IpcError } from "@/platform/ipc";
@@ -38,12 +39,12 @@ import {
   type ProjectViewPaneId,
 } from "@/workbench/projectViewPanes";
 import { editorPrefs } from "@/platform/editorSettings";
-import { validateProjectStructure } from "@/platform/languageSettings";
+import { libraryClassEntry, validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { webResourceRoots } from "@/platform/projectFacets";
 import { isConfiguredLibraryDirectory } from "./addLibrary";
-import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
+import { ipcPath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
 import {
   DEFAULT_TREE_OPTIONS,
@@ -96,7 +97,16 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
-import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, type PackageKind } from "./paths";
+import {
+  ancestorsWithin,
+  insideAnyOf,
+  isInside,
+  isSameOrInside,
+  joinPath,
+  nameOf,
+  parentOf,
+  type PackageKind,
+} from "./paths";
 
 export interface ViewOptions extends TreeOptions {
   showUnityMetaWarnings: boolean;
@@ -2390,14 +2400,31 @@ export function modeShows(path: string, mode = get().mode): boolean {
 
 /** Whether `path` lies in read-only library sources, an archive or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path) || isArchiveEntryPath(path)) return true;
+  if (isGroupKey(path) || isArchivePath(path)) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
     return node ? !!node.readOnly : true;
   }
   if (isPathUnavailable(path, get().unavailableRoots)) return true;
-  return extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
-    (r) => r.readOnly && r.path !== undefined && isSameOrInside(path, r.path),
+  const root = get().root;
+  const configured = root ? validateProjectStructure(useProject.getState().settings?.projectStructure).libraries : [];
+  if (
+    extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
+      (r) =>
+        r.readOnly &&
+        r.path !== undefined &&
+        isSameOrInside(path, r.path) &&
+        !(root && isSameOrInside(r.path, root) && isConfiguredLibraryDirectory(r.path, root, configured)),
+    )
+  )
+    return true;
+  if (!isLibraryPath(path)) return false;
+  if (!root || !configured.length || !isSameOrInside(path, root)) return true;
+  return !configured.some((lib) =>
+    lib.classes.some((raw) => {
+      const entry = libraryClassEntry(raw, root);
+      return !!entry && !!entry.path && isSameOrInside(path, joinPath(root, entry.path));
+    }),
   );
 }
 

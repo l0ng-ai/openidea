@@ -130,7 +130,13 @@ function cellText(cell: HTMLTableCellElement): string {
 }
 
 function balancedRows(table: HTMLTableElement): string[][] | null {
-  if (table.hasAttribute("data-front-matter") || !table.parentElement?.matches(SCROLL_BLOCK)) return null;
+  if (
+    table.hasAttribute("data-front-matter") ||
+    table.hasAttribute("data-col-resized") ||
+    !table.parentElement?.matches(SCROLL_BLOCK)
+  ) {
+    return null;
+  }
   if (table.parentElement.closest("table") || table.querySelector(UNMEASURED_CONTENT)) return null;
   const colCount = table.rows[0]?.cells.length ?? 0;
   if (colCount < 2) return null;
@@ -190,9 +196,10 @@ function applyColumns(table: HTMLTableElement, percents: number[]): void {
 /** Balances every eligible table inside `root`, whose blocks are `containerPx` wide when that is known. */
 export function syncBalancedTableColumns(root: ParentNode, containerPx?: number): void {
   // Every table is measured before any is changed, so a document of tables is laid out once.
-  const measured = [...root.querySelectorAll("table")].map(
-    (table) => [table, measuredPercents(table, containerPx)] as const,
-  );
+  // Skip tables with user-resized columns without touching their `<colgroup>`.
+  const measured = [...root.querySelectorAll("table")]
+    .filter((table) => !table.hasAttribute("data-col-resized"))
+    .map((table) => [table, measuredPercents(table, containerPx)] as const);
   for (const [table, percents] of measured) {
     if (percents) applyColumns(table, percents);
     else clearColumns(table);

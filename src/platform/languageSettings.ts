@@ -180,6 +180,7 @@ export interface ArtifactConfigValid {
   outputDirectory: string;
   mainClass: string;
   includeLibraries: string[];
+  extractLibraries?: boolean;
 }
 
 export interface LanguagesValid {
@@ -874,6 +875,7 @@ function validateArtifactsList(raw: unknown): ArtifactConfigValid[] {
       outputDirectory: text(a.outputDirectory, ""),
       mainClass: text(a.mainClass, ""),
       includeLibraries: strings(a.includeLibraries),
+      ...(a.extractLibraries === true ? { extractLibraries: true } : {}),
     });
   }
   return out;

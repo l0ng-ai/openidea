@@ -395,6 +395,62 @@ describe("interactive rebase plan", () => {
     ]);
   });
 
+  it("ignores discarded fixup messages and honors fixup -C when squashing a joined group", () => {
+    const actions = (rows: ReturnType<typeof combineRebaseRows>["rows"]) =>
+      rows.map((r) => `${rebaseRowKey(r)}:${r.action}`);
+    const plain = initialRows([commit("a"), commit("b"), commit("c")]);
+    const bc = combineRebaseRows(plain, new Set(["b", "c"]), "squash").rows;
+    const abc = combineRebaseRows(bc, new Set(["a", "b"]), "squash");
+    expect(abc.rows[0]).toMatchObject({ action: "reword", message: "a\n\n\nb\n\n\nc" });
+
+    const withFixupAndDrop = [
+      ...initialRows([commit("a"), commit("b")]),
+      { commit: commit("b1", [], "discarded fixup"), action: "fixup" as const, message: "discarded fixup" },
+      { commit: commit("d", [], "dropped"), action: "drop" as const, message: "dropped" },
+      { commit: commit("b2", [], "kept squash"), action: "squash" as const, message: "kept squash" },
+    ];
+    const mixed = combineRebaseRows(withFixupAndDrop, new Set(["a", "b"]), "squash");
+    expect(actions(mixed.rows)).toEqual(["a:reword", "b:fixup", "b1:fixup", "b2:fixup", "d:drop"]);
+    expect(mixed.rows[0]).toMatchObject({ message: "a\n\n\nb\n\n\nkept squash" });
+
+    const text = "p a111 # A\np b222 # Old B\nf -C c333 # amend! Old B\n";
+    const todo = (
+      line: number,
+      id: string,
+      summary: string,
+      extra?: { action: "fixup"; fixupMessage: "replace"; message: string },
+    ) => ({
+      kind: "commit" as const,
+      line,
+      action: "pick" as const,
+      id,
+      revision: id.slice(0, 4),
+      author: "A",
+      summary,
+      message: summary,
+      ...extra,
+    });
+    const plan = [
+      todo(0, "a1110000", "A"),
+      todo(1, "b2220000", "Old B"),
+      todo(2, "c3330000", "amend! Old B", {
+        action: "fixup",
+        fixupMessage: "replace",
+        message: "amend! Old B\n\nReplacement B",
+      }),
+    ];
+    const replaced = combineRebaseRows(nativePlanRows(plan), new Set(["a1110000", "b2220000"]), "squash");
+    expect(replaced.rows[0]).toMatchObject({ action: "reword", message: "A\n\n\nReplacement B" });
+    expect(nativePlanReply(text, plan, replaced.rows)).toEqual({
+      text: "reword a111 # A\nfixup b222 # Old B\nf c333 # amend! Old B\n",
+      rewords: { a1110000: "A\n\n\nReplacement B" },
+    });
+
+    const detached = combineRebaseRows(withFixupAndDrop, new Set(["a", "b1"]), "squash");
+    expect(detached.rows[0]).toMatchObject({ action: "reword", message: "a\n\n\ndiscarded fixup" });
+    expect(actions(detached.rows)).toEqual(["a:reword", "b1:fixup", "b:pick", "d:drop", "b2:squash"]);
+  });
+
   it("builds single-commit plans for Edit Commit Message and Drop Commit", () => {
     const range = { base: "c1", commits: [history[2]!, history[1]!] };
     expect(singleCommitPlan(range, "c3", "reword", "msg\n")).toEqual([
