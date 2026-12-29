@@ -18,6 +18,7 @@ import { gatedGradleCatalogExtension, onGradleSettingsChange } from "@/editor/gr
 import { isGradleVersionCatalog, isMavenPom } from "@/platform/buildFiles";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
+import { cargoFeatureCompletion, isCargoManifest, registerCargoFeatureNavigation } from "./cargoDependencyFeatures";
 import { registerCargoFeatures } from "./cargoFeatures";
 import { cargoSpecificationIntentions } from "./cargoSpecification";
 import { checkEnabled, manifestCheck, type ManifestCheck } from "./manifestCheck";
@@ -170,12 +171,13 @@ const isPomPath = (path: string) => isMavenPom(path) || /(?:^|[\\/])pom-[^\\/]+\
 export function activate(): () => void {
   const offPython = registerPythonRequirements();
   const offCargoFeatures = registerCargoFeatures();
+  const offCargoFeatureNavigation = registerCargoFeatureNavigation();
   const offEditor = registerEditorContribution({
     id: "dependency-versions",
     extensions: (doc) => {
       if (doc.virtual || doc.readOnly) return [];
-      if (/(?:^|\/)Cargo\.toml$/.test(doc.path))
-        return [extension(doc), intentionProviders.of(cargoSpecificationIntentions)];
+      if (isCargoManifest(doc.path))
+        return [extension(doc), cargoFeatureCompletion(doc), intentionProviders.of(cargoSpecificationIntentions)];
       if (/(?:^|\/)(?:go\.mod|package\.json)$/.test(doc.path)) return versionCompletion(doc);
       if (isPythonManifest(doc.path)) return [pythonRequirements(doc), extension(doc, pythonCheck, true)];
       if (isPomPath(doc.path)) return extension(doc, makeCheck("Maven"));
@@ -186,5 +188,6 @@ export function activate(): () => void {
     offEditor();
     offPython();
     offCargoFeatures();
+    offCargoFeatureNavigation();
   };
 }

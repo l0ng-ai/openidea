@@ -4,6 +4,7 @@
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import { offsetsToRange, type EditorDocContext } from "@/editor/api";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
@@ -16,6 +17,7 @@ import {
 } from "@/platform/inspections";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { templateText, templateTree } from "./templateSnapshot";
 import { parseDjangoTemplate } from "./templates";
 import { forgetUrlNames, onUrlNamesForgotten, projectUrlIndex, type UrlIndex } from "./urls";
 
@@ -37,7 +39,7 @@ export interface UnresolvedUrlName {
  * known namespace with no open prefix or bare uncertainty. Anything the static scan could not read
  * stays silent.
  */
-export function unresolvedUrlNames(_path: string, text: string, index: UrlIndex): UnresolvedUrlName[] {
+export function unresolvedUrlNames(_path: string, text: string, index: UrlIndex, tree?: Tree): UnresolvedUrlName[] {
   if (!index.names.length || index.readFailed) return [];
   const names = new Set(index.names.map((url) => url.name));
   // Every namespace prefix some project URL name lives under.
@@ -48,7 +50,7 @@ export function unresolvedUrlNames(_path: string, text: string, index: UrlIndex)
   }
   const opened = new Set(index.openNamespaces);
   const out: UnresolvedUrlName[] = [];
-  for (const ref of parseDjangoTemplate(text).urls) {
+  for (const ref of parseDjangoTemplate(text, tree).urls) {
     const quote = text[ref.from - 1];
     if ((quote !== "'" && quote !== '"') || text[ref.to] !== quote) continue;
     // `{% url 'name'|filter %}` is not a plain name.
@@ -112,11 +114,11 @@ export function urlInspectionExtension(ctx: EditorDocContext): Extension {
       const enabled = inspectionProfile()[DJANGO_UNRESOLVED_URL_INSPECTION]?.enabled !== false;
       let found: UnresolvedUrlName[] = [];
       if (enabled && doc.length <= MAX_LENGTH) {
-        const text = doc.toString();
+        const text = templateText(doc);
         if (text.includes("url")) {
           const index = await projectUrlIndex();
           if (destroyed || current !== generation || view.state.doc !== doc) return;
-          found = unresolvedUrlNames(path, text, index);
+          found = unresolvedUrlNames(path, text, index, templateTree(doc));
         }
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;

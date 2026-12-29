@@ -210,6 +210,23 @@ describe("SVN deleted-file confirmation", () => {
       }),
     );
   });
+
+  it("does not stage the removal when cancelled, stages it when accepted", async () => {
+    const path = "/p/Old.java";
+    useVcs.setState({ kinds: { "/p": "subversion" } });
+    mocks.onDelete = "ask";
+    publish(file(path, null, "deleted"));
+    mocks.ask.mockResolvedValue({ button: "cancel", checked: false });
+    notifyFileOperation({ kind: "deleted", paths: [path] });
+    await settle();
+    expect(mocks.stage).not.toHaveBeenCalled();
+
+    publish(file(path, null, "deleted"));
+    mocks.ask.mockResolvedValue({ button: "ok", checked: false });
+    notifyFileOperation({ kind: "deleted", paths: [path] });
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path]);
+  });
 });
 
 describe("Unity new-file Git confirmations", () => {

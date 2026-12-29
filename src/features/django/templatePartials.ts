@@ -24,6 +24,7 @@ import {
   subscribeInspectionProfile,
 } from "@/platform/inspections";
 import { position } from "./pyscan";
+import { templateText } from "./templateSnapshot";
 
 export { templateFileOf } from "./templates";
 
@@ -326,7 +327,7 @@ export function djangoTemplatePartialExtension(ctx: EditorDocContext): Extension
       const enabled = inspectionProfile()[DJANGO_UNRESOLVED_PARTIAL_INSPECTION]?.enabled !== false;
       let found: UnresolvedPartialName[] = [];
       if (enabled && doc.length <= MAX_LENGTH) {
-        const text = doc.toString();
+        const text = templateText(doc);
         if (text.includes("partial")) found = unresolvedPartialNames(text);
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -373,7 +374,7 @@ export function djangoTemplatePartialExtension(ctx: EditorDocContext): Extension
         run: () => {
           // The document may have changed while the popup was open.
           if (view.state.readOnly || view.state.doc !== doc) return;
-          const use = parseDjangoPartials(doc.toString()).uses.find(
+          const use = parseDjangoPartials(templateText(doc)).uses.find(
             (candidate) =>
               candidate.name === problem.name && candidate.nameFrom === problem.from && candidate.nameTo === problem.to,
           );

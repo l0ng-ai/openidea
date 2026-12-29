@@ -45,6 +45,7 @@ vi.mock("./pyscan", async (importOriginal) => {
 });
 
 import type { EditorDocContext } from "@/editor/api";
+import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { forgetTemplates, templateFiles, templateNavigation } from "@/editor/templateResolution";
 import {
   blockLineMark,
@@ -64,6 +65,7 @@ import {
   viewLineMark,
 } from "./templates";
 import { masks } from "./pyscan";
+import { templateTree } from "./templateSnapshot";
 import { forgetUrlNames } from "./urls";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -223,6 +225,42 @@ describe("parseDjangoTemplate", () => {
     expect(parseDjangoTemplate(double).urls).toEqual([
       { name: "", from: atDouble, to: atDouble, line: 0, col: atDouble },
     ]);
+  });
+
+  it("uses a passed tree without parsing again when there is no whitespace control", () => {
+    const doc = EditorState.create({ doc: TEMPLATE }).doc;
+    const tree = templateTree(doc);
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      const shared = parseDjangoTemplate(TEMPLATE, tree);
+      expect(parse).not.toHaveBeenCalled();
+      const fresh = parseDjangoTemplate(TEMPLATE);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(shared).toEqual(fresh);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("still parses the blanked source when a template has whitespace control and a tree is passed", () => {
+    const text =
+      '{%- extends "shop/base.html" -%}\n{%- block content -%}{%- include "shop/nav.html" -%}{%- endblock -%}';
+    const doc = EditorState.create({ doc: text }).doc;
+    const tree = templateTree(doc);
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      const shared = parseDjangoTemplate(text, tree);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).not.toContain("{%-");
+      expect(parse.mock.calls[0]?.[0]).not.toContain("-%}");
+      const fresh = parseDjangoTemplate(text);
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(shared).toEqual(fresh);
+      expect(shared.extends?.name).toBe("shop/base.html");
+      expect(shared.includes.map((ref) => ref.name)).toEqual(["shop/nav.html"]);
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 

@@ -16,11 +16,11 @@ pub fn enhanced_redefinition(java: Option<&Path>) -> Result<&'static str, String
         Some(java) if crate::java_agent::jdk_allows(Some(java), Some("jetbrains")) => Ok(OPTION),
         Some(java) => Err(format!(
             "Enhanced class redefinition is off for this session: {} is not a JetBrains Runtime. \
-             Choose a JetBrains Runtime as the configuration's JRE.",
+             Choose JetBrains Runtime 17 or later as the configuration's JRE.",
             java.display()
         )),
         None => Err("Enhanced class redefinition is off for this session: the JDK it runs on is unknown. \
-             Choose a JetBrains Runtime as the configuration's JRE."
+             Choose JetBrains Runtime 17 or later as the configuration's JRE."
             .to_owned()),
     }
 }

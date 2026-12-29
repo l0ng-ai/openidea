@@ -33,7 +33,6 @@ import {
   cursorGroupRight,
   deleteGroupForward,
   deleteLine as deleteDocLine,
-  insertNewlineAndIndent,
   moveLineDown,
   moveLineUp,
   selectGroupLeft,
@@ -41,6 +40,7 @@ import {
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
 import { lineContinuation } from "./lineContinuation";
+import { newlineAndIndent } from "./newline";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
@@ -1588,7 +1588,7 @@ function newLineCommand(before: boolean): Command {
       ),
     }).state;
     let result: Transaction | null = null;
-    insertNewlineAndIndent({ state: atEnd, dispatch: (tr) => (result = tr) });
+    newlineAndIndent({ state: atEnd, dispatch: (tr) => (result = tr) });
     if (!result) return false;
     const tr: Transaction = result;
     view.dispatch({ changes: tr.changes, selection: tr.selection, scrollIntoView: true, userEvent: "input" });

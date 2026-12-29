@@ -21,7 +21,7 @@ import {
   uniqueName,
   validateName,
 } from "./paths";
-import { useProjectTree } from "./store";
+import { isReadOnlyPath, useProjectTree } from "./store";
 import styles from "./FileRefactor.module.css";
 import { tx } from "@/platform/i18n";
 import { hostOs } from "@/platform/remote";
@@ -295,9 +295,11 @@ function MoveDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
     .filter((move) => move.from !== move.to);
   const error = request.paths.some((p) => isSameOrInside(dest, p))
     ? tx("Cannot move a folder into itself")
-    : !moves.length
-      ? tx("Already in this directory")
-      : null;
+    : isReadOnlyPath(dest)
+      ? tx("Target directory is read-only")
+      : !moves.length
+        ? tx("Already in this directory")
+        : null;
   const single = request.paths.length === 1 ? request.paths[0]! : null;
   const subject = single
     ? request.dir || useProjectTree.getState().listings.has(single)
@@ -429,7 +431,9 @@ function CopyDialog({ request }: { request: Extract<FileRefactorRequest, { kind:
     single ? validateName(name, { siblings, caseInsensitive, windows: hostOs() === "windows" }).error : null;
   const error = request.paths.some((p) => isSameOrInside(dest, p) && dest !== parentOf(p))
     ? "Cannot copy a folder into itself"
-    : nameError(taken.names);
+    : isReadOnlyPath(dest)
+      ? tx("Target directory is read-only")
+      : nameError(taken.names);
   const sourceName = single ? nameOf(single) : null;
   const count = request.paths.length;
   const subject = sourceName

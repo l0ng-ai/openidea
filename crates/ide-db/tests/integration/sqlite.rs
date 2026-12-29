@@ -307,6 +307,38 @@ async fn manual_commit_keeps_a_transaction_until_commit_or_rollback() -> IdeResu
     Ok(())
 }
 
+/// A typed `ROLLBACK` or `COMMIT` ends the transaction, and manual mode goes on with a new one.
+#[tokio::test]
+async fn a_typed_end_of_a_manual_transaction_begins_another() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    for (end, kept) in [("rollback;", "3"), ("COMMIT", "4")] {
+        db.set_manual_commit("s1", true).await?;
+        db.execute("s1", "INSERT INTO users (name) VALUES ('dee')", 1, &c).await?;
+        db.execute("s1", end, 1, &c).await?;
+        db.execute("s1", "DELETE FROM users", 1, &c).await?;
+        assert_eq!(count(&db).await, "0");
+        db.finish_transaction("s1", false).await?;
+        assert_eq!(count(&db).await, kept, "{end}: the statement after it was not committed");
+        // Nothing is open right after a typed end: the buttons have nothing to do.
+        db.execute("s1", end, 1, &c).await.unwrap();
+        db.finish_transaction("s1", true).await?;
+        db.set_manual_commit("s1", false).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_typed_commit_keeps_the_temporary_tables_of_a_manual_console() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    db.set_manual_commit("s1", true).await?;
+    for sql in ["CREATE TEMP TABLE kept (id INTEGER)", "COMMIT", "INSERT INTO kept VALUES (1)"] {
+        db.execute("s1", sql, 1, &c).await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn visibility_edits_preserve_the_held_transaction() -> IdeResult<()> {
     let (tmp, db) = setup().await;

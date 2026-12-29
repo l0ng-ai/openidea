@@ -185,6 +185,18 @@ pub fn project_libraries_stream(
     })
 }
 
+/// The packages from outside the project that the Cargo workspace of the manifest in `dir` resolves
+/// to, each named `name version`; the ones External Libraries lists. Never writes a lock file.
+pub fn cargo_packages(dir: &Path, project: &Path, settings: &Settings, cancel: &CancellationToken) -> Vec<LibraryRoot> {
+    let settings = module_settings(project, settings);
+    let bin = crate::apply::rust_bin(dir, &settings).map(|(bin, _)| bin);
+    let Some(cargo) = tool(bin, "cargo") else { return Vec::new() };
+    let workspace = cargo_workspace(dir, &cargo, cancel);
+    let project = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
+    let groups = rust_groups(&workspace, &project, &settings, true, cancel);
+    groups.into_iter().filter(|group| group.kind == "cargo").flat_map(|group| group.roots).collect()
+}
+
 fn library_project_roots(
     root: &Path,
     skip_dir: &dyn Fn(&Path) -> bool,
@@ -1935,17 +1947,25 @@ fn go_groups(root: &Path, project: &Path, s: &Settings, cancel: &CancellationTok
         let Some(go) = tool(goroot.as_ref().map(|r| r.join("bin")), "go") else { return Vec::new() };
         let goroot_s = goroot.as_ref().map(|p| p.to_string_lossy().into_owned());
         let gopath = crate::apply::setting_path(root, &g.gopath).map(|p| p.to_string_lossy().into_owned());
-        // Never download modules or toolchains just to list libraries.
         let module_env = crate::go::module_environment(root, &g.modules);
         let mut env: Vec<(&str, &str)> = module_env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        // Listing libraries must stay offline even when module commands use a proxy.
-        env.extend([("GOPROXY", "off"), ("GOTOOLCHAIN", "local")]);
+        // Let Go select the same toolchain as gopls, without fetching modules or toolchains.
+        // GONOPROXY would otherwise allow direct downloads even with GOPROXY=off.
+        env.extend([("GOPROXY", "off"), ("GONOPROXY", "none")]);
         env.extend(goroot_s.as_deref().map(|v| ("GOROOT", v)));
         env.extend(gopath.as_deref().map(|v| ("GOPATH", v)));
         let mut out = Vec::new();
-        if let Some(vars) =
-            query_in_cancellable(&go, &["env", "GOROOT", "GOVERSION"], root, &env, QUERY_TIMEOUT, cancel)
-        {
+        let args = &["env", "GOROOT", "GOVERSION"];
+        let vars = match query_in_cancellable_outcome(&go, args, root, &env, QUERY_TIMEOUT, cancel) {
+            QueryOutcome::Ok(vars) => Some(vars),
+            QueryOutcome::Failed => {
+                // The requested toolchain may not be cached yet. Still show the bundled SDK.
+                env.push(("GOTOOLCHAIN", "local"));
+                query_in_cancellable(&go, args, root, &env, QUERY_TIMEOUT, cancel)
+            }
+            QueryOutcome::TimedOut | QueryOutcome::Cancelled => None,
+        };
+        if let Some(vars) = vars {
             let mut lines = vars.lines().map(str::trim);
             let (dir, version) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
             let name = match version.strip_prefix("go") {
@@ -2580,6 +2600,60 @@ mod cargo_target_tests {
 #[cfg(test)]
 mod go_cache_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn go_libraries_follow_the_selected_toolchain_offline_and_fall_back_to_local() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["sdk/bin", "sdk/src", "cached/src", "vendor/example.com/lib"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("go.mod"), "module example.com/app\ngo 1.27.5\n").unwrap();
+        let go = root.join("sdk/bin/go");
+        std::fs::write(
+            &go,
+            r#"#!/bin/sh
+[ "$GOPROXY" = off ] || exit 1
+case "$1" in
+  env)
+    if [ "$GOTOOLCHAIN" = local ]; then
+      echo "$GOROOT"
+      echo go1.26.4
+    elif [ -d "$GOROOT/../cached" ]; then
+      echo "${GOROOT%/*}/cached"
+      echo go1.27.5
+    else
+      exit 1
+    fi ;;
+  list)
+    [ "$GOTOOLCHAIN" = auto ] && [ "$GONOPROXY" = none ] || exit 1
+    echo "{\"Path\":\"example.com/lib\",\"Dir\":\"${GOROOT%/*}/vendor/example.com/lib\"}" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = Settings::default();
+        let g = &mut settings.languages.go;
+        g.goroot = "sdk".into();
+        g.modules.auto_vendor = false;
+        g.modules.env.insert("GOPROXY".into(), "direct".into());
+        g.modules.env.insert("GONOPROXY".into(), "*".into());
+        g.modules.env.insert("GOTOOLCHAIN".into(), "auto".into());
+        let detect = |settings: &Settings| go_groups(root, root, settings, &CancellationToken::new());
+        let groups = detect(&settings);
+        assert_eq!(groups[0].name, "Go SDK 1.27.5");
+        assert_eq!(groups[0].roots[0].path, root.join("cached/src"));
+        assert_eq!(groups[1].kind, "goModules");
+
+        settings.languages.go.modules.env.insert("GOTOOLCHAIN".into(), "local".into());
+        assert_eq!(detect(&settings)[0].name, "Go SDK 1.26.4");
+        std::fs::remove_dir_all(root.join("cached")).unwrap();
+        settings.languages.go.modules.env.insert("GOTOOLCHAIN".into(), "auto".into());
+        assert_eq!(detect(&settings)[0].roots[0].path, root.join("sdk/src"));
+    }
 
     #[test]
     fn go_libraries_follow_deep_modules_and_respect_exclusions_and_workspace_membership() {

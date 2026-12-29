@@ -3,7 +3,6 @@
  * (`result = []` with `result.append(expr)`, `set()` with `add`, or `{}` with item assignment)
  * becomes one comprehension assignment.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -12,6 +11,7 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
+import { pythonSyntax } from "./syntax";
 
 type Kind = "list" | "set" | "dict";
 type Clause = { kind: "for"; target: string; iterable: string } | { kind: "if"; condition: string };
@@ -368,7 +368,7 @@ function planAt(view: EditorView): Plan | null {
   const doc = docOf(view);
   const { empty, head } = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty) return null;
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   for (const loop of loopsAt(state, tree, head)) {
     const plan = planFor(state, tree, loop);
     if (plan) return plan;

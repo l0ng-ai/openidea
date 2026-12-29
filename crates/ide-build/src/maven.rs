@@ -5378,7 +5378,7 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
         let e = root.child("parent")?.child(key)?;
         return Some(PomGoto {
             path: chain[0].0.clone(),
-            range: range_of(&chain[0].1, e),
+            range: value_range_of(&chain[0].1, e),
             kind: PomGotoKind::Property,
             label: name.clone(),
         });
@@ -5407,7 +5407,7 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
             let Some(e) = root.child(key).filter(|e| !e.text.trim().is_empty()) else { continue };
             return Some(PomGoto {
                 path: p.clone(),
-                range: range_of(text, e),
+                range: value_range_of(text, e),
                 kind: PomGotoKind::Property,
                 label: name.clone(),
             });
@@ -5443,7 +5443,7 @@ fn properties_target(chain: &[(PathBuf, String)], name: &str, resolver: &mut Res
         if let Some(e) = e {
             return Some(PomGoto {
                 path: p.clone(),
-                range: range_of(text, e),
+                range: value_range_of(text, e),
                 kind: PomGotoKind::Property,
                 label: name.to_owned(),
             });
@@ -5591,6 +5591,94 @@ fn dependency_key(e: &Element, props: &HashMap<String, String>) -> Option<Depend
 /// The range of element `e` in `text`.
 fn range_of(text: &str, e: &Element) -> Range {
     Range::new(pos_at(text, e.start), pos_at(text, e.end))
+}
+
+/// The trimmed text value of `e`, for property navigation: the caret lands right before the
+/// first character of the value (`3` in `<commons-lang3.version>3.22.0</commons-lang3.version>`),
+/// with the value selected rather than the whole element.
+fn value_range_of(text: &str, e: &Element) -> Range {
+    let open_end =
+        text.get(e.start..e.inner_end).and_then(|open| open.find('>').map(|i| e.start + i + 1)).unwrap_or(e.start);
+    let raw = text.get(open_end..e.inner_end.min(text.len())).unwrap_or("");
+    let from = open_end + (raw.len() - raw.trim_start().len());
+    let to = from + raw.trim().len();
+    Range::new(pos_at(text, from), pos_at(text, to))
+}
+
+/// The POM files in the parent chain of `path` (including `path` itself), following `relativePath`
+/// and the local repository.
+pub fn parent_pom_files(path: &Path, text: &str, local_repo: Option<PathBuf>) -> Vec<PathBuf> {
+    parent_chain(path, text, local_repo).into_iter().map(|(path, _)| path).collect()
+}
+
+/// The property name behind a caret in a POM: either a `${...}` reference or a `<properties>` child.
+pub fn property_name_at(text: &str, pos: Pos) -> Option<String> {
+    let at = offset_at(text, pos);
+    if let Some((name, _, _)) = property_ref_at(text, at)
+        && !name.is_empty()
+        && valid_property_name(name)
+    {
+        return Some(name.to_owned());
+    }
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "project" {
+        return None;
+    }
+    let ns = root.tag_name().namespace();
+    for props in descendants_named(root, "properties", ns) {
+        for prop in props.children().filter(|n| n.is_element() && n.tag_name().namespace() == ns) {
+            let span = prop.range();
+            if span.start <= at && at <= span.end {
+                return Some(prop.tag_name().name().to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// All `${name}` references and `<properties><name>…</name></properties>` declarations in one POM.
+/// `${pom.name}` is treated as an alias of `${project.name}`.
+pub fn property_usages_in(text: &str, name: &str) -> Vec<Range> {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return Vec::new();
+    };
+    let lines = LineIndex::new(text);
+    let alias = name.strip_prefix("pom.").map(|key| format!("project.{key}"));
+    let reverse_alias = name.strip_prefix("project.").map(|key| format!("pom.{key}"));
+    let mut out = Vec::new();
+    for node in doc.descendants().filter(|n| n.is_text()) {
+        let span = node.range();
+        let Some(value) = text.get(span.start..span.end) else { continue };
+        let mut rest = value;
+        let mut offset = span.start;
+        while let Some(i) = rest.find("${") {
+            let tail = &rest[i + 2..];
+            let Some(end) = tail.find('}') else { break };
+            let key = tail[..end].trim();
+            let from = offset + i;
+            let to = from + 2 + end + 1;
+            if key == name || alias.as_deref() == Some(key) || reverse_alias.as_deref() == Some(key) {
+                out.push(Range::new(lines.pos(text, from), lines.pos(text, to)));
+            }
+            rest = &tail[end + 1..];
+            offset = to;
+        }
+    }
+    let root = doc.root_element();
+    if root.tag_name().name() == "project" {
+        for props in descendants_named(root, "properties", root.tag_name().namespace()) {
+            for prop in props.children().filter(|n| n.is_element() && n.tag_name().name() == name) {
+                let start = prop.range().start;
+                let from = start + 1;
+                let to = (from + name.len()).min(prop.range().end);
+                out.push(Range::new(lines.pos(text, from), lines.pos(text, to)));
+            }
+        }
+    }
+    out.sort_by_key(|r| (r.start.line, r.start.col));
+    out.dedup();
+    out
 }
 
 /// A `<dependency>` version literal in a POM, with UTF-16 offsets of the `<version>` text.
@@ -7890,8 +7978,8 @@ mod tests {
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.label, "example.version");
         assert_eq!(goto.path, path);
-        let from = text.find("<example.version>").unwrap();
-        let to = text.find("</example.version>").unwrap() + "</example.version>".len();
+        let from = text.find("<example.version>").unwrap() + "<example.version>".len();
+        let to = text.find("</example.version>").unwrap();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
     }
 
@@ -7915,8 +8003,8 @@ mod tests {
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.label, "project.port");
         assert_eq!(goto.path, path);
-        let from = text.find("<project.port>").unwrap();
-        let to = text.find("</project.port>").unwrap() + "</project.port>".len();
+        let from = text.find("<project.port>").unwrap() + "<project.port>".len();
+        let to = text.find("</project.port>").unwrap();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
         // `${project.basedir}` has no element and no custom property: still nothing.
         let basedir = text.replace("${project.port}", "${project.basedir}");
@@ -7943,14 +8031,14 @@ mod tests {
         // `@artifactId@` in a filtered resource resolves to the own coordinate.
         let goto = goto_declaration(&text, path, at(&text, "${artifactId}"), None).unwrap();
         assert_eq!(goto.label, "artifactId");
-        let from = text.find("<artifactId>app").unwrap();
+        let from = text.find("<artifactId>app").unwrap() + "<artifactId>".len();
         assert_eq!(goto.range.start, pos_at(&text, from));
         // A custom property of the bare name wins over the shorthand. The click
         // sits inside the reference: the second one's `$` is behind the first's
         // closing `}`, which `property_ref_at` does not take for the `$` itself.
         let goto = goto_declaration(&text, path, at(&text, "groupId} docs"), None).unwrap();
         assert_eq!(goto.label, "groupId");
-        let from = text.find("<groupId>custom").unwrap();
+        let from = text.find("<groupId>custom").unwrap() + "<groupId>".len();
         assert_eq!(goto.range.start, pos_at(&text, from));
     }
 
@@ -7979,7 +8067,7 @@ mod tests {
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), None).unwrap();
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.path, canon(&tmp.path().join("pom.xml")));
-        let from = parent.find("<example.version>").unwrap();
+        let from = parent.find("<example.version>").unwrap() + "<example.version>".len();
         assert_eq!(goto.range.start, pos_at(&parent, from));
     }
 
@@ -8010,10 +8098,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), None).unwrap();
         assert_eq!(goto.path, canon(&path), "the child's own definition");
-        let from = text.find("<example.version>").unwrap();
-        let to = text.find("</example.version>").unwrap() + "</example.version>".len();
+        let from = text.find("<example.version>").unwrap() + "<example.version>".len();
+        let to = text.find("</example.version>").unwrap();
         assert_eq!(goto.range, Range::new(pos_at(&text, from), pos_at(&text, to)));
-        assert!(text[from..to].contains("2.0.0"));
+        assert_eq!(&text[from..to], "2.0.0");
     }
 
     #[test]
@@ -8121,7 +8209,10 @@ mod tests {
         let goto = goto_declaration(&text, &path, at(&text, "${example.version}"), Some(repo)).unwrap();
         assert_eq!(goto.kind, PomGotoKind::Property);
         assert_eq!(goto.path, canon(&parent_dir.join("parent-1.0.pom")));
-        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<example.version>").unwrap()));
+        assert_eq!(
+            goto.range.start,
+            pos_at(&parent, parent.find("<example.version>").unwrap() + "<example.version>".len())
+        );
     }
 
     #[test]
@@ -8143,7 +8234,30 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let goto = goto_declaration(&text, &path, at(&text, "${project.version}"), None).unwrap();
         assert_eq!(goto.path, canon(&tmp.path().join("pom.xml")), "the child has no own <version>");
-        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<version>").unwrap()));
+        assert_eq!(goto.range.start, pos_at(&parent, parent.find("<version>").unwrap() + "<version>".len()));
+    }
+
+    #[test]
+    fn property_navigation_lands_before_the_value_not_before_the_tag() {
+        let text = format!(
+            r#"{CHILD_HEADER}<properties>
+    <commons-lang3.version>  3.22.0  </commons-lang3.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-lang3</artifactId>
+      <version>${{commons-lang3.version}}</version>
+    </dependency>
+  </dependencies>
+</project>"#
+        );
+        let goto =
+            goto_declaration(&text, Path::new("/tmp/pom.xml"), at(&text, "${commons-lang3.version}"), None).unwrap();
+        assert_eq!(goto.kind, PomGotoKind::Property);
+        let value_start = text.find("3.22.0").unwrap();
+        let value_end = value_start + "3.22.0".len();
+        assert_eq!(goto.range, Range::new(pos_at(&text, value_start), pos_at(&text, value_end)));
     }
 
     #[test]
@@ -8328,6 +8442,32 @@ mod tests {
         assert!(!off.projects.iter().any(|project| project.artifact_id == "jdk21"));
         let on = load_with_linked_jdk(tmp.path(), None, &[], Some(21), &[]);
         assert!(on.projects.iter().any(|project| project.artifact_id == "jdk21"));
+    }
+
+    #[test]
+    fn java_specification_version_activates_the_matching_maven_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <profiles>
+                <profile><id>legacy</id><activation><property><name>java.specification.version</name><value>1.8</value></property></activation>
+                  <modules><module>legacy</module></modules></profile>
+                <profile><id>modern</id><activation><property><name>java.specification.version</name><value>25</value></property></activation>
+                  <modules><module>modern</module></modules></profile>
+              </profiles>
+            </project>"#,
+        );
+        write(root, "legacy/pom.xml", "<project><artifactId>legacy</artifactId></project>");
+        write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
+        let modules = |jdk| load_with_linked_jdk(root, None, &[], jdk, &[]).projects[0].modules.clone();
+        assert_eq!(modules(Some(8)), ["legacy/pom.xml"]);
+        assert_eq!(modules(Some(25)), ["modern/pom.xml"]);
+        assert!(modules(None).is_empty());
+        write(root, ".mvn/maven.config", "-Djava.specification.version=1.8\n");
+        assert_eq!(modules(Some(25)), ["legacy/pom.xml"]);
     }
 
     /// The `<os><family>` of the machine running the tests.
@@ -10432,5 +10572,39 @@ mod load_coalescing_tests {
         std::fs::write(root.join("pom.xml"), pom("2.0.0")).unwrap();
         let m2 = load_from_poms(root, None, &ProfileActivation::default(), &Default::default(), tops, &b);
         assert_eq!(m2.projects[0].version, "2.0.0");
+    }
+
+    #[test]
+    fn property_usages_finds_definitions_and_references() {
+        let pom = "<project>\n  <properties>\n    <commons.version>3.14.0</commons.version>\n  </properties>\n  <dependencies>\n    <dependency>\n      <version>${commons.version}</version>\n    </dependency>\n    <plugin>\n      <version>${commons.version}</version>\n    </plugin>\n  </dependencies>\n</project>";
+        let at = pom.find("${commons.version}").unwrap();
+        let line = pom[..at].matches('\n').count() as u32;
+        let col = pom[..at].rsplit('\n').next().unwrap().encode_utf16().count() as u32;
+        let pos = Pos::new(line, col + 3);
+        assert_eq!(property_name_at(pom, pos).as_deref(), Some("commons.version"));
+        let decl_line = pom.find("<commons.version>").unwrap();
+        let decl_pos = Pos::new(
+            pom[..decl_line].matches('\n').count() as u32,
+            pom[..decl_line + 4].rsplit('\n').next().unwrap().encode_utf16().count() as u32,
+        );
+        assert_eq!(property_name_at(pom, decl_pos).as_deref(), Some("commons.version"));
+        assert_eq!(property_name_at(pom, Pos::new(0, 0)), None);
+
+        let usages = property_usages_in(pom, "commons.version");
+        assert_eq!(usages.len(), 3);
+        assert_eq!(usages[0].start.line, 2);
+        assert_eq!(usages[0].start.col, 5);
+        assert_eq!(usages[0].end.col, 5 + "commons.version".len() as u32);
+        assert_eq!(usages[1].start.line, 6);
+        assert_eq!(usages[2].start.line, 9);
+        assert!(property_usages_in(pom, "other.version").is_empty());
+    }
+
+    #[test]
+    fn property_usages_treat_pom_and_project_prefixes_as_aliases_both_ways() {
+        let pom = "<project>\n  <name>App</name>\n  <properties>\n    <version>${pom.version}</version>\n  </properties>\n</project>";
+        assert_eq!(property_usages_in(pom, "pom.version").len(), 1);
+        assert_eq!(property_usages_in(pom, "project.version").len(), 1);
+        assert!(property_usages_in(pom, "project.other").is_empty());
     }
 }
