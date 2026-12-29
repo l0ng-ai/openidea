@@ -516,6 +516,51 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
   });
 
+  it("does not put the ticking retry countdown in the network banner status live region", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const netTask = makeTask("n-live", {
+        status: "running",
+        retry: {
+          attempt: 3,
+          maxRetries: null,
+          retryAtMs: now + 25_000,
+          error: "ENOTFOUND api.anthropic.com",
+          deadlineMs: now + 50 * 60_000,
+        },
+      });
+      useAgents.setState({ tasks: new Map([["n-live", netTask]]) });
+      render(
+        <SessionComposer
+          task={netTask}
+          focusRequest={0}
+          focusRoot={{ current: null }}
+          entries={[]}
+          changes={null}
+          commits={[]}
+          onOpenChanges={() => {}}
+          onOpenSubagent={() => {}}
+        />,
+      );
+
+      const visible = screen.getByText(/Connection lost — probing in/);
+      expect(visible).toBeInTheDocument();
+      const visibleBefore = visible.textContent;
+      const statuses = screen.getAllByRole("status");
+      const announced = statuses.map((el) => el.getAttribute("aria-label") ?? el.textContent);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(screen.getByText(/Connection lost — probing in/).textContent).not.toBe(visibleBefore);
+      expect(screen.getAllByRole("status").map((el) => el.getAttribute("aria-label") ?? el.textContent)).toEqual(
+        announced,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the retry number during backoff and offers Retry once Cursor keeps failing", async () => {
     const task = makeTask("cursor-retry", {
       provider: "cursor",

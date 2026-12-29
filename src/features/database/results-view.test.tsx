@@ -2031,6 +2031,34 @@ describe("a console request in flight", () => {
     expect(useDatabase.getState().executions).toEqual({});
   });
 
+  it("does not put the ticking elapsed time in the executing status live region", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    useDatabase.setState({ results: [], activeResult: null, consoles: { "console.sql": "pg" } });
+    const finish = hold();
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT pg_sleep(5)", 0, 0);
+      await vi.waitFor(() => expect(backend.execute).toHaveBeenCalled());
+    });
+    const statuses = screen.getAllByRole("status");
+    const announced = statuses.map((el) => el.textContent);
+    expect(announced.some((text) => text?.includes("Executing in console.sql…"))).toBe(true);
+    for (const status of statuses) {
+      expect(status.textContent).not.toMatch(/\d+ ms|\d+\.\d+ s/);
+      expect(status.querySelector('[role="status"]')).toBeNull();
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual(announced);
+    expect(screen.getByText("Executing in console.sql…").parentElement).toHaveTextContent(/\d+ ms$/);
+    await act(async () => {
+      finish();
+      await pending;
+    });
+  });
+
   it("keeps the previous result visible while the next run executes", async () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     useDatabase.setState({ consoles: { "console.sql": "pg" } });
