@@ -16,6 +16,7 @@ import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import { closeAutomationDialog, useAutomations } from "./automationsModel";
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { ThoughtEntry } from "./session/toolEntries";
@@ -470,6 +471,20 @@ it("queues the next message for the chosen agent and preserves earlier reply aut
   } finally {
     setContext("projectOpen", false);
   }
+});
+
+it("restores the preserved draft when /automate takes a queued edit", async () => {
+  const active = { ...task("A"), status: "running" as const };
+  const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+  const stashed = { text: "Update the checklist", files: [], images: [] };
+  useAgents.setState({ tasks: new Map([["A", active]]), queuedEdits: new Map([["A", { original, stashed }]]) });
+  updateComposer("A", { text: "/automate Check the notes" });
+  onTestFinished(closeAutomationDialog);
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Queue" }));
+  expect(useAutomations.getState().draftPrompt).toBe("Check the notes");
+  expect(useAgents.getState().composers.get("A")?.text).toBe(stashed.text);
+  expect(useAgents.getState().queuedEdits.has("A")).toBe(false);
 });
 
 it("restores the recipient when cancelling an edit of a queued handoff", async () => {

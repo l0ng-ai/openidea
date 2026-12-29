@@ -146,7 +146,8 @@ import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
-import { markdownCommandGutter } from "./markdownCommands";
+import { previewBlockCommands } from "@/platform/markdownCommands";
+import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateTestImport } from "./importedTests";
@@ -856,6 +857,31 @@ export function activate(): () => void {
       prepare: prepareMenu,
     }),
     registerActions([
+      {
+        id: "run.markdownBlock",
+        title: "Run Markdown Code Block",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (!arg || typeof arg !== "object") return;
+          const { language, source, path, x, y } = arg as {
+            language?: string | null;
+            source?: string;
+            path?: string;
+            x?: number;
+            y?: number;
+          };
+          if (!path || typeof source !== "string") return;
+          const commands = previewBlockCommands(typeof language === "string" ? language : null, source);
+          if (!commands.length) return;
+          const entry: CommandEntry = { kind: "block", name: "preview", line: 0, lines: commands };
+          const items = await commandMenuItems(entry, path);
+          const first = items.length === 1 ? items[0] : undefined;
+          if (first && "run" in first) first.run?.();
+          else if (items.length > 1)
+            showContextMenu({ clientX: typeof x === "number" ? x : 0, clientY: typeof y === "number" ? y : 0 }, items);
+        },
+      },
       {
         id: "run.updateApplication",
         title: "Update Application",

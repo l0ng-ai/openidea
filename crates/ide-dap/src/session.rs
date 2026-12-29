@@ -1356,6 +1356,19 @@ pub(crate) fn java_stream_encoding<'a>(argv: &'a [String], stream: &str) -> Opti
     options.iter().find_map(|option| argv.iter().rev().find_map(|a| a.strip_prefix(option.as_str())))
 }
 
+/// The names `env` of a launch or `runInTerminal` request sets or removes: a map, or the
+/// `NAME=value` list lldb-dap also takes.
+pub(crate) fn launch_env_names(args: &Value) -> Vec<String> {
+    match args.get("env") {
+        Some(Value::Object(env)) => env.keys().cloned().collect(),
+        Some(Value::Array(env)) => {
+            let names = env.iter().filter_map(|v| v.as_str()?.split('=').next());
+            names.map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// `runInTerminal`: starts the debuggee on a pseudo-terminal, as an IDE terminal would (CodeLLDB
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
@@ -1377,10 +1390,14 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
     // See #6806: do not inherit portable-pty's registry-built Windows env block.
     cmd.env_clear();
-    for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+    // debugpy's launcher merges the launch request's `env` itself, over the one it is started with.
+    let names = launch_env_names(args);
+    let names = names.iter().map(String::as_str).chain(s.spec.program_env());
+    let shell: Vec<_> = ide_core::process::shell_env_in(cwd).collect();
+    for (k, v) in ide_core::process::spawnable_launch_vars_in(cwd, names) {
         cmd.env(k, v);
     }
-    for (k, v) in ide_core::process::shell_env_in(cwd) {
+    for (k, v) in shell {
         if ide_core::process::is_spawnable_env_pair(&k, &v) {
             cmd.env(k, v);
         }
@@ -1871,9 +1888,10 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
     s.print_launch_echo(Some((java, &java_args)));
     let mut cmd = tokio::process::Command::new(java);
     cmd.current_dir(&s.spec.cwd);
-    ide_core::process::prepare(cmd.as_std_mut());
+    let shell: Vec<_> = ide_core::process::shell_env_in(&s.spec.cwd).collect();
+    ide_core::process::prepare_with(cmd.as_std_mut(), s.spec.program_env());
     cmd.args(&java_args)
-        .envs(ide_core::process::shell_env_in(&s.spec.cwd))
+        .envs(shell)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

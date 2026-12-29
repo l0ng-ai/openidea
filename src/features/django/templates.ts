@@ -637,12 +637,10 @@ interface ViewSearch {
 /** Python lines (`render`, `render_to_string`, `TemplateResponse`, `template_name`) rendering `path`. */
 export function templateViewTargets(path: string): Promise<TemplateTarget[]> {
   const targetPath = ipcPath(path);
-  const name = templateName(targetPath);
-  if (!name) return Promise.resolve([]);
   const cached = viewsCache.get(targetPath);
   if (cached) return cached;
   dataUsed = true;
-  const read = computeViewTargets(targetPath, name).catch(() => ({ targets: [], complete: false }));
+  const read = computeViewTargets(targetPath).catch(() => ({ targets: [], complete: false }));
   const targets = read.then((result) => result.targets);
   viewsCache.set(targetPath, targets);
   void read.then(({ targets: found, complete }) => {
@@ -651,9 +649,11 @@ export function templateViewTargets(path: string): Promise<TemplateTarget[]> {
   return targets;
 }
 
-async function computeViewTargets(targetPath: string, name: string): Promise<ViewSearch> {
+async function computeViewTargets(targetPath: string): Promise<ViewSearch> {
   const files = await templateFiles();
   if (!files.length) return { targets: [], complete: true };
+  const name = templateName(targetPath);
+  if (!name) return { targets: [], complete: true };
   const root = projectRoot();
   const search = await searchFiles(name, ["*.py"]);
   const open = openEditorPaths()

@@ -3124,7 +3124,6 @@
   "docker.io, ghcr.io, registry.example.com:5000": "docker.io, ghcr.io, registry.example.com:5000",
   "Unchanged": "Inalterado",
   "Password or access token": "Senha ou token de acesso",
-  "Images from this registry are pulled with these credentials.": "As imagens deste registro são obtidas com estas credenciais.",
   "not running": "não está em execução",
   "Remove Docker Connection": "Remover conexão com o Docker",
   "Remove Docker Registry": "Remover registro do Docker",

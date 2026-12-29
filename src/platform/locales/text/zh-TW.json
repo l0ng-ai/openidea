@@ -4185,7 +4185,6 @@
   "docker.io, ghcr.io, registry.example.com:5000": "docker.io、ghcr.io、registry.example.com:5000",
   "Unchanged": "未更改",
   "Password or access token": "密碼或訪問令牌",
-  "Images from this registry are pulled with these credentials.": "將使用這些憑據從此登錄檔拉取映像。",
   "not running": "未執行",
   "Remove Docker Connection": "移除 Docker 連線",
   "Remove Docker Registry": "移除 Docker 登錄檔",

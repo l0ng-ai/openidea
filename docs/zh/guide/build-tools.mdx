@@ -77,6 +77,7 @@ Maven 和 Gradle 使用设置里配置的 wrapper 或本地安装（见下文）
 | **将 IDE 构建/运行操作委托给 Maven** | 运行和调试时用 Maven 构建 Maven 模块，而不是用 IDE 自己的 Java 构建                                                                                         |
 | **运行测试使用**                     | **OpenIDEA**（默认）：从装订区域运行的 JUnit 5 测试直接在 jdtls 的测试类路径上启动，不经过 Maven，并应用模块的 Surefire 配置；**Maven**：通过 Surefire 运行 |
 | **JRE**                              | Maven 同步、构建、目标和测试使用的 JDK                                                                                                                      |
+| **VM 选项**                          | Maven 自身的 JVM 参数，作为 `MAVEN_OPTS` 传入（Maven Daemon 运行构建时为 `MVND_OPTS`）：`-Xmx2g`、`-D…` 等                                                  |
 | **Maven 主路径**                     | 使用指定的 Maven 安装，而不是项目里的 `mvnw`                                                                                                                |
 | **用户设置文件**                     | 作为 `-s` 传入                                                                                                                                              |
 | **Toolchains 文件**                  | 作为 `-t` 传入                                                                                                                                              |

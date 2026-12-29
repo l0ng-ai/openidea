@@ -80,7 +80,7 @@ export function importPopupDiagnosticKey(d: Diagnostic): string {
 export function importPopupAllowedAt(state: EditorState, pos: number): boolean {
   const line = state.doc.lineAt(pos).text;
   if (COMMENT_LINE.test(line) || IMPORT_LINE.test(line)) return false;
-  const tree = ensureSyntaxTree(state, state.doc.length, 100) ?? syntaxTree(state);
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 1), 100) ?? syntaxTree(state);
   if (tree.length === 0 && state.doc.length > 0) return true;
   for (const node of [tree.resolveInner(pos, -1), tree.resolveInner(pos, 1)]) {
     for (let n: SyntaxNode | null = node; n; n = n.parent) if (SKIP_NODE.test(n.name)) return false;

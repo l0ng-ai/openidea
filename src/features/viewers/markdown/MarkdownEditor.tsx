@@ -28,11 +28,13 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { executeAction } from "@/platform/actions";
 import {
+  markdownCommandSettings,
   useMarkdownPreviewFontSize,
   useMarkdownPreviewLayout,
   useMarkdownSoftLineBreaks,
   useMdxExecutionPolicy,
 } from "@/platform/languageSettings";
+import { previewBlockCommands } from "@/platform/markdownCommands";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
@@ -100,9 +102,11 @@ import {
   resolveLink,
   slugify,
 } from "./render";
+import { renderedCopySource } from "@/ui/selectableText";
 import { applyImageZoomWidth, svgDataUrlSize } from "@/ui/svgSize";
 import styles from "./Markdown.module.css";
 import { writeClipboardText } from "@/platform/clipboard";
+import { noteCopySource } from "@/platform/clipboardSource";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -116,6 +120,7 @@ import { createPreviewImageLoader, imageUrl, isPlaceholder, placeholderUrl, type
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks, preparePreviewBlocks, needsPreviewPreparation } from "./previewBlocks";
+import { trackMarkdownCopy } from "./markdownCopy";
 import { blocksOf } from "./previewGeometry";
 import { startPreviewHighlight } from "./previewHighlight";
 import { createPreviewCache } from "./previewCache";
@@ -462,8 +467,13 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     // Drop the blank lines around the code, but keep the first line's indentation.
-    void writeClipboardText(source.replace(/^\s*\n/, "").trimEnd()).then(
+    const text = source.replace(/^\s*\n/, "").trimEnd();
+    const range = pre.ownerDocument.createRange();
+    range.selectNodeContents(pre);
+    const copy = renderedCopySource(pre, range);
+    void writeClipboardText(text).then(
       () => {
+        noteCopySource(text, copy);
         clearTimeout(timer);
         setCopied(true);
         timer = setTimeout(() => setCopied(false), 1500);
@@ -488,6 +498,29 @@ function attachCodeCopy(pre: HTMLElement, source: string) {
   block.className = styles.codeBlock!;
   pre.replaceWith(block);
   block.append(pre, button);
+}
+
+/** Adds or removes the preview's ▶ button for one fence, next to Copy Code. */
+function syncCodeRun(pre: HTMLElement, source: string, language: string | null, path: string, allowed: boolean) {
+  const parent = pre.parentElement;
+  if (!parent) return;
+  parent.querySelector(`:scope > .${styles.codeRun}`)?.remove();
+  const commands = allowed ? previewBlockCommands(language, source) : [];
+  if (!commands.length) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = styles.codeRun!;
+  const label = tx("Run in Terminal");
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.replaceChildren(iconNode("run", 14));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    // Below the button, so a menu also opens in place from the keyboard.
+    const { left, bottom } = button.getBoundingClientRect();
+    void executeAction("run.markdownBlock", { language, source, path, x: left, y: bottom });
+  });
+  parent.append(button);
 }
 
 function normalizeRootPath(p: string): string {
@@ -705,6 +738,7 @@ function MarkdownPreview({
   const shown = usePaneShown();
   const setPreviewHighlight = usePreviewHighlights();
   const project = useProject((s) => s.project);
+  const runCommands = useProject((s) => !!s.project?.trusted && markdownCommandSettings(s.settings).runCommands);
   const allowedRoots = useMemo(() => {
     if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
     const roots = [project.root];
@@ -762,6 +796,13 @@ function MarkdownPreview({
   const prepared = useRef<{ markup: MarkdownMarkup; content: HTMLElement } | null>(null);
   const { source: renderedSource, breaks: renderedBreaks } = rendered;
   const markup = rendered.ready ? rendered.markup : EMPTY_PREVIEW_MARKUP;
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root || draftView || overrideSource) return;
+    return trackMarkdownCopy(root, path, () =>
+      rendered.ready && slot?.live?.state.doc === renderedSource ? renderedSource : undefined,
+    );
+  }, [path, renderedSource, rendered.ready, slot, draftView, overrideSource]);
   const worker = useRef<ReturnType<typeof createPreviewWorker> | null>(null);
   useEffect(
     () => () => {
@@ -909,7 +950,12 @@ function MarkdownPreview({
         // to the live preview makes WebKit invalidate styles across the document.
         content.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
           const pre = code.parentElement!;
-          if (isRenderedFence(pre)) attachCodeCopy(pre, (code.textContent ?? "").replace(/\n+$/, ""));
+          if (!isRenderedFence(pre)) return;
+          const source = (code.textContent ?? "").replace(/\n+$/, "");
+          attachCodeCopy(pre, source);
+          const language =
+            [...code.classList].find((name) => name.startsWith("language-"))?.slice("language-".length) ?? null;
+          syncCodeRun(pre, source, language, path, runCommands);
         });
         if (content.parentElement !== root) root.replaceChildren(content);
       }
@@ -947,7 +993,7 @@ function MarkdownPreview({
         );
       }
     };
-  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path]);
+  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path, runCommands]);
 
   useLayoutEffect(() => {
     const root = ref.current;
