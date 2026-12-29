@@ -85,7 +85,8 @@ pub async fn run_application_build(
     }
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
-        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
+        let scope = crate::ops::build::workspace::window_scope(&project);
+        let model = crate::ops::build::with_maven_sync_options(crate::ops::build::load(&scope), &scope.cache);
         let plan = ide_build::application_update::plan(
             &project.root,
             &model,
@@ -432,7 +433,8 @@ async fn run_tomcat_build_inner(
             let _ = on_event.send(event);
         };
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
+        let scope = crate::ops::build::workspace::window_scope(&project);
+        let model = crate::ops::build::with_maven_sync_options(crate::ops::build::load(&scope), &scope.cache);
         let mut artifacts = ide_build::web::artifacts(&project.root, &model);
         if model.maven.is_none() && model.gradle.is_empty() {
             let detected = project.detected_roots.read().clone();
