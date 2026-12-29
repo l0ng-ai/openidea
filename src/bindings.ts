@@ -2967,11 +2967,8 @@ export const commands = {
 	remoteInvoke: (cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_invoke", { cmd, args, onChannel })),
 	remoteList: (connection: FsConnection, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_list", { connection, path })),
 	remoteMkdir: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_mkdir", { connection, path })),
-	/**
-	 *  Like [`remote_invoke`], for the New Project window with a location in WSL distribution
-	 *  `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
-	 */
-	remoteNewProjectInvoke: (distro: string, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { distro, cmd, args, onChannel })),
+	/**  Like [`remote_invoke`], for the New Project window on an SSH host or WSL distribution. */
+	remoteNewProjectInvoke: (target: RemoteTarget, cmd: string, args: string, onChannel: Channel<ChannelFrame>) => typedError<string, IdeError>(__TAURI_INVOKE("remote_new_project_invoke", { target, cmd, args, onChannel })),
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteReadBytes: (connection: FsConnection, path: string, maxBytes: number) => typedError<string, IdeError>(__TAURI_INVOKE("remote_read_bytes", { connection, path, maxBytes })),
@@ -3166,6 +3163,11 @@ export const commands = {
 	 *  trusted. Cancellable with `cancel_request(request)`; a failed or cancelled run leaves nothing.
 	 */
 	scaffoldCreate: (req: CreateRequest, request: RequestId, onEvent: Channel<ScaffoldEvent>) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("scaffold_create", { req, request, onEvent })),
+	/**
+	 *  Creates a project in a new directory. The desktop asks about trust when it opens the result.
+	 *  A separate command keeps an older server from silently accepting an existing empty folder.
+	 */
+	scaffoldCreateNew: (req: CreateRequest, request: RequestId, onEvent: Channel<ScaffoldEvent>) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("scaffold_create_new", { req, request, onEvent })),
 	/**  The first of `base`, `base1`, `base2`, … that names nothing in `location` yet. */
 	scaffoldFreeName: (location: string, base: string) => typedError<string, IdeError>(__TAURI_INVOKE("scaffold_free_name", { location, base })),
 	/**

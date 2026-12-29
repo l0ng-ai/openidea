@@ -992,6 +992,7 @@ sbt_sync                                     trusted            project_host bin
 sbt_unlink_projects                          trusted            project_host bindings async
 scaffold_catalog                             always             project_host bindings sync
 scaffold_create                              always             project_host bindings async
+scaffold_create_new                          always             project_host bindings async
 scaffold_free_name                           always             project_host bindings async
 scaffold_options                             always             project_host bindings async
 scaffold_requirements                        always             project_host bindings async
