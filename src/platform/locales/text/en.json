@@ -10080,6 +10080,8 @@
   "Overwrite Remote": "Overwrite Remote",
   "Deployment settings changed. Upload the file again.": "Deployment settings changed. Upload the file again.",
   "html": "html",
+  "Show return values": "Show return values",
+  "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.",
   "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "Run a Django application with manage.py runserver",

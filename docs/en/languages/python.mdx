@@ -480,8 +480,10 @@ Python debugging uses debugpy. If it is missing when you start a debug session, 
 
 Options:
 
-- **Settings › Build, Execution, Deployment › Python Debugger**: **Attach to subprocess automatically while debugging** and **Gevent compatible**.
+- **Settings › Build, Execution, Deployment › Python Debugger**: **Attach to subprocess automatically while debugging**, **Gevent compatible** and **Show return values**.
 - **Settings › Build, Execution, Deployment › Debugger › Stepping**: **Do not step into library scripts** (debugpy's `justMyCode`).
+
+With **Show return values**, stepping over or out of a call adds a `(return) <function>` variable with the returned value to the caller's locals in the **Variables** view.
 
 See [Debugging](/en/guide/debugging) for breakpoints, stepping and the debugger tool window.
 
