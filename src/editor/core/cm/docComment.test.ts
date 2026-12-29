@@ -416,9 +416,9 @@ describe("JavaScript / TypeScript documentation stub tags", () => {
 
 describe("Python docstring stub", async () => {
   const python = await languages.find((mode) => mode.name === "Python")!.load();
-  const stub = (header: string, body: string[], format: PythonDocFormat) => {
+  const stub = (header: string, body: string[], format: PythonDocFormat, types = false) => {
     const text = [header, ...body].join("\n");
-    return pythonDocStub(text, python.language.parser.parse(text).topNode.firstChild!, format);
+    return pythonDocStub(text, python.language.parser.parse(text).topNode.firstChild!, format, types);
   };
   const header = "def greet(self, name: str, *args, times=2, **kw) -> str:";
   const body = [
@@ -432,7 +432,7 @@ describe("Python docstring stub", async () => {
   ];
 
   it("lists parameters (not self), their types, the return value and raised exceptions in reST", () => {
-    expect(stub(header, body, "rest")).toEqual([
+    expect(stub(header, body, "rest", true)).toEqual([
       ":param name:",
       ":type name: str",
       ":param args:",
@@ -453,6 +453,7 @@ describe("Python docstring stub", async () => {
         "def größe(self, maß: int, s='a,b', t=\")\", key=lambda a, b: a, *, ä=1) -> int:",
         ["    if maß: raise MyÄrger()", "    raise ÄError", "    raise größe_fehler"],
         "rest",
+        true,
       ),
     ).toEqual([
       ":param maß:",
@@ -472,14 +473,14 @@ describe("Python docstring stub", async () => {
   it("writes Epytext, Google and NumPy sections", () => {
     const h = "def f(a, b) -> int:";
     const raising = ["    raise ValueError"];
-    expect(stub(h, raising, "epytext")).toEqual([
+    expect(stub(h, raising, "epytext", true)).toEqual([
       "@param a:",
       "@param b:",
       "@return:",
       "@rtype: int",
       "@raise ValueError:",
     ]);
-    expect(stub(h, raising, "google")).toEqual([
+    expect(stub(h, raising, "google", true)).toEqual([
       "",
       "Args:",
       "    a:",
@@ -491,7 +492,7 @@ describe("Python docstring stub", async () => {
       "Raises:",
       "    ValueError:",
     ]);
-    expect(stub(h, raising, "numpy")).toEqual([
+    expect(stub(h, raising, "numpy", true)).toEqual([
       "",
       "Parameters",
       "----------",
@@ -510,9 +511,42 @@ describe("Python docstring stub", async () => {
     expect(stub("def g(self) -> None:", [], "google")).toEqual([]);
   });
 
+  it("leaves annotations out of the stub while type placeholders are off", () => {
+    expect(stub(header, body, "rest")).toEqual([
+      ":param name:",
+      ":param args:",
+      ":param times:",
+      ":param kw:",
+      ":return:",
+      ":raises ValueError:",
+      ":raises errors.GreetError:",
+    ]);
+    expect(stub("def f(a: int, b) -> str:", [], "epytext")).toEqual(["@param a:", "@param b:", "@return:"]);
+    expect(stub("def f(a: int, b) -> str:", [], "google")).toEqual([
+      "",
+      "Args:",
+      "    a:",
+      "    b:",
+      "",
+      "Returns:",
+      "",
+    ]);
+    expect(stub("def f(a: int, b) -> str:", [], "numpy")).toEqual([
+      "",
+      "Parameters",
+      "----------",
+      "a",
+      "b",
+      "",
+      "Returns",
+      "-------",
+      "",
+    ]);
+  });
+
   it("writes annotated parameters and returns in Epytext, Google and NumPy", () => {
     const h = "def f(id: int = 0, *args: str, **kwargs: Any) -> list[int]:";
-    expect(stub(h, [], "epytext")).toEqual([
+    expect(stub(h, [], "epytext", true)).toEqual([
       "@param id:",
       "@type id: int",
       "@param args:",
@@ -522,7 +556,7 @@ describe("Python docstring stub", async () => {
       "@return:",
       "@rtype: list[int]",
     ]);
-    expect(stub(h, [], "google")).toEqual([
+    expect(stub(h, [], "google", true)).toEqual([
       "",
       "Args:",
       "    id (int):",
@@ -532,7 +566,7 @@ describe("Python docstring stub", async () => {
       "Returns:",
       "    list[int]:",
     ]);
-    expect(stub(h, [], "numpy")).toEqual([
+    expect(stub(h, [], "numpy", true)).toEqual([
       "",
       "Parameters",
       "----------",
@@ -548,7 +582,7 @@ describe("Python docstring stub", async () => {
 
   it("skips annotated self and cls, and reads string, qualified, union and generic annotations", () => {
     expect(
-      stub("def f(self: 'F', cls: type, x, y: models.Model = None, *args, **kwargs) -> \"Bar\":", [], "rest"),
+      stub("def f(self: 'F', cls: type, x, y: models.Model = None, *args, **kwargs) -> \"Bar\":", [], "rest", true),
     ).toEqual([
       ":param x:",
       ":param y:",
@@ -558,7 +592,7 @@ describe("Python docstring stub", async () => {
       ":return:",
       ':rtype: "Bar"',
     ]);
-    expect(stub('def g(a: "Foo", b: int | None, c: list[int], d: dict[str, int]) -> "Baz":', [], "rest")).toEqual([
+    expect(stub('def g(a: "Foo", b: int | None, c: list[int], d: dict[str, int]) -> "Baz":', [], "rest", true)).toEqual([
       ":param a:",
       ':type a: "Foo"',
       ":param b:",
@@ -574,27 +608,27 @@ describe("Python docstring stub", async () => {
 
   it("writes no return type for __init__, -> None or an unannotated return, and keeps unannotated parameters typeless", () => {
     const none = "def f(x: int) -> None:";
-    expect(stub(none, [], "rest")).toEqual([":param x:", ":type x: int"]);
-    expect(stub(none, [], "epytext")).toEqual(["@param x:", "@type x: int"]);
-    expect(stub(none, [], "google")).toEqual(["", "Args:", "    x (int):"]);
-    expect(stub(none, [], "numpy")).toEqual(["", "Parameters", "----------", "x : int"]);
-    expect(stub("def __init__(self, x: str) -> None:", [], "rest")).toEqual([":param x:", ":type x: str"]);
+    expect(stub(none, [], "rest", true)).toEqual([":param x:", ":type x: int"]);
+    expect(stub(none, [], "epytext", true)).toEqual(["@param x:", "@type x: int"]);
+    expect(stub(none, [], "google", true)).toEqual(["", "Args:", "    x (int):"]);
+    expect(stub(none, [], "numpy", true)).toEqual(["", "Parameters", "----------", "x : int"]);
+    expect(stub("def __init__(self, x: str) -> None:", [], "rest", true)).toEqual([":param x:", ":type x: str"]);
     const unannotated = "def g(a, b=2, *args, **kwargs):";
-    expect(stub(unannotated, [], "rest")).toEqual([
+    expect(stub(unannotated, [], "rest", true)).toEqual([
       ":param a:",
       ":param b:",
       ":param args:",
       ":param kwargs:",
       ":return:",
     ]);
-    expect(stub(unannotated, [], "epytext")).toEqual([
+    expect(stub(unannotated, [], "epytext", true)).toEqual([
       "@param a:",
       "@param b:",
       "@param args:",
       "@param kwargs:",
       "@return:",
     ]);
-    expect(stub(unannotated, [], "google")).toEqual([
+    expect(stub(unannotated, [], "google", true)).toEqual([
       "",
       "Args:",
       "    a:",
@@ -605,7 +639,7 @@ describe("Python docstring stub", async () => {
       "Returns:",
       "",
     ]);
-    expect(stub(unannotated, [], "numpy")).toEqual([
+    expect(stub(unannotated, [], "numpy", true)).toEqual([
       "",
       "Parameters",
       "----------",
@@ -620,12 +654,15 @@ describe("Python docstring stub", async () => {
     ]);
   });
 
-  const enter = (doc: string, format: PythonDocFormat = "rest") => {
+  const enter = (doc: string, format: PythonDocFormat = "rest", types = false) => {
     const at = doc.indexOf("|");
     const view = new EditorView({
       state: EditorState.create({ doc: doc.replace("|", ""), selection: { anchor: at }, extensions: [python] }),
     });
-    const handled = enterInDocstring(() => format)(view);
+    const handled = enterInDocstring(
+      () => format,
+      () => types,
+    )(view);
     const s = view.state;
     const h = s.selection.main.head;
     const out = s.sliceDoc(0, h) + "|" + s.sliceDoc(h);
@@ -639,8 +676,8 @@ describe("Python docstring stub", async () => {
     );
   });
 
-  it("expands Enter with the signature's annotation types", () => {
-    expect(enter('def greet(name: str, times: int = 1) -> str:\n    """|"""')).toBe(
+  it("expands Enter with the signature's annotation types when type placeholders are on", () => {
+    expect(enter('def greet(name: str, times: int = 1) -> str:\n    """|"""', "rest", true)).toBe(
       [
         "def greet(name: str, times: int = 1) -> str:",
         '    """',
@@ -651,6 +688,20 @@ describe("Python docstring stub", async () => {
         "    :type times: int",
         "    :return:",
         "    :rtype: str",
+        '    """',
+      ].join("\n"),
+    );
+  });
+
+  it("expands Enter without annotation types while type placeholders are off", () => {
+    expect(enter('def greet(name: str, times: int = 1) -> str:\n    """|"""')).toBe(
+      [
+        "def greet(name: str, times: int = 1) -> str:",
+        '    """',
+        "    |",
+        "    :param name:",
+        "    :param times:",
+        "    :return:",
         '    """',
       ].join("\n"),
     );

@@ -603,14 +603,26 @@ function pythonParams(owner: SyntaxNode, text: string): PythonDocParam[] {
   return params;
 }
 
-/** The lines below a Python function docstring's summary. */
-export function pythonDocStub(text: string, owner: SyntaxNode, format: PythonDocFormat): string[] {
+/**
+ * The lines below a Python function docstring's summary. With `typePlaceholders` on (Settings ›
+ * Python › Docstrings › Insert type placeholders in the documentation comment stub), the
+ * signature's parameter and return annotations are written into the stub; off, the stub names
+ * only the parameters, return value and raised exceptions.
+ */
+export function pythonDocStub(
+  text: string,
+  owner: SyntaxNode,
+  format: PythonDocFormat,
+  typePlaceholders = false,
+): string[] {
   if (format === "plain" || owner.name !== "FunctionDefinition") return [];
   const params = pythonParams(owner, text);
+  if (!typePlaceholders) for (const param of params) param.type = "";
   const name = owner.getChild("VariableName");
-  const returnType = pythonAnnotation(owner.getChild("TypeDef"), text);
+  const annotation = pythonAnnotation(owner.getChild("TypeDef"), text);
   const returns =
-    !!name && text.slice(name.from, name.to) !== "__init__" && returnType.replace(/[()\s]/g, "") !== "None";
+    !!name && text.slice(name.from, name.to) !== "__init__" && annotation.replace(/[()\s]/g, "") !== "None";
+  const returnType = typePlaceholders ? annotation : "";
   const body = owner.getChild("Body");
   const raises = body ? pythonRaises(body, text) : [];
   switch (format) {
@@ -656,8 +668,13 @@ export function pythonDocstringLines(
   format: PythonDocFormat,
   indent: string,
   quote: string,
+  typePlaceholders = false,
 ): string[] {
-  return [indent, ...pythonDocStub(text, owner, format).map((tag) => (tag ? indent + tag : "")), indent + quote];
+  return [
+    indent,
+    ...pythonDocStub(text, owner, format, typePlaceholders).map((tag) => (tag ? indent + tag : "")),
+    indent + quote,
+  ];
 }
 
 /** Sections after a blank line below the summary, one blank line apart (a trailing blank line of a section kept once). */
@@ -673,9 +690,9 @@ function sectioned(sections: string[][]): string[] {
 /**
  * Enter between the quotes of a `"""` docstring opened right under a `def` or `class` (or `"""`
  * alone at its end): the docstring's lines with the function's parameters, return value and raised
- * exceptions in `format`, as PyCharm does.
+ * exceptions in `format` (and their annotations with `typePlaceholders`), as PyCharm does.
  */
-export function enterInDocstring(format: () => PythonDocFormat): Command {
+export function enterInDocstring(format: () => PythonDocFormat, typePlaceholders: () => boolean): Command {
   return (view) => {
     const { state } = view;
     if (state.readOnly || state.selection.ranges.length !== 1 || !state.selection.main.empty) return false;
@@ -712,7 +729,7 @@ export function enterInDocstring(format: () => PythonDocFormat): Command {
       const parsed = state.facet(language)?.parser.parse(text).topNode.firstChild;
       if (parsed) stubOwner = parsed;
     }
-    const lines = pythonDocstringLines(text, stubOwner, style, indent, quote);
+    const lines = pythonDocstringLines(text, stubOwner, style, indent, quote, typePlaceholders());
     const summary = `${br}${lines[0]}`;
     const insert =
       summary +

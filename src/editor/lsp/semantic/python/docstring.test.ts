@@ -91,8 +91,10 @@ function apply(view: EditorView): string {
   return marked(view);
 }
 
-function useFormat(format: PythonDocFormat): void {
-  useProject.setState({ settings: { editor: { docstringFormat: format } } as never });
+function useFormat(format: PythonDocFormat, typePlaceholders = false): void {
+  useProject.setState({
+    settings: { editor: { docstringFormat: format, docstringTypePlaceholders: typePlaceholders } } as never,
+  });
 }
 
 const header = ["class Service:", "    async def fetch(", "        self,", "        key: str,", "    ) -> str:"];
@@ -233,19 +235,36 @@ describe("Python insert documentation string stub", () => {
   ];
 
   it.each(formats)("inserts an async function's %s stub after its multiline header", (format, stub) => {
-    useFormat(format);
+    useFormat(format, true);
     const view = mount([...header, ...body].join("\n"), "fetch");
     expect(apply(view)).toBe([...header, ...stub, ...body].join("\n"));
   });
 
   it.each(annotatedFormats)("inserts annotation types in the %s stub", (format, stub) => {
-    useFormat(format);
+    useFormat(format, true);
     const view = mount([...annotatedHeader, ...annotatedBody].join("\n"), "parse");
     expect(apply(view)).toBe([...annotatedHeader, ...stub, ...annotatedBody].join("\n"));
   });
 
-  it("omits the return section for __init__ and -> None and keeps unannotated parameters typeless", () => {
+  it("writes the stub without annotation types while the setting is off", () => {
     useFormat("rest");
+    const view = mount([...header, ...body].join("\n"), "fetch");
+    expect(apply(view)).toBe(
+      [
+        ...header,
+        '        """',
+        "        |",
+        "        :param key:",
+        "        :return:",
+        "        :raises ValueError:",
+        '        """',
+        ...body,
+      ].join("\n"),
+    );
+  });
+
+  it("omits the return section for __init__ and -> None and keeps unannotated parameters typeless", () => {
+    useFormat("rest", true);
     const init = ["class Service:", "    def __init__(self, x, y: int) -> None:", "        pass", ""].join("\n");
     expect(apply(mount(init, "__init__"))).toBe(
       [
@@ -261,7 +280,7 @@ describe("Python insert documentation string stub", () => {
         "",
       ].join("\n"),
     );
-    useFormat("google");
+    useFormat("google", true);
     const none = ["def compute(a, b: str) -> None:", "    pass", ""].join("\n");
     expect(apply(mount(none, "compute"))).toBe(
       [
