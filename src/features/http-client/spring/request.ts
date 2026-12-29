@@ -238,7 +238,12 @@ export function configCandidates(sourcePath: string, projectRoot: string | null,
   );
 }
 
-export async function findHost(sourcePath: string, projectRoot: string | null, fs: SourceReader): Promise<string> {
+export async function findHost(
+  sourcePath: string,
+  projectRoot: string | null,
+  fs: SourceReader,
+  spring = true,
+): Promise<string> {
   const read = async (paths: string[]) => {
     // Independent reads: collect them together, then parse in candidate order so the first file with a value still wins.
     const texts = await Promise.all(paths.map((path) => fs.read(path).catch(() => null)));
@@ -251,9 +256,10 @@ export async function findHost(sourcePath: string, projectRoot: string | null, f
     return configs;
   };
   const base = await read(configCandidates(sourcePath, projectRoot));
-  // `spring.profiles.active=dev`: `application-dev.*` overrides the base files (the last profile wins).
-  const active = base.map((c) => resolveConfigValue(c.get("spring.profiles.active"))).find(Boolean);
-  const profiles = (active ?? "")
+  // Active profiles replace the configured defaults, even when their files are missing. The last profile wins.
+  const setting = (key: string) => base.map((c) => resolveConfigValue(c.get(key))).find(Boolean);
+  const active = setting("spring.profiles.active");
+  const profiles = (active ?? (spring ? (setting("spring.profiles.default") ?? "default") : ""))
     .split(",")
     .map((p) => p.trim())
     .filter((p) => /^[\w.-]+$/.test(p))

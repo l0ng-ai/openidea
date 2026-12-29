@@ -469,6 +469,25 @@ describe("server address", () => {
     delete files["/ws/api/src/main/resources/application-dev.yml"];
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000/api");
   });
+
+  it("uses configured default profiles only when no profile is active", async () => {
+    const base = "/ws/src/main/resources/application";
+    const files: Record<string, string> = {
+      [`${base}.properties`]:
+        "server.port=7000\nserver.servlet.context-path=/api\nspring.profiles.default=local,team\n",
+      [`${base}-local.properties`]: "server.port=9000",
+      [`${base}-team.properties`]: "server.port=9100",
+      [`${base}-default.properties`]: "server.port=8000",
+      [`${base}-prod.properties`]: "server.port=9200",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const host = () => findHost("/ws/src/main/java/a/A.java", "/ws", fs);
+    expect(await host()).toBe("http://localhost:9100/api");
+    files[`${base}.properties`] += "spring.profiles.active=prod\n";
+    expect(await host()).toBe("http://localhost:9200/api");
+    delete files[`${base}-prod.properties`];
+    expect(await host()).toBe("http://localhost:7000/api");
+  });
 });
 
 describe("body types from other files", () => {
