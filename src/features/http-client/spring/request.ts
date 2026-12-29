@@ -61,6 +61,16 @@ export function resolveConfigValue(value: string | undefined): string | null {
   return out;
 }
 
+/** Spring Boot binds these spellings within each file before consulting lower-priority sources. */
+function springPropertyNames(key: string): string[] {
+  return [
+    key,
+    key.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()),
+    key.replaceAll("-", "_"),
+    key.replaceAll("-", ""),
+  ];
+}
+
 /** `http://localhost:<server.port><context path>` from Spring Boot / Quarkus / Micronaut configuration (first file with a value wins). */
 export function hostFromConfig(configs: Map<string, string>[]): string {
   const get = (...keys: string[]) => {
@@ -79,7 +89,7 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
     quarkusHttps ||
     micronautHttps ||
     /^true$/i.test(enabled) ||
-    (!/^false$/i.test(enabled) && !!get("server.ssl.key-store"));
+    (!/^false$/i.test(enabled) && !!get(...springPropertyNames("server.ssl.key-store")));
   const port = quarkusHttps
     ? (get("quarkus.http.ssl-port") ?? "8443")
     : micronautHttps
@@ -89,9 +99,9 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
   const portNum = port && /^\d+$/.test(port) && port !== "0" ? Number(port) : 8080;
   const context = [
     get(
-      "server.servlet.context-path",
-      "server.context-path",
-      "spring.webflux.base-path",
+      ...springPropertyNames("server.servlet.context-path"),
+      ...springPropertyNames("server.context-path"),
+      ...springPropertyNames("spring.webflux.base-path"),
       "quarkus.http.root-path",
       "micronaut.server.context-path",
     ) ?? "",
