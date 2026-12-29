@@ -705,6 +705,7 @@
   "One column per line": "One column per line",
   "Preserve": "Preserve",
   "Wrap SELECT and INSERT lists at this margin where possible. Also sets the editor guide.": "Wrap SELECT and INSERT lists at this margin where possible. Also sets the editor guide.",
+  "The right margin guide in the editor, and where Reformat Code wraps Java. java-analyzer ignores the general value, and a width in .editorconfig comes first there.": "The right margin guide in the editor, and where Reformat Code wraps Java. java-analyzer ignores the general value, and a width in .editorconfig comes first there.",
   "Align wrapped items with the first item in each list.": "Align wrapped items with the first item in each list.",
   "Align key-value pairs": "Align key-value pairs",
   "Align left": "Align left",
