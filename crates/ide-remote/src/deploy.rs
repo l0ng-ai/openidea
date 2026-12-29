@@ -3,7 +3,7 @@
 
 use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, posix};
-use crate::versions::{Versions, digest};
+use crate::versions::{Versions, digest, snapshot};
 use ide_core::event::DeploymentConflict;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_ssh::RemoteFs;
@@ -487,8 +487,11 @@ impl Deployment<'_> {
     ) -> IdeResult<()> {
         let baseline = if let Some(versions) = &self.versions {
             let file = versions.lock(self.map.project_root(), remote).await;
-            let hash = digest(content, &self.cancel).await?;
-            if let Some(version) = file.conflict(self.fs, remote, hash, approval, &self.cancel).await? {
+            if matches!(self.fs, RemoteFs::Local) {
+                ide_ssh::filesystem::reject_same_file(content, Path::new(remote)).await?;
+            }
+            let copy = snapshot(content, &self.cancel).await?;
+            if let Some(version) = file.conflict(self.fs, remote, copy.hash, approval, &self.cancel).await? {
                 report.skipped += 1;
                 report.conflicts.push(DeploymentConflict {
                     server: versions.server.to_owned(),
@@ -498,13 +501,14 @@ impl Deployment<'_> {
                 });
                 return Ok(());
             }
-            Some((file, hash))
+            Some((file, copy))
         } else {
             None
         };
-        self.fs.upload_cancellable(content, remote, self.preserve_time, &self.cancel).await?;
-        if let Some((file, hash)) = baseline {
-            file.record(hash).await?;
+        let source = baseline.as_ref().map_or(content, |(_, copy)| copy.path.as_path());
+        self.fs.upload_cancellable(source, remote, self.preserve_time, &self.cancel).await?;
+        if let Some((file, copy)) = baseline {
+            file.record(copy.hash).await?;
         }
         report.files += 1;
         Ok(())
@@ -527,7 +531,7 @@ impl Deployment<'_> {
         }
         result?;
         if let Some(file) = baseline {
-            file.record(digest(local, &self.cancel).await?).await?;
+            file.record(digest(local, None, &self.cancel).await?).await?;
         }
         Ok(())
     }

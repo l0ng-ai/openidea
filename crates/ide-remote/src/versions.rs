@@ -2,7 +2,7 @@
 use ide_core::{CancellationToken, IdeError, IdeResult, event::DeploymentConflict, ipc_path::to_ipc};
 use ide_ssh::RemoteFs;
 use std::path::{Path, PathBuf};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, MutexGuard};
 
 pub struct Versions<'a> {
@@ -26,7 +26,37 @@ impl Versions<'_> {
     }
 }
 
-pub(crate) async fn digest(path: &Path, cancel: &CancellationToken) -> IdeResult<blake3::Hash> {
+fn transfer_dir() -> IdeResult<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("openidea-deployment-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.tempdir()?)
+}
+
+pub(crate) struct Snapshot {
+    _dir: tempfile::TempDir,
+    pub path: PathBuf,
+    pub hash: blake3::Hash,
+}
+
+/// Freeze the bytes used for approval and for the next baseline, even if the editor saves again.
+pub(crate) async fn snapshot(path: &Path, cancel: &CancellationToken) -> IdeResult<Snapshot> {
+    let dir = transfer_dir()?;
+    let dest = dir.path().join("local");
+    let output = tokio::fs::File::create(&dest).await?;
+    let hash = digest(path, Some(output), cancel).await?;
+    Ok(Snapshot { _dir: dir, path: dest, hash })
+}
+
+pub(crate) async fn digest(
+    path: &Path,
+    mut copy: Option<tokio::fs::File>,
+    cancel: &CancellationToken,
+) -> IdeResult<blake3::Hash> {
     let mut file = tokio::fs::File::open(path).await?;
     let mut buf = vec![0; 64 * 1024];
     let mut hash = blake3::Hasher::new();
@@ -36,7 +66,19 @@ pub(crate) async fn digest(path: &Path, cancel: &CancellationToken) -> IdeResult
         }
         let n = file.read(&mut buf).await?;
         if n == 0 {
+            if let Some(mut out) = copy {
+                out.flush().await?;
+                let meta = file.metadata().await?;
+                #[cfg(unix)]
+                out.set_permissions(meta.permissions()).await?;
+                if let Ok(time) = meta.modified() {
+                    out.into_std().await.set_modified(time)?;
+                }
+            }
             return Ok(hash.finalize());
+        }
+        if let Some(out) = &mut copy {
+            out.write_all(&buf[..n]).await?;
         }
         hash.update(&buf[..n]);
     }
@@ -68,17 +110,10 @@ impl FileVersion<'_> {
             }
         } else {
             // Keep large transfers out of memory and separate from editable remote copies.
-            let mut builder = tempfile::Builder::new();
-            builder.prefix("openidea-deployment-");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(std::fs::Permissions::from_mode(0o700));
-            }
-            let dir = builder.tempdir()?;
+            let dir = transfer_dir()?;
             let copy = dir.path().join("remote");
             fs.download_cancellable(remote, &copy, cancel).await?;
-            digest(&copy, cancel).await?
+            digest(&copy, None, cancel).await?
         };
         if previous == current.as_bytes() && approval.is_none() {
             return Ok(None);
@@ -102,5 +137,24 @@ impl FileVersion<'_> {
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn upload_uses_the_bytes_checked_before_a_concurrent_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let approved = vec![17; 128 * 1024 + 1];
+        std::fs::write(&path, &approved).unwrap();
+        let stamp = ide_ssh::sftp::mtime_of(&path);
+        let copy = snapshot(&path, &CancellationToken::new()).await.unwrap();
+        std::fs::write(&path, "later save").unwrap();
+        assert_eq!(std::fs::read(&copy.path).unwrap(), approved);
+        assert_eq!(copy.hash, blake3::hash(&approved));
+        assert_eq!(ide_ssh::sftp::mtime_of(&copy.path), stamp);
     }
 }

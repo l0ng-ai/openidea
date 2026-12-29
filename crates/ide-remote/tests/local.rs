@@ -67,9 +67,13 @@ async fn changed_remote_needs_explicit_approval_of_that_version_only() {
     let stale = svc.overwrite(&settings, &root, &auto.conflicts[0], &local, cancel.clone()).await.unwrap();
     assert_eq!(stale.conflicts.len(), 1);
     assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v3");
-    let confirmed = svc.overwrite(&settings, &root, &stale.conflicts[0], &local, cancel.clone()).await.unwrap();
+    std::fs::write(&local, "new save").unwrap();
+    let changed = svc.overwrite(&settings, &root, &stale.conflicts[0], &local, cancel.clone()).await.unwrap();
+    assert_eq!(changed.conflicts.len(), 1);
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v3");
+    let confirmed = svc.overwrite(&settings, &root, &changed.conflicts[0], &local, cancel.clone()).await.unwrap();
     assert_eq!(confirmed.files, 1, "{confirmed:?}");
-    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "local");
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "new save");
     std::fs::write(&local, "next").unwrap();
     assert_eq!(svc.on_saved(&settings, &root, &local).await.unwrap().unwrap().files, 1);
     std::fs::write(&remote, "download").unwrap();
@@ -202,7 +206,8 @@ async fn self_upload_download_and_aliases_never_destroy_content() {
     settings.deployment.servers[0].mappings[0].deployment.clear();
     let file = root.join("file");
     std::fs::write(&file, "keep me").unwrap();
-    for download in [false, true] {
+    for (warn, download) in [(false, false), (true, false), (false, true), (true, true)] {
+        settings.deployment.warn_on_overwrite = warn;
         let report = if download {
             service
                 .download(
