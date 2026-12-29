@@ -13725,6 +13725,7 @@ export type FoldingSettings = {
 	fileHeader?: boolean,
 	imports?: boolean,
 	docComments?: boolean,
+	methodBodies?: boolean,
 	goShortBlocks?: boolean,
 };
 
