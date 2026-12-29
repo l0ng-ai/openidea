@@ -838,7 +838,8 @@ fn exception_arguments(
 }
 
 /// Filter ids to enable: explicit choices win (`adapter:filter`, then the bare filter id,
-/// since adapters reuse ids such as `uncaught`), otherwise the adapter's default.
+/// since adapters reuse ids such as `uncaught`), otherwise the adapter's default. "Any exception" of
+/// the Java Exception Breakpoints, stored as java-debug's filters, turns java-analyzer's on too.
 pub(crate) fn enabled_filters(
     filters: &[ExceptionFilter],
     choices: &BTreeMap<String, bool>,
@@ -847,11 +848,11 @@ pub(crate) fn enabled_filters(
     filters
         .iter()
         .filter(|f| {
-            choices
-                .get(&format!("{adapter}:{}", f.filter))
-                .or_else(|| choices.get(&f.filter))
-                .copied()
-                .unwrap_or(f.default)
+            let choice = |adapter: &str| {
+                choices.get(&format!("{adapter}:{}", f.filter)).or_else(|| choices.get(&f.filter)).copied()
+            };
+            choice(adapter).unwrap_or(f.default)
+                || (adapter == adapter::JAVA_ANALYZER && choice("java-debug") == Some(true))
         })
         .map(|f| f.filter.clone())
         .collect()
@@ -1936,6 +1937,7 @@ impl DebugManager {
         let has_filters = s.caps.lock().get("exceptionBreakpointFilters").and_then(Value::as_array).is_some();
         {
             let _turn = s.exception_turn.lock().await;
+            s.exceptions_sent.store(true, Ordering::Release);
             if has_filters {
                 let _ = self.send_exception_breakpoints(s).await;
             }
@@ -2210,7 +2212,9 @@ impl DebugManager {
     async fn send_exception_breakpoints(&self, s: &Arc<Session>) -> IdeResult<()> {
         let filters = exception_filters_from(&s.caps.lock(), &s.adapter);
         let enabled = enabled_filters(&filters, &self.exception_choices.lock(), &s.adapter);
-        let arguments = exception_arguments(&filters, enabled, &self.exception_conditions.lock(), &s.adapter);
+        let mut arguments =
+            exception_arguments(&filters, enabled.clone(), &self.exception_conditions.lock(), &s.adapter);
+        self.add_exception_options(s, &enabled, &mut arguments);
         s.conn.request_timeout("setExceptionBreakpoints", arguments, REQUEST_TIMEOUT).await?;
         Ok(())
     }
@@ -2240,7 +2244,9 @@ impl DebugManager {
         *self.exception_choices.lock() = choices;
         *self.exception_conditions.lock() = conditions;
         for s in self.live_sessions() {
-            if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
+            // java-analyzer's go with its class breakpoints, which are resent from then on.
+            let sent = if s.adapter == adapter::JAVA_ANALYZER { &s.exceptions_sent } else { &s.configured };
+            if !sent.load(Ordering::Acquire) || s.conn.is_closed() {
                 continue;
             }
             if exception_filters_from(&s.caps.lock(), &s.adapter).is_empty() {

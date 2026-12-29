@@ -15,7 +15,6 @@ import {
   deleteGroupBackward,
   deleteGroupForward,
   indentLess,
-  insertNewlineAndIndent,
   insertTab,
   selectCharLeft,
   selectCharRight,
@@ -28,6 +27,7 @@ import {
 } from "@codemirror/commands";
 import type { Command } from "@codemirror/view";
 import { moveByWord } from "@/editor/core/cm/editing";
+import { newlineAndIndent } from "@/editor/core/cm/newline";
 import { cursorLineEnd } from "@/editor/core/cm/smartKeys";
 import { cursorLineDown, cursorLineUp, selectLineDown, selectLineUp } from "@/editor/core/cm/verticalMotion";
 import { wordMoveMode } from "@/platform/editorSettings";
@@ -40,7 +40,7 @@ const wordMove =
 
 /** Recorded key name (`Shift+ArrowLeft`, `Alt+Backspace`) → command. */
 export const EDITOR_KEY_COMMANDS: Record<string, Command> = {
-  Enter: insertNewlineAndIndent,
+  Enter: newlineAndIndent,
   Backspace: deleteCharBackward,
   Delete: deleteCharForward,
   "Alt+Backspace": deleteGroupBackward,

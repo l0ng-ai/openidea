@@ -1,7 +1,7 @@
 //! The background indexing thread: initial load + full scan, then incremental
 //! updates queued by the watcher.
 
-use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, safe_rel};
+use crate::data::{FileRecord, IndexData, NewFile, StoredSymbol, ancestors_within, safe_rel, shortest_len};
 use crate::filter::{Found, PathFilter, mtime_of};
 use crate::store::{IGNORE_FILES, REPO_MARKERS, STALE, Snapshot, Store, has_ignore_input};
 use ide_core::event::IndexScan;
@@ -54,9 +54,10 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const SNAPSHOT_DELAY: Duration = Duration::from_millis(50);
-/// The shortest gap between two snapshot refreshes. Any index write drops the snapshot (see
-/// `Store::apply`), so a later refresh only makes the next startup faster; a project whose files
-/// keep changing (a log written inside it) would otherwise rewrite it every couple of seconds.
+/// The shortest gap between two snapshot refreshes. An index write keeps the snapshot and marks
+/// the changed folders (see `Store::apply`), so a later refresh only leaves the next startup more
+/// to list; a project whose files keep changing (a log written inside it) would otherwise rewrite
+/// it every couple of seconds.
 #[cfg(not(test))]
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
 #[cfg(test)]
@@ -105,6 +106,16 @@ enum Folder {
     /// With the names in it now, when it could be listed.
     Stale(Option<HashSet<OsString>>),
     Gone,
+}
+
+/// What listing one reported folder found for [`Shared::reconcile`]'s scan.
+#[derive(Default)]
+struct Listing {
+    found: Vec<Found>,
+    /// Folders whose indexed files the listing covers at every depth.
+    trees: Vec<PathBuf>,
+    /// The folder itself, when only its direct files were listed.
+    shallow: Option<PathBuf>,
 }
 
 pub(crate) enum Job {
@@ -1098,11 +1109,15 @@ impl Shared {
         let mut deferred_snapshot = false;
         if let Some(store) = &self.store {
             let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
-            // process() may already have applied the change and deleted the snapshot;
+            // process() may already have applied the change and marked the snapshot;
             // a follow-up reconcile scan can have scheduled=0 and still need to write it.
             // Respect the refresh backoff for both full and subtree scans so rapid
             // rescans don't rewrite a multi-second snapshot back-to-back.
-            if index_changed || !store.snapshot_exists() || self.stale_snapshot.lock().is_some() {
+            if index_changed
+                || !store.snapshot_exists()
+                || store.snapshot_outdated()
+                || self.stale_snapshot.lock().is_some()
+            {
                 if self.snapshot_may_refresh() {
                     self.write_snapshot(store, &filter, guard);
                 } else {
@@ -1328,7 +1343,7 @@ impl Shared {
     }
 
     fn write_snapshot(&self, store: &Store, filter: &PathFilter, guard: SystemTime) {
-        // The first write after such a start keeps its guard, also when an index write has dropped
+        // The first write after such a start keeps its guard, also when an index write has marked
         // the snapshot since: a change no watcher event reported is not blessed into the new one.
         let guard = self.stale_snapshot.lock().take().map_or(guard, |start| start.min(guard));
         let d = self.data.read();
@@ -1363,8 +1378,9 @@ impl Shared {
             // Match each path against the reported folders on its ancestor chain: a watcher
             // burst reporting many folders no longer multiplies against every indexed path.
             let reported: HashMap<&Path, usize> = dirs.iter().enumerate().map(|(i, d)| (d.as_path(), i)).collect();
+            let shortest = shortest_len(dirs);
             for path in d.paths() {
-                for (depth, ancestor) in path.ancestors().skip(1).enumerate() {
+                for (depth, ancestor) in ancestors_within(path, shortest).skip(1).enumerate() {
                     let Some(&at) = reported.get(ancestor) else { continue };
                     if depth == 0 {
                         known[at].1 += 1;
@@ -1376,42 +1392,63 @@ impl Shared {
                 }
             }
         }
+        // Listed on several threads: one after another, a few hundred folders take longer than
+        // walking the whole project does.
+        let listings: Vec<Listing> = INDEX_POOL.install(|| {
+            dirs.par_iter()
+                .zip(&known)
+                .map(|(dir, (indexed, files))| self.list_reported(&filter, dir, indexed, *files))
+                .collect()
+        });
+        if self.is_cancelled() {
+            return;
+        }
         let mut found = Vec::new();
         let mut trees = Vec::new();
         let mut shallow = Vec::new();
-        for (dir, (indexed, files)) in dirs.iter().zip(&known) {
-            if self.is_cancelled() {
-                return;
-            }
-            // A branch switch touches thousands of folders with a few files each. One replaced by a
-            // file is left to the walker, which finds that file.
-            let few = *files < BUSY_DIR && dir.is_dir();
-            if indexed.is_empty() {
-                // Whether it has subfolders is checked up to the first one: it may have thousands.
-                let listed = (few && *files > 0).then(|| filter.list_files([dir.as_path()], |_| true)).filter(|_| {
-                    !std::fs::read_dir(dir)
-                        .is_ok_and(|entries| entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir())))
-                });
-                found.extend(listed.unwrap_or_else(|| filter.walk(dir, &self.cancelled)));
-                trees.push(dir.clone());
-                continue;
-            }
-            found.extend(if few { filter.list_files([dir.as_path()], |_| true) } else { filter.list_dir(dir) });
-            shallow.push(dir.clone());
-            for sub in filter.child_dirs(dir) {
-                if !indexed.contains(&sub) {
-                    found.extend(filter.walk(&sub, &self.cancelled));
-                    trees.push(sub);
-                }
-            }
-            // Gone from disk; a subfolder only hidden from the listing (an extra content root
-            // or a newly excluded folder) is handled by its own root or the rule-change rescan.
-            trees.extend(indexed.iter().filter(|sub| std::fs::symlink_metadata(sub).is_err()).cloned());
+        for listing in listings {
+            found.extend(listing.found);
+            trees.extend(listing.trees);
+            shallow.extend(listing.shallow);
         }
         // Reported folders may nest; parse each file once.
         let mut unique = HashSet::new();
         found.retain(|f| unique.insert(f.path.clone()));
         self.scan(Some(&trees), &shallow, Some(found), guard);
+    }
+
+    /// [`Self::reconcile`]'s listing of one folder, of which the index has `files` files directly
+    /// and the subfolders `indexed`.
+    fn list_reported(&self, filter: &PathFilter, dir: &Path, indexed: &HashSet<PathBuf>, files: usize) -> Listing {
+        let mut listing = Listing::default();
+        if self.is_cancelled() {
+            return listing;
+        }
+        // A branch switch touches thousands of folders with a few files each. One replaced by a
+        // file is left to the walker, which finds that file.
+        let few = files < BUSY_DIR && dir.is_dir();
+        if indexed.is_empty() {
+            // Whether it has subfolders is checked up to the first one: it may have thousands.
+            let listed = (few && files > 0).then(|| filter.list_files([dir], |_| true)).filter(|_| {
+                !std::fs::read_dir(dir)
+                    .is_ok_and(|entries| entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir())))
+            });
+            listing.found = listed.unwrap_or_else(|| filter.walk(dir, &self.cancelled));
+            listing.trees.push(dir.to_owned());
+            return listing;
+        }
+        listing.found = if few { filter.list_files([dir], |_| true) } else { filter.list_dir(dir) };
+        listing.shallow = Some(dir.to_owned());
+        for sub in filter.child_dirs(dir) {
+            if !indexed.contains(&sub) {
+                listing.found.extend(filter.walk(&sub, &self.cancelled));
+                listing.trees.push(sub);
+            }
+        }
+        // Gone from disk; a subfolder only hidden from the listing (an extra content root
+        // or a newly excluded folder) is handled by its own root or the rule-change rescan.
+        listing.trees.extend(indexed.iter().filter(|sub| std::fs::symlink_metadata(sub).is_err()).cloned());
+        listing
     }
 
     fn save_snapshot_now(&self) {
@@ -1806,6 +1843,10 @@ impl Shared {
             };
             if !affected.is_empty() {
                 touched = true;
+                // The files read the same, so a warm start would keep their old symbols.
+                if let Some(store) = &self.store {
+                    store.remove_snapshot();
+                }
                 for chunk in affected.chunks(CHUNK) {
                     if self.is_cancelled() {
                         return;
@@ -1836,20 +1877,27 @@ struct ScanStaleRoots<'a> {
     single_tree: Option<&'a Path>,
     trees: HashSet<&'a Path>,
     shallow: HashSet<&'a Path>,
+    /// [`shortest_len`] of `trees`.
+    shortest: usize,
 }
 
 impl<'a> ScanStaleRoots<'a> {
     fn new(trees: Option<&'a [PathBuf]>, shallow: &'a [PathBuf]) -> Self {
         let shallow: HashSet<&Path> = shallow.iter().map(PathBuf::as_path).collect();
+        let shortest = shortest_len(trees.unwrap_or_default());
         match trees {
-            None => Self { full_scan: true, single_tree: None, trees: HashSet::new(), shallow },
-            Some([]) => Self { full_scan: false, single_tree: None, trees: HashSet::new(), shallow },
-            Some([one]) => Self { full_scan: false, single_tree: Some(one.as_path()), trees: HashSet::new(), shallow },
+            None => Self { full_scan: true, single_tree: None, trees: HashSet::new(), shallow, shortest },
+            Some([]) => Self { full_scan: false, single_tree: None, trees: HashSet::new(), shallow, shortest },
+            Some([one]) => {
+                let single_tree = Some(one.as_path());
+                Self { full_scan: false, single_tree, trees: HashSet::new(), shallow, shortest }
+            }
             Some(many) => Self {
                 full_scan: false,
                 single_tree: None,
                 trees: many.iter().map(PathBuf::as_path).collect(),
                 shallow,
+                shortest,
             },
         }
     }
@@ -1861,7 +1909,7 @@ impl<'a> ScanStaleRoots<'a> {
         if self.single_tree.is_some_and(|dir| p.starts_with(dir)) {
             return true;
         }
-        if !self.trees.is_empty() && p.ancestors().any(|a| self.trees.contains(a)) {
+        if !self.trees.is_empty() && ancestors_within(p, self.shortest).any(|a| self.trees.contains(a)) {
             return true;
         }
         p.parent().is_some_and(|parent| self.shallow.contains(parent))
@@ -1880,7 +1928,7 @@ impl<'a> ScanStaleRoots<'a> {
             return (true, comparisons);
         }
         if !self.trees.is_empty()
-            && p.ancestors().any(|a| {
+            && ancestors_within(p, self.shortest).any(|a| {
                 comparisons += 1;
                 self.trees.contains(a)
             })
@@ -2106,6 +2154,16 @@ mod metric_tests {
             .cloned()
             .collect();
         (stale, comparisons)
+    }
+
+    #[test]
+    fn ancestors_above_the_reported_folders_are_not_looked_up() {
+        let root = Path::new("/a/b/proj");
+        // As `join("")` spells a folder, with a trailing separator.
+        let dirs = [root.join(""), root.join("src/deep")];
+        let file = root.join("src/deep/f.rs");
+        let looked: Vec<&Path> = ancestors_within(&file, shortest_len(&dirs)).collect();
+        assert_eq!(looked, [file.as_path(), &root.join("src/deep"), &root.join("src"), root]);
     }
 
     #[test]
@@ -2897,6 +2955,100 @@ mod metric_tests {
         assert_eq!(recorded_mtime(store, "src"), moved);
     }
 
+    /// A start with the snapshot a killed session leaves: written before `changes`, which the
+    /// index took in without rewriting it. Returns the folders its marks alone would list again.
+    fn start_after_writes(
+        root: &Path,
+        open: &impl Fn() -> Shared,
+        change: impl FnOnce(),
+        reported: &str,
+    ) -> (Shared, Vec<String>) {
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        std::thread::sleep(Duration::from_millis(20));
+        change();
+        // No worker runs, so the rewrite it schedules never happens.
+        index.process(vec![Job::Changed(vec![root.join(reported)])]);
+        drop(index);
+        let next = open();
+        let snapshot = next.store.as_ref().unwrap().load_snapshot().expect("the write kept the snapshot");
+        let changed = next.changed_folders(&snapshot, root).unwrap();
+        let mut stale: Vec<String> = changed.stale.iter().map(|&dir| dir.to_owned()).collect();
+        stale.sort();
+        (next, stale)
+    }
+
+    #[test]
+    fn a_write_keeps_the_snapshot_and_the_next_start_lists_the_touched_folder_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "src/deep/d.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let changes: [(&str, &dyn Fn()); 3] = [
+            ("src/main.rs", &|| std::fs::write(root.join("src/main.rs"), "fn changed() {}\n").unwrap()),
+            ("src/new.rs", &|| std::fs::write(root.join("src/new.rs"), "fn added() {}\n").unwrap()),
+            ("src/new.rs", &|| std::fs::remove_file(root.join("src/new.rs")).unwrap()),
+        ];
+        for (reported, change) in changes {
+            // Each round starts from a current snapshot.
+            std::thread::sleep(Duration::from_millis(20));
+            open().scan(None, &[], None, SystemTime::now()).unwrap();
+            let (next, stale) = start_after_writes(&root, &open, change, reported);
+            assert_eq!(stale, ["src"], "{reported}");
+            assert_eq!(next.try_fast_start(), Ok(()));
+            let found: HashSet<PathBuf> = next.data.read().paths().map(Path::to_path_buf).collect();
+            assert_eq!(found.contains(&root.join(reported)), root.join(reported).exists(), "{reported}");
+            assert!(found.contains(&root.join("b/lib.rs")) && found.contains(&root.join("src/deep/d.rs")));
+        }
+    }
+
+    #[test]
+    fn a_start_finds_the_files_of_a_folder_the_snapshot_did_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let add = || {
+            std::fs::create_dir_all(root.join("src/fresh/deeper")).unwrap();
+            std::fs::write(root.join("src/fresh/deeper/n.rs"), "fn nnnn() {}\n").unwrap();
+        };
+        let (next, stale) = start_after_writes(&root, &open, add, "src/fresh");
+        assert_eq!(stale, ["src"]);
+        assert_eq!(next.try_fast_start(), Ok(()));
+        assert!(next.data.read().get(&root.join("src/fresh/deeper/n.rs")).is_some());
+    }
+
+    /// The refresh reconciles the reported folders, finds nothing new, and still has to write.
+    #[test]
+    fn a_refresh_rewrites_a_snapshot_marked_by_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("src/main.rs"), "fn changed_and_longer() {}\n").unwrap();
+        index.process(vec![Job::Changed(vec![root.join("src/main.rs")])]);
+        index.save_snapshot_now();
+        let store = index.store.as_ref().unwrap();
+        assert!(!store.snapshot_outdated());
+        let snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.size(0), std::fs::metadata(root.join("src/main.rs")).unwrap().len());
+    }
+
+    #[test]
+    fn a_reparse_drops_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let open = scanned(root, dir.path().join("cache"));
+        let types = dir.path().join("types");
+        std::fs::create_dir(&types).unwrap();
+        std::fs::write(types.join("x.toml"), "id = \"x\"\nname = \"X\"\nextensions = [\"rs\"]\n").unwrap();
+        let before = Arc::new(LanguageRegistry::load(Some(&types)).unwrap());
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        index.process(vec![Job::Reparse(before)]);
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+    }
+
     /// The write a warm start schedules uses a time from start-up: a file created after start-up and
     /// before the write, which no watcher event may report, is not saved as seen.
     #[test]
@@ -2919,10 +3071,10 @@ mod metric_tests {
         assert_ne!(recorded_mtime(store, "b"), current("b"), "saved b/ as seen");
     }
 
-    /// An index write drops the snapshot before the write a start left pending: that write still
+    /// An index write marks the snapshot before the write a start left pending: that write still
     /// uses the start's time.
     #[test]
-    fn a_kept_guard_outlives_the_snapshot() {
+    fn a_kept_guard_outlives_an_index_write() {
         let dir = tempfile::tempdir().unwrap();
         let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
         let open = scanned(root.clone(), dir.path().join("cache"));
@@ -2935,7 +3087,7 @@ mod metric_tests {
         std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
         std::fs::write(root.join("src/extra.rs"), "fn extra() {}\n").unwrap();
         index.process(vec![Job::Changed(vec![root.join("src/extra.rs")])]);
-        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+        assert!(index.store.as_ref().unwrap().snapshot_outdated());
         index.save_snapshot_now();
         drop(index);
         let index = open();
@@ -3586,11 +3738,10 @@ mod metric_tests {
         assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
         assert!(index.store.as_ref().unwrap().snapshot_exists());
 
-        // Simulate a recent expensive write whose backoff gap has not elapsed yet, and drop the
-        // snapshot on disk as an intermediate write would.
+        // Simulate a recent expensive write whose backoff gap has not elapsed yet, and no
+        // snapshot on disk.
         *index.snapshot_saved.lock() = Some((Instant::now(), Duration::from_secs(60)));
-        index.persist(&[], &[], false);
-        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+        index.store.as_ref().unwrap().remove_snapshot();
 
         // A back-to-back full scan must defer the snapshot write instead of rewriting immediately.
         assert!(index.scan(None, &[], None, SystemTime::now()).is_some());

@@ -634,6 +634,19 @@ fn pipe_runs_cannot_be_resized() {
     wait_exit(&h, id, Duration::from_secs(10));
 }
 
+#[cfg(unix)]
+#[test]
+fn exit_waits_for_the_stop_command_after_the_main_process_ends() {
+    let h = harness();
+    let mut config = cfg("t:stop-tail", "/bin/sh", &["-c", "echo ready; while test ! -f stop; do sleep 0.02; done"]);
+    config.extras.stop_command = Some("touch stop; sleep 1; touch finished".into());
+    let (id, chunks) = start(&h, &config);
+    wait_for(&chunks, "ready");
+    h.pm.stop(id).unwrap();
+    wait_exit(&h, id, Duration::from_secs(10));
+    assert!(h.root.path().join("finished").exists(), "RunExited preceded stop completion");
+}
+
 #[test]
 fn stop_command_runs_first_with_the_run_environment() {
     let h = harness();

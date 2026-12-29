@@ -7,6 +7,7 @@ import { useProject } from "@/platform/project";
 import { pythonRoutes, type PythonSource } from "./routes";
 import { registerPythonEndpointProvider } from "./routeIndex";
 import {
+  isUrlForLanguage,
   projectFlaskEndpoints,
   urlForCompletion,
   urlForCompletionExtension,
@@ -269,6 +270,82 @@ describe("url_for completion and navigation", () => {
     expect(await urlForNavigation("url_for(make_name())", 0, 12)).toBeNull();
   });
 
+  it("completes endpoints in Jinja url_for expressions and tags", async () => {
+    const docs = [
+      "{{ url_for('",
+      '{% set u = url_for("',
+      "{{ url_for(\n  '",
+      "{{ url_for(endpoint='",
+      `<a href="{{ url_for('`,
+    ];
+    const results = await Promise.all(docs.map(complete));
+    expect(results.map((r) => r?.from)).toEqual(docs.map((doc) => doc.length));
+    for (const result of results) expect(result?.options.map((o) => o.label)).toContain("admin.items");
+    const partial = '{% set u = url_for("ad';
+    const result = await complete(partial);
+    expect(result?.from).toBe(partial.length - 2);
+    expect(result?.options.map((o) => o.label)).toContain("admin.items");
+  });
+
+  it("ignores Jinja text that is not a url_for endpoint", async () => {
+    expect(await complete('{% if endpoint == "ad')).toBeNull();
+    expect(await complete('{% if "ad')).toBeNull();
+    expect(await complete('{{ "ad')).toBeNull();
+    expect(await complete("admin.items")).toBeNull();
+  });
+
+  it("finds the endpoint string in Jinja url_for calls", () => {
+    const tag = "{{ url_for('admin.items') }}";
+    expect(urlForNameAt(tag, tag.indexOf("items"))).toMatchObject({ name: "admin.items" });
+    const set = '{% set u = url_for("admin.items") %}';
+    expect(urlForNameAt(set, set.indexOf("items"))).toMatchObject({ name: "admin.items" });
+    const broken = "{{ url_for(\n  'index') }}";
+    expect(urlForNameAt(broken, broken.indexOf("index"))).toMatchObject({ name: "index" });
+    const keyword = "{{ url_for(endpoint='admin.items') }}";
+    expect(urlForNameAt(keyword, keyword.indexOf("items"))).toMatchObject({ name: "admin.items" });
+    const html = `<a href="{{ url_for('admin.items') }}">`;
+    expect(urlForNameAt(html, html.indexOf("items"))).toMatchObject({ name: "admin.items" });
+    const condition = '{% if endpoint == "admin.items" %}';
+    expect(urlForNameAt(condition, condition.indexOf("items"))).toBeNull();
+    const literal = '{{ "admin.items" }}';
+    expect(urlForNameAt(literal, literal.indexOf("items"))).toBeNull();
+    expect(urlForNameAt("admin.items", 4)).toBeNull();
+  });
+
+  it("navigates from Jinja url_for calls to the view definition", async () => {
+    const tag = "{{ url_for('admin.items') }}";
+    const base = 3;
+    const fromTag = await urlForNavigation(tag.slice(base), base, tag.indexOf("items"));
+    expect(fromTag).toMatchObject({
+      from: tag.indexOf("admin.items"),
+      to: tag.indexOf("admin.items") + "admin.items".length,
+      targets: [{ path: "/p/views.py", name: "admin.items" }],
+    });
+    const set = '{% set u = url_for("admin.items") %}';
+    const fromSet = await urlForNavigation(set, 0, set.indexOf("items"));
+    expect(fromSet).toMatchObject({
+      from: set.indexOf("admin.items"),
+      to: set.indexOf("admin.items") + "admin.items".length,
+      targets: [{ path: "/p/views.py", name: "admin.items" }],
+    });
+    const broken = "{{ url_for(\n  'index') }}";
+    const fromBroken = await urlForNavigation(broken, 0, broken.indexOf("index"));
+    expect(fromBroken).toMatchObject({
+      from: broken.indexOf("index"),
+      to: broken.indexOf("index") + "index".length,
+      targets: [{ path: "/p/app.py", name: "index" }],
+    });
+    const keyword = "{{ url_for(endpoint='admin.items') }}";
+    const fromKeyword = await urlForNavigation(keyword, 0, keyword.indexOf("items"));
+    expect(fromKeyword).toMatchObject({
+      from: keyword.indexOf("admin.items"),
+      to: keyword.indexOf("admin.items") + "admin.items".length,
+      targets: [{ path: "/p/views.py", name: "admin.items" }],
+    });
+    const condition = '{% if endpoint == "admin.items" %}';
+    expect(await urlForNavigation(condition, 0, condition.indexOf("items"))).toBeNull();
+  });
+
   it("completes and navigates for an endpoint from add_url_rule", async () => {
     scan({
       "app.py": `from flask import Flask
@@ -317,13 +394,19 @@ app.add_url_rule("/local", "local_ep", local)
     expect(scanSources).toHaveBeenCalledTimes(1);
   });
 
-  it("returns no endpoints without a project, and only contributes in editable Python", async () => {
+  it("returns no endpoints without a project, and only contributes in editable Python and Jinja", async () => {
     useProject.setState({ project: null });
     expect(await projectFlaskEndpoints()).toEqual([]);
     const doc = { doc: 1, path: "/p/app.py", language: "python", uiMode: "Python", readOnly: false, virtual: false };
-    expect(urlForCompletionExtension(doc)).not.toEqual([]);
-    expect(urlForCompletionExtension({ ...doc, readOnly: true })).toEqual([]);
-    expect(urlForCompletionExtension({ ...doc, virtual: true })).toEqual([]);
+    for (const language of ["python", "jinja", "jinja-html"]) {
+      expect(urlForCompletionExtension({ ...doc, language })).not.toEqual([]);
+      expect(urlForCompletionExtension({ ...doc, language, readOnly: true })).toEqual([]);
+      expect(urlForCompletionExtension({ ...doc, language, virtual: true })).toEqual([]);
+      expect(isUrlForLanguage(language)).toBe(true);
+    }
     expect(urlForCompletionExtension({ ...doc, language: "javascript" })).toEqual([]);
+    expect(urlForCompletionExtension({ ...doc, language: "django-html" })).toEqual([]);
+    expect(isUrlForLanguage("javascript")).toBe(false);
+    expect(isUrlForLanguage("django-html")).toBe(false);
   });
 });

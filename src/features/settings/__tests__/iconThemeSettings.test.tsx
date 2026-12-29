@@ -117,7 +117,9 @@ const page = () => useSettingsPages.getState().pages.get(PAGE);
 async function openPage() {
   await waitFor(() => expect(page()).toBeDefined());
   const Page = page()!.component!;
-  render(<Page />);
+  const { container } = render(<Page />);
+  // The page's code loads when it is first shown.
+  await waitFor(() => expect(container).not.toBeEmptyDOMElement());
 }
 
 let stop: () => void = () => {};

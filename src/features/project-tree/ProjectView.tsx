@@ -93,6 +93,7 @@ import {
   type NestedClass,
 } from "./classNesting";
 import { lspRequest, withDocument } from "@/features/code-insight/ipc";
+import { isArchivePath } from "@/platform/paths";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { isClassFile } from "@/platform/classFiles";
 import { classKindIcon, presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
@@ -264,13 +265,16 @@ export const treeHandle: { current: TreeHandle | null } = { current: null };
 
 /** ⌘N in the project view: IDEA's "New" popup under the selected row. */
 export function showNewPopup(): boolean {
+  const folder = targetFolder();
+  const node = leadNode();
+  if (!folder || isReadOnlyPath(folder) || node?.readOnly || node?.group) return false;
   const lead = treeHandle.current?.leadKey();
   const row = lead ? document.querySelector<HTMLElement>(`[data-project-key="${CSS.escape(lead)}"]`) : null;
   const rect = (
     row ?? document.querySelector<HTMLElement>('[data-project-view] [role="tree"]')
   )?.getBoundingClientRect();
   if (!rect) return false;
-  openNewPopup({ x: rect.left + 24, y: rect.bottom }, newMenuItems(targetFolder()));
+  openNewPopup({ x: rect.left + 24, y: rect.bottom }, newMenuItems(folder));
   return true;
 }
 
@@ -863,6 +867,7 @@ function folderAt(container: HTMLElement | null, x: number, y: number): FolderDr
   const hoverKey = content.dataset.projectKey!;
   if (content.dataset.dir) return { key: hoverKey, path, hoverKey };
   const parent = parentOf(path);
+  if (isArchivePath(path) || isArchivePath(parent)) return null;
   const model = selectModel(useProjectTree.getState());
   const key = model.keyOfPath.get(parent);
   return key ? { key, path: model.byKey.get(key)?.path ?? parent, hoverKey } : null;
@@ -1409,7 +1414,7 @@ export function ProjectView() {
         // A project root is a folder to a target outside the tree (the terminal, an editor, an
         // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
         // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
-        paths = nodes.filter((n) => !n.root).map((n) => n.path);
+        paths = nodes.filter((n) => !n.root && !n.group).map((n) => n.path);
         outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
         const dragPaths = nodes.map((n) => (n.dir ? `${n.path}/` : n.path));

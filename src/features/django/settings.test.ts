@@ -23,6 +23,7 @@ import { useProject } from "@/platform/project";
 const {
   forgetSettings,
   isSettings,
+  mentionsDjangoSettings,
   parseSettings,
   projectSettings,
   settingAccessAt,
@@ -128,6 +129,39 @@ AFTER = 3
     expect([...settingsQualifiers(["import django.conf as dc"])]).toEqual(["dc.settings"]);
     expect([...settingsQualifiers(["import os", "from django.conf import settings"])]).toEqual(["settings"]);
     expect([...settingsQualifiers(["from django.conf import urls"])]).toEqual([]);
+  });
+
+  it("gates on a top-level django.conf.settings import", () => {
+    const doc = (text: string) => EditorState.create({ doc: text }).doc;
+    const imports = [
+      "from django.conf import settings",
+      "from django.conf import settings as s",
+      "from django.conf import settings, urls",
+      "from django import conf",
+      "from django import conf as c",
+      "import django.conf",
+      "import django.conf as dc",
+      "import os\nfrom django.conf import settings",
+      "from django.conf import (\n    settings,\n)",
+      "from django import (\n    conf,\n)",
+      "import os, django.conf as dc",
+      "x = 1; from django.conf import settings",
+    ];
+    for (const text of imports) expect(mentionsDjangoSettings(doc(text)), text).toBe(true);
+    const others = [
+      "",
+      "import os\nprint(1)",
+      "from django.db import models",
+      "# from django.conf import settings",
+      "  # from django.conf import settings",
+      'x = "from django.conf import settings"',
+      '"""from django.conf import settings"""',
+      '"""\nfrom django.conf import settings\n"""',
+      "def helper():\n    from django.conf import settings",
+      "class Config:\n    import django.conf",
+      "\tfrom django import conf",
+    ];
+    for (const text of others) expect(mentionsDjangoSettings(doc(text)), text).toBe(false);
   });
 
   it("finds the settings attribute being typed", () => {
@@ -260,6 +294,22 @@ describe("project settings", () => {
     forgetSettings();
     const state = EditorState.create({ doc: "from django.conf import settings\nsettings.DE" });
     expect(await settingsCompletion(new CompletionContext(state, state.doc.length, true))).toBeNull();
+  });
+
+  it("skips non-Django completions in large documents", async () => {
+    ipc.files = { "/p/mysite/settings.py": `DEBUG = True\n` };
+    const filler = "value = 1\n".repeat(5000);
+    const attribute = `import os\n${filler}self.DE`;
+    const attributeState = EditorState.create({ doc: attribute });
+    expect(await settingsCompletion(new CompletionContext(attributeState, attribute.length, true))).toBeNull();
+    const word = `import os\n${filler}DE`;
+    const wordState = EditorState.create({ doc: word });
+    expect(await settingsCompletion(new CompletionContext(wordState, word.length, true))).toBeNull();
+    const django = `from django.conf import settings\n${filler}settings.DE`;
+    const djangoState = EditorState.create({ doc: django });
+    const result = await settingsCompletion(new CompletionContext(djangoState, django.length, true));
+    expect(result?.from).toBe(django.length - 2);
+    expect(result?.options.map((o) => o.label)).toContain("DEBUG");
   });
 
   it("navigates from settings.DEBUG to its assignments", async () => {

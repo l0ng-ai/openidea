@@ -221,6 +221,25 @@ fn remotes_and_worktrees_are_managed() {
     assert_eq!(repo.worktrees().unwrap().len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn worktree_paths_can_contain_newlines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "-q"], None);
+    commit(&dir, "a.txt", "base", 1000);
+    let repo = Repo::discover(&dir).unwrap().unwrap();
+    let path = tmp.path().join("review\nlocked");
+    repo.add_worktree(&path, "HEAD", Some("review")).unwrap();
+
+    let trees = repo.worktrees().unwrap();
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[1].path, ide_core::canonicalize(&path).unwrap());
+    assert_eq!(trees[1].branch.as_deref(), Some("review"));
+    assert!(!trees[1].locked);
+}
+
 #[test]
 fn a_user_filter_links_shown_commits_past_hidden_ones() {
     let tmp = tempfile::tempdir().unwrap();

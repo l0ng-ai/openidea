@@ -1,5 +1,5 @@
 import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
@@ -42,12 +42,17 @@ vi.mock("@/platform/textSearch", () => ({ streamSearch: state.search }));
 
 import type { EditorDocContext } from "@/editor/api";
 import { forgetTemplates } from "@/editor/templateResolution";
-import { djangoTemplateBlockCompletion, djangoTemplateBlockCompletionExtension } from "./templateBlocks";
+import {
+  djangoTemplateBlockCompletion,
+  djangoTemplateBlockCompletionExtension,
+  forgetTemplateBlocks,
+} from "./templateBlocks";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 
 beforeEach(() => {
   forgetTemplates();
+  forgetTemplateBlocks();
   state.invalidate.mockReset();
   state.root = null;
   state.files = {};
@@ -179,6 +184,74 @@ describe("Django template block names", () => {
       "sidebar",
       "title",
     ]);
+  });
+
+  it("reuses a cached base template across completions until forgotten", async () => {
+    const marked = '{% extends "base.html" %}\n{% block | %}';
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["content", "sidebar", "title"]);
+    expect(state.fsReadTexts).toHaveBeenCalledTimes(1);
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["content", "sidebar", "title"]);
+    expect(state.fsReadTexts).toHaveBeenCalledTimes(1);
+    state.files[BASE_PATH] = `{% block header %}Header{% endblock %}
+{% block footer %}Footer{% endblock %}
+`;
+    forgetTemplateBlocks();
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["footer", "header"]);
+    expect(state.fsReadTexts).toHaveBeenCalledTimes(2);
+  });
+
+  it("prefers the text of an open base template over the cached disk text", async () => {
+    const marked = '{% extends "base.html" %}\n{% block | %}';
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["content", "sidebar", "title"]);
+    expect(state.fsReadTexts).toHaveBeenCalledTimes(1);
+    const live = `{% block hero %}Hero{% endblock %}
+{% block nav %}Nav{% endblock %}
+`;
+    state.editorsFor.mockImplementation((path: string) =>
+      path === BASE_PATH ? [{ view: { state: { doc: { toString: () => live } } } }] : [],
+    );
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["hero", "nav"]);
+    expect(state.fsReadTexts).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the disk text of a base template closed without saving", async () => {
+    const marked = '{% extends "base.html" %}\n{% block | %}';
+    state.editorsFor.mockImplementation((path: string) =>
+      path === BASE_PATH ? [{ view: { state: { doc: { toString: () => "{% block unsaved %}{% endblock %}" } } } }] : [],
+    );
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["unsaved"]);
+    state.editorsFor.mockReturnValue([]);
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["content", "sidebar", "title"]);
+  });
+
+  it("does not cache a text whose read was overtaken by a change", async () => {
+    const marked = '{% extends "base.html" %}\n{% block | %}';
+    let release = () => {};
+    state.fsReadTexts.mockImplementationOnce((paths: string[]) => {
+      const answer = ok(paths.map((path) => state.files[path] ?? null));
+      return new Promise((resolve) => (release = () => resolve(answer)));
+    });
+    const pending = complete(marked);
+    await vi.waitFor(() => expect(state.fsReadTexts).toHaveBeenCalledTimes(1));
+    state.files[BASE_PATH] = "{% block header %}{% endblock %}";
+    forgetTemplateBlocks();
+    release();
+    await pending;
+    expect((await complete(marked))?.options.map((o) => o.label)).toEqual(["header"]);
+  });
+
+  it("skips copying the document when the caret line has no tag", async () => {
+    const spy = vi.spyOn(Text.prototype, "toString");
+    const result = await complete('{% extends "base.html" %}\n<p>hel|lo</p>');
+    expect(result).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("skips reading base templates when the caret is outside a block tag", async () => {
+    expect(await complete('{% extends "base.html" %}\n{% include "x.html" %}\n|')).toBeNull();
+    expect(await complete('{% extends "base.html" %}\n{% if x %}|{% endif %}')).toBeNull();
+    expect(state.fsReadTexts).not.toHaveBeenCalled();
   });
 
   it("completes the innermost open block in endblock, with a prefix or an unclosed tag", async () => {

@@ -16,6 +16,7 @@ ide-run.workspace = true
 ide-vfs.workspace = true
 pep508_rs = "0.9.2"
 quick-xml = "0.42"
+semver = "1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.10"

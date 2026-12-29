@@ -19,6 +19,8 @@ export interface TestNode {
   location?: TestLocation;
   /** Output captured for this node: what it printed, then its failure details. */
   output: string[];
+  /** Clear All hides the link but leaves the runner's values available to Show Diff. */
+  outputCleared?: boolean;
   /** How many lines at the end of `output` are failure details, kept whatever the test printed before. */
   failureLines?: number;
   /** Printed lines left out after the first `HEAD` lines of `output`; a line there counts them. */
@@ -140,6 +142,7 @@ export class TestResults {
   clearOutput() {
     for (const n of this.byId.values()) {
       n.output = [];
+      if (n.comparison) n.outputCleared = true;
       n.failureLines = undefined;
       n.omittedLines = undefined;
     }
@@ -205,7 +208,10 @@ export class TestResults {
           if (e.durationMs !== undefined) n.durationMs = e.durationMs;
           if (e.reportName !== undefined) n.reportName = e.reportName;
           if (e.titles) n.titles = e.titles;
-          if (e.comparison) n.comparison = e.comparison;
+          if (e.comparison) {
+            n.comparison = e.comparison;
+            n.outputCleared = undefined;
+          }
           break;
         }
         case "location": {
