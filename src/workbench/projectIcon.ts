@@ -101,12 +101,44 @@ async function readRemoteIcon(path: string, read: ProjectIconSource["read"]): Pr
   return /^data:image\/(svg\+xml|png);base64,/.test(url) && url.length <= MAX_ICON_LENGTH ? url : null;
 }
 
-/** Icons are small; a larger image is not worth its share of localStorage. */
+/** A larger image is not worth its share of localStorage: a copy of {@link SEEN_SIZE} px is kept instead. */
 const MAX_SEEN_LENGTH = 200_000;
+const SEEN_SIZE = 128;
 
-function rememberIcon(root: string, url: string | null) {
+/** `url` as a square PNG of {@link SEEN_SIZE} px, whole and centred as the avatar shows it; null if it can't be drawn. */
+async function shrinkIcon(url: string): Promise<string | null> {
+  const image = new Image();
+  image.src = url;
   try {
-    if (url && url.length <= MAX_SEEN_LENGTH) localStorage.setItem(remoteIconKey(root), url);
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = SEEN_SIZE;
+    const context = canvas.getContext("2d");
+    const { naturalWidth, naturalHeight } = image;
+    if (!context || !naturalWidth || !naturalHeight) return null;
+    const scale = SEEN_SIZE / Math.max(naturalWidth, naturalHeight);
+    const width = naturalWidth * scale;
+    const height = naturalHeight * scale;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, (SEEN_SIZE - width) / 2, (SEEN_SIZE - height) / 2, width, height);
+    return canvas.toDataURL("image/png");
+  } catch {
+    // A damaged image, or an SVG the browser won't let a canvas export.
+    return null;
+  }
+}
+
+/** The latest {@link rememberIcon} per project: an icon still being shrunk must not replace a newer one. */
+const remembering = new Map<string, symbol>();
+
+async function rememberIcon(root: string, url: string | null): Promise<void> {
+  const turn = Symbol();
+  remembering.set(root, turn);
+  const seen = url && url.length > MAX_SEEN_LENGTH ? await shrinkIcon(url) : url;
+  if (remembering.get(root) !== turn) return;
+  remembering.delete(root);
+  try {
+    if (seen) localStorage.setItem(remoteIconKey(root), seen);
     else localStorage.removeItem(remoteIconKey(root));
   } catch {
     // Storage is full: the project keeps its initials while it is not open.
@@ -152,7 +184,7 @@ async function load(root: string, darkTheme: boolean, key: string) {
       return null;
     });
     if (url) {
-      if (folder!.remote) rememberIcon(root, url);
+      if (folder!.remote) void rememberIcon(root, url);
       icons.set(key, { url, path });
       emit();
       return;
@@ -160,7 +192,7 @@ async function load(root: string, darkTheme: boolean, key: string) {
   }
   // A lost connection says nothing about the icon: keep the one seen last.
   if (folder?.remote && unreadable) failed.set(key, folder.remote.connection);
-  else if (folder?.remote) rememberIcon(root, null);
+  else if (folder?.remote) void rememberIcon(root, null);
   icons.set(key, null);
   emit();
 }
@@ -230,7 +262,7 @@ export async function setProjectIcon(root: string, file: string | null): Promise
       ),
   );
   if (share)
-    rememberIcon(
+    await rememberIcon(
       root,
       target ? await readRemoteIcon(target, (path) => callDesktop<string>("fs_read_image", { path })) : null,
     );
