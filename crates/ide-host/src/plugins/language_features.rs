@@ -179,6 +179,9 @@ impl PluginHost {
         out
     }
     pub fn language_colors(&self, doc: &ProviderDocument) -> Vec<(String, ColorInfo)> {
+        if !self.provides_for(ProviderKind::Colors, &doc.language) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for (d, bounds) in self.feature_documents(doc, None) {
             let snapshot = d.clone();
@@ -294,6 +297,9 @@ impl PluginHost {
     /// export remains unchanged.
     /// `project`: the root of the project whose editor shows `doc`, the providers' invocation project.
     pub fn language_hover_actions(&self, doc: &ProviderDocument, project: Option<&Path>) -> Vec<(String, HoverAction)> {
+        if !self.provides_for(ProviderKind::HoverActions, &doc.language) {
+            return Vec::new();
+        }
         let project = project.map(Path::to_path_buf);
         let mut out = Vec::new();
         for (d, _bounds) in self.feature_documents(doc, None) {
@@ -328,6 +334,9 @@ impl PluginHost {
         doc: &ProviderDocument,
         project: Option<&Path>,
     ) -> (Vec<(String, GutterAction)>, Vec<String>) {
+        if !self.provides_for(ProviderKind::GutterActions, &doc.language) {
+            return (Vec::new(), Vec::new());
+        }
         let project = project.map(Path::to_path_buf);
         let mut out = Vec::new();
         let mut late = Vec::new();
