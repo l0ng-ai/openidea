@@ -23,7 +23,8 @@ const SLICE_MS = 12;
 interface Index {
   key: string;
   root: string;
-  files: Promise<Map<string, GoFile>>;
+  /** Null after clearing caches. Keep watching the root so a change refreshes open gutters. */
+  files: Promise<Map<string, GoFile>> | null;
   routes: EndpointEntry[] | null;
   /** The files' paths, once scanned. */
   paths: (() => string[]) | null;
@@ -42,7 +43,7 @@ let cached: Index | null = null;
 
 export function registerGoEndpointProvider(): () => void {
   reset();
-  const unregister = registerEndpointProvider({ id: GO_ENDPOINTS, endpoints: goRouteIndex });
+  const unregister = registerEndpointProvider({ id: GO_ENDPOINTS, endpoints: goRouteIndex, releaseCaches });
   const offProject = useProject.subscribe((state, previous) => {
     if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
   });
@@ -58,6 +59,11 @@ export function registerGoEndpointProvider(): () => void {
     const inNewPath = insideAnyOf(maybeFolders);
     const added = maybeFolders.filter((path) => !inNewPath(path.slice(0, path.lastIndexOf("/"))));
     if (!changes.size && !gone.length && !added.length) return;
+    if (!index.files) {
+      // There is no graph to update. A listener that still needs it can request a fresh scan.
+      endpointsChanged();
+      return;
+    }
     // One by one: a call takes a limited number of arguments.
     for (const path of gone) index.goneFolders.push(path);
     for (const path of added) index.newPaths.push(path);
@@ -75,6 +81,14 @@ export function registerGoEndpointProvider(): () => void {
   };
 }
 
+function releaseCaches() {
+  if (!cached) return;
+  cached.files = null;
+  cached.paths = null;
+  cached.routes = null;
+  cached.edited = null;
+}
+
 function reset() {
   cached = null;
 }
@@ -84,7 +98,14 @@ export async function goRouteIndex(root: string): Promise<EndpointEntry[]> {
   if (index.routes) return index.routes;
   const files = await settled(index);
   if (cached !== index) return projectOf(root)?.trusted ? goRouteIndex(root) : [];
-  return (index.routes ??= routesOf([...files.values()]).map(entry));
+  return projectRoutes(index, files);
+}
+
+function projectRoutes(index: Index, files: Map<string, GoFile>): EndpointEntry[] {
+  // A clear during the scan must not pin the result again or restart the scan.
+  const routes = index.routes ?? routesOf([...files.values()]).map(entry);
+  if (index.files) index.routes = routes;
+  return routes;
 }
 
 /**
@@ -98,6 +119,13 @@ export async function goEndpointsOf(root: string, path: string, text: string): P
   const index = current(root);
   const indexed = await settled(index);
   if (cached !== index) return projectOf(root)?.trusted ? goEndpointsOf(root, path, text) : [];
+  // Switching between unmodified tabs shouldn't parse each file and link the whole project again.
+  if (indexed.get(source)?.source.text === text) {
+    index.edited = null;
+    return projectRoutes(index, indexed)
+      .filter((r) => r.path === source)
+      .map((r) => ({ ...r, path }));
+  }
   const { edited } = index;
   if (edited?.path === path && edited.text === text) return edited.routes;
   const files = new Map(indexed);
@@ -105,13 +133,15 @@ export async function goEndpointsOf(root: string, path: string, text: string): P
   const routes = routesOf([...files.values()])
     .filter((r) => r.path === source)
     .map((r) => entry({ ...r, path }));
-  index.edited = { path, text, routes };
+  if (index.files) index.edited = { path, text, routes };
   return routes;
 }
 
 /** The index's files, with the changed ones read again. */
 async function settled(index: Index): Promise<Map<string, GoFile>> {
-  const files = await index.files;
+  // Called synchronously after current(), before a clear can release the scan.
+  const files = await index.files!;
+  if (index.files && !index.paths) index.paths = () => [...files.keys()];
   const { goneFolders, newPaths, pending, reading } = index;
   while (cached === index && (goneFolders.length || newPaths.length || pending.size || reading.size)) {
     const isGone = insideAnyOf(goneFolders.splice(0));
@@ -137,7 +167,7 @@ async function settled(index: Index): Promise<Map<string, GoFile>> {
 function current(root: string): Index {
   const project = projectOf(root);
   const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
-  if (cached?.key !== key) {
+  if (cached?.key !== key || !cached.files) {
     const files = scan(root).catch((error: unknown) => {
       if (cached?.files === files) cached = null;
       throw error;
@@ -154,7 +184,6 @@ function current(root: string): Index {
       goneFolders: [],
       newPaths: [],
     };
-    void files.then((known) => (index.paths = () => [...known.keys()])).catch(() => {});
     cached = index;
   }
   return cached;

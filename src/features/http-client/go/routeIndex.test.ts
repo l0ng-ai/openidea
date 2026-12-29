@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { commands, emitLocalIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
+import { onEndpointsChanged, releaseEndpointCaches } from "@/workbench/contributions";
 import { goEndpointsOf, goRouteIndex, registerGoEndpointProvider } from "./routeIndex";
+import * as goRoutes from "./routes";
+import * as goSource from "./source";
 
 const scanSources = vi.spyOn(commands, "goRouteSources");
 const readText = vi.spyOn(commands, "fsReadText");
@@ -45,6 +48,104 @@ const changed = (kind: "created" | "modified" | "removed", path: string) =>
 const text = (data: string) => ({ status: "ok" as const, data });
 
 describe("the Go endpoint provider", () => {
+  it("releases both project and gutter results and rescans only on demand", async () => {
+    start();
+    const path = ipcPath("/p/users/users.go");
+    const edited = users("/edited");
+    const before = await goRouteIndex("/p");
+    const gutter = await goEndpointsOf("/p", path, edited);
+    const changedEndpoints = vi.fn();
+    const off = onEndpointsChanged(changedEndpoints);
+    try {
+      releaseEndpointCaches();
+      releaseEndpointCaches();
+      expect(changedEndpoints).not.toHaveBeenCalled();
+      expect(scanSources).toHaveBeenCalledTimes(1);
+      changed("modified", "/p/main.go");
+      expect(changedEndpoints).toHaveBeenCalledOnce();
+      expect(await goEndpointsOf("/p", path, edited)).toEqual(gutter);
+      expect(await goRouteIndex("/p")).toEqual(before);
+      expect(scanSources).toHaveBeenCalledTimes(2);
+      expect(readText).not.toHaveBeenCalled();
+      readText.mockResolvedValue(text(main("/v2")));
+      changed("modified", "/p/main.go");
+      expect(await urls()).toEqual(["Gin GET /v2/users"]);
+      expect(scanSources).toHaveBeenCalledTimes(2);
+    } finally {
+      off();
+    }
+  });
+
+  it("lets a scan finish for its caller without caching it again after a clear", async () => {
+    useProject.setState({ project: { root: "/p", trusted: true } as ProjectInfo });
+    start();
+    const first = urls();
+    releaseEndpointCaches();
+    expect(await first).toEqual(["Gin GET /api/users"]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+    scanSources.mockResolvedValue({ status: "ok", data: [] });
+    expect(await urls()).toEqual([]);
+    expect(scanSources).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not restart a cleared scan after the project loses trust", async () => {
+    const project = { root: "/p", trusted: true } as ProjectInfo;
+    useProject.setState({ project });
+    start();
+    const first = urls();
+    releaseEndpointCaches();
+    useProject.setState({ project: { ...project, trusted: false } });
+    expect(await first).toEqual([]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("links a clean gutter and the project only once and keeps an edit local", async () => {
+    start();
+    const path = ipcPath("/p/users/users.go");
+    const linked = vi.spyOn(goRoutes, "routesOf");
+    const parsed = vi.spyOn(goSource, "parseGo");
+    try {
+      const clean = users("/users");
+      const gutter = await goEndpointsOf("/p", path, clean);
+      expect(gutter).toEqual(await goRouteIndex("/p"));
+      expect(await goEndpointsOf("/p", ipcPath("/p/main.go"), main("/api"))).toEqual([]);
+      expect(await goEndpointsOf("/p", path, clean)).toEqual(gutter);
+      expect(linked).toHaveBeenCalledOnce();
+      expect(parsed).toHaveBeenCalledTimes(2);
+
+      const edited = await goEndpointsOf("/p", path, users("/new"));
+      expect(edited.map((e) => e.url)).toEqual(["/api/new"]);
+      expect(await goEndpointsOf("/p", path, clean)).toEqual(gutter);
+      expect(await goRouteIndex("/p")).toEqual(gutter);
+      expect(linked).toHaveBeenCalledTimes(2);
+      readText.mockResolvedValue(text(main("/v2")));
+      changed("modified", "/p/main.go");
+      expect((await goEndpointsOf("/p", path, clean)).map((e) => e.url)).toEqual(["/v2/users"]);
+      expect(linked).toHaveBeenCalledTimes(3);
+    } finally {
+      linked.mockRestore();
+      parsed.mockRestore();
+    }
+  });
+
+  it("preserves the requested path and UTF-16 column without rewriting the project entry", async () => {
+    start();
+    const path = "C:\\p\\users\\users.go";
+    const line = "  /* 🐹 */ rg.GET";
+    const clean = users("/users").replace("\trg.GET", line).replaceAll("\n", "\r\n");
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("C:/p/main.go"), text: main("/api") },
+        { path: ipcPath(path), text: clean },
+      ],
+    });
+    const before = await goRouteIndex("C:/p");
+    expect(before).toHaveLength(1);
+    expect(await goEndpointsOf("C:/p", path, clean)).toEqual([{ ...before[0], path }]);
+    expect(before[0]).toMatchObject({ path: ipcPath(path), line: 3, col: line.indexOf("GET") });
+  });
+
   it("scans once, then reads only the changed file and puts all routes together again", async () => {
     start();
     expect(await urls()).toEqual(["Gin GET /api/users"]);
