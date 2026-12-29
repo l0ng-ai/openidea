@@ -18961,6 +18961,34 @@ async fn local_command_does_not_claim_ide_saves_for_rollback() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rollback_keeps_a_user_save_after_an_explicit_edit_in_the_same_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let id = start_local_task(&mgr, None, "edit").await;
+    one_turn(&mgr, &id, None, || {
+        repo.write("shared.txt", "agent\n");
+        mgr.task(&id).unwrap().on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"edit", "kind":"edit", "status":"completed",
+                "content":[{"type":"diff","path":"shared.txt","oldText":"base\n","newText":"agent\n"}]}),
+        );
+        repo.write("shared.txt", "agent\nmine\n");
+        mgr.review_user_saved(&repo.dir.join("shared.txt"), b"agent\nmine\n");
+    })
+    .await;
+    assert_eq!(changed(&mgr, &id).await, ["shared.txt"]);
+    for view in [AgentChangesView::LastTurn, AgentChangesView::SinceStart] {
+        mgr.rollback_changes(&id, None, view).await.unwrap();
+        assert_eq!(repo.read("shared.txt"), "agent\nmine\n");
+    }
+    mgr.rollback_changes(&id, Some(vec!["shared.txt".into()]), AgentChangesView::SinceStart).await.unwrap();
+    assert_eq!(repo.read("shared.txt"), "base\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn local_command_rollback_across_a_user_save_keeps_the_file_even_after_restart() {
     let repo = Checkout::new(Eol::Lf);
     repo.write("shared.txt", "base\n");

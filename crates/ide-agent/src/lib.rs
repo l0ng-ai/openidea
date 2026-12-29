@@ -8447,9 +8447,12 @@ impl Task {
         let may_unreported = self_activity.may_attribute_unreported(sibling.has_unreported_writer);
         for rel in all {
             let key = claim_file_key(&claim_root, rel);
-            if sibling.ide_writes.contains(&key) && !self_activity.reported_keys.contains(&key) {
+            if sibling.ide_writes.contains(&key) {
                 ide_saves.push(rel.clone());
-                continue;
+                // Explicit edits still appear in Changes, but bulk rollback must keep the user's part.
+                if !self_activity.reported_keys.contains(&key) {
+                    continue;
+                }
             }
             let keep = self_activity.reported_keys.contains(&key)
                 || (may_unreported
