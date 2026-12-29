@@ -253,7 +253,7 @@ function errorBanner(message: string) {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "cm-openidea-db-banner-close";
-    close.setAttribute("aria-label", "Close");
+    close.setAttribute("aria-label", tx("Close"));
     close.appendChild(iconNode("close", 14));
     close.onclick = () => view.dispatch({ effects: setRun.of({ ...view.state.field(runField), banner: null }) });
     dom.append(text, close);

@@ -707,6 +707,24 @@ async fn kill_terminates_process() {
     tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap();
 }
 
+/// A server that only exits once its input ends must not have to be killed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn close_input_lets_a_server_waiting_for_end_of_input_exit() {
+    let peer = Peer::spawn(
+        "sh",
+        &["-c".into(), "cat > /dev/null; exit 7".into()],
+        &std::env::temp_dir(),
+        &[],
+        Arc::new(NoopHandler),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(200), peer.closed()).await.is_err(), "waits for its input");
+    peer.close_input();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), peer.closed()).await.unwrap(), Some(7));
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn exited_resolves_once_the_killed_process_is_reaped() {

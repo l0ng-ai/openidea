@@ -5,7 +5,7 @@
  */
 import type { ClassKind, FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
-import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
+import { ipcPath, isArchiveEntryPath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui/Menu";
 import {
@@ -884,12 +884,14 @@ export function buildPathsModel(roots: readonly ExtraRoot[], paths: readonly str
     for (const dir of ancestorsWithin(root.path, path).slice(1)) {
       let d = byKey.get(dir);
       if (!d) {
-        d = node(dir, nameOf(dir), true, { readOnly: root.readOnly });
+        d = node(dir, nameOf(dir), true, { readOnly: root.readOnly || isArchivePath(dir) || undefined });
         children.get(parent.key)!.push(d);
       }
       parent = d;
     }
-    children.get(parent.key)!.push(node(path, nameOf(path), false, { readOnly: root.readOnly }));
+    children
+      .get(parent.key)!
+      .push(node(path, nameOf(path), false, { readOnly: root.readOnly || isArchivePath(path) || undefined }));
   }
   const order = (a: ProjectNode, b: ProjectNode) =>
     (foldersFirst ? Number(b.dir) - Number(a.dir) : 0) || collator.compare(a.label, b.label);
