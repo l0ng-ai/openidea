@@ -592,18 +592,20 @@ describe("Python docstring stub", async () => {
       ":return:",
       ':rtype: "Bar"',
     ]);
-    expect(stub('def g(a: "Foo", b: int | None, c: list[int], d: dict[str, int]) -> "Baz":', [], "rest", true)).toEqual([
-      ":param a:",
-      ':type a: "Foo"',
-      ":param b:",
-      ":type b: int | None",
-      ":param c:",
-      ":type c: list[int]",
-      ":param d:",
-      ":type d: dict[str, int]",
-      ":return:",
-      ':rtype: "Baz"',
-    ]);
+    expect(stub('def g(a: "Foo", b: int | None, c: list[int], d: dict[str, int]) -> "Baz":', [], "rest", true)).toEqual(
+      [
+        ":param a:",
+        ':type a: "Foo"',
+        ":param b:",
+        ":type b: int | None",
+        ":param c:",
+        ":type c: list[int]",
+        ":param d:",
+        ":type d: dict[str, int]",
+        ":return:",
+        ':rtype: "Baz"',
+      ],
+    );
   });
 
   it("writes no return type for __init__, -> None or an unannotated return, and keeps unannotated parameters typeless", () => {
