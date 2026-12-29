@@ -15,6 +15,9 @@ import {
 } from "@/platform/ipc";
 import { tx, txTemplate, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { repositoryPath } from "@/features/vcs/repositoryPaths";
+import { currentRepoRoot } from "@/features/vcs/store";
+import type { ChangedFile } from "@/bindings";
 import { relativePath, useProject } from "@/platform/project";
 import { deploymentSecretKey, type AutoUploadValid, type DeploymentServerValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -160,7 +163,7 @@ async function pickServer(title: string, paths: string[]): Promise<DeploymentSer
 }
 
 /** Upload to…: a server covering the selection, or a group with such a server (all its servers). */
-async function pickUploadTargets(paths: string[]): Promise<DeploymentServerValid[] | null> {
+async function pickUploadTargets(paths: string[], title = "Upload to"): Promise<DeploymentServerValid[] | null> {
   const servers = await coveringServers(paths);
   if (!servers) return null;
   const { servers: configured, groups } = deployment();
@@ -173,12 +176,56 @@ async function pickUploadTargets(paths: string[]): Promise<DeploymentServerValid
     const label = tx`${name} (group)`;
     if (!choices.has(label)) choices.set(label, members);
   }
-  const picked = await chooseItem({ title: "Upload to", items: [...choices.keys()] });
+  const picked = await chooseItem({ title, items: [...choices.keys()] });
   return picked === null ? null : (choices.get(picked) ?? null);
 }
 
 async function defaultServer(title: string, paths: string[]): Promise<DeploymentServerValid | null> {
   return resolveServer(deployment(), null) ?? pickServer(title, paths);
+}
+
+/** The commit a Git Log action targets: its id, and the repository it belongs to when known. */
+function commitTarget(arg: unknown): { commit: string; repo: string | null } | null {
+  if (!arg || typeof arg !== "object") return null;
+  const value = arg as { id?: unknown; commit?: unknown; repo?: unknown };
+  const commit = typeof value.id === "string" ? value.id : typeof value.commit === "string" ? value.commit : "";
+  if (!commit) return null;
+  return { commit, repo: typeof value.repo === "string" && value.repo ? value.repo : null };
+}
+
+/** Deploys every file changed in a commit, with the content it has in that commit. */
+async function deployCommit(arg: unknown) {
+  const target = commitTarget(arg);
+  if (!target) return;
+  if (!deployment().servers.length) return notifyNoServers();
+  const repo = target.repo ?? currentRepoRoot();
+  let changes: ChangedFile[];
+  try {
+    changes = await call(commands.vcsCommitFiles(repo, target.commit));
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot read the files of the commit",
+      body: errorText(e),
+      group: GROUP,
+    });
+    return;
+  }
+  const revisions: RevisionFile[] = changes.map((change) => ({
+    path: repositoryPath(repo, change.path),
+    revision: change.kind === "deleted" ? null : target.commit,
+  }));
+  if (!revisions.length) {
+    notifications().notify({ level: "info", title: "No files in the commit to deploy", group: GROUP });
+    return;
+  }
+  const paths = revisions.map((file) => file.path);
+  // A group deploys to each server in turn; each reports on its own, and a failure doesn't stop the rest.
+  // oxlint-disable-next-line no-await-in-loop -- chosen servers deploy in turn so each reports independently; a failure must not stop the rest.
+  for (const server of (await pickUploadTargets(paths, "Deploy Commit to")) ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- group servers deploy in turn so each reports independently.
+    await transfer("upload", server, paths, revisions);
+  }
 }
 
 function ReportBody({ report }: { report: TransferReport }) {
@@ -777,6 +824,16 @@ export function registerDeploymentActions(): () => void {
         // oxlint-disable-next-line no-await-in-loop -- chosen servers upload in turn so each reports independently; a failure must not stop the rest.
         for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths, revisions);
       }),
+    },
+    {
+      id: "deployment.deployCommit",
+      title: "Deploy Commit to…",
+      description: "Deploy the files changed in a commit to a deployment server",
+      category: CATEGORY,
+      hidden: true,
+      when,
+      keywords: ["deploy", "sftp", "upload", "remote", "commit"],
+      run: ({ arg }) => deployCommit(arg),
     },
     {
       id: "deployment.downloadRemoteInto",

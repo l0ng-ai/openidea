@@ -70,6 +70,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.maximizeCommitMessage",
       "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
+      "deployment.deployCommit",
       "vcs.log.cherryPick",
       "-",
       "vcs.log.checkoutRevision",
@@ -103,6 +104,7 @@ describe("Git Log commit actions", () => {
     );
     expect(icons).toMatchObject({
       "vcs.log.createPatch": "patch",
+      "deployment.deployCommit": "export",
       "vcs.log.cherryPick": "cherry-pick",
       "vcs.log.resetToHere": "revert",
       "vcs.log.revert": null,
@@ -126,6 +128,20 @@ describe("Git Log commit actions", () => {
       "vcs.log.goToChild",
       "vcs.log.goToParent",
     ]);
+  });
+
+  it("offers Deploy Commit to only for a single Git commit", () => {
+    const c = commit("Fix it");
+    expect(menuOrder(commitMenu(c))).toContain("deployment.deployCommit");
+    expect(menuOrder(commitMenu(c, [c, commit("Other", "f".repeat(40))]))).not.toContain("deployment.deployCommit");
+    const { kinds } = useVcs.getState();
+    const svn = { ...c, repo: "/svn" };
+    useVcs.setState({ kinds: { ...kinds, "/svn": "subversion" } });
+    try {
+      expect(menuOrder(commitMenu(svn))).not.toContain("deployment.deployCommit");
+    } finally {
+      useVcs.setState({ kinds });
+    }
   });
 
   it("adds file-scoped revision actions only to a File History commit menu", () => {
