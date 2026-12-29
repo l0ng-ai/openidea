@@ -16,6 +16,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import { latestSyntaxFacts, pythonSyntaxInspection, pythonSyntaxExtensions } from "./pythonSyntaxRunner";
 
@@ -116,25 +117,24 @@ export function loopTargetFindings(state: EditorState, tree?: Tree): LoopTargetF
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const findings: LoopTargetFinding[] = [];
-  tree.iterate({
-    enter(cursor) {
-      const statement = cursor.node;
-      if (statement.name !== "ForStatement" && statement.name !== "WithStatement") return;
-      if (hasError(statement)) return;
-      for (const target of statementTargets(statement, doc)) {
-        for (let ancestor = statement.parent; ancestor; ancestor = ancestor.parent) {
-          if (SCOPES.has(ancestor.name)) break;
-          if (ancestor.name !== "ForStatement" && ancestor.name !== "WithStatement") continue;
-          const declared = statementTargets(ancestor, doc);
-          if (!declared.some((t) => t.name === target.name)) continue;
-          // PY-12367: the `else` branch of a `for` loop runs after the loop and may reuse its names.
-          if (ancestor.name === "ForStatement" && inElseBody(ancestor, statement.from, statement.to)) break;
-          findings.push({ from: target.from, to: target.to, name: target.name });
-          break;
-        }
+  const visit = (statement: SyntaxNode) => {
+    if (hasError(statement)) return;
+    for (const target of statementTargets(statement, doc)) {
+      for (let ancestor = statement.parent; ancestor; ancestor = ancestor.parent) {
+        if (SCOPES.has(ancestor.name)) break;
+        if (ancestor.name !== "ForStatement" && ancestor.name !== "WithStatement") continue;
+        const declared = statementTargets(ancestor, doc);
+        if (!declared.some((t) => t.name === target.name)) continue;
+        // PY-12367: the `else` branch of a `for` loop runs after the loop and may reuse its names.
+        if (ancestor.name === "ForStatement" && inElseBody(ancestor, statement.from, statement.to)) break;
+        findings.push({ from: target.from, to: target.to, name: target.name });
+        break;
       }
-    },
-  });
+    }
+  };
+  for (const name of ["ForStatement", "WithStatement"]) {
+    for (const statement of nodesNamed(tree, name)) visit(statement);
+  }
   return findings.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

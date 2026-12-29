@@ -377,7 +377,8 @@ const ATTRIBUTES: &[&str] = &[
 /// DTDs, entities, CDATA).
 pub fn sanitize_svg(src: &str) -> Result<String, String> {
     let mut out = String::with_capacity(src.len());
-    let mut stack: Vec<String> = Vec::new();
+    // The open elements, spelled as in `src`: a closing tag has to repeat that.
+    let mut stack: Vec<&str> = Vec::new();
     // Depth inside a stripped element (its content is skipped).
     let mut skip_depth = 0usize;
     let mut seen_root = false;
@@ -415,16 +416,16 @@ pub fn sanitize_svg(src: &str) -> Result<String, String> {
         }
         if let Some(after) = rest.strip_prefix("</") {
             let end = after.find('>').ok_or("unterminated closing tag")?;
-            let name = after[..end].trim().to_ascii_lowercase();
+            let name = after[..end].trim();
             rest = &after[end + 1..];
             let open = stack.pop().ok_or_else(|| format!("unexpected </{name}>"))?;
-            if open != name {
+            if !open.eq_ignore_ascii_case(name) {
                 return Err(format!("</{name}> does not close <{open}>"));
             }
             if skip_depth > 0 {
                 skip_depth -= 1;
             } else {
-                out.push_str(&format!("</{name}>"));
+                out.push_str(&format!("</{open}>"));
             }
             continue;
         }
@@ -447,7 +448,7 @@ pub fn sanitize_svg(src: &str) -> Result<String, String> {
             seen_root = true;
         }
         if !self_closing {
-            stack.push(name.clone());
+            stack.push(raw_name);
         }
         if skip_depth > 0 {
             if !self_closing {
@@ -488,7 +489,7 @@ pub fn sanitize_svg(src: &str) -> Result<String, String> {
         out.push_str(if self_closing { "/>" } else { ">" });
     }
     if !stack.is_empty() {
-        return Err(format!("<{}> is not closed", stack.last().map(String::as_str).unwrap_or("?")));
+        return Err(format!("<{}> is not closed", stack.last().unwrap_or(&"?")));
     }
     if !seen_root {
         return Err("no <svg> element".into());
@@ -615,6 +616,17 @@ fn clip(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// XML names are case-sensitive: `</lineargradient>` does not close `<linearGradient>`, and
+    /// a browser draws nothing of an image that isn't well-formed.
+    #[test]
+    fn a_closing_tag_is_spelled_like_its_opening_one() {
+        let svg = r#"<svg><defs><linearGradient id="a"><stop offset="0"/></linearGradient></defs></svg>"#;
+        assert_eq!(sanitize_svg(svg).unwrap(), svg);
+        // One that differs only in case was accepted so far, and comes out right.
+        assert_eq!(sanitize_svg("<svg><clipPath></clippath></SVG>").unwrap(), "<svg><clipPath></clipPath></svg>");
+        assert!(sanitize_svg("<svg><g></clipPath></svg>").is_err());
+    }
 
     #[test]
     fn keeps_ordinary_icons() {

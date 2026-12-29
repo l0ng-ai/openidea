@@ -5,7 +5,8 @@
  * holds the Flutter plugin's tool window icons (BSD-3-Clause). Additional and customized file types
  * use OpenIDEA's own icons drawn in the same
  * style, under `./openidea/<group>/<name>.svg` (paths prefixed `openidea/`). Project type
- * logos under `./brands/` come from Simple Icons (CC0-1.0; see THIRD_PARTY_LICENSES.md). Names are the
+ * logos under `./brands/` and the PostgreSQL, MySQL, MariaDB and ClickHouse logos under
+ * `./openidea/database/` come from Simple Icons (CC0-1.0; see THIRD_PARTY_LICENSES.md). Names are the
  * contract used by actions (`Action.icon`) and contributions (`ToolWindowContribution.icon`).
  *
  * Rendering: the SVG markup is bundled as raw strings and inlined, so there are no
@@ -154,6 +155,7 @@ const ICONS = {
   tomcat: "openidea/runConfigurations/tomcat",
   server: "openidea/runConfigurations/tomcat",
   visualgc: "openidea/runConfigurations/visualgc",
+  "go-test": "openidea/runConfigurations/goTest",
   file: "fileTypes/text",
   "file-unknown": "fileTypes/unknown",
   "file-code": "fileTypes/anyType",

@@ -917,6 +917,7 @@ export function registerDebugActions(): () => void {
             "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
               ? (arg.onStructuralChange as () => Promise<void>)
               : undefined,
+          updated: "updated" in arg && (arg.updated === "notify" || arg.updated === "silent") ? arg.updated : undefined,
         });
       },
     },

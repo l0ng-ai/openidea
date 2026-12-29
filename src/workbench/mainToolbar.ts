@@ -6,6 +6,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { MainToolbarSettings } from "@/bindings";
 import { getAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
 import { isAbsolutePath } from "@/platform/paths";
 import { isRemoteWindow } from "@/platform/remote";
@@ -153,6 +154,16 @@ export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemCont
   if (id === VCS_WIDGET && !items.has(id)) return "VCS Widget";
   if (isActionEntry(id)) return getAction(entryAction(id))?.title ?? entryAction(id);
   return items.get(id)?.title ?? id;
+}
+
+/** Localised display label of a toolbar entry; action titles are already localised (or verbatim). */
+export function widgetLabel(
+  id: string,
+  items: ReadonlyMap<string, TitleItemContribution>,
+  translate: (text: string) => string = tx,
+): string {
+  const title = widgetTitle(id, items);
+  return isActionEntry(id) ? title : translate(title);
 }
 
 /** A widget's icon in Customize Main Toolbar. */

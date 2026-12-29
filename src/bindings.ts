@@ -159,7 +159,7 @@ export const commands = {
 	 *  The installs agent `id`'s Executable setting can choose, with their versions, and the
 	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
-	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
+	agentExecutables: (id: string) => typedError<AgentExecutables_Serialize, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**
 	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
 	 *  (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
@@ -744,6 +744,21 @@ export const commands = {
 	 *  has ended or can't be cancelled.
 	 */
 	cancelTask: (id: TaskId) => __TAURI_INVOKE<boolean>("cancel_task", { id }),
+	/**
+	 *  The features offered to the `features = […]` string at UTF-16 `offset` of a `Cargo.toml`, read
+	 *  from the dependency's downloaded sources; `None` elsewhere, or when it isn't downloaded.
+	 */
+	cargoDependencyFeatures: (doc: DocId, offset: number, request: RequestId) => typedError<{
+	package: string,
+	/**  UTF-16 offsets of the string's contents (quotes excluded). */
+	from: number,
+	to: number,
+	/**  The other features the array lists. */
+	listed: string[],
+	/**  The dependency's own manifest, which `features` have their ranges in. */
+	manifest: IpcPath,
+	features: CargoPackageFeature[],
+} | null, IdeError>(__TAURI_INVOKE("cargo_dependency_features", { doc, offset, request })),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
@@ -1652,9 +1667,10 @@ export const commands = {
 	 *  The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
 	 *  as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
 	 *  the first library jar of the project that has it; `None` when none does. Lets source
-	 *  scans (Spring mapping paths) resolve constants a dependency declares.
+	 *  scans (Spring mapping paths) resolve constants a dependency declares. Lookups with the same
+	 *  `resolution` share one listing of the project's libraries.
 	 */
-	javaLibraryConstants: (className: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className })),
+	javaLibraryConstants: (className: string, resolution: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className, resolution })),
 	/**
 	 *  The name jdtls imported `module`'s Java project under, from java-debug's main-class resolution
 	 *  (`main_class` picks among several); `None` when it found no main class to tell.
@@ -2073,6 +2089,11 @@ export const commands = {
 	 *  packaging, duplicate definitions and unknown elements. Cancel with `cancel_request(request)`.
 	 */
 	mavenPomModelProblems: (pom: string, request: RequestId) => typedError<PomModelProblem[], IdeError>(__TAURI_INVOKE("maven_pom_model_problems", { pom, request })),
+	/**
+	 *  Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
+	 *  every declaration and reference in the project's POMs and the parent chain.
+	 */
+	mavenPropertyUsages: (pom: string, pos: Pos, request: RequestId) => typedError<Location[] | null, IdeError>(__TAURI_INVOKE("maven_property_usages", { pom, pos, request })),
 	/**  Resolve the current POM's Spring Initializr choices only when Edit Starters is invoked. */
 	mavenSpringStarters: (path: string, request: RequestId) => typedError<SpringStarters, IdeError>(__TAURI_INVOKE("maven_spring_starters", { path, request })),
 	/**
@@ -2474,10 +2495,15 @@ export const commands = {
 	pluginLogTabSpawn: (pluginId: string, key: string, on: string[], cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_log_tab_spawn", { pluginId, key, on, cols, rows, onOutput })),
 	/**  The marketplace's plugins: read again when `refresh` or when none was read yet, else the last index read. */
 	pluginMarket: (refresh: boolean) => typedError<MarketPlugin_Serialize[], IdeError>(__TAURI_INVOKE("plugin_market", { refresh })),
-	/**  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page. */
-	pluginMarketDownload: (id: string, version: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version })),
+	/**
+	 *  Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+	 *  Streams the bytes read to `on_progress`; cancellable through `request`.
+	 */
+	pluginMarketDownload: (id: string, version: string | null, request: RequestId, onProgress: Channel<UpdateProgress>) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_market_download", { id, version, request, onProgress })),
 	/**  What installing a marketplace plugin brings along, with the optional dependencies in `optional`. */
 	pluginMarketInstallSet: (id: string, optional: string[]) => typedError<InstallSet, IdeError>(__TAURI_INVOKE("plugin_market_install_set", { id, optional })),
+	/**  When the marketplace's plugins were last read (Unix ms). */
+	pluginMarketReadAt: () => __TAURI_INVOKE<number | null>("plugin_market_read_at"),
 	/**  The screenshots of a marketplace plugin, downloaded and checked. */
 	pluginMarketScreenshots: (id: string) => typedError<PluginScreenshot[], IdeError>(__TAURI_INVOKE("plugin_market_screenshots", { id })),
 	pluginMarketUrl: () => __TAURI_INVOKE<string | null>("plugin_market_url"),
@@ -5358,11 +5384,32 @@ export type AgentExecutable = {
  *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
  *  sign in to the one it launches from a terminal.
  */
-export type AgentExecutables = {
+export type AgentExecutables = AgentExecutables_Serialize | AgentExecutables_Deserialize;
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables_Deserialize = {
 	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
 	installs: AgentExecutable[],
 	/**  The executable used for sign-in. Environment values stay with the backend launch. */
 	loginProgram: string | null,
+	/**  Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it. */
+	signedIn?: boolean | null,
+};
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables_Serialize = {
+	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
+	installs: AgentExecutable[],
+	/**  The executable used for sign-in. Environment values stay with the backend launch. */
+	loginProgram: string | null,
+	/**  Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it. */
+	signedIn?: boolean | null,
 };
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
@@ -8052,7 +8099,10 @@ export type ArduinoSettings = {
 export type ArgumentValue = boolean | number | number | null | string;
 
 /**  Packaging artifact definition (Project Structure › Artifacts). */
-export type ArtifactConfig = {
+export type ArtifactConfig = ArtifactConfig_Serialize | ArtifactConfig_Deserialize;
+
+/**  Packaging artifact definition (Project Structure › Artifacts). */
+export type ArtifactConfig_Deserialize = {
 	name?: string,
 	kind?: ArtifactKind,
 	/**  Module relative path (`"."` for root module). */
@@ -8063,6 +8113,24 @@ export type ArtifactConfig = {
 	mainClass?: string,
 	/**  Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest). */
 	includeLibraries?: string[],
+	/**  Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`. */
+	extractLibraries?: boolean,
+};
+
+/**  Packaging artifact definition (Project Structure › Artifacts). */
+export type ArtifactConfig_Serialize = {
+	name: string,
+	kind: ArtifactKind,
+	/**  Module relative path (`"."` for root module). */
+	module: string,
+	/**  Output directory (relative to project root or absolute). */
+	outputDirectory: string,
+	/**  Main class for executable JAR artifacts. */
+	mainClass: string,
+	/**  Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest). */
+	includeLibraries: string[],
+	/**  Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`. */
+	extractLibraries?: boolean,
 };
 
 /**  `groupId:artifactId` of a dependency. */
@@ -8332,6 +8400,8 @@ export type BackgroundImageSettings = {
 	 *  `bottom-left`, `bottom`, `bottom-right`.
 	 */
 	anchor?: string,
+	/**  `surfaces` (the editor and tool windows) | `window` (the whole window). */
+	scope?: string,
 };
 
 /**  A step run before a configuration launches; a failing step aborts the launch. */
@@ -8970,6 +9040,28 @@ export type CaretMoved = {
 	col: number,
 	/**  The caret came to rest at this position; plugins may load what a hover needs. */
 	settled?: boolean,
+};
+
+/**  The feature string at a position of a `Cargo.toml` and what its dependency offers. */
+export type CargoDependencyFeatures = {
+	package: string,
+	/**  UTF-16 offsets of the string's contents (quotes excluded). */
+	from: number,
+	to: number,
+	/**  The other features the array lists. */
+	listed: string[],
+	/**  The dependency's own manifest, which `features` have their ranges in. */
+	manifest: IpcPath,
+	features: CargoPackageFeature[],
+};
+
+/**  A feature a package offers its dependents. */
+export type CargoPackageFeature = {
+	name: string,
+	/**  The features and dependencies it turns on. */
+	enables: string[],
+	/**  Its key in the package's manifest; the dependency's, for an optional dependency's feature. */
+	range: Range,
 };
 
 export type CargoTarget = {
@@ -13633,6 +13725,7 @@ export type FoldingSettings = {
 	fileHeader?: boolean,
 	imports?: boolean,
 	docComments?: boolean,
+	methodBodies?: boolean,
 	goShortBlocks?: boolean,
 };
 
@@ -20624,7 +20717,7 @@ export type ProjectStructureSettings_Deserialize = {
 	/**  Module framework facets (`web`, `spring`, `jpa`). */
 	facets?: FacetConfig_Deserialize[],
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
-	artifacts?: ArtifactConfig[],
+	artifacts?: ArtifactConfig_Deserialize[],
 };
 
 export type ProjectStructureSettings_Serialize = {
@@ -20662,7 +20755,7 @@ export type ProjectStructureSettings_Serialize = {
 	/**  Module framework facets (`web`, `spring`, `jpa`). */
 	facets: FacetConfig_Serialize[],
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
-	artifacts: ArtifactConfig[],
+	artifacts: ArtifactConfig_Serialize[],
 };
 
 export type ProjectUpdateTarget = {
@@ -20925,6 +21018,7 @@ export type PythonClassFacts = {
 export type PythonDebuggerSettings = {
 	attachSubprocess?: boolean,
 	gevent?: boolean,
+	showReturnValues?: boolean,
 };
 
 /**  One Python module's classes, in source order. */
@@ -24980,10 +25074,17 @@ export type TomcatSyncResult = {
 	/**  The deployment now carries the module's current classes and web resources. */
 	synced: boolean,
 	/**
-	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
-	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 *  A class was added or removed, or a resource entry left a dependency module's archive:
+	 *  HotSwap cannot apply it, so the webapp needs a reload. A changed resource is copied to
+	 *  `WEB-INF/classes` instead and doesn't need one.
 	 */
 	reload: boolean,
+	/**
+	 *  The class files this sync wrote to the deployment, from the module output directories.
+	 *  Only these changed: a build can write every class of a module without changing them
+	 *  (e.g. a from-scratch build), and HotSwap must not try to redefine all of those.
+	 */
+	changedClasses?: string[],
 };
 
 /**  How tool calls between messages show. */
@@ -25775,7 +25876,7 @@ export type UpdateInfo = {
 	date: string | null,
 };
 
-/**  Progress of [`app_install_update`], streamed to the UI's background task. */
+/**  Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task. */
 export type UpdateProgress = 
 /**  Bytes received so far; `total` when the server sends a length. */
 { type: "downloading"; downloaded: number | null; total: number | null } | 

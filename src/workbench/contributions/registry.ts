@@ -208,6 +208,8 @@ interface WorkbenchSlots {
   welcome?: ComponentType;
   /** The title bar project widget's popup (open / recent projects). */
   projectPopup?: ComponentType<ProjectPopupProps>;
+  /** The title bar project widget's context menu. */
+  projectMenu?: (project: { path: string; name: string }) => MenuItem[];
 }
 
 export interface MarkdownDraftEditorProps {
@@ -237,6 +239,8 @@ export const provideMarkdownDraftEditor = (component: ComponentType<MarkdownDraf
 export const provideWelcomeView = (component: ComponentType) => provideSlot("welcome", component);
 export const provideProjectPopup = (component: ComponentType<ProjectPopupProps>) =>
   provideSlot("projectPopup", component);
+export const provideProjectMenu = (menu: NonNullable<WorkbenchSlots["projectMenu"]>) =>
+  provideSlot("projectMenu", menu);
 
 // ---------------------------------------------------------------------------
 // Status bar info text (IDEA's status bar message, e.g. "3 of 12" after Next

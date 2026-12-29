@@ -628,6 +628,38 @@ fn django_server_and_tests_from_shared_run_files() {
 }
 
 #[test]
+fn plain_django_server_configuration_is_a_django_configuration() {
+    let dir = django_project();
+    write(
+        dir.path(),
+        ".run/Server.run.xml",
+        &run_file(
+            "Server",
+            &format!(
+                r#"<configuration default="false" name="NAME" type="Python.DjangoServer" factoryName="Django server">
+    {PY_COMMON}
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/src" />
+    <option name="port" value="8001" />
+    <option name="host" value="0.0.0.0" />
+    <option name="additionalOptions" value="--insecure" />
+    <option name="runNoReload" value="true" />
+    <option name="useCustomRunCommand" value="false" />
+    <method v="2" />
+  </configuration>"#
+            ),
+        ),
+    );
+    let r = import_from(dir.path(), &[]);
+    assert!(r.skipped.is_empty(), "{r:#?}");
+    let server = get(&r, "Server");
+    assert_eq!(server.kind, "django");
+    assert!(!server.is_test);
+    assert_eq!(server.command, format!("../{VENV_PYTHON}"));
+    assert_eq!(server.args, s(&["manage.py", "runserver", "0.0.0.0:8001", "--noreload", "--insecure"]));
+    assert_eq!(cwd(server), Some(PathBuf::from("src")));
+}
+
+#[test]
 fn workspace_run_manager_skips_templates_and_imports_temporary_configurations() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "web/package.json", r#"{ "name": "web", "scripts": { "dev": "vite", "test": "vitest" } }"#);

@@ -235,6 +235,8 @@ interface Exec {
 }
 
 const setExec = StateEffect.define<Exec | null>();
+/** Forces a rebuild of the inline values, which otherwise only follow document and debug-state changes. */
+const refreshInline = StateEffect.define<null>();
 
 function currentExec(path: string): Exec | null {
   const p = useExecutionPoint.getState();
@@ -367,7 +369,9 @@ export function executionPoint(ctx: EditorDocContext): Extension {
           const cur = this.view.state.field(execField);
           const moved = cur?.line !== next?.line || cur?.top !== next?.top || !!cur !== !!next;
           // Locals can change without moving the execution point.
-          this.view.dispatch(moved ? { effects: setExec.of(next) } : {});
+          this.view.dispatch({
+            effects: moved ? [setExec.of(next), refreshInline.of(null)] : refreshInline.of(null),
+          });
         });
       }
       destroy() {
@@ -387,21 +391,22 @@ export function executionPoint(ctx: EditorDocContext): Extension {
         this.decorations = this.build();
         this.unsubSettings = onWorkflowSettingsChange(
           (s) => s.debugger.inlineValues,
-          () => queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
+          () => queueMicrotask(() => !this.destroyed && this.view.dispatch({ effects: refreshInline.of(null) })),
         );
         this.unsubMarks = useObjectMarks.subscribe(() =>
-          queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
+          queueMicrotask(() => !this.destroyed && this.view.dispatch({ effects: refreshInline.of(null) })),
         );
       }
 
       update(u: ViewUpdate) {
         const changedExec = u.startState.field(execField) !== u.state.field(execField);
+        const refreshed = u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshInline)));
         if (
           u.docChanged ||
           u.viewportChanged ||
           changedExec ||
           syntaxTree(u.startState) !== syntaxTree(u.state) ||
-          u.transactions.length
+          refreshed
         )
           this.decorations = this.build();
       }

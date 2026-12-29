@@ -39,7 +39,7 @@ import {
   type SymbolKind,
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { debounce, docOf, isUnavailable, lspDoc, lspRequest } from "./lsp";
+import { docOf, isUnavailable, lspDoc, lspRequest } from "./lsp";
 import { dedupeLocations } from "./navigation";
 import { overriddenMethods, overriddenReferences, type OutlineCache } from "./overriddenReferences";
 import { posToOffset } from "./positions";
@@ -70,6 +70,10 @@ const CONCURRENCY = 4;
 const DART_CONCURRENCY = 1;
 /** Lines above/below the viewport that are counted too, so scrolling feels instant. */
 const MARGIN_LINES = 10;
+/** A pass starts this long after what calls for it: an edit, a scroll, a change in another file. */
+const PASS_DELAY_MS = 900;
+/** The longest an edit puts off the next pass, however long this editor's passes take. */
+const MAX_EDIT_DELAY_MS = 10_000;
 /**
  * Passes that ask again for a count that came back incomplete. Servers call an empty answer
  * incomplete while any of their progress runs, and jdtls reports progress for a few
@@ -319,7 +323,13 @@ function openUsages(view: EditorView, offset: number) {
 }
 
 class UsagesLensPlugin {
-  private schedule = debounce(() => void this.run(), 900);
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the pass under way began, until its counts are in. */
+  private passStart: number | null = null;
+  /** How long counting everything on screen takes here, as far as the passes so far show. */
+  private passCost = 0;
+  /** No pass starts before this moment: the last edit put it off by `passCost`. */
+  private heldUntil = 0;
   /** `${line}:${col}:${name}` → count, valid for `cacheDoc`. */
   private cache = new Map<string, number>();
   private cacheDoc: Text | null = null;
@@ -350,7 +360,9 @@ class UsagesLensPlugin {
   constructor(private view: EditorView) {
     this.refresh();
     this.unsubscribe = useProject.subscribe((s, prev) => {
-      if (s.settings !== prev.settings) this.refresh();
+      if (s.settings === prev.settings) return;
+      this.heldUntil = 0;
+      this.refresh();
     });
     // Counts computed while the server was indexing may be incomplete.
     this.offReady = onLspRefresh("codeLens", () => this.invalidate());
@@ -412,16 +424,39 @@ class UsagesLensPlugin {
   update(u: ViewUpdate) {
     // A re-shown tab ran nothing while hidden, and its counts may have been
     // invalidated meanwhile; when they are cached the pass only redraws.
-    if (u.docChanged) this.refresh();
-    else if (u.viewportChanged || shownAgain(u)) {
+    if (u.docChanged) {
+      this.cancel();
+      // An edit outdates every count on screen. On a server that takes seconds to count them again,
+      // a pass in each short pause delays the completion of the next word typed.
+      this.heldUntil = performance.now() + Math.min(this.passCost, MAX_EDIT_DELAY_MS);
+      this.schedule();
+    } else if (u.viewportChanged || shownAgain(u)) {
       // Scrolling and layout changes don't invalidate references. Keep the current
       // batch's counts and look at the latest viewport once they come back.
       if (this.activeGeneration === this.generation) this.viewportChanged = true;
-      else this.schedule();
+      else {
+        this.heldUntil = 0;
+        this.schedule();
+      }
     }
   }
 
+  private schedule() {
+    clearTimeout(this.timer);
+    const delay = Math.max(PASS_DELAY_MS, this.heldUntil - performance.now());
+    this.timer = setTimeout(() => void this.run(), delay);
+  }
+
+  /** Notes how long the pass took. One that did not count everything only shows a whole one takes at least as long. */
+  private endPass(whole = false) {
+    if (this.passStart === null) return;
+    const took = performance.now() - this.passStart;
+    this.passStart = null;
+    this.passCost = whole ? took : Math.max(this.passCost, took);
+  }
+
   private cancel() {
+    this.endPass();
     this.generation++;
     this.viewportChanged = false;
     for (const id of this.pending) void commands.cancelRequest(id).catch(() => {});
@@ -474,7 +509,9 @@ class UsagesLensPlugin {
       this.retries = new Map();
       this.cacheDoc = text;
     }
+    const whole = usages && !this.cache.size && !this.incomplete.size;
     this.activeGeneration = gen;
+    this.passStart = performance.now();
     try {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
@@ -554,6 +591,7 @@ class UsagesLensPlugin {
         if (this.viewportChanged) break;
       }
       if (unavailable) usagesBackoff.mark(doc.doc);
+      this.endPass(whole && !unavailable && !retry && !this.incomplete.size && !this.viewportChanged);
       if (retry) this.schedule();
       const lines = await blame;
       if (!wanted()) return;
@@ -649,6 +687,7 @@ class UsagesLensPlugin {
     } finally {
       if (this.activeGeneration === gen) {
         this.activeGeneration = null;
+        this.endPass();
         if (this.viewportChanged && wanted() && !this.closed) {
           this.viewportChanged = false;
           this.schedule();
@@ -659,7 +698,7 @@ class UsagesLensPlugin {
 
   destroy() {
     this.closed = true;
-    this.schedule.cancel();
+    clearTimeout(this.timer);
     this.unsubscribe();
     this.offReady();
     this.offSettled();

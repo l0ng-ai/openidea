@@ -5,6 +5,7 @@ import { act } from "@testing-library/react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sortByNearest } from "@/editor/lsp/completion";
 import { useProject } from "@/platform/project";
 import { completionSource, consoleExtension, executeInView, previewRanges } from "./console";
 import { SQL_LANGUAGE } from "./sqlLanguage";
@@ -257,6 +258,27 @@ it("labels implicit columns when metadata arrives and follows the console schema
   } finally {
     view.destroy();
   }
+});
+
+it("ranks the full join condition above generic functions after ON", async () => {
+  const tables = ["users", "orders"].map((name) => ({
+    schema: "public",
+    name,
+    kind: "table" as const,
+    columns: [
+      {
+        name: name === "users" ? "id" : "user_id",
+        dataType: "int",
+        nullable: false,
+        primaryKey: name === "users",
+        hasDefault: false,
+      },
+    ],
+  }));
+  useDatabase.setState({ completion: { pg: { defaultSchema: "public", tables, foreignKeys: [] } } });
+  const doc = "SELECT * FROM users u JOIN orders o ON ";
+  const result = await completionSource(PATH)(new CompletionContext(EditorState.create({ doc }), doc.length, true));
+  expect(sortByNearest(result!, "").options[0]?.label).toBe("u.id = o.user_id");
 });
 
 it("uses DuckDB completion and highlighting only for a bound DuckDB source", async () => {
