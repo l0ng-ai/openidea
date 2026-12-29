@@ -14,7 +14,7 @@ import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
-import { djangoTemplateBlockCompletionExtension } from "./templateBlocks";
+import { djangoTemplateBlockCompletionExtension, forgetTemplateBlocks } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
 import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
@@ -117,6 +117,7 @@ export function activate(): () => void {
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFilesChange(path))) forgetTemplateData();
+      if (changed.some(isTemplateFilesChange)) forgetTemplateBlocks();
       if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
       if (
         [...e.created, ...e.removed].some((path) => isTemplateFilesChange(String(path))) ||
@@ -132,6 +133,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateBlocks();
       forgetTemplateLibraries();
       forgetStaticFiles();
       if (!useStubs.getState().python) void checkProject();
@@ -145,6 +147,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateBlocks();
       forgetTemplateLibraries();
       forgetStaticFiles();
       resetStubs();
