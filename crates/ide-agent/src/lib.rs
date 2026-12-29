@@ -2635,7 +2635,12 @@ impl AgentManager {
             cli_update::managed_cli(&self.shared.paths.cli_dir.join(&base), pkg, &builtin.command)
         });
         let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
-        Ok(spec.executables(managed, &self.shared.paths.project_root, terminal_args.as_deref()))
+        let executables = spec.executables(managed, &self.shared.paths.project_root, terminal_args.as_deref());
+        if executables.signed_in == Some(true) {
+            // Sign-in may have completed in a terminal outside the IDE.
+            self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
+        }
+        Ok(executables)
     }
 
     /// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
