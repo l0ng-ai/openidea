@@ -102,9 +102,12 @@ impl JavaBuildService {
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
     ) -> IdeResult<IncrementalOutcome> {
+        let reported = messages.len();
         match self.compile_incremental_attempt(set, cancel, on_event, messages, false)? {
             CompileAttempt::Done(outcome) => Ok(outcome),
             CompileAttempt::Conflict => {
+                // The sources of the abandoned attempt are compiled, and reported, again.
+                messages.truncate(reported);
                 match self.compile_incremental_attempt(set, cancel, on_event, messages, true)? {
                     CompileAttempt::Done(outcome) => Ok(outcome),
                     // A from-scratch attempt compiles every source in one batch; it reports no conflict.
