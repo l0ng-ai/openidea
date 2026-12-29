@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod activation;
 pub mod completion;
+mod linked_unpack;
 mod schema;
 pub mod sources;
 pub mod wrapper;
@@ -155,6 +156,10 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Archive inputs are build edges only. Never expose them on the Java classpath.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub unpack_inputs: Vec<MavenDependency>,
     /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
     #[serde(skip)]
     pub system_paths: Vec<PathBuf>,
@@ -228,7 +233,7 @@ fn reactor_projects_among<'a, I: Iterator<Item = &'a MavenProject>>(
     projects
 }
 
-fn reactor_for<'a>(m: &'a MavenModel, target: &'a MavenProject) -> &'a MavenProject {
+pub(crate) fn reactor_for<'a>(m: &'a MavenModel, target: &'a MavenProject) -> &'a MavenProject {
     if !target.aggregated {
         return target;
     }
@@ -505,6 +510,7 @@ impl RawDep {
 
 #[derive(Clone, Debug, Default)]
 struct RawPlugin {
+    unpack_inputs: Vec<RawDep>,
     group_id: String,
     artifact_id: String,
     version: Option<String>,
@@ -655,6 +661,7 @@ fn read_plugin(e: &Element) -> Option<RawPlugin> {
         }
     }
     Some(RawPlugin {
+        unpack_inputs: linked_unpack::inputs(e),
         group_id: e.text_of("groupId").unwrap_or_else(|| "org.apache.maven.plugins".into()),
         artifact_id: e.text_of("artifactId")?,
         version: e.text_of("version"),
@@ -845,6 +852,7 @@ fn merge_plugins(base: &mut Vec<RawPlugin>, own: &[RawPlugin]) {
                 if p.version.is_some() {
                     b.version = p.version.clone();
                 }
+                b.unpack_inputs.extend_from_slice(&p.unpack_inputs);
                 for g in &p.goals {
                     if !b.goals.contains(g) {
                         b.goals.push(g.clone());
@@ -2828,20 +2836,18 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 .map(i)
                 .unwrap_or_else(|| "compile".into())
         };
-        let dependencies = ctx
-            .deps
-            .iter()
-            .map(|d| MavenDependency {
-                group_id: i(&d.group_id),
-                artifact_id: i(&d.artifact_id),
-                version: d.version.as_deref().or_else(|| management(d).and_then(|m| m.version.as_deref())).map(i),
-                kind: d.kind.as_deref().map(i).unwrap_or_else(|| "jar".into()),
-                classifier: d.classifier.as_deref().map(i),
-                scope: scope(d),
-                optional: d.optional.as_deref().is_some_and(|v| i(v).eq_ignore_ascii_case("true")),
-                ..MavenDependency::default()
-            })
-            .collect();
+        let resolve_dependency = |d: &RawDep| MavenDependency {
+            group_id: i(&d.group_id),
+            artifact_id: i(&d.artifact_id),
+            version: d.version.as_deref().or_else(|| management(d).and_then(|m| m.version.as_deref())).map(i),
+            kind: d.kind.as_deref().map(i).unwrap_or_else(|| "jar".into()),
+            classifier: d.classifier.as_deref().map(i),
+            scope: scope(d),
+            optional: d.optional.as_deref().is_some_and(|v| i(v).eq_ignore_ascii_case("true")),
+            ..MavenDependency::default()
+        };
+        let dependencies = ctx.deps.iter().map(resolve_dependency).collect();
+        let unpack_inputs = ctx.plugins.iter().flat_map(|p| &p.unpack_inputs).map(resolve_dependency).collect();
         let system_paths: Vec<PathBuf> = ctx
             .deps
             .iter()
@@ -2956,6 +2962,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             aggregated,
             plugins,
             dependencies,
+            unpack_inputs,
             system_paths,
             maven_system_paths,
             local_parents: Vec::new(),

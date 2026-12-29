@@ -3965,6 +3965,7 @@ fn content_root_watcher(
         excludes.to_vec(),
         sink.clone(),
         Box::new(move |batch| {
+            invalidate_linked_inputs(batch);
             let changed: Vec<PathBuf> = batch.created.iter().chain(&batch.modified).cloned().collect();
             let (ignored, ignored_gone) = ignored_changes(batch);
             index.ignore_rules_changed(&batch.ignore_rules);
@@ -4435,10 +4436,24 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
     AGENT_WORKTREE_DIRS.iter().map(|dir| format!("/{dir}"))
 }
 
+/// Reuse project and external-root VFS batches without installing another watcher.
+fn invalidate_linked_inputs(batch: &ide_vfs::FsBatch) {
+    let paths = batch
+        .created
+        .iter()
+        .chain(&batch.modified)
+        .chain(&batch.removed)
+        .chain(&batch.with_folder)
+        .chain(&batch.ignored)
+        .chain(&batch.ignored_changes.modified);
+    ide_build::compile::invalidate_linked_inputs(paths, batch.rescan.is_some() || !batch.ignore_rules.is_empty());
+}
+
 /// Tells the language servers of `batch`, generated sources in excluded build output and
 /// git-ignored files included (`target/generated-sources/…`, `.svelte-kit/**`): a server
 /// that watches those globs picks up what a generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
+    invalidate_linked_inputs(batch);
     lsp.java_build_files_changed(batch.created.iter().chain(&batch.removed));
     if batch.rescan.is_some() {
         lsp.watched_files_rescanned();
