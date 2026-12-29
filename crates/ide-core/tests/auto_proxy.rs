@@ -165,9 +165,11 @@ fn children_get_the_forwarder_only_when_nothing_names_a_proxy() {
 
     // Only a child started here gets it: not one that hands its environment to a container, nor
     // what the IDE reads, which may be saved.
-    let bin = root.join("docker");
-    std::os::unix::fs::symlink("/usr/bin/env", &bin).unwrap();
-    assert_eq!(child(prepare(&mut Command::new(&bin))), vars(&[]));
+    for name in ["docker", "podman", "podman.exe"] {
+        let bin = root.join(name);
+        std::os::unix::fs::symlink("/usr/bin/env", &bin).unwrap();
+        assert_eq!(child(prepare(&mut Command::new(&bin))), vars(&[]));
+    }
     set_var("OPENIDEA_DOCKER", Some("/usr/bin/env"));
     assert_eq!(env_of(root, &[]), vars(&[]));
     set_var("OPENIDEA_DOCKER", None);
