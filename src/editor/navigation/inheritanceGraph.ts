@@ -194,6 +194,15 @@ export function importBindings(lines: readonly string[]): Map<string, ImportBind
   return out;
 }
 
+function sameImportBindings(before: Map<string, ImportBinding>, after: Map<string, ImportBinding>): boolean {
+  if (before.size !== after.size) return false;
+  for (const [local, binding] of before) {
+    const next = after.get(local);
+    if (!next || next.module !== binding.module || next.name !== binding.name) return false;
+  }
+  return true;
+}
+
 /** What an index needs from the editor: a file's lines, and a module's file. */
 export interface InheritanceDeps {
   readFiles: (paths: readonly string[]) => Promise<Map<string, string[] | null>>;
@@ -454,8 +463,10 @@ export function projectPythonIndex(): Promise<PythonIndex> {
 }
 
 /** An open buffer's imports can change before the saved declarations refresh the index. */
-export function invalidatePythonImports(path: string) {
+export function invalidatePythonImports(path: string, before?: readonly string[], after?: readonly string[]) {
   if (!indexCache) return;
+  // Comment and whitespace edits leave the from-import bindings alone: keep the subclass maps.
+  if (before && after && sameImportBindings(importBindings(before), importBindings(after))) return;
   void indexCache.pending.then(
     ({ index }) => index.invalidateImports(path),
     () => {},
