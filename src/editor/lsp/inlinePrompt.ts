@@ -178,7 +178,11 @@ const inlinePromptPlugin = ViewPlugin.fromClass(
   class {
     constructor(private view: EditorView) {}
     update(u: ViewUpdate) {
-      if (u.focusChanged && !u.view.hasFocus && u.state.field(promptField)) cancelPrompt(u.view);
+      // Dispatching from inside update crashes CodeMirror; defer like inlineCompletion.
+      if (u.focusChanged && !u.view.hasFocus && u.state.field(promptField))
+        queueMicrotask(() => {
+          if (this.view.dom.isConnected && !this.view.hasFocus) cancelPrompt(this.view);
+        });
       if (u.focusChanged || u.docChanged || u.startState.field(previewField) !== u.state.field(previewField))
         setContext(PREVIEW_CONTEXT_KEY, u.view.hasFocus && !!u.state.field(previewField));
     }
