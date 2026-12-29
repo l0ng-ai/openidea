@@ -64,18 +64,49 @@ const codeActionBackoff = featureBackoff();
 
 const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.kind.startsWith("quickfix."));
 
+/** The editor's diagnostics with a problem, collected once for judging several actions. */
+function shownProblems(view: EditorView): EditorDiagnostic[] {
+  const problems: EditorDiagnostic[] = [];
+  forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
+    if (d.problem) problems.push(d);
+  });
+  return problems;
+}
+
+/**
+ * Whether any quick-fix action fixes an error: a declared problem matching an error-severity
+ * diagnostic, or — for an action that declares none or matches none — an error on the caret line.
+ * `problems` holds the shown diagnostics, scanned once for all actions.
+ */
+function fixesAnyError(
+  actions: readonly CodeAction[],
+  problems: readonly EditorDiagnostic[],
+  onErrorLine: () => boolean,
+): boolean {
+  const fixes = actions.filter(isQuickFix);
+  if (!fixes.length) return false;
+  const declared = fixes.filter((a) => a.diagnostics?.length);
+  if (!declared.length) return onErrorLine();
+  const unmatched = new Set(declared);
+  for (const d of problems) {
+    const problem = d.problem;
+    if (!problem) continue;
+    const matching = actionsForDiagnostic(declared, problem);
+    if (!matching.length) continue;
+    if (d.severity === "error") return true;
+    for (const a of matching) unmatched.delete(a);
+  }
+  return (unmatched.size > 0 || fixes.length > declared.length) && onErrorLine();
+}
+
 /**
  * The red bulb is reserved for fixes of errors. An action is judged by the problems it says it
  * fixes, at the severity the editor shows them with; when there are none, by the caret line.
  */
 function fixesError(view: EditorView, a: CodeAction): boolean {
   if (!isQuickFix(a)) return false;
-  const fixed: string[] = [];
-  if (a.diagnostics?.length)
-    forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
-      if (d.problem && actionsForDiagnostic([a], d.problem).length) fixed.push(d.severity);
-    });
-  return fixed.length ? fixed.includes("error") : quickFixIcon(view) === "bulb-fix";
+  if (!a.diagnostics?.length) return quickFixIcon(view) === "bulb-fix";
+  return fixesAnyError([a], shownProblems(view), () => quickFixIcon(view) === "bulb-fix");
 }
 
 /** The red bulb when the caret line has an error, else the ordinary one. */
@@ -892,17 +923,17 @@ const bulbPlugin = ViewPlugin.fromClass(
         return;
       const line = state.doc.lineAt(state.selection.main.head).number;
       const any = actions.some(lightsBulb) || local;
-      this.view.dispatch({
-        effects: setBulb.of(
-          any
-            ? {
-                line,
-                quickFix:
-                  (ownFix && quickFixIcon(this.view) === "bulb-fix") || actions.some((a) => fixesError(this.view, a)),
-              }
-            : null,
-        ),
-      });
+      let quickFix = false;
+      if (any) {
+        let lineError: boolean | null = null;
+        const onErrorLine = () => {
+          if (lineError === null) lineError = quickFixIcon(this.view) === "bulb-fix";
+          return lineError === true;
+        };
+        if (ownFix && onErrorLine()) quickFix = true;
+        else quickFix = fixesAnyError(actions, shownProblems(this.view), onErrorLine);
+      }
+      this.view.dispatch({ effects: setBulb.of(any ? { line, quickFix } : null) });
     }
     destroy() {
       this.lookup.cancel();
