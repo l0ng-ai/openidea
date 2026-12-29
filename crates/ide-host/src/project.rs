@@ -492,9 +492,12 @@ impl Host {
                     ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
                 }
                 if cfg.name == "jdtls" {
+                    let code_style = &effective.editor.code_style;
+                    let mut java = code_style.languages.get("java").cloned().unwrap_or_default();
+                    java.hard_wrap_at.get_or_insert(code_style.hard_wrap_at);
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
-                        effective.editor.code_style.languages.get("java"),
+                        Some(&java),
                         root,
                         &data_dir,
                         effective.language_servers.get("jdtls"),
