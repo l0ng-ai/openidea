@@ -159,7 +159,7 @@ export const commands = {
 	 *  The installs agent `id`'s Executable setting can choose, with their versions, and the
 	 *  executable used for sign-in. Probes each install's `--version`.
 	 */
-	agentExecutables: (id: string) => typedError<AgentExecutables, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
+	agentExecutables: (id: string) => typedError<AgentExecutables_Serialize, IdeError>(__TAURI_INVOKE("agent_executables", { id })),
 	/**
 	 *  Sessions on this machine that no task holds yet, newest first: those of the open project
 	 *  (`SessionScope::Project`), of every worktree of its repository (`SessionScope::Repository`) or
@@ -5363,11 +5363,32 @@ export type AgentExecutable = {
  *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
  *  sign in to the one it launches from a terminal.
  */
-export type AgentExecutables = {
+export type AgentExecutables = AgentExecutables_Serialize | AgentExecutables_Deserialize;
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables_Deserialize = {
 	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
 	installs: AgentExecutable[],
 	/**  The executable used for sign-in. Environment values stay with the backend launch. */
 	loginProgram: string | null,
+	/**  Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it. */
+	signedIn?: boolean | null,
+};
+
+/**
+ *  The installs of a built-in agent's CLI that its Executable setting offers, and how to
+ *  sign in to the one it launches from a terminal.
+ */
+export type AgentExecutables_Serialize = {
+	/**  The managed install first, then the ones on `PATH` in `PATH` order. */
+	installs: AgentExecutable[],
+	/**  The executable used for sign-in. Environment values stay with the backend launch. */
+	loginProgram: string | null,
+	/**  Qoder's own sign-in state. Omitted when unavailable or the CLI cannot report it. */
+	signedIn?: boolean | null,
 };
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
