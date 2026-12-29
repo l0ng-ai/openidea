@@ -14140,7 +14140,7 @@
   "When caret is moved": "移动光标时",
   "When closing a remote window": "关闭远程窗口时",
   "When command is running": "命令运行时",
-  "When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields": "在 JetBrains Runtime 上调试时，“重新加载已更改的类”还可以添加或删除方法和字段",
+  "When debugging on JetBrains Runtime 17 or later, Reload Changed Classes can also add or remove methods and fields. Other JDKs, Java 8 included, ignore this option": "在 JetBrains Runtime 17 或更高版本上调试时，“重新加载已更改的类”还可以添加或删除方法和字段。其他 JDK（包括 Java 8）会忽略此选项",
   "When files are created": "创建文件时",
   "When files are deleted": "删除文件时",
   "When off, Alt key combinations still work but pressing Alt alone does not focus the main menu": "关闭后，Alt 组合键仍然可用，但单独按下 Alt 不会聚焦主菜单",
