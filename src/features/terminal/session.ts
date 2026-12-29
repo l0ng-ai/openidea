@@ -51,6 +51,12 @@ import {
   type SmartCommandController,
 } from "./smartCommands";
 import { CommandCompletion } from "./commandCompletion";
+import {
+  parsePowerShellCompletion,
+  POWERSHELL_COMPLETION_KEYS,
+  POWERSHELL_COMPLETION_MARK,
+  type ShellCompletion,
+} from "./powershellCompletion";
 import type { TypedWord } from "./commandLine";
 import { dialectOf } from "./quote";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from "./paste";
@@ -63,7 +69,7 @@ import { useProject } from "@/platform/project";
 import { commandSession } from "@/platform/hostCommands";
 import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
-import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
+import { workflowSettings, type CompletionPopupMode, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
 import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
@@ -192,6 +198,8 @@ const CLEAR_LINE_KEY = "\x1b[9999~";
 const ENV_MARK = "OpenIDEA;Env;";
 /** `OSC 133;OpenIDEA;History;<shell>;<file>` at each prompt; no file when the shell keeps no history. */
 const HISTORY_MARK = "OpenIDEA;History;";
+/** Windows PowerShell 5.1 takes most of a second to list its commands the first time. */
+const POWERSHELL_REPLY_MS = 3000;
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
@@ -370,6 +378,7 @@ export class TerminalSession {
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
   private historySource = "";
+  private powershellReply: ((data: string) => void) | null = null;
   private opts: SessionOptions;
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
   get desktopPty() {
@@ -549,6 +558,8 @@ export class TerminalSession {
           }
         } else if (data.startsWith(HISTORY_MARK)) {
           this.historySource = data.slice(HISTORY_MARK.length);
+        } else if (data.startsWith(POWERSHELL_COMPLETION_MARK)) {
+          this.powershellReply?.(data.slice(POWERSHELL_COMPLETION_MARK.length));
         } else if (data === "B") {
           this.setPromptEnd(this.term.registerMarker(0));
         } else if (data === "C") {
@@ -628,7 +639,7 @@ export class TerminalSession {
     });
     this.smartCommands = installSmartCommands(
       this.term,
-      () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      () => (this.snapshot.commandRunning || this.powershell ? null : this.promptEnd),
       () => this.commandContext(),
     );
     this.completion = new CommandCompletion(this.term, {
@@ -636,6 +647,7 @@ export class TerminalSession {
       syntax: () => (dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
       mode: () => workflowSettings().terminal.completionPopup,
       suggest: (word, line) => this.suggestions(word, line),
+      ask: (line, mode) => (this.powershell ? this.askPowerShell(line, mode) : null),
       history: (line) => this.pastCommands(line),
       send: (data) => this.send(data),
     });
@@ -1362,6 +1374,29 @@ export class TerminalSession {
     return { cwd: this.snapshot.cwd, env: this.shellEnv };
   }
 
+  /** Its integration is running: it answers the completion keys. Smart commands only read POSIX shells and fish. */
+  private get powershell(): boolean {
+    return this.historySource.startsWith("powershell;");
+  }
+
+  /** Nothing when no reply comes: the profile may have changed PowerShell's key bindings since. */
+  private askPowerShell(line: string, mode: CompletionPopupMode | "shortcut"): Promise<ShellCompletion> {
+    const nothing = { line, typed: 0, items: [] };
+    if (mode === "never") return Promise.resolve(nothing);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(nothing), POWERSHELL_REPLY_MS);
+      this.powershellReply = (data) => {
+        const answer = parsePowerShellCompletion(data);
+        // The answer to a key sent before more was typed.
+        if (answer.line !== line) return;
+        clearTimeout(timer);
+        this.powershellReply = null;
+        resolve(answer);
+      };
+      this.input(POWERSHELL_COMPLETION_KEYS[mode]);
+    });
+  }
+
   private async pastCommands(line: string): Promise<string[] | null> {
     const source = this.historySource;
     return !source || source.endsWith(";") ? null : call(commands.termHistory(source, line));
@@ -1381,7 +1416,7 @@ export class TerminalSession {
 
   /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */
   private recognisedCommand(): { prompt: PromptEnd; text: string } | null {
-    const prompt = this.snapshot.commandRunning ? null : this.promptEnd;
+    const prompt = this.snapshot.commandRunning || this.powershell ? null : this.promptEnd;
     const typed = smartCommandsEnabled() && prompt ? typedCommand(this.term, prompt) : null;
     return prompt && typed && recognised(typed.text, this.commandContext()) ? { prompt, text: typed.text } : null;
   }
