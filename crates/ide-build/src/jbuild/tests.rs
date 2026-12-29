@@ -3376,6 +3376,53 @@ fn a_multi_origin_output_compiles_the_set_from_scratch() {
     assert!(after.contains("A") && after.contains("B"), "{after}");
 }
 
+#[test]
+fn a_new_annotated_class_that_takes_over_a_tracked_output_compiles_from_scratch() {
+    output_origin_change_compiles_from_scratch(false);
+}
+
+#[test]
+fn annotating_an_existing_class_that_takes_over_a_tracked_output_compiles_from_scratch() {
+    output_origin_change_compiles_from_scratch(true);
+}
+
+fn output_origin_change_compiles_from_scratch(existing_b: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // One resource for every annotated class of the compilation, naming all of them.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    List<Element> found = new ArrayList<>();\n    for (TypeElement a : annotations) found.addAll(env.getElementsAnnotatedWith(a));\n    if (found.isEmpty()) return false;\n    try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/multi.txt\", found.toArray(new Element[0])).openWriter()) {{\n      for (Element e : found) w.write(e.getSimpleName() + \"\\n\");\n    }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let mut files: Vec<(&str, &str)> = vec![
+        ("app/pom.xml", pom.as_str()),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+    ];
+    if existing_b {
+        files.push(("app/src/main/java/p/B.java", "package p;\npublic class B {}\n"));
+    }
+    let Some(f) = Fixture::new(&files) else {
+        return;
+    };
+    let multi = f.out("t.app/classes/META-INF/multi.txt");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&multi).unwrap().trim(), "A");
+
+    // Only B compiles incrementally, and the processor writes the same path from B alone: the
+    // build must compile every source from scratch in this build, finding A and B.
+    f.write("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n");
+    let steps = f.steps_of_launch();
+    assert_eq!(steps.last().map(String::as_str), Some("javac app (main, 3 files)"), "{steps:?}\n{}", f.build_states());
+    let text = fs::read_to_string(&multi).unwrap();
+    assert!(text.contains('A') && text.contains('B'), "{text}");
+}
+
 /// A POM of `t:<artifact>:<version>` with `deps` (`artifact:version`) of group `t`.
 fn standalone_pom(artifact: &str, version: &str, deps: &[&str]) -> String {
     let deps: String = deps

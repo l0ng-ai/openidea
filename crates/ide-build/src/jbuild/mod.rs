@@ -79,6 +79,12 @@ pub struct JavaBuildService {
 /// A source set that takes longer is logged with what it spent the time on.
 const SLOW_SET: Duration = Duration::from_secs(3);
 
+/// One attempt at compiling a source set; a tracked output whose origin changes restarts from scratch.
+enum CompileAttempt {
+    Done(IncrementalOutcome),
+    Conflict,
+}
+
 impl JavaBuildService {
     pub fn new(installed_jdks: fn() -> Vec<PathBuf>) -> Self {
         Self { installed_jdks: Some(installed_jdks), ..Self::default() }
@@ -96,6 +102,26 @@ impl JavaBuildService {
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
     ) -> IdeResult<IncrementalOutcome> {
+        match self.compile_incremental_attempt(set, cancel, on_event, messages, false)? {
+            CompileAttempt::Done(outcome) => Ok(outcome),
+            CompileAttempt::Conflict => {
+                match self.compile_incremental_attempt(set, cancel, on_event, messages, true)? {
+                    CompileAttempt::Done(outcome) => Ok(outcome),
+                    // A from-scratch attempt compiles every source in one batch; it reports no conflict.
+                    CompileAttempt::Conflict => unreachable!("from-scratch compile conflicted"),
+                }
+            }
+        }
+    }
+
+    fn compile_incremental_attempt(
+        &self,
+        set: &IncrementalSet<'_>,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        messages: &mut Vec<BuildMessage>,
+        force_from_scratch: bool,
+    ) -> IdeResult<CompileAttempt> {
         let started = Instant::now();
         let (mut javac_time, mut rounds) = (Duration::ZERO, 0);
         if set.clean {
@@ -176,8 +202,11 @@ impl JavaBuildService {
             self.servers.server(set.jar, &key)
         };
         let stamp_changed = previous.stamp != stamp;
-        let mut from_scratch =
-            !had_state || upstream_all || !set.output.is_dir() || (!previous.success && previous.dirty.is_empty());
+        let mut from_scratch = force_from_scratch
+            || !had_state
+            || upstream_all
+            || !set.output.is_dir()
+            || (!previous.success && previous.dirty.is_empty());
         if stamp_changed && !from_scratch {
             // Another library, or another version of one: javac's result is the same when every
             // package it asked the class path for still holds the same classes.
@@ -267,12 +296,12 @@ impl JavaBuildService {
             if stamp_changed || restamped || previous.upstream != upstream {
                 model::write_json(&set.state_file, &SetState { stamp, upstream, ..previous })?;
             }
-            return Ok(IncrementalOutcome {
+            return Ok(CompileAttempt::Done(IncrementalOutcome {
                 failed: false,
                 compiled_files: 0,
                 outputs_changed: false,
                 ..Default::default()
-            });
+            }));
         }
         // Aggregating processors: any file they wrote without an origin (a generated source, a
         // class, or a resource such as `META-INF/services` or configuration metadata, which they
@@ -285,6 +314,10 @@ impl JavaBuildService {
             || previous.unowned.iter().any(|path| !merges_previous_output(path));
         let from_scratch = from_scratch || (unattributed && has_changes);
         let changed_sources = changed.len();
+        // The owner each tracked output had before this build, to notice a processor writing the
+        // same path from another source, or a source outside the batch.
+        let previous_outputs: BTreeMap<PathBuf, PathBuf> =
+            previous.tracked_outputs.iter().map(|(path, output)| (path.clone(), output.source.clone())).collect();
 
         let mut state = SetState {
             stamp,
@@ -493,11 +526,13 @@ impl JavaBuildService {
                 retry.dirty.extend(to_compile.union(&compiled).filter(|s| source_stamps.contains_key(*s)).cloned());
                 retry.success = false;
                 let _ = model::write_json(&set.state_file, &retry);
-                return result.map(|_| IncrementalOutcome {
-                    failed: true,
-                    compiled_files: compiled.len(),
-                    outputs_changed: false,
-                    ..Default::default()
+                return result.map(|_| {
+                    CompileAttempt::Done(IncrementalOutcome {
+                        failed: true,
+                        compiled_files: compiled.len(),
+                        outputs_changed: false,
+                        ..Default::default()
+                    })
                 });
             }
             written_classes.extend(
@@ -553,6 +588,18 @@ impl JavaBuildService {
                 let imported = source.as_ref().and_then(|s| imports.get(s));
                 let source = source.and_then(own);
                 let is_class = path.extension().is_some_and(|e| e == "class");
+                if !is_class && !from_scratch {
+                    let owned_by_batch = |owner: &PathBuf| batch.contains(owner) || generated_of_batch.contains(owner);
+                    let changed_owner = previous_outputs
+                        .get(&path)
+                        .is_some_and(|owner| !owned_by_batch(owner) || source.as_ref() != Some(owner))
+                        || state.tracked_outputs.get(&path).is_some_and(|output| {
+                            !owned_by_batch(&output.source) || source.as_ref() != Some(&output.source)
+                        });
+                    if changed_owner {
+                        return Ok(CompileAttempt::Conflict);
+                    }
+                }
                 let bytes = is_class.then(|| std::fs::read(&path).ok()).flatten();
                 let written_file = bytes.as_ref().and_then(|bytes| Written::of(&path, bytes));
                 match (bytes.as_ref().and_then(|bytes| classfile::parse(bytes)), source) {
@@ -670,12 +717,12 @@ impl JavaBuildService {
                 "java build: slow source set"
             );
         }
-        Ok(IncrementalOutcome {
+        Ok(CompileAttempt::Done(IncrementalOutcome {
             failed: false,
             compiled_files: compiled.len(),
             outputs_changed: !compiled.is_empty() || !gone_empty,
             written_classes,
-        })
+        }))
     }
 }
 
