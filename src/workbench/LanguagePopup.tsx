@@ -1,8 +1,7 @@
 import { create } from "zustand";
-import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { Popup, SelectListbox, type PopupAnchor, type PopupProps, type SelectOption } from "@/ui";
-import styles from "./OverrideFileTypePopup.module.css";
+import styles from "./LanguagePopup.module.css";
 
 interface LanguageRequest {
   title: string;
@@ -20,24 +19,8 @@ interface OpenRequest extends Omit<LanguageRequest, "languages" | "anchor"> {
   seq: number;
 }
 
-const useOverridePopup = create<{ request: OpenRequest | null }>(() => ({ request: null }));
+const useLanguagePopup = create<{ request: OpenRequest | null }>(() => ({ request: null }));
 let seq = 0;
-
-export function openOverrideFileTypePopup(
-  path: string,
-  current: string | null,
-  languages: readonly { id: string; name: string }[],
-  row?: HTMLElement,
-): void {
-  openLanguagePopup({
-    title: tx("Override File Type"),
-    current,
-    languages,
-    anchor: row,
-    placement: "right-start",
-    onChoose: (language) => void executeAction("file.overrideFileType", { path, language }),
-  });
-}
 
 /** Opens the searchable list of `languages` to choose a file type from. */
 export function openLanguagePopup({ languages, anchor: element, ...request }: LanguageRequest): void {
@@ -54,13 +37,13 @@ export function openLanguagePopup({ languages, anchor: element, ...request }: La
   const rect = element?.getBoundingClientRect();
   const anchor: PopupAnchor = rect ? { getBoundingClientRect: () => rect } : "center";
   // Open once the menu has closed and given focus back, so the popup returns focus there.
-  setTimeout(() => useOverridePopup.setState({ request: { ...request, languages: options, anchor, seq: ++seq } }));
+  setTimeout(() => useLanguagePopup.setState({ request: { ...request, languages: options, anchor, seq: ++seq } }));
 }
 
-const close = () => useOverridePopup.setState({ request: null });
+const close = () => useLanguagePopup.setState({ request: null });
 
-export function OverrideFileTypeHost() {
-  const request = useOverridePopup((s) => s.request);
+export function LanguagePopupHost() {
+  const request = useLanguagePopup((s) => s.request);
   if (!request) return null;
   const { title, current, languages, anchor, placement, onChoose } = request;
   return (

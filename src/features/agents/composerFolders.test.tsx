@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
 import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
-import { OverrideFileTypeHost } from "@/features/settings/OverrideFileTypePopup";
+import { LanguagePopupHost } from "@/workbench/LanguagePopup";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { installImeKeyGuard } from "@/platform/ime";
@@ -823,7 +823,7 @@ describe("Composer pasted code and terminal output", () => {
 
   it.each(["a click", "Alt+Enter"])("changes the language of the code block being edited with %s", async (how) => {
     const box = renderComposer();
-    render(<OverrideFileTypeHost />);
+    render(<LanguagePopupHost />);
     typeIn(box, "```\nval x = 1\n```");
     act(() => {
       const view = EditorView.findFromDOM(box)!;

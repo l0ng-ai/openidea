@@ -18,7 +18,7 @@ import { Decoration, EditorView, WidgetType, hoverTooltip, keymap, type Decorati
 import type { AgentCommand, AgentImage } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { iconNode } from "@/ui/iconNode";
-import { openLanguagePopup } from "@/features/settings/OverrideFileTypePopup";
+import { openLanguagePopup } from "@/workbench/LanguagePopup";
 import { shortcutLabel } from "@/platform/keymap";
 import {
   commandArgHintAt,
