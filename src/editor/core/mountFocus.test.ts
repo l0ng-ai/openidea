@@ -92,6 +92,37 @@ describe("focus on editor mount", () => {
     }
   });
 
+  it("keeps the original focus guard across the gap between mounts", async () => {
+    const { ctrl, slot, queue, focus } = await mounted();
+    slot.unmount();
+    const input = document.body.appendChild(document.createElement("input"));
+    try {
+      input.focus();
+      slot.mount(document.body);
+      ctrl.onMounted(slot);
+      for (const run of [...queue]) run(1);
+      expect(focus).not.toHaveBeenCalled();
+      expect(slot.wantsFocus).toBe(false);
+    } finally {
+      input.remove();
+    }
+  });
+
+  it("honours a newer explicit focus request while still using just one frame", async () => {
+    const { ctrl, slot, queue, focus } = await mounted();
+    const input = document.body.appendChild(document.createElement("input"));
+    try {
+      input.focus();
+      slot.wantsFocus = true;
+      ctrl.onMounted(slot);
+      expect(queue).toHaveLength(1);
+      queue[0]!(0);
+      expect(focus).toHaveBeenCalledOnce();
+    } finally {
+      input.remove();
+    }
+  });
+
   it("coalesces duplicate requests and clears the handle before executing focus", async () => {
     const { ctrl, slot, queue, cancel, focus } = await mounted();
     slot.wantsFocus = true;

@@ -155,8 +155,8 @@ export class EditorSlot {
   private contributionsVersion: number;
   private readonly contributions: BuiltContributions = new Map();
   disposed = false;
-  /** Focus the view as soon as it is mounted. */
-  wantsFocus = false;
+  /** A new request, or the guard from a cancelled frame when the same tab remounts. */
+  private focusIntent: boolean | (() => boolean) = false;
   private pendingFocus: { id: number; canFocus: () => boolean } | null = null;
   /** Temporary changes (an IME composition's preedit) carried by the view but not the model. */
   private readonly transient = new TransientDoc();
@@ -403,16 +403,29 @@ export class EditorSlot {
     return view;
   }
 
+  get wantsFocus() {
+    return this.focusIntent !== false;
+  }
+
+  set wantsFocus(wanted: boolean) {
+    this.focusIntent = wanted;
+  }
+
   /** A hidden window can suspend animation frames indefinitely. Only the current mount owns this request. */
   focusAfterMount(canFocus: () => boolean) {
-    this.wantsFocus = false;
-    if (this.disposed || this.pendingFocus) return;
+    const intent = this.focusIntent;
+    this.focusIntent = false;
+    if (this.disposed || !intent || (typeof intent === "function" && !intent())) return;
+    if (this.pendingFocus) {
+      this.pendingFocus.canFocus = canFocus;
+      return;
+    }
     const pending = { id: 0, canFocus };
     this.pendingFocus = pending;
     pending.id = requestAnimationFrame(() => {
       if (this.pendingFocus !== pending) return;
       this.pendingFocus = null;
-      if (!this.disposed && this.view && canFocus()) this.focus();
+      if (!this.disposed && this.view && pending.canFocus()) this.focus();
     });
   }
 
@@ -423,7 +436,7 @@ export class EditorSlot {
       this.pendingFocus = null;
       cancelAnimationFrame(pending.id);
       // Preserve the intent if React immediately remounts the same active tab.
-      this.wantsFocus = keep && pending.canFocus();
+      if (keep && !this.wantsFocus && pending.canFocus()) this.focusIntent = pending.canFocus;
     }
     const view = this.view;
     if (!view) return;
