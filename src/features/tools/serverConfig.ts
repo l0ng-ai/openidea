@@ -9,6 +9,9 @@ import type { LanguageServerSettings } from "@/bindings";
 export type ServerEntry = Partial<LanguageServerSettings>;
 export type ServerField = keyof LanguageServerSettings;
 
+/** A server the user added for the languages it lists. */
+export const isCustomServer = (e: ServerEntry | undefined) => (e?.languages?.length ?? 0) > 0;
+
 /** Settings keys of a server's entry and of a tool's executable. */
 export const serverKey = (name: string, field?: ServerField) =>
   field ? `languageServers.${name}.${field}` : `languageServers.${name}`;

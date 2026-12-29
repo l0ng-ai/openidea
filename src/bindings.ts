@@ -25213,7 +25213,8 @@ export type ToolInfo = {
 	defaultInitializationOptions: string | null,
 	/**
 	 *  The interchangeable servers this one belongs to, in preference order: a
-	 *  server and the `fallback` ones after it. Empty when it has none.
+	 *  server and the `fallback` ones after it. Only itself for a language's main
+	 *  server without fallbacks; empty for one that only adds to others (ESLint).
 	 */
 	alternatives: string[],
 	/**
