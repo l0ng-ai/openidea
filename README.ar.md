@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · العربية
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · العربية · <a href="README.uk.md">Українська</a>
 </p>
 
 <p align="center" dir="rtl">
@@ -80,6 +80,7 @@ Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB
 ## المجتمع
 
 - [Discord](https://discord.gg/AsZqMgxZm): للأسئلة والملاحظات وأخبار الإصدارات.
+- يشارك [@l0ng_ai](https://x.com/l0ng_ai) مستجدات تطوير OpenIDEA على X.
 - مجموعة QQ (المعرّف `959996167`)، امسح الرمز للانضمام:
 
   <img src=".github/assets/qq-group-qr.png" alt="رمز QR لمجموعة OpenIDEA على QQ" width="200">

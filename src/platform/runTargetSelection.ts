@@ -9,6 +9,7 @@ const PYTHON_KINDS = new Set([
   "unittest",
   "doctest",
   "django-test",
+  "django",
   "flask",
   "fastapi",
   "celery",

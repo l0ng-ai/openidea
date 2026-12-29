@@ -31,6 +31,7 @@ import {
 } from "@/ui";
 import { SettingsFormContext, useSettingsForm } from "@/workbench/contributions";
 import { call, commands, isTauri, nextRequestId, type FileEntry } from "@/platform/ipc";
+import { useBuildModel } from "@/platform/buildModel";
 import { mergeLibraryGroups } from "@/platform/libraries";
 import type { BuildModel, LibraryGroup, WebArtifact } from "@/bindings";
 import { relativePath, useProject } from "@/platform/project";
@@ -148,6 +149,11 @@ const ARTIFACT_KIND_OPTIONS: SelectOption[] = ARTIFACT_KINDS.map((k) => ({
   label: k === "jar" ? "JAR" : k === "war" ? "WAR Archive" : "WAR (exploded)",
 }));
 
+const JAR_LIBRARY_MODE_OPTIONS: SelectOption[] = [
+  { value: "copy", label: "Copy to the output directory and link via manifest" },
+  { value: "extract", label: "Extract to the target JAR" },
+];
+
 const FACET_KIND_OPTIONS: SelectOption[] = FACET_KINDS.map((kind) => ({ value: kind, label: FACET_LABELS[kind] }));
 
 const SDK_KINDS = Object.keys(SDK_TYPES) as ManagedSdk[];
@@ -241,12 +247,19 @@ function useBuildModelData(root: string | null): BuildModel | null {
   const [model, setModel] = useState<BuildModel | null>(null);
   useEffect(() => {
     if (!root || !isTauri()) return;
-    let live = true;
+    let acceptInitial = true;
+    // Import Module publishes a new model while the dialog stays open. A slower initial read must not replace it.
+    const unsubscribe = useBuildModel.subscribe((s, prev) => {
+      if (s.root !== root || !s.model || s.model === prev.model) return;
+      acceptInitial = false;
+      setModel(s.model);
+    });
     call(commands.buildModel())
-      .then((m) => live && setModel(m))
+      .then((m) => acceptInitial && setModel(m))
       .catch(() => {});
     return () => {
-      live = false;
+      acceptInitial = false;
+      unsubscribe();
     };
   }, [root]);
   return root && isTauri() ? model : null;
@@ -2007,19 +2020,36 @@ function ArtifactsSection() {
                   </span>
                 </Row>
                 {current.kind === "jar" && (
-                  <Row
-                    label="Main class"
-                    htmlFor={mainClassId}
-                    hint="Entry-point class written to META-INF/MANIFEST.MF."
-                  >
-                    <Input
-                      id={mainClassId}
-                      mono
-                      value={current.mainClass}
-                      placeholder="com.example.Main"
-                      onChange={(e) => updateCurrent({ mainClass: e.target.value })}
-                    />
-                  </Row>
+                  <>
+                    <Row
+                      label="Main class"
+                      htmlFor={mainClassId}
+                      hint="Entry-point class written to META-INF/MANIFEST.MF."
+                    >
+                      <Input
+                        id={mainClassId}
+                        mono
+                        value={current.mainClass}
+                        placeholder="com.example.Main"
+                        onChange={(e) => updateCurrent({ mainClass: e.target.value })}
+                      />
+                    </Row>
+                    <Row
+                      label="JAR files from libraries"
+                      hint={
+                        current.extractLibraries
+                          ? "Library classes and resources are unpacked into the target JAR (self-contained)."
+                          : "Library JARs are copied next to the output JAR and linked via MANIFEST.MF Class-Path."
+                      }
+                    >
+                      <Select
+                        value={current.extractLibraries ? "extract" : "copy"}
+                        options={JAR_LIBRARY_MODE_OPTIONS}
+                        onChange={(v) => updateCurrent({ extractLibraries: v === "extract" })}
+                        aria-label="JAR files from libraries"
+                      />
+                    </Row>
+                  </>
                 )}
                 {(libraries ?? []).length > 0 && (
                   <Row label="Included libraries" stacked hint="Project libraries packaged into the artifact.">
@@ -2346,6 +2376,9 @@ const NAV_GROUPS: Array<{
           "WAR Exploded",
           "Output directory",
           "Main class",
+          "JAR files from libraries",
+          "Extract to the target JAR",
+          "Copy to the output directory and link via manifest",
           "Included libraries",
         ],
       },

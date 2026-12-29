@@ -88,6 +88,8 @@ export const LANGUAGE_PAGES: PageSpec[] = [
       "plots",
       "matplotlib",
       "sciview",
+      "ipython",
+      "magics",
       "dependencies",
       "packages",
       "pip",

@@ -162,6 +162,7 @@ const loaders: Record<string, keyof typeof modules> = {
   typescript: "javascript",
   typescriptreact: "javascript",
   svelte: "javascript",
+  vue: "javascript",
   json: "json",
   jsonc: "json",
   kotlin: "kotlin",

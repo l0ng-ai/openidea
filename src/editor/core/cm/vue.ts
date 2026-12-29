@@ -10,6 +10,7 @@ import { lessLanguage } from "@codemirror/lang-less";
 import { vue } from "@codemirror/lang-vue";
 import { customTagNames } from "./customTags";
 import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "./htmlScripts";
+import { scriptLanguageScope } from "./languageScope";
 import { sassParser } from "./sassParser";
 
 /**
@@ -44,5 +45,5 @@ export function vueLanguage(): LanguageSupport {
   });
   const language = (base.language as LRLanguage).configure({ props: [indentNodeProp.add({ Element: elementIndent })] });
   const support = vue({ base: new LanguageSupport(language, base.support) });
-  return new LanguageSupport(support.language, [support.support, customTagNames]);
+  return new LanguageSupport(support.language, [support.support, customTagNames, scriptLanguageScope]);
 }

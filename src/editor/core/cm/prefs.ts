@@ -53,6 +53,7 @@ import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { linesInRawStrings } from "./goIndent";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
@@ -79,6 +80,7 @@ import {
   smartBackspace,
   smartBackspaceApplies,
   tabOut,
+  placeholderBrace,
   templateBrace,
 } from "./smartKeys";
 import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
@@ -475,6 +477,9 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", lang
       let { from } = changes[0]!;
       const { to, text } = changes[0]!;
       if (!text.trim()) return tr;
+      // The indentation inside a Go raw string is part of its value.
+      const strings = languageId === "go" ? linesInRawStrings(start.sliceDoc(0, from), text) : [];
+      if (strings[0]) return tr;
       const line = start.doc.lineAt(from);
       const before = start.doc.sliceString(line.from, from);
       const atIndent = /^\s*$/.test(before);
@@ -517,7 +522,14 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", lang
           from = line.from;
         }
       }
-      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const indented = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const copied = strings.includes(true) ? text.split("\n") : null;
+      const block = copied
+        ? indented
+            .split("\n")
+            .map((l, i) => (strings[i] ? copied[i] : l))
+            .join("\n")
+        : indented;
       const out = prefix + (prefix ? block.trimStart() : block);
       const formatted = start.changes({ from, to, insert: out });
       const first: TransactionSpec = {
@@ -1227,6 +1239,7 @@ export function pairingExtension(o: {
   if (k.templateStringOnBrace && !o.readOnly)
     out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(placeholderBrace(o.language ?? "")));
   if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
   // Ahead of the handlers that wrap or replace the selection.
   if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
@@ -1365,7 +1378,13 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
-    keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
+    keys.push({
+      key: "Enter",
+      run: enterInDocstring(
+        () => editorPrefs().docstringFormat,
+        () => editorPrefs().docstringTypePlaceholders,
+      ),
+    });
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },

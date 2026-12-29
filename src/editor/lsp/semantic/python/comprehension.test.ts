@@ -13,7 +13,9 @@ import "./index";
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
 const ctx: EditorDocContext = { doc: 3, path: "/p/m.py", language: "python", uiMode: "Python", readOnly: false };
 const views: EditorView[] = [];
-const LABEL = "Convert list comprehension to for loop";
+const LIST = "Convert list comprehension to for loop";
+const SET = "Convert set comprehension to for loop";
+const DICT = "Convert dictionary comprehension to for loop";
 
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
@@ -36,16 +38,19 @@ function mount(marked: string, context: EditorDocContext = ctx, unit = "    ", e
 
 const offered = (marked: string, context = ctx) => pythonComprehensionIntentions(mount(marked, context)).length > 0;
 
-/** The document after the conversion at `¦`, or null when none is offered. */
-function convert(marked: string, unit = "    ", extra: Extension = []): string | null {
+/** The document after the conversion at `¦` with `label`, or null when none is offered. */
+function convertWith(label: string, marked: string, unit = "    ", extra: Extension = []): string | null {
   const view = mount(marked, ctx, unit, extra);
   const [intention] = pythonComprehensionIntentions(view);
   if (!intention) return null;
-  expect(intention.label).toBe(LABEL);
+  expect(intention.label).toBe(label);
   intention.run();
   // sliceDoc joins lines with the state's line break, so CRLF files keep \r\n.
   return view.state.sliceDoc();
 }
+
+/** The document after the list comprehension conversion at `¦`, or null when none is offered. */
+const convert = (marked: string, unit = "    ", extra: Extension = []) => convertWith(LIST, marked, unit, extra);
 
 describe("Convert list comprehension to for loop", () => {
   it("rewrites an assignment with a filter into a for loop", () => {
@@ -157,7 +162,7 @@ describe("Convert list comprehension to for loop", () => {
     expect(convert("result = [[y for y in ¦row] for row in grid]\n")).toBe(
       "result = []\nfor row in grid:\n    result.append([y for y in row])\n",
     );
-    expect(offered("result = {y for y in [x ¦for x in items]}\n")).toBe(false);
+    expect(offered("result = (y for y in [x ¦for x in items])\n")).toBe(false);
   });
 
   it("is not offered when the comprehension reads the variable it is assigned to", () => {
@@ -173,13 +178,8 @@ describe("Convert list comprehension to for loop", () => {
     );
   });
 
-  it("is not offered for set, dict and generator comprehensions", () => {
-    for (const code of [
-      "result = {x ¦for x in items}\n",
-      "result = {x: x ¦for x in items}\n",
-      "result = (x ¦for x in items)\n",
-    ])
-      expect(offered(code), code).toBe(false);
+  it("is not offered for generator comprehensions", () => {
+    expect(offered("result = (x ¦for x in items)\n")).toBe(false);
   });
 
   it("is not offered for tuple or multiple assignment targets", () => {
@@ -258,10 +258,10 @@ describe("Convert list comprehension to for loop", () => {
   it("is labelled like PyCharm and registered with the Python intentions", () => {
     const view = mount("result = [x ¦for x in items]\n");
     const [intention] = pythonComprehensionIntentions(view);
-    expect(intention).toMatchObject({ id: "python.comprehensionToFor", label: LABEL, icon: "bulb" });
+    expect(intention).toMatchObject({ id: "python.comprehensionToFor", label: LIST, icon: "bulb" });
     const registered = languageSemantics("python")!.intentions!(view);
     expect(registered.map((item) => item.id)).toContain("python.comprehensionToFor");
-    expect(registered.map((item) => item.label)).toContain(LABEL);
+    expect(registered.map((item) => item.label)).toContain(LIST);
   });
 
   it("does nothing when the statement moved or the caret left it before it runs", () => {
@@ -276,5 +276,272 @@ describe("Convert list comprehension to for loop", () => {
     left.dispatch({ selection: { anchor: left.state.doc.length - 1 } });
     second!.run();
     expect(left.state.doc.toString()).toBe("result = [x for x in items]\ny = 1\n");
+  });
+});
+
+describe("Convert set comprehension to for loop", () => {
+  it("rewrites an assignment with a filter into a for loop", () => {
+    const expected = "result = set()\nfor x in items:\n    if x > 0:\n        result.add(x * 2)\n";
+    expect(convertWith(SET, "result = {x * 2 for x in ¦items if x > 0}\n")).toBe(expected);
+    expect(convertWith(SET, "result = {x * 2 ¦for x in items if x > 0}\n")).toBe(expected);
+    expect(convertWith(SET, "result = {x * 2 for x in items if x > 0¦}\n")).toBe(expected);
+    expect(convertWith(SET, "result = {x * 2 for x in items if x > 0}¦\n")).toBe(expected);
+  });
+
+  it("nests for and if clauses in source order", () => {
+    expect(convertWith(SET, "result = {x + y for x in ¦a if x for y in b if y}\n")).toBe(
+      [
+        "result = set()",
+        "for x in a:",
+        "    if x:",
+        "        for y in b:",
+        "            if y:",
+        "                result.add(x + y)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the indentation inside a function and the following statements", () => {
+    expect(convertWith(SET, "def f(items):\n    result = {x * 2 for x in ¦items if x > 0}\n    return result\n")).toBe(
+      [
+        "def f(items):",
+        "    result = set()",
+        "    for x in items:",
+        "        if x > 0:",
+        "            result.add(x * 2)",
+        "    return result",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("uses the configured indent unit", () => {
+    expect(convertWith(SET, "def f():\n\tresult = {x for x in ¦items}\n", "\t")).toBe(
+      "def f():\n\tresult = set()\n\tfor x in items:\n\t\tresult.add(x)\n",
+    );
+    expect(convertWith(SET, "def f():\n  result = {x for x in ¦items}\n", "  ")).toBe(
+      "def f():\n  result = set()\n  for x in items:\n    result.add(x)\n",
+    );
+  });
+
+  it("keeps tuple targets, the exact operand text and a member target", () => {
+    expect(convertWith(SET, "result = {x  *  2 for x in  ¦data[ 0 ] if x  >  0}\n")).toBe(
+      "result = set()\nfor x in data[ 0 ]:\n    if x  >  0:\n        result.add(x  *  2)\n",
+    );
+    expect(convertWith(SET, "self.items = {x for x in ¦items}\n")).toBe(
+      "self.items = set()\nfor x in items:\n    self.items.add(x)\n",
+    );
+  });
+
+  it("preserves a multiline comprehension and a trailing comment", () => {
+    expect(convertWith(SET, "result = {\n    x * 2\n    for x in ¦items\n    if x > 0\n}\n")).toBe(
+      "result = set()\nfor x in items:\n    if x > 0:\n        result.add(x * 2)\n",
+    );
+    expect(convertWith(SET, "result = {x for x in ¦items}  # note\n")).toBe(
+      "result = set()  # note\nfor x in items:\n    result.add(x)\n",
+    );
+  });
+
+  it("puts parentheses around an operand split over lines", () => {
+    expect(convertWith(SET, "result = {\n    x\n    for x in ¦items\n    if x > 0\n    and x < 9\n}\n")).toBe(
+      "result = set()\nfor x in items:\n    if (x > 0\n    and x < 9):\n        result.add(x)\n",
+    );
+  });
+
+  it("keeps CRLF line breaks", () => {
+    expect(
+      convertWith(SET, "result = {x for x in ¦items}\r\nnext = 1\r\n", "    ", EditorState.lineSeparator.of("\r\n")),
+    ).toBe("result = set()\r\nfor x in items:\r\n    result.add(x)\r\nnext = 1\r\n");
+  });
+
+  it("converts the outer set comprehension when the caret is in a nested one", () => {
+    expect(convertWith(SET, "result = {y for y in [x ¦for x in items]}\n")).toBe(
+      "result = set()\nfor y in [x for x in items]:\n    result.add(y)\n",
+    );
+  });
+
+  it("is labelled like PyCharm and registered with the Python intentions", () => {
+    const view = mount("result = {x ¦for x in items}\n");
+    const [intention] = pythonComprehensionIntentions(view);
+    expect(intention).toMatchObject({ id: "python.comprehensionToFor", label: SET, icon: "bulb" });
+    const registered = languageSemantics("python")!.intentions!(view);
+    expect(registered.map((item) => item.id)).toContain("python.comprehensionToFor");
+    expect(registered.map((item) => item.label)).toContain(SET);
+  });
+
+  it("is not offered when the comprehension reads the variable it is assigned to", () => {
+    for (const code of [
+      "items = {x for x in ¦items}\n",
+      "self.items = {x for x in ¦self.items if x}\n",
+      "x = {x for x in ¦items}\n",
+    ])
+      expect(offered(code), code).toBe(false);
+    expect(offered("items = {x for x in ¦other.items}\n")).toBe(true);
+  });
+
+  it("is not offered when assigned to set", () => {
+    expect(offered("set = {x for x in ¦items}\n")).toBe(false);
+  });
+
+  it("is not offered when part of the value, annotated, chained or not an assignment", () => {
+    for (const code of [
+      "result = 1 + {x ¦for x in items}\n",
+      "result = {x ¦for x in items} | other\n",
+      "result = ({x ¦for x in items})\n",
+      "result: set[int] = {x ¦for x in items}\n",
+      "a = result = {x ¦for x in items}\n",
+      "a, b = {x ¦for x in items}\n",
+      "{x ¦for x in items}\n",
+    ])
+      expect(convertWith(SET, code), code).toBeNull();
+  });
+
+  it("is not offered for comments, starred elements or async comprehensions", () => {
+    for (const code of [
+      "result = {x\n    ¦for x in items  # why\n}\n",
+      "result = {*x ¦for x in items}\n",
+      "result = {x ¦async for x in items}\n",
+      "result = {x ¦for x in}\n",
+      "result = {x ¦for x in items\n",
+    ])
+      expect(convertWith(SET, code), code).toBeNull();
+  });
+});
+
+describe("Convert dictionary comprehension to for loop", () => {
+  it("rewrites an assignment with a filter into a for loop", () => {
+    expect(convertWith(DICT, "result = {k: v * 2 for k, v in ¦items if v > 0}\n")).toBe(
+      "result = {}\nfor k, v in items:\n    if v > 0:\n        result[k] = v * 2\n",
+    );
+  });
+
+  it("keeps key and value expressions as written", () => {
+    expect(convertWith(DICT, "result = {keys[ 0 ]:  values[ 0 ]  +  1 for keys, values in ¦pairs}\n")).toBe(
+      "result = {}\nfor keys, values in pairs:\n    result[keys[ 0 ]] = values[ 0 ]  +  1\n",
+    );
+    expect(convertWith(DICT, "result = {k: a if c else b for k, a, b, c in ¦rows}\n")).toBe(
+      "result = {}\nfor k, a, b, c in rows:\n    result[k] = a if c else b\n",
+    );
+    expect(convertWith(DICT, "result = {k[0]: v for k, v in ¦items if v}\n")).toBe(
+      "result = {}\nfor k, v in items:\n    if v:\n        result[k[0]] = v\n",
+    );
+  });
+
+  it("nests for and if clauses in source order", () => {
+    expect(convertWith(DICT, "result = {k: v for k, v in ¦items if v for k2, v2 in other if v2}\n")).toBe(
+      [
+        "result = {}",
+        "for k, v in items:",
+        "    if v:",
+        "        for k2, v2 in other:",
+        "            if v2:",
+        "                result[k] = v",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the indentation inside a function and the following statements", () => {
+    expect(convertWith(DICT, "def f(items):\n    result = {k: v for k, v in ¦items if v}\n    return result\n")).toBe(
+      [
+        "def f(items):",
+        "    result = {}",
+        "    for k, v in items:",
+        "        if v:",
+        "            result[k] = v",
+        "    return result",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("uses the configured indent unit", () => {
+    expect(convertWith(DICT, "def f():\n\tresult = {k: v for k, v in ¦items}\n", "\t")).toBe(
+      "def f():\n\tresult = {}\n\tfor k, v in items:\n\t\tresult[k] = v\n",
+    );
+    expect(convertWith(DICT, "def f():\n  result = {k: v for k, v in ¦items}\n", "  ")).toBe(
+      "def f():\n  result = {}\n  for k, v in items:\n    result[k] = v\n",
+    );
+  });
+
+  it("keeps a member target", () => {
+    expect(convertWith(DICT, "self.items = {k: v for k, v in ¦items}\n")).toBe(
+      "self.items = {}\nfor k, v in items:\n    self.items[k] = v\n",
+    );
+  });
+
+  it("preserves a multiline comprehension and a trailing comment", () => {
+    expect(convertWith(DICT, "result = {\n    k: v * 2\n    for k, v in ¦items\n    if v > 0\n}\n")).toBe(
+      "result = {}\nfor k, v in items:\n    if v > 0:\n        result[k] = v * 2\n",
+    );
+    expect(convertWith(DICT, "result = {k: v for k, v in ¦items}  # note\n")).toBe(
+      "result = {}  # note\nfor k, v in items:\n    result[k] = v\n",
+    );
+  });
+
+  it("puts parentheses around operands split over lines", () => {
+    expect(
+      convertWith(DICT, "result = {\n    k: v + 1\n    for k, v in ¦items\n    if v > 0\n    and v < 9\n}\n"),
+    ).toBe("result = {}\nfor k, v in items:\n    if (v > 0\n    and v < 9):\n        result[k] = v + 1\n");
+    expect(convertWith(DICT, "result = {\n    k: v +\n    1\n    for k, v in ¦items\n}\n")).toBe(
+      "result = {}\nfor k, v in items:\n    result[k] = (v +\n    1)\n",
+    );
+  });
+
+  it("keeps CRLF line breaks", () => {
+    expect(
+      convertWith(
+        DICT,
+        "result = {k: v for k, v in ¦items}\r\nnext = 1\r\n",
+        "    ",
+        EditorState.lineSeparator.of("\r\n"),
+      ),
+    ).toBe("result = {}\r\nfor k, v in items:\r\n    result[k] = v\r\nnext = 1\r\n");
+  });
+
+  it("is labelled like PyCharm and registered with the Python intentions", () => {
+    const view = mount("result = {k: v ¦for k, v in items}\n");
+    const [intention] = pythonComprehensionIntentions(view);
+    expect(intention).toMatchObject({ id: "python.comprehensionToFor", label: DICT, icon: "bulb" });
+    const registered = languageSemantics("python")!.intentions!(view);
+    expect(registered.map((item) => item.id)).toContain("python.comprehensionToFor");
+    expect(registered.map((item) => item.label)).toContain(DICT);
+  });
+
+  it("is not offered when the comprehension reads the variable it is assigned to", () => {
+    for (const code of [
+      "items = {k: v for k, v in ¦items}\n",
+      "self.items = {k: v for k, v in ¦self.items if v}\n",
+      "x = {k: x for k, v in ¦items}\n",
+      "k = {k: v for k, v in ¦items}\n",
+    ])
+      expect(offered(code), code).toBe(false);
+    expect(offered("items = {k: v for k, v in ¦other.items}\n")).toBe(true);
+  });
+
+  it("is not offered when part of the value, annotated, chained or not an assignment", () => {
+    for (const code of [
+      "result = 1 + {k: v ¦for k, v in items}\n",
+      "result = {k: v ¦for k, v in items}.copy()\n",
+      "result = ({k: v ¦for k, v in items})\n",
+      "result: dict[str, int] = {k: v ¦for k, v in items}\n",
+      "a = result = {k: v ¦for k, v in items}\n",
+      "a, b = {k: v ¦for k, v in items}\n",
+      "{k: v ¦for k, v in items}\n",
+    ])
+      expect(convertWith(DICT, code), code).toBeNull();
+  });
+
+  it("is not offered for comments, unpacked entries or async comprehensions", () => {
+    for (const code of [
+      "result = {k: v\n    ¦for k, v in items  # why\n}\n",
+      "result = {**d ¦for d in items}\n",
+      "result = {k: v ¦async for k, v in items}\n",
+      "result = {k: v ¦for k, v in}\n",
+      "result = {k: ¦for k, v in items}\n",
+      "result = {k: v ¦for k, v in items\n",
+    ])
+      expect(convertWith(DICT, code), code).toBeNull();
   });
 });

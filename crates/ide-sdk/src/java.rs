@@ -744,10 +744,14 @@ pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     None
 }
 
+fn read_pom(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(if text.contains("<!--") { crate::lombok::strip_xml_comments(&text) } else { text })
+}
+
 /// The directory of the local build `module` takes its settings from.
 fn parent_build(module: &Path) -> Option<PathBuf> {
-    let read = |file: &Path| std::fs::read_to_string(file).ok();
-    if let Some(pom) = read(&module.join("pom.xml")) {
+    if let Some(pom) = read_pom(&module.join("pom.xml")) {
         let block = |text: &str| Some(text.split_once("<parent>")?.1.split_once("</parent>")?.0.to_owned());
         let declared = block(&pom)?;
         let mut file = match xml_value(&declared, "relativePath") {
@@ -762,7 +766,7 @@ fn parent_build(module: &Path) -> Option<PathBuf> {
         }
         let file = ide_core::canonicalize(&file).ok()?;
         // `spring-boot-starter-parent` from the repository isn't the pom that happens to be there.
-        let found = read(&file)?;
+        let found = read_pom(&file)?;
         let own = found.replacen(&block(&found).unwrap_or_default(), "", 1);
         return (xml_value(&own, "artifactId") == xml_value(&declared, "artifactId"))
             .then(|| file.parent().map(Path::to_path_buf))
@@ -776,8 +780,7 @@ fn parent_build(module: &Path) -> Option<PathBuf> {
 }
 
 fn own_java_version(module_dir: &Path) -> Option<u32> {
-    let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
-    if let Some(pom) = read("pom.xml") {
+    if let Some(pom) = read_pom(&module_dir.join("pom.xml")) {
         for tag in
             ["release", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target", "java.version"]
         {
@@ -787,7 +790,7 @@ fn own_java_version(module_dir: &Path) -> Option<u32> {
         }
     }
     for name in ["build.gradle.kts", "build.gradle"] {
-        let Some(text) = read(name) else { continue };
+        let Ok(text) = std::fs::read_to_string(module_dir.join(name)) else { continue };
         for key in ["JavaLanguageVersion.of(", "jvmToolchain("] {
             if let Some(i) = text.find(key) {
                 let rest = &text[i + key.len()..];
@@ -801,7 +804,7 @@ fn own_java_version(module_dir: &Path) -> Option<u32> {
                 let rest = text[i + key.len()..].trim_start_matches([' ', '=', '\t']);
                 let token: String = rest
                     .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != '\n')
+                    .take_while(|&c| !c.is_whitespace() && !matches!(c, ';' | '}'))
                     .collect::<String>()
                     .trim_matches(['\'', '"'])
                     .replace("JavaVersion.VERSION_", "");
@@ -1851,6 +1854,35 @@ echo 'openjdk version 1.8'
     }
 
     #[test]
+    fn project_java_version_ignores_commented_out_pom_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join("app");
+        std::fs::create_dir(&module).unwrap();
+        let pom = module.join("pom.xml");
+        std::fs::write(
+            &pom,
+            "<project><!-- <release>8</release> -->
+              <properties><maven.compiler.release>21</maven.compiler.release></properties></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(21));
+
+        std::fs::write(
+            tmp.path().join("pom.xml"),
+            "<project><!-- <artifactId>old</artifactId> --><artifactId>base</artifactId>
+              <properties><java.version>17</java.version></properties></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            &pom,
+            "<project><parent><artifactId>base</artifactId><!-- <relativePath/> --></parent>
+              <artifactId>app</artifactId></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(17));
+    }
+
+    #[test]
     fn project_java_versions() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1893,6 +1925,19 @@ echo 'openjdk version 1.8'
         ] {
             std::fs::write(dir.join("build.gradle.kts"), script).unwrap();
             assert_eq!(project_java_version(dir), version);
+        }
+    }
+
+    #[test]
+    fn project_java_version_stops_at_gradle_statement_boundaries() {
+        for (file, script, version) in [
+            ("build.gradle", "java { sourceCompatibility = JavaVersion.VERSION_11; }", 11),
+            ("build.gradle", "java { targetCompatibility = '1.8'}", 8),
+            ("build.gradle.kts", "java { sourceCompatibility = JavaVersion.VERSION_17}", 17),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), script).unwrap();
+            assert_eq!(project_java_version(dir.path()), Some(version), "{script}");
         }
     }
 }
@@ -1945,7 +1990,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "java-usages",
-        "1.23.0",
+        "1.23.2",
         include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
     )
 }

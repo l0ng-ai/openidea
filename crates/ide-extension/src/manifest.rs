@@ -35,7 +35,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.27.0";
+pub const ENGINE_VERSION: &str = "1.28.0";
 /// The most `[[screenshots]]` a plugin may have.
 pub const MAX_SCREENSHOTS: usize = 5;
 /// The longest `alt` of a screenshot, in characters.
@@ -579,7 +579,7 @@ impl Manifest {
                 self.needs_api(&format!("`{event}`"), 24)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if kind == "index-settled") {
-                self.needs_api(&format!("`{event}`"), 27)?;
+                self.needs_api(&format!("`{event}`"), 28)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
             {
@@ -1515,16 +1515,16 @@ mod net_ask_api_tests {
     }
 
     #[test]
-    fn index_settled_requires_api_1_27() {
-        for engine in ["^1.26", "^1.27"] {
+    fn index_settled_requires_api_1_28() {
+        for engine in ["^1.26", "^1.27", "^1.28"] {
             let manifest = format!(
                 "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\nactivation=['on-event:index-settled']\n"
             );
             let parsed = Manifest::parse(&manifest);
-            if engine == "^1.27" {
+            if engine == "^1.28" {
                 parsed.unwrap();
             } else {
-                assert!(parsed.unwrap_err().contains("new in plugin API 1.27"));
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.28"));
             }
         }
     }

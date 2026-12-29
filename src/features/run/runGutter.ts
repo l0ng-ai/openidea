@@ -33,7 +33,7 @@ import { onServerSettled } from "@/editor/lsp/availability";
 import { resolveCandidates, retryNegativeInheritedMain, unresolvedCandidates } from "./inheritedMain";
 import { fileTargets, OPTIMISTIC, produceContextChoices, type ContextInput } from "./producers";
 import { loadConfigs, snapshotFailuresAt, updateSnapshots, useRun } from "./store";
-import { targetLanguage, type RunTarget } from "./targets";
+import { MAX_SCAN, targetLanguage, type RunTarget } from "./targets";
 import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
@@ -302,7 +302,10 @@ export function runGutter(ctx: EditorDocContext): Extension {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
           const view = this.view;
-          const found = place(view.state, detect(view.state.doc.toString()));
+          // Python files over MAX_SCAN yield no targets: skip building their full text for detection.
+          const largePython = path.endsWith(".py") && view.state.doc.length > MAX_SCAN;
+          const text = largePython ? "" : view.state.doc.toString();
+          const found = place(view.state, largePython ? [] : detect(text));
           const cur = view.state.field(targetsField);
           const same =
             cur.length === found.length &&
@@ -316,7 +319,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
                 t.rubyTest === found[i]!.rubyTest,
             );
           if (!same) view.dispatch({ effects: setTargets.of(found) });
-          this.resolveInherited(view.state.doc.toString());
+          if (path.endsWith(".java")) this.resolveInherited(text);
         }, delay);
       }
       /** Classes that may inherit a `main`: ask the language server, then redraw if one does. */

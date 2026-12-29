@@ -1,4 +1,4 @@
-package openidea:plugin@1.27.0;
+package openidea:plugin@1.28.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -92,7 +92,7 @@ interface events {
     /// subscribes. It runs in that window, so `ui.set-window-status-item` writes there. The same
     /// window taking the focus again, with no other window in between, sends nothing. It
     /// requires `events`.
-    /// API 1.27 also delivers `index-settled` (JSON {project}, the absolute project root)
+    /// API 1.28 also delivers `index-settled` (JSON {project}, the absolute project root)
     /// through `other` when the latest successful startup or subsequent rescan settles;
     /// a late subscriber catches up to the current settled state, rapid rescans may be
     /// coalesced, and ordinary file edits do not send it. Requires `events`.
@@ -108,7 +108,7 @@ interface events {
     /// `input-method-changed` (the OS keyboard layout or IME state changed),
     /// `problems-changed` (problems changed; re-read all problems), `problems-changed-paths`
     /// (problems of named files changed, API 1.26), `window-focused`
-    /// (a window took the focus, API 1.26), `index-settled` (API 1.27), and
+    /// (a window took the focus, API 1.26), `index-settled` (API 1.28), and
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
     /// Requires `events` (`events.input` for `action-performed` and `input-method-changed`,

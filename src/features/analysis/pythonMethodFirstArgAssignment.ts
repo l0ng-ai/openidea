@@ -16,6 +16,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import { latestSyntaxFacts, pythonSyntaxInspection, pythonSyntaxExtensions } from "./pythonSyntaxRunner";
 
@@ -207,21 +208,21 @@ export function methodFirstArgFindings(state: EditorState, tree?: Tree): MethodF
     }
   };
 
-  tree.iterate({
-    enter(ref) {
-      const node = ref.node;
-      if (ref.name === "AssignStatement") {
-        if (!hasError(node)) check(node, assignmentTargets(node, doc));
-      } else if (ref.name === "UpdateStatement") {
-        if (!hasError(node)) check(node, updateTargets(node, doc));
-      } else if (ref.name === "ForStatement") {
-        if (!hasError(node)) check(node, forTargets(node, doc));
-      } else if (ref.name === "FunctionDefinition" || ref.name === "ClassDefinition") {
-        const name = definitionName(node, doc);
-        if (name) check(node, [name]);
-      }
-    },
-  });
+  const visit = (node: SyntaxNode) => {
+    if (node.name === "AssignStatement") {
+      if (!hasError(node)) check(node, assignmentTargets(node, doc));
+    } else if (node.name === "UpdateStatement") {
+      if (!hasError(node)) check(node, updateTargets(node, doc));
+    } else if (node.name === "ForStatement") {
+      if (!hasError(node)) check(node, forTargets(node, doc));
+    } else if (node.name === "FunctionDefinition" || node.name === "ClassDefinition") {
+      const name = definitionName(node, doc);
+      if (name) check(node, [name]);
+    }
+  };
+  for (const name of ["AssignStatement", "UpdateStatement", "ForStatement", "FunctionDefinition", "ClassDefinition"]) {
+    for (const node of nodesNamed(tree, name)) visit(node);
+  }
   return findings.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

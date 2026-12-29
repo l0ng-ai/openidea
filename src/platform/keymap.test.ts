@@ -9,6 +9,7 @@ import {
   formatBinding,
   installKeyboardDispatcher,
   isAltGrTyping,
+  isModifiedCharacter,
   isFindStroke,
   isValidBinding,
   letterOf,
@@ -324,6 +325,61 @@ describe("keymap", () => {
       } finally {
         clearContext("editorTextFocus");
         clearContext("activeToolWindow");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("leaves a shortcut shared with an editor action to it while an editor has the focus (#14939)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const source = vi.fn();
+      const deleteLine = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "docker.jumpToSource",
+          title: "Jump to Source",
+          sharedKeyWhen: "servicesViewFocus",
+          run: source,
+        }),
+        registerAction({ id: "code.deleteLine", title: "Delete Line", when: "editorTextFocus", run: deleteLine }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows" });
+        uninstall = installKeyboardDispatcher(window);
+        for (const [id, run] of [
+          ["vcs.showDiff", diff],
+          ["docker.jumpToSource", source],
+        ] as const) {
+          // Both keys set by the user, in either order, or the editor action's own Ctrl+Y.
+          for (const [code, overrides] of [
+            ["F8", { "code.deleteLine": ["Ctrl+F8"], [id]: ["Ctrl+F8"] }],
+            ["F8", { [id]: ["Ctrl+F8"], "code.deleteLine": ["Ctrl+F8"] }],
+            ["KeyY", { [id]: ["Ctrl+Y"] }],
+          ] as [string, Record<string, string[]>][]) {
+            vi.clearAllMocks();
+            useKeymap.setState({ overrides });
+            setContext("editorTextFocus", true);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).not.toHaveBeenCalled();
+            setContext("editorTextFocus", false);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).toHaveBeenCalledOnce();
+          }
+        }
+      } finally {
+        clearContext("editorTextFocus");
         dispose.forEach((fn) => fn());
         useKeymap.setState(initial);
       }
@@ -1337,6 +1393,69 @@ describe("keymap", () => {
       altGr("}", "Digit0", document.body);
       await Promise.resolve();
       expect(run).toHaveBeenCalledTimes(2);
+    });
+
+    describe("Ctrl+Alt on Windows, reported as AltGraph", () => {
+      const press = (target: EventTarget, type: string, key: string, code: string, altGraph = false) => {
+        const e = new KeyboardEvent(type, {
+          key,
+          code,
+          modifierAltGraph: altGraph,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(e);
+        return e;
+      };
+      const setup = () => {
+        usePlatform.setState({ os: "windows" });
+        const run = vi.fn();
+        registerAction({ id: "t.altGr", title: "altGr", run });
+        useKeymap.setState({ overrides: { "t.altGr": ["Ctrl+Alt+L"] } });
+        uninstall = installKeyboardDispatcher(window);
+        return { run, input: document.body.appendChild(document.createElement("textarea")) };
+      };
+      afterEach(() => window.dispatchEvent(new Event("blur")));
+
+      it("runs the shortcut in a text field for the left Alt key", async () => {
+        const { run, input } = setup();
+        press(input, "keydown", "Control", "ControlLeft");
+        press(input, "keydown", "Alt", "AltLeft");
+        const e = press(input, "keydown", "ł", "KeyL", true);
+        await Promise.resolve();
+        expect(run).toHaveBeenCalledOnce();
+        expect(e.defaultPrevented).toBe(true);
+        expect(strokeOf(e)).toBe("Ctrl+Alt+L");
+        expect(isModifiedCharacter(e)).toBe(false);
+        // A key without a shortcut types its character.
+        expect(press(input, "keydown", "ą", "KeyA", true).defaultPrevented).toBe(false);
+      });
+
+      it("types the character for the AltGr key", async () => {
+        const { run, input } = setup();
+        // Windows presses Control along with AltGr.
+        press(input, "keydown", "Control", "ControlLeft");
+        press(input, "keydown", "AltGraph", "AltRight", true);
+        const e = press(input, "keydown", "ł", "KeyL", true);
+        await Promise.resolve();
+        expect(run).not.toHaveBeenCalled();
+        expect(e.defaultPrevented).toBe(false);
+        expect(isModifiedCharacter(e)).toBe(true);
+      });
+
+      it("forgets modifiers released, also while the window has no focus", async () => {
+        const { run, input } = setup();
+        press(input, "keydown", "Control", "ControlLeft");
+        press(input, "keydown", "Alt", "AltLeft");
+        press(input, "keyup", "Alt", "AltLeft");
+        expect(press(input, "keydown", "ł", "KeyL", true).defaultPrevented).toBe(false);
+        press(input, "keydown", "Alt", "AltLeft");
+        window.dispatchEvent(new Event("blur"));
+        expect(press(input, "keydown", "ł", "KeyL", true).defaultPrevented).toBe(false);
+        await Promise.resolve();
+        expect(run).not.toHaveBeenCalled();
+      });
     });
 
     it("never applies on macOS, where ⌥ shortcuts type symbols", () => {

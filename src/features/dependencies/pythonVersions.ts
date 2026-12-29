@@ -1,13 +1,16 @@
 /**
  * Version completion for Python requirements: the caret replaces only the version token inside
- * a PEP 508 requirement, keeping typed operators, extras, spacing and environment markers.
+ * a PEP 508 requirement, a Pipfile specifier or a Poetry constraint, keeping typed operators,
+ * extras, spacing and environment markers.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { DependencyVersions } from "@/platform/ipc";
 
 const NAME_CHAR = /^[A-Za-z0-9._-]$/;
 const SPACE = /^\s$/;
-const OPERATORS = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
+const OPERATORS = ["===", "~=", "~", "^", "==", "!=", "<=", ">=", "<", ">"];
+// A Poetry bare version or wildcard in a specifier-only span (`1.2.3`, `1.2.*`).
+const BARE_VERSION = /^[0-9]+(?:\.[0-9]+)*(?:\.\*)?(?=$|[\s,;)])/;
 
 export interface VersionToken {
   /** The version token's range inside the requirement text. */
@@ -17,7 +20,10 @@ export interface VersionToken {
   typed: string;
 }
 
-/** The version token at `caret` in requirement `raw` or a bare specifier, or `null` outside a specifier version. */
+/**
+ * The version token at `caret` in requirement `raw`, a bare specifier or a Poetry constraint,
+ * or `null` outside a specifier version.
+ */
 export function pythonVersionToken(raw: string, caret: number): VersionToken | null {
   if (caret < 0 || caret > raw.length) return null;
   const skipSpace = (at: number): number => {
@@ -26,14 +32,17 @@ export function pythonVersionToken(raw: string, caret: number): VersionToken | n
   };
   let at = skipSpace(0);
   const nameStart = at;
-  while (at < raw.length && NAME_CHAR.test(raw.charAt(at))) at++;
-  // A Pipfile entry's span is only its specifier, with no package name in front of it.
-  if (at > nameStart) {
-    at = skipSpace(at);
-    if (raw.charAt(at) === "[") {
-      const close = raw.indexOf("]", at + 1);
-      if (close < 0) return null;
-      at = skipSpace(close + 1);
+  // A Poetry bare version or wildcard has no package name in front of it.
+  if (!BARE_VERSION.test(raw.slice(at))) {
+    while (at < raw.length && NAME_CHAR.test(raw.charAt(at))) at++;
+    // A Pipfile entry's span is only its specifier, with no package name in front of it.
+    if (at > nameStart) {
+      at = skipSpace(at);
+      if (raw.charAt(at) === "[") {
+        const close = raw.indexOf("]", at + 1);
+        if (close < 0) return null;
+        at = skipSpace(close + 1);
+      }
     }
   }
   // Bare package names, direct references and markers have no version to complete.
@@ -67,6 +76,12 @@ export function pythonVersionToken(raw: string, caret: number): VersionToken | n
       while (tokenEnd < comma && !SPACE.test(raw.charAt(tokenEnd))) tokenEnd++;
       if (caret >= tokenStart && caret <= tokenEnd) {
         return { from: tokenStart, to: tokenEnd, typed: raw.slice(tokenStart, caret) };
+      }
+    } else if (/^[0-9]/.test(clause)) {
+      // A Poetry bare version or wildcard inside a comma-separated specifier (`1.2.3`, `1.2.*`).
+      const tokenEnd = lead + clause.trimEnd().length;
+      if (caret >= lead && caret <= tokenEnd) {
+        return { from: lead, to: tokenEnd, typed: raw.slice(lead, caret) };
       }
     }
     if (comma >= end) return null;

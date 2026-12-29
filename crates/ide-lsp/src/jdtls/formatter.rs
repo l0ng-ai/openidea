@@ -11,16 +11,16 @@ const GENERATED_PROFILE: &str = "OpenIDEA Code Style";
 const TAB_CHAR: &str = "org.eclipse.jdt.core.formatter.tabulation.char";
 const TAB_SIZE: &str = "org.eclipse.jdt.core.formatter.tabulation.size";
 const INDENT_SIZE: &str = "org.eclipse.jdt.core.formatter.indentation.size";
+const LINE_SPLIT: &str = "org.eclipse.jdt.core.formatter.lineSplit";
+/// `lineSplit` of the bundled profile and of jdtls' own formatter style.
+const DEFAULT_LINE_SPLIT: u32 = 120;
 
-/// The Tabs and Indents override as Eclipse formatter settings. The profile must
-/// carry them too: `indentation.size`, the per-level width, cannot come from the
-/// format request, and an unset Indent follows the tab size, as in IDEA.
-fn indent_settings(style: &LanguageCodeStyle) -> Option<Vec<(&'static str, String)>> {
+/// The Tabs and Indents override and **Hard wrap at** as Eclipse formatter settings. The profile
+/// must carry them: `indentation.size`, the per-level width, and the line width cannot come from
+/// the format request, and an unset Indent follows the tab size, as in IDEA.
+fn style_settings(style: &LanguageCodeStyle) -> Option<Vec<(&'static str, String)>> {
     let tab_char = style.use_tab.map(|tab| if tab { "tab" } else { "space" });
     let indent = style.indent.or(style.tab_size);
-    if tab_char.is_none() && style.tab_size.is_none() && indent.is_none() {
-        return None;
-    }
     let mut settings: Vec<(&'static str, String)> = Vec::new();
     if let Some(char) = tab_char {
         settings.push((TAB_CHAR, char.to_owned()));
@@ -31,7 +31,26 @@ fn indent_settings(style: &LanguageCodeStyle) -> Option<Vec<(&'static str, Strin
     if let Some(size) = indent {
         settings.push((INDENT_SIZE, size.to_string()));
     }
-    Some(settings)
+    if let Some(columns) = style.hard_wrap_at.filter(|columns| *columns != DEFAULT_LINE_SPLIT) {
+        settings.push((LINE_SPLIT, columns.to_string()));
+    }
+    (!settings.is_empty()).then_some(settings)
+}
+
+/// The file name of a generated profile. It names the values: jdtls reads a profile again only
+/// when its URL changes.
+fn profile_file(base: &str, settings: Option<&[(&'static str, String)]>) -> String {
+    let mut name = base.to_owned();
+    for (id, value) in settings.unwrap_or_default() {
+        let key = match *id {
+            TAB_CHAR => "",
+            TAB_SIZE => "tab",
+            INDENT_SIZE => "indent",
+            _ => "wrap",
+        };
+        name.push_str(&format!("-{key}{value}"));
+    }
+    name + ".xml"
 }
 
 /// Java organize-imports thresholds as jdtls settings (IDEA's "Class count to use import with
@@ -115,7 +134,7 @@ fn patch_profile_xml(mut xml: String, settings: &[(&'static str, String)]) -> St
 
 /// A minimal Eclipse profile with just the override: unset keys keep jdtls's
 /// built-in formatter defaults.
-fn indent_profile_xml(settings: &[(&'static str, String)]) -> String {
+fn style_profile_xml(settings: &[(&'static str, String)]) -> String {
     let mut xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <profiles version="21">
@@ -155,13 +174,13 @@ pub fn configure_formatter(
     settings["java"]["sources"]["organizeImports"] = organize_imports_settings(style, &inherited);
     cfg.settings = Some(settings);
     let Some(style) = style else { return Ok(()) };
-    let indent = indent_settings(style);
+    let overridden = style_settings(style);
     let (path, profile) = match style.formatter.as_deref() {
         Some("intellij") => {
-            let path = data_dir.join("lsp/jdtls/intellij.xml");
+            let path = data_dir.join("lsp/jdtls").join(profile_file("intellij", overridden.as_deref()));
             std::fs::create_dir_all(path.parent().unwrap())?;
-            let xml = match indent {
-                Some(indent) => patch_profile_xml(XML.to_owned(), &indent),
+            let xml = match overridden {
+                Some(overridden) => patch_profile_xml(XML.to_owned(), &overridden),
                 None => XML.to_owned(),
             };
             if std::fs::read_to_string(&path).ok().as_deref() != Some(xml.as_str()) {
@@ -187,13 +206,13 @@ pub fn configure_formatter(
             (path, "")
         }
         _ => {
-            // Default formatter: with a Tabs and Indents override, hand jdtls a
-            // minimal generated profile carrying it — the format request cannot
-            // set indentation.size. Without an override the built-in style stays.
-            let Some(indent) = indent else { return Ok(()) };
-            let path = data_dir.join("lsp/jdtls/indent.xml");
+            // Default formatter: with an override, hand jdtls a minimal generated profile
+            // carrying it — the format request cannot set indentation.size or the line
+            // width. Without an override the built-in style stays.
+            let Some(overridden) = overridden else { return Ok(()) };
+            let path = data_dir.join("lsp/jdtls").join(profile_file("style", Some(&overridden)));
             std::fs::create_dir_all(path.parent().unwrap())?;
-            let xml = indent_profile_xml(&indent);
+            let xml = style_profile_xml(&overridden);
             if std::fs::read_to_string(&path).ok().as_deref() != Some(xml.as_str()) {
                 ide_vfs::write_atomic(&path, xml.as_bytes())?;
             }
@@ -332,7 +351,7 @@ mod tests {
         configure_formatter(&mut cfg, Some(&style), &root, &data, None).unwrap();
         let settings = crate::handler::all_settings(&cfg)["java"]["format"]["settings"].clone();
         assert_eq!(settings["profile"], PROFILE);
-        let patched = std::fs::read_to_string(data.join("lsp/jdtls/intellij.xml")).unwrap();
+        let patched = std::fs::read_to_string(data.join("lsp/jdtls/intellij-tab-tab1-indent1.xml")).unwrap();
         assert!(patched.contains(&format!(r#"<setting id="{TAB_CHAR}" value="tab"/>"#)));
         assert!(patched.contains(&format!(r#"<setting id="{TAB_SIZE}" value="1"/>"#)));
         assert!(patched.contains(&format!(r#"<setting id="{INDENT_SIZE}" value="1"/>"#)));
@@ -342,7 +361,7 @@ mod tests {
         let style = LanguageCodeStyle { use_tab: Some(false), tab_size: Some(2), ..Default::default() };
         configure_formatter(&mut cfg, Some(&style), &root, &data, None).unwrap();
         let settings = crate::handler::all_settings(&cfg)["java"]["format"]["settings"].clone();
-        let path = data.join("lsp/jdtls/indent.xml");
+        let path = data.join("lsp/jdtls/style-space-tab2-indent2.xml");
         assert_eq!(settings["url"], crate::uri::path_to_uri_string(&path));
         assert_eq!(settings["profile"], GENERATED_PROFILE);
         let xml = std::fs::read_to_string(&path).unwrap();
@@ -354,10 +373,37 @@ mod tests {
         let mut cfg = config("jdtls");
         let style = LanguageCodeStyle { formatter: Some("intellij".into()), indent: Some(2), ..Default::default() };
         configure_formatter(&mut cfg, Some(&style), &root, &data, None).unwrap();
-        let patched = std::fs::read_to_string(data.join("lsp/jdtls/intellij.xml")).unwrap();
+        let patched = std::fs::read_to_string(data.join("lsp/jdtls/intellij-indent2.xml")).unwrap();
         assert!(patched.contains(&format!(r#"<setting id="{INDENT_SIZE}" value="2"/>"#)));
         assert!(patched.contains(&format!(r#"<setting id="{TAB_CHAR}" value="space"/>"#)));
         assert!(patched.contains(&format!(r#"<setting id="{TAB_SIZE}" value="4"/>"#)));
+    }
+
+    #[test]
+    fn hard_wrap_reaches_the_formatter_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = |formatter: Option<&str>, columns: u32| {
+            let mut cfg = config("jdtls");
+            let style = LanguageCodeStyle {
+                formatter: formatter.map(Into::into),
+                hard_wrap_at: Some(columns),
+                ..Default::default()
+            };
+            configure_formatter(&mut cfg, Some(&style), dir.path(), dir.path(), None).unwrap();
+            crate::handler::all_settings(&cfg)["java"]["format"]["settings"].clone()
+        };
+        for (formatter, file) in [(None, "style-wrap160.xml"), (Some("intellij"), "intellij-wrap160.xml")] {
+            let path = dir.path().join("lsp/jdtls").join(file);
+            assert_eq!(configured(formatter, 160)["url"], crate::uri::path_to_uri_string(&path));
+            let xml = std::fs::read_to_string(&path).unwrap();
+            assert!(xml.contains(&format!(r#"<setting id="{LINE_SPLIT}" value="160"/>"#)));
+            // Another width is another file, which is what makes a running jdtls read it.
+            assert_ne!(configured(formatter, 100)["url"], crate::uri::path_to_uri_string(&path));
+        }
+        assert_eq!(configured(None, 120), json!({"url": "", "profile": ""}));
+        let bundled = dir.path().join("lsp/jdtls/intellij.xml");
+        assert_eq!(configured(Some("intellij"), 120)["url"], crate::uri::path_to_uri_string(&bundled));
+        assert_eq!(std::fs::read_to_string(bundled).unwrap(), XML);
     }
 
     #[test]

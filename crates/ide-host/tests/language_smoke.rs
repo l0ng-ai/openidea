@@ -1109,6 +1109,63 @@ async fn typescript_import_style() {
     smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
 }
 
+/// Rename changes only the renamed side of an object shorthand (#14874), and still renames an
+/// imported name where it is declared (#1301).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_shorthand_rename() {
+    const PROPS: &str = "export interface Props { title: string }
+
+export function show(props: Props) {
+  const { title = '' } = props;
+  return { title };
+}
+
+export function login(username: string) {
+  return JSON.stringify({ username });
+}
+";
+    const PAGE: &str = "import { login, type Props } from \"./props.ts\";
+
+export const page = ({ title }: Props): Props => {
+  console.log(title);
+  return { title };
+};
+export const actions = { login };
+";
+    let checks = Checks { files: &[("src/props.ts", PROPS), ("src/page.ts", PAGE)], ..TYPESCRIPT };
+    let smoke = Smoke::start("typescript", &checks).await.named("typescript_shorthand_rename");
+    let title = PROPS.replace("Props { title", "Props { label").replace("{ title = ''", "{ label: title = ''");
+    let page = PAGE.replace("({ title }", "({ label: title }").replace("return { title }", "return { label: title }");
+    let login = PAGE.replace("import { login", "import { signIn").replace("{ login }", "{ login: signIn }");
+    let cases = [
+        (at("src/props.ts", "interface Props { title", "title"), "label", title, page),
+        (
+            at("src/props.ts", "login(username: string)", "username"),
+            "userId",
+            PROPS.replace("username:", "userId:").replace("{ username }", "{ username: userId }"),
+            PAGE.to_owned(),
+        ),
+        // From the shorthand in another file.
+        (at("src/page.ts", "actions = { login }", "login"), "signIn", PROPS.replace("login(", "signIn("), login),
+    ];
+    for (symbol, to, props, page) in cases {
+        let (doc, pos) = smoke.locate(symbol).await;
+        let (page_doc, _) = smoke.doc("src/page.ts").await;
+        let (props_doc, _) = smoke.doc("src/props.ts").await;
+        let renamed = ops::lsp::lsp_rename(&smoke.host, WINDOW, RequestId(5), doc, pos, to.into())
+            .await
+            .unwrap_or_else(|e| smoke.fail("rename", e));
+        assert!(!renamed.preview, "{symbol:?}: {:?}", renamed.edit);
+        ops::lsp::apply_workspace_edit(&smoke.host, WINDOW, renamed.edit).await.unwrap();
+        assert_eq!(smoke.doc("src/props.ts").await.1, props, "{symbol:?}");
+        assert_eq!(smoke.doc("src/page.ts").await.1, page, "{symbol:?}");
+        smoke.restore(props_doc, PROPS).await;
+        smoke.restore(page_doc, PAGE).await;
+    }
+    smoke.shutdown().await;
+}
+
 /// The latest `tsc` diagnostics of `path` (Problems › TypeScript Project Errors), `None` before any.
 #[cfg(unix)]
 fn tsc_errors(events: &Events, path: &Path) -> Option<Vec<String>> {

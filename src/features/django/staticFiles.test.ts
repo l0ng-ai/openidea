@@ -42,7 +42,9 @@ import {
   djangoStaticNavigation,
   forgetStaticFiles,
   isStaticFilesChange,
+  staticRefs,
 } from "./staticFiles";
+import { templateTree } from "./templateSnapshot";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 
@@ -115,6 +117,14 @@ const context: EditorDocContext = {
   readOnly: false,
   virtual: false,
 };
+
+describe("staticRefs", () => {
+  it("gives the same references with a pre-parsed tree", () => {
+    const text = `{% static 'img/a.png' %}\n{# {% static 'ignored.png' %} #}\n{% static "css/site.css" as sheet %}`;
+    const doc = EditorState.create({ doc: text }).doc;
+    expect(staticRefs(text, templateTree(doc))).toEqual(staticRefs(text));
+  });
+});
 
 describe("Django static path completion", () => {
   it("offers the static roots' top-level entries inside empty quotes", async () => {

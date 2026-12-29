@@ -484,7 +484,7 @@ pub enum EventKind {
     ProjectTreeExpanded,
     /// A Maven or Gradle build sync finished (`Event::Other` `"build-synced"`, JSON `{tool, ok}`; API 1.23).
     BuildSynced,
-    /// The project file index has settled (API 1.27): JSON `{project}` (`Event::IndexSettled`).
+    /// The project file index has settled (API 1.28): JSON `{project}` (`Event::IndexSettled`).
     IndexSettled,
     /// A Java debug session redefined classes through HotSwap (`Event::Other`
     /// `"java-classes-redefined"`, JSON `{session, config, classes, error}`; API 1.23).
@@ -661,7 +661,7 @@ pub struct FilesChanged {
     pub removed: Vec<String>,
 }
 
-/// Latest settled project file index (API 1.27).
+/// Latest settled project file index (API 1.28).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IndexSettled {
     /// Absolute root of the project whose file index is ready.
@@ -711,7 +711,7 @@ pub enum Event {
     /// Problems of specific files changed (API 1.26). Re-read `paths` with
     /// [`crate::host::problems`]`(Some(path))`, or all problems when `full` is true.
     ProblemsChangedPaths(ProblemsChangedPaths),
-    /// The project file index has settled (API 1.27).
+    /// The project file index has settled (API 1.28).
     IndexSettled(IndexSettled),
     /// A kind this SDK doesn't know: its name and JSON data.
     Other {

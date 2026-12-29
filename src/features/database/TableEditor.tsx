@@ -47,7 +47,16 @@ import {
   type Cell,
   type PendingEdits,
 } from "./model";
-import { loadCompletion, openDialog, openDdl, prefetchDdl, sourceById, useDatabase, withConnection } from "./store";
+import {
+  loadCompletion,
+  loadSources,
+  openDialog,
+  openDdl,
+  prefetchDdl,
+  sourceById,
+  useDatabase,
+  withConnection,
+} from "./store";
 import {
   registerTableLoad,
   tableInput,
@@ -57,6 +66,7 @@ import {
   type TableRef,
 } from "./tableInput";
 import { relatedRows, type RelatedRows } from "./relatedRows";
+import { declaredKeys, relationModel, virtualKeysOf } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
@@ -402,7 +412,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const columns = page?.result.columns ?? [];
   const names = columns.map((c) => c.name);
   const pk = page?.details.columns.filter((c) => c.primaryKey).map((c) => c.name) ?? [];
-  const fkColumns = new Set(page?.details.foreignKeys.flatMap((k) => k.columns) ?? []);
+  const sources = useDatabase((s) => s.sources);
+  const virtualKeys = useMemo(
+    () => virtualKeysOf(ref.schema, ref.table, page?.details, ref.catalog === undefined ? declaredKeys(ref.id) : []),
+    // `declaredKeys` reads `sources`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [page, ref.id, ref.schema, ref.table, ref.catalog, sources],
+  );
+  const fkColumns = new Set([...(page?.details.foreignKeys ?? []), ...virtualKeys].flatMap((k) => k.columns));
   const source = sourceById(ref.id);
   const driver = source?.driver ?? "sqlite";
   const target = tableTarget(driver, ref.schema, ref.table, ref.catalog);
@@ -423,9 +440,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
           default: d?.default ?? null,
         };
       }),
-    // `pk` / `fkColumns` derive from `page`.
+    // `pk` / `fkColumns` derive from `page` and `virtualKeys`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [page],
+    [page, virtualKeys],
   );
 
   const value = useCallback(
@@ -540,18 +557,23 @@ export function TableEditor({ input }: { input: EditorInput }) {
   // Referencing rows come from the source's schema model (cached per source).
   const hasPage = !!page;
   useEffect(() => {
-    if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
+    if (!hasPage || ref.catalog !== undefined) return;
+    void loadCompletion(ref.id);
+    // A restored tab can open before anything has read the sources, which hold the virtual keys.
+    if (!useDatabase.getState().loaded) void loadSources();
   }, [hasPage, ref.id, ref.catalog]);
   const relatedEntries = (rows: number[]): MenuItem[] => {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
-    const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
+    const model = ref.catalog === undefined ? relationModel(ref.id) : null;
     // The page's details already hold the table's own keys, a reference to itself included.
     const incoming = (model?.foreignKeys ?? []).filter(
       (k) =>
         k.refSchema === ref.schema && k.refTable === ref.table && (k.schema !== ref.schema || k.table !== ref.table),
     );
-    const keys = [...page.details.foreignKeys, ...incoming];
+    // The model also knows whether the table a virtual key points to still exists.
+    const virtual = virtualKeys.filter((k) => !model || model.foreignKeys.includes(k));
+    const keys = [...page.details.foreignKeys, ...virtual, ...incoming];
     const found = relatedRows(
       ref.schema,
       ref.table,

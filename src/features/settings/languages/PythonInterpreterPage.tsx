@@ -504,6 +504,14 @@ export function PythonInterpreterPage() {
         />
       </Section>
 
+      <Section title="Python Console">
+        <SettingToggle
+          k="languages.python.useIpython"
+          label="Use IPython if available"
+          hint="Runs the console in IPython when the interpreter has it installed, so magics such as %timeit and IPython's completer work; off: a plain Python interpreter."
+        />
+      </Section>
+
       {adding && root && (
         <AddInterpreterDialog
           root={root}

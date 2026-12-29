@@ -144,6 +144,64 @@ describe("the caret's indent guide", () => {
     v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 12 } });
     expect(images(line(v, 3))).toBe("var(--openidea-guide), var(--openidea-guide)");
   });
+
+  it("scans no deeper than the given line limit, keeping the guide's level and start", () => {
+    // `for` opens the guide on lines 3-7; the limit clips its end (blank line 5 does not extend it).
+    expect(caretGuide(at(4, 4), 4, 5)).toEqual({ level: 1, from: 3, to: 4 });
+    expect(caretGuide(at(4, 4), 4, 6)).toEqual({ level: 1, from: 3, to: 6 });
+    // A limit above the caret line still finds the guide the caret is on.
+    expect(caretGuide(at(4, 4), 4, 2)).toEqual({ level: 1, from: 3, to: 4 });
+    // A limit of 0 scans no deeper than the caret line.
+    expect(caretGuide(at(4, 4), 4, 0)).toEqual({ level: 1, from: 3, to: 4 });
+    expect(caretGuide(at(2, 4), 4, 0)).toBeNull();
+  });
+
+  it("keeps the guide of a whitespace-only caret line when the scan ends on it", () => {
+    const doc = ["fn parse() {", "    for x in y {", "        push();", "    ", "        push();", "    }", "}"].join(
+      "\n",
+    );
+    const state = EditorState.create({ doc });
+    const onBlank = state.update({ selection: { anchor: state.doc.line(4).from + 4 } }).state;
+    expect(caretGuide(onBlank, 4)).toEqual({ level: 1, from: 3, to: 5 });
+    expect(caretGuide(onBlank, 4, 5)).toEqual({ level: 1, from: 3, to: 5 });
+    expect(caretGuide(onBlank, 4, 4)).toEqual({ level: 1, from: 3, to: 5 });
+    expect(caretGuide(onBlank, 4, 3)).toEqual({ level: 1, from: 3, to: 5 });
+  });
+
+  it("stops the matched brace guide's scan at the given line limit", () => {
+    const state = (pos: number) => EditorState.create({ doc: SOURCE, selection: { anchor: pos } });
+    const forOpen = SOURCE.indexOf("{", SOURCE.indexOf("for"));
+    expect(braceGuide(state(forOpen), 4, 6)).toEqual({ level: 1, from: 3, to: 6 });
+    expect(braceGuide(state(forOpen), 4, 5)).toEqual({ level: 1, from: 3, to: 4 });
+    expect(braceGuide(state(forOpen), 4, 0)).toBeNull();
+  });
+
+  it("matches the unbounded guide levels on visible lines when the block runs past the viewport", () => {
+    const doc = [
+      "root {",
+      "    outer {",
+      ...Array.from({ length: 80 }, (_, i) => `            body${i}`),
+      "    }",
+      "}",
+    ].join("\n");
+    const v = mount(doc);
+    const lastVisible = v.state.doc.lineAt(v.visibleRanges[v.visibleRanges.length - 1]!.to).number;
+    // The viewport ends inside the block, whose guide runs well below it.
+    expect(lastVisible).toBeGreaterThan(3);
+    expect(lastVisible).toBeLessThan(82);
+    const initial = EditorState.create({ doc });
+    const onBlock = initial.update({ selection: { anchor: initial.doc.line(2).from + 4 } }).state;
+    expect(caretGuide(onBlock, 4)).toEqual({ level: 1, from: 3, to: 82 });
+    v.dispatch({ selection: { anchor: v.state.doc.line(2).from + 4 } });
+    expect(caretGuide(v.state, 4, lastVisible)).toEqual({ level: 1, from: 3, to: lastVisible });
+    expect(images(line(v, 2))).toBe("var(--openidea-guide-active), var(--openidea-guide)");
+    const bracePos = doc.indexOf("{", doc.indexOf("outer")) + 1;
+    const atBrace = initial.update({ selection: { anchor: bracePos } }).state;
+    expect(braceGuide(atBrace, 4)).toEqual({ level: 1, from: 3, to: 82 });
+    v.dispatch({ selection: { anchor: bracePos } });
+    expect(braceGuide(v.state, 4, lastVisible)).toEqual({ level: 1, from: 3, to: lastVisible });
+    expect(images(line(v, 2))).toBe("var(--openidea-guide-brace), var(--openidea-guide)");
+  });
 });
 
 describe("rainbow indent guides", () => {

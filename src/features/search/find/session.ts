@@ -285,35 +285,76 @@ export interface MatchRow {
   starts: Array<{ line: number; col: number }>;
 }
 
+function matchRow(f: FileMatches, m: LineMatch): MatchRow {
+  const lead = m.text.length - m.text.trimStart().length;
+  const text = m.text.slice(lead).trimEnd();
+  const ranges = m.ranges
+    .map(([s, e]) => [Math.max(0, s - lead), Math.min(text.length, e - lead)] as [number, number])
+    .filter(([s, e]) => e > s);
+  const first = m.ranges[0] ?? [0, 0];
+  return {
+    // A long line comes in several windows: the column tells them apart.
+    key: `${f.path}:${m.line}:${first[0] + m.textOffset}`,
+    file: f,
+    path: f.path,
+    relPath: f.relPath,
+    line: m.line,
+    text,
+    textCol: lead + m.textOffset,
+    ranges,
+    col: first[0] + m.textOffset,
+    endCol: first[1] + m.textOffset,
+    place: placesOf(m)[0]!,
+    matched: m.ranges.map(([s, e]) => m.text.slice(s, e)),
+    starts: m.ranges.map(([s]) => ({ line: m.line, col: s + m.textOffset })),
+  };
+}
+
 export function matchRows(files: readonly FileMatches[]): MatchRow[] {
   const rows: MatchRow[] = [];
   for (const f of files) {
-    for (const m of f.matches) {
-      const lead = m.text.length - m.text.trimStart().length;
-      const text = m.text.slice(lead).trimEnd();
-      const ranges = m.ranges
-        .map(([s, e]) => [Math.max(0, s - lead), Math.min(text.length, e - lead)] as [number, number])
-        .filter(([s, e]) => e > s);
-      const first = m.ranges[0] ?? [0, 0];
-      rows.push({
-        // A long line comes in several windows: the column tells them apart.
-        key: `${f.path}:${m.line}:${first[0] + m.textOffset}`,
-        file: f,
-        path: f.path,
-        relPath: f.relPath,
-        line: m.line,
-        text,
-        textCol: lead + m.textOffset,
-        ranges,
-        col: first[0] + m.textOffset,
-        endCol: first[1] + m.textOffset,
-        place: placesOf(m)[0]!,
-        matched: m.ranges.map(([s, e]) => m.text.slice(s, e)),
-        starts: m.ranges.map(([s]) => ({ line: m.line, col: s + m.textOffset })),
-      });
-    }
+    for (const m of f.matches) rows.push(matchRow(f, m));
   }
   return rows;
+}
+
+/**
+ * Builds the popup's flat result rows as files stream in.
+ *
+ * `sync` is incremental: the streamed list only ever grows at its end, so a call
+ * builds rows for the new files alone, making the cost of a whole stream linear
+ * in the number of files. A list that is not an extension of the previous one is
+ * rebuilt from scratch. Rows stay in stream order (the tool window's tree sorts).
+ */
+export class MatchRowBuilder {
+  private built = 0;
+  private first: FileMatches | null = null;
+  private last: FileMatches | null = null;
+  private rows: MatchRow[] = [];
+
+  /** Rows for `files`; the same array while nothing was appended. */
+  sync(files: readonly FileMatches[]): MatchRow[] {
+    // The session only appends to its list or replaces it with a fresh stream: a shorter list or a
+    // different first/last file is another search. A same-length list with a swapped middle element
+    // is not something the session produces.
+    if (this.built && (files.length < this.built || files[0] !== this.first || files[this.built - 1] !== this.last)) {
+      this.built = 0;
+      this.first = this.last = null;
+      this.rows = [];
+    }
+    if (files.length === this.built) return this.rows;
+    const added: MatchRow[] = [];
+    for (let i = this.built; i < files.length; i++) {
+      const f = files[i]!;
+      for (const m of f.matches) added.push(matchRow(f, m));
+    }
+    this.first = files[0] ?? null;
+    this.last = files[files.length - 1] ?? null;
+    this.built = files.length;
+    // A new array on growth: consumers memoize on the rows' identity (selection, list indices).
+    this.rows = this.rows.concat(added);
+    return this.rows;
+  }
 }
 
 /** Preview of what Replace produces for one match; regex replacements are templates. */
