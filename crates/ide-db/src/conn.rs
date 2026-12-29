@@ -4,6 +4,7 @@
 //! MySQL's text protocol), so every value arrives as text and is shown as is,
 //! whatever its type.
 
+use crate::DbTransactionOutcome;
 use crate::source::{DataSource, DbAuth, DbDriver, DbSslMode};
 use bb8::ManageConnection;
 use bb8::Pool as Bb8Pool;
@@ -2495,11 +2496,23 @@ impl Held {
         self.run_command(begin_statement(driver)).await
     }
 
-    pub(crate) async fn finish_manual(&mut self, commit: bool) -> IdeResult<()> {
+    pub(crate) async fn finish_manual(&mut self, mut commit: bool) -> IdeResult<DbTransactionOutcome> {
         if matches!(self, Self::Postgres(c) if c.options.read_only == PgReadOnly::Transaction) {
-            return self.end_read_only(commit).await;
+            self.end_read_only(commit).await?;
+        } else {
+            // PostgreSQL silently rolls back an aborted transaction on COMMIT, so check before sending it.
+            if commit
+                && let Self::Postgres(c) = self
+                && let Err(error) = sqlx::raw_sql("SELECT 1").execute(&mut ****c).await
+            {
+                if error.as_database_error().and_then(|e| e.code()).as_deref() != Some("25P02") {
+                    return Err(db_err(error));
+                }
+                commit = false;
+            }
+            self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await?;
         }
-        self.run_command(if commit { "COMMIT" } else { "ROLLBACK" }).await
+        Ok(if commit { DbTransactionOutcome::Committed } else { DbTransactionOutcome::RolledBack })
     }
 
     /// A `COMMIT` in SQL Server ends only the innermost `BEGIN TRAN`. Unknown counts as open.
@@ -3837,7 +3850,11 @@ echo finished
 
     /// Fake PostgreSQL that can leave a first page unread: a query tagged `undrained_page`
     /// returns more rows than the page, and every accepted socket is counted.
-    async fn fake_postgres_pages(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
+    async fn fake_postgres_pages(
+        mut socket: tokio::net::TcpStream,
+        fail_restore: Option<Arc<AtomicBool>>,
+    ) -> std::io::Result<()> {
+        let mut committed = false;
         socket.set_nodelay(true)?;
         let mut len_buf = [0u8; 4];
         socket.read_exact(&mut len_buf).await?;
@@ -3867,6 +3884,20 @@ echo finished
                     let sql = String::from_utf8_lossy(body.strip_suffix(&[0u8]).unwrap_or(&body));
                     let reply = if sql.contains("undrained_page") {
                         pg_text_rows(&["keep", "leftover-a", "leftover-b", "leftover-c"])
+                    } else if sql == "COMMIT" {
+                        committed = true;
+                        let mut reply = pg_msg(b'C', b"COMMIT\0");
+                        reply.extend(pg_msg(b'Z', b"I"));
+                        reply
+                    } else if committed
+                        && sql.starts_with("SET search_path")
+                        && let Some(failed) = &fail_restore
+                    {
+                        failed.store(true, Ordering::SeqCst);
+                        committed = false;
+                        let mut reply = pg_msg(b'E', b"SERROR\0C42501\0Mcannot restore search_path\0\0");
+                        reply.extend(pg_msg(b'Z', b"I"));
+                        reply
                     } else if sql.to_ascii_uppercase().contains("SHOW SEARCH_PATH") {
                         pg_text_row("public")
                     } else if sql.to_ascii_uppercase().starts_with("SET ") {
@@ -3887,7 +3918,7 @@ echo finished
         }
     }
 
-    async fn postgres_page_pool() -> (Pool, Arc<AtomicUsize>, u16) {
+    async fn postgres_page_pool(fail_restore: Option<Arc<AtomicBool>>) -> (Pool, Arc<AtomicUsize>, u16) {
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3898,8 +3929,9 @@ echo finished
             loop {
                 let Ok((socket, _)) = listener.accept().await else { return };
                 opened_task.fetch_add(1, Ordering::SeqCst);
+                let fail_restore = fail_restore.clone();
                 tokio::spawn(async move {
-                    let _ = fake_postgres_pages(socket).await;
+                    let _ = fake_postgres_pages(socket, fail_restore).await;
                 });
             }
         });
@@ -3933,11 +3965,29 @@ echo finished
         )
     }
 
+    #[tokio::test]
+    async fn commit_survives_search_path_restore_failure_and_discards_the_connection() -> IdeResult<()> {
+        let failed = Arc::new(AtomicBool::new(false));
+        let (pool, opened, _) = postgres_page_pool(Some(failed.clone())).await;
+        let session = crate::manual_session::ManualSession::default();
+        let capacity = Arc::new(tokio::sync::Semaphore::new(1));
+        let cancel = CancellationToken::new();
+        session.execute(&pool, &capacity, "SELECT 1", 0, 1, &cancel, None).await?;
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        let outcome = session.finish(true).await;
+        assert!(failed.load(Ordering::SeqCst), "expected SET search_path after COMMIT");
+        let next = pool.execute("SELECT 1", 1, &cancel).await?;
+        assert_eq!(next.rows, [[Some("1".into())]]);
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+        assert_eq!(outcome?, DbTransactionOutcome::Committed);
+        Ok(())
+    }
+
     /// After a first page is left unread, the ordinary pool must not hand that connection
     /// to the next borrower (leftover rows or a protocol error from the previous stream).
     #[tokio::test]
     async fn undrained_first_page_is_not_reused_by_the_ordinary_pool() {
-        let (pool, opened, port) = postgres_page_pool().await;
+        let (pool, opened, port) = postgres_page_pool(None).await;
         let cancel = CancellationToken::new();
         let first = pool.execute_from("SELECT 'undrained_page'", 0, 1, &cancel).await.expect("first page");
         assert_eq!(first.rows, vec![vec![Some("keep".into())]]);

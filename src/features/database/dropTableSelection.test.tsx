@@ -439,7 +439,7 @@ describe("dropObjects and DropDialog batch execution", () => {
   });
 
   it("does not report dropped tables or poison retries on PostgreSQL manual-commit failure", async () => {
-    const rollback = vi.spyOn(commands, "dbFinishTransaction").mockResolvedValue({ status: "ok", data: null });
+    const rollback = vi.spyOn(commands, "dbFinishTransaction").mockResolvedValue({ status: "ok", data: "rolledBack" });
     vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => ({
       status: "ok",
       data: [

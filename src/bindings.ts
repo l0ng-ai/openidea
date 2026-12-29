@@ -882,8 +882,8 @@ export const commands = {
 	 *  window exports through its local fs commands instead.
 	 */
 	dbExportFile: (path: string, text: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_export_file", { path, text })),
-	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
-	dbFinishTransaction: (id: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
+	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<DbTransactionOutcome, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
+	dbFinishTransaction: (id: string, commit: boolean) => typedError<DbTransactionOutcome, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
 	dbHistory: (id: string) => typedError<DbHistoryEntry[], IdeError>(__TAURI_INVOKE("db_history", { id })),
 	dbImportGlobalSources: (sources: DataSource_Deserialize[]) => typedError<number, IdeError>(__TAURI_INVOKE("db_import_global_sources", { sources })),
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
@@ -11377,6 +11377,8 @@ export type DbToolLine = {
 	stderr: boolean,
 	text: string,
 };
+
+export type DbTransactionOutcome = "committed" | "rolledBack" | "noTransaction";
 
 export type DbTriggerInfo = {
 	name: string,

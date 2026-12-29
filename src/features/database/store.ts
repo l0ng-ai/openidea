@@ -3923,23 +3923,38 @@ export async function finishTransaction(id: string, commit: boolean, path?: stri
   const driver = sourceById(id)?.driver;
   if (driver === "clickhouse" || driver === "jdbc") return false;
   const current = databaseRequest(id);
+  const reportError = (body: string) => {
+    log("error", `[${targetLabel(id)}] ${body}`, undefined, path);
+    notifications().notify({ level: "error", title: commit ? "Cannot commit" : "Cannot roll back", body });
+  };
   try {
     if (driver === "postgres" && path && consoleHasPending(useDatabase.getState(), id, path)) {
       await ensureConsoleManual(openConsoleScope(id, path), current);
     }
-    await call(
+    const outcome = await call(
       driver === "postgres" && path
         ? commands.dbFinishConsoleTransaction(id, path, commit)
         : commands.dbFinishTransaction(id, commit),
     );
     if (!current()) return false;
+    // Older servers return null on success, so only explicit non-commit outcomes stop the caller.
+    if (commit && (outcome === "rolledBack" || outcome === "noTransaction")) {
+      reportError(
+        outcome === "rolledBack"
+          ? tx(
+              "The transaction was aborted by an earlier error and has been rolled back. Changes made in it were not saved.",
+            )
+          : tx("There is no open transaction. Check whether your changes were saved."),
+      );
+      setPending(id, false, path);
+      return false;
+    }
     log("statement", commit ? "commit" : "rollback", `${promptOf(id)}>`, path);
     log("result", commit ? "Transaction committed" : "Transaction rolled back", undefined, path);
     setPending(id, false, path);
     return true;
   } catch (e) {
-    log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
-    notifications().notify({ level: "error", title: commit ? "Cannot commit" : "Cannot roll back", body: message(e) });
+    reportError(message(e));
     return false;
   }
 }
