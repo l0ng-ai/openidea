@@ -3,7 +3,7 @@
  * Google, NumPy and Epytext) and Sphinx roles for Quick Documentation.
  */
 import type { MarkedExtension, Tokens } from "marked";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
 import { externalDocsMappings } from "@/platform/externalDocsSettings";
 import { mathPlaceholder } from "./markdownMath";
 import { resolvePythonExternalDoc } from "./semantic/python/externalDocs";
@@ -1076,11 +1076,23 @@ function transformLines(lines: readonly string[], depth: number): string[] | nul
   return trimBlankLines(out);
 }
 
+const PREPROCESSED_LIMIT = 64;
+// Headings go through `tx()`, so the key includes the locale to stay correct after a locale switch.
+const preprocessed = new Map<string, string>();
+
 export function preprocessPythonDocstring(markdown: string): string {
-  if (detectPythonDocstringFormat(markdown) === "plain") return markdown;
-  const eol = markdown.includes("\r\n") ? "\r\n" : markdown.includes("\r") ? "\r" : "\n";
-  const transformed = transformLines(markdown.split(/\r\n?|\n/), 0);
-  return transformed ? transformed.join(eol) : markdown;
+  const key = `${useI18n.getState().locale}\u0000${markdown}`;
+  const cached = preprocessed.get(key);
+  if (cached !== undefined) return cached;
+  let result = markdown;
+  if (detectPythonDocstringFormat(markdown) !== "plain") {
+    const eol = markdown.includes("\r\n") ? "\r\n" : markdown.includes("\r") ? "\r" : "\n";
+    const transformed = transformLines(markdown.split(/\r\n?|\n/), 0);
+    if (transformed) result = transformed.join(eol);
+  }
+  if (preprocessed.size >= PREPROCESSED_LIMIT) preprocessed.clear();
+  preprocessed.set(key, result);
+  return result;
 }
 
 /* -------------------------------------------------------------------------- */
