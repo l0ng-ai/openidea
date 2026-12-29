@@ -1015,8 +1015,8 @@ async function runSyncTool(
   const syncRun = tool === "gradle" ? startSyncRun(useProject.getState().project?.name ?? TITLES[tool]) : null;
   let syncError: string | null = null;
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
-  const channel = new Channel<SyncProgress>();
-  channel.onmessage = (p) => {
+  let syncing: Channel<SyncProgress> | undefined;
+  const onProgress = (p: SyncProgress, channel: Channel<SyncProgress>) => {
     if (useBuild.getState().syncing[tool]?.request !== request) return;
     if (syncRun !== null) applySyncProgress(syncRun, p);
     // A build's start or end alone: nothing for the progress line.
@@ -1025,6 +1025,8 @@ async function runSyncTool(
       appendSyncLog(tool, p.line);
       return;
     }
+    // A large message can arrive after the next member's sync started.
+    if (channel !== syncing) return;
     setSync({ request, message: p.message, fraction: p.fraction });
     upsertTask({ id: taskId, title: TITLES[tool], message: p.message, fraction: p.fraction, done: false, cancel });
   };
@@ -1074,6 +1076,10 @@ async function runSyncTool(
           : [];
       // Only the last model is kept: the members before it skip building theirs.
       const skipModel = replies >= 0 && i < replies;
+      // A channel ends with the command it was given to: each member's sync needs its own.
+      const channel = new Channel<SyncProgress>();
+      syncing = channel;
+      channel.onmessage = (p) => onProgress(p, channel);
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
       const reply = await call(
         commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel, changedOnly),

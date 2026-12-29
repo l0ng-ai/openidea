@@ -21,7 +21,7 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { mergeConflictSession, type MergeConflictSession } from "./mergeCompletion";
 import { mergeInput } from "./mergeKind";
 import { baseName, dirName, effectiveKind, relTo, stashLabel, stripSlash } from "./model";
-import { controlLabel, controlOperation, inProgress, operationTitle } from "./operations";
+import { concludeMerge, controlLabel, controlOperation, inProgress, operationTitle } from "./operations";
 import { runOp, saveAll } from "./ops";
 import { executeAction } from "@/platform/actions";
 import {
@@ -343,8 +343,8 @@ function ConflictsDialog({
   const conclude = session
     ? { label: "Accept and Finish", disabled: !!files.length || !mergeRoot || busy, run: () => void session.finish() }
     : op && !pending
-      ? op === "merge" && !repositories
-        ? { label: "Commit…", disabled: false, run: () => void executeAction("vcs.commit") }
+      ? op === "merge" && !repositories && repo
+        ? { disabled: false, ...concludeMerge(repo) }
         : {
             label: controlLabel(op, "continue"),
             disabled: !!repositories && busy,

@@ -211,7 +211,7 @@ export const enhancedRedefinitionField: RunConfigTypeField = {
   key: "enhancedClassRedefinition",
   label: "Enhanced class redefinition",
   control: "checkbox",
-  hint: "When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields",
+  hint: "When debugging on JetBrains Runtime 17 or later, Reload Changed Classes can also add or remove methods and fields. Other JDKs, Java 8 included, ignore this option",
 };
 
 /**

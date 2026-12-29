@@ -155,6 +155,7 @@ const ICONS = {
   tomcat: "openidea/runConfigurations/tomcat",
   server: "openidea/runConfigurations/tomcat",
   visualgc: "openidea/runConfigurations/visualgc",
+  "go-test": "openidea/runConfigurations/goTest",
   file: "fileTypes/text",
   "file-unknown": "fileTypes/unknown",
   "file-code": "fileTypes/anyType",

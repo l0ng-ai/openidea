@@ -9,7 +9,7 @@
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { offsetsToRange, type EditorDocContext } from "@/editor/api";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { BLOCK_TAGS } from "@/editor/core/cm/django/tokens";
@@ -31,6 +31,7 @@ import {
   inspectionProfile,
   subscribeInspectionProfile,
 } from "@/platform/inspections";
+import { templateText, templateTree } from "./templateSnapshot";
 
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
@@ -394,6 +395,7 @@ function commentProblemsFrom(tokens: readonly TemplateToken[]): BrokenCommentPro
 function comparisonWhitespaceProblemsFrom(
   text: string,
   tokens: readonly TemplateToken[],
+  tree: Tree = djangoTemplateParser.parse(text),
 ): ComparisonWhitespaceProblem[] {
   const tags = tokens.filter((token): token is TagToken => token.kind === "tag" && token.name !== "");
   if (!tags.length) return [];
@@ -415,12 +417,12 @@ function comparisonWhitespaceProblemsFrom(
     }
     for (let child = node.firstChild; child; child = child.nextSibling) visit(child);
   };
-  visit(djangoTemplateParser.parse(text).topNode);
+  visit(tree.topNode);
   return problems.sort((a, b) => a.from - b.from);
 }
 
 /** All structure checks of a Django template, in source order. */
-export function analyzeTemplateSyntax(text: string): TemplateSyntaxProblems {
+export function analyzeTemplateSyntax(text: string, tree?: Tree): TemplateSyntaxProblems {
   const tokens = scanTemplate(text);
   return {
     closeTags: closeTagProblemsFrom(tokens),
@@ -428,7 +430,7 @@ export function analyzeTemplateSyntax(text: string): TemplateSyntaxProblems {
     duplicatedBlocks: duplicatedBlockProblemsFrom(tokens),
     endBlockNames: endBlockNameProblemsFrom(tokens),
     extendsPosition: extendsPositionProblemsFrom(tokens),
-    comparisonWhitespace: comparisonWhitespaceProblemsFrom(text, tokens),
+    comparisonWhitespace: comparisonWhitespaceProblemsFrom(text, tokens, tree),
   };
 }
 
@@ -458,8 +460,8 @@ export function extendsPositionProblems(text: string): ExtendsPositionProblem[] 
 }
 
 /** Comparison operators in `{% … %}` tags of `text` without whitespace before and/or after. */
-export function comparisonWhitespaceProblems(text: string): ComparisonWhitespaceProblem[] {
-  return comparisonWhitespaceProblemsFrom(text, scanTemplate(text));
+export function comparisonWhitespaceProblems(text: string, tree?: Tree): ComparisonWhitespaceProblem[] {
+  return comparisonWhitespaceProblemsFrom(text, scanTemplate(text), tree);
 }
 
 function closeTagMessage(problem: CloseTagProblem): string {
@@ -599,7 +601,7 @@ export function templateSyntaxInspectionExtension(ctx: EditorDocContext): Extens
         (closeTag || brokenComment || duplicatedBlocks || endBlockNames || extendsPosition || comparisonWhitespace) &&
         doc.length <= MAX_LENGTH
       ) {
-        const all = analyzeTemplateSyntax(doc.toString());
+        const all = analyzeTemplateSyntax(templateText(doc), templateTree(doc));
         found = {
           closeTags: closeTag ? all.closeTags : [],
           comments: brokenComment ? all.comments : [],

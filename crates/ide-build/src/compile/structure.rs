@@ -456,9 +456,11 @@ fn artifact_steps(
             if !artifact.main_class.trim().is_empty() {
                 push_header(&mut manifest, &format!("Main-Class: {}", artifact.main_class.trim()));
             }
-            let urls: Vec<_> = libraries.iter().filter_map(|path| library_url(path)).collect();
-            if !urls.is_empty() {
-                push_header(&mut manifest, &format!("Class-Path: {}", urls.join(" ")));
+            if !artifact.extract_libraries {
+                let urls: Vec<_> = libraries.iter().filter_map(|path| library_url(path)).collect();
+                if !urls.is_empty() {
+                    push_header(&mut manifest, &format!("Class-Path: {}", urls.join(" ")));
+                }
             }
             steps.push(BuildStep::action(
                 Action::Layout {
@@ -468,13 +470,14 @@ fn artifact_steps(
                 },
                 root,
             ));
-            // The jar's Class-Path names the libraries next to it.
+            // Copy mode places libraries beside the JAR; extract mode clears any previously copied ones.
+            let copied_entries = if artifact.extract_libraries {
+                Vec::new()
+            } else {
+                libraries.iter().map(|l| (l.clone(), file_of(l))).collect()
+            };
             steps.push(BuildStep::action(
-                Action::Layout {
-                    into: out.clone(),
-                    entries: libraries.iter().map(|l| (l.clone(), file_of(l))).collect(),
-                    record: Some(record),
-                },
+                Action::Layout { into: out.clone(), entries: copied_entries, record: Some(record) },
                 root,
             ));
             steps.push(BuildStep::action(
@@ -482,6 +485,7 @@ fn artifact_steps(
                     from: staging,
                     to: artifact_file(root, artifact),
                     manifest: Some(manifest),
+                    extract: if artifact.extract_libraries { libraries } else { Vec::new() },
                     stamp: Some(archive_stamp),
                 },
                 root,
@@ -508,7 +512,13 @@ fn artifact_steps(
                 .or_else(|| (kind != ArtifactKind::WarExploded).then(|| artifact_file(root, artifact)));
             if let Some(to) = archive {
                 steps.push(BuildStep::action(
-                    Action::Archive { from: exploded, to, manifest: None, stamp: Some(archive_stamp) },
+                    Action::Archive {
+                        from: exploded,
+                        to,
+                        manifest: None,
+                        extract: Vec::new(),
+                        stamp: Some(archive_stamp),
+                    },
                     root,
                 ));
             }
@@ -577,8 +587,9 @@ pub(crate) enum Action {
     /// is the IDE's own folder and is laid out afresh; with it, `into` is a folder the user chose
     /// and only the files the previous layout recorded there are removed, never anything else.
     Layout { into: PathBuf, entries: Vec<(PathBuf, PathBuf)>, record: Option<PathBuf> },
-    /// Zips the folder `from` into the archive `to`, with this manifest first.
-    Archive { from: PathBuf, to: PathBuf, manifest: Option<String>, stamp: Option<PathBuf> },
+    /// Zips the folder `from` into the archive `to`, with this manifest first. Any JARs or class
+    /// folders in `extract` are unpacked into the archive after `from` (`from` wins on duplicates).
+    Archive { from: PathBuf, to: PathBuf, manifest: Option<String>, extract: Vec<PathBuf>, stamp: Option<PathBuf> },
 }
 
 impl Action {
@@ -656,9 +667,9 @@ impl Action {
                     Ok(format!("{copied} file(s) updated, {removed} removed"))
                 }
             }
-            Action::Archive { from, to, manifest, stamp } => {
+            Action::Archive { from, to, manifest, extract, stamp } => {
                 if let Some(stamp_path) = stamp {
-                    let fp = archive_fingerprint(from, to, manifest.as_deref(), cancel)?;
+                    let fp = archive_fingerprint(from, to, manifest.as_deref(), extract, cancel)?;
                     if let Ok(saved) = fs::read_to_string(stamp_path)
                         && let Some(expected) = saved.strip_prefix(&fp).and_then(|s| s.strip_prefix('\n'))
                         && fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_file())
@@ -666,7 +677,7 @@ impl Action {
                     {
                         return Ok(format!("{} is up to date", to.display()));
                     }
-                    archive(from, to, manifest.as_deref(), cancel)?;
+                    archive(from, to, manifest.as_deref(), extract, cancel)?;
                     if let Some(parent) = stamp_path.parent() {
                         fs::create_dir_all(parent)
                             .map_err(|e| IdeError::internal(format!("cannot create {} ({e})", parent.display())))?;
@@ -674,7 +685,7 @@ impl Action {
                     fs::write(stamp_path, format!("{fp}\n{}", file_digest(to)?))
                         .map_err(|e| IdeError::internal(format!("cannot write {} ({e})", stamp_path.display())))?;
                 } else {
-                    archive(from, to, manifest.as_deref(), cancel)?;
+                    archive(from, to, manifest.as_deref(), extract, cancel)?;
                 }
                 Ok(format!("Wrote {}", to.display()))
             }
@@ -819,6 +830,7 @@ fn archive_fingerprint(
     from: &Path,
     to: &Path,
     manifest: Option<&str>,
+    extract: &[PathBuf],
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
     let mut entries = Vec::new();
@@ -845,13 +857,111 @@ fn archive_fingerprint(
         }
     }
     entries.sort();
-    let payload = serde_json::to_vec(&(to.to_string_lossy(), manifest, entries))
+    // Preserve library order in the fingerprint: duplicate entries follow classpath (first-wins) order.
+    let mut extracted = Vec::new();
+    for lib in extract {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if lib.is_file() {
+            extracted.push((lib.to_string_lossy().into_owned(), vec![(String::new(), Some(file_digest(lib)?))]));
+        } else if lib.is_dir() {
+            let mut dir_entries = Vec::new();
+            let mut dir_stack = vec![lib.clone()];
+            while let Some(dir) = dir_stack.pop() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                let Ok(read) = fs::read_dir(&dir) else { continue };
+                for e in read.flatten() {
+                    let path = e.path();
+                    let name = path.strip_prefix(lib).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                    match e.file_type() {
+                        Ok(t) if t.is_dir() => {
+                            dir_entries.push((name, None));
+                            dir_stack.push(path);
+                        }
+                        Ok(t) if t.is_file() => dir_entries.push((name, Some(file_digest(&path)?))),
+                        _ => {}
+                    }
+                }
+            }
+            dir_entries.sort();
+            extracted.push((lib.to_string_lossy().into_owned(), dir_entries));
+        }
+    }
+    let payload = serde_json::to_vec(&(to.to_string_lossy(), manifest, entries, extracted))
         .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(blake3::hash(&payload).to_hex().to_string())
 }
 
-fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &CancellationToken) -> IdeResult<()> {
-    use std::io::Write;
+/// Top-level `META-INF/` entries from dependency JARs that must not be copied into a fat JAR:
+/// manifests, JAR indexes, and cryptographic signature files (which break `java -jar` verification).
+fn skip_extracted_entry(name: &str) -> bool {
+    let Some(rest) = name.get(..9).filter(|prefix| prefix.eq_ignore_ascii_case("META-INF/")).map(|_| &name[9..]) else {
+        return false;
+    };
+    if rest.contains('/') {
+        return false;
+    }
+    let upper = rest.to_ascii_uppercase();
+    upper == "MANIFEST.MF"
+        || upper == "INDEX.LIST"
+        || upper.starts_with("SIG-")
+        || upper.ends_with(".SF")
+        || upper.ends_with(".DSA")
+        || upper.ends_with(".RSA")
+        || upper.ends_with(".EC")
+}
+
+/// Direct `META-INF/services/<interface>` provider files, merged across extracted libraries.
+fn is_service_entry(name: &str) -> bool {
+    const PREFIX: &str = "META-INF/services/";
+    name.starts_with(PREFIX) && name.len() > PREFIX.len() && !name[PREFIX.len()..].contains('/')
+}
+
+fn append_service(services: &mut BTreeMap<String, Vec<u8>>, name: String, bytes: &[u8]) {
+    let buf = services.entry(name).or_default();
+    if !buf.is_empty() && !buf.ends_with(b"\n") {
+        buf.push(b'\n');
+    }
+    buf.extend_from_slice(bytes);
+}
+
+fn ensure_parent_dirs<W: std::io::Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    options: zip::write::SimpleFileOptions,
+    name: &str,
+    seen_dirs: &mut std::collections::HashSet<String>,
+    seen_files: &std::collections::HashSet<String>,
+    err: &dyn Fn(&dyn std::fmt::Display) -> IdeError,
+) -> IdeResult<()> {
+    let mut prefix = String::new();
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() || part.is_empty() {
+            break;
+        }
+        prefix.push_str(part);
+        if !seen_files.contains(&prefix) {
+            let dir = format!("{prefix}/");
+            if seen_dirs.insert(dir.clone()) {
+                zip.add_directory(dir, options).map_err(|e| err(&e))?;
+            }
+        }
+        prefix.push('/');
+    }
+    Ok(())
+}
+
+fn archive(
+    from: &Path,
+    to: &Path,
+    manifest: Option<&str>,
+    extract: &[PathBuf],
+    cancel: &CancellationToken,
+) -> IdeResult<()> {
+    use std::io::{Read, Write};
     let err = |e: &dyn std::fmt::Display| IdeError::internal(format!("cannot write {} ({e})", to.display()));
     let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| err(&e))?;
@@ -866,7 +976,13 @@ fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &Cancellation
     let mut file = temp.tempfile_in(parent).map_err(|e| err(&e))?;
     let mut zip = zip::ZipWriter::new(file.as_file_mut());
     let options = zip::write::SimpleFileOptions::default();
+    let mut seen_dirs = std::collections::HashSet::new();
+    let mut seen_files = std::collections::HashSet::new();
+    let merge_services = !extract.is_empty();
+    let mut services: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     if let Some(manifest) = manifest {
+        seen_dirs.insert("META-INF/".to_owned());
+        seen_files.insert("META-INF/MANIFEST.MF".to_owned());
         zip.add_directory("META-INF/", options).map_err(|e| err(&e))?;
         zip.start_file("META-INF/MANIFEST.MF", options).map_err(|e| err(&e))?;
         zip.write_all(manifest.as_bytes()).map_err(|e| err(&e))?;
@@ -887,19 +1003,121 @@ fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &Cancellation
             }
             match e.file_type() {
                 Ok(t) if t.is_dir() => {
-                    if !(manifest.is_some() && name == "META-INF") {
-                        zip.add_directory(format!("{name}/"), options).map_err(|e| err(&e))?;
+                    let dir_name = format!("{name}/");
+                    if seen_dirs.insert(dir_name.clone()) {
+                        zip.add_directory(dir_name, options).map_err(|e| err(&e))?;
                     }
                     stack.push(path);
                 }
                 Ok(t) if t.is_file() => {
-                    zip.start_file(name, options).map_err(|e| err(&e))?;
-                    let mut file = fs::File::open(&path).map_err(|e| err(&e))?;
-                    std::io::copy(&mut file, &mut zip).map_err(|e| err(&e))?;
+                    if merge_services && is_service_entry(&name) {
+                        let bytes = fs::read(&path).map_err(|e| err(&e))?;
+                        append_service(&mut services, name, &bytes);
+                    } else if seen_files.insert(name.clone()) {
+                        zip.start_file(name, options).map_err(|e| err(&e))?;
+                        let mut file = fs::File::open(&path).map_err(|e| err(&e))?;
+                        std::io::copy(&mut file, &mut zip).map_err(|e| err(&e))?;
+                    }
                 }
                 _ => {}
             }
         }
+    }
+    // Extract libraries after module classes so project classes win on duplicates, and earlier
+    // libraries win over later ones (matching classpath order).
+    for lib in extract {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if lib.is_dir() {
+            let mut dir_stack = vec![lib.clone()];
+            while let Some(dir) = dir_stack.pop() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                let Ok(entries) = fs::read_dir(&dir) else { continue };
+                let mut entries: Vec<_> = entries.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for e in entries {
+                    let path = e.path();
+                    let name = path.strip_prefix(lib).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                    match e.file_type() {
+                        Ok(t) if t.is_dir() => {
+                            if !seen_files.contains(&name) {
+                                let dir_name = format!("{name}/");
+                                if seen_dirs.insert(dir_name.clone()) {
+                                    zip.add_directory(dir_name, options).map_err(|e| err(&e))?;
+                                }
+                            }
+                            dir_stack.push(path);
+                        }
+                        Ok(t) if t.is_file() => {
+                            if skip_extracted_entry(&name) {
+                                continue;
+                            }
+                            if is_service_entry(&name) {
+                                let bytes = fs::read(&path).map_err(|e| err(&e))?;
+                                append_service(&mut services, name, &bytes);
+                            } else if seen_files.insert(name.clone()) {
+                                ensure_parent_dirs(&mut zip, options, &name, &mut seen_dirs, &seen_files, &err)?;
+                                zip.start_file(name, options).map_err(|e| err(&e))?;
+                                let mut src = fs::File::open(&path).map_err(|e| err(&e))?;
+                                std::io::copy(&mut src, &mut zip).map_err(|e| err(&e))?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if lib.is_file() {
+            let read_err = |e: &dyn std::fmt::Display| {
+                IdeError::internal(format!("cannot read library archive {} ({e})", lib.display()))
+            };
+            let lib_file = fs::File::open(lib).map_err(|e| read_err(&e))?;
+            let mut archive = zip::ZipArchive::new(lib_file).map_err(|e| read_err(&e))?;
+            for i in 0..archive.len() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                let mut entry = archive.by_index(i).map_err(|e| read_err(&e))?;
+                // Skip symlinks and unsafe paths (`..`, absolute, drive prefixes).
+                if entry.unix_mode().is_some_and(|m| (m & 0o170000) == 0o120000) {
+                    continue;
+                }
+                let Some(rel) = entry.enclosed_name() else { continue };
+                let name = rel.to_string_lossy().replace('\\', "/");
+                if name.is_empty() {
+                    continue;
+                }
+                if entry.is_dir() {
+                    let trimmed = name.trim_end_matches('/');
+                    if !trimmed.is_empty() && !seen_files.contains(trimmed) {
+                        let dir_name = format!("{trimmed}/");
+                        if seen_dirs.insert(dir_name.clone()) {
+                            zip.add_directory(dir_name, options).map_err(|e| err(&e))?;
+                        }
+                    }
+                    continue;
+                }
+                if skip_extracted_entry(&name) {
+                    continue;
+                }
+                if is_service_entry(&name) {
+                    let mut bytes = Vec::new();
+                    entry.read_to_end(&mut bytes).map_err(|e| read_err(&e))?;
+                    append_service(&mut services, name, &bytes);
+                } else if seen_files.insert(name.clone()) {
+                    ensure_parent_dirs(&mut zip, options, &name, &mut seen_dirs, &seen_files, &err)?;
+                    zip.start_file(name, options).map_err(|e| err(&e))?;
+                    std::io::copy(&mut entry, &mut zip).map_err(|e| err(&e))?;
+                }
+            }
+        }
+    }
+    for (name, bytes) in services {
+        ensure_parent_dirs(&mut zip, options, &name, &mut seen_dirs, &seen_files, &err)?;
+        zip.start_file(name, options).map_err(|e| err(&e))?;
+        zip.write_all(&bytes).map_err(|e| err(&e))?;
     }
     zip.finish().map_err(|e| err(&e))?;
     if cancel.is_cancelled() {
@@ -1385,6 +1603,7 @@ mod tests {
             from: staged.parent().unwrap().to_path_buf(),
             to: output.clone(),
             manifest: None,
+            extract: Vec::new(),
             stamp: Some(tmp.path().join("archive.stamp")),
         };
         let archived = || {
@@ -1983,6 +2202,7 @@ mod tests {
                 output_directory: "out/artifacts/app_war_exploded".into(),
                 main_class: String::new(),
                 include_libraries: vec!["web-libs".into()],
+                extract_libraries: false,
             }],
             ..Default::default()
         };
@@ -2408,5 +2628,288 @@ mod tests {
         );
         let war_evs3 = run_war(1);
         assert!(output_texts(&war_evs3).iter().any(|t| t.starts_with("Wrote ")), "{:?}", output_texts(&war_evs3));
+    }
+
+    fn write_jar_entries(path: &Path, items: &[(&str, &[u8])]) {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let file = fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, data) in items {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn read_zip_entry(path: &Path, name: &str) -> String {
+        let mut zip = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        let mut out = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn jar_artifact_extract_mode_packs_libraries_merges_services_and_strips_signatures() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let classes = root.join("out/production/app");
+        write(&classes.join("com/app/Main.class"), "main-class-bytes");
+        write(&classes.join("shared/Config.properties"), "from=project");
+        write(&classes.join("META-INF/services/com.example.Spi"), "com.app.LocalSpi");
+
+        write_jar_entries(
+            &root.join("lib/first.jar"),
+            &[
+                ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nMain-Class: wrong.Main\r\n"),
+                ("META-INF/INDEX.LIST", b"JarIndex-Version: 1.0\n"),
+                ("META-INF/SIGNED.SF", b"sig"),
+                ("META-INF/SIGNED.RSA", b"rsa"),
+                ("META-INF/SIGNED.DSA", b"dsa"),
+                ("META-INF/SIGNED.EC", b"ec"),
+                ("META-INF/SIG-CUSTOM", b"sig-custom"),
+                ("META-INF/LICENSE", b"first-license"),
+                ("META-INF/services/com.example.Spi", b"com.first.SpiImpl\n"),
+                ("META-INF/services/java.sql.Driver", b"com.first.Driver"),
+                ("org/first/LibA.class", b"lib-a"),
+                ("shared/Config.properties", b"from=first"),
+                ("dup/Same.txt", b"from=first"),
+            ],
+        );
+        write_jar_entries(
+            &root.join("lib/second.jar"),
+            &[
+                ("META-INF/license/NOTICE.txt", b"second-notice"),
+                ("META-INF/services/java.sql.Driver", b"com.second.Driver\n"),
+                ("org/second/LibB.class", b"lib-b"),
+                ("dup/Same.txt", b"from=second"),
+            ],
+        );
+        write(&root.join("extra-classes/org/dir/DirLib.class"), "dir-lib");
+        write(&root.join("extra-classes/META-INF/CERT.SF"), "dir-sig");
+
+        let artifact = ArtifactConfig {
+            name: "app:jar".into(),
+            kind: ArtifactKind::Jar,
+            module: ".".into(),
+            output_directory: "out/artifacts/app_jar".into(),
+            main_class: "com.app.Main".into(),
+            include_libraries: vec!["first".into(), "second".into(), "dir-lib".into()],
+            extract_libraries: true,
+        };
+        let ps = ProjectStructureSettings {
+            libraries: vec![
+                ProjectLibrary { name: "first".into(), classes: vec!["lib/first.jar".into()], ..Default::default() },
+                ProjectLibrary { name: "second".into(), classes: vec!["lib/second.jar".into()], ..Default::default() },
+                ProjectLibrary { name: "dir-lib".into(), classes: vec!["extra-classes".into()], ..Default::default() },
+            ],
+            artifacts: vec![artifact.clone()],
+            ..Default::default()
+        };
+        let cache = tmp.path().join("cache");
+        let build = || {
+            let steps = artifact_steps(&root, &ps, &artifact, &classes, None, &cache);
+            let cancel = CancellationToken::new();
+            let mut outputs = Vec::new();
+            for step in &steps {
+                let Some((action, _)) = &step.action else { continue };
+                outputs.push(action.run(&cancel).unwrap());
+            }
+            outputs
+        };
+
+        let out1 = build();
+        assert!(out1.iter().any(|o| o.starts_with("Wrote ")), "{out1:?}");
+
+        let jar_dir = root.join("out/artifacts/app_jar");
+        let jar_path = jar_dir.join("app.jar");
+        assert!(jar_path.is_file());
+        // No library JARs copied next to the fat JAR.
+        assert!(!jar_dir.join("first.jar").exists());
+        assert!(!jar_dir.join("second.jar").exists());
+        assert!(!jar_dir.join("extra-classes").exists());
+
+        let manifest = read_zip_entry(&jar_path, "META-INF/MANIFEST.MF");
+        assert!(manifest.contains("Main-Class: com.app.Main\r\n"), "{manifest}");
+        assert!(!manifest.contains("Class-Path:"), "{manifest}");
+
+        let names = entries(&jar_path);
+        assert_eq!(names[..2], ["META-INF/".to_owned(), "META-INF/MANIFEST.MF".to_owned()]);
+        for expected in [
+            "com/app/Main.class",
+            "org/first/LibA.class",
+            "org/second/LibB.class",
+            "org/dir/DirLib.class",
+            "META-INF/LICENSE",
+            "META-INF/license/NOTICE.txt",
+            "META-INF/services/com.example.Spi",
+            "META-INF/services/java.sql.Driver",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "{expected} missing from {names:?}");
+        }
+        for stripped in [
+            "META-INF/INDEX.LIST",
+            "META-INF/SIGNED.SF",
+            "META-INF/SIGNED.RSA",
+            "META-INF/SIGNED.DSA",
+            "META-INF/SIGNED.EC",
+            "META-INF/SIG-CUSTOM",
+            "META-INF/CERT.SF",
+        ] {
+            assert!(!names.iter().any(|n| n == stripped), "{stripped} should be stripped from {names:?}");
+        }
+
+        // Project classes win over libraries; earlier library wins over later library.
+        assert_eq!(read_zip_entry(&jar_path, "shared/Config.properties"), "from=project");
+        assert_eq!(read_zip_entry(&jar_path, "dup/Same.txt"), "from=first");
+        // ServiceLoader files are merged in classpath order.
+        assert_eq!(
+            read_zip_entry(&jar_path, "META-INF/services/com.example.Spi"),
+            "com.app.LocalSpi\ncom.first.SpiImpl\n"
+        );
+        assert_eq!(
+            read_zip_entry(&jar_path, "META-INF/services/java.sql.Driver"),
+            "com.first.Driver\ncom.second.Driver\n"
+        );
+
+        // Unchanged second build is up to date.
+        let out2 = build();
+        assert!(out2.iter().any(|o| o.ends_with(" is up to date")), "{out2:?}");
+
+        // Updating a library JAR invalidates the archive fingerprint and repacks.
+        write_jar_entries(&root.join("lib/second.jar"), &[("org/second/LibB.class", b"lib-b-v2")]);
+        let out3 = build();
+        assert!(out3.iter().any(|o| o.starts_with("Wrote ")), "{out3:?}");
+        assert_eq!(read_zip_entry(&jar_path, "org/second/LibB.class"), "lib-b-v2");
+    }
+
+    #[test]
+    fn jar_artifact_switching_from_copy_to_extract_cleans_previously_copied_libraries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let classes = root.join("out/production/app");
+        write(&classes.join("Main.class"), "main");
+        write_jar_entries(&root.join("lib/extra.jar"), &[("dep/Util.class", b"util")]);
+        let jar_dir = root.join("out/artifacts/app_jar");
+        write(&jar_dir.join("README.txt"), "keep-me");
+
+        let mut artifact = ArtifactConfig {
+            name: "app".into(),
+            kind: ArtifactKind::Jar,
+            module: ".".into(),
+            output_directory: "out/artifacts/app_jar".into(),
+            main_class: "Main".into(),
+            include_libraries: vec!["deps".into()],
+            extract_libraries: false,
+        };
+        let ps = ProjectStructureSettings {
+            libraries: vec![ProjectLibrary {
+                name: "deps".into(),
+                classes: vec!["lib/extra.jar".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cache = tmp.path().join("cache");
+        let run = |a: &ArtifactConfig| {
+            let plan = BuildPlan {
+                system: BuildSystem::Javac,
+                title: String::new(),
+                steps: artifact_steps(&root, &ps, a, &classes, None, &cache),
+            };
+            run_plan(&plan);
+        };
+
+        // Copy mode places extra.jar beside app.jar with Class-Path in manifest.
+        run(&artifact);
+        assert!(jar_dir.join("extra.jar").is_file());
+        assert!(read_zip_entry(&jar_dir.join("app.jar"), "META-INF/MANIFEST.MF").contains("Class-Path: extra.jar"));
+
+        // Switching to extract mode removes the previously copied extra.jar, preserves README.txt,
+        // extracts dep/Util.class into app.jar, and omits Class-Path.
+        artifact.extract_libraries = true;
+        run(&artifact);
+        assert!(!jar_dir.join("extra.jar").exists());
+        assert_eq!(fs::read_to_string(jar_dir.join("README.txt")).unwrap(), "keep-me");
+        assert_eq!(read_zip_entry(&jar_dir.join("app.jar"), "dep/Util.class"), "util");
+        assert!(!read_zip_entry(&jar_dir.join("app.jar"), "META-INF/MANIFEST.MF").contains("Class-Path:"));
+    }
+
+    #[test]
+    fn jar_artifact_extract_mode_runs_standalone_with_java_dash_jar() {
+        let Some(jdk) = test_jdk() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Build a small dependency library JAR (with dummy signature files that would break java -jar if kept).
+        let lib_src = tmp.path().join("libsrc/dep/Greeter.java");
+        let lib_classes = tmp.path().join("libout");
+        write(
+            &lib_src,
+            "package dep;\npublic class Greeter { public static String hello() { return \"hello from fat jar\"; } }\n",
+        );
+        fs::create_dir_all(&lib_classes).unwrap();
+        let javac = jdk.home.join("bin").join(if cfg!(windows) { "javac.exe" } else { "javac" });
+        let status = std::process::Command::new(&javac)
+            .args(["-d", lib_classes.to_str().unwrap(), lib_src.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let root = tmp.path().join("app");
+        let lib_jar = root.join("lib/greeter.jar");
+        let greeter_bytes = fs::read(lib_classes.join("dep/Greeter.class")).unwrap();
+        write_jar_entries(
+            &lib_jar,
+            &[
+                ("dep/Greeter.class", &greeter_bytes),
+                ("META-INF/TEST.SF", b"Signature-Version: 1.0\r\n"),
+                ("META-INF/TEST.RSA", b"fake-signature"),
+            ],
+        );
+
+        // 2. Build a plain Java project with an extract-mode JAR artifact.
+        write(
+            &root.join("src/Main.java"),
+            "public class Main { public static void main(String[] args) { System.out.println(dep.Greeter.hello()); } }\n",
+        );
+        let ps = ProjectStructureSettings {
+            source_roots: vec!["src".into()],
+            libraries: vec![ProjectLibrary { name: "lib".into(), classes: vec!["lib".into()], ..Default::default() }],
+            artifacts: vec![ArtifactConfig {
+                name: "App".into(),
+                kind: ArtifactKind::Jar,
+                module: ".".into(),
+                output_directory: "out/artifacts/App_jar".into(),
+                main_class: "Main".into(),
+                include_libraries: vec!["lib".into()],
+                extract_libraries: true,
+            }],
+            ..Default::default()
+        };
+        let roots = StructureRoots { sources: vec![root.join("src")], ..Default::default() };
+        let cache = tmp.path().join("cache");
+        let plan = structure_plan(&root, &ps, &roots, Some(&jdk), "", BuildKind::Artifacts, &cache).unwrap().unwrap();
+        run_plan(&plan);
+
+        // 3. Copy ONLY the produced JAR to a clean directory and run `java -jar`.
+        let built_jar = root.join("out/artifacts/App_jar/App.jar");
+        assert!(built_jar.is_file());
+        let isolated = tmp.path().join("isolated");
+        fs::create_dir_all(&isolated).unwrap();
+        let standalone = isolated.join("App.jar");
+        fs::copy(&built_jar, &standalone).unwrap();
+
+        let java = jdk.home.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" });
+        let out = std::process::Command::new(&java).args(["-jar", standalone.to_str().unwrap()]).output().unwrap();
+        assert!(
+            out.status.success(),
+            "java -jar failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello from fat jar");
     }
 }

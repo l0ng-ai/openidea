@@ -33,6 +33,7 @@ import { generateMavenWrapper } from "./generateWrapper";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
 import { pomModelInspectionsExtension } from "./pomModelInspections";
+import { registerPomUsages } from "./pomUsages";
 import { pomUndefinedPropertiesExtension } from "./pomUndefinedProperties";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
@@ -326,6 +327,7 @@ export function activate(): () => void {
   const scheduleLoad = () => schedule(true);
   const scheduleRecheck = () => schedule(false);
   const disposers: Array<() => void> = [
+    registerPomUsages(),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
     useRemote.subscribe((s, prev) => {
       if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });

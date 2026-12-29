@@ -225,6 +225,10 @@ struct Script {
     disassemble: Option<FakeDisassembler>,
     /// Advertise neither method breakpoints nor field watchpoints (java-analyzer, js-debug).
     no_special_breakpoints: bool,
+    /// Advertise `supportsExceptionOptions` (java-analyzer).
+    exception_options: bool,
+    /// Refuse `setExceptionBreakpoints`.
+    refuse_exception_breakpoints: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -293,6 +297,8 @@ impl Default for Script {
             read_memory: false,
             disassemble: None,
             no_special_breakpoints: false,
+            exception_options: false,
+            refuse_exception_breakpoints: false,
         }
     }
 }
@@ -395,9 +401,11 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         "supportsReadMemoryRequest": script.read_memory,
                         "supportsDisassembleRequest": script.disassemble.is_some(),
                         "supportsSteppingGranularity": script.disassemble.is_some(),
+                        "supportsExceptionOptions": script.exception_options,
                         "exceptionBreakpointFilters": [
                             {"filter": "raised", "label": "Raised"},
                             {"filter": "uncaught", "label": "Uncaught", "default": true, "description": "Uncaught exceptions"},
+                            {"filter": "caught", "label": "Caught"},
                         ],
                     })
                 );
@@ -481,6 +489,11 @@ async fn fake_adapter<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream
                         .collect();
                     ok!(msg, json!({"breakpoints": bps}));
                 }
+            }
+            "setExceptionBreakpoints" if script.refuse_exception_breakpoints => {
+                send!(
+                    json!({"type": "response", "request_seq": msg["seq"], "command": msg["command"], "success": false, "message": "no"})
+                );
             }
             "setExceptionBreakpoints" => ok!(msg, json!({})),
             "setFunctionBreakpoints" | "setDataBreakpoints" if script.late_special_breakpoints => {

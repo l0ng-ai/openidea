@@ -121,6 +121,8 @@ fn anchor_range(rel: &str, anchor: &BlockHistoryAnchor) -> String {
 fn log_args<'a>(options: &[&'a str], ranges: &'a [String], commit: &'a str) -> Vec<&'a str> {
     let mut args = cli::UTF8_LOG_OUTPUT.to_vec();
     args.extend(["log", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", FORMAT]);
+    // A pure rename must not end the selected lines' history when diff.renames is off.
+    args.push("-M");
     args.extend_from_slice(options);
     args.extend(ranges.iter().map(String::as_str));
     args.push(commit);
