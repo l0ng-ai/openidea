@@ -27,6 +27,16 @@ export function isJavaAnalyzerCachePath(path: string): boolean {
   return JAVA_ANALYZER_CACHE_RE.test(path);
 }
 
+/**
+ * Whether `path` is the source of a `java.*` class that java-analyzer extracted from the JDK. Such a
+ * file and its supertypes never change: its folder is named after the archive's path, size and
+ * modification time, and no other library may declare a `java.*` class. Stubs are rewritten in place.
+ */
+export function isExtractedJdkSource(path: string): boolean {
+  const m = JAVA_ANALYZER_CACHE_RE.exec(path);
+  return !!m && m[1]!.toLowerCase() === "src" && /^java[\\/]/.test(m[2]!);
+}
+
 /** Whether `path` sits inside java-analyzer's generated-stub cache folder. */
 export function isJavaAnalyzerStubCachePath(path: string): boolean {
   const m = JAVA_ANALYZER_CACHE_RE.exec(path);
