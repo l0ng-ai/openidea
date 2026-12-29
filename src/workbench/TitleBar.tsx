@@ -6,13 +6,7 @@ import { useTx } from "@/platform/i18n";
 import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import {
-  openingDisplayName,
-  openingDisplayPath,
-  parseRemoteLocation,
-  remoteLocation,
-  useRemote,
-} from "@/platform/remote";
+import { openingDisplayName, openingDisplayPath, remoteLocation, useRemote } from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
@@ -38,7 +32,7 @@ import {
 import { WindowControls } from "./WindowControls";
 import { captionButtons } from "./windowButtons";
 import { usePlatform } from "@/platform/platformInfo";
-import { ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
+import { badgedRemote, ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
 import { keymapItems, themeItems, themePreview, type ThemePreview, VIEW_MODE_ITEMS } from "./quickSwitch";
 import { useContributedThemes } from "@/platform/themes";
 import { currentThemeChoice, useThemeOverride } from "./theme";
@@ -81,7 +75,7 @@ export function ProjectButton() {
   const remoteTarget = useRemote((s) => s.session?.target ?? null);
   const location =
     openingPath ?? (remoteTarget && projectRoot ? remoteLocation(remoteTarget, projectRoot) : projectRoot);
-  const remote = location ? parseRemoteLocation(location) : null;
+  const remote = location ? badgedRemote(location) : null;
   const tooltip = location ? openingDisplayPath(location) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);

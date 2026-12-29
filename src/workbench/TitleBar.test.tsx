@@ -151,32 +151,35 @@ describe("project widget remote badge", () => {
       target: { kind: "devContainer", folder: "/work/app", config: "" },
       expectedTooltip: "Dev Container: /work/app — /home/coder/git/openidea_all",
     },
-  ])("shows the remote badge and tooltip for an open $target.kind project", ({ target, expectedTooltip }) => {
-    const savedProject = useProject.getState();
-    const savedRemote = useRemote.getState();
-    useProject.setState({ project: remoteProject, openingPath: null });
-    useRemote.setState({
-      session: {
-        target,
-        root: remoteProject.root,
-        host: "dev@devbox:22",
-        os: "linux",
-        commands: [],
-        idlePolicy: null,
-      },
-    });
-    try {
-      render(<TitleBar />);
-      const button = screen.getByRole("button", { name: "openidea_all" });
-      const icon = button.querySelector("[data-project-widget-icon]")!;
-      expect(icon).toHaveAttribute("data-remote-badge", "");
-      expect(icon.querySelector("svg")).not.toBeNull();
-      expect(button).toHaveAttribute("data-tooltip", expectedTooltip);
-    } finally {
-      useProject.setState(savedProject);
-      useRemote.setState(savedRemote);
-    }
-  });
+  ])(
+    "shows the tooltip for an open $target.kind project, and the remote badge unless it is on this computer",
+    ({ target, expectedTooltip }) => {
+      const savedProject = useProject.getState();
+      const savedRemote = useRemote.getState();
+      useProject.setState({ project: remoteProject, openingPath: null });
+      useRemote.setState({
+        session: {
+          target,
+          root: remoteProject.root,
+          host: "dev@devbox:22",
+          os: "linux",
+          commands: [],
+          idlePolicy: null,
+        },
+      });
+      try {
+        render(<TitleBar />);
+        const button = screen.getByRole("button", { name: "openidea_all" });
+        const icon = button.querySelector("[data-project-widget-icon]")!;
+        expect(icon.hasAttribute("data-remote-badge")).toBe(target.kind !== "wsl");
+        expect(!!icon.querySelector("svg")).toBe(target.kind !== "wsl");
+        expect(button).toHaveAttribute("data-tooltip", expectedTooltip);
+      } finally {
+        useProject.setState(savedProject);
+        useRemote.setState(savedRemote);
+      }
+    },
+  );
 
   it("omits the remote badge for a local project and when switching from remote to a local project", () => {
     const savedProject = useProject.getState();
