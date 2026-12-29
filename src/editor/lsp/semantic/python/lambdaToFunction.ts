@@ -2,7 +2,7 @@
  * PyCharm's "Convert lambda to function": `f = lambda x: x + 1` becomes `def f(x):`, and a lambda
  * anywhere else becomes a `def` above its statement, with the new name selected in both places.
  */
-import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
+import { indentUnit } from "@codemirror/language";
 import { EditorSelection, type EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
@@ -12,6 +12,7 @@ import { docOf } from "../../lsp";
 import { continuesLine, operandText } from "./conditional";
 import { wordUsed } from "./forToComprehension";
 import { hasSyntaxError } from "./invertIf";
+import { pythonSyntax } from "./syntax";
 
 /** Statements whose parts run repeatedly, conditionally or after others have bound names. */
 const STAGED = /^(?:(?:If|While|With|Match|Try)Statement|StatementGroup)$/;
@@ -19,7 +20,7 @@ const LITERAL = /^(?:Number|String|None|Boolean|Ellipsis)$/;
 
 /** The innermost lambda at `pos`, which may be at either end of it. */
 function lambdaAt(state: EditorState, pos: number): SyntaxNode | null {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   let found: SyntaxNode | null = null;
   for (const side of [1, -1] as const) {
     let node: SyntaxNode | null = tree.resolveInner(pos, side);

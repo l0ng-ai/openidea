@@ -320,3 +320,16 @@ it("F4 jumps to the source of a provider's node instead of activating it", () =>
   expect(jump.mock.calls).toEqual([["two"]]);
   expect(activate).not.toHaveBeenCalled();
 });
+
+it("renders a loading spinner instead of a static icon while a service item is loading", () => {
+  const provider = useServiceProviders.getState().providers.get("test")!;
+  const loadingRoots: ServiceTreeItem[] = [
+    { key: "boot", label: "DemoApp", icon: "run", loading: true, detail: "Starting" },
+  ];
+  useServiceProviders.setState({
+    providers: new Map([["test", { ...provider, useRoots: () => loadingRoots }]]),
+  });
+  const { tree } = setup();
+  const status = within(tree).getByRole("status", { name: "Starting" });
+  expect(status).toBeInTheDocument();
+});

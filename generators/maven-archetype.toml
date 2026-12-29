@@ -22,6 +22,7 @@ label = "Archetype:"
 type = "choice"
 remember = true
 options = [
+    { value = "", label = "Custom…" },
     { value = "org.apache.maven.archetypes:maven-archetype-quickstart:1.5", label = "maven-archetype-quickstart 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven project." },
     { value = "org.apache.maven.archetypes:maven-archetype-webapp:1.5", label = "maven-archetype-webapp 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven WAR project." },
     { value = "org.apache.maven.archetypes:maven-archetype-j2ee-simple:1.5", label = "maven-archetype-j2ee-simple 1.5 (org.apache.maven.archetypes) — An archetype that contains a simple J2EE application." },
@@ -30,7 +31,6 @@ options = [
     { value = "org.apache.maven.archetypes:maven-archetype-site-simple:1.5", label = "maven-archetype-site-simple 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven site." },
     { value = "org.apache.maven.archetypes:maven-archetype-plugin:1.5", label = "maven-archetype-plugin 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven plugin." },
     { value = "org.apache.maven.archetypes:maven-archetype-portlet:1.5", label = "maven-archetype-portlet 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample JSR-268 Portlet." },
-    { value = "", label = "Custom…" },
 ]
 default = "org.apache.maven.archetypes:maven-archetype-quickstart:1.5"
 

@@ -27,6 +27,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -318,15 +319,10 @@ export function redundantParenthesesFindings(
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: RedundantParenthesesFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      const node = ref.node;
-      if (node.name === PARENTHESIZED) visitParenthesized(node, doc, options, out);
-      else if (isParenthesizedTuple(node)) visitTuple(node, doc, options, out);
-      else if (node.name === "ArgList" && node.parent?.name === "ClassDefinition")
-        visitClassArgList(node, doc, options, out);
-    },
-  });
+  for (const node of nodesNamed(tree, PARENTHESIZED)) visitParenthesized(node, doc, options, out);
+  for (const node of nodesNamed(tree, TUPLE)) if (isParenthesizedTuple(node)) visitTuple(node, doc, options, out);
+  for (const node of nodesNamed(tree, "ArgList"))
+    if (node.parent?.name === "ClassDefinition") visitClassArgList(node, doc, options, out);
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

@@ -6082,6 +6082,7 @@ async fn forks_rollbacks_and_steering() {
     // A message sent now while the agent works joins the turn.
     mgr.prompt(&task.id, text("wait"), false).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    until(|| agent.prompts.lock().iter().any(|p| p[0]["text"] == "wait")).await;
     mgr.prompt(&task.id, text("also this"), true).await.unwrap();
     assert!(agent.calls.lock().iter().any(|c| c == "_openidea/steer \"also this\""));
     let entries = mgr.entries(&task.id, None).unwrap();
@@ -12933,6 +12934,265 @@ async fn cancelling_during_initial_checkpoint_preserves_baseline_capture_for_nex
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(!mgr.task(&task.id).unwrap().state.lock().baseline_pending);
     assert!(scans.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_turn_cancelled_during_checkpoint_succeeds_without_rewinding_agent() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let block_hook = block_next.clone();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    mgr.set_repos_hook(Arc::new(move |_| {
+        if block_hook.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        None
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "base\nturn 1\n")).await;
+
+    // Start turn 1 and stop it while `checkout_before_turn` is still running (before `session/prompt`).
+    block_next.store(true, Ordering::SeqCst);
+    mgr.prompt(&task.id, text("oops typo"), false).await.unwrap();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("turn 1 checkpoint entered");
+    mgr.cancel(&task.id, None).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    assert!(mgr.task(&task.id).unwrap().state.lock().history.unsent_turns.contains(&1));
+
+    // Persist and reload to verify `unsentTurns` survives restart.
+    let agent2 = Arc::new(FakeAgent::default());
+    mgr.shutdown();
+    let mgr2 = manager(&repo.dir, agent2.clone());
+    let _shutdown2 = ShutDown(&mgr2);
+
+    let undone = mgr2.rollback(&task.id, 1, true).await.unwrap().unwrap();
+    assert_eq!(undone.text, "oops typo");
+    assert_eq!(turn_starts(&mgr2.entries(&task.id, None).unwrap()).len(), 1);
+    assert_eq!(repo.read("a.txt"), "base\nturn 1\n");
+    assert!(
+        !agent2.calls.lock().iter().any(|c| c.starts_with("_openidea/rollback")),
+        "dropping only unsent turns must not roll back the agent's session: {:?}",
+        *agent2.calls.lock()
+    );
+    assert!(mgr2.task(&task.id).unwrap().state.lock().history.unsent_turns.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_across_an_unsent_turn_rewinds_later_turns_with_exact_agent_count() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.write("b.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let block_hook = block_next.clone();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    mgr.set_repos_hook(Arc::new(move |_| {
+        if block_hook.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        None
+    }));
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "base\nturn 1\n")).await;
+
+    // Turn 1 is cancelled before `session/prompt`, leaving `turns[1] == None`.
+    block_next.store(true, Ordering::SeqCst);
+    mgr.prompt(&task.id, text("cancelled before prompt"), false).await.unwrap();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("turn 1 checkpoint entered");
+    mgr.cancel(&task.id, None).unwrap();
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    // User edits `a.txt` between turns, then Turn 2 runs and edits `b.txt`.
+    repo.write("a.txt", "base\nturn 1\nuser edit\n");
+    one_turn(&mgr, &task.id, Some("more"), || repo.write("b.txt", "base\nturn 2\n")).await;
+
+    assert!(mgr.task(&task.id).unwrap().state.lock().history.turns[1].is_none());
+    agent.calls.lock().clear();
+
+    // Rolling back to Turn 1 rewinds Turn 2's file changes via `turns[2]`, keeps user edits to
+    // `a.txt`, and tells the agent to drop 1 turn (Turn 2), not 2.
+    let undone = mgr.rollback(&task.id, 1, true).await.unwrap().unwrap();
+    assert_eq!(undone.text, "cancelled before prompt");
+    assert_eq!(turn_starts(&mgr.entries(&task.id, None).unwrap()).len(), 1);
+    assert_eq!(repo.read("a.txt"), "base\nturn 1\nuser edit\n");
+    assert_eq!(repo.read("b.txt"), "base\n");
+    let rollbacks: Vec<_> =
+        agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback ")).cloned().collect();
+    assert_eq!(rollbacks, ["_openidea/rollback 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rolling_back_a_legacy_empty_cancelled_turn_without_unsent_turns_metadata() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.write("b.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("Hello"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    one_turn(&mgr, &task.id, None, || repo.write("a.txt", "base\nturn 1\n")).await;
+
+    // Simulate a task saved before `unsent_turns` existed: a cancelled pre-prompt turn left
+    // `turns[1] == None` and an empty turn body after its `User` entry.
+    {
+        let handle = mgr.task(&task.id).unwrap();
+        let mut s = handle.state.lock();
+        s.history.conversation.main.push(AgentEntry::User {
+            text: "legacy cancelled".into(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            sent_ms: Some(1_000.0),
+            done_ms: Some(2_000.0),
+            steered: false,
+            recovery: None,
+            retry_attempt: None,
+            turn_tokens: None,
+            turn_diffs: Vec::new(),
+            turn_summary: None,
+        });
+        s.history.turns.push(None);
+    }
+    one_turn(&mgr, &task.id, Some("more"), || repo.write("b.txt", "base\nturn 2\n")).await;
+    agent.calls.lock().clear();
+
+    let undone = mgr.rollback(&task.id, 1, true).await.unwrap().unwrap();
+    assert_eq!(undone.text, "legacy cancelled");
+    assert_eq!(repo.read("a.txt"), "base\nturn 1\n");
+    assert_eq!(repo.read("b.txt"), "base\n");
+    let rollbacks: Vec<_> =
+        agent.calls.lock().iter().filter(|c| c.starts_with("_openidea/rollback ")).cloned().collect();
+    assert_eq!(rollbacks, ["_openidea/rollback 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steering_during_pre_prompt_checkpoint_queues_instead_of_cancelling_the_turn() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(&repo.dir, agent.clone());
+    let _shutdown = ShutDown(&mgr);
+
+    let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let block_hook = block_next.clone();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    mgr.set_repos_hook(Arc::new(move |_| {
+        if block_hook.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        None
+    }));
+
+    // Turn 0 finishes and leaves `live` open with steering enabled.
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.calls.lock().clear();
+    agent.prompts.lock().clear();
+
+    // Start Turn 1 (`"again"`) and pause it inside `checkout_before_turn`.
+    block_next.store(true, Ordering::SeqCst);
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("turn 1 checkpoint entered");
+
+    // Pressing Enter in Steer mode (`now = true`) while Turn 1 is still recording its pre-turn
+    // checkpoint must queue the follow-up rather than cancelling Turn 1 and its checkpoint.
+    mgr.prompt(&task.id, text("silent"), true).await.unwrap();
+    assert_eq!(queued_texts(&mgr, &task.id), ["silent"]);
+
+    release_tx.send(()).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let prompts: Vec<_> =
+        agent.prompts.lock().iter().filter_map(|p| p[0]["text"].as_str().map(str::to_owned)).collect();
+    assert_eq!(prompts, ["again", "silent"], "both turns must reach the agent in order");
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/cancel"), "Turn 1 must not be cancelled");
+    let handle = mgr.task(&task.id).unwrap();
+    let s = handle.state.lock();
+    assert!(s.history.unsent_turns.is_empty());
+    assert!(s.history.turns.get(1).and_then(Option::as_ref).is_some(), "Turn 1 checkpoint must be recorded");
+    assert!(s.history.turns.get(2).and_then(Option::as_ref).is_some(), "Turn 2 checkpoint must be recorded");
 }
 
 #[tokio::test(flavor = "multi_thread")]

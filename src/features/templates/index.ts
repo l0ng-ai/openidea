@@ -6,7 +6,8 @@
 import { lazyWhen } from "@/ui";
 import { registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { activeEditor, registerEditorContribution } from "@/editor/api";
+import { activeEditor, isLibraryPath, registerEditorContribution } from "@/editor/api";
+import { isArchivePath } from "@/platform/paths";
 import {
   notifications,
   registerMenuGroup,
@@ -139,7 +140,8 @@ function templateForExtension(extension: string | undefined, kindId: string | un
 
 function directoryOf(arg: unknown): string | null {
   const a = (arg ?? {}) as NewFileArg;
-  return a.directory ?? defaultDirectory();
+  const dir = a.directory ?? defaultDirectory();
+  return dir && !isArchivePath(dir) && !isLibraryPath(dir) ? dir : null;
 }
 
 function newFileAction(t: FileTemplate): Action {

@@ -144,7 +144,7 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
         drop(host);
         // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
         // the daily marketplace check (revocations).
-        let mut market_due = Instant::now() + Duration::from_secs(60);
+        let mut market_due = Instant::now() + market_refresh.min(Duration::from_secs(60));
         let supervision_period = event_flush * supervision_every;
         let mut tick_due = Instant::now() + supervision_period;
         loop {
@@ -157,10 +157,13 @@ pub fn construct(config: PluginHostConfig) -> IdeResult<Arc<PluginHost>> {
             }
             if Instant::now() >= market_due && !requests_blocked() {
                 market_due = Instant::now() + market_refresh;
-                if host.market_url().is_some()
-                    && let Err(e) = host.refresh_market()
-                {
-                    tracing::info!("plugin marketplace: {e}");
+                // A slow index fetch must not stall the editor event pump.
+                if host.market_url().is_some() {
+                    std::thread::spawn(move || {
+                        if let Err(e) = host.refresh_market() {
+                            tracing::info!("plugin marketplace: {e}");
+                        }
+                    });
                 }
             }
         }
@@ -246,8 +249,43 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/api14");
         host.install_from_dir(&fixture, &super::super::Consent::all()).unwrap();
         // Warm the guest outside the deadline; observe the real event handler, never drive the pump ourselves.
+        host.run_command("api14", "events", None, Default::default()).unwrap();
+        assert_input_delivered(&host);
+        let wake = host.event_wake();
+        drop(host);
+        wake.notify(); // Don't leave the test's lifecycle thread asleep for a minute.
+    }
+
+    #[test]
+    fn slow_marketplace_does_not_block_input_events() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let host = construct(PluginHostConfig {
+            default_market_url: Some(format!("http://{}/index.json", listener.local_addr().unwrap())),
+            timing: PluginHostTiming {
+                startup_delay: Duration::ZERO,
+                event_flush: Duration::from_millis(10),
+                market_refresh: Duration::from_secs(1),
+                ..PluginHostTiming::default()
+            },
+            ..PluginHostConfig::with_defaults(dir.path().join("plugins"), Arc::new(RecordingSink::default()))
+        })
+        .unwrap();
+        assert!(host.wait_initial_load(Duration::from_secs(5)));
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/api14");
+        host.install_from_dir(&fixture, &super::super::Consent::all()).unwrap();
+        host.run_command("api14", "events", None, Default::default()).unwrap();
+        // Keep the HTTP request open until the guest receives the input event.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(listener.accept().unwrap().0);
+        });
+        let _connection = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_input_delivered(&host);
+    }
+
+    fn assert_input_delivered(host: &PluginHost) {
         let received = || host.run_command("api14", "events", None, Default::default()).unwrap();
-        received();
         host.post_window_events(
             "main",
             vec![ide_plugin::WorkbenchEvent::InputModeChanged(ide_plugin::InputMode {
@@ -261,15 +299,12 @@ mod tests {
         loop {
             let data = received();
             let events: Vec<serde_json::Value> = serde_json::from_str(data.as_deref().unwrap_or("[]")).unwrap();
-            assert!(Instant::now() < deadline, "a notified input mode waited for the periodic flush");
+            assert!(Instant::now() < deadline, "input event delivery stalled");
             if events.iter().any(|e| e["kind"] == "input-mode-changed") {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let wake = host.event_wake();
-        drop(host);
-        wake.notify(); // Don't leave the test's lifecycle thread asleep for a minute.
     }
 
     /// `market_url` is `None` until a default is configured, and the default

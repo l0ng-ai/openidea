@@ -328,7 +328,6 @@ fn cached_python_facts(
 pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResult<ide_language::PythonFacts> {
     // Base names as written, a method's parameters, decorator semantics and its body shape.
     let project = host.project(window)?;
-    let syntax = host.syntax();
     blocking(move || {
         cached_python_facts(
             doc,
@@ -336,7 +335,7 @@ pub async fn doc_python_facts(host: &Host, window: &str, doc: DocId) -> IdeResul
             || project.documents.version(doc),
             || {
                 let snap = project.documents.text_snapshot(doc)?;
-                let facts = syntax.python_facts(&snap.language, &snap.text);
+                let facts = project.syntax.python_facts(doc, &snap.language, snap.version, &snap.text);
                 Ok((snap.version, facts))
             },
         )
@@ -816,6 +815,44 @@ mod tests {
         let outline = doc_python_outline_at(&host, "main", path.clone()).await.unwrap();
         let field = outline[0].children.iter().find(|child| child.name == "size").unwrap();
         assert_eq!(field.selection_range.start, ide_core::Pos::new(3, 13));
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_python_document_answers_python_facts_from_the_cached_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let path = project.root.join("mod.py");
+        std::fs::write(&path, "class Base:\n    pass\n").unwrap();
+        let info = project.documents.open(&path).unwrap();
+
+        let before = project.syntax.stats();
+        let facts = doc_python_facts(&host, "main", info.id).await.unwrap();
+        let snap = project.documents.text_snapshot(info.id).unwrap();
+        assert_eq!(facts, project.syntax.syntax().python_facts(&snap.language, &snap.text));
+        assert_eq!(facts.classes[0].name, "Base");
+        let after = project.syntax.stats();
+        assert_eq!((after.full_parses, after.incremental_parses), (before.full_parses + 1, before.incremental_parses));
+
+        // An edit is re-parsed incrementally from the cached tree, not from scratch.
+        let edit = ChangeSet {
+            changes: vec![TextChange {
+                from: 0,
+                to: 0,
+                insert: "class Child(Base):\n    def m(self):\n        self.x = 1\n".into(),
+            }],
+        };
+        project.documents.edit(info.id, info.version, edit).unwrap();
+        let facts = doc_python_facts(&host, "main", info.id).await.unwrap();
+        let snap = project.documents.text_snapshot(info.id).unwrap();
+        assert_eq!(facts, project.syntax.syntax().python_facts(&snap.language, &snap.text));
+        assert_eq!(facts.classes.len(), 2);
+        let after = project.syntax.stats();
+        assert_eq!(
+            (after.full_parses, after.incremental_parses),
+            (before.full_parses + 1, before.incremental_parses + 1)
+        );
         crate::ops::project::close_project(&host, "main");
     }
 

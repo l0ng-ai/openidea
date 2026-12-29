@@ -607,13 +607,22 @@ fn with_android(
     plan
 }
 
-/// `model` building with the Maven profiles of the last sync (`-P`), as Maven runs from
+/// `model` building with the Maven options of the last sync (`-o` and `-P`), as Maven runs from
 /// the tool window do.
-pub(super) fn with_profiles(mut model: BuildModel, cache: &Path) -> BuildModel {
-    let profiles = ide_build::maven_profiles(cache);
-    if let (Some(m), false) = (&mut model.maven, profiles.is_empty()) {
-        for p in &mut m.projects {
-            p.options.push(format!("-P{}", profiles.join(",")));
+pub(in crate::ops) fn with_maven_sync_options(mut model: BuildModel, cache: &Path) -> BuildModel {
+    if let Some(m) = &mut model.maven {
+        let offline = ide_build::maven_offline(cache);
+        let profiles = ide_build::maven_profiles(cache);
+        let profile_arg = (!profiles.is_empty()).then(|| format!("-P{}", profiles.join(",")));
+        if offline || profile_arg.is_some() {
+            for p in &mut m.projects {
+                if offline && !p.options.iter().any(|o| matches!(o.as_str(), "-o" | "--offline")) {
+                    p.options.push("-o".into());
+                }
+                if let Some(arg) = &profile_arg {
+                    p.options.push(arg.clone());
+                }
+            }
         }
     }
     model
@@ -1701,6 +1710,57 @@ pub async fn maven_goto_declaration(host: &Host, window: &str, pom: String, pos:
         Ok(ide_build::maven::goto_declaration_with(&text, &path, pos, options, modules))
     })
     .await
+}
+
+/// Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
+/// every declaration and reference in the project's POMs and the parent chain.
+#[command(trust = trusted)]
+pub async fn maven_property_usages(
+    host: &Host,
+    window: &str,
+    pom: String,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Option<Vec<Location>>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let Some(name) = ide_build::maven::property_name_at(&text, pos) else {
+            return Ok(None);
+        };
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
+        let model = load(&scope);
+        let mut files = ide_build::maven::build_files(&project.root, &model.maven.unwrap_or_default());
+        files.extend(ide_build::maven::parent_pom_files(&path, &text, options.local_repo.clone()));
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for file in files {
+            let canonical = ide_core::canonicalize(&file).unwrap_or(file.clone());
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let Some(content) = project.text_of(&file).ok().or_else(|| std::fs::read_to_string(&file).ok()) else {
+                continue;
+            };
+            for range in ide_build::maven::property_usages_in(&content, &name) {
+                out.push(Location::file(canonical.clone(), range));
+            }
+        }
+        Ok(Some(out))
+    })
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Gutter targets of the unversioned dependencies and plugins in a Maven POM:
@@ -2867,7 +2927,7 @@ pub(crate) async fn run_menu_build(
         // A Maven or Gradle project builds with the IDE's Java build (#4078), unless its
         // settings ask for the build tool, or it can't.
         if single {
-            let model = with_profiles(load(&alone()), &cache);
+            let model = with_maven_sync_options(load(&alone()), &cache);
             let served = match file.as_deref() {
                 Some(module) => super::java::served_by_service(&root, &model, &settings, module),
                 None => super::java::project_served_by_service(&model, &settings),
@@ -2898,7 +2958,7 @@ pub(crate) async fn run_menu_build(
         // root: it says nothing about a file it doesn't compile again.
         let mut unchanged = false;
         if single && kind == BuildKind::Build {
-            let model = with_profiles(load(&alone()), &cache);
+            let model = with_maven_sync_options(load(&alone()), &cache);
             unchanged = compile::menu_up_to_date(&cache, &root, &model, file.as_deref(), &token);
             if unchanged && !compile::builds_outside(&root, &model, file.as_deref()) {
                 let started = std::time::Instant::now();
@@ -2971,7 +3031,7 @@ pub(crate) async fn run_menu_build(
                     settings: reader.effective(member),
                     others: others.clone(),
                 };
-                let model = with_profiles(load(&scope), &scope.cache);
+                let model = with_maven_sync_options(load(&scope), &scope.cache);
                 let workspace::Scope { cache: member_cache, settings, .. } = scope;
                 launch_caches.push(member_cache);
                 let plan = prepare_plan(
@@ -2991,7 +3051,7 @@ pub(crate) async fn run_menu_build(
             plan.title = workspace.name;
             plan
         } else {
-            let model = with_profiles(load(&alone()), &cache);
+            let model = with_maven_sync_options(load(&alone()), &cache);
             launch_caches.push(cache.clone());
             outside = compile::builds_outside(&root, &model, file.as_deref());
             let mut narrowing = compile::Narrowing { cache: &cache, unchanged: HashSet::new() };
@@ -3118,7 +3178,7 @@ pub(crate) async fn run_menu_build(
         // One of them edited meanwhile must not be recorded as built.
         let recordable = kept.iter().all(|(before, file)| modified(file) == *before);
         if result.success && single && kind == BuildKind::Build && recordable {
-            let model = with_profiles(load(&alone()), &cache);
+            let model = with_maven_sync_options(load(&alone()), &cache);
             compile::record_menu_build(&cache, &root, &model, file.as_deref(), started, &token);
             // Only a project build covers every changed module; after Build Module the
             // others may still be stale.
@@ -3216,7 +3276,7 @@ fn plan_compile_file(
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let workspace::Scope { root, cache, settings, .. } = scope;
     let encoding = super::java::source_encoding(documents, file);
-    let model = with_profiles(load(scope), cache);
+    let model = with_maven_sync_options(load(scope), cache);
     if compile::single_file_target(root, &model, file).is_ok() {
         on_progress(format!("Resolving classpath for {name}…"));
         return compile::compile_file_plan_cancellable(root, &model, file, &encoding, cancel);
@@ -3281,7 +3341,7 @@ pub async fn build_compile_file(
             }
         };
         {
-            let model = with_profiles(load(&scope), &scope.cache);
+            let model = with_maven_sync_options(load(&scope), &scope.cache);
             if super::java::served_by_service(&scope.root, &model, &scope.settings, &file) {
                 let service = super::java::ServiceBuild {
                     service: &service,
@@ -3466,6 +3526,66 @@ mod reimport_tests {
         let files = |offline| reimport_files(&root, &scopes, &model, BuildTool::Maven, None, offline);
         assert_eq!(files(false), [root.join("pom.xml")]);
         assert!(files(true).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod maven_sync_options_tests {
+    use super::*;
+
+    #[test]
+    fn maven_offline_and_profiles_apply_to_ide_builds_and_web_plans() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache");
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><groupId>g</groupId><artifactId>app</artifactId><version>1</version><packaging>war</packaging></project>",
+        )
+        .unwrap();
+        let scope = workspace::Scope::alone(root.clone(), cache.clone(), Settings::default());
+
+        let online = with_maven_sync_options(load(&scope), &cache);
+        let online_opts = &online.maven.as_ref().unwrap().projects[0].options;
+        assert!(!online_opts.iter().any(|a| matches!(a.as_str(), "-o" | "--offline")), "{online_opts:?}");
+        let online_plan =
+            compile::plan(&root, &online, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert!(!online_plan.steps[0].args.iter().any(|a| a == "-o"), "{:?}", online_plan.steps[0].args);
+
+        ide_build::save_maven_offline(&cache, true).unwrap();
+        ide_build::save_maven_profiles(&cache, &["dev".into(), "!it".into()]).unwrap();
+        let offline = with_maven_sync_options(load(&scope), &cache);
+        let offline_opts = &offline.maven.as_ref().unwrap().projects[0].options;
+        assert!(offline_opts.iter().any(|a| a == "-o"), "{offline_opts:?}");
+        assert!(offline_opts.iter().any(|a| a == "-Pdev,!it"), "{offline_opts:?}");
+
+        let offline_plan =
+            compile::plan(&root, &offline, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert!(offline_plan.steps[0].args.iter().any(|a| a == "-o"), "{:?}", offline_plan.steps[0].args);
+        assert!(offline_plan.steps[0].args.iter().any(|a| a == "-Pdev,!it"), "{:?}", offline_plan.steps[0].args);
+
+        let web = ide_build::web::build(&root, &offline, "maven:pom.xml", &cache.join("web")).unwrap();
+        assert!(web.args.iter().any(|a| a == "-o"), "{:?}", web.args);
+        assert!(web.args.iter().any(|a| a == "-Pdev,!it"), "{:?}", web.args);
+
+        let app_update = ide_build::application_update::plan(&root, &offline, &root, &cache.join("app")).unwrap();
+        assert!(app_update.args.iter().any(|a| a == "-o"), "{:?}", app_update.args);
+        assert!(app_update.args.iter().any(|a| a == "-Pdev,!it"), "{:?}", app_update.args);
+
+        // Existing `-o` or `--offline` flags are not duplicated.
+        for existing in ["-o", "--offline"] {
+            let mut seeded = load(&scope);
+            seeded.maven.as_mut().unwrap().projects[0].options.push(existing.into());
+            let seeded = with_maven_sync_options(seeded, &cache);
+            let opts = &seeded.maven.as_ref().unwrap().projects[0].options;
+            assert_eq!(opts.iter().filter(|a| matches!(a.as_str(), "-o" | "--offline")).count(), 1, "{opts:?}");
+        }
+
+        ide_build::save_maven_offline(&cache, false).unwrap();
+        let back_online = with_maven_sync_options(load(&scope), &cache);
+        let back_opts = &back_online.maven.as_ref().unwrap().projects[0].options;
+        assert!(!back_opts.iter().any(|a| matches!(a.as_str(), "-o" | "--offline")), "{back_opts:?}");
+        assert!(back_opts.iter().any(|a| a == "-Pdev,!it"), "{back_opts:?}");
     }
 }
 
@@ -4667,6 +4787,7 @@ ide_command::domain!(
     maven_local_repository,
     maven_managed_declarations,
     maven_pom_model_problems,
+    maven_property_usages,
     maven_spring_starters,
     maven_undefined_properties,
     maven_user_settings_file,
@@ -5098,6 +5219,62 @@ mod maven_generate_wrapper_tests {
             maven_generate_wrapper(&host, "main", "missing/pom.xml".into(), RequestId(10)).await.is_err(),
             "a pom outside the model is refused"
         );
+        host.close_project("main");
+    }
+}
+
+#[cfg(test)]
+mod maven_property_usages_tests {
+    use super::*;
+    use crate::HostConfig;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finds_definition_and_references_across_poms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let parent = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version><packaging>pom</packaging>
+  <properties><shared.version>3.14.0</shared.version></properties>
+  <modules><module>app</module><module>lib</module></modules>
+</project>"#;
+        std::fs::write(root.join("pom.xml"), parent).unwrap();
+        let app = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>${shared.version}</version></dependency>
+  </dependencies>
+</project>"#;
+        std::fs::write(root.join("app/pom.xml"), app).unwrap();
+        std::fs::write(
+            root.join("lib/pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+  <artifactId>lib</artifactId>
+  <dependencies>
+    <dependency><groupId>g</groupId><artifactId>a</artifactId><version>${shared.version}</version></dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let at = app.find("${shared.version}").unwrap();
+        let pos = Pos::new(
+            app[..at].matches('\n').count() as u32,
+            app[..at].rsplit('\n').next().unwrap().encode_utf16().count() as u32 + 3,
+        );
+        let locations =
+            maven_property_usages(&host, "main", "app/pom.xml".into(), pos, RequestId(1)).await.unwrap().unwrap();
+        assert_eq!(locations.len(), 3);
+        let expected = |p: PathBuf| Location::file(p, Range::default()).path;
+        assert!(locations.iter().any(|l| l.path == expected(root.join("pom.xml"))));
+        assert!(locations.iter().any(|l| l.path == expected(root.join("app/pom.xml"))));
+        assert!(locations.iter().any(|l| l.path == expected(root.join("lib/pom.xml"))));
         host.close_project("main");
     }
 }

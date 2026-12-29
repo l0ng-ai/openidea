@@ -5,6 +5,7 @@
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import {
   intentionProviders,
   offsetsToRange,
@@ -35,6 +36,7 @@ import {
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
+import { templateText, templateTree } from "./templateSnapshot";
 import { parseDjangoTemplate, resolveDjangoTemplate, templateFileOf, type TemplateReference } from "./templates";
 
 export { createTemplate as createDjangoTemplate, createTemplatePath, isTemplateName, templatesElsewhere };
@@ -53,8 +55,8 @@ export interface MissingTemplate {
 }
 
 /** The creatable relative template names `{% extends %}` and `{% include %}` reference, in source order. */
-export function djangoTemplateReferences(text: string): TemplateReference[] {
-  const info = parseDjangoTemplate(text);
+export function djangoTemplateReferences(text: string, tree?: Tree): TemplateReference[] {
+  const info = parseDjangoTemplate(text, tree);
   return [...(info.extends ? [info.extends] : []), ...info.includes]
     .filter((ref) => isTemplateName(ref.name))
     .sort((a, b) => a.from - b.from);
@@ -66,10 +68,11 @@ export function missingTemplates(
   text: string,
   files: readonly string[],
   root: string | null = projectRoot(),
+  tree?: Tree,
 ): MissingTemplate[] {
   if (!files.length) return [];
   const out: MissingTemplate[] = [];
-  for (const ref of djangoTemplateReferences(text)) {
+  for (const ref of djangoTemplateReferences(text, tree)) {
     if (resolveDjangoTemplate(ref.name, path, files, root).length) continue;
     out.push({ name: templateFileOf(ref.name), from: ref.from, to: ref.to });
   }
@@ -127,12 +130,12 @@ export function templateInspectionExtension(ctx: EditorDocContext): Extension {
       const enabled = inspectionProfile()[DJANGO_MISSING_TEMPLATE_INSPECTION]?.enabled !== false;
       let found: MissingTemplate[] = [];
       if (enabled && doc.length <= MAX_LENGTH) {
-        const text = doc.toString();
+        const text = templateText(doc);
         if (text.includes("extends") || text.includes("include")) {
           const files = await templateFiles();
           if (destroyed || current !== generation || view.state.doc !== doc) return;
           // The index may still be building: report nothing rather than every template as missing.
-          if (files.length) found = missingTemplates(path, text, files, projectRoot());
+          if (files.length) found = missingTemplates(path, text, files, projectRoot(), templateTree(doc));
           if (found.length) {
             const elsewhere = await templatesElsewhere(new Set(found.map((problem) => problem.name)));
             found = found.filter((problem) => !elsewhere.has(problem.name));

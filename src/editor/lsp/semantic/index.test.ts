@@ -81,6 +81,31 @@ async function editor(extensions: Extension[], doc = "nasProperties") {
 }
 
 describe("semantic decorations vs the syntax highlighter", () => {
+  it("shares a server mark only for the same style and spelling, keeping each range independent", async () => {
+    vi.useFakeTimers();
+    lspSemanticTokens.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        data: [0, 0, 4, 0, 0, 0, 5, 4, 0, 0, 0, 10, 4, 1, 0, 0, 15, 4, 0, 0],
+        tokenTypes: ["property", "function"],
+        tokenModifiers: [],
+      },
+    });
+    const view = await editor([semanticExtension()], "name name name Name");
+    const marks: Decoration[] = [];
+    semanticHighlights(view.state).between(0, 19, (_from, _to, mark) => void marks.push(mark));
+    expect(marks.map((mark) => mark.spec.symbol)).toEqual(["name", "name", "name", "Name"]);
+    expect(marks[0]).toBe(marks[1]);
+    expect(marks[0]).not.toBe(marks[2]);
+    expect(marks[0]).not.toBe(marks[3]);
+
+    view.dispatch({ changes: { from: 1, to: 2, insert: "o" } });
+    await vi.advanceTimersByTimeAsync(100);
+    const positions: number[] = [];
+    semanticHighlights(view.state).between(0, 19, (from) => void positions.push(from));
+    expect(positions).toEqual([5, 10, 15]);
+  });
+
   it("skips semantic highlighting for documents above the backend's code insight limit", async () => {
     vi.useFakeTimers();
     const view = await editor([semanticExtension({ large: true })]);

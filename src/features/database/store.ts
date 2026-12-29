@@ -2060,7 +2060,7 @@ function outcomeUpdates(
   const pending =
     consoleUsesManualCommit(state, id, path) &&
     !consoleHasPending(state, id, path) &&
-    outcomes.some((outcome) => !outcome.error && !READS.test(outcome.statement.text));
+    outcomes.some(({ error, statement }) => (error ? abortsTransaction(id, error) : !READS.test(statement.text)));
   const scope = postgresConsoleKey(state, id, path);
   return {
     output: [...state.output, ...lines].slice(-MAX_OUTPUT),
@@ -3281,6 +3281,8 @@ export async function explainConsole(path: string, text: string, from: number, t
   } catch (e) {
     if (!current() || isCancelled(e)) return;
     log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
+    if (consoleUsesManualCommit(useDatabase.getState(), id, path) && abortsTransaction(id, message(e)))
+      setPending(id, true, path);
     if (!ownsSelection()) return;
     showOutputFor(path);
     notifications().notify({
@@ -3745,6 +3747,14 @@ export async function countResult(tabId: number): Promise<number | null> {
 
 /** Statements that only read (they leave a manual transaction clean). */
 const READS = /^\s*(select|show|pragma|explain|describe|desc|values|table)\b/i;
+
+/**
+ * Whether a statement that failed with `error` left a manual transaction to roll back. PostgreSQL refuses
+ * everything else in it (25P02). Its own errors start with their SQLSTATE; others never reached the server.
+ */
+function abortsTransaction(id: string, error: string): boolean {
+  return sourceById(id)?.driver === "postgres" && /^\[[0-9A-Z]{5}\] /.test(error);
+}
 
 export function consoleUsesManualCommit(state: DatabaseState, id: string, path?: string): boolean {
   const key = postgresConsoleKey(state, id, path);

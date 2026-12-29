@@ -5,7 +5,7 @@
  */
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import type { EditorDocContext } from "@/editor/api";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { invalidateNavigationProviders, type NavigationMatch } from "@/editor/navigationProviders";
@@ -40,9 +40,9 @@ function walk(node: SyntaxNode, visit: (node: SyntaxNode) => void) {
 }
 
 /** Quoted first arguments of `{% static … %}` tags, outside comments and verbatim blocks. */
-export function staticRefs(text: string): StaticReference[] {
+export function staticRefs(text: string, tree: Tree = djangoTemplateParser.parse(text)): StaticReference[] {
   const out: StaticReference[] = [];
-  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+  walk(tree.topNode, (node) => {
     if (node.name !== "Tag") return;
     const tagName = node.getChild("TagName");
     if (!tagName || text.slice(tagName.from, tagName.to) !== "static") return;

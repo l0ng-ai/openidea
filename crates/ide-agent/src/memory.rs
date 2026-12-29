@@ -644,7 +644,7 @@ pub fn set_hermes_auto_memory(provider: &str, mode: AutoMemoryMode, home: Option
     }
     let root = hermes_root(home).ok_or("Home directory is unavailable")?;
     let prof_home = hermes::profile_home(&root, provider).unwrap_or(root);
-    write_hermes_config_memory_mode(&prof_home, mode).map_err(|e| e.to_string())
+    write_hermes_config_memory_mode(&prof_home, mode)
 }
 
 // ─── File Operations: Create, Promote, Delete & Reset ───────────────────────────────
@@ -728,7 +728,7 @@ pub fn create_memory(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&dest, formatted).map_err(|e| e.to_string())?;
+    ide_vfs::save_file(&dest, formatted.as_bytes()).map_err(|e| e.message)?;
     Ok(dest)
 }
 
@@ -767,7 +767,7 @@ pub fn promote_memory(
     } else {
         block
     };
-    std::fs::write(&dest, next).map_err(|e| e.to_string())?;
+    ide_vfs::save_file(&dest, next.as_bytes()).map_err(|e| e.message)?;
 
     if input.remove_source && source.writable {
         let _ = std::fs::remove_file(&source.path.0);
@@ -1000,17 +1000,21 @@ fn read_hermes_config_memory_mode(profile_home: &Path) -> Option<AutoMemoryMode>
     }
 }
 
-fn write_hermes_config_memory_mode(profile_home: &Path, mode: AutoMemoryMode) -> std::io::Result<()> {
+fn write_hermes_config_memory_mode(profile_home: &Path, mode: AutoMemoryMode) -> Result<(), String> {
     let enabled = match mode {
         AutoMemoryMode::Inherit => return Ok(()),
         AutoMemoryMode::ReadWrite | AutoMemoryMode::ReadOnly => true,
         AutoMemoryMode::Off => false,
     };
-    std::fs::create_dir_all(profile_home)?;
+    std::fs::create_dir_all(profile_home).map_err(|e| e.to_string())?;
     let cfg_path = profile_home.join("config.yaml");
-    let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+    let existing = match std::fs::read_to_string(&cfg_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.map_err(|e| e.to_string())?,
+    };
     let updated = upsert_hermes_memory_block(&existing, enabled);
-    std::fs::write(cfg_path, updated)
+    ide_vfs::save_file(&cfg_path, updated.as_bytes()).map_err(|e| e.message)?;
+    Ok(())
 }
 
 fn upsert_hermes_memory_block(existing: &str, enabled: bool) -> String {
@@ -1613,6 +1617,54 @@ mod tests {
         assert_eq!(read_hermes_config_memory_mode(&home.join(".hermes")), Some(AutoMemoryMode::Off));
     }
 
+    /// A file size limit stands in for a full disk. It holds for a whole process, so the write
+    /// runs in one of its own.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_write_leaves_the_hermes_config_as_it_was() {
+        const HOME: &str = "OPENIDEA_TEST_HERMES_CONFIG_HOME";
+        let test = "memory::tests::a_failed_write_leaves_the_hermes_config_as_it_was";
+
+        if let Some(home) = std::env::var_os(HOME) {
+            set_hermes_auto_memory("hermes", AutoMemoryMode::Off, Some(Path::new(&home))).unwrap_err();
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".hermes/config.yaml");
+        // As long as the limit allows where a block is 1 KB (512 bytes elsewhere): turning memory
+        // off makes it longer.
+        let mut before = String::from("memory:\n  memory_enabled: true\nmodel:\n  default: ");
+        before.push_str(&"m".repeat(8 * 1024 - before.len() - 1));
+        before.push('\n');
+        write(&config, &before);
+
+        let run = std::process::Command::new("sh")
+            .args(["-c", r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact "$1""#])
+            .arg(std::env::current_exe().unwrap())
+            .arg(test)
+            .env(HOME, tmp.path())
+            .output()
+            .unwrap();
+
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(output.contains("1 passed"), "{output}");
+        assert!(std::fs::read_to_string(&config).unwrap() == before, "config.yaml changed");
+        assert_eq!(std::fs::read_dir(config.parent().unwrap()).unwrap().count(), 1, "no copy left behind");
+    }
+
+    #[test]
+    fn a_hermes_config_that_is_not_utf8_is_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join(".hermes/config.yaml");
+        let before = b"# caf\xe9\nmodel:\n  default: hermes\n";
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, before).unwrap();
+
+        set_hermes_auto_memory("hermes", AutoMemoryMode::Off, Some(tmp.path())).unwrap_err();
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+    }
+
     #[test]
     fn legacy_settings_and_overrides_deserialize_cleanly() {
         let legacy_settings: AgentMemorySettings = serde_json::from_str(
@@ -1673,6 +1725,63 @@ mod tests {
         write(&ws.join("AGENTS.md"), "mine");
         create(McpScope::Workspace, AgentsMd, "").unwrap();
         assert_eq!(std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "mine\n\nnew text\n");
+    }
+
+    /// A file size limit stands in for a full disk. It holds for a whole process, so the writes
+    /// run in one of their own.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_write_leaves_agents_md_as_it_was() {
+        const DIR: &str = "OPENIDEA_TEST_AGENTS_MD_DIR";
+        let test = "memory::tests::a_failed_write_leaves_agents_md_as_it_was";
+        let paths = |dir: &Path| (dir.join("ws"), dir.join("home"));
+
+        if let Some(dir) = std::env::var_os(DIR) {
+            let (ws, home) = paths(Path::new(&dir));
+            for scope in [McpScope::Workspace, McpScope::User] {
+                let input = CreateAgentMemoryInput {
+                    scope,
+                    target: AgentMemoryCreateTarget::AgentsMd,
+                    name: String::new(),
+                    description: None,
+                    paths: Vec::new(),
+                    content: "new text ".repeat(8192),
+                };
+                create_memory(&input, Some(&ws), Some(&home)).unwrap_err();
+            }
+            let input =
+                PromoteAgentMemoryInput { source_id: "claudeAuto::long.md".into(), heading: None, remove_source: true };
+            let found = discover_memories(std::slice::from_ref(&ws), Some(&home));
+            let error = promote_memory(&input, &found, &ws).unwrap_err();
+            assert!(!error.contains("not found"), "{error}");
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, home) = paths(tmp.path());
+        let files = [ws.join("AGENTS.md"), home.join(".codex/AGENTS.md")];
+        for file in &files {
+            write(file, "mine\n");
+        }
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
+        let note = home.join(".claude/projects").join(escaped).join("memory/long.md");
+        write(&note, &"a long note ".repeat(8192));
+
+        let run = std::process::Command::new("sh")
+            .args(["-c", r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact "$1""#])
+            .arg(std::env::current_exe().unwrap())
+            .arg(test)
+            .env(DIR, tmp.path())
+            .output()
+            .unwrap();
+
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(output.contains("1 passed"), "{output}");
+        for file in &files {
+            assert!(std::fs::read_to_string(file).unwrap() == "mine\n", "{} changed", file.display());
+            assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no copy left behind");
+        }
+        assert!(note.exists());
     }
 
     #[test]
