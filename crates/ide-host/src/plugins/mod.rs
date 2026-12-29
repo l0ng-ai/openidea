@@ -29,6 +29,7 @@ pub mod devices;
 pub(crate) mod diagnostics;
 mod diff_review;
 pub mod docs;
+mod editor_context;
 mod endpoints;
 mod event_paths;
 mod event_wake;
@@ -154,6 +155,17 @@ struct PersistedState {
     /// Marketplace index URL (or folder path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     market_url: Option<String>,
+}
+
+impl PersistedState {
+    fn enabled_for_key(&self, id: &str, project_key: Option<&str>) -> bool {
+        if let Some(key) = project_key
+            && let Some(&override_val) = self.project_overrides.get(key).and_then(|m| m.get(id))
+        {
+            return override_val;
+        }
+        !self.disabled.contains(id)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -483,7 +495,7 @@ pub struct PluginHost {
     index: Arc<ContributionIndex>,
     ledger: Arc<Mutex<Ledger>>,
     plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
-    state: Mutex<PersistedState>,
+    state: Arc<Mutex<PersistedState>>,
     /// What every plugin's [`api::PluginApi`] shares: sink, registry,
     /// workspace, status items, tasks, subscriptions.
     shared: Arc<api::Shared>,
@@ -677,7 +689,7 @@ impl PluginHost {
             diagnostic_projects: Mutex::default(),
             index,
             plugins,
-            state: Mutex::new(state),
+            state: Arc::new(Mutex::new(state)),
             shared,
             queues: Mutex::default(),
             delivering: Default::default(),
@@ -1084,13 +1096,7 @@ impl PluginHost {
 
     /// Effective enablement of `id` for `project_key` (`None` = global).
     pub fn is_enabled_for_key(&self, id: &str, project_key: Option<&str>) -> bool {
-        let state = self.state.lock();
-        if let Some(key) = project_key
-            && let Some(&override_val) = state.project_overrides.get(key).and_then(|m| m.get(id))
-        {
-            return override_val;
-        }
-        !state.disabled.contains(id)
+        self.state.lock().enabled_for_key(id, project_key)
     }
 
     /// Effective enablement of `id` for a local project path (`None` = global).
@@ -1802,6 +1808,85 @@ impl PluginHost {
         self.info_of(id)
     }
 
+    /// Approves the folder path the plugin's `fs.read:setting:<key>` grant derives from
+    /// the setting's value right now: the dialog when the user applies the value in Settings,
+    /// or the pending row's Approve action. `expected` is the folder path the user was shown:
+    /// when the setting changed since (the plugin can write its own settings), nothing is approved.
+    pub fn approve_fs_read_setting(&self, id: &str, setting: &str, expected: &str) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let plugin = self.get(id)?;
+        self.check_not_uninstalling(&plugin)?;
+        let cap = Capability::FsReadSetting(setting.to_owned());
+        if !plugin.manifest().declares(&cap) {
+            return Err(IdeError::invalid(format!("plugin {id:?} does not declare {cap}")));
+        }
+        let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
+        let value = api
+            .setting_value(setting)
+            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no value")))?;
+        let path = api::setting_fs_path(&value)
+            .map_err(IdeError::invalid)?
+            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no folder path")))?;
+        if path != expected {
+            return Err(IdeError::invalid(format!(
+                "setting {setting:?} now holds {path}, not {expected}: approve the new value instead"
+            )));
+        }
+        let session_only = self.shared.net_hosts_session_only.load(std::sync::atomic::Ordering::Relaxed);
+        if !session_only {
+            let mut ledger = self.ledger.lock();
+            if !ledger.remember_setting_fs_path(&plugin.subject(), &cap, &path) {
+                return Err(IdeError::invalid(format!("plugin {id:?} does not have {cap} granted")));
+            }
+            self.save_ledger(&ledger);
+        }
+        self.stop(&plugin);
+        if session_only {
+            self.shared.session_setting_fs_paths.lock().entry(id.to_owned()).or_default().insert(cap.to_string(), path);
+        }
+        if self.should_start_in_host(&plugin) {
+            let _ = self.start(&plugin);
+        }
+        self.settle_dependents(id);
+        self.changed();
+        self.info_of(id)
+    }
+
+    /// The folder path a `fs.read:setting:<key>` grant derives from `value`,
+    /// validated with the manifest path rules; an error refuses the value.
+    pub fn fs_read_setting_path(&self, id: &str, setting: &str, value: &str) -> IdeResult<String> {
+        let plugin = self.get(id)?;
+        let cap = Capability::FsReadSetting(setting.to_owned());
+        if !plugin.manifest().declares(&cap) {
+            return Err(IdeError::invalid(format!("plugin {id:?} does not declare a setting grant for {setting:?}")));
+        }
+        api::setting_fs_path(value)
+            .map_err(IdeError::invalid)?
+            .ok_or_else(|| IdeError::invalid(format!("{value:?} holds no folder path")))
+    }
+
+    /// Drops the approved folder path of a `fs.read:setting:<key>` grant (its revoke
+    /// action, or the setting's value being cleared).
+    pub fn forget_fs_read_setting(&self, id: &str, setting: &str) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let plugin = self.get(id)?;
+        self.check_not_uninstalling(&plugin)?;
+        let cap = Capability::FsReadSetting(setting.to_owned());
+        {
+            let mut ledger = self.ledger.lock();
+            ledger.forget_setting_fs_path(&plugin.subject(), &cap);
+            self.save_ledger(&ledger);
+        }
+        self.shared.session_setting_fs_paths.lock().get_mut(id).map(|paths| paths.remove(&cap.to_string()));
+        self.stop(&plugin);
+        if self.should_start_in_host(&plugin) {
+            let _ = self.start(&plugin);
+        }
+        self.settle_dependents(id);
+        self.changed();
+        self.info_of(id)
+    }
+
     /// Grants or revokes one declared capability (Settings › Plugins › Permissions).
     /// Revoking a required one stops the plugin until consent is given again.
     pub fn set_capability(&self, id: &str, capability: &str, granted: bool) -> IdeResult<PluginInfo> {
@@ -1825,8 +1910,9 @@ impl PluginHost {
                 ledger.set_api_terms(&subject, &link.id, link.terms);
             }
             if !granted {
-                // A session-only approval of a setting-derived host goes with its grant.
+                // A session-only approval of a setting-derived host or folder goes with its grant.
                 self.shared.session_setting_hosts.lock().get_mut(id).map(|hosts| hosts.remove(&cap.to_string()));
+                self.shared.session_setting_fs_paths.lock().get_mut(id).map(|paths| paths.remove(&cap.to_string()));
             }
             if granted
                 && cap == Capability::JavaAgent
@@ -2555,6 +2641,7 @@ impl PluginHost {
     /// The UI reports which file its focused editor shows (`editor-focused`).
     /// The editor snapshot carries the caret so line-scoped features stay current.
     pub fn set_active_file(&self, client: &str, path: Option<String>, editor: Option<PluginEditor>) {
+        self.shared.focused_contexts.lock().focus(client, path.as_deref());
         self.post_window_events(client, vec![WorkbenchEvent::EditorFocused(path)], editor);
     }
 
@@ -2679,6 +2766,7 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.shared.focused_contexts.lock().clear(window);
         self.close_reviews(window);
         self.shared.diff_reviews.lock().retain(|_, r| r.client != window);
         self.shared.close_project_generation(root);
@@ -2899,14 +2987,26 @@ impl PluginHost {
 
     /// Queues workbench events from window `client` for the plugins that want
     /// them; [`flush_events`](Self::flush_events) delivers them in batches.
-    pub fn post_window_events(&self, client: &str, events: Vec<WorkbenchEvent>, editor: Option<PluginEditor>) {
-        let mut editors = self.shared.event_editors.write();
-        if let Some(editor) = editor {
-            editors.insert(client.into(), editor.context());
-        } else {
-            editors.remove(client);
+    pub fn post_window_events(&self, client: &str, mut events: Vec<WorkbenchEvent>, editor: Option<PluginEditor>) {
+        let has_semantic = events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+        let semantic_only = has_semantic && events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+        if has_semantic {
+            if !self.shared.client_closed(client) {
+                let project = self.shared.project_of(client);
+                self.shared.focused_contexts.lock().observe(client, project.as_deref(), editor.as_ref(), &mut events);
+            } else {
+                events.retain(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+            }
         }
-        drop(editors);
+        // A private observer update does not mutate the existing caret/command invocation state.
+        if !semantic_only {
+            let mut editors = self.shared.event_editors.write();
+            if let Some(editor) = editor {
+                editors.insert(client.into(), editor.context());
+            } else {
+                editors.remove(client);
+            }
+        }
         // Record native HTTP Client environment updates reported by this window.
         for ev in &events {
             if let WorkbenchEvent::HttpEnvironmentChanged(change) = ev {
@@ -3104,8 +3204,26 @@ impl PluginHost {
                 .iter()
                 .filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)))
                 .count();
-            wake |= modes > 0;
-            if modes != wanted.len() {
+            // One semantic transition wakes only subscribers; coalesce bursts per plugin/window.
+            let semantic = wanted.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+            if semantic {
+                queue.events.retain(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+                let mut latest = false;
+                wanted.reverse();
+                wanted.retain(|e| {
+                    !matches!(e, WorkbenchEvent::EditorContextChanged(_)) || !std::mem::replace(&mut latest, true)
+                });
+                wanted.reverse();
+            }
+            wake |= modes > 0 || semantic;
+            if wanted.iter().any(|event| {
+                !matches!(
+                    event,
+                    WorkbenchEvent::InputModeChanged(_)
+                        | WorkbenchEvent::InputMethodChanged(_)
+                        | WorkbenchEvent::EditorContextChanged(_)
+                )
+            }) {
                 queue.last_event = now;
             }
             if let Some(source) = &source {
@@ -3142,7 +3260,8 @@ impl PluginHost {
                 if remaining > 0
                     && !matches!(
                         event,
-                        WorkbenchEvent::FilesChanged(_)
+                        WorkbenchEvent::EditorContextChanged(_)
+                            | WorkbenchEvent::FilesChanged(_)
                             | WorkbenchEvent::WatchedFilesChanged(_)
                             | WorkbenchEvent::ProblemsChanged
                             | WorkbenchEvent::ProblemsChangedPaths(_)
@@ -3223,10 +3342,11 @@ impl PluginHost {
                     .events
                     .iter()
                     .any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)));
-                let mode = if has_mode { self.start_mode_delivery(key) } else { None };
+                let prompt = has_mode || q.events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+                let mode = if prompt { self.start_mode_delivery(key) } else { None };
                 // Keep subsequent transitions ordered in the capped host queue, not in the
                 // actor's unbounded job channel. File deltas have their own deadline.
-                let other_due = if has_mode {
+                let other_due = if prompt {
                     mode.is_some()
                 } else {
                     files_due
@@ -3320,7 +3440,8 @@ impl PluginHost {
                     return shared.review_request_live(plugin.id(), client, &action.request_id);
                 }
                 match event {
-                    WorkbenchEvent::FileOpened(_)
+                    WorkbenchEvent::EditorContextChanged(_)
+                    | WorkbenchEvent::FileOpened(_)
                     | WorkbenchEvent::FileSaved(_)
                     | WorkbenchEvent::FilesChanged(_)
                     | WorkbenchEvent::ProblemsChanged
@@ -3340,6 +3461,8 @@ impl PluginHost {
             // A mode or input-method handler can be saving the prior state for the next transition.
             && !kinds.contains(&EventKind::InputModeChanged)
             && !kinds.contains(&EventKind::InputMethodChanged)
+            // The running actor batch may belong to another window; only the per-window slot supersedes snapshots.
+            && !kinds.contains(&EventKind::EditorContextChanged)
             && !kinds.contains(&EventKind::Scheduled)
             && !kinds.contains(&EventKind::FilesChanged)
             && !kinds.contains(&EventKind::ProblemsChanged)
@@ -3477,6 +3600,7 @@ impl PluginHost {
         let done_plugin = plugin.clone();
         let delivery_plugin = plugin.clone();
         let shared = self.shared.clone();
+        let state = self.state.clone();
         actor.post(
             move |rt| {
                 let _mode = mode;
@@ -3501,6 +3625,20 @@ impl PluginHost {
                 {
                     return Ok(());
                 }
+                if queue.events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_))) {
+                    let root = invocation.client.as_deref().and_then(|c| shared.project_of(c));
+                    let key = if delivery_plugin.source == PluginSource::Dev {
+                        None
+                    } else {
+                        root.as_deref().map(local_project_key)
+                    };
+                    if root.is_none()
+                        || root != invocation.workspace_root
+                        || !state.lock().enabled_for_key(delivery_plugin.id(), key.as_deref())
+                    {
+                        queue.events.retain(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+                    }
+                }
                 let subs = shared.subscriptions.lock().clone();
                 let events = Self::filter_delivery_events(
                     &shared,
@@ -3513,6 +3651,13 @@ impl PluginHost {
                     return Ok(());
                 }
                 let events = Self::relativize_documents(&shared, invocation.client.as_deref(), events);
+                if events.is_empty() {
+                    return Ok(());
+                }
+                let mut invocation = invocation;
+                if events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_))) {
+                    invocation.editor = None;
+                }
                 rt.handle_events(events, invocation)
             },
             move |result| {
@@ -4067,11 +4212,13 @@ impl PluginHost {
             self.set_failed(plugin, e);
             return (None, ledger_changed);
         }
-        // Setting-derived network grants materialize their approved host while
-        // the setting holds it: `net:setting:server` acts as `net:<host>`, so
-        // the request path keeps its rules (`net_capability` / `covers`).
+        // Setting-derived grants materialize their approved host or folder while
+        // the setting holds it: `net:setting:server` acts as `net:<host>` and
+        // `fs.read:setting:dir` acts as `fs.read:<path>`, so request and sandbox
+        // paths keep their exact rules (`net_capability` / `resolve_granted`).
         let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
         granted.extend(api.approved_setting_hosts(&plugin.subject()).into_iter().map(|(_, host)| host));
+        granted.extend(api.approved_setting_fs_paths(&plugin.subject()).into_iter().map(|(_, path)| path));
         if plugin.manifest().wasm.is_none() {
             self.confirm_install(plugin);
         }
@@ -4643,6 +4790,19 @@ impl PluginHost {
         } else {
             Vec::new()
         };
+        let fs_read_settings = if m.capabilities.all().any(|c| matches!(c, Capability::FsReadSetting(_))) {
+            let api = api::PluginApi { pkg: p.pkg.clone(), shared: self.shared.clone() };
+            api.fs_read_setting_paths(&p.subject())
+                .into_iter()
+                .filter(|(cap, ..)| grant.as_ref().is_some_and(|g| g.confirmed && g.has(cap)))
+                .map(|(cap, approved, pending)| {
+                    let Capability::FsReadSetting(key) = cap else { unreachable!() };
+                    types::PluginFsReadSetting { setting: key, path: approved, pending }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         PluginInfo {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -4689,6 +4849,7 @@ impl PluginHost {
             capabilities,
             net_hosts,
             net_settings,
+            fs_read_settings,
             contributions: if status.is_live() { self.registry.contributions(&m.id) } else { Vec::new() },
             activation: m.activation.iter().map(ToString::to_string).collect(),
             warnings,
@@ -4717,12 +4878,16 @@ fn agent_jar_grant(manifest: &Manifest, dir: &Path) -> Option<BinaryGrant> {
     Some(BinaryGrant { path, hash, info: None })
 }
 
-/// `net:setting:<key>` grants name a `string` setting of the plugin's own
-/// settings schema; checked like the other manifest checks, at install and
-/// start (#3809).
+/// `net:setting:<key>` and `fs.read:setting:<key>` grants name a `string`
+/// setting of the plugin's own settings schema; checked like the other manifest
+/// checks, at install and start (#3809, #13621).
 fn check_setting_grants(pkg: &Package) -> Result<(), String> {
-    let derived: Vec<&Capability> =
-        pkg.manifest.capabilities.all().filter(|c| matches!(c, Capability::NetSetting { .. })).collect();
+    let derived: Vec<&Capability> = pkg
+        .manifest
+        .capabilities
+        .all()
+        .filter(|c| matches!(c, Capability::NetSetting { .. } | Capability::FsReadSetting(_)))
+        .collect();
     if derived.is_empty() {
         return Ok(());
     }
@@ -4738,7 +4903,10 @@ fn check_setting_grants(pkg: &Package) -> Result<(), String> {
         }
     }
     for cap in derived {
-        let Capability::NetSetting { http: _, key } = cap else { continue };
+        let key = match cap {
+            Capability::NetSetting { http: _, key } | Capability::FsReadSetting(key) => key,
+            _ => continue,
+        };
         if !strings.contains(key.as_str()) {
             return Err(format!(
                 "capability `{cap}` needs a `string` setting {key:?} in the plugin's own settings schema"
@@ -5187,6 +5355,150 @@ mod tests {
     }
 
     #[test]
+    fn semantic_editor_context_reaches_consumer_without_position_or_text() {
+        use ide_plugin::EditorSyntaxContext::{Code, Comment, String as InString, Unknown};
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sample.rs");
+        std::fs::write(&file, "fn main(){}").unwrap();
+        let host = input_host(tmp.path());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/editor-context");
+        let id = "test.editor-context";
+        let invoke = |cmd| host.run_command(id, cmd, None, Default::default());
+        host.install_from_dir(&fixture, &Consent::default()).unwrap();
+        assert_eq!(invoke("subscribe").unwrap_err().kind, ide_core::error::ErrorKind::PermissionDenied);
+        host.uninstall(id).unwrap();
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let path = ide_core::ipc_path::to_ipc(&file);
+        let send = |context, version| {
+            let pos = ide_core::Pos::new(0, 2);
+            let sample = ide_plugin::EditorSyntaxSnapshot {
+                path: path.clone(),
+                context,
+                language: "rust".into(),
+                document_version: version,
+                admission: 0,
+            };
+            host.post_window_events(
+                "main",
+                vec![WorkbenchEvent::EditorContextChanged(Some(sample))],
+                Some(PluginEditor {
+                    path: path.clone(),
+                    language: "rust".into(),
+                    selections: vec![ide_core::Range::new(pos, pos)],
+                    visible_lines: None,
+                }),
+            );
+        };
+        let wake = host.event_wake();
+        invoke("subscribe").unwrap();
+        wake.wait(Duration::ZERO);
+        send(Code, 3);
+        assert!(
+            wake.wait(Duration::ZERO),
+            "a semantic change wakes its subscriber without waiting for the regular caret timer"
+        );
+        let timeout = Duration::from_secs(10);
+        assert!(host.wait_events(timeout));
+        let drain = || invoke("drain").unwrap().unwrap_or_default();
+        let expected = |context: &str, version| serde_json::json!({"path":"sample.rs","context":context,"language":"rust","documentVersion":version});
+        let read = || serde_json::from_str::<serde_json::Value>(&drain()).unwrap();
+        assert_eq!(read(), expected("code", 3));
+        send(Code, 4);
+        host.flush_events();
+        assert!(drain().is_empty(), "a version change within the same context is not an event");
+        send(Unknown, 4);
+        assert!(host.wait_events(timeout));
+        assert_eq!(read(), expected("unknown", 4));
+
+        let plugin = host.get(id).unwrap();
+        let block = || {
+            let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
+            let (entered, waiting) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            actor.post(
+                move |_| {
+                    entered.send(()).unwrap();
+                    released.recv_timeout(timeout).unwrap();
+                    Ok(())
+                },
+                |_| {},
+            );
+            waiting.recv_timeout(timeout).unwrap();
+            release
+        };
+        let unlock = block();
+        for v in 0..200 {
+            send(if v % 2 == 0 { Comment } else { InString }, v);
+            host.flush_events();
+        }
+        let pending = plugin.batches.lock().pending;
+        let queued = host.queues.lock().get(&(id.to_owned(), Some("main".into()))).map(|q| q.events.len());
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert_eq!((pending, queued), (1, Some(1)));
+        assert_eq!(read(), expected("string", 199), "the obsolete sample already waiting on the actor cannot run");
+        let unlock = block();
+        send(Comment, 200);
+        host.flush_events();
+        host.post_window_events("main", vec![WorkbenchEvent::EditorContextChanged(None)], None);
+        send(Comment, 200); // Same path, class and version, but on the newly focused editor.
+        // A legacy file-closed notification from the previous instance can arrive in a later
+        // debounced batch after this file has reopened. Only the ordered view barrier invalidates it.
+        host.post_window_events("main", vec![WorkbenchEvent::FileClosed(path.clone())], None);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert_eq!(
+            read(),
+            expected("comment", 200),
+            "a private barrier invalidates the old lifetime, not the reopened one"
+        );
+        let unlock = block();
+        send(Code, 201);
+        host.flush_events();
+        host.post_window_events("main", vec![WorkbenchEvent::EditorContextChanged(None)], None);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "a pending sample cannot escape after focus moved to another control");
+
+        let unlock = block();
+        send(Comment, 201);
+        host.flush_events();
+        host.forget_client("main");
+        host.reopen_client("main");
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "a reopened window label cannot revive a queued observation");
+
+        let unlock = block();
+        send(Comment, 201);
+        host.flush_events();
+        host.project_closed(tmp.path(), "main");
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "detaching the observing project invalidates an actor-side snapshot");
+
+        // A project override can change between admission and the guest actor. Change the
+        // effective state directly here to exercise the delivery gate without restarting the fixture.
+        let unlock = block();
+        send(Code, 201);
+        host.flush_events();
+        let key = local_project_key(tmp.path());
+        host.state.lock().project_overrides.entry(key.clone()).or_default().insert(id.into(), false);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        host.state.lock().project_overrides.remove(&key);
+        assert!(drain().is_empty(), "an in-flight observation must honor current project enablement");
+
+        let unlock = block();
+        send(Comment, 202);
+        host.flush_events();
+        plugin.meta.lock().granted.retain(|g| *g != ide_extension::Capability::Events);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "an in-flight observation must honor permission revocation");
+    }
+
+    #[test]
     fn input_mode_changed_bounds_actor_jobs_and_resumes_in_order() {
         let tmp = tempfile::tempdir().unwrap();
         let host = input_host(tmp.path());
@@ -5255,6 +5567,61 @@ mod tests {
     }
 
     #[test]
+    fn semantic_editor_context_does_not_restart_filesystem_debounce() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let host = input_host(&root);
+        let delay = Duration::from_secs(1);
+        let path = ide_core::ipc_path::to_ipc(&root.join("sample.rs"));
+        std::fs::write(&path, "").unwrap();
+        let mut subs = host.shared.subscriptions.lock();
+        subs.set("api14", EventKind::EditorContextChanged);
+        subs.set_paths(
+            "api14",
+            "files-changed",
+            event_paths::PathFilter::with_debounce("files-changed", vec!["**/*".into()], Some(delay)).unwrap(),
+        );
+        drop(subs);
+        let files = WorkbenchEvent::FilesChanged(ide_plugin::FilesChanged {
+            created: vec![path.clone()],
+            ..Default::default()
+        });
+        host.post_events(Some("main"), vec![files.clone()]);
+        let key = ("api14".to_owned(), Some("main".to_owned()));
+        let posted = Instant::now() - delay / 4;
+        host.queues.lock().get_mut(&key).unwrap().last_event = posted;
+        for n in 0..20 {
+            let context = if n % 2 == 0 {
+                ide_plugin::EditorSyntaxContext::Code
+            } else {
+                ide_plugin::EditorSyntaxContext::Comment
+            };
+            host.post_window_events(
+                "main",
+                vec![WorkbenchEvent::EditorContextChanged(Some(ide_plugin::EditorSyntaxSnapshot {
+                    path: path.clone(),
+                    context,
+                    language: "rust".into(),
+                    document_version: 1,
+                    admission: 0,
+                }))],
+                Some(PluginEditor {
+                    path: path.clone(),
+                    language: "rust".into(),
+                    selections: vec![],
+                    visible_lines: None,
+                }),
+            );
+        }
+        assert_eq!(host.queues.lock()[&key].last_event, posted);
+        host.flush_events_at(posted + delay / 2);
+        assert_eq!(host.queues.lock()[&key].events, [files]);
+        host.flush_events_at(posted + delay);
+        assert!(host.queues.lock().is_empty());
+        assert!(host.wait_events(Duration::from_secs(5)));
+    }
+
+    #[test]
     fn input_mode_changed_does_not_restart_filesystem_debounce() {
         let tmp = tempfile::tempdir().unwrap();
         let root = ide_core::canonicalize(tmp.path()).unwrap();
@@ -5277,6 +5644,16 @@ mod tests {
         host.flush_events_at(posted + delay);
         assert!(host.queues.lock().is_empty(), "the original file deadline must still apply");
         assert!(host.wait_events(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn semantic_editor_context_never_cancels_another_windows_handler() {
+        for kinds in [
+            BTreeSet::from([EventKind::EditorContextChanged]),
+            BTreeSet::from([EventKind::FileSaved, EventKind::EditorContextChanged]),
+        ] {
+            assert!(!PluginHost::should_soft_cancel(Some(&kinds), &kinds));
+        }
     }
 
     #[test]

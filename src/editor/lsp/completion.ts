@@ -72,7 +72,11 @@ import {
 } from "./completionItems";
 import { applySnippet } from "@/editor/core/cm/linkedSnippet";
 import { lspSnippetToCm, lspSnippetToPlainWithCaret, snippetVariables } from "./snippet";
-import { buildFStringVirtualRequest, pythonFStringOccurrence, type FStringVirtualRequest } from "./fstringCompletion";
+import {
+  buildFStringVirtualRequestFromDoc,
+  pythonFStringOccurrenceInState,
+  type FStringVirtualRequest,
+} from "./fstringCompletion";
 import { docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, posToOffset, textEditsToChanges } from "./positions";
 import { isEmptyMarkup, renderCode, renderMarkup } from "./markdown";
@@ -1081,8 +1085,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&
     (ctx.explicit || (!!word && !/^\d/.test(word.text)) || trigger === ".");
-  const docText = fstringEligible ? ctx.state.doc.toString() : "";
-  const occurrence = fstringEligible ? pythonFStringOccurrence(docText, ctx.pos) : null;
+  const occurrence = fstringEligible ? pythonFStringOccurrenceInState(ctx.state, ctx.pos) : null;
   if (!occurrence && !ctx.explicit && !word && !trigger) return null;
   if (!occurrence && !ctx.explicit && word && !trigger && /^\d/.test(word.text)) return null;
   const smart = ctx.state.field(smartLookup, false) ?? false;
@@ -1108,7 +1111,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     if (occurrence) {
       // The virtual document carries the `f` prefix and closing `}` the real one lacks; the
       // snapshot request sends it to the server without touching the open document.
-      fstringRequest = buildFStringVirtualRequest(docText, occurrence);
+      fstringRequest = buildFStringVirtualRequestFromDoc(ctx.state.doc, occurrence);
       const request = fstringRequest;
       const items = await lspRequest(
         () => commands.lspSnapshotCompletion(doc.path, request.text, request.pos, id),
@@ -1160,7 +1163,11 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   }
   // Guard against a newer completion request (re-entrancy) superseding this f-string one.
   if (ctx.aborted || (occurrence && superseded)) return occurrence || list.items.length || smart ? null : fallback(ctx);
-  if (!list.items.length) return occurrence || smart ? null : fallback(ctx);
+  const missing =
+    occurrence || smart
+      ? []
+      : (languageSemantics(doc.uiMode)?.missingKeywords?.(ctx.state, word?.from ?? ctx.pos) ?? []);
+  if (!list.items.length && !missing.length) return occurrence || smart ? null : fallback(ctx);
   if (fstringRequest) {
     const request = fstringRequest;
     list = { ...list, items: list.items.map((item) => request.mapItem(item)) };
@@ -1222,6 +1229,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   // A server snippet named like a keyword it also lists (jdtls `interface`, `class`, `enum` declaration
   // skeletons) would replace one word with a whole declaration; IDEA completes the keyword.
   const keywords = new Set(items.filter((it) => it.kind === "keyword").map((it) => it.label));
+  const added = missing.filter((label) => !keywords.has(label));
   if (keywords.size) items = items.filter((it) => it.kind !== "snippet" || !keywords.has(it.label));
   // A server snippet named like a live template (jdtls `sout`, `fori`) would be listed twice; the template wins.
   if (items.some((it) => it.kind === "snippet")) {
@@ -1230,14 +1238,15 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const names = new Set(own?.options.map((o) => o.label));
     if (names.size) items = items.filter((it) => it.kind !== "snippet" || !names.has(it.label));
   }
+  const listed = items.map((item): Completion => {
+    const option = makeCompletion(item, req);
+    // Smart Type: an item that may fit (`Any`) follows the ones that do.
+    if (lower.has(item)) option.boost = -10;
+    return option;
+  });
   const result: CompletionResult = {
     from: completionFrom,
-    options: items.map((item) => {
-      const option = makeCompletion(item, req);
-      // Smart Type: an item that may fit (`Any`) follows the ones that do.
-      if (lower.has(item)) option.boost = -10;
-      return option;
-    }),
+    options: [...listed, ...added.map((label) => ({ label, type: "keyword" }))],
     // "All letters" must re-check case on every keystroke; Smart Type resolved only what matched the typed letters.
     validFor:
       (prefs.matchCase && prefs.caseSensitivity === "all") || (smart && typed)

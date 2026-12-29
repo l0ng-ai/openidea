@@ -422,6 +422,7 @@ export function ConfigPickers({ provider, config, values, onChange, modelRefresh
   const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
   const anchor = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const base = useProviderBase(provider);
   const options = composerOptions(config, modelRefresh?.draft);
   const valueOf = (o: AgentConfigOption) => values?.[o.id] ?? o.current ?? null;
   const model = options.find((o) => o.category === "model");
@@ -561,7 +562,7 @@ export function ConfigPickers({ provider, config, values, onChange, modelRefresh
                 onChange={onChange}
               />
             ) : (
-              <ConfigPicker option={o} value={valueOf(o)} onChange={onChange} />
+              <ConfigPicker option={o} base={base} value={valueOf(o)} onChange={onChange} />
             )}
             {o === model && !combinedModel && modelRefresh?.loadingSettings && <LoadingSettingsChip />}
           </span>
@@ -575,7 +576,7 @@ export function ConfigPickers({ provider, config, values, onChange, modelRefresh
         >
           <IconButton
             ref={anchor}
-            icon={!modeVisible && approval ? modeIcon(valueOf(approval) ?? "") : "settings"}
+            icon={!modeVisible && approval ? modeIcon(valueOf(approval) ?? "", base) : "settings"}
             title={`${tx("Agent settings")}: ${summary}`}
             aria-label={tx("Agent settings")}
             aria-haspopup="dialog"
@@ -596,7 +597,7 @@ export function ConfigPickers({ provider, config, values, onChange, modelRefresh
             {secondary.map((o) => (
               <div key={o.id} className={styles.settingsRow}>
                 <span className={styles.settingsLabel}>{optionLabel(o, tx)}</span>
-                <ConfigPicker option={o} value={valueOf(o)} onChange={onChange} framed />
+                <ConfigPicker option={o} base={base} value={valueOf(o)} onChange={onChange} framed />
               </div>
             ))}
           </Popup>
@@ -606,13 +607,20 @@ export function ConfigPickers({ provider, config, values, onChange, modelRefresh
   );
 }
 
+/** The built-in agent a provider runs: a user's copy of Codex behaves like Codex. */
+function useProviderBase(provider: string | undefined) {
+  return useAgents((s) => s.providers.find((p) => p.id === provider)?.base ?? provider);
+}
+
 function ConfigPicker({
   option,
+  base,
   value,
   onChange,
   framed = false,
 }: {
   option: AgentConfigOption;
+  base?: string;
   value: string | null;
   onChange: (option: string, value: string) => void;
   framed?: boolean;
@@ -650,7 +658,7 @@ function ConfigPicker({
               ? "unlock"
               : "lock"
             : option.category === "mode"
-              ? modeIcon(opt.value)
+              ? modeIcon(opt.value, base)
               : option.category === "collaboration_mode"
                 ? opt.value.toLowerCase().includes("plan")
                   ? "todo"

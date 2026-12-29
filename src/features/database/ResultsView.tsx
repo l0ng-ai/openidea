@@ -725,7 +725,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       </Toolbar>
       {view === "chart" ? (
         <div className={styles.fill}>
-          <ChartView columns={columns} rows={r.rows} />
+          <ChartView columns={columns} rows={r.rows} driver={driver} />
         </div>
       ) : (
         <>

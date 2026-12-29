@@ -292,6 +292,11 @@
 .sourceTinted {
   background: color-mix(in srgb, var(--db-source-tint) var(--tint-strength, 22%), transparent);
 }
+/* Red only while a statement runs: disabled, the icon has its neighbours' grey, as in IDEA. */
+.cancelStatements:disabled rect {
+  fill: none;
+  stroke: var(--icon-color);
+}
 .spacer {
   flex: 1;
 }
@@ -898,6 +903,22 @@
   margin: 0 4px;
   background: var(--border);
   flex: none;
+}
+/* Auto-Refresh's state on its icon, as IDEA draws it (IconBadge.dotX, dotY, dotRadius, borderWidth): a dot in a gap cut
+   out of the icon, which shows any toolbar tint or hover behind it. */
+.autoRefresh {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.autoRefreshOn svg {
+  mask-image: radial-gradient(circle at 13.2px 2.8px, transparent 4px, var(--fg) 4px);
+}
+.autoRefreshDot {
+  position: absolute;
+  left: calc(50% + 2px);
+  top: calc(50% - 8px);
+  pointer-events: none;
 }
 .output {
   flex: 1;
@@ -1686,6 +1707,57 @@
   flex: 1;
   min-height: 0;
 }
+.sheetPreview {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-editor);
+}
+.sheetPreview table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-code);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+.sheetPreview th,
+.sheetPreview td {
+  max-width: 320px;
+  padding: 0 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheetPreview th,
+.sheetPreview thead td {
+  background: var(--bg-editor-gutter);
+  color: var(--fg-muted);
+  font-weight: 400;
+  text-align: center;
+}
+.sheetPreview thead > tr > * {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+}
+.sheetPreview tr > :first-child {
+  position: sticky;
+  z-index: 1;
+  left: 0;
+}
+.sheetPreview thead td:first-child {
+  z-index: 2;
+}
+.sheetPreview td[data-kind="number"],
+.sheetPreview td[data-kind="date"] {
+  text-align: right;
+}
+.sheetPreview td[data-kind="header"] {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
 .codePreview {
   display: flex;
   align-items: flex-start;
@@ -2152,9 +2224,15 @@
   align-items: center;
   gap: var(--space-1);
 }
+/* One highlight, the focused row: the pointer moves the focus. */
 .historyRow > [role="option"] {
   flex: 1;
   min-width: 0;
+  background: none;
+}
+.historyRow > [role="option"]:focus {
+  background: var(--bg-toolbar-selected);
+  outline: none;
 }
 .historyRow > [role="option"] span {
   overflow: hidden;

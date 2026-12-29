@@ -394,6 +394,20 @@ describe("HotSwap", () => {
     },
   );
 
+  it("replaces the build's progress when the web application reloads instead", async () => {
+    const s = { ...analyzerSession(), launch: null, attached: () => ({ module: "/p/web", test: false }) };
+    s.runConfig = { ...s.runConfig!, kind: "tomcat", id: "tc" };
+    useDebug.setState({ sessions: { 1: s } });
+    ipc.debugRedefineClasses.mockImplementationOnce(() =>
+      ipc.ok({ changedClasses: [], errorMessage: "schema change not implemented" }),
+    );
+    const onStructuralChange = vi.fn(async () => {});
+    await reloadChangedClasses(true, { configId: "tc", onStructuralChange });
+    expect(onStructuralChange).toHaveBeenCalledTimes(1);
+    const progress = notes.find((n) => n.title === "Compiling changed classes…") as { key?: string };
+    expect(notes.at(-1)).toMatchObject({ title: "Tomcat application reload requested", key: progress.key });
+  });
+
   /** A java-debug session launched from the outputs of the IDE's build. */
   function builtSession(): DebugSession {
     const s = session(1, true);

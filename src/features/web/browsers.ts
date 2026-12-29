@@ -27,13 +27,24 @@ export const isWebPath = (path: string) => isWebPagePath(path) || /\.svg$/i.test
 
 export const useBrowsers = create<{ list: Browser[] }>(() => ({ list: [] }));
 
-export async function loadBrowsers(): Promise<void> {
-  if (!isTauri() || hasMachineRoute()) return;
-  try {
-    useBrowsers.setState({ list: await call(commands.webBrowsers()) });
-  } catch (e) {
-    console.warn("web browsers", e);
-  }
+let loading: Promise<void> | null = null;
+
+/** Discovers installed browsers once per window; callers share the same request. */
+export function loadBrowsers(): Promise<void> {
+  return (loading ??= (async () => {
+    if (!isTauri() || hasMachineRoute()) return;
+    try {
+      useBrowsers.setState({ list: await call(commands.webBrowsers()) });
+    } catch (e) {
+      loading = null;
+      console.warn("web browsers", e);
+    }
+  })());
+}
+
+export function _resetBrowsersForTests(): void {
+  loading = null;
+  useBrowsers.setState({ list: [] });
 }
 
 export const browserIcon = (id: string) => (hasIcon(`browser-${id}`) ? `browser-${id}` : "web");

@@ -106,7 +106,7 @@ describe("pythonFactsOf", () => {
   it("returns the facts object unchanged", async () => {
     const range = { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } };
     const facts: PythonFacts = {
-      classes: [{ name: "A", selection: range, definitionLine: 1, bases: ["B"], methods: [] }],
+      classes: [{ name: "A", selection: range, definitionLine: 1, bases: ["B"], attributes: [], methods: [] }],
       suppressions: [{ ids: ["PyUnusedLocal"], range }],
       shadowings: [{ name: "x", selection: range, statement: range }],
     };

@@ -5,6 +5,7 @@ import { fileIconName, fileIconsForCode, useFileIconRevision, type IconName } fr
 import { call, commands, isTauri, onIdeEvent, type ClassKind, type JvmPresentation } from "@/platform/ipc";
 import { insideAnyOf } from "@/platform/paths";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { effectivePomOf } from "@/platform/virtualDocs";
 import { rootFor, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots, type AttachedProject } from "@/platform/projectRoots";
 import { useProjectPresentation } from "@/platform/projectPresentation";
@@ -204,6 +205,7 @@ export function presentationIcon(
   root: string | null,
   spring: boolean,
 ): IconName {
+  if (effectivePomOf(path)) return "file-maven";
   const name = basename(path);
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
   const config = /^(application|bootstrap).*\.(yml|yaml|properties)$/.exec(name);

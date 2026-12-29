@@ -1,6 +1,7 @@
 .strip {
   --tab-selected-bg: var(--bg-tab-selected);
   --tab-selected-border: var(--border-tab-selected);
+  --tab-selected-underline: var(--tab-underline-selected);
   flex: none;
   display: flex;
   align-items: stretch;
@@ -10,6 +11,7 @@
 :where([data-focus-scope]:not([data-focus-active])) .strip {
   --tab-selected-bg: var(--bg-tab-selected-inactive);
   --tab-selected-border: var(--border-tab-selected-inactive);
+  --tab-selected-underline: var(--tab-underline-selected-inactive);
 }
 /* Islands tabs: the selected tab is a rounded pill (tab-selected-bg / -border); no underline, no separators.
    EditorTabs.tabInsets -6,8,-6,8 (tabInsets.compact -2,6,-2,4) put 8px (6px compact) around the tab label. */
@@ -59,6 +61,18 @@
 .selected:hover {
   background: var(--tab-selected-bg);
   box-shadow: inset 0 0 0 1px var(--tab-selected-border);
+}
+/* A theme sets --bg-tab-selected / --border-tab-selected transparent and a colour here to draw only a line. */
+.selected:not(.dropAfter)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--tab-selected-underline);
+  pointer-events: none;
 }
 /* IDEA marks a coloured data source by how strong the tint is, not by an extra highlight:
    an inactive tab is dimmed, the selected one shows the colour at full strength. */

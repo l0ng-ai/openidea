@@ -560,6 +560,55 @@ describe("expansion", () => {
     expect(django.sel[0]).toEqual([9, 16]);
   });
 
+  it("ships the Flask template group for Python", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Flask");
+    expect(templates).toHaveLength(1);
+    expect(templates.map((t) => t.abbrev)).toEqual(["route"]);
+    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
+    expect(templates.every((t) => t.id.startsWith("flask."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "python")).toBe(true);
+    expect(
+      applicableTemplates(BUILTIN_TEMPLATES, "python")
+        .filter((t) => t.group === "Flask")
+        .map((t) => t.id),
+    ).toEqual(templates.map((t) => t.id));
+    for (const lang of ["django-html", "jinja-html", "typescript", "rust", "go"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Flask")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+    expect(templates[0]).toEqual({
+      id: "flask.route",
+      group: "Flask",
+      abbrev: "route",
+      description: "Flask route",
+      body: "@app.route('/$PATH$')\ndef $NAME$($ARGS$):\n\t$END$",
+      contexts: ["python"],
+      variables: [
+        { name: "PATH", expression: undefined, defaultValue: undefined, skipIfDefined: undefined },
+        { name: "NAME", expression: undefined, defaultValue: '"index"', skipIfDefined: undefined },
+        { name: "ARGS", expression: undefined, defaultValue: undefined, skipIfDefined: undefined },
+      ],
+    });
+  });
+
+  it("expands Flask route into a decorator and a stub view", () => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "python").find(
+      (t) => t.group === "Flask" && t.abbrev === "route",
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template);
+    expect(expanded.preview).toBe("@app.route('/')\ndef index():\n\t");
+    expect(expanded.fields).toEqual(["PATH", "NAME", "ARGS"]);
+    expect(expanded.snippet).toBe("@app.route('/${1}')\ndef ${2:index}(${3}):\n\t${0}");
+    const result = apply("route", expanded.snippet, 0, "route".length);
+    expect(result.text).toBe("@app.route('/')\ndef index():\n  ");
+    const path = result.text.indexOf("/") + 1;
+    expect(result.sel[0]).toEqual([path, path]);
+  });
+
   it("writes PHP variables with their $", () => {
     const php = (abbrev: string) => BUILTIN_TEMPLATES.find((t) => t.id === `php.${abbrev}`)!;
     const fore = apply("", expandTemplate(php("fore")).snippet, 0);

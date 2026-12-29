@@ -1,3 +1,6 @@
+/** CodeMirror mode name used for pip requirements files. */
+export const REQUIREMENTS_UI_MODE = "Requirements";
+
 /**
  * Whether the file at `path` lists pip requirements: `requirements.txt`, `requirements-dev.txt`,
  * `dev-requirements.txt`, or a `.txt` in a `requirements` folder (`requirements/base.txt`) that

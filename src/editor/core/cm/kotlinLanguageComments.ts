@@ -8,7 +8,13 @@ import { EditorState, Prec, StateEffect, type Extension, type Range as MarkRange
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
-import { commentMode, languageIdCompletion, LANGUAGE_IDS, type LanguageResolver } from "./languageComments";
+import {
+  commentMode,
+  languageIdCompletion,
+  LANGUAGE_IDS,
+  type CommentedString,
+  type LanguageResolver,
+} from "./languageComments";
 
 type Range = { from: number; to: number };
 
@@ -65,14 +71,22 @@ function skipBlank(text: string, at: number): number {
   }
 }
 
-/** The string literal at `at`: its end, and its text without quotes, escapes and substitutions. */
-function readString(text: string, at: number): { end: number; content: Range[] } | null {
+interface Literal {
+  end: number;
+  /** Its text without quotes, escapes and substitutions. */
+  content: Range[];
+  substitutions: Range[];
+}
+
+/** The string literal at `at`. */
+function readString(text: string, at: number): Literal | null {
   const quote = skip(OPENING_QUOTE, text, at) - 1;
   if (quote < at) return null;
   // `$$"…"`: a substitution takes as many `$` as stand before the quote.
   const dollars = Math.max(1, quote - at);
   const raw = text.startsWith('"""', quote);
   const content: Range[] = [];
+  const substitutions: Range[] = [];
   let start = quote + (raw ? 3 : 1);
   const push = (to: number) => {
     if (to > start) content.push({ from: start, to });
@@ -84,7 +98,7 @@ function readString(text: string, at: number): { end: number; content: Range[] }
       // Quotes before the last three belong to the text: `""""a""""`.
       if (raw) while (text[i + 3] === '"') i++;
       push(i);
-      return { end: raw ? i + 3 : ch === '"' ? i + 1 : i, content };
+      return { end: raw ? i + 3 : ch === '"' ? i + 1 : i, content, substitutions };
     }
     if (ch === "\\" && !raw) {
       push(i);
@@ -96,11 +110,12 @@ function readString(text: string, at: number): { end: number; content: Range[] }
       if (end > name) {
         push(name - dollars);
         start = i = text[name] === "{" ? skipBrackets(text, name) : end;
+        substitutions.push({ from: name - dollars, to: i });
       } else i = name;
     } else i++;
   }
   push(text.length);
-  return { end: text.length, content };
+  return { end: text.length, content, substitutions };
 }
 
 /** The end of a token whose text is not code: a comment, string, character or quoted name; or `at`. */
@@ -152,13 +167,24 @@ function skipOperand(text: string, at: number): number {
   }
 }
 
-/** The text of the literal at `at` and of those joined to it with `+`. */
-function joined(text: string, at: number, inBrackets: boolean): Range[] {
-  const out: Range[] = [];
+/** String literals joined with `+`. */
+interface Joined {
+  /** The starts of the literals. */
+  starts: number[];
+  /** Their text, in order. */
+  ranges: Range[];
+}
+
+/** The literal at `at` and those joined to it with `+`. */
+function joined(text: string, at: number, inBrackets: boolean): Joined {
+  const out: Joined = { starts: [], ranges: [] };
   let i = at;
   for (;;) {
     const literal = readString(text, i);
-    if (literal) out.push(...literal.content);
+    if (literal) {
+      out.starts.push(i);
+      out.ranges.push(...literal.content);
+    }
     i = literal?.end ?? skipOperand(text, i);
     // `+` on a new line starts a statement of its own, except inside brackets.
     const plus = skipBlank(text, i);
@@ -168,14 +194,14 @@ function joined(text: string, at: number, inBrackets: boolean): Range[] {
 }
 
 /**
- * The text of the first string literal of the declaration, statement or argument at `from`, which is
+ * The first string literal, with those joined to it, of the declaration, statement or argument at `from`, which is
  * inside `(` or `[` (`inBrackets`), and where a value and not a statement is expected (`value`).
  */
-function fragmentAfter(text: string, from: number, inBrackets: boolean, value: boolean): Range[] {
+function fragmentAfter(text: string, from: number, inBrackets: boolean, value: boolean): Joined | null {
   let i = skip(SPACE, text, from);
   for (let end; (end = skip(ANNOTATION, text, i)) > i; i = skipBlank(text, end))
     while (text[end] === "[" || text[end] === "(") end = skipBrackets(text, end);
-  if (skip(NOT_TARGET, text, i) > i && !(value && skip(IF, text, i) > i)) return [];
+  if (skip(NOT_TARGET, text, i) > i && !(value && skip(IF, text, i) > i)) return null;
   let depth = 0;
   /** The end of the code read so far, and its last word. */
   let last = i;
@@ -194,11 +220,11 @@ function fragmentAfter(text: string, from: number, inBrackets: boolean, value: b
         !condition &&
         !OPEN_END.test(text.slice(Math.max(0, last - 5), last))
       )
-        if (skip(CONTINUATION, text, i) === i) return [];
+        if (skip(CONTINUATION, text, i) === i) return null;
       i = Math.max(end, i + 1);
       continue;
     }
-    if (ch === "}" || ch === ";" || (depth === 0 && ",)]".includes(ch))) return [];
+    if (ch === "}" || ch === ";" || (depth === 0 && ",)]".includes(ch))) return null;
     end = skip(WORD, text, i);
     condition = ch === "(" && word === "if";
     if (end > i) word = text.slice(i, end);
@@ -215,7 +241,7 @@ function fragmentAfter(text: string, from: number, inBrackets: boolean, value: b
     }
     last = i = end;
   }
-  return [];
+  return null;
 }
 
 export interface KotlinFragment {
@@ -224,20 +250,16 @@ export interface KotlinFragment {
   ranges: Range[];
 }
 
-/** The strings named by the `language=` comments of a Kotlin document, as far as it is parsed. */
-export function kotlinCommentFragments(state: EditorState): KotlinFragment[] {
-  const text = state.doc.toString();
-  const tree = syntaxTree(state);
-  const out: KotlinFragment[] = [];
+/** Reads the code of `text` from its start, to one position after another; `token` gets the start of each token. */
+function codeReader(text: string, token?: (at: number, inBrackets: boolean) => void) {
   /** The brackets open at `at`, and the end of the code before it. */
   const open: string[] = [];
   let at = 0;
   let last = 0;
-  for (const m of text.matchAll(COMMENT)) {
-    // Not in a string, in another comment or in KDoc.
-    const node = tree.resolveInner(m.index, 1);
-    if (node.name !== "comment" || node.from !== m.index) continue;
-    while (at < m.index) {
+  const inBrackets = () => /[([]/.test(open.at(-1) ?? "");
+  return (to: number) => {
+    while (at < to) {
+      token?.(at, inBrackets());
       const ch = text[at]!;
       if ("([{".includes(ch)) open.push(ch);
       else if (")]}".includes(ch)) open.pop();
@@ -246,13 +268,67 @@ export function kotlinCommentFragments(state: EditorState): KotlinFragment[] {
       if (comment === at && !/\s/.test(ch)) last = end;
       at = end;
     }
+    /** Not in a string or comment. */
+    const code = at === to;
+    return {
+      code,
+      inBrackets: code && inBrackets(),
+      value: code && /(?:[=(,[+]|\breturn)$/.test(text.slice(Math.max(0, last - 7), last)),
+    };
+  };
+}
+
+/** The `language=` comments of a Kotlin document that name a string, as far as it is parsed. */
+function namedStrings(state: EditorState): { id: string; comment: Range; string: Joined }[] {
+  const text = state.doc.toString();
+  const tree = syntaxTree(state);
+  const out: { id: string; comment: Range; string: Joined }[] = [];
+  const read = codeReader(text);
+  for (const m of text.matchAll(COMMENT)) {
+    // Not in a string, in another comment or in KDoc.
+    const node = tree.resolveInner(m.index, 1);
+    if (node.name !== "comment" || node.from !== m.index) continue;
     // Past the comment, it is in a substitution of a string: taken as a statement.
-    const inBrackets = at === m.index && /[([]/.test(open.at(-1) ?? "");
-    const value = at === m.index && /(?:[=(,[+]|\breturn)$/.test(text.slice(Math.max(0, last - 7), last));
-    const ranges = fragmentAfter(text, skipComment(text, m.index), inBrackets, value);
-    if (ranges.length) out.push({ id: m[1]!, ranges });
+    const { inBrackets, value } = read(m.index);
+    const to = skipComment(text, m.index);
+    const string = fragmentAfter(text, to, inBrackets, value);
+    if (string) out.push({ id: m[1]!, comment: { from: m.index, to }, string });
   }
   return out;
+}
+
+/** The strings named by the `language=` comments of a Kotlin document, as far as it is parsed. */
+export function kotlinCommentFragments(state: EditorState): KotlinFragment[] {
+  return namedStrings(state)
+    .filter(({ string }) => string.ranges.length)
+    .map(({ id, string }) => ({ id, ranges: string.ranges }));
+}
+
+/** The string at `pos`, but not in a substitution, for Inject language and Uninject language. */
+function stringAt(state: EditorState, pos: number): CommentedString | null {
+  const text = state.doc.toString();
+  /** The joined literals by the start of each. */
+  const strings = new Map<number, Joined>();
+  let found: { string: Joined; literal: Literal } | null = null;
+  codeReader(text, (at, inBrackets) => {
+    const literal = readString(text, at);
+    if (!literal) return;
+    if (!strings.has(at)) {
+      const string = joined(text, at, inBrackets);
+      for (const start of string.starts) strings.set(start, string);
+    }
+    if (pos <= literal.end) found = { string: strings.get(at)!, literal };
+  })(pos + 1);
+  if (!found) return null;
+  const { string, literal } = found as { string: Joined; literal: Literal };
+  if (literal.substitutions.some((r) => r.from < pos && pos < r.to)) return null;
+
+  const before = string.starts[0]!;
+  const comment = namedStrings(state).findLast((n) => n.string.starts[0] === before)?.comment ?? null;
+  const above = skip(SPACE, text, state.doc.lineAt(before).from);
+  const { code, inBrackets, value } = codeReader(text)(above);
+  const named = code && fragmentAfter(text, above, inBrackets, value)?.starts[0] === before;
+  return { comment, above: named ? above : null, before };
 }
 
 /** Whether a line changed by `u` has a `language=` comment, or text that looks like one. */
@@ -355,11 +431,11 @@ function highlighter(resolve: LanguageResolver) {
 
 /** Highlights the strings named by a `language=` comment in Kotlin, and completes their language id. */
 export function kotlinLanguageComments(resolve: LanguageResolver): Extension {
-  const completion = [{ openideaCompletion: languageIdCompletion(LANGUAGE_IDS) }];
+  const data = [{ openideaCompletion: languageIdCompletion(LANGUAGE_IDS), commentedStringAt: stringAt }];
   return [
     // Above the backend's highlights: the marks nest inside the string's, so their colours win.
     Prec.highest(highlighter(resolve)),
     theme,
-    EditorState.languageData.of(() => completion),
+    EditorState.languageData.of(() => data),
   ];
 }

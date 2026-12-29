@@ -807,6 +807,8 @@ pub struct TerminalSettings {
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
+    /// When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`.
+    pub completion_popup: String,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -847,6 +849,7 @@ impl Default for TerminalSettings {
             use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
+            completion_popup: "parameters".into(),
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),

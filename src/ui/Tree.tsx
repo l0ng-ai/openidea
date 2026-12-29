@@ -33,6 +33,7 @@ import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNo
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { smoothWheel } from "./smoothWheel";
 import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
@@ -529,6 +530,7 @@ export function Tree<T>(props: TreeProps<T>) {
     if (!tree || !wrap) return;
 
     let recentWheel: { time: number; x: number; y: number }[] = [];
+    const smooth = smoothWheel(tree);
 
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
@@ -540,6 +542,14 @@ export function Tree<T>(props: TreeProps<T>) {
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      // macOS WebKit scrolls wheel input on a compositor thread. Mixing that with scripted offsets leaves paint and
+      // hit-testing on different scroll positions, so cancel handled wheels from the first event, even at the edges.
+      // A tree with nothing to scroll leaves the wheel to the page around it.
+      const scrolls =
+        (dy && tree.scrollHeight - tree.clientHeight > 1) ||
+        (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1);
+      if (scrolls && isMacHost()) event.preventDefault();
+      if (smooth.scroll(event, dy)) return event.preventDefault();
       const { scrollTop, scrollLeft } = tree;
       if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
         // Match the dominant axis over the recent gesture, including its momentum events.
@@ -555,7 +565,10 @@ export function Tree<T>(props: TreeProps<T>) {
       if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
-    return () => wrap.removeEventListener("wheel", onWheel);
+    return () => {
+      wrap.removeEventListener("wheel", onWheel);
+      smooth.stop();
+    };
   }, [emptyState, horizontalOverlay, rowHeight]);
 
   /**

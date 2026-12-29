@@ -434,6 +434,94 @@ class OrderTest {
     expect(targetConfig(target(jupiter, "adds"), rel, gradle, jupiter)!.kind).toBe("gradle");
   });
 
+  it("derives the Maven test base from the build model when the detected config is hidden", () => {
+    // The user hid `maven:test` from the Run Configurations list (suppressed-ids): the gutter's
+    // Run on a test still works from the Maven model, as IDEA's does without a saved test config.
+    useBuildModel.setState({
+      model: {
+        maven: {
+          projects: [
+            {
+              dir: "shop",
+              pom: "shop/pom.xml",
+              groupId: "a",
+              artifactId: "shop",
+              version: "1",
+              packaging: "jar",
+              displayName: "shop",
+              parent: null,
+              modules: [],
+              aggregated: false,
+              plugins: [],
+              dependencies: [],
+              profiles: [],
+              javaVersion: 17,
+              sourceEncoding: "UTF-8",
+              command: "mvn",
+              options: [],
+              env: {},
+            },
+          ],
+          profiles: [],
+          syncedAt: 1,
+          stale: false,
+          syncError: null,
+        },
+        gradle: [],
+        sbt: [],
+      },
+    } as never);
+    try {
+      expect(targetConfig(target(jupiter, "adds"), rel, [], jupiter)).toMatchObject({
+        kind: "application",
+        args: ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.OrderTest#adds"],
+        module: "shop",
+      });
+      useTests("maven");
+      expect(targetConfig(target(jupiter, "adds"), rel, [], jupiter)).toMatchObject({
+        kind: "maven",
+        command: "mvn",
+        cwd: "shop",
+        args: [
+          "test",
+          "-Dtest=a.OrderTest#adds",
+          "-Dsurefire.failIfNoSpecifiedTests=false",
+          "-DskipTests=false",
+          "-Dmaven.test.skip=false",
+        ],
+      });
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
+  });
+
+  it("derives the Gradle test base from the build model when the detected config is hidden", () => {
+    useBuildModel.setState({
+      model: {
+        maven: null,
+        gradle: [
+          {
+            dir: "",
+            command: "gradle",
+            env: {},
+            projects: [{ path: ":app", name: "app", dir: "app", buildFile: "app/build.gradle", tasks: [] }],
+          },
+        ],
+        sbt: [],
+      },
+    } as never);
+    try {
+      const rel = "app/src/test/java/a/OrderTest.java";
+      expect(targetConfig(target(jupiter, "adds"), rel, [], jupiter)).toMatchObject({
+        kind: "gradle",
+        command: "gradle",
+        args: [":app:test", "--tests", "a.OrderTest.adds"],
+      });
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
+  });
+
   it("reports through the JVM parser, debugs with a waiting agent and reruns failed tests by selector", () => {
     const config = targetConfig(target(jupiter, "OrderTest"), rel, maven, jupiter)!;
     expect(frameworkFor(config)).toBe("jvm");

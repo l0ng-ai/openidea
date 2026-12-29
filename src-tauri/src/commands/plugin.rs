@@ -430,6 +430,50 @@ pub async fn plugin_forget_net_setting(
     blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
 }
 
+/// The folder path a `fs.read:setting:` grant derives from `value`, validated
+/// with the manifest path rules; an error refuses the value.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_fs_read_setting_path(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    value: String,
+) -> IdeResult<String> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.fs_read_setting_path(&id, &setting, &value)).await
+}
+
+/// Approves `path` for the plugin's `fs.read:setting:<key>` grant (applied in
+/// Settings, or the pending row); refused when the setting no longer holds it.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_approve_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    path: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.approve_fs_read_setting(&id, &setting, &path)).await
+}
+
+/// Drops the approved folder path of a `fs.read:setting:<key>` grant (revoked,
+/// or the setting's value cleared).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_forget_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.forget_fs_read_setting(&id, &setting)).await
+}
+
 /// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -517,11 +561,31 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(
+    window: tauri::Window,
     state: State<'_, AppState>,
     plugin_id: String,
     view: String,
+    detached_frame: Option<String>,
 ) -> IdeResult<ide_host::plugins::web::WebPage> {
-    state.plugins.web_page(&plugin_id, &view)
+    let page = state.plugins.web_page(&plugin_id, &view)?;
+    // WebView2 does not route the subresources of a cross-origin iframe in a window.open()
+    // popup to the custom protocol (see `crate::plugin_web`).
+    if cfg!(windows)
+        && let Some(frame) = detached_frame
+        && let Some(path) =
+            crate::plugin_web::loopback_url(&state.plugins, window.label(), &frame, &plugin_id, &view, &page.path)
+    {
+        return Ok(ide_host::plugins::web::WebPage { path });
+    }
+    Ok(page)
+}
+
+/// Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_web_page_release(window: tauri::Window, detached_frame: String) {
+    crate::plugin_web::release_frame(window.label(), &detached_frame);
 }
 
 #[desktop_command(trust = trusted)]
@@ -939,11 +1003,14 @@ pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>)
 
 ide_command::desktop_domain!(
     plugin_activation_event,
+    plugin_approve_fs_read_setting,
     plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
     plugin_download_update,
+    plugin_forget_fs_read_setting,
     plugin_forget_net_setting,
+    plugin_fs_read_setting_path,
     plugin_grant,
     plugin_install_dir,
     plugin_install_set,
@@ -977,6 +1044,7 @@ ide_command::desktop_domain!(
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,
+    plugin_web_page_release,
     plugin_web_pty_spawn,
     plugin_web_read_file,
     plugin_web_save_file,

@@ -36,7 +36,7 @@ import { tx } from "@/platform/i18n";
 import { enclosingCodeBlock } from "./caretCommands";
 import { foldPreviewExtension } from "./foldPreview";
 import { regionMarkerAt, regionNameAt } from "./regions";
-import { renderSyntaxRange } from "./renderLineContent";
+import { previewHighlightSets, previewMarks, renderSyntaxRange, samePreviewHighlightSets } from "./renderLineContent";
 
 export interface BackendFold {
   /** Offset where the fold starts (end of the header line). */
@@ -173,6 +173,39 @@ export function compactFoldFits(state: EditorState, range: BackendFold, margin: 
 
 /** The folds' indexes by closing line, once per result: headers may be offscreen. */
 const endsByBackend = new WeakMap<BackendFold[], Map<number, number[]>>();
+
+/** The class this module puts on a compact fold's chip, which the view later finds to repaint it. */
+const COMPACT_CHIP = "cm-foldCompact";
+
+/** The statement a compact fold shows inline, in the syntax and semantic colours it has in the editor. */
+function compactChipContent(state: EditorState, body: NonNullable<ReturnType<typeof compactBody>>) {
+  const content = document.createDocumentFragment();
+  content.append(" ");
+  const tree = syntaxTree(state);
+  const parser = state.facet(language)?.parser;
+  const marks = previewMarks(state, body.from, body.to);
+  if (parser && tree.length < body.to) {
+    // The initial parse may stop before this fold. Only parse the statement.
+    const snippet = Text.of(["package main", "func _() {", body.source, "}"]);
+    const line = snippet.line(3);
+    const shift = line.from - body.from;
+    renderSyntaxRange(
+      snippet,
+      parser.parse(snippet.toString()),
+      line.from,
+      line.to,
+      content,
+      [],
+      undefined,
+      marks.map((m) => ({ ...m, from: m.from + shift, to: m.to + shift })),
+    );
+  } else {
+    renderSyntaxRange(state.doc, tree, body.from, body.to, content, [], undefined, marks);
+  }
+  if (body.braced) content.append(" ");
+  return content;
+}
+
 export const backendFolds = StateField.define<BackendFold[]>({
   create: () => [],
   update(folds, tr) {
@@ -623,6 +656,25 @@ export function backendFoldingChanged(update: ViewUpdate): boolean {
 }
 
 /**
+ * A compact chip is painted when its fold is made, which is before the server's semantic tokens
+ * arrive when a file opens with its folds already applied. Repaint the visible chips when they do.
+ */
+const repaintCompactChips = ViewPlugin.fromClass(
+  class {
+    update(u: ViewUpdate) {
+      if (u.docChanged || samePreviewHighlightSets(previewHighlightSets(u.startState), previewHighlightSets(u.state)))
+        return;
+      for (const chip of u.view.contentDOM.querySelectorAll<HTMLElement>(`.${COMPACT_CHIP}`)) {
+        const line = u.state.doc.lineAt(u.view.posAtDOM(chip));
+        const fold = foldAtLine(u.state.field(backendFolds, false) ?? [], line.from, line.to);
+        const body = fold?.kind === "compact" ? compactBody(u.state, fold) : null;
+        if (body) chip.replaceChildren(compactChipContent(u.state, body));
+      }
+    }
+  },
+);
+
+/**
  * The folded chip is an in-flow widget drawn at the fold start, which for header-line folds is
  * the same position as the zero-width anchors of the line-end annotations (`codeLens.ts`, inline
  * blame, plugin messages). Their absolutely positioned boxes park a fixed offset past those
@@ -947,6 +999,7 @@ export function foldingExtension(
     backendFolds,
     savedCarets,
     restoreCarets,
+    repaintCompactChips,
     foldService.of(backendFoldService),
     foldPreviewExtension,
     // Recreate the preview by expanding a folded statement if its source is changed.
@@ -974,22 +1027,7 @@ export function foldingExtension(
         const fold = foldAtLine(state.field(backendFolds), header.from, header.to);
         if (fold?.kind === "compact" && fold.from === range.from && fold.to === range.to) {
           const body = compactBody(state, range);
-          if (body) {
-            const content = document.createDocumentFragment();
-            content.append(" ");
-            const tree = syntaxTree(state);
-            const parser = state.facet(language)?.parser;
-            if (parser && tree.length < body.to) {
-              // The initial parse may stop before this fold. Only parse the statement.
-              const snippet = Text.of(["package main", "func _() {", body.source, "}"]);
-              const line = snippet.line(3);
-              renderSyntaxRange(snippet, parser.parse(snippet.toString()), line.from, line.to, content);
-            } else {
-              renderSyntaxRange(state.doc, tree, body.from, body.to, content);
-            }
-            if (body.braced) content.append(" ");
-            return content;
-          }
+          if (body) return compactChipContent(state, body);
         }
         const doc = commentPlaceholderFold(state, state.doc.lineAt(range.from), state.doc.lineAt(range.to));
         if (!doc || range.from < doc.from || range.to > doc.to) return null;
@@ -1003,7 +1041,7 @@ export function foldingExtension(
         const el = document.createElement("span");
         el.className = "cm-foldPlaceholder";
         if (placeholder instanceof DocumentFragment) {
-          el.classList.add("cm-foldCompact");
+          el.classList.add(COMPACT_CHIP);
           el.append(placeholder.cloneNode(true));
         } else {
           el.textContent = placeholder ?? "…";

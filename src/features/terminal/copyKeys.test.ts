@@ -5,7 +5,12 @@ import { registerAction } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
 
 const mock = vi.hoisted(() => ({
-  session: { hasSelection: true, send: vi.fn(), copySelection: vi.fn() },
+  session: {
+    hasSelection: true,
+    send: vi.fn(),
+    copySelection: vi.fn(),
+    completion: { key: () => false, open: () => false },
+  },
   settings: { terminal: { overrideIdeShortcuts: true } },
 }));
 vi.mock("./loader", () => ({

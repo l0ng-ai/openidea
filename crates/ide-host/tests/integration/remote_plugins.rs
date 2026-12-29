@@ -205,6 +205,19 @@ async fn remote_approval_pins_the_servers_executable_only() {
             })
         };
         until("server replacement approval", 10, || prompt().is_some()).await;
+        // Files that change in the project meanwhile don't end the command. Changes are handled
+        // one batch at a time, so the first one is done once the second is reported.
+        for name in ["First.java", "Second.java"] {
+            let file = project.join(name);
+            std::fs::write(&file, "class Other {}").unwrap();
+            until("the file change", 10, || {
+                client.events.lock().iter().any(|m| {
+                    let IdeEvent::FsChanged { created, modified, .. } = &m.event else { return false };
+                    created.iter().chain(modified).any(|path| Path::new(&path.0) == file)
+                })
+            })
+            .await;
+        }
         let answer = json!({ "promptId": prompt().unwrap(), "answer": ["allow"] });
         assert_eq!(invoke(&peer, "plugin_answer_prompt", answer).await.unwrap(), json!(true));
     };

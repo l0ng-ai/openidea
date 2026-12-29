@@ -28,6 +28,7 @@ import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
 import { canHoldJvmBuild } from "@/platform/projectFiles";
+import { invalidateEffectivePomDocuments } from "@/platform/virtualDocs";
 import { hostOs } from "@/platform/remote";
 import { editorService, maybeEditorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
@@ -385,6 +386,10 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
           (running.request === during && reloads && roots))
       )
         [scopedSync, scopedMissed, handedRoots] = [running.request, true, external ? null : (roots ?? null)];
+      if (external)
+        for (const build of model.gradle ?? [])
+          // Queued behind a Gradle reload already running, which may have read the files before the change.
+          if (build.stale && build.syncedAt !== null) requestSync("gradle", build.dir, true);
       if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt(true);
     }
   } catch (e) {
@@ -1112,6 +1117,7 @@ async function runSyncTool(
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
     else notifications().expire?.(`build-sync-${tool}`);
+    if (tool === "maven" && !error) invalidateEffectivePomDocuments();
     notifyBuildSynced(tool, !error);
   } catch (e) {
     ended = true;

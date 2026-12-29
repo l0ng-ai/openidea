@@ -3,8 +3,8 @@ use super::pytest_fixtures::{
     fixture_usages, rename_fixture,
 };
 use super::python_stubs::{
-    FileMeta, PythonStubLinks, counterpart_candidates, file_targets_cached, interpreter_site_packages, match_targets,
-    module_name, open_targets_cached, site_packages, stub_path,
+    FileMeta, PythonStubLinks, counterpart_candidates, file_targets_cached, match_targets, module_name,
+    open_targets_cached, stub_path,
 };
 use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
@@ -123,6 +123,20 @@ pub fn index_file_extensions(host: &Host, window: &str) -> IdeResult<Vec<Extensi
 pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) -> IdeResult<Vec<FileMatch>> {
     let project = host.project(window)?;
     blocking(move || Ok(project.index.find_files(&query, limit as usize))).await
+}
+
+/// The file a pasted absolute or `~/` path names, in the project or not; `None` when there is none.
+#[command(trust = always)]
+pub async fn find_file_at(host: &Host, path: String) -> IdeResult<Option<IpcPath>> {
+    host.blocking(move || Ok(file_at(&path, dirs::home_dir().as_deref()).map(Into::into))).await
+}
+
+fn file_at(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => home?.join(rest),
+        None => PathBuf::from(path),
+    };
+    (path.is_absolute() && path.is_file()).then_some(path)
 }
 
 /// Files of the libraries `roots` (a folder, `<archive>!`, or a folder inside an archive such as the
@@ -404,8 +418,8 @@ fn python_libraries_of(config_dir: &Path, project: &Project, path: &Path) -> Vec
     if let Some(dir) = holding {
         return vec![dir.to_path_buf()];
     }
-    super::sdk::effective_python(config_dir, project, Some(path))
-        .map(|python| interpreter_site_packages(&python))
+    super::python::recent_effective_python(config_dir, project, path)
+        .map(|environment| environment.site_packages)
         .unwrap_or_default()
 }
 
@@ -780,13 +794,10 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
             return Ok(PythonStubLinks::default());
         }
         let path = PathBuf::from(snap.path.clone());
-        // Modules are found in the project's Python roots and its virtualenv's site-packages.
-        let mut search = super::python::paths(&project);
-        let settings = project.settings.effective();
-        if let Some(venv) =
-            ide_sdk::apply::python_interpreter(&project.root, &settings).and_then(|p| ide_sdk::venv_of(&p))
-        {
-            search.extend(site_packages(&venv));
+        // Modules are found in the project's Python roots and the interpreter's site-packages.
+        let mut search = super::python::recent_paths(&project);
+        if let Some(environment) = super::python::recent_python(&project) {
+            search.extend(environment.site_packages);
         }
         let module = module_name(&path, &search);
         let candidates = counterpart_candidates(&path, &stub_path(&project.root), module.as_deref(), &search);
@@ -839,7 +850,7 @@ pub async fn nav_pytest_fixtures(host: &Host, window: &str, doc: DocId, pos: Pos
         if snap.large || snap.language.as_str() != "python" {
             return Ok(Default::default());
         }
-        Ok(fixture_at(&project, &syntax, &snap.path, &snap.text, pos))
+        Ok(fixture_at(&project, &syntax, doc, snap.version, &snap.path, &snap.text, pos))
     })
     .await
 }
@@ -876,10 +887,10 @@ pub async fn nav_python_library_imports(
         if language.as_str() != "python" {
             return Ok(Vec::new());
         }
-        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&path)) else {
+        let Some(environment) = super::python::recent_effective_python(&config_dir, &project, &path) else {
             return Ok(Vec::new());
         };
-        let roots = interpreter_site_packages(&python);
+        let roots = environment.site_packages;
         Ok(PYTHON_LIBRARIES.candidates(&roots, &syntax, &name, &token).unwrap_or_default())
     })
     .await;
@@ -969,6 +980,7 @@ ide_command::domain!(
     find_dirs,
     find_files,
     find_files_named,
+    find_file_at,
     find_library_files,
     find_symbols,
     find_symbols_named,
@@ -1003,6 +1015,24 @@ ide_command::domain!(
     web_sass_members,
     web_unresolved_references,
 );
+
+#[cfg(test)]
+mod file_at_tests {
+    use super::file_at;
+
+    #[test]
+    fn a_pasted_path_names_an_existing_file_only() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("notes/plan.md");
+        std::fs::create_dir(home.path().join("notes")).unwrap();
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(file_at(&file.to_string_lossy(), None), Some(file.clone()));
+        assert_eq!(file_at("~/notes/plan.md", Some(home.path())), Some(file));
+        for none in ["~/notes", "~/notes/gone.md", "notes/plan.md", ""] {
+            assert_eq!(file_at(none, Some(home.path())), None, "{none}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod python_module_tests {

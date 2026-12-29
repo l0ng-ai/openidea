@@ -473,6 +473,47 @@ describe("logger classes", () => {
     expect(editor.openFile).toHaveBeenLastCalledWith(service, { selection: { line: 41, col: 0 }, focus: true });
   });
 
+  it("opens the statement that logged the line, or asks which of several", async () => {
+    files[service] = `package com.acme
+class OrderService {
+  fun save(id: Int) {
+    log.info("Saving order {}", id)
+    log.info("Done")
+    log.warn("Done")
+  }
+}`;
+    await open("INFO c.a.OrderService : Saving order 7");
+    expect(editor.openFile).toHaveBeenLastCalledWith(service, { selection: { line: 3, col: 0 }, focus: true });
+    await open("INFO com.acme.OrderService : elsewhere");
+    expect(editor.openFile).toHaveBeenLastCalledWith(service, { selection: { line: 1, col: 0 }, focus: true });
+    await open("INFO c.a.OrderService : Done");
+    const [, items] = chooser.executeAction.mock.lastCall!;
+    expect(
+      items.map((i: { name: string; range: { start: { line: number } } }) => [i.name, i.range.start.line]),
+    ).toEqual([
+      ['log.info("Done")', 4],
+      ['log.warn("Done")', 5],
+    ]);
+  });
+
+  it("links library classes, asking the language server once for each", async () => {
+    const uri = "jdt://contents/x.jar/EncryptableConverter.class";
+    const symbol = (container: string) => ({
+      name: "EncryptableConverter",
+      kind: "class",
+      container,
+      location: { uri, path: "", range: { start: { line: 12, col: 0 }, end: { line: 12, col: 5 } } },
+    });
+    symbols.list = [symbol("com.ulises.jasypt"), symbol("org.other")] as never;
+    const { commands } = await import("@/platform/ipc");
+    const lookUp = vi.spyOn(commands, "lspWorkspaceSymbols");
+    await open("INFO 1 --- [main] c.u.j.EncryptableConverter : Skipping");
+    expect(editor.openFile).toHaveBeenLastCalledWith(uri, { selection: { line: 12, col: 0 }, focus: true });
+    await open("INFO 1 --- [main] c.u.j.EncryptableConverter : Again");
+    expect(lookUp).toHaveBeenCalledTimes(1);
+    symbols.list = [];
+  });
+
   it("asks which class a shortened name means", async () => {
     await open("INFO c.t.c.M.selectFiles - [debug,143]");
     expect(editor.openFile).not.toHaveBeenCalled();

@@ -8,9 +8,11 @@ mod connection;
 mod engine;
 mod model;
 mod process;
+mod registry;
 
 pub use connection::*;
 pub use model::*;
+pub use registry::*;
 
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use process::Stream;
@@ -122,6 +124,17 @@ fn failure(args: &[&str], stderr: &str, stdout: &str) -> IdeError {
     }
 }
 
+/// Runs `docker` with `args` (a `ps` command) and lists its containers. Docker before 20.10
+/// rejects a template naming `State`, so it is asked again without it.
+fn list_containers(ep: &DockerEndpoint, args: &[&str]) -> IdeResult<Vec<DockerContainer>> {
+    let list = |format: &str| run(ep, &[args, &["--format", format]].concat(), QUICK);
+    let out = match list(PS_FORMAT) {
+        Err(e) if model::rejects_state_field(&e.message) => list(&model::ps_format_without_state()),
+        out => out,
+    }?;
+    Ok(parse_containers(&out))
+}
+
 /// Whether docker can be used right now.
 pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
     if docker_executable().is_none()
@@ -162,15 +175,19 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     }
     const FMT: &str = "{{json .}}";
     let (containers, images, volumes, networks) = std::thread::scope(|s| {
-        let c = s.spawn(|| run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK));
+        let c = s.spawn(|| list_containers(ep, &["ps", "--all", "--no-trunc"]));
         let i = s.spawn(|| run(ep, &["image", "ls", "--no-trunc", "--format", FMT], QUICK));
         let v = s.spawn(|| run(ep, &["volume", "ls", "--format", FMT], QUICK));
         let n = s.spawn(|| run(ep, &["network", "ls", "--no-trunc", "--format", FMT], QUICK));
-        let join = |h: std::thread::ScopedJoinHandle<'_, IdeResult<String>>| {
+        fn join<T>(h: std::thread::ScopedJoinHandle<'_, IdeResult<T>>) -> IdeResult<T> {
             h.join().unwrap_or_else(|_| Err(IdeError::internal("docker listing panicked")))
-        };
+        }
         (join(c), join(i), join(v), join(n))
     });
+    match containers {
+        Ok(containers) => snap.containers = containers,
+        Err(e) => snap.errors.push(format!("Containers: {}", e.message)),
+    }
     let mut take = |r: IdeResult<String>, what: &str| match r {
         Ok(text) => Some(text),
         Err(e) => {
@@ -178,9 +195,6 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
             None
         }
     };
-    if let Some(t) = take(containers, "Containers") {
-        snap.containers = parse_containers(&t);
-    }
     if let Some(t) = take(images, "Images") {
         snap.images = parse_images(&t);
     }
@@ -208,8 +222,7 @@ pub fn containers(ep: &DockerEndpoint, labels: &[String]) -> IdeResult<Vec<Docke
     let filters: Vec<String> = labels.iter().flat_map(|l| ["--filter".to_owned(), format!("label={l}")]).collect();
     let mut args: Vec<&str> = vec!["ps", "--all", "--no-trunc"];
     args.extend(filters.iter().map(String::as_str));
-    args.extend(["--format", PS_FORMAT]);
-    run(ep, &args, QUICK).map(|text| parse_containers(&text))
+    list_containers(ep, &args)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -441,8 +454,7 @@ pub fn find_devcontainer(
     {
         list?
     } else {
-        let out = run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK)?;
-        parse_containers(&out)
+        list_containers(ep, &["ps", "--all", "--no-trunc"])?
     };
     Ok(find_devcontainer_in(&containers, folder, config_path))
 }
@@ -632,7 +644,7 @@ pub fn pull(
     let Some(auth) = auth else { return run_streaming(ep, None, &args, cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_in(ep, &config.dir, auth, Some(cancel))?;
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run_streaming(ep, Some(&config.dir), &args, cancel, on_output)
 }
 
@@ -657,7 +669,7 @@ pub fn push(
     let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_in(ep, &config.dir, auth, Some(cancel))?;
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run_streaming(ep, Some(&config.dir), &["push", target], cancel, on_output)
 }
 
@@ -665,33 +677,59 @@ pub fn push(
 /// stored in the user's docker config.
 pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
     let config = TempConfig::new()?;
-    login_in(ep, &config.dir, auth, None)
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
 }
 
-fn login_in(
-    ep: &DockerEndpoint,
-    config: &Path,
-    auth: &RegistryAuth,
-    cancel: Option<&CancellationToken>,
-) -> IdeResult<String> {
-    let host = registry_host(&auth.address);
-    let user = auth.username.trim();
-    if host.is_empty() || host.starts_with('-') || user.is_empty() || user.starts_with('-') {
-        return Err(IdeError::invalid("the registry needs an address and a username"));
-    }
-    let mut args = vec!["login", "--username", user, "--password-stdin"];
-    // Docker Hub is the CLI's default server.
-    if host != "docker.io" {
-        args.push(&host);
-    }
-    let mut cmd = command(ep, &args)?;
-    cmd.env("DOCKER_CONFIG", config);
-    let out = process::run_with_input(cmd, QUICK, cancel, Some(&auth.password))?;
+/// [`login`] with a cancellation signal (stops the docker CLI child when cancelled).
+pub fn login_cancellable(ep: &DockerEndpoint, auth: &RegistryAuth, cancel: &CancellationToken) -> IdeResult<String> {
+    let config = TempConfig::new()?;
+    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
+}
+
+fn login_answer(out: process::Output) -> IdeResult<String> {
     if out.success {
         Ok(out.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("Login Succeeded").to_owned())
     } else {
-        Err(failure(&args, &out.stderr, &out.stdout))
+        Err(failure(&["login"], &out.stderr, &out.stdout))
     }
+}
+
+/// Runs `docker login` through `ep`'s engine. With `auth`, it logs in with `auth`'s username
+/// and password on stdin and stores the result only in `config`. Without `auth`, it runs
+/// `docker login <registry>` with the user's own Docker configuration and stdin closed, so
+/// the Docker CLI uses its stored credentials or fails without prompting.
+pub(crate) fn login_in(
+    ep: &DockerEndpoint,
+    config: Option<&Path>,
+    address: &str,
+    auth: Option<&RegistryAuth>,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<process::Output> {
+    let host = registry_host(address);
+    if host.is_empty() || host.starts_with('-') {
+        return Err(IdeError::invalid("the registry needs an address and a username"));
+    }
+    let mut args = vec!["login"];
+    let mut password = None;
+    if let Some(auth) = auth {
+        let user = auth.username.trim();
+        if user.is_empty() || user.starts_with('-') {
+            return Err(IdeError::invalid("the registry needs an address and a username"));
+        }
+        args.extend(["--username", user, "--password-stdin"]);
+        // Docker Hub is the CLI's default server.
+        if host != "docker.io" {
+            args.push(&host);
+        }
+        password = Some(auth.password.as_str());
+    } else {
+        args.push(&host);
+    }
+    let mut cmd = command(ep, &args)?;
+    if let Some(dir) = config {
+        cmd.env("DOCKER_CONFIG", dir);
+    }
+    process::run_with_input(cmd, QUICK, cancel, password)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

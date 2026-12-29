@@ -152,7 +152,7 @@ Besides syntax highlighting, colours from the language server's semantic tokens 
 
 ## Embedded languages
 
-Some strings are highlighted as the language they hold: JPQL or SQL in Spring Data's `@Query` and `@NativeQuery` and in JPA's `@NamedQuery` and `@NamedNativeQuery`, SQL in MyBatis's `@Select` and the other statement annotations, SpEL in Spring annotations, and CSS, GraphQL, SQL or HTML in tagged template literals.
+Some strings are highlighted as the language they hold: JPQL or SQL in Spring Data's `@Query` and `@NativeQuery` and in JPA's `@NamedQuery` and `@NamedNativeQuery`, SQL in MyBatis's `@Select` and the other statement annotations, SpEL in Spring annotations, CSS, GraphQL, SQL or HTML in tagged template literals, and SQL statements in C# and Go strings.
 
 As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# language=<id>` in Python) right before a declaration, assignment, `return` or argument in Java, Kotlin, JavaScript, TypeScript, Python, Go or Rust highlights the string after it as that language. Literals joined with `+`, or written next to each other in Python, count as one string. Delete the comment or change the id and the string follows. The id is IDEA's (`SQL`, `PostgreSQL`, `JSON`, `HTML`, `JPAQL`, `SpEL`…) or any language name the editor knows; it is completed after `language=`.
 
@@ -161,7 +161,7 @@ As in IntelliJ IDEA, a `// language=<id>` or `/* language=<id> */` comment (`# l
 static final String FIND = "SELECT id, total FROM orders WHERE customer_id = ?";
 ```
 
-With the caret in a string, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Inject language…** writes the comment for the language you pick: on the line above, or right before a string that comes later in a call or an object. **Uninject language** removes the comment. Both work in Java, JavaScript, TypeScript, Python, Go, Rust, C, C++, PHP and YAML. They are not offered in Kotlin, or where an annotation or a template tag already names the language.
+With the caret in a string, **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Inject language…** writes the comment for the language you pick: on the line above, or right before a string that comes later in a call or an object. **Uninject language** removes the comment. Both work in Java, Kotlin, JavaScript, TypeScript, Python, Go, Rust, C, C++, PHP and YAML. They are not offered where an annotation or a template tag already names the language.
 
 ## JSON schemas
 

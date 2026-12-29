@@ -9,6 +9,7 @@ import { showAppLog } from "./index";
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
 import { initAndroidModules, useAndroidModules } from "@/platform/android";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import styles from "./Logcat.module.css";
 
@@ -344,5 +345,141 @@ describe("Soft-Wrap", () => {
     await act(async () => void fireEvent.click(toggle()));
     expect(writes.at(-1)).toEqual(["global", "console.softWrap", "true"]);
     expect(log).not.toHaveClass(styles.noWrap!);
+  });
+});
+
+describe("Logcat selection, copy and filter completion (#14269)", () => {
+  let stream: Channel<LogcatLine[]> | null;
+  let copiedTexts: string[];
+
+  beforeEach(() => {
+    resetLogcat();
+    stream = null;
+    copiedTexts = [];
+    useAndroidModules.setState({ modules: [{ applicationId: "com.example.app" } as AndroidModule] });
+    mockIPC((cmd, args) => {
+      if (cmd === "android_devices") return devices;
+      if (cmd === "ios_booted_simulators") return [];
+      if (cmd === "clipboard_write_text") {
+        copiedTexts.push((args as { text: string }).text);
+        return null;
+      }
+      if (cmd === "android_logcat") {
+        stream = (args as { onLines: Channel<LogcatLine[]> }).onLines;
+        return new Promise(() => {});
+      }
+      return null;
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+    resetLogcat();
+    useAndroidModules.setState({ modules: [] });
+    vi.restoreAllMocks();
+  });
+
+  it("selects only log rows on Ctrl+A (leaving the filter input untouched) and copies all filtered lines", async () => {
+    const previousOs = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    try {
+      await act(async () => void render(<LogcatView />));
+      act(() => {
+        stream!.onmessage([
+          {
+            time: "11-04 12:52:39.123",
+            pid: 101,
+            tid: 101,
+            level: "info",
+            tag: "Glide",
+            message: "loaded image",
+            processName: "com.example.app",
+          },
+          {
+            time: "11-04 12:52:40.456",
+            pid: 102,
+            tid: 102,
+            level: "error",
+            tag: "Net",
+            message: "timeout",
+            processName: "com.example.app",
+          },
+        ]);
+      });
+
+      const filterInput = screen.getByRole("textbox", { name: "Filter log lines" }) as HTMLInputElement;
+      const log = screen.getByRole("log", { name: "Device log" });
+      log.focus();
+
+      fireEvent.keyDown(log, { key: "a", ctrlKey: true });
+      const selection = document.getSelection()!;
+      expect(selection.isCollapsed).toBe(false);
+      expect(log.contains(selection.anchorNode)).toBe(true);
+      expect(log.contains(selection.focusNode)).toBe(true);
+      expect(selection.containsNode(filterInput, false)).toBe(false);
+      expect(filterInput.selectionStart).toBe(filterInput.selectionEnd);
+
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith(
+        "text/plain",
+        "12:52:39.123 101 Glide com.example.app loaded image\n12:52:40.456 102 Net com.example.app timeout",
+      );
+
+      fireEvent.keyDown(log, { key: "c", ctrlKey: true });
+      await vi.waitFor(() =>
+        expect(copiedTexts).toEqual([
+          "12:52:39.123 101 Glide com.example.app loaded image\n12:52:40.456 102 Net com.example.app timeout",
+        ]),
+      );
+    } finally {
+      usePlatform.setState({ os: previousOs });
+    }
+  });
+
+  it("offers and accepts filter key and tag value completions in the filter input", async () => {
+    await act(async () => void render(<LogcatView />));
+    act(() => {
+      stream!.onmessage([
+        {
+          time: "11-04 12:52:39.123",
+          pid: 101,
+          tid: 101,
+          level: "info",
+          tag: "GlideLoader",
+          message: "loaded image",
+          processName: "com.example.app",
+        },
+      ]);
+    });
+
+    const filterInput = screen.getByRole("textbox", { name: "Filter log lines" }) as HTMLInputElement;
+    filterInput.focus();
+    fireEvent.change(filterInput, { target: { value: "ta", selectionStart: 2 } });
+
+    expect(screen.getByRole("option", { name: /^tag:/ })).toBeVisible();
+    fireEvent.keyDown(filterInput, { key: "Tab" });
+    expect(useLogcat.getState().query).toBe("tag:");
+
+    // Value suggestions for `tag:` appear immediately after accepting the key.
+    expect(screen.getByRole("option", { name: /GlideLoader/ })).toBeVisible();
+    // Lines that arrive meanwhile don't reorder the open list.
+    act(() => {
+      stream!.onmessage([
+        {
+          time: "11-04 12:52:40.123",
+          pid: 101,
+          tid: 101,
+          level: "info",
+          tag: "Chatty",
+          message: "again",
+          processName: "com.example.app",
+        },
+      ]);
+    });
+    expect(screen.queryByRole("option", { name: /Chatty/ })).toBeNull();
+    fireEvent.keyDown(filterInput, { key: "Enter" });
+    expect(useLogcat.getState().query).toBe("tag:GlideLoader ");
   });
 });

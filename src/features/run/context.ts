@@ -5,10 +5,9 @@
  */
 import { useBuildModel } from "@/platform/buildModel";
 import type { RunConfig } from "@/platform/ipc";
-import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
 import { isAbsolutePath } from "@/platform/paths";
-import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
+import { implicitPythonRunner, pythonTestRunner } from "@/platform/pythonTestRunner";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
 import { androidFileTest, androidTestUnavailable, inGradleModule } from "./gradleModuleTests";
 import { pythonTargets } from "./pythonTargets";
@@ -208,26 +207,17 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
 }
 
 /** Kinds of a Python project's configurations. */
-export const PYTHON_KINDS = ["python", "pytest", "unittest", "doctest", "django-test", "flask", "fastapi", "celery"];
-
-/** Settings › Python › Testing › Default test runner. */
-export function pythonTestRunner(): PythonTestRunner {
-  return validateLanguages(useProject.getState().settings?.languages).python.testRunner;
-}
-
-/** A module of unittest tests (and not pytest's): Autodetect runs it with unittest. */
-const isUnittestModule = (content: string) =>
-  /^[ \t]*(?:import|from)[ \t]+unittest\b/m.test(content) && !/^[ \t]*(?:import|from)[ \t]+pytest\b/m.test(content);
-
-/**
- * The test runner of a Python file with no test configuration for it, like PyCharm's "Default
- * test runner": the setting, or with Autodetect, unittest for a module of unittest tests, else pytest.
- */
-function implicitPythonRunner(content: string): "pytest" | "unittest" {
-  const runner = pythonTestRunner();
-  if (runner !== "auto") return runner;
-  return isUnittestModule(content) ? "unittest" : "pytest";
-}
+export const PYTHON_KINDS = [
+  "python",
+  "pytest",
+  "unittest",
+  "doctest",
+  "django-test",
+  "flask",
+  "fastapi",
+  "celery",
+  "sphinx",
+];
 
 /**
  * Run a Python test module even when the project declares no test setup: `python -m pytest`
@@ -318,6 +308,73 @@ function byCypress(candidates: RunConfig[], relPath: string): RunConfig[] {
 }
 
 /**
+ * The Maven / Gradle test configuration the build model implies for `relPath`, when the
+ * project's detected test configuration is not among the loaded configurations (the user hid
+ * `maven:test` / `gradle:test` from the Run Configurations list): run points and the JUnit
+ * configuration still narrow it to a class or method, as IDEA's gutter Run does without a
+ * saved Maven test configuration. `null` when the build model knows no matching module.
+ */
+function implicitJvmTests(relPath: string, kinds: readonly string[]): RunConfig | null {
+  const { model } = useBuildModel.getState();
+  if (!model) return null;
+  const norm = (dir: string) => dir.replace(/\\/g, "/").replace(/\/+$/, "");
+  const holds = (dir: string) => dir === "" || relPath === dir || relPath.startsWith(`${dir}/`);
+  const candidates: { kind: "maven" | "gradle"; module: string; config: () => RunConfig }[] = [];
+  if (kinds.includes("maven")) {
+    for (const project of model.maven?.projects ?? []) {
+      const module = norm(project.dir);
+      if (!holds(module)) continue;
+      candidates.push({
+        kind: "maven",
+        module,
+        config: () => ({
+          id: module ? `maven:test:${module}` : "maven:test",
+          name: module ? `${module}: mvn test` : "mvn test",
+          kind: "maven",
+          command: /(?:^|[/\\])mvnw(?:\.cmd|\.bat)?$/i.test(project.command) ? project.command : "mvn",
+          args: ["test"],
+          cwd: module || null,
+          env: {},
+          detected: true,
+          isTest: true,
+          debugAdapter: null,
+        }),
+      });
+    }
+  }
+  if (kinds.includes("gradle")) {
+    for (const build of model.gradle ?? []) {
+      const module = build.projects
+        .map((p) => norm(p.dir))
+        .filter(holds)
+        .sort((a, b) => b.length - a.length)[0];
+      if (module === undefined) continue;
+      const dir = norm(build.dir);
+      candidates.push({
+        kind: "gradle",
+        module,
+        config: () => ({
+          id: dir ? `gradle:test:${dir}` : "gradle:test",
+          name: dir ? `${dir}: gradle test` : "gradle test",
+          kind: "gradle",
+          command: build.command || "gradle",
+          args: ["test"],
+          cwd: dir || null,
+          env: {},
+          detected: true,
+          isTest: true,
+          debugAdapter: null,
+        }),
+      });
+    }
+  }
+  const best = candidates.sort(
+    (a, b) => b.module.length - a.module.length || kinds.indexOf(a.kind) - kinds.indexOf(b.kind),
+  )[0];
+  return best ? best.config() : null;
+}
+
+/**
  * Test configurations that can run `relPath` equally well (same, closest working
  * directory: `npm run test` and `npm run test:unit`…); the default one first.
  * `content` (the file's text) tells a Playwright spec from other JS tests.
@@ -335,7 +392,9 @@ export function testBasesFor(relPath: string, configs: RunConfig[], content?: st
     .sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
   const best = allClosest(byCypress(candidates, relPath), relPath);
   if (best.length) return content === undefined ? best : byRunner(best, content);
-  return /\.py$/.test(relPath) ? [implicitPythonTests(relPath, configs, implicitPythonRunner(content ?? ""))] : [];
+  if (/\.py$/.test(relPath)) return [implicitPythonTests(relPath, configs, implicitPythonRunner(content ?? ""))];
+  const implicit = implicitJvmTests(relPath, kinds);
+  return implicit ? [implicit] : [];
 }
 
 /**

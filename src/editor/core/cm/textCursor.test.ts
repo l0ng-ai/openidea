@@ -2,6 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { usePlatform } from "@/platform/platformInfo";
+import { previewExtensions } from "./preview";
 import { baseExtensions } from "./setup";
 import { WINDOWS_TEXT_CURSOR, textCursorFor } from "./theme";
 
@@ -16,6 +17,12 @@ describe("the editor's I-beam on Windows (#8458)", () => {
     // Both strokes: the dark one shows on a light background, the white one on a dark theme.
     expect(WINDOWS_TEXT_CURSOR).toContain("stroke='%23000'");
     expect(WINDOWS_TEXT_CURSOR).toContain("stroke='%23fff'");
+  });
+
+  it("is drawn at the size of the system I-beam it stands in for", () => {
+    // Windows' own I-beam is about 16x20 CSS px; drawing 24x32 left the editor's half
+    // again as tall as the one every other input in the window shows (#14281).
+    expect(WINDOWS_TEXT_CURSOR).toContain("width='16' height='20'");
   });
 
   it("puts the hotspot in the middle of the drawn bar", () => {
@@ -48,6 +55,19 @@ describe("the editor's I-beam on Windows (#8458)", () => {
         }),
         parent: document.body,
       });
+      views.push(view);
+      expect(getComputedStyle(view.contentDOM).cursor).toContain("url(");
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
+
+  it("is used by read-only previews too", async () => {
+    const os = usePlatform.getState().os;
+    try {
+      usePlatform.setState({ os: "windows" });
+      const extensions = await previewExtensions("/a.txt", undefined);
+      const view = new EditorView({ state: EditorState.create({ extensions }), parent: document.body });
       views.push(view);
       expect(getComputedStyle(view.contentDOM).cursor).toContain("url(");
     } finally {
