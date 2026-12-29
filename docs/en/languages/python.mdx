@@ -340,6 +340,16 @@ Names assigned conditionally or in another block, names declared `global` or `no
 
 The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
 
+### Set function to literal
+
+A call to the built-in `set` with one literal argument — such as `set([1, 2])`, `set((1, 2))` or `set({1, 2})` — is reported as a weak warning **Function call can be replaced with set literal** on the whole call, since it can be written as `{1, 2}` instead. The argument may be a non-empty list literal, a non-empty tuple literal (including a single-element tuple such as `(1,)` and a parenthesized tuple literal such as `((1, 2))`), or a non-empty set literal, and a trailing comma after the argument is allowed. `set([1, 2])`, `set((1, 2))` and `set({1, 2})` are rewritten as `{1, 2}`, `set((1,))` as `{1}`, and `set([*xs])` as `{*xs}`.
+
+`set()` without arguments, empty literals (`set([])`, `set(())`, `set({})`), string arguments such as `set("ab")`, dictionary literals such as `set({1: 2})` (PyCharm reports these, but rewriting `set({1: 2})` to `{1: 2}` would produce a dictionary), generator and comprehension arguments, parenthesized non-tuples such as `set((x))`, calls with multiple or keyword arguments or `*`/`**` unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name `set` anywhere are left alone.
+
+With the caret in the reported call, `⌥⏎` / `Alt+Enter` offers **Replace function call with set literal**, which replaces the whole call with a set literal keeping the elements' source text. The fix is offered only when the call is on one line; a multi-line call is still reported but has no quick fix.
+
+The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PySetFunctionToLiteral` suppresses it. Unlike PyCharm, it does not use type information.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
