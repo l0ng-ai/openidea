@@ -85,7 +85,21 @@ describe("inheritanceGraphPaths", () => {
     const { index } = await projectPythonIndex();
     expect((await index.resolve("Base", "/p/a.py")).map((c) => c.path)).toEqual(["/p/base.py"]);
     updateInheritanceGraphForChanged([pkg]);
-    expect((await inheritanceGraphPaths())?.has(pkg)).toBe(true);
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has(pkg)).toBe(true);
+    // `/p/a.py` is both a class-bearing file and an import source: listed once.
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py", "/p/other.py", pkg]);
+  });
+
+  it("reflects classes replaced in the loaded project index", async () => {
+    const project = await projectPythonIndex();
+    const paths = await inheritanceGraphPaths();
+    expect(paths?.has("/p/new.py")).toBe(false);
+    project.index.replaceClasses("/p/new.py", [cls("/p/new.py", "New")]);
+    project.index.replaceClasses("/p/base.py", []);
+    expect(paths?.has("/p/new.py")).toBe(true);
+    expect(paths?.has("/p/base.py")).toBe(false);
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/new.py"]);
   });
 
   it("follows a patched graph and becomes null again when forgotten", async () => {
@@ -96,6 +110,7 @@ describe("inheritanceGraphPaths", () => {
     const paths = await inheritanceGraphPaths();
     expect(paths?.has("/p/a.py")).toBe(true);
     expect(paths?.has("/p/base.py")).toBe(true);
+    expect(paths ? [...paths].sort() : []).toEqual(["/p/a.py", "/p/base.py"]);
     forgetInheritanceGraph();
     expect(inheritanceGraphPaths()).toBeNull();
   });

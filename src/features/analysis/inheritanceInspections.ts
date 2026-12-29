@@ -30,6 +30,7 @@ import {
   updateInheritanceGraphForChanged,
   projectPythonIndex,
   type AncestryResolution,
+  type InheritanceGraphPaths,
   type InheritanceIndex,
 } from "@/editor/navigation/inheritanceGraph";
 import { tx } from "@/platform/i18n";
@@ -494,7 +495,7 @@ interface DocumentRefresh {
   /** Forgets every related-file read (a server settled). */
   clearCachedReads: () => void;
   /** Whether changing these Python files can affect this document. */
-  affectedBy: (changed: readonly string[], graphPaths: ReadonlySet<string> | null) => boolean;
+  affectedBy: (changed: readonly string[], graphPaths: InheritanceGraphPaths | null) => boolean;
 }
 
 const refreshables = new Set<DocumentRefresh>();
