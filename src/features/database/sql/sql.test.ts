@@ -514,6 +514,16 @@ describe("analysis", () => {
     expect(at("select na| from users").fromInsert).toBeNull();
   });
 
+  it("does not read a row-lock clause as a table position", () => {
+    const a = at("select id from users where id > 10 for update skip locked|", "postgres");
+    expect(a.refs.map((x) => x.name)).toEqual(["users"]);
+    expect(at("select * from users for update |", "postgres").context.kind).not.toBe("table");
+    // The verb forms keep their tables and contexts.
+    expect(at("update |").context).toEqual({ kind: "table", join: false });
+    expect(at("explain update |").context).toEqual({ kind: "table", join: false });
+    expect(at("insert into users (id) values (1) on duplicate key update |", "mysql").context.kind).toBe("column");
+  });
+
   it("follows the statement's keyword case", () => {
     expect(at("select * from |").lowerKeywords).toBe(true);
     expect(at("SELECT * FROM |").lowerKeywords).toBe(false);
@@ -809,6 +819,32 @@ describe("completion candidates", () => {
     expect(c[0]!.kind).toBe("join");
   });
 
+  it("infers both join directions from the table name and its single id key when no FK exists", () => {
+    const noKeys = { ...model, foreignKeys: [] };
+    for (const driver of ["mysql", "postgres", "sqlite"] as const) {
+      const joins = (sql: string) => labels(complete(sql, driver, noKeys), "join");
+      expect(joins("select * from users u join |")).toContain("orders o on u.id = o.user_id");
+      expect(joins("select * from orders o join users u on |")).toContain("o.user_id = u.id");
+      expect(joins("select * from users u join orders o |")).toContain("on u.id = o.user_id");
+      expect(joins("select * from users u join products p on |")).toEqual([]);
+      expect(joins("select * from order_items i join orders o on |")).toContain("i.order_id = o.id");
+    }
+  });
+
+  it("does not offer an inferred shortcut around a declared composite key", () => {
+    const scoped = {
+      ...model,
+      tables: model.tables.map((t) => ({ ...t, columns: [...t.columns, col("tenant_id")] })),
+      foreignKeys: [{ ...model.foreignKeys[0]!, columns: ["tenant_id", "user_id"], refColumns: ["tenant_id", "id"] }],
+    };
+    const c = complete("select * from orders o join users u on |", "mysql", scoped);
+    expect(labels(c, "join")).toEqual(["o.tenant_id = u.tenant_id and o.user_id = u.id"]);
+    const all = labels(complete("select * from orders o join |", "mysql", scoped), "join");
+    expect(all.filter((x) => x.startsWith("users "))).toEqual([
+      "users u on o.tenant_id = u.tenant_id and o.user_id = u.id",
+    ]);
+  });
+
   it("avoids alias clashes", () => {
     expect(aliasFor("users", new Set(["u"]))).toBe("u1");
     expect(aliasFor("order_items", new Set())).toBe("oi");
@@ -1079,6 +1115,20 @@ describe("resolve", () => {
     expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
   });
 
+  it("keeps the row-lock clause out of the FROM list", () => {
+    expect(problems("select id from users where id > 10 for update skip locked;", "postgres")).toEqual([]);
+    expect(problems("select id from users order by id for update of email;", "postgres")).toEqual([]);
+    expect(problems("select id from users for update of users, email;", "postgres")).toEqual([]);
+    expect(problems("select id from users where id = 1 for update nowait;", "postgres")).toEqual([]);
+    expect(
+      new SqlResolver("insert into users (id) values (1) on duplicate key update id = 2;", "mysql", model).problems(),
+    ).toEqual([]);
+    // A genuinely unresolved name stays flagged.
+    expect(problems("select nope from users for update skip locked;", "postgres")).toEqual([
+      "nope: Unable to resolve column 'nope'",
+    ]);
+  });
+
   it("accepts output aliases defined after CASE…END", () => {
     expect(problems("select id, case when id > 1 then 1 else 2 end grp from users order by grp;")).toEqual([]);
     const sql = "select id, case when id > 1 then 1 else 2 end grp from users order by grp;";
@@ -1313,6 +1363,25 @@ describe("names", () => {
     expect(kinds("select id integer from users")).toEqual(["id=column", "users=table"]);
     expect(kinds("select id count from users")).toEqual(["id=column", "users=table"]);
     expect(kinds("select count(*) as count from users")).toEqual(["users=table"]);
+  });
+
+  it("paints a row-lock clause without a phantom table or alias", () => {
+    expect(kinds("select id from users where id > 10 for update skip locked")).toEqual([
+      "id=column",
+      "users=table",
+      "id=column",
+    ]);
+    expect(kinds("select id from users order by id for update of email")).toEqual([
+      "id=column",
+      "users=table",
+      "id=column",
+      "of=column",
+    ]);
+    expect(kinds("insert into users (id) values (1) on duplicate key update id = 2", "mysql")).toEqual([
+      "users=table",
+      "id=column",
+      "id=column",
+    ]);
   });
 
   it("sees no alias outside the output list or after a word that needs a name", () => {

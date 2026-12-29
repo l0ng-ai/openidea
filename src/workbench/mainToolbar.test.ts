@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { registerActions } from "@/platform/actions";
+import { setLocale } from "@/platform/i18n";
 import type { TitleItemContribution } from "./contributions";
 import {
+  ACTION_PREFIX,
   defaultToolbar,
   editableToolbar,
   newSeparator,
@@ -10,6 +13,7 @@ import {
   toggleWidget,
   VCS_WIDGET,
   widgetIcon,
+  widgetLabel,
   withoutLooseSeparators,
 } from "./mainToolbar";
 
@@ -20,6 +24,34 @@ const item = (id: string, align: "left" | "right", priority: number): TitleItemC
   component: () => null,
 });
 const items = [item("run.widget", "right", 10), item("build.project", "right", 0), item(VCS_WIDGET, "left", 0)];
+
+describe("widgets added by hand", () => {
+  const listen = { ...item("debug.phpListening", "right", -2), defaultVisible: false };
+  const all = [...items, listen];
+
+  it("are not in the default toolbar, and are listed to add", () => {
+    expect(defaultToolbar(all)).toEqual({
+      left: ["project", VCS_WIDGET],
+      center: [],
+      right: ["build.project", "run.widget", SEARCH_ENTRY],
+      hidden: ["debug.phpListening"],
+    });
+    expect(resolveToolbar(null, all).right).toEqual(["build.project", "run.widget", SEARCH_ENTRY]);
+    expect(editableToolbar(null, all).hidden).toEqual(["debug.phpListening"]);
+  });
+
+  it("stay out of a saved toolbar until added, and stay where they were put", () => {
+    const saved = { left: ["project", VCS_WIDGET], right: ["build.project", "run.widget", SEARCH_ENTRY], hidden: [] };
+    expect(resolveToolbar(saved, all).right).toEqual(["build.project", "run.widget", SEARCH_ENTRY]);
+    expect(editableToolbar(saved, all).hidden).toEqual(["debug.phpListening"]);
+    const added = toggleWidget(editableToolbar(saved, all), "debug.phpListening", "right");
+    expect(added.right).toEqual(["build.project", "run.widget", SEARCH_ENTRY, "debug.phpListening"]);
+    expect(added.hidden).toEqual([]);
+    expect(resolveToolbar(added, all).right).toContain("debug.phpListening");
+    const removed = toggleWidget(added, "debug.phpListening", "right");
+    expect(removed.hidden).toEqual(["debug.phpListening"]);
+  });
+});
 
 describe("main toolbar layout", () => {
   it("defaults to the project and VCS widgets, contributed widgets by priority, then Search Everywhere", () => {
@@ -101,5 +133,34 @@ describe("separators", () => {
     expect(resolveToolbar(layout, []).left).toContain("separator:1");
     const entries = ["separator:1", "a", "separator:2", "gone", "separator:3", "b", "separator:4"];
     expect(withoutLooseSeparators(entries, (id) => id !== "gone")).toEqual(["a", "separator:2", "b"]);
+  });
+});
+
+describe("widgetLabel", () => {
+  it("translates built-in and contributed widget titles while leaving action titles untouched", async () => {
+    const byId = new Map<string, TitleItemContribution>([
+      [
+        "build.project",
+        { id: "build.project", align: "right", priority: -1, title: "Build Project", component: () => null },
+      ],
+      ["run.widget", { id: "run.widget", align: "right", priority: 0, title: "Run Widget", component: () => null }],
+    ]);
+    const dispose = registerActions([
+      { id: "navigate.searchEverywhere", title: "Search Everywhere", run: () => {} },
+      { id: "plugin.verbatim", title: "Widget", verbatim: true, run: () => {} },
+    ]);
+    await setLocale("zh");
+    try {
+      expect(widgetLabel(PROJECT_WIDGET, byId)).toBe("项目微件");
+      expect(widgetLabel(VCS_WIDGET, byId)).toBe("VCS 微件");
+      expect(widgetLabel("build.project", byId)).toBe("构建项目");
+      expect(widgetLabel("run.widget", byId)).toBe("运行微件");
+      expect(widgetLabel("separator:1", byId)).toBe("分隔符");
+      expect(widgetLabel(SEARCH_ENTRY, byId)).toBe("随处搜索");
+      expect(widgetLabel(`${ACTION_PREFIX}plugin.verbatim`, byId)).toBe("Widget");
+    } finally {
+      dispose();
+      await setLocale("en");
+    }
   });
 });

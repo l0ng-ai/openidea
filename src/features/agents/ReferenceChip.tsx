@@ -28,6 +28,7 @@ import {
   resolveTyped,
   type Mention,
 } from "./composerModel";
+import { languageFile, languageTitle } from "./codeLanguages";
 import { linkInfo, linkSpans, type LinkKind } from "./composerLinks";
 import styles from "./ReferenceChip.module.css";
 
@@ -444,8 +445,8 @@ function cardTitle(info: string): { icon: string; title: string } {
     const title = tx(KIND_TITLES[kind]);
     return { icon: KIND_ICONS[kind], title: label ? `${title} · ${label}` : title };
   }
-  const name = language && label === language ? languageForPath(`x.${language}`) : null;
-  return { icon: language ? fileIconName(`x.${language}`) : "file", title: name ?? (label || tx("Code")) };
+  const name = language && label === language ? (languageForPath(`x.${language}`) ?? languageTitle(language)) : null;
+  return { icon: language ? fileIconName(languageFile(language)) : "file", title: name ?? (label || tx("Code")) };
 }
 
 const lineCount = (count: number, t: typeof tx) => (count === 1 ? t("1 line") : t`${count} lines`);

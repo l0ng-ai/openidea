@@ -180,6 +180,7 @@ export interface ArtifactConfigValid {
   outputDirectory: string;
   mainClass: string;
   includeLibraries: string[];
+  extractLibraries?: boolean;
 }
 
 export interface LanguagesValid {
@@ -204,6 +205,8 @@ export interface LanguagesValid {
     profiler: PythonProfiler;
     /** matplotlib figures of Python runs go to the Plots tool window. */
     showPlotsInToolWindow: boolean;
+    /** Run the Python Console in IPython when the interpreter has it installed. */
+    useIpython: boolean;
   };
   ruby: { interpreter: string };
   zig: { zig: string };
@@ -378,6 +381,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     testRunner: "auto",
     profiler: "auto",
     showPlotsInToolWindow: true,
+    useIpython: true,
   },
   ruby: { interpreter: "" },
   zig: { zig: "" },
@@ -612,6 +616,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       testRunner: oneOf(py.testRunner, PYTHON_TEST_RUNNERS, d.python.testRunner),
       profiler: oneOf(py.profiler, PYTHON_PROFILERS, d.python.profiler),
       showPlotsInToolWindow: bool(py.showPlotsInToolWindow, d.python.showPlotsInToolWindow),
+      useIpython: bool(py.useIpython, d.python.useIpython),
     },
     ruby: { interpreter: text(ruby.interpreter, d.ruby.interpreter) },
     zig: { zig: text(zig.zig, d.zig.zig) },
@@ -874,6 +879,7 @@ function validateArtifactsList(raw: unknown): ArtifactConfigValid[] {
       outputDirectory: text(a.outputDirectory, ""),
       mainClass: text(a.mainClass, ""),
       includeLibraries: strings(a.includeLibraries),
+      ...(a.extractLibraries === true ? { extractLibraries: true } : {}),
     });
   }
   return out;

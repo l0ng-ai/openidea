@@ -585,11 +585,23 @@ pub async fn nav_inheritance(host: &Host, window: &str) -> IdeResult<Vec<ClassIn
         // Open buffers may be unsaved, so their classes are parsed live (and cached per
         // text/stamp) and replace the index's view of that file. This keeps #3359's
         // "open buffer by its text" behaviour while the disk path is index-backed.
+        // Index paths are canonical, so match them against the open documents' spellings
+        // instead of resolving every indexed path through the document registry.
+        let mut open: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for doc in project.documents.open_documents() {
+            let Ok((path, _)) = project.documents.identity(doc) else { continue };
+            if !path.to_str().is_some_and(ide_core::text::is_virtual_uri)
+                && let Ok(canonical) = ide_core::canonicalize(&path)
+            {
+                open.insert(canonical);
+            }
+            open.insert(path);
+        }
         let open_files: Vec<PathBuf> = project
             .index
             .files_with_extensions(&["py".into(), "pyi".into()], 20_000)
             .into_iter()
-            .filter(|path| project.documents.text_of(path).is_some())
+            .filter(|path| open.contains(path))
             .collect();
         for path in open_files {
             if let Some(classes) = live_classes(&project, &syntax, &path) {

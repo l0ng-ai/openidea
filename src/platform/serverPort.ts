@@ -7,6 +7,14 @@
  */
 const STARTED = /\b(?:Tomcat|Netty|Undertow|Jetty)\b.*?\bstarted on port(?:\(s\))?:?\s*(\d{1,5})/i;
 const CONTEXT = /\bwith context path\s+['"]([^'"]*)['"]/i;
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const SPRING_BOOT_STARTING =
+  /\bStarting\s+(?:AOT-processed\s+)?[\w.$]+(?:\s+v\S+)?\s+(?:using Java\b|on\s+\S+\s+with PID\b)/;
+const SPRING_BOOT_STARTED = /\bStarted\s+[\w.$]+\s+in\s+\d+(?:\.\d+)?\s+seconds?\b/;
+const SPRING_BOOT_FAILED = /\b(?:Application run failed|APPLICATION FAILED TO START)\b/;
+
+export type StartupState = "starting" | "ready" | "failed";
 
 export interface StartedServer {
   port: number;
@@ -21,6 +29,20 @@ export function startedServer(line: string): StartedServer | null {
   const port = Number(m[1]);
   if (!(port > 0 && port < 65536)) return null;
   return { port, path: contextPath(line) };
+}
+
+/**
+ * Spring Boot startup lifecycle transition observed on one console line:
+ * `"failed"` on `Application run failed` / `APPLICATION FAILED TO START`,
+ * `"ready"` on `Started <App> in <n> seconds` or an embedded server port line,
+ * and `"starting"` on `Starting <App> using Java ...` (including DevTools restarts).
+ */
+export function springBootStartupEvent(line: string): StartupState | null {
+  const clean = line.includes("\x1b") ? line.replace(ANSI_ESCAPE, "") : line;
+  if (SPRING_BOOT_FAILED.test(clean)) return "failed";
+  if (SPRING_BOOT_STARTED.test(clean) || startedServer(clean) !== null) return "ready";
+  if (SPRING_BOOT_STARTING.test(clean)) return "starting";
+  return null;
 }
 
 /** `with context path '/api'` → `/api`; `'/'` and `''` are the root one. */

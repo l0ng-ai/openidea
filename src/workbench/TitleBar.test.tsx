@@ -9,10 +9,13 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { setLocale } from "@/platform/i18n";
 import { commands, type ProjectInfo, type RemoteTarget, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
 import { useRemote } from "@/platform/remote";
+import { ContextMenuHost, hideContextMenu } from "@/ui";
+import { provideProjectMenu } from "./contributions";
 import { useThemeOverride } from "./theme";
 import { customizeToolbarItems, gearMenuItems, TitleBar } from "./TitleBar";
 
@@ -150,32 +153,35 @@ describe("project widget remote badge", () => {
       target: { kind: "devContainer", folder: "/work/app", config: "" },
       expectedTooltip: "Dev Container: /work/app — /home/coder/git/openidea_all",
     },
-  ])("shows the remote badge and tooltip for an open $target.kind project", ({ target, expectedTooltip }) => {
-    const savedProject = useProject.getState();
-    const savedRemote = useRemote.getState();
-    useProject.setState({ project: remoteProject, openingPath: null });
-    useRemote.setState({
-      session: {
-        target,
-        root: remoteProject.root,
-        host: "dev@devbox:22",
-        os: "linux",
-        commands: [],
-        idlePolicy: null,
-      },
-    });
-    try {
-      render(<TitleBar />);
-      const button = screen.getByRole("button", { name: "openidea_all" });
-      const icon = button.querySelector("[data-project-widget-icon]")!;
-      expect(icon).toHaveAttribute("data-remote-badge", "");
-      expect(icon.querySelector("svg")).not.toBeNull();
-      expect(button).toHaveAttribute("data-tooltip", expectedTooltip);
-    } finally {
-      useProject.setState(savedProject);
-      useRemote.setState(savedRemote);
-    }
-  });
+  ])(
+    "shows the tooltip for an open $target.kind project, and the remote badge unless it is on this computer",
+    ({ target, expectedTooltip }) => {
+      const savedProject = useProject.getState();
+      const savedRemote = useRemote.getState();
+      useProject.setState({ project: remoteProject, openingPath: null });
+      useRemote.setState({
+        session: {
+          target,
+          root: remoteProject.root,
+          host: "dev@devbox:22",
+          os: "linux",
+          commands: [],
+          idlePolicy: null,
+        },
+      });
+      try {
+        render(<TitleBar />);
+        const button = screen.getByRole("button", { name: "openidea_all" });
+        const icon = button.querySelector("[data-project-widget-icon]")!;
+        expect(icon.hasAttribute("data-remote-badge")).toBe(target.kind !== "wsl");
+        expect(!!icon.querySelector("svg")).toBe(target.kind !== "wsl");
+        expect(button).toHaveAttribute("data-tooltip", expectedTooltip);
+      } finally {
+        useProject.setState(savedProject);
+        useRemote.setState(savedRemote);
+      }
+    },
+  );
 
   it("omits the remote badge for a local project and when switching from remote to a local project", () => {
     const savedProject = useProject.getState();
@@ -212,6 +218,32 @@ describe("project widget remote badge", () => {
       useProject.setState(savedProject);
       useRemote.setState(savedRemote);
     }
+  });
+});
+
+describe("project widget context menu", () => {
+  it("shows the project's menu on the widget and the toolbar's elsewhere", () => {
+    const saved = useProject.getState();
+    const root = "/Users/me/git/acme";
+    useProject.setState({ project: { root, name: "acme", displayName: "acme" } as ProjectInfo, openingPath: null });
+    disposers.push(
+      hideContextMenu,
+      () => useProject.setState(saved),
+      provideProjectMenu(({ path, name }) => [{ label: `${name} at ${path}`, run: () => {} }]),
+    );
+    const { container } = render(
+      <>
+        <TitleBar />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "acme" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([`acme at ${root}`]);
+
+    act(() => hideContextMenu());
+    fireEvent.contextMenu(container.querySelector("header")!);
+    expect(screen.queryByText(`acme at ${root}`)).toBeNull();
+    expect(screen.getByText("Restore Default Toolbar")).toBeInTheDocument();
   });
 });
 
@@ -408,6 +440,45 @@ describe("main toolbar action buttons", () => {
       expect(button).toHaveFocus();
     } finally {
       useProject.setState(savedProject);
+    }
+  });
+
+  it("localizes toolbar menu accessible labels and preserves verbatim plugin action titles in Chinese", async () => {
+    const savedProject = useProject.getState();
+    disposers.push(
+      registerActions([
+        { id: "file.openProject", title: "Open…", category: "File", run: () => {} },
+        { id: "file.closeProject", title: "Close Project", category: "File", run: () => {} },
+        { id: "vcs.createRepository", title: "Create Git Repository…", category: "Git", run: () => {} },
+        { id: "plugin.verbatim", title: "Widget", category: "Tools", verbatim: true, run: () => {} },
+      ]),
+    );
+    useProject.setState({
+      settings: {
+        appearance: {
+          mainToolbar: { left: ["project", "vcs.branch"], center: [], right: ["action:plugin.verbatim"], hidden: [] },
+        },
+      } as Settings,
+    });
+    await act(() => setLocale("zh"));
+    try {
+      render(<TitleBar />);
+      fireEvent.click(screen.getByRole("button", { name: "OpenIDEA" }));
+      expect(await screen.findByRole("menu", { name: "项目" })).toBeInTheDocument();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+      fireEvent.click(screen.getByRole("button", { name: "版本控制" }));
+      expect(await screen.findByRole("menu", { name: "版本控制" })).toBeInTheDocument();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+      fireEvent.click(screen.getByRole("button", { name: "IDE 和项目设置" }));
+      expect(await screen.findByRole("menu", { name: "IDE 和项目设置" })).toBeInTheDocument();
+      fireEvent.click(screen.getByText("自定义主工具栏"));
+      expect(await screen.findByText("项目微件")).toBeInTheDocument();
+      expect(screen.getByText("Widget")).toBeInTheDocument();
+    } finally {
+      useProject.setState(savedProject);
+      await act(() => setLocale("en"));
     }
   });
 });

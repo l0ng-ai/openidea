@@ -25,6 +25,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -200,15 +201,12 @@ export function listCreationFindings(state: EditorState, tree?: Tree): ListCreat
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: ListCreationFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "AssignStatement") return;
-      const parent = ref.node.parent?.name;
-      if (parent !== "Script" && parent !== "Body") return;
-      const finding = findingForAssignment(ref.node, doc);
-      if (finding) out.push(finding);
-    },
-  });
+  for (const node of nodesNamed(tree, "AssignStatement")) {
+    const parent = node.parent?.name;
+    if (parent !== "Script" && parent !== "Body") continue;
+    const finding = findingForAssignment(node, doc);
+    if (finding) out.push(finding);
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

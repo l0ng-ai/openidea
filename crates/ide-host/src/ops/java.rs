@@ -6,7 +6,7 @@ use crate::Host;
 use ide_command::command;
 
 use super::Channel;
-use super::build::{load, with_profiles, workspace};
+use super::build::{load, with_maven_sync_options, workspace};
 use super::library_classes;
 use cache::LaunchEvents;
 use ide_build::BuildModel;
@@ -500,7 +500,7 @@ impl ServiceBuild<'_> {
 
 /// `gradle`: without the Maven projects, which a folder with both builds belongs to.
 fn load_launch_model(scope: &workspace::Scope, gradle: bool) -> BuildModel {
-    let mut model = with_profiles(load(scope), &scope.cache);
+    let mut model = with_maven_sync_options(load(scope), &scope.cache);
     if gradle {
         model.maven = None;
     }
@@ -1752,6 +1752,23 @@ mod tests {
         assert!(jar.ends_with(".jar") && Path::new(&jar).is_file(), "{jar}");
     }
 
+    #[test]
+    fn load_launch_model_carries_synced_maven_offline_and_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache");
+        std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+        ide_build::save_maven_offline(&cache, true).unwrap();
+        ide_build::save_maven_profiles(&cache, &["local".into()]).unwrap();
+        let scope = workspace::Scope::alone(root, cache, ide_core::settings::Settings::default());
+
+        let model = load_launch_model(&scope, false);
+        let opts = &model.maven.as_ref().unwrap().projects[0].options;
+        assert!(opts.iter().any(|a| a == "-o"), "{opts:?}");
+        assert!(opts.iter().any(|a| a == "-Plocal"), "{opts:?}");
+        assert!(load_launch_model(&scope, true).maven.is_none());
+    }
+
     /// A module with sources in `<dir>/src`, and the request to document it into `<dir>/docs/api`.
     fn javadoc_module(dir: &Path) -> (JavadocRequest, JavadocSources) {
         for file in ["src/module-info.java", "src/a/A.java", "src/a/a.txt", "src/gen/G.java", "src/gen/in/I.java"] {
@@ -2094,7 +2111,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("build.gradle"),
-            "plugins { id 'java' }\ndependencies {\n    implementation 'com.example:a-member:1.0.0'\n    implementation 'com.example:api-constants:1.0.0'\n}\n",
+            "plugins { id 'java' }\ndependencies {\n    implementation 'com.example:a-member:1.0.0'\n    implementation 'com.example:api-constants:1.0.0'\n    implementation 'com.example:later:1.0.0'\n    implementation 'com.example:last:1.0.0'\n}\n",
         )
         .unwrap();
         std::fs::create_dir_all(base.join("config")).unwrap();
@@ -2128,7 +2145,7 @@ mod tests {
             Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
         host.trust.decide(&root, true, false).unwrap();
         host.open_project("main", &root).unwrap();
-        let lookup = |class: &str| java_library_constants(&host, "main", class.to_owned());
+        let lookup = |class: &str| java_library_constants(&host, "main", class.to_owned(), None);
 
         // `import com.example.api.Paths.V1;` names a member class.
         assert_eq!(
@@ -2138,6 +2155,23 @@ mod tests {
         // A class of that name, in any library, comes first: `import com.Acme.Paths;` in package `com.Acme`.
         let acme = lookup("com.Acme.Paths").await.unwrap().unwrap();
         assert!(acme.contains("ROOT = \"/acme\""), "{acme}");
+
+        // The lookups of one resolution list the libraries once; the next one sees a jar installed since.
+        let resolve = |class: &str, id| java_library_constants(&host, "main", class.to_owned(), Some(RequestId(id)));
+        let lists = || host.project("main").unwrap().library_roots.lock().len();
+        assert_eq!(resolve("com.example.later.Paths", 1).await.unwrap(), None);
+        assert!(resolve("com.example.api.Paths", 1).await.unwrap().is_some());
+        jar("later", &[("com/example/later/Paths", &[("ROOT", Ok("/later"))])]);
+        assert_eq!(resolve("com.example.later.Paths", 1).await.unwrap(), None);
+        assert_eq!(lists(), 1);
+        assert!(resolve("com.example.later.Paths", 2).await.unwrap().unwrap().contains("ROOT = \"/later\""));
+        assert!(resolve("com.Acme.Paths", 2).await.unwrap().is_some());
+        assert_eq!(lists(), 2);
+        // A client that names no resolution lists them for each lookup.
+        assert_eq!(lookup("com.example.last.Paths").await.unwrap(), None);
+        jar("last", &[("com/example/last/Paths", &[("ROOT", Ok("/last"))])]);
+        assert!(lookup("com.example.last.Paths").await.unwrap().is_some());
+        assert_eq!(lists(), 2);
         host.close_project("main");
     }
 
@@ -2633,9 +2667,16 @@ mod tests {
 /// The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
 /// as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
 /// the first library jar of the project that has it; `None` when none does. Lets source
-/// scans (Spring mapping paths) resolve constants a dependency declares.
+/// scans (Spring mapping paths) resolve constants a dependency declares. Lookups with the same
+/// `resolution` share one listing of the project's libraries.
 #[command(trust = trusted)]
-pub async fn java_library_constants(host: &Host, window: &str, class_name: String) -> IdeResult<Option<String>> {
+pub async fn java_library_constants(
+    host: &Host,
+    window: &str,
+    class_name: String,
+    // Clients before it send none.
+    #[default] resolution: Option<RequestId>,
+) -> IdeResult<Option<String>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let valid = !class_name.is_empty()
@@ -2646,10 +2687,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         return Ok(None);
     }
     host.blocking(move || {
-        let scope = workspace::window_scope(&project);
-        let model = load(&scope);
-        let workspace::Scope { root, cache, settings, .. } = scope;
-        let libraries = library_roots(&root, &model, &cache, &settings);
+        let libraries = project_library_roots(&project, resolution);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
         let parts: Vec<&str> = class_name.split('.').collect();
@@ -2663,7 +2701,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         for class in classes {
             let entry = format!("{}.class", class.replace('.', "/"));
             let having = library_classes::having(&project.library_classes, &archives, &entry);
-            for path in &libraries {
+            for path in libraries.iter() {
                 let bytes = match ide_vfs::split_archive_path(path) {
                     Some((archive, _)) if having.contains(&archive.as_path()) => {
                         ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes)
@@ -2679,6 +2717,32 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         Ok(None)
     })
     .await
+}
+
+/// The [`library_roots`] listed for the last few resolutions (`java_library_constants`), newest first.
+pub(crate) type LibraryRootsCache = parking_lot::Mutex<Vec<(RequestId, std::sync::Arc<[PathBuf]>)>>;
+
+/// [`library_roots`] of the window's build. Listing them walks the project, so the lookups of one
+/// `resolution` share a list; the next one lists again, as dependencies change without an event.
+fn project_library_roots(
+    project: &crate::project::Project,
+    resolution: Option<RequestId>,
+) -> std::sync::Arc<[PathBuf]> {
+    let list = || {
+        let scope = workspace::window_scope(project);
+        library_roots(&scope.root, &load(&scope), &scope.cache, &scope.settings).into()
+    };
+    let Some(resolution) = resolution else { return list() };
+    // Held while listing: lookups that arrive together list once.
+    let mut listed = project.library_roots.lock();
+    if let Some((_, roots)) = listed.iter().find(|(id, _)| *id == resolution) {
+        return roots.clone();
+    }
+    let roots: std::sync::Arc<[PathBuf]> = list();
+    listed.insert(0, (resolution, roots.clone()));
+    // Each framework's index, open editor and window may be resolving at once, a stale one beside it.
+    listed.truncate(16);
+    roots
 }
 
 /// The roots (jars, `jar!/` paths and class folders) of the build's dependencies and the

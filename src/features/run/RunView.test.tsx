@@ -39,9 +39,10 @@ describe("sessionIcon", () => {
     expect(sessionIcon(session({ status: "starting", config: config({ isTest: true }) }))).toBe("check");
   });
 
-  it("shows the red error icon for a failed exit", () => {
+  it("shows the red error icon for a failed startup or exit", () => {
     expect(sessionIcon(session({ status: "failed" }))).toBe("error");
     expect(sessionIcon(session({ exitCode: 1 }))).toBe("error");
+    expect(sessionIcon(session({ status: "running", startupState: "failed" }))).toBe("error");
   });
 
   it("shows the configuration's own icon once the process ended (IDEA's third state)", () => {

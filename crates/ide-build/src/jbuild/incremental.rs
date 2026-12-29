@@ -135,17 +135,28 @@ pub(super) struct SetStamp {
     pub class_path: String,
     /// Classpath entries outside the reactor's outputs, with their stamps (folders have none).
     pub libraries: Vec<(PathBuf, Option<FileStamp>)>,
+    /// Content fingerprints of the `libraries` files: a jar re-resolved with the same bytes
+    /// keeps its previous stamp, so the set does not compile again.
+    #[serde(default)]
+    pub library_contents: BTreeMap<PathBuf, u64>,
     /// The reactor outputs on the classpath, in order.
     pub reactor: Vec<PathBuf>,
     pub processor_path: Vec<(PathBuf, Option<FileStamp>)>,
+    /// Content fingerprints of the `processor_path` files, like `library_contents`.
+    #[serde(default)]
+    pub processor_contents: BTreeMap<PathBuf, u64>,
     pub java_home: PathBuf,
 }
 
 impl SetStamp {
     /// Whether only the libraries differ from `other`'s.
     pub fn same_but_libraries(&self, other: &SetStamp) -> bool {
-        let with_libraries =
-            SetStamp { class_path: other.class_path.clone(), libraries: other.libraries.clone(), ..self.clone() };
+        let with_libraries = SetStamp {
+            class_path: other.class_path.clone(),
+            libraries: other.libraries.clone(),
+            library_contents: other.library_contents.clone(),
+            ..self.clone()
+        };
         with_libraries == *other
     }
 }

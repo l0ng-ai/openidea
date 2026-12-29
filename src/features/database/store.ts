@@ -612,10 +612,10 @@ function sourceMutation(id: string): () => boolean {
   return () => project() && sourceMutations.get(id) === intent;
 }
 
-/** The cached names come from the server before the visibility rules are applied. */
+/** The cached names come from the server: neither visibility rules nor virtual foreign keys change them. */
 function sourceMetadataKey(source: DataSource | undefined): string | undefined {
   if (!source) return undefined;
-  const { introspection, ...connection } = source;
+  const { introspection, virtualForeignKeys: _, ...connection } = source;
   const metadata: DbIntrospection_Deserialize = {
     ...introspection,
     showSystem: !!introspection?.showSystem,
@@ -1197,9 +1197,13 @@ export function watchIdleConnections(everyMs = 5000): () => void {
 }
 
 /** Managed consoles show their source in the tab. Ordinary SQL files can also inherit a source tint. */
-export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources">): Map<string, FileDecoration> {
+export function consoleDecorations(
+  s: Pick<DatabaseState, "consoles" | "sources"> & Partial<Pick<DatabaseState, "databases">>,
+  consolesDir?: string | null,
+): Map<string, FileDecoration> {
   const out = new Map<string, FileDecoration>();
   const roots = new Set<string>();
+  if (consolesDir) roots.add(consolesDir.replace(/[\\/]+$/, ""));
   for (const [path, target] of Object.entries(s.consoles)) {
     const { id, database } = splitTarget(target);
     const source = s.sources.find((x) => x.id === id);
@@ -1208,7 +1212,7 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     // db_console_path and db_consoles own this directory, including already saved consoles.
     const match = MANAGED_CONSOLE_PATH.exec(path);
     if (match) {
-      const folder = path.replace(/[\\/]console(?:_\d+)?\.sql$/i, "");
+      const folder = path.replace(/[\\/][^\\/]+\.sql$/i, "");
       const root = folder.replace(/[\\/][^\\/]+$/, "");
       const name = source.name || id;
       const label = database ? `${name}: ${database}` : name;
@@ -1222,7 +1226,17 @@ export function consoleDecorations(s: Pick<DatabaseState, "consoles" | "sources"
     const separator = root.includes("\\") ? "\\" : "/";
     for (const source of s.sources) {
       if (!source.id) continue;
-      out.set(`${root}${separator}${source.id}`, { label: source.name || source.id, icon: sourceIcon(source) });
+      const name = source.name || source.id;
+      const icon = sourceIcon(source);
+      out.set(`${root}${separator}${source.id}`, { label: name, icon });
+      const dbs = s.databases?.[source.id];
+      if (dbs?.status === "ok") {
+        for (const db of dbs.value.names) {
+          const safe = db.replace(/[^\p{L}\p{N}_-]/gu, "_");
+          const folder = `${root}${separator}${source.id}.${safe}`;
+          if (!out.has(folder)) out.set(folder, { label: `${name}: ${db}`, icon });
+        }
+      }
     }
   }
   return out;
@@ -2060,7 +2074,7 @@ function outcomeUpdates(
   const pending =
     consoleUsesManualCommit(state, id, path) &&
     !consoleHasPending(state, id, path) &&
-    outcomes.some((outcome) => !outcome.error && !READS.test(outcome.statement.text));
+    outcomes.some(({ error, statement }) => (error ? abortsTransaction(id, error) : !READS.test(statement.text)));
   const scope = postgresConsoleKey(state, id, path);
   return {
     output: [...state.output, ...lines].slice(-MAX_OUTPUT),
@@ -3281,6 +3295,8 @@ export async function explainConsole(path: string, text: string, from: number, t
   } catch (e) {
     if (!current() || isCancelled(e)) return;
     log("error", `[${targetLabel(id)}] ${message(e)}`, undefined, path);
+    if (consoleUsesManualCommit(useDatabase.getState(), id, path) && abortsTransaction(id, message(e)))
+      setPending(id, true, path);
     if (!ownsSelection()) return;
     showOutputFor(path);
     notifications().notify({
@@ -3745,6 +3761,14 @@ export async function countResult(tabId: number): Promise<number | null> {
 
 /** Statements that only read (they leave a manual transaction clean). */
 const READS = /^\s*(select|show|pragma|explain|describe|desc|values|table)\b/i;
+
+/**
+ * Whether a statement that failed with `error` left a manual transaction to roll back. PostgreSQL refuses
+ * everything else in it (25P02). Its own errors start with their SQLSTATE; others never reached the server.
+ */
+function abortsTransaction(id: string, error: string): boolean {
+  return sourceById(id)?.driver === "postgres" && /^\[[0-9A-Z]{5}\] /.test(error);
+}
 
 export function consoleUsesManualCommit(state: DatabaseState, id: string, path?: string): boolean {
   const key = postgresConsoleKey(state, id, path);

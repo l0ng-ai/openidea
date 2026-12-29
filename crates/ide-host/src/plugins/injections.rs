@@ -20,7 +20,7 @@ impl Bounds {
 
 impl PluginHost {
     pub fn provide_injections(&self, doc: &ProviderDocument) -> Vec<Injection> {
-        if !self.providers.any(ProviderKind::Injections) {
+        if !self.providers.any_for(ProviderKind::Injections, &doc.language) {
             return vec![];
         }
         if doc.text.len() > super::navigation::MAX_DOCUMENT_BYTES {

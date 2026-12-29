@@ -29,6 +29,7 @@ import type { HunkKind, LineHunk } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { gitEnabled } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
+import { rootOfPath } from "@/platform/projectRoots";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import {
   LaneMarker,
@@ -43,7 +44,7 @@ import {
 import { renamedFromPath } from "./changes";
 import { currentHunkText, lineStarts, rollbackEdit } from "./hunks";
 import { hasIndex, onStagingAreaChange, stagingAreaOn } from "./staging";
-import { hasNoCommits, repoOf, setLinkedFileChanged, statusOf, useVcs } from "./store";
+import { hasNoCommits, linkedFileHasHistory, repoOf, setLinkedFileChanged, statusOf, useVcs } from "./store";
 import { tx } from "@/platform/i18n";
 import { runOp } from "./ops";
 
@@ -438,6 +439,9 @@ class HunkFetcher implements PluginValue {
     if (u.docChanged) {
       popupHooks?.docChanged(this.view);
       this.schedule(300);
+    } else if (u.focusChanged && u.view.hasFocus && hasLinkedHistory(u.state)) {
+      // The unregistered target's HEAD can change without a workspace VCS event.
+      this.schedule(60);
     }
   }
 
@@ -453,11 +457,15 @@ class HunkFetcher implements PluginValue {
     const inRepository = available && !!repoOf(this.path);
     const canProbe = !!useProject.getState().project && gitEnabled();
     // Both positive and negative probes are reused on edits.
-    const probe = () =>
-      (this.linkedHistoryProbe ??= call(commands.vcsLinkedFileHasHistory(this.path)).catch(() => false));
+    const probe = () => (this.linkedHistoryProbe ??= linkedFileHasHistory(this.path));
     const current = () => !this.destroyed && ticket === this.seq;
     try {
-      const mayBeLinked = !inRepository || hasNoCommits(statusOf(this.path)) || !!this.linkedHistoryProbe;
+      // A containing repository can track the symlink without owning its excluded children.
+      const mayBeLinked =
+        !inRepository ||
+        !!this.linkedHistoryProbe ||
+        hasNoCommits(statusOf(this.path)) ||
+        rootOfPath(this.path)?.kind === "excluded";
       let linked = canProbe && mayBeLinked && (await probe());
       if (!current()) return;
       if (!inRepository && !linked) {
@@ -475,15 +483,18 @@ class HunkFetcher implements PluginValue {
       const hunks = staged ?? (!staging || linked ? await call(commands.vcsLineHunks(this.path)) : []);
       if (!current()) return;
       this.view.dispatch({ effects: [setHunksEffect.of(hunks), setLinkedHistory.of(linked)] });
-      setLinkedFileChanged(this.path, linked && hunks.length > 0);
+      setLinkedFileChanged(this.path, linked ? hunks.length > 0 : null);
       if (staged) popupHooks?.stagingChanged?.(this.view);
     } catch {
-      if (current()) this.clearHunks();
+      if (!current()) return;
+      this.linkedHistoryProbe = undefined;
+      // Do not forget a confirmed link on a failed refresh. Its next focus or close retries.
+      if (editorHunks(this.view.state).length) this.view.dispatch({ effects: setHunksEffect.of([]) });
     }
   }
 
   private clearHunks() {
-    setLinkedFileChanged(this.path, false);
+    setLinkedFileChanged(this.path, null);
     const { state } = this.view;
     if (editorHunks(state).length || hasLinkedHistory(state))
       this.view.dispatch({ effects: [setHunksEffect.of([]), setLinkedHistory.of(false)] });

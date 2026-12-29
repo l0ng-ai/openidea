@@ -281,6 +281,52 @@ it("refreshes gutter and project subclass answers when an unsaved edit retargets
   expect(calls.whole).toBe(1);
 });
 
+it("keeps subclass caches when an unsaved edit does not change imports", async () => {
+  const first = cls("/p/first.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, child];
+  const before = ["from first import (", "    Base,", ")", "class Child(Base):", "    pass"];
+  readFiles.mockResolvedValue(new Map([[child.path, before]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+
+  const after = ["from first import (", "    Base,", ")", "class Child(Base):", "    pass  # note"];
+  invalidatePythonImports(child.path, Text.of(before), Text.of(after));
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(1);
+});
+
+it("clears subclass caches when an unsaved edit changes imports", async () => {
+  const first = cls("/p/first.py", "Base");
+  const second = cls("/p/second.py", "Base");
+  const child = cls("/p/child.py", "Child", ["Base"]);
+  disk = [first, second, child];
+  const before = ["from first import Base", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, before]]));
+  const project = await projectPythonIndex();
+  const { index, subclasses } = project;
+
+  expect((await subclasses()).get(declarationKey(first))).toEqual([child]);
+  expect((await index.subclassesIn(first.path)).get(declarationKey(first))).toEqual([child]);
+
+  const after = ["from second import Base", "class Child(Base):"];
+  readFiles.mockResolvedValue(new Map([[child.path, after]]));
+  invalidatePythonImports(child.path, Text.of(before), Text.of(after));
+  expect(await projectPythonIndex()).toBe(project);
+  expect((await index.subclassesIn(first.path)).size).toBe(0);
+  expect((await index.subclassesIn(second.path)).get(declarationKey(second))).toEqual([child]);
+  const refreshed = await subclasses();
+  expect(refreshed.has(declarationKey(first))).toBe(false);
+  expect(refreshed.get(declarationKey(second))).toEqual([child]);
+  expect(readFiles).toHaveBeenCalledTimes(2);
+});
+
 it("resolves an import from an indexed package outside the module search roots", async () => {
   const source = "/workspace/repo/package/child.py";
   const base = cls("/workspace/repo/package/model.py", "Base");

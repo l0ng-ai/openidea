@@ -67,6 +67,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("javascriptreact", include_str!("../../../languages/javascriptreact.toml")),
     ("json", include_str!("../../../languages/json.toml")),
     ("jsonc", include_str!("../../../languages/jsonc.toml")),
+    ("jsonl", include_str!("../../../languages/jsonl.toml")),
     ("jsp", include_str!("../../../languages/jsp.toml")),
     ("julia", include_str!("../../../languages/julia.toml")),
     ("kotlin", include_str!("../../../languages/kotlin.toml")),
@@ -953,6 +954,24 @@ mod tests {
         ] {
             assert_eq!(detect(&reg, path), "unity-yaml", "{path}");
         }
+    }
+
+    #[test]
+    fn jsonl_is_highlighting_only() {
+        let reg = reg();
+        let jsonl = reg.get(&LanguageId::new("jsonl")).unwrap();
+        assert_eq!(jsonl.ui_mode.as_deref(), Some("JSON"));
+        assert_eq!(jsonl.tree_sitter.as_deref(), Some("json"));
+        assert!(jsonl.language_servers.is_empty(), "JSONL must not start the strict JSON server");
+        for path in ["events.jsonl", "logs/rollout.ndjson", "trace.JSONL"] {
+            assert_eq!(detect(&reg, path), "jsonl", "{path}");
+        }
+        // Plain JSON files still keep validation and their schemas.
+        let json = reg.get(&LanguageId::new("json")).unwrap();
+        assert!(!json.language_servers.is_empty());
+        assert!(json.language_servers.iter().any(|s| s.name == "vscode-json-language-server"));
+        assert_eq!(detect(&reg, "package.json"), "json");
+        assert_eq!(detect(&reg, "Assets/Core/Game.asmdef"), "jsonc");
     }
 
     #[test]

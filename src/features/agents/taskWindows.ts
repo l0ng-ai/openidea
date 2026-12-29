@@ -18,7 +18,7 @@ import {
   type EditorInput,
   type OpenOptions,
 } from "@/workbench/contributions";
-import type { ComposerDraft } from "./composerModel";
+import { emptyDraft, type ComposerDraft } from "./composerModel";
 import { SESSION_KIND, sessionKey } from "./model";
 import { composerDraft, loadEntries, openHome, openTask, updateComposer, useAgents } from "./store";
 import { installTaskWindowRouting } from "./taskWindowRouting";
@@ -307,8 +307,8 @@ function activateLightweightWindow(parent: string): () => void {
     const task = taskOf(input);
     if (!task || shown.has(task)) return;
     const { draft } = input!.data as TaskData;
-    // What was being typed in the project window moves along, once.
-    if (draft && !useAgents.getState().composers.has(task)) updateComposer(task, draft);
+    // Apply the project window's snapshot over any stale localStorage draft, once.
+    if (draft) updateComposer(task, { ...emptyDraft(), ...draft });
     report(task, true);
   };
   tabClosed = (task) => {
@@ -347,8 +347,9 @@ function activateLightweightWindow(parent: string): () => void {
     if (message.type === "sync") for (const task of shown.keys()) report(task, true);
     else if (message.type === "draftSnapshot" && shown.has(message.task)) {
       // This snapshot came from the project (for example, Send to Agent): do not echo it back.
-      shown.set(message.task, message.draft);
-      updateComposer(message.task, message.draft);
+      const next = { ...emptyDraft(), ...message.draft };
+      shown.set(message.task, next);
+      updateComposer(message.task, next);
     }
   });
   return () => {

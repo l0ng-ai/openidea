@@ -25,6 +25,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -139,13 +140,10 @@ export function augmentAssignmentFindings(state: EditorState, tree?: Tree): Augm
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: AugmentAssignmentFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "AssignStatement") return;
-      const finding = findingForAssignment(ref.node, doc);
-      if (finding) out.push(finding);
-    },
-  });
+  for (const node of nodesNamed(tree, "AssignStatement")) {
+    const finding = findingForAssignment(node, doc);
+    if (finding) out.push(finding);
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

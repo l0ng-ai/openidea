@@ -1752,7 +1752,7 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
         out.push(py_config(
             "django:runserver".into(),
             "manage.py runserver".into(),
-            "python",
+            "django",
             env.python(),
             &["manage.py", "runserver"],
         ));
