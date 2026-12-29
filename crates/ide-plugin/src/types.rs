@@ -244,6 +244,14 @@ pub struct PickAnchor {
     pub line: u32,
 }
 
+/// Where `views.reveal-at` anchors a popup dialog: `range` in `path` in the call's window (API 1.28).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealAnchor {
+    pub path: String,
+    pub range: ide_core::Range,
+}
+
 /// A group of file extensions in a plugin's native chooser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginFileFilter {
@@ -266,7 +274,7 @@ pub struct ProgramChange {
 }
 
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
-/// `ui.input-multiline`, `ui.confirm`, `ui.message`).
+/// `ui.input-multiline`, `ui.confirm`, `ui.message`, `ui.read-key`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
@@ -326,6 +334,7 @@ pub enum Prompt {
         host: String,
         session_only: bool,
     },
+    ReadKey,
 }
 
 /// Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`).

@@ -531,7 +531,7 @@ async fn mcp_tool_presentation_allows_non_modal_window_ui_and_blocks_dialogs_pro
     }
     let emitted = f.requests.lock().unwrap().clone();
     assert!(emitted.iter().any(|(w, e)| w == "main"
-        && matches!(e, PluginEvent::RevealView { plugin_id, view } if plugin_id == ID && view == "panel")));
+        && matches!(e, PluginEvent::RevealView { plugin_id, view, anchor: None } if plugin_id == ID && view == "panel")));
     assert!(emitted.iter().any(|(w, e)| w == "main"
         && matches!(e, PluginEvent::ViewMessage { plugin_id, view, message } if plugin_id == ID && view == "panel" && message == "hello")));
     assert!(
@@ -616,7 +616,7 @@ async fn core_plugin_view_mcp_tools_list_and_reveal_tool_windows_only() {
         call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "panel" })).await.unwrap();
     assert!(revealed.contains("\"panel\""), "{revealed}");
     assert!(f.requests.lock().unwrap().iter().any(|(w, e)| w == "main"
-        && matches!(e, PluginEvent::RevealView { plugin_id, view } if plugin_id == ID && view == "panel")));
+        && matches!(e, PluginEvent::RevealView { plugin_id, view, anchor: None } if plugin_id == ID && view == "panel")));
     assert!(
         call(&f.root, "reveal_plugin_view", serde_json::json!({ "pluginId": ID, "viewId": "popup" })).await.is_err()
     );
