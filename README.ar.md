@@ -80,6 +80,7 @@ Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB
 ## المجتمع
 
 - [Discord](https://discord.gg/AsZqMgxZm): للأسئلة والملاحظات وأخبار الإصدارات.
+- يشارك [@l0ng_ai](https://x.com/l0ng_ai) مستجدات تطوير OpenIDEA على X.
 - مجموعة QQ (المعرّف `959996167`)، امسح الرمز للانضمام:
 
   <img src=".github/assets/qq-group-qr.png" alt="رمز QR لمجموعة OpenIDEA على QQ" width="200">
