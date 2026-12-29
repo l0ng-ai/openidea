@@ -105,6 +105,8 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 
 `Pipfile` 的 `[packages]` 和 `[dev-packages]` 条目也会被检查，无论是版本说明符字符串（`requests = ">=2.31"`）还是表（`flask = {version = ">=2.0", extras = ["dotenv"]}`，可带 `markers`）：依赖要求检查、**有更新的依赖版本可用** 检查和快速修复，以及版本说明符上的版本补全都适用。IDE 本身不安装 Pipfile 中的条目，由 pipenv 负责（在 Pipfile 上执行 **安装 Python 依赖** 会运行 `pipenv install`）。与其他清单一样，`[[source]]` 不是 PyPI 或某个软件包的 `index` 指向非 PyPI 索引时，对该 Pipfile 的 PyPI 查询会被禁用，私有软件包名称不会发送到 pypi.org。
 
+`pyproject.toml` 中为 Poetry 声明的依赖——`[tool.poetry.dependencies]`、`[tool.poetry.dev-dependencies]` 以及 `[tool.poetry.group.<名称>.dependencies]`——也会被检查，无论是版本说明符字符串（`requests = "^2.31"`）还是表（`flask = {version = "^2.3", extras = ["dotenv"], markers = "python_version >= '3.8'"}`）：依赖要求检查、**有更新的依赖版本可用** 检查和快速修复，以及约束上的版本补全都适用。Poetry 的插入符（`^2.31`）、波浪号（`~4.2`）和通配符（`1.2.*`）约束在依赖要求检查中按对应的 PEP 440 范围读取，更新时保留约束自身的语法。`path`、Git 和 URL 依赖、`optional = true` 的条目、可选分组、`python` 条目以及用 `||` 组合多个候选范围的约束会被跳过。存在 `[project].dependencies` 时，不再读取 `[tool.poetry.dependencies]`。IDE 本身不安装 Poetry 中的条目，由 Poetry 负责（`poetry install`、`poetry add`）。与其他清单一样，`[[tool.poetry.source]]` 会禁用对该文件的 PyPI 查询。
+
 页面上的其他选项：
 
 - **激活 virtualenv**（**终端** 分组）：新的终端会话会运行虚拟环境的激活脚本。
