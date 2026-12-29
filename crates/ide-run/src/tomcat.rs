@@ -1367,7 +1367,13 @@ fn is_generated_marker_class(name: &str) -> bool {
 /// service providers, migrations), where a shadow would be found alongside the archive's old
 /// copy (duplicate bean definitions, duplicate mapper statements, a union of providers). Those
 /// keep the archive patch and reload the webapp instead.
+///
+/// Nor is anything below `META-INF`: Tomcat serves `META-INF/resources` from the archives only,
+/// unless the context sets `addWebinfClassesResources`.
 fn static_web_resource(rel: &str) -> bool {
+    if rel.starts_with("META-INF/") {
+        return false;
+    }
     let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     matches!(
         ext.as_str(),
@@ -2735,6 +2741,15 @@ mod tests {
         let changed = sync_outputs(&base, &module, &paths, None, false, &lib).unwrap();
         assert_eq!(changed, synced(false, &[]));
         assert_eq!(fs::read_to_string(&shadow).unwrap(), "new");
+        // Tomcat doesn't serve `META-INF/resources` from WEB-INF/classes: that one goes into the archive.
+        fs::create_dir_all(dep.join("META-INF/resources")).unwrap();
+        write_at("META-INF/resources/app.js", "served", soon);
+        assert!(sync_outputs(&base, &module, &paths, None, false, &lib).unwrap().reload);
+        assert!(!dest.join("WEB-INF/classes/META-INF").exists());
+        let mut archive = zip::ZipArchive::new(fs::File::open(&jar).unwrap()).unwrap();
+        assert!(archive.by_name("META-INF/resources/app.js").is_ok());
+        drop(archive);
+        write_at("META-INF/resources/app.js", "served", past);
         // Nothing is newer than the manifest: the shadow must stay, or the webapp falls back to
         // the archive's old copy.
         write_at("a/Resource.js", "new", past);
