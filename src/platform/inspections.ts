@@ -525,6 +525,10 @@ export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-ze
 export const PYTHON_SET_FUNCTION_TO_LITERAL_PRODUCER = "python-set-function-to-literal";
 export const PYTHON_SET_FUNCTION_TO_LITERAL_INSPECTION = "builtin:python-set-function-to-literal";
 
+/** PyCharm's "Overly broad 'except' clause" inspection (`features/analysis/pythonBroadException.ts`). */
+export const PYTHON_BROAD_EXCEPTION_PRODUCER = "python-broad-exception";
+export const PYTHON_BROAD_EXCEPTION_INSPECTION = "builtin:python-broad-exception";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -1372,6 +1376,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.",
+    defaultLevel: "weakWarning",
+  },
+  {
+    id: PYTHON_BROAD_EXCEPTION_INSPECTION,
+    suppressId: "PyBroadException",
+    producer: PYTHON_BROAD_EXCEPTION_PRODUCER,
+    name: "Overly broad 'except' clause",
+    group: "Python",
+    description:
+      "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.",
     defaultLevel: "weakWarning",
   },
   {
