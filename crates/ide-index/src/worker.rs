@@ -54,9 +54,10 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const SNAPSHOT_DELAY: Duration = Duration::from_millis(50);
-/// The shortest gap between two snapshot refreshes. Any index write drops the snapshot (see
-/// `Store::apply`), so a later refresh only makes the next startup faster; a project whose files
-/// keep changing (a log written inside it) would otherwise rewrite it every couple of seconds.
+/// The shortest gap between two snapshot refreshes. An index write keeps the snapshot and marks
+/// the changed folders (see `Store::apply`), so a later refresh only leaves the next startup more
+/// to list; a project whose files keep changing (a log written inside it) would otherwise rewrite
+/// it every couple of seconds.
 #[cfg(not(test))]
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
 #[cfg(test)]
@@ -1098,11 +1099,15 @@ impl Shared {
         let mut deferred_snapshot = false;
         if let Some(store) = &self.store {
             let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
-            // process() may already have applied the change and deleted the snapshot;
+            // process() may already have applied the change and marked the snapshot;
             // a follow-up reconcile scan can have scheduled=0 and still need to write it.
             // Respect the refresh backoff for both full and subtree scans so rapid
             // rescans don't rewrite a multi-second snapshot back-to-back.
-            if index_changed || !store.snapshot_exists() || self.stale_snapshot.lock().is_some() {
+            if index_changed
+                || !store.snapshot_exists()
+                || store.snapshot_outdated()
+                || self.stale_snapshot.lock().is_some()
+            {
                 if self.snapshot_may_refresh() {
                     self.write_snapshot(store, &filter, guard);
                 } else {
@@ -1328,7 +1333,7 @@ impl Shared {
     }
 
     fn write_snapshot(&self, store: &Store, filter: &PathFilter, guard: SystemTime) {
-        // The first write after such a start keeps its guard, also when an index write has dropped
+        // The first write after such a start keeps its guard, also when an index write has marked
         // the snapshot since: a change no watcher event reported is not blessed into the new one.
         let guard = self.stale_snapshot.lock().take().map_or(guard, |start| start.min(guard));
         let d = self.data.read();
@@ -1806,6 +1811,10 @@ impl Shared {
             };
             if !affected.is_empty() {
                 touched = true;
+                // The files read the same, so a warm start would keep their old symbols.
+                if let Some(store) = &self.store {
+                    store.remove_snapshot();
+                }
                 for chunk in affected.chunks(CHUNK) {
                     if self.is_cancelled() {
                         return;
@@ -2897,6 +2906,100 @@ mod metric_tests {
         assert_eq!(recorded_mtime(store, "src"), moved);
     }
 
+    /// A start with the snapshot a killed session leaves: written before `changes`, which the
+    /// index took in without rewriting it. Returns the folders its marks alone would list again.
+    fn start_after_writes(
+        root: &Path,
+        open: &impl Fn() -> Shared,
+        change: impl FnOnce(),
+        reported: &str,
+    ) -> (Shared, Vec<String>) {
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        std::thread::sleep(Duration::from_millis(20));
+        change();
+        // No worker runs, so the rewrite it schedules never happens.
+        index.process(vec![Job::Changed(vec![root.join(reported)])]);
+        drop(index);
+        let next = open();
+        let snapshot = next.store.as_ref().unwrap().load_snapshot().expect("the write kept the snapshot");
+        let changed = next.changed_folders(&snapshot, root).unwrap();
+        let mut stale: Vec<String> = changed.stale.iter().map(|&dir| dir.to_owned()).collect();
+        stale.sort();
+        (next, stale)
+    }
+
+    #[test]
+    fn a_write_keeps_the_snapshot_and_the_next_start_lists_the_touched_folder_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "src/deep/d.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let changes: [(&str, &dyn Fn()); 3] = [
+            ("src/main.rs", &|| std::fs::write(root.join("src/main.rs"), "fn changed() {}\n").unwrap()),
+            ("src/new.rs", &|| std::fs::write(root.join("src/new.rs"), "fn added() {}\n").unwrap()),
+            ("src/new.rs", &|| std::fs::remove_file(root.join("src/new.rs")).unwrap()),
+        ];
+        for (reported, change) in changes {
+            // Each round starts from a current snapshot.
+            std::thread::sleep(Duration::from_millis(20));
+            open().scan(None, &[], None, SystemTime::now()).unwrap();
+            let (next, stale) = start_after_writes(&root, &open, change, reported);
+            assert_eq!(stale, ["src"], "{reported}");
+            assert_eq!(next.try_fast_start(), Ok(()));
+            let found: HashSet<PathBuf> = next.data.read().paths().map(Path::to_path_buf).collect();
+            assert_eq!(found.contains(&root.join(reported)), root.join(reported).exists(), "{reported}");
+            assert!(found.contains(&root.join("b/lib.rs")) && found.contains(&root.join("src/deep/d.rs")));
+        }
+    }
+
+    #[test]
+    fn a_start_finds_the_files_of_a_folder_the_snapshot_did_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let add = || {
+            std::fs::create_dir_all(root.join("src/fresh/deeper")).unwrap();
+            std::fs::write(root.join("src/fresh/deeper/n.rs"), "fn nnnn() {}\n").unwrap();
+        };
+        let (next, stale) = start_after_writes(&root, &open, add, "src/fresh");
+        assert_eq!(stale, ["src"]);
+        assert_eq!(next.try_fast_start(), Ok(()));
+        assert!(next.data.read().get(&root.join("src/fresh/deeper/n.rs")).is_some());
+    }
+
+    /// The refresh reconciles the reported folders, finds nothing new, and still has to write.
+    #[test]
+    fn a_refresh_rewrites_a_snapshot_marked_by_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["src/main.rs"]);
+        let open = scanned(root.clone(), dir.path().join("cache"));
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("src/main.rs"), "fn changed_and_longer() {}\n").unwrap();
+        index.process(vec![Job::Changed(vec![root.join("src/main.rs")])]);
+        index.save_snapshot_now();
+        let store = index.store.as_ref().unwrap();
+        assert!(!store.snapshot_outdated());
+        let snapshot = store.load_snapshot().unwrap();
+        assert_eq!(snapshot.size(0), std::fs::metadata(root.join("src/main.rs")).unwrap().len());
+    }
+
+    #[test]
+    fn a_reparse_drops_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project_at(dir.path().join("project"), &["main.rs"]);
+        let open = scanned(root, dir.path().join("cache"));
+        let types = dir.path().join("types");
+        std::fs::create_dir(&types).unwrap();
+        std::fs::write(types.join("x.toml"), "id = \"x\"\nname = \"X\"\nextensions = [\"rs\"]\n").unwrap();
+        let before = Arc::new(LanguageRegistry::load(Some(&types)).unwrap());
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        index.process(vec![Job::Reparse(before)]);
+        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+    }
+
     /// The write a warm start schedules uses a time from start-up: a file created after start-up and
     /// before the write, which no watcher event may report, is not saved as seen.
     #[test]
@@ -2919,10 +3022,10 @@ mod metric_tests {
         assert_ne!(recorded_mtime(store, "b"), current("b"), "saved b/ as seen");
     }
 
-    /// An index write drops the snapshot before the write a start left pending: that write still
+    /// An index write marks the snapshot before the write a start left pending: that write still
     /// uses the start's time.
     #[test]
-    fn a_kept_guard_outlives_the_snapshot() {
+    fn a_kept_guard_outlives_an_index_write() {
         let dir = tempfile::tempdir().unwrap();
         let root = project_at(dir.path().join("project"), &["src/main.rs", "b/lib.rs"]);
         let open = scanned(root.clone(), dir.path().join("cache"));
@@ -2935,7 +3038,7 @@ mod metric_tests {
         std::fs::write(root.join("b/new.rs"), "fn new() {}\n").unwrap();
         std::fs::write(root.join("src/extra.rs"), "fn extra() {}\n").unwrap();
         index.process(vec![Job::Changed(vec![root.join("src/extra.rs")])]);
-        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+        assert!(index.store.as_ref().unwrap().snapshot_outdated());
         index.save_snapshot_now();
         drop(index);
         let index = open();
@@ -3586,11 +3689,10 @@ mod metric_tests {
         assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
         assert!(index.store.as_ref().unwrap().snapshot_exists());
 
-        // Simulate a recent expensive write whose backoff gap has not elapsed yet, and drop the
-        // snapshot on disk as an intermediate write would.
+        // Simulate a recent expensive write whose backoff gap has not elapsed yet, and no
+        // snapshot on disk.
         *index.snapshot_saved.lock() = Some((Instant::now(), Duration::from_secs(60)));
-        index.persist(&[], &[], false);
-        assert!(!index.store.as_ref().unwrap().snapshot_exists());
+        index.store.as_ref().unwrap().remove_snapshot();
 
         // A back-to-back full scan must defer the snapshot write instead of rewriting immediately.
         assert!(index.scan(None, &[], None, SystemTime::now()).is_some());
