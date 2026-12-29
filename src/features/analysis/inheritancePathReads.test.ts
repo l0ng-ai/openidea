@@ -111,6 +111,12 @@ const CHILD_FACTS: PythonFacts = {
   shadowings: [],
 };
 
+const NO_CLASS_FACTS: PythonFacts = {
+  classes: [],
+  suppressions: [],
+  shadowings: [],
+};
+
 const CHILD_OUTLINE: OutlineItem[] = [
   {
     name: "Child",
@@ -261,6 +267,51 @@ async function runInitial() {
   mount(SRC);
   await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(1), { timeout: 3000 });
 }
+
+it("skips the outline request for a Python document without classes", async () => {
+  mocks.docOutline.mockResolvedValue(CHILD_OUTLINE);
+  mocks.docPythonFacts.mockResolvedValue(NO_CLASS_FACTS);
+  const view = mount("VALUE = 1\n");
+  await vi.waitFor(() => expect(mocks.docPythonFacts).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  await wait(700);
+  expect(mocks.docPythonFacts).toHaveBeenCalledWith(DOC);
+  expect(mocks.docOutline).not.toHaveBeenCalled();
+  expect(mocks.docPythonFactsAt).not.toHaveBeenCalled();
+  expect(mocks.docPythonOutlineAt).not.toHaveBeenCalled();
+  expect(diagnosticsFor(PATH)).toEqual([]);
+  view.dispatch({ changes: { from: 0, insert: "# edited\n" } });
+  await vi.waitFor(() => expect(mocks.docPythonFacts).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  await wait(700);
+  expect(mocks.docOutline).not.toHaveBeenCalled();
+  expect(diagnosticsFor(PATH)).toEqual([]);
+});
+
+it("keeps the outline request and diagnostics for a Python document with classes", async () => {
+  await runInitial();
+  expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+  expect(mocks.docOutline).toHaveBeenCalledWith(DOC);
+  expect(mocks.docPythonFacts).toHaveBeenCalledWith(DOC);
+  expect(diagnosticsFor(PATH)).toEqual([
+    {
+      range: range(2, 8, 2, 11),
+      severity: "warning",
+      message: "Method 'run' is marked @override but no base class declares it",
+      source: "Python",
+      code: PYTHON_OVERRIDE_INSPECTION,
+    },
+  ]);
+});
+
+it("clears the diagnostics of a document edited to have no classes without asking for its outline", async () => {
+  await runInitial();
+  expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+  expect(diagnosticsFor(PATH)).toHaveLength(1);
+  mocks.docPythonFacts.mockResolvedValue(NO_CLASS_FACTS);
+  views[views.length - 1]!.dispatch({ changes: { from: 0, insert: "# edited\n" } });
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 3000 });
+  await wait(700);
+  expect(mocks.docOutline).toHaveBeenCalledTimes(1);
+});
 
 it("reuses the active outline and related-file reads for an unchanged-text refresh", async () => {
   await runInitial();
