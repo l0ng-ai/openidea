@@ -20,7 +20,7 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { BuildTitleItem } from "./BuildTitleItem";
-import { useBuildSync } from "@/platform/buildSync";
+import { revealSyncBuild, useBuildSync } from "@/platform/buildSync";
 import {
   BUILD_RUNNING,
   followLaunchBuild,
@@ -269,7 +269,10 @@ export function activate(): () => void {
         description: "Shows the last Gradle sync, build by build, in the Build tool window",
         category: "Build",
         when: "projectOpen",
-        run: () => showSync(true),
+        run: ({ arg }) => {
+          revealSyncBuild(typeof arg === "string" ? arg : undefined);
+          showSync(true);
+        },
       },
     ]),
     registerMenuGroup({
@@ -298,7 +301,8 @@ export function activate(): () => void {
     }),
     // A failed sync shows its Sync tab, as IDEA does; one that succeeds stays out of the way.
     useBuildSync.subscribe((s, prev) => {
-      if (s.run?.status === "failed" && prev.run?.status === "running" && s.run.id === prev.run.id) showSync(false);
+      if (s.run?.status === "failed" && s.run.reveal && prev.run?.status === "running" && s.run.id === prev.run.id)
+        showSync(false);
     }),
   ];
   return () => {

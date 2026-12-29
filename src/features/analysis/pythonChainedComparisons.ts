@@ -28,6 +28,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -258,15 +259,12 @@ export function chainedComparisonFindings(
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const ignoreConstant = options.ignoreConstantInTheMiddle ?? false;
   const out: ChainedComparisonFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "BinaryExpression") return;
-      const parts = binaryParts(ref.node);
-      if (!parts || state.sliceDoc(parts.op.from, parts.op.to) !== "and") return;
-      const finding = findingForAnd(state, ref.node, ignoreConstant);
-      if (finding) out.push(finding);
-    },
-  });
+  for (const node of nodesNamed(tree, "BinaryExpression")) {
+    const parts = binaryParts(node);
+    if (!parts || state.sliceDoc(parts.op.from, parts.op.to) !== "and") continue;
+    const finding = findingForAnd(state, node, ignoreConstant);
+    if (finding) out.push(finding);
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

@@ -1594,6 +1594,12 @@ pub(crate) fn workspace_tsdk(root: &Path) -> Option<PathBuf> {
     lib.join("tsserver.js").is_file().then_some(lib)
 }
 
+pub(crate) fn typescript_version(lib: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(lib.parent()?.join("package.json")).ok()?;
+    let package: serde_json::Value = serde_json::from_str(&text).ok()?;
+    package.get("version")?.as_str().map(str::to_owned)
+}
+
 fn typescript(root: Option<&Path>) -> Vec<Sdk> {
     let mut out = Vec::new();
     // TypeScript 7 has no `tsserver.js`; its package directory stands for it (`native_tsdk`).
@@ -1602,10 +1608,7 @@ fn typescript(root: Option<&Path>) -> Vec<Sdk> {
         crate::npm::native_typescript(&package).map(|_| package.join("lib"))
     };
     if let Some(lib) = root.and_then(workspace_tsdk).or_else(native) {
-        let version = std::fs::read_to_string(lib.parent().unwrap_or(&lib).join("package.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("version").and_then(|v| v.as_str()).map(str::to_owned));
+        let version = typescript_version(&lib);
         out.push(Sdk {
             path: lib.clone().into(),
             name: format!(

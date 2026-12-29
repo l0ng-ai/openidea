@@ -3,8 +3,8 @@
  * package inference and body rendering.
  *
  * Body variables: `$NAME$` (the entered name, styled per template),
- * `$PACKAGE$`, `$FILE_NAME$`, `$DATE$`, `$TIME$`, `$YEAR$`, `$USER$`,
- * `$PROJECT_NAME$`, `$END$` (caret); IDEA's `${NAME}` spelling works too. A
+ * `$PACKAGE$`, `$FILE_NAME$`, `$DATE$`, `$TIME$`, the parts of the date
+ * (`dateParts`), `$USER$`, `$PROJECT_NAME$`, `$END$` (caret); IDEA's `${NAME}` spelling works too. A
  * line mentioning `$PACKAGE$` is dropped, together with one following blank
  * line, when the package is empty. `#parse("File Header")` inserts an include
  * or code template (indented like the directive; a line whose include is
@@ -408,6 +408,24 @@ export interface FileTemplateVars {
   variables?: Readonly<Record<string, string>>;
 }
 
+/** `$YEAR$`, `$MONTH$`, `$DAY$` and so on: the numbers with two digits, the names in the system's language. */
+function dateParts(now: Date): Record<string, string> {
+  const two = (n: number) => String(n).padStart(2, "0");
+  const name = (options: Intl.DateTimeFormatOptions) => now.toLocaleDateString(undefined, options);
+  return {
+    YEAR: String(now.getFullYear()),
+    MONTH: two(now.getMonth() + 1),
+    MONTH_NAME_SHORT: name({ month: "short" }),
+    MONTH_NAME_FULL: name({ month: "long" }),
+    DAY: two(now.getDate()),
+    DAY_NAME_SHORT: name({ weekday: "short" }),
+    DAY_NAME_FULL: name({ weekday: "long" }),
+    HOUR: two(now.getHours()),
+    MINUTE: two(now.getMinutes()),
+    SECOND: two(now.getSeconds()),
+  };
+}
+
 /** Renders a body; returns the text and the caret offset (`$END$`, else the end). */
 export function renderFileTemplate(
   body: string,
@@ -425,7 +443,7 @@ export function renderFileTemplate(
     USER: vars.user ?? "",
     DATE: formatDate(now),
     TIME: formatDate(now, "HH:mm"),
-    YEAR: String(now.getFullYear()),
+    ...dateParts(now),
   };
   let lines = expandIncludes(body.replace(/\r\n?/g, "\n"), includes).split("\n");
   if (!values.PACKAGE) {

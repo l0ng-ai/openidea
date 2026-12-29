@@ -862,10 +862,13 @@ fn test_kinds(rel: &str) -> &'static [&'static str] {
 
 /// The project's Python interpreter as `(command, leading args)`, from detected configs.
 fn project_python(configs: &[RunConfig]) -> Option<(String, Vec<String>)> {
-    if let Some(py) = configs.iter().find(|c| c.kind == "python") {
-        let prefix = match py.args.iter().position(|a| a == "-m") {
-            Some(m) => py.args[..m].to_vec(),
-            None => py.args.iter().filter(|a| !a.ends_with(".py")).cloned().collect(),
+    if let Some(py) = configs.iter().find(|c| c.kind == "python" || c.kind == "django") {
+        let prefix = if let Some(m) = py.args.iter().position(|a| a == "-m") {
+            py.args[..m].to_vec()
+        } else if let Some(script) = py.args.iter().position(|a| a.ends_with(".py")) {
+            py.args[..script].to_vec()
+        } else {
+            py.args.clone()
         };
         return Some((py.command.clone(), prefix));
     }
@@ -1245,6 +1248,22 @@ mod tests {
         assert_eq!(
             run("jobs/demo.py", config("uv", &["run", "python", "-m", "app"])),
             ("uv".into(), owned(&["run", "python", "demo.py"]), Some("jobs".into()))
+        );
+    }
+
+    #[test]
+    fn a_django_server_gives_the_python_prefix() {
+        let django = |command: &str, args: &[&str]| {
+            let args = args.iter().map(|a| (*a).to_owned()).collect();
+            blank("django:runserver".into(), "manage.py runserver", "django", command.into(), args)
+        };
+        assert_eq!(
+            project_python(&[django(".venv/bin/python", &["manage.py", "runserver"])]),
+            Some((".venv/bin/python".into(), Vec::new()))
+        );
+        assert_eq!(
+            project_python(&[django("uv", &["run", "python", "manage.py", "runserver"])]),
+            Some(("uv".into(), vec!["run".into(), "python".into()]))
         );
     }
 

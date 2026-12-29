@@ -49,6 +49,37 @@ describe("mouse shortcuts", () => {
   });
 
   it.each([
+    ["en", "Left Click"],
+    ["zh", "鼠标左键"],
+  ])("formats left mouse shortcuts in %s", async (locale, label) => {
+    const originalLocale = useI18n.getState().locale;
+    try {
+      await setLocale(locale);
+      expect(formatBinding("Button1", false)).toBe(label);
+      expect(formatBinding("Button1", true)).toBe(label);
+      expect(formatBinding("Alt+Meta+Button1", true)).toBe(`⌥⌘${label}`);
+      expect(formatBinding("Ctrl+Alt+Button1", false)).toBe(`Ctrl+Alt+${label}`);
+    } finally {
+      await setLocale(originalLocale);
+    }
+  });
+
+  it.each([
+    ["en", "Button4 Click", "Button5 Click"],
+    ["zh", "侧键后退", "侧键前进"],
+  ])("formats side mouse shortcuts in %s", async (locale, back, forward) => {
+    const originalLocale = useI18n.getState().locale;
+    try {
+      await setLocale(locale);
+      expect(formatBinding("Button4", true)).toBe(back);
+      expect(formatBinding("Shift+Button4", true)).toBe(`⇧${back}`);
+      expect(formatBinding("Ctrl+Button5", false)).toBe(`Ctrl+${forward}`);
+    } finally {
+      await setLocale(originalLocale);
+    }
+  });
+
+  it.each([
     ["en", "Middle Click"],
     ["zh", "鼠标中键"],
   ])("formats middle mouse shortcuts in %s", async (locale, label) => {

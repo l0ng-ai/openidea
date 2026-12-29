@@ -27,6 +27,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { collectBindings } from "./pythonShadowingBuiltins";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
@@ -440,17 +441,14 @@ function importNames(statement: SyntaxNode, doc: Text): string[] {
 function shadowedNames(tree: Tree, doc: Text): Set<string> {
   const names = new Set<string>();
   for (const binding of collectBindings(tree, doc)) names.add(binding.name);
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "ImportStatement") {
-        for (const name of importNames(ref.node, doc)) names.add(name);
-      } else if (ref.name === "VariableName") {
-        const parent = ref.node.parent?.name;
-        if (parent === "CapturePattern" || parent === "TypeParam" || parent === "TypeDefinition")
-          names.add(doc.sliceString(ref.from, ref.to));
-      }
-    },
-  });
+  for (const statement of nodesNamed(tree, "ImportStatement")) {
+    for (const name of importNames(statement, doc)) names.add(name);
+  }
+  for (const node of nodesNamed(tree, "VariableName")) {
+    const parent = node.parent?.name;
+    if (parent === "CapturePattern" || parent === "TypeParam" || parent === "TypeDefinition")
+      names.add(doc.sliceString(node.from, node.to));
+  }
   return names;
 }
 
@@ -460,26 +458,23 @@ export function defaultArgumentFindings(state: EditorState, tree?: Tree): Defaul
   const doc = state.doc;
   const shadowed = shadowedNames(tree, doc);
   const out: DefaultArgumentFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "FunctionDefinition") return;
-      const body = ref.node.getChild("Body");
-      for (const param of parameterDefaults(ref.node, doc)) {
-        if (!isMutableDefault(param.defaultNode, doc, shadowed)) continue;
-        const bodyFix = body ? guardChange(ref.node, body, param.name, param.defaultValue, state) : null;
-        const changes: DefaultArgumentChange[] | null = bodyFix
-          ? [{ from: param.nameFrom, to: param.defaultNode.to, insert: `${param.name}=None` }, bodyFix]
-          : null;
-        out.push({
-          from: param.defaultNode.from,
-          to: param.defaultNode.to,
-          name: param.name,
-          defaultValue: param.defaultValue,
-          changes,
-        });
-      }
-    },
-  });
+  for (const node of nodesNamed(tree, "FunctionDefinition")) {
+    const body = node.getChild("Body");
+    for (const param of parameterDefaults(node, doc)) {
+      if (!isMutableDefault(param.defaultNode, doc, shadowed)) continue;
+      const bodyFix = body ? guardChange(node, body, param.name, param.defaultValue, state) : null;
+      const changes: DefaultArgumentChange[] | null = bodyFix
+        ? [{ from: param.nameFrom, to: param.defaultNode.to, insert: `${param.name}=None` }, bodyFix]
+        : null;
+      out.push({
+        from: param.defaultNode.from,
+        to: param.defaultNode.to,
+        name: param.name,
+        defaultValue: param.defaultValue,
+        changes,
+      });
+    }
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

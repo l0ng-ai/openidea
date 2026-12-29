@@ -1,5 +1,5 @@
 import { CompletionContext } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
@@ -22,6 +22,16 @@ const complete = (marked: string) => {
   const editor = EditorState.create({ doc });
   return partialCompletion()(new CompletionContext(editor, pos, true));
 };
+
+/** Runs `fn` while counting `Text.prototype.toString` calls. */
+function trackToString<T>(fn: () => T): { value: T; calls: number } {
+  const spy = vi.spyOn(Text.prototype, "toString");
+  try {
+    return { value: fn(), calls: spy.mock.calls.length };
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 describe("parseDjangoPartials", () => {
   it("reads partialdef definitions with ranges and the inline keyword", () => {
@@ -181,6 +191,28 @@ describe("partialCompletion", () => {
     ])
       expect(complete(marked)).toBeNull();
     expect(complete("{% partial | %}")).toBeNull();
+  });
+
+  it("does not copy or scan the document when the caret's line has no partial tag", () => {
+    const html = trackToString(() => complete("{% block content %}\n<p>hel|lo</p>{% endblock %}"));
+    expect(html.value).toBeNull();
+    expect(html.calls).toBe(0);
+    const plain = trackToString(() => complete("plain |text"));
+    expect(plain.value).toBeNull();
+    expect(plain.calls).toBe(0);
+  });
+
+  it("does not copy or scan when a closed tag precedes the caret on the same line", () => {
+    const closed = trackToString(() => complete("{% partial foo %} {% partial card %}|"));
+    expect(closed.value).toBeNull();
+    expect(closed.calls).toBe(0);
+    const block = trackToString(() => complete("{% partial foo %} {% block | %}"));
+    expect(block.value).toBeNull();
+    expect(block.calls).toBe(0);
+  });
+
+  it("rejects a partial tag inside a comment even though the line gate passes", () => {
+    expect(complete(`${DEFINITIONS}\n{# {% partial | #}`)).toBeNull();
   });
 
   it("attaches the completion to editable Django Template documents", () => {

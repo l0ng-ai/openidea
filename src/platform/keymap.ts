@@ -50,6 +50,7 @@ import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 import { featuresReady, featuresReadyNow } from "./startupReadiness";
+import { restoreSimulatedAltGr } from "./simulatedAltGr";
 
 export type Keymap = Record<string, string[]>;
 
@@ -604,11 +605,15 @@ export function formatBinding(binding: string, mac = isMacHost()): string {
   if (isMouseBinding(binding)) {
     const parts = normalizeBinding(binding).split("+");
     const key = parts.pop();
-    let label = `${key} Click`;
+    let label: string;
     if (key === "WheelUp") label = tx("Wheel Up");
-    if (key === "WheelDown") label = tx("Wheel Down");
-    if (key === "Button1") label = "Left Click";
-    if (key === "Button2") label = tx("Middle Click");
+    else if (key === "WheelDown") label = tx("Wheel Down");
+    else if (key === "Button1") label = tx("Left Click");
+    else if (key === "Button2") label = tx("Middle Click");
+    else if (key === "Button3") label = tx("Button3 Click");
+    else if (key === "Button4") label = tx("Button4 Click");
+    else if (key === "Button5") label = tx("Button5 Click");
+    else label = `${key} Click`;
     return mac ? parts.map((p) => SYMBOLS[p] ?? p).join("") + label : [...parts, label].join("+");
   }
   if (!mac)
@@ -964,7 +969,7 @@ function typesCharacter(
 }
 
 /**
- * AltGr (reported as Ctrl+Alt on Windows) typing a character into a text field
+ * AltGr (not Ctrl+Alt, see `simulatedAltGr`) typing a character into a text field
  * or editor, e.g. `}` on a German or `ł` on a Polish layout: the character wins
  * over a Ctrl+Alt shortcut on the same key, as in IDEA.
  */
@@ -1206,6 +1211,7 @@ export function installKeyboardDispatcher(
   target: Window = window,
   now: () => number = () => performance.now(),
 ): () => void {
+  restoreSimulatedAltGr(target);
   dispatchers++;
   let pending: string[] = [];
   let pendingMenu: MenuShortcutScope | undefined;

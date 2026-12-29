@@ -438,6 +438,10 @@ describe("catalogs", () => {
     "docs",
     "docs/_build",
     "html",
+    // The Django server configuration's host, port and manage script placeholders.
+    "127.0.0.1",
+    "8000",
+    "manage.py",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",

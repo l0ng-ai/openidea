@@ -284,8 +284,43 @@ describe("highlights of the element at the caret", () => {
     // Back on `a` with a slow server: the results of the document before the edit are not reused.
     cmd.lspDocumentHighlights.mockImplementation(() => new Promise(() => {}));
     click(v, at(6, 11) + 1);
-    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(2));
     await new Promise((r) => setTimeout(r, 20));
     expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0);
+  });
+
+  it("makes no request and clears the marks when the caret moves into whitespace", async () => {
+    cmd.lspDocumentHighlights.mockImplementationOnce(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));
+    const v = editor(0);
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(1));
+    // Indentation at the start of a line: no word before or after the caret.
+    v.dispatch({ selection: { anchor: at(1, 0) }, userEvent: "select" });
+    await vi.waitFor(() => expect(v.contentDOM.querySelectorAll(".cm-lsp-occurrence")).toHaveLength(0));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1);
+    // Directly after `{`: a server may have highlights for punctuation.
+    v.dispatch({ selection: { anchor: at(0, 9) }, userEvent: "select" });
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(2));
+  });
+
+  it("still requests highlights on and directly after an identifier", async () => {
+    const v = editor(0);
+    click(v, at(6, 11));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(1));
+    // Directly after `a`, before the `;`.
+    click(v, at(6, 12));
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(2));
+    // A keyboard move onto `return` goes through the debounce.
+    v.dispatch({ selection: { anchor: at(6, 4) }, userEvent: "select" });
+    await vi.waitFor(() => expect(cmd.lspDocumentHighlights).toHaveBeenCalledTimes(3));
+  });
+
+  it("makes no request when clicking in whitespace", async () => {
+    const v = editor(0);
+    click(v, at(1, 0));
+    click(v, at(2, 4));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(cmd.lspDocumentHighlights).not.toHaveBeenCalled();
   });
 });

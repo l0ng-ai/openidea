@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import { _resetI18nForTests, setLocale, tx } from "@/platform/i18n";
 import { ElapsedWidget, executionMarks, trackExecution } from "./executionMarks";
 
 const views: EditorView[] = [];
@@ -10,6 +11,7 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.clearAllTimers();
   vi.useRealTimers();
+  _resetI18nForTests();
 });
 
 describe("ElapsedWidget elapsed timer", () => {
@@ -44,5 +46,28 @@ describe("ElapsedWidget elapsed timer", () => {
     tracker.end();
 
     expect(vi.getTimerCount()).toBe(duringExec - 1);
+  });
+});
+
+describe("error banner", () => {
+  it("labels the dismiss control from the text catalog", async () => {
+    await setLocale("zh");
+    const view = new EditorView({
+      doc: "SELECT 1;",
+      parent: document.body,
+      extensions: executionMarks,
+    });
+    views.push(view);
+
+    const tracker = trackExecution(view, (error) => error);
+    tracker.start([{ from: 0, to: 9 }]);
+    tracker.update(null, [{ index: 0, error: "syntax error", ms: null }]);
+
+    const close = view.dom.querySelector<HTMLButtonElement>(
+      ".cm-openidea-db-banner:not(.cm-openidea-db-banner-warning) .cm-openidea-db-banner-close",
+    );
+    expect(close).not.toBeNull();
+    expect(close!.getAttribute("aria-label")).toBe(tx("Close"));
+    expect(close!.getAttribute("aria-label")).toBe("关闭");
   });
 });

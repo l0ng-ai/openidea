@@ -5,6 +5,10 @@ description: "OpenIDEA 如何借助 JDT LS、Kotlin LSP、Maven 和 Gradle 为 J
 
 OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 JetBrains 的 Kotlin LSP。Maven 和 Gradle 项目会自动导入，两种语言的运行、测试和调试都走同一套运行配置。与其他语言的对比见[语言支持总览](/zh/languages/index)。
 
+## 从 Maven 原型创建项目
+
+**文件 › 新建项目 › Maven 原型**（Java 分组）用 `mvn archetype:generate` 生成项目。**原型**列表合并了 IDE 内置原型、`~/.m2` 与本地仓库中的 `archetype-catalog.xml`，以及 Maven 中央仓库的目录（每天至多下载一次并缓存）。从列表中选择，或选**自定义…**并填写原型自身的 groupId、artifactId 和 version。表单中的**Group**、**Artifact**、**Version**、**Package** 是生成出的 POM 坐标，不是原型的坐标。需要 PATH 上有 `mvn` 3.6.3 或更高版本；原型自带的其他属性在非交互运行中取其默认值。
+
 ## 语言服务器
 
 | 语言                | 服务器                                 | 备选                                                                | 调试器                                                                  |
@@ -198,6 +202,8 @@ Java 调试使用 jdtls 内的 Microsoft java-debug，Kotlin 调试使用 Kotlin
 - 在别处启动的进程：使用 **远程 JVM 调试** 配置。
 
 **运行 › 调试操作 › 重新加载已更改的类**（HotSwap）会编译你的修改并加载到正在运行的会话中。保存 Java 文件后会提示是否重新加载，确认后才编译该模块，编译方式与启动会话时相同：由 IDE 的 Java 构建完成；如果运行委托给了 Maven 或 Gradle，则由它们完成。只重新加载内容有变化的类。Spring Boot 和 Tomcat 配置还支持 **运行 › 更新应用**（`⌘F10` / `Ctrl+F10`），行为由 **执行“更新”操作时** 选项决定。
+
+标准的 HotSwap 只能替换方法体。如需添加或删除方法和字段，请在应用程序、Spring Boot 或 Tomcat 配置中开启 **增强类重定义**，并把 JRE 设为 JetBrains Runtime 17 或更高版本。JetBrains Runtime 11 只有带 DCEVM 的版本支持，Java 8 没有可用的版本。使用其他 JDK 时，会话照常启动但不带此选项，控制台会说明原因。
 
 另见[调试](/zh/guide/debugging)。
 
