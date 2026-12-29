@@ -53,6 +53,7 @@ import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
+import { linesInRawStrings } from "./goIndent";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
@@ -475,6 +476,9 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", lang
       let { from } = changes[0]!;
       const { to, text } = changes[0]!;
       if (!text.trim()) return tr;
+      // The indentation inside a Go raw string is part of its value.
+      const strings = languageId === "go" ? linesInRawStrings(start.sliceDoc(0, from), text) : [];
+      if (strings[0]) return tr;
       const line = start.doc.lineAt(from);
       const before = start.doc.sliceString(line.from, from);
       const atIndent = /^\s*$/.test(before);
@@ -517,7 +521,14 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", lang
           from = line.from;
         }
       }
-      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const indented = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const copied = strings.includes(true) ? text.split("\n") : null;
+      const block = copied
+        ? indented
+            .split("\n")
+            .map((l, i) => (strings[i] ? copied[i] : l))
+            .join("\n")
+        : indented;
       const out = prefix + (prefix ? block.trimStart() : block);
       const formatted = start.changes({ from, to, insert: out });
       const first: TransactionSpec = {
