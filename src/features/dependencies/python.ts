@@ -1,7 +1,8 @@
 /**
- * Requirements of requirements files / `pyproject.toml` that the project's interpreter doesn't
- * satisfy (PyCharm's "Package requirements are not satisfied"): a warning on each, quick fixes
- * and a banner that install them with pip / uv, the installer Settings › Python Interpreter uses.
+ * Requirements of requirements files, `pyproject.toml` and `Pipfile` that the project's interpreter
+ * doesn't satisfy (PyCharm's "Package requirements are not satisfied"): a warning on each, quick
+ * fixes and a banner that install them with pip / uv, the installer Settings › Python Interpreter
+ * uses.
  */
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -40,7 +41,7 @@ const initial = (): State => ({ byPath: new Map(), installing: new Map(), ignore
 export const useRequirements = create<State>(initial);
 
 export const isPythonManifest = (path: string) =>
-  /(?:^|\/)pyproject\.toml$/.test(path) ||
+  /(?:^|[\\/])(?:pyproject\.toml|Pipfile)$/.test(path) ||
   isRequirementsFile(path, projectFolder(useProject.getState().project, path)?.root);
 
 function setResult(path: string, result: PythonRequirements | null) {

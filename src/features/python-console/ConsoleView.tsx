@@ -1,12 +1,15 @@
 /** Python Console tool window: output, the input box below it, and the console's variables beside them. */
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { useTx } from "@/platform/i18n";
 import { registerKeyClaim } from "@/platform/keymap";
+import type { OutputLink } from "@/platform/outputLinks";
 import { Button, EmptyState, IconButton, pointerRests, Popup, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
+import { segmentSpans } from "@/ui/spanSegments";
+import { openOutputLink, splitOutputLines, type OutputLine } from "./outputLinks";
 import {
   complete,
   execute,
@@ -118,6 +121,12 @@ const ConsoleOutput = memo(function ConsoleOutput() {
     if (el && follow.current) el.scrollTop = el.scrollHeight;
   }, [output]);
   const fontStyle = { fontFamily: font.family, fontSize: font.size, lineHeight: `${font.rowHeight}px` };
+  const lines = useMemo(() => splitOutputLines(output), [output]);
+  const activate = (e: MouseEvent<HTMLAnchorElement>, link: OutputLink) => {
+    e.preventDefault();
+    if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
+    openOutputLink(link);
+  };
   return (
     <div
       ref={outputRef}
@@ -131,15 +140,49 @@ const ConsoleOutput = memo(function ConsoleOutput() {
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
       }}
     >
-      {output.map((s, i) => (
-        // oxlint-disable-next-line react/no-array-index-key -- styled spans repeat; position is the identity
-        <span key={i} style={spanStyle(s)}>
-          {s.text}
-        </span>
+      {lines.map((line, i) => (
+        // oxlint-disable-next-line react/no-array-index-key -- output lines repeat; position is the identity
+        <OutputLineView key={i} line={line} onActivate={activate} />
       ))}
     </div>
   );
 });
+
+function OutputLineView({
+  line,
+  onActivate,
+}: {
+  line: OutputLine;
+  onActivate: (e: MouseEvent<HTMLAnchorElement>, link: OutputLink) => void;
+}) {
+  const segments = segmentSpans<OutputLink>(line.spans, line.links);
+  return (
+    <>
+      {segments.map((seg, i) =>
+        seg.link ? (
+          <a
+            // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position is the identity
+            key={i}
+            href={seg.link.kind === "url" ? seg.link.url : undefined}
+            className={styles.link}
+            style={spanStyle(seg.style)}
+            onClick={(e) => onActivate(e, seg.link!)}
+            role="link"
+            tabIndex={-1}
+          >
+            {seg.text}
+          </a>
+        ) : (
+          // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position is the identity
+          <span key={i} style={spanStyle(seg.style)}>
+            {seg.text}
+          </span>
+        ),
+      )}
+      {line.newline ? "\n" : null}
+    </>
+  );
+}
 
 type CompletionList = { start: number; end: number; items: string[]; index: number };
 

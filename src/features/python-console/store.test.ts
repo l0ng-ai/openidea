@@ -9,6 +9,8 @@ const ipc = vi.hoisted(() => ({
   python: "/venv/bin/python" as string | null,
   container: null as null | { target: string },
   command: "",
+  env: {} as Record<string, string>,
+  files: {} as Record<string, string>,
 }));
 
 const project = vi.hoisted(() => ({
@@ -45,9 +47,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       sdkPythonEffective: () => ok(ipc.python),
       sdkContainerPython: () => ok(ipc.container),
       findFilesNamed: () => ok([]),
-      runStart: (config: { command: string }, channel: NonNullable<typeof ipc.started>["channel"]) =>
+      fsReadText: (path: string) => ok(ipc.files[path] ?? ""),
+      runStart: (
+        config: { command: string; env: Record<string, string> },
+        channel: NonNullable<typeof ipc.started>["channel"],
+      ) =>
         new Promise((resolve) => {
           ipc.command = config.command;
+          ipc.env = config.env;
           ipc.started = { channel, resolve: (id) => resolve({ status: "ok", data: { id } }) };
         }),
       runStdin: (id: number, data: string) => {
@@ -95,6 +102,9 @@ beforeEach(() => {
   ipc.stdin.mockClear();
   ipc.python = "/venv/bin/python";
   ipc.container = null;
+  ipc.command = "";
+  ipc.env = {};
+  ipc.files = {};
 });
 
 it("runs code sent while starting once the driver is ready, even before the start call returns", async () => {
@@ -153,6 +163,38 @@ it("reads the settings module manage.py sets", () => {
   ).toBe("new");
   expect(settingsModule(`os.environ.setdefault("DJANGO_SETTINGS_MODULE", f"{SITE}.settings")`)).toBeNull();
   expect(settingsModule("print('hi')")).toBeNull();
+});
+
+it("passes the project's Flask app to the console driver", async () => {
+  ipc.files = { "/p/app.py": "from flask import Flask\n\napp = Flask(__name__)\n" };
+  execute("x = 1");
+  await settle();
+  expect(ipc.env).toEqual({ OPENIDEA_FLASK_APP: "app:app" });
+});
+
+it("passes a Flask app factory under src/ as a module spec", async () => {
+  ipc.files = {
+    "/p/src/main.py": "from flask import Flask\n\ndef create_app():\n    return Flask(__name__)\n",
+  };
+  execute("x = 1");
+  await settle();
+  expect(ipc.env).toEqual({ OPENIDEA_FLASK_APP: "src.main:create_app()" });
+});
+
+it("does not set a Flask app up when the project has none", async () => {
+  ipc.files = { "/p/app.py": "print('hi')\n", "/p/wsgi.py": "# app = Flask(__name__)\n" };
+  execute("x = 1");
+  await settle();
+  expect(ipc.env).toEqual({});
+});
+
+it("adds the Flask version to the header when Flask is set up", async () => {
+  const channel = await startedChannel();
+  channel.onmessage!({
+    kind: "stdout",
+    text: '\x1e{"ready":{"version":"3.12.1","ipython":"IPython 8.20.0","flask":"3.1.0"}}\n',
+  });
+  expect(useConsole.getState().header).toBe("Python 3.12.1 (IPython 8.20.0, Flask 3.1.0)");
 });
 
 it("runs in the container when the project interpreter is a Docker or Compose target's", async () => {
