@@ -51,6 +51,10 @@ export const SWARM_PAGE = "agents.swarm";
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
+/** Tab key of a subagent's own page: `agent:<task>/<subagent>`. */
+export const subagentKey = (task: string, subagent: string) => `${sessionKey(task)}/${subagent}`;
+/** Tree key of a subagent row under its task. */
+export const subagentSection = (task: string, subagent: string) => `agent-sub:${task}:${subagent}`;
 export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
 export const USAGE_KIND = "agent-usage";
@@ -74,6 +78,10 @@ export const subagentWorking = (s: AgentSubagentStatus) => s === "running" || s 
 
 /** "Explore", else what it was started for. */
 export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "Subagent";
+
+/** The same title, for the summary a task lists without loading its conversation. */
+export const subagentSummaryTitle = (s: { title?: string | null; description?: string | null }) =>
+  s.title ?? s.description ?? "Subagent";
 
 const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
 

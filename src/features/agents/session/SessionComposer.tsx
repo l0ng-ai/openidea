@@ -23,6 +23,7 @@ import {
   Button,
   Icon,
   IconButton,
+  Menu,
   Select,
   T,
   fileIconName,
@@ -71,7 +72,16 @@ import {
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { hideEdits, useEditsHidden } from "../hiddenEdits";
-import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
+import {
+  age,
+  interruptionBannerText,
+  isBusy,
+  isInterrupted,
+  isWaitingForNetwork,
+  providerLogo,
+  subagentStatusLabel,
+  subagentSummaryTitle,
+} from "../model";
 import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import { asksInCard, type PermissionEntry } from "../permission";
 import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
@@ -1276,6 +1286,7 @@ export function SessionComposer({
         }
         actions={
           <>
+            <SubagentListButton task={task} onOpen={onOpenSubagent} />
             <ComposerContextMeter
               now={now}
               provider={replyProvider}
@@ -1609,6 +1620,52 @@ function QueueRow({
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * Opens the task's subagent list above the input: every subagent it started, including the ones
+ * that already finished, which the running-only strip in the stream no longer shows. Reads
+ * `task.subagents`, so it lists them before the conversation has loaded. Nothing to show, no button.
+ */
+function SubagentListButton({ task, onOpen }: { task: AgentTask; onOpen: (id: string) => void }) {
+  const tx = useTx();
+  // A ref, so the menu stays anchored while the button re-renders under it.
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const subs = task.subagents ?? [];
+  if (!subs.length) return null;
+  return (
+    <>
+      <IconButton
+        ref={anchor}
+        size="small"
+        icon="toolwindow-hierarchy"
+        title={tx("Subagents")}
+        aria-label={tx("Subagents")}
+        aria-haspopup="menu"
+        pressed={open}
+        onClick={() => setOpen((o) => !o)}
+      />
+      {open && (
+        <Menu
+          open
+          anchor={anchor}
+          placement="top-start"
+          title={tx("Subagents")}
+          onClose={() => setOpen(false)}
+          items={subs.map((sub) => ({
+            label: subagentSummaryTitle(sub),
+            icon: "toolwindow-hierarchy",
+            hint: tx(subagentStatusLabel(sub.status)),
+            run: () => {
+              setOpen(false);
+              onOpen(sub.id);
+            },
+          }))}
+        />
+      )}
+    </>
   );
 }
 

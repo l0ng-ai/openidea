@@ -9909,5 +9909,13 @@
   "Allow {name} to read files under {folderPath}?": "Allow {name} to read files under {folderPath}?",
   "This folder comes from the plugin's “{key}” setting.": "This folder comes from the plugin's “{key}” setting.",
   "The plugin will be able to read any file inside this folder, outside the project.": "The plugin will be able to read any file inside this folder, outside the project.",
-  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions."
+  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.",
+  "Open Subagent": "Open Subagent",
+  "Back to task": "Back to task",
+  "Back to conversation": "Back to conversation",
+  "Back to Task": "Back to Task",
+  "Subagents": "Subagents",
+  "Subagent": "Subagent",
+  "Stop Subagent": "Stop Subagent",
+  "Needs input": "Needs input"
 }

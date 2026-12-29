@@ -37,6 +37,7 @@ import {
   forkTask,
   loadEntries,
   openComparison,
+  openSubagent,
   openTask,
   openTaskInEditorLocation,
   renameTask,
@@ -545,6 +546,34 @@ export const taskActions: Action[] = [
         okLabel: "Rename",
       });
       if (title !== null) await commitSessionTitle(task.id, title);
+    },
+  },
+  {
+    id: "agents.openSubagent",
+    title: "Open Subagent",
+    category: "Agents",
+    when: "projectOpen",
+    run: async ({ arg }) => {
+      const { task, subagent, focus } = (arg ?? {}) as { task?: string; subagent?: string; focus?: boolean };
+      if (task && subagent) openSubagent(task, subagent, { focus: focus ?? true });
+    },
+  },
+  {
+    id: "agents.backToTask",
+    title: "Back to Task",
+    category: "Agents",
+    icon: "arrow-left",
+    enabled: () => {
+      const input = maybeEditorService()?.activeInput?.();
+      return input?.kind === SESSION_KIND && !!(input.data as { subagent?: string }).subagent;
+    },
+    run: async () => {
+      const input = maybeEditorService()?.activeInput?.();
+      if (input?.kind !== SESSION_KIND) return;
+      const { task, subagent } = input.data as { task: string; subagent?: string };
+      if (!subagent) return;
+      await maybeEditorService()?.closeInput?.(input.key);
+      openTask(task);
     },
   },
   {

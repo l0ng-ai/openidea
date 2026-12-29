@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import type { AgentTask } from "@/bindings";
+import type { AgentSubagentSummary, AgentTask } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
-import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
+import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG, subagentKey } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
@@ -24,8 +24,17 @@ const editor = vi.hoisted(() => ({
   tabInput: undefined as ((paneId: string, tabId: string) => EditorInput | null) | undefined,
 }));
 
+const opened = vi.hoisted(() => ({
+  inputs: [] as EditorInput[],
+}));
+
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({
+    openInput: async (input: EditorInput) => {
+      opened.inputs.push(input);
+    },
+  }),
   maybeEditorService: () => ({
     activeInput: () => editor.active,
     onActiveInputChange: (listener: typeof editor.listener) => {
@@ -120,6 +129,7 @@ beforeEach(() => {
   vi.spyOn(actions, "executeAction");
   editor.active = undefined;
   editor.tabInput = undefined;
+  opened.inputs = [];
   vi.mocked(ask).mockResolvedValue({ button: "ok", checked: false });
   useAgents.setState({
     loaded: true,
@@ -1285,4 +1295,94 @@ it("uses the shared pinned, custom and status order on the phone, and finds filt
   fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
+});
+
+const subagent = (id: string, overrides: Partial<AgentSubagentSummary> = {}): AgentSubagentSummary => ({
+  id,
+  parent: null,
+  title: `Sub ${id}`,
+  description: null,
+  status: "done",
+  error: null,
+  activity: null,
+  startedMs: 1,
+  endedMs: 2,
+  cancellable: false,
+  ...overrides,
+});
+
+describe("subagents in the task list", () => {
+  const tree = () => screen.getByRole("tree", { name: "Agent tasks" });
+  const rowOf = (text: string) => within(tree()).getByText(text).closest('[role="treeitem"]')!;
+  const withSubagents = () =>
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              subagent("c1", { title: "Explore" }),
+              subagent("c2", { title: "Search", parent: "c1", status: "running", endedMs: null, cancellable: true }),
+            ],
+          },
+        ],
+        ["two", task("two")],
+      ]),
+    });
+
+  it("lists each subagent under its task, a child under the subagent that started it", () => {
+    withSubagents();
+    setup();
+    const parent = rowOf("Parent task");
+    const child = rowOf("Explore");
+    const grandchild = rowOf("Search");
+    expect(Number(child.getAttribute("aria-level"))).toBe(Number(parent.getAttribute("aria-level")) + 1);
+    expect(Number(grandchild.getAttribute("aria-level"))).toBe(Number(child.getAttribute("aria-level")) + 1);
+    expect(child.querySelector('[data-subagent="c1"]')).toBeTruthy();
+    expect(grandchild.querySelector('[data-subagent="c2"]')).toBeTruthy();
+    // A task that started one starts expanded; collapsing hides the whole subtree.
+    expect(parent).toHaveAttribute("aria-expanded", "true");
+    fireEvent.mouseDown(parent.querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(screen.queryByText("Explore")).toBeNull();
+  });
+
+  it("offers a subagent only opening, stopping and copying it", () => {
+    withSubagents();
+    setup();
+    const el = rowOf("Explore");
+    fireEvent.mouseDown(el, { button: 2 });
+    fireEvent.contextMenu(el);
+    expect(screen.getByRole("menuitem", { name: "Open Subagent" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy Session ID" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /^(Pin|Unpin|Delete|Archive|Rename|Move to Group)/ })).toBeNull();
+  });
+
+  it("opens a subagent's page as its own tab, not its task", () => {
+    setContext("projectOpen", true);
+    try {
+      withSubagents();
+      setup();
+      const el = rowOf("Explore");
+      fireEvent.mouseDown(el, { button: 0 });
+      fireEvent.click(el, { button: 0 });
+      expect(opened.inputs.at(-1)).toMatchObject({
+        kind: SESSION_KIND,
+        key: subagentKey("one", "c1"),
+        data: { task: "one", subagent: "c1", subTitle: "Explore" },
+      });
+      expect(openTask).not.toHaveBeenCalled();
+    } finally {
+      setContext("projectOpen", false);
+    }
+  });
+
+  it("never finds a subagent as a task of its own", () => {
+    withSubagents();
+    setup();
+    fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "Explore" } });
+    expect(screen.getByText("No matching tasks")).toBeTruthy();
+    expect(screen.queryByText("Explore")).toBeNull();
+  });
 });

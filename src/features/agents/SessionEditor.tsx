@@ -56,15 +56,15 @@ import {
   useForwardComposerFocus,
   type FocusedSession,
 } from "./sessionFocus";
-import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
+import { cancelTask, loadEntries, markVisible, openSubagent as openSubagentPage, openTask, useAgents } from "./store";
 import { PhoneSession } from "./phoneTasks";
 import { CoordinatorLink, PhoneDecisions, PhoneHeader } from "./PhoneConversation";
 import { useSwarm } from "./swarm";
 import swarmStyles from "./Swarm.module.css";
 
 export function SessionEditor({ input, docked = false }: { input: EditorInput; docked?: boolean }) {
-  const id = (input.data as { task: string }).task;
-  return <TaskSession key={id} id={id} docked={docked} />;
+  const data = input.data as { task: string; subagent?: string };
+  return <TaskSession key={data.task} id={data.task} input={input} docked={docked} />;
 }
 
 /**
@@ -121,7 +121,10 @@ function useSessionBreakpoints(ref: RefObject<HTMLDivElement | null>, active: bo
   }, [ref, active]);
 }
 
-function TaskSession({ id, docked }: { id: string; docked: boolean }) {
+function TaskSession({ id, input, docked }: { id: string; input: EditorInput; docked: boolean }) {
+  const data = input.data as { task: string; subagent?: string };
+  // A subagent's own tab opens on that subagent; the task's tab opens on its conversation.
+  const tabSubagent = data.subagent ?? null;
   // A kept-alive tab stays mounted behind the shown one: it isn't read there, nor searched.
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
@@ -136,7 +139,16 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     project?.workspace ? (task?.projectRoot ?? project.root) : null,
   );
   // The subagent conversation shown, with the subagents that lead to it (empty: the task's own).
-  const [path, setPath] = useState<string[]>([]);
+  const dockedSubagent = useAgents((s) => (docked ? s.dockedSubagent : null));
+  const [path, setPath] = useState<string[]>(() =>
+    tabSubagent ? [tabSubagent] : dockedSubagent ? [dockedSubagent] : [],
+  );
+  // The docked session follows the list: opening a subagent there shows it in place.
+  const [dockedSeen, setDockedSeen] = useState(dockedSubagent);
+  if (docked && dockedSeen !== dockedSubagent) {
+    setDockedSeen(dockedSubagent);
+    setPath(dockedSubagent ? [dockedSubagent] : []);
+  }
   const view = path.at(-1) ?? null;
   const viewEntries = useAgentsWhileShown(shown, (s) => s.entries.get(entriesKey(id, view)));
   const loadError = useAgents((s) => s.entryLoads.get(entriesKey(id, view))?.error);
@@ -161,7 +173,14 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       void loadEntries(id, view).catch(() => undefined);
     }
   }, [id, view, connected, shown]);
-  const openSubagent = useCallback((sub: string) => setPath((p) => [...p, sub]), []);
+  // A card opens the subagent's page: its own tab beside the task, or in place when docked.
+  const openSubagent = useCallback(
+    (sub: string) => {
+      if (!docked) openSubagentPage(id, sub);
+      else setPath((p) => (p.includes(sub) ? p : [...p, sub]));
+    },
+    [docked, id],
+  );
   // Answers in flight, kept across entry reloads so a refresh doesn't lose what was typed.
   const drafts = useRef(new Map<string, QuestionAnswer[]>());
   const [finding, setFinding] = useState(false);
@@ -201,6 +220,17 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   }, [session]);
   const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
+  /** Subagent pages only read: back goes up a level, and out of a subagent's own tab to its task. */
+  const goBack = () => {
+    if (!docked && tabSubagent && path.length <= 1) {
+      void executeAction("editor.closeTab");
+      openTask(id);
+      return;
+    }
+    const next = path.slice(0, -1);
+    setPath(next);
+    if (docked && !next.length) useAgents.setState({ dockedSubagent: null });
+  };
   // Clicking the tab leaves focus on its header, which the editor area does not hand on to the content.
   useEffect(() => {
     if (!canFocusInput || phone) return;
@@ -270,9 +300,16 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           />
         </FoldedContent.Provider>
         {view ? (
-          <div className={styles.readOnly}>
-            <T>Subagents take their instructions from the agent that started them.</T>
-          </div>
+          <>
+            <div className={styles.readOnly}>
+              <T>Subagents take their instructions from the agent that started them.</T>
+            </div>
+            <div className={styles.subagentFooter}>
+              <Button variant="ghost" icon="arrow-left" onClick={goBack}>
+                <T>{tabSubagent && path.length <= 1 ? "Back to task" : "Back to conversation"}</T>
+              </Button>
+            </div>
+          </>
         ) : (
           <>
             {phone ? (

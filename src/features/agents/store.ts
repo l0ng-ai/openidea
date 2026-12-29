@@ -105,6 +105,8 @@ import {
   isWaitingForNetwork,
   providerLogo,
   sessionKey,
+  subagentKey,
+  subagentSummaryTitle,
   updateEntryInPlace,
   upsertEntry,
 } from "./model";
@@ -918,7 +920,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   useAgents.setState({
     loaded: true,
     error: null,
-    ...(key && !tasks.some((t) => t.id === useAgents.getState().docked) ? { docked: null } : {}),
+    ...(key && !tasks.some((t) => t.id === useAgents.getState().docked) ? { docked: null, dockedSubagent: null } : {}),
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
     entries,
@@ -1389,7 +1391,7 @@ function onEvent(e: AgentEvent) {
         unread,
         ...withoutTaskCache(s, e.id),
         organize,
-        ...(s.docked === e.id ? { docked: null } : {}),
+        ...(s.docked === e.id ? { docked: null, dockedSubagent: null } : {}),
         ...(s.lastTask === e.id ? { lastTask: null } : {}),
         ...(s.lastComposer === e.id ? { lastComposer: HOME } : {}),
       });
@@ -1990,16 +1992,41 @@ export function openTask(task: string, options: { focus?: boolean } = {}) {
   openTaskInEditor(task, options.focus ?? true);
 }
 
+/**
+ * Opens a subagent's read-only page: its own tab beside the parent (the docked session shows it in
+ * place). A subagent is not a task, so the tab keys on `agent:<task>/<subagent>`.
+ */
+export function openSubagent(task: string, subagent: string, options: { focus?: boolean } = {}) {
+  if (routeToWindow(task)) return;
+  forgetClosed(task);
+  if (sessionLocation() === "toolWindow") {
+    showDockedTask(task, subagent);
+    return;
+  }
+  useAgents.setState({ lastTask: task, homeOpen: false, lastComposer: task });
+  const parent = useAgents.getState().tasks.get(task);
+  const sub = parent?.subagents?.find((s) => s.id === subagent);
+  void editorService().openInput(
+    {
+      kind: SESSION_KIND,
+      key: subagentKey(task, subagent),
+      data: { task, subagent, title: parent?.title, subTitle: sub ? subagentSummaryTitle(sub) : undefined },
+    },
+    { focus: options.focus ?? true },
+  );
+}
+
 function openTaskInEditor(task: string, focus = true) {
   // The title rides along so a restored tab has it before the tasks load.
   const title = useAgents.getState().tasks.get(task)?.title;
   void editorService().openInput({ kind: SESSION_KIND, key: sessionKey(task), data: { task, title } }, { focus });
 }
 
-function showDockedTask(task: string) {
+function showDockedTask(task: string, subagent: string | null = null) {
   const previousDocked = useAgents.getState().docked;
   useAgents.setState({
     docked: task,
+    dockedSubagent: subagent,
     lastTask: task,
     homeOpen: false,
     lastComposer: task,
