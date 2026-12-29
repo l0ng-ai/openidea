@@ -6,7 +6,7 @@ use crate::Host;
 use ide_command::command;
 
 use super::Channel;
-use super::build::{load, with_profiles, workspace};
+use super::build::{load, with_maven_sync_options, workspace};
 use super::library_classes;
 use cache::LaunchEvents;
 use ide_build::BuildModel;
@@ -500,7 +500,7 @@ impl ServiceBuild<'_> {
 
 /// `gradle`: without the Maven projects, which a folder with both builds belongs to.
 fn load_launch_model(scope: &workspace::Scope, gradle: bool) -> BuildModel {
-    let mut model = with_profiles(load(scope), &scope.cache);
+    let mut model = with_maven_sync_options(load(scope), &scope.cache);
     if gradle {
         model.maven = None;
     }
@@ -1750,6 +1750,23 @@ mod tests {
         let long = vec!["a.jar"; 40_000 / at("a.jar").len()];
         let jar = launch(&java, &long, true).unwrap().class_path;
         assert!(jar.ends_with(".jar") && Path::new(&jar).is_file(), "{jar}");
+    }
+
+    #[test]
+    fn load_launch_model_carries_synced_maven_offline_and_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache");
+        std::fs::write(root.join("pom.xml"), "<project><artifactId>app</artifactId></project>").unwrap();
+        ide_build::save_maven_offline(&cache, true).unwrap();
+        ide_build::save_maven_profiles(&cache, &["local".into()]).unwrap();
+        let scope = workspace::Scope::alone(root, cache, ide_core::settings::Settings::default());
+
+        let model = load_launch_model(&scope, false);
+        let opts = &model.maven.as_ref().unwrap().projects[0].options;
+        assert!(opts.iter().any(|a| a == "-o"), "{opts:?}");
+        assert!(opts.iter().any(|a| a == "-Plocal"), "{opts:?}");
+        assert!(load_launch_model(&scope, true).maven.is_none());
     }
 
     /// A module with sources in `<dir>/src`, and the request to document it into `<dir>/docs/api`.
