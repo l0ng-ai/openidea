@@ -518,6 +518,10 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/** PyCharm's "Incorrect property definition" inspection (`features/analysis/pythonPropertyDefinition.ts`). */
+export const PYTHON_PROPERTY_DEFINITION_PRODUCER = "python-property-definition";
+export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-definition";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -1355,6 +1359,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a division, floor division, remainder or corresponding augmented assignment whose divisor is a syntactically known zero and whose dividend is a syntactically known built-in number: a numeric literal, a unary or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated int, float or complex. Zero divisors include zero literals in any numeric format, False, unary + or - and parenthesized zeros, and same-scope names assigned a zero literal; complex dividends are reported only for '/'. Names assigned conditionally, names rebound via global or nonlocal, outer-scope names, attributes and call results are left alone, and '%' is skipped when the dividend is a string, bytes or bytearray literal or a same-scope name assigned or annotated as one. The check reads only the syntax tree. This is a syntax-only check with no quick fix and no constant folding: PyCharm's type evaluation of the dividend and its checks for divmod, operator functions and Fraction are not available. '# noinspection PyDivisionByZero' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_PROPERTY_DEFINITION_INSPECTION,
+    suppressId: "PyPropertyDefinition",
+    producer: PYTHON_PROPERTY_DEFINITION_PRODUCER,
+    name: "Incorrect property definition",
+    group: "Python",
+    description:
+      "Reports incorrect property definitions in a class body: a method decorated with '@property' is checked as a getter, and one decorated with '@name.setter' or '@name.deleter' is checked as a setter or deleter when its name matches the decorator, otherwise the mismatch is reported on the decorator. Getter and deleter signatures should be (self) and setter signatures (self, value); a getter should return a value, yield or raise, while a setter or deleter should not return a value or yield. Abstract methods (abstractmethod and abstractproperty decorators) and classes based on Protocol or typing.Protocol are skipped by the return checks. In a class-body 'name = property(...)' call, a non-string literal doc argument and a non-callable literal fget, fset or fdel argument other than None are reported; names, lambdas and calls are not resolved. Parameter lists with *, ** or / markers or syntax errors are skipped. Alt+Enter offers 'Update parameters' to replace the parameter list while keeping the existing first parameter (or self) and, for a setter, the second parameter (or value), and the return annotation; the fix is not offered for a multi-line parameter list or one with comments. The check reads only the syntax tree and, unlike PyCharm, does not resolve named callables passed to property() or check their signatures and return types. '# noinspection PyPropertyDefinition' suppresses it.",
     defaultLevel: "warning",
   },
   {

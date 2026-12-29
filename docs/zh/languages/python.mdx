@@ -340,6 +340,20 @@ d['b'] = 2
 
 该检查只读取语法树，不依赖 basedpyright 或 Ruff；可使用 `# noinspection PyDivisionByZero` 抑制。它不对表达式进行常量折叠，与 PyCharm 不同，也不会对被除数做类型推断，也不检查 `divmod(x, 0)`、`operator.floordiv` 或 `Fraction(x, 0)` 这类调用。
 
+### 属性定义不正确
+
+类体中定义的属性 getter、setter 或 deleter 与 Python `property` 描述符的期望不符时，会报告警告：
+
+- 使用 `@x.setter` 或 `@x.deleter` 装饰的方法名称与 `x` 不同时，会在装饰器上报告**函数名与装饰器名称不匹配；未创建属性访问器**；
+- getter（`@property`）的签名不是 `(self)` 时报告 **Getter 签名应为 (self)**，setter（`@x.setter`）的签名不是 `(self, value)` 时报告 **Setter 签名应为 (self, value)**，deleter（`@x.deleter`）的签名不是 `(self)` 时报告 **Deleter 签名应为 (self)**。带默认值和类型注解的参数照样计入；第一个参数不是 `self` 时也会报告；参数列表包含 `*`、`**` 或 `/` 标记或有语法错误时跳过；
+- getter 的函数体没有带值的 `return`、`yield`/`yield from` 或 `raise` 时报告 **Getter 应返回或 yield 某个值**；裸 `return` 不算。setter 或 deleter 的函数体包含带值的 `return` 或 yield 时分别报告 **Setter 不应返回值**或 **Deleter 不应返回值**。不搜索嵌套函数、类和 lambda。使用 `abstractmethod` 或 `abstractproperty` 装饰的方法（包括通过其他模块引用、按装饰器最后一个名称组件匹配）以及基类包含 `Protocol` 或 `typing.Protocol` 的类会跳过返回值检查。
+
+类体中的调用形式 `x = property(...)` 只保守地检查字面量关键字参数：`doc` 为不是字符串的字面量（数字、列表、字典、集合或元组字面量、`True`、`False` 或 `None`）时报告 **doc 参数应为字符串**；`fget`、`fset` 或 `fdel` 为不可调用的字面量（数字、字符串、列表、字典、集合或元组字面量、`True` 或 `False`；接受 `None`）时报告 **参数异常；应为可调用对象**。名称、lambda、调用和其他表达式不作解析直接接受；位置参数不检查。
+
+光标位于被报告的签名上时，`⌥⏎` / `Alt+Enter` 提供**更新参数**。它把从 `(` 到 `)` 的参数列表替换为现有的第一个参数（没有时使用 `self`），setter 还保留现有的第二个参数（没有时使用 `value`），并保留返回类型注解和右括号之后的所有内容。参数列表跨行或包含注释时不提供该操作。
+
+该检查只读取语法树，不解析名称，也不依赖 basedpyright 或 Ruff。与 PyCharm 不同，它不会解析传给 `fget`、`fset` 或 `fdel` 的具名可调用对象（包括其他文件中的对象），也不会检查它们的签名或返回类型。可使用 `# noinspection PyPropertyDefinition` 抑制。
+
 ## 运行与测试
 
 在包含 `pyproject.toml`、`setup.py`、`setup.cfg`、`requirements.txt`、`pytest.ini`、`tox.ini`、`manage.py` 或项目虚拟环境的目录里，OpenIDEA 会自动识别这些运行配置：

@@ -13,6 +13,7 @@ import { pythonListCreationInspection } from "./pythonListCreation";
 import { pythonLoopTargetInspection } from "./pythonLoopTargetInspection";
 import { pythonMethodFirstArgAssignmentInspection } from "./pythonMethodFirstArgAssignment";
 import { pythonNestedDecoratorsInspection } from "./pythonNestedDecorators";
+import { pythonPropertyDefinitionInspection } from "./pythonPropertyDefinition";
 import { pythonRedundantParenthesesInspection } from "./pythonRedundantParentheses";
 import { pythonShadowingExtension } from "./pythonShadowing";
 import { pythonShadowingBuiltinsInspection } from "./pythonShadowingBuiltins";
@@ -40,6 +41,7 @@ const syntaxInspections = [
   pythonDecoratorOutsideClassInspection,
   pythonDefaultArgumentInspection,
   pythonDivisionByZeroInspection,
+  pythonPropertyDefinitionInspection,
 ];
 
 export function activate(): () => void {

@@ -340,6 +340,20 @@ Names assigned conditionally or in another block, names declared `global` or `no
 
 The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
 
+### Incorrect property definition
+
+A property getter, setter or deleter in a class body whose definition does not match what Python's `property` descriptor expects is reported as a warning:
+
+- a method decorated with `@x.setter` or `@x.deleter` whose name differs from `x` is reported on the decorator as **Names of function and decorator don't match; property accessor is not created**;
+- a getter (`@property`) whose signature is not `(self)` is reported as **Getter signature should be (self)**, a setter (`@x.setter`) whose signature is not `(self, value)` as **Setter signature should be (self, value)** and a deleter (`@x.deleter`) whose signature is not `(self)` as **Deleter signature should be (self)**. Parameters with defaults and annotations are counted; a first parameter other than `self` is reported, and parameter lists with `*`, `**` or `/` markers or syntax errors are skipped;
+- a getter whose body has no `return` with a value, `yield`/`yield from` or `raise` is reported as **Getter should return or yield something**; a bare `return` does not count. A setter or deleter whose body has a `return` with a value or yields is reported as **Setter should not return a value** or **Deleter should not return a value**. Nested functions, classes and lambdas are not searched. The return checks are skipped for methods decorated with `abstractmethod` or `abstractproperty` (including through another module, matched by the decorator's last name component) and for classes whose bases include `Protocol` or `typing.Protocol`.
+
+The class-body call form `x = property(...)` is checked conservatively for literal keyword arguments: `doc` with a literal that is not a string (a number, a list, dictionary, set or tuple literal, `True`, `False` or `None`) is reported as **The doc parameter should be a string**, and `fget`, `fset` or `fdel` with a literal that is not callable (a number, a string, a list, dictionary, set or tuple literal, `True` or `False`; `None` is accepted) is reported as **Strange argument; a callable is expected**. Names, lambdas, calls and other expressions are accepted without resolution, and positional arguments are not checked.
+
+With the caret on a reported signature, `⌥⏎` / `Alt+Enter` offers **Update parameters**. It replaces the parameter list from `(` to `)` with the existing first parameter (or `self` when there is none) and, for a setter, the existing second parameter (or `value` when there is none), keeping the return annotation and everything after the closing parenthesis. The action is not offered when the parameter list spans lines or contains a comment.
+
+The check reads only the syntax tree, does not resolve names and does not depend on basedpyright or Ruff. Unlike PyCharm it does not resolve named callables passed to `fget`, `fset` or `fdel` (including ones from other files) and does not check their signatures or return types. `# noinspection PyPropertyDefinition` suppresses it.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:
