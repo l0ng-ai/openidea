@@ -32,7 +32,7 @@ import {
 } from "@/ui/consoleRules";
 import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
-import { CONSOLE_LEVELS, type ConsoleLine, type ConsoleModel, type TestDiff } from "./console";
+import { CONSOLE_LEVELS, type ChunkKind, type ConsoleLine, type ConsoleModel, type TestDiff } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { openTestDiff } from "./testConsole";
@@ -61,18 +61,29 @@ export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
   return line.kind === "system" ? null : detectLogLevel(line.text);
 }
 
-/** Keeps the lines of the chosen levels and those without one. A .NET message goes with its header line. */
-function levelFilter(levels: ReadonlySet<LogLevel>) {
-  // stdout and stderr interleave, so each stream has its own open entry
-  const streams = new Map<ConsoleLine["kind"], { header: ConsoleLine | null; cut: boolean }>();
-  return (line: ConsoleLine) => {
-    const last = streams.get(line.kind);
-    let header = last && (last.cut || line.text.startsWith(DOTNET_MESSAGE_INDENT)) ? last.header : null;
-    if (!header && line.kind !== "system" && opensDotnetEntry(line.text)) header = line;
-    streams.set(line.kind, { header, cut: cut(line) });
-    const level = consoleLineLevel(header ?? line);
-    return !level || levels.has(level);
+/** The level-dependent facts about a line, reused while the line's text, kind and level stay the same. */
+interface FilterInfo {
+  text: string;
+  kind: ChunkKind;
+  level: LogLevel | undefined;
+  lineLevel: LogLevel | null;
+  dotnet: boolean;
+}
+
+// Open lines mutate in place as output arrives. Reuse level detection across filtered passes.
+const filterInfo = new WeakMap<ConsoleLine, FilterInfo>();
+function filterInfoOf(line: ConsoleLine): FilterInfo {
+  const cached = filterInfo.get(line);
+  if (cached && cached.text === line.text && cached.kind === line.kind && cached.level === line.level) return cached;
+  const info: FilterInfo = {
+    text: line.text,
+    kind: line.kind,
+    level: line.level,
+    lineLevel: consoleLineLevel(line),
+    dotnet: line.kind !== "system" && opensDotnetEntry(line.text),
   };
+  filterInfo.set(line, info);
+  return info;
 }
 
 const MARK_COLOR = "var(--bg-search-match)";
@@ -310,6 +321,16 @@ export type DisplayRow =
     }
   | { kind: "fold"; fold: Fold };
 
+/** Row index of each line row in `rows`: fold rows hide their lines. */
+export function lineRows(rows: readonly DisplayRow[]): Map<number, number> {
+  const rowsByLine = new Map<number, number>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.kind === "line") rowsByLine.set(row.index, i);
+  }
+  return rowsByLine;
+}
+
 /**
  * IDEA's Fold Lines Like This: the selection when it stays on one line, else the clicked line;
  * trimmed, and `null` when that leaves nothing to fold on.
@@ -441,6 +462,78 @@ export class FoldedRows {
   }
 }
 
+/** The levels in `levels` as a bit mask, so equal selections compare without the Set identity. */
+const levelMask = (levels: ReadonlySet<LogLevel>) =>
+  CONSOLE_LEVELS.reduce((mask, level, i) => mask | (levels.has(level) ? 1 << i : 0), 0);
+
+/** Per stream (stdout and stderr interleave) the open .NET entry and whether the last line was cut. */
+type StreamCarry = Map<ConsoleLine["kind"], { header: ConsoleLine | null; cut: boolean }>;
+
+/**
+ * `levelFilter` kept up to date as a console's output streams in, mirroring `FoldedRows`. Keeps the
+ * lines of the chosen levels and those without one; a .NET message goes with its header line.
+ * `ConsoleModel` only appends lines and changes its last one, so a resumed pass re-reads just that
+ * line; anything else (trimmed, cleared or paused output, other levels) filters all again.
+ */
+export class FilteredLines {
+  private last: {
+    source: readonly ConsoleLine[];
+    first: ConsoleLine | undefined;
+    length: number;
+    mask: number;
+    lines: ConsoleLine[];
+    resumeLine: number;
+    resumeOut: number;
+    carry: StreamCarry;
+  } | null = null;
+
+  filter(source: readonly ConsoleLine[], levels: ReadonlySet<LogLevel>): readonly ConsoleLine[] {
+    const mask = levelMask(levels);
+    const last = this.last;
+    let out: ConsoleLine[];
+    let from: number;
+    let streams: StreamCarry;
+    if (
+      last &&
+      last.source === source &&
+      last.first === source[0] &&
+      source.length >= last.length &&
+      last.mask === mask
+    ) {
+      if (source.length === 0 && last.length === 0) return last.lines;
+      out = last.lines;
+      // Drop what the previous last line emitted: it may have changed since.
+      out.length = last.resumeOut;
+      from = last.resumeLine;
+      streams = new Map(last.carry);
+    } else {
+      out = [];
+      from = 0;
+      streams = new Map();
+    }
+    let resumeLine = 0;
+    let resumeOut = 0;
+    let carry: StreamCarry = new Map(streams);
+    for (let i = from; i < source.length; i++) {
+      if (i === source.length - 1) {
+        resumeLine = i;
+        resumeOut = out.length;
+        carry = new Map(streams);
+      }
+      const line = source[i]!;
+      const info = filterInfoOf(line);
+      const prev = streams.get(line.kind);
+      let header = prev && (prev.cut || line.text.startsWith(DOTNET_MESSAGE_INDENT)) ? prev.header : null;
+      if (!header && info.dotnet) header = line;
+      streams.set(line.kind, { header, cut: cut(line) });
+      const level = header ? filterInfoOf(header).lineLevel : info.lineLevel;
+      if (!level || levels.has(level)) out.push(line);
+    }
+    this.last = { source, first: source[0], length: source.length, mask, lines: out, resumeLine, resumeOut, carry };
+    return out;
+  }
+}
+
 /**
  * The output between two caret positions over `rows`, folded lines included, joined as
  * `ConsoleModel.text` joins them. A fold row is an empty stop before the lines it hides.
@@ -543,9 +636,11 @@ export function ConsoleView({
   const paused = model.paused;
   const allLines = paused ?? model.lines;
   // Every level selected is the default and keeps every line, including those without a level.
+  const [filteredLines] = useState(() => new FilteredLines());
   const lines = useMemo(
-    () => (levels && levels.size < CONSOLE_LEVELS.length ? allLines.filter(levelFilter(levels)) : allLines),
-    [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
+    () => (levels && levels.size < CONSOLE_LEVELS.length ? filteredLines.filter(allLines, levels) : allLines),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
+    [filteredLines, allLines, levels, version],
   );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
     model.paused = snapshot;
@@ -741,13 +836,7 @@ export function ConsoleView({
   const activeIndex = found.matches.length ? Math.min(Math.max(active, 0), found.matches.length - 1) : -1;
   const activeMatch = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
   const marksByLine = useMemo(() => marksByRow(found.matches, activeIndex, lines, cut), [found, activeIndex, lines]);
-  const rowOfLine = useMemo(() => {
-    const rowsByLine = new Map<number, number>();
-    rows.forEach((row, i) => {
-      if (row.kind === "line") rowsByLine.set(row.index, i);
-    });
-    return rowsByLine;
-  }, [rows]);
+  const findRowOfLine = useMemo(() => (findOpen ? lineRows(rows) : null), [findOpen, rows]);
 
   /** The line at the top of the viewport: typing searches from there, as IDEA does. */
   const topLine = () => {
@@ -833,10 +922,10 @@ export function ConsoleView({
 
   // Bring the current match into view; expand a collapsed fold that hides it.
   useEffect(() => {
-    if (!findOpen || !activeMatch) return;
+    if (!findOpen || !activeMatch || !findRowOfLine) return;
     const key = `${activeMatch.lineId}:${activeMatch.start}`;
     if (scrolledMatch.current === key) return;
-    const rowIndex = rowOfLine.get(activeMatch.line);
+    const rowIndex = findRowOfLine.get(activeMatch.line);
     if (rowIndex === undefined) {
       for (const row of rows) {
         const fold = row.fold;
@@ -854,7 +943,7 @@ export function ConsoleView({
     virtualizer.scrollToIndex(rowIndex, { align: "center" });
     scrolledMatch.current = key;
     revealRow.current = rowIndex;
-  }, [findOpen, activeMatch, rowOfLine, rows, virtualizer]);
+  }, [findOpen, activeMatch, findRowOfLine, rows, virtualizer]);
   // A virtualized row may mount a render after the scroll above; then bring the match on a wide line into view.
   useEffect(() => {
     if (revealRow.current === null) return;
@@ -869,11 +958,19 @@ export function ConsoleView({
   const [currentLink, setCurrentLink] = useState<LinkPosition | null>(null);
   // Read by key repeat before the next render; the links are found on demand, once per output change.
   const stepFrom = useRef<LinkPosition | null>(null);
-  const linksCache = useRef<{ rows: Map<number, number>; links: FileLink[] } | null>(null);
+  const linksCache = useRef<{
+    rows: readonly DisplayRow[];
+    rowOfLine: Map<number, number>;
+    links: FileLink[];
+  } | null>(null);
   useOccurrenceNavigator(occurrences ?? null, (dir, focus) => {
-    if (linksCache.current?.rows !== rowOfLine)
-      linksCache.current = { rows: rowOfLine, links: fileLinks(lines, (i) => rowOfLine.has(i)) };
-    const { links } = linksCache.current;
+    let cache = linksCache.current;
+    if (!cache || cache.rows !== rows) {
+      const rowOfLine = lineRows(rows);
+      cache = { rows, rowOfLine, links: fileLinks(lines, (i) => rowOfLine.has(i)) };
+      linksCache.current = cache;
+    }
+    const { rowOfLine, links } = cache;
     const index = stepFileLink(links, stepFrom.current, dir);
     if (index === null) return null;
     const hit = links[index]!;
