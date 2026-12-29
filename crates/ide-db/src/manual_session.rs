@@ -124,7 +124,13 @@ impl ManualSession {
             }
             let tx = held.as_mut().expect("acquired above");
             let conn = &mut tx.connection;
-            conn.apply_context(schema).await?;
+            // A failed PostgreSQL transaction refuses the schema too, but it still takes the
+            // `ROLLBACK TO SAVEPOINT` that recovers it. The next statement sets the schema again.
+            if let Err(error) = conn.apply_context(schema).await
+                && !error.message.starts_with("[25P02]")
+            {
+                return Err(error);
+            }
             let result = conn.execute_from(pool, statement, skip, max_rows, &cancel).await;
             if cancel.is_cancelled() {
                 held.take().expect("opened above").connection.discard().await;

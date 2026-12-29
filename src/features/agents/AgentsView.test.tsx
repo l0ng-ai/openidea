@@ -771,6 +771,44 @@ describe("Agents pinned and grouped tasks", () => {
     expect(promptInput).toHaveBeenCalledWith(expect.objectContaining({ title: "New Group" }));
   });
 
+  it("unpins a pinned task and clears its pinned order when creating a new group", async () => {
+    const order = { pinned: ["two", "one"] };
+    useAgents.setState({ organize: { groups: [], groupOf: {}, pinned: ["two", "one"], order } });
+    setup();
+    vi.mocked(promptInput).mockResolvedValueOnce("Docs");
+    const menu = taskMenu([useAgents.getState().tasks.get("two")!]);
+    const move = menu.find((item) => "label" in item && item.label === "Group") as {
+      submenu: { label?: string; run?: () => void }[];
+    };
+    act(() => move.submenu.find((item) => item.label === "New Group…")!.run!());
+    await waitFor(() => expect(useAgents.getState().organize.groups.map((g) => g.name)).toEqual(["Docs"]));
+    const { organize } = useAgents.getState();
+    expect(organize.groupOf.two).toBe(organize.groups[0]!.id);
+    expect(organize.pinned).toEqual(["one"]);
+    expect(organize.order).toEqual({ pinned: ["one"] });
+    const rows = treeRows();
+    expect(rows[0]).toContain("Pinned");
+    expect(rows[1]).toContain("one");
+    expect(rows[2]).toContain("Docs");
+    expect(rows[3]).toContain("two");
+    expect(rows.filter((text) => text.includes("two"))).toHaveLength(1);
+  });
+
+  it("clears previous group order on new group and keeps state intact for an empty group", async () => {
+    const order = { pinned: ["one"], "ug:g1": ["two"] };
+    useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: ["one"], order } });
+    const runNewGroup = taskActions.find((action) => action.id === "agents.newTaskGroup")!.run;
+    vi.mocked(promptInput).mockResolvedValueOnce("Empty");
+    await runNewGroup({ ctx: {} });
+    expect(useAgents.getState().organize).toMatchObject({ groupOf: { two: "g1" }, pinned: ["one"], order });
+
+    vi.mocked(promptInput).mockResolvedValueOnce("Docs");
+    await runNewGroup({ ctx: {}, arg: ["two"] });
+    const { organize } = useAgents.getState();
+    expect(organize.groupOf.two).toBe(organize.groups.find((g) => g.name === "Docs")!.id);
+    expect(organize.order).toEqual({ pinned: ["one"] });
+  });
+
   it("removes a group from its row menu, returning its tasks to the status groups", async () => {
     useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: [] } });
     setup();

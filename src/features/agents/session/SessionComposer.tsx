@@ -264,13 +264,25 @@ function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
   const retry = task.retry!;
   const { wait } = retryParts(retry, now);
   const remaining = formatDuration(Math.max(0, (retry.deadlineMs ?? now) - now));
+  const probing = wait > 0;
+  const text = probing
+    ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
+    : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`;
+  const [announced, setAnnounced] = useState(text);
+  const announcedProbing = useRef(probing);
+  useEffect(() => {
+    if (announcedProbing.current === probing) return;
+    announcedProbing.current = probing;
+    setAnnounced(text);
+  }, [probing, text]);
   return (
-    <div className={styles.banner} role="status">
+    <div className={styles.banner}>
       <Icon name="clock" size={14} className={styles.bannerIcon} />
-      <span className={styles.bannerText} title={retry.error ?? undefined}>
-        {wait > 0
-          ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
-          : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`}
+      <span className={styles.srOnly} role="status">
+        {announced}
+      </span>
+      <span className={styles.bannerText} title={retry.error ?? undefined} aria-hidden="true">
+        {text}
       </span>
       <div className={styles.bannerActions}>
         <RecoveryWindowPicker task={task} />
