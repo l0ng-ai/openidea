@@ -880,6 +880,9 @@ function bareExceptIndent(state: EditorState, pos: number): number | undefined {
   const line = state.doc.lineAt(pos);
   if (!/^\s*except:/.test(line.text)) return undefined;
   const own = line.text.search(/\S/);
+  // At column 0 no line above has a smaller indent (blank lines are -1, the rest >= 0), so the scan could only
+  // walk to line 1 and return undefined.
+  if (own <= 0) return undefined;
   for (let n = line.number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text;
     const indent = text.search(/\S/);
