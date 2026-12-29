@@ -33,7 +33,7 @@ import { hostOs } from "@/platform/remote";
 import { editorService, maybeEditorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
-import { applySyncProgress, finishSyncRun, startSyncRun } from "@/platform/buildSync";
+import { applySyncProgress, finishSyncRun, retainSyncBuilds, startSyncRun } from "@/platform/buildSync";
 import {
   gradleRoots,
   mavenGoalConfig,
@@ -109,7 +109,15 @@ export const useBuild = create<BuildState>(() => ({
 }));
 
 // Shared with the features that follow the build (run, Project view).
-useBuild.subscribe((s) => {
+useBuild.subscribe((s, prev) => {
+  if (s.root !== prev.root || s.model !== prev.model) {
+    const dirs = new Set(s.model?.gradle?.map((g) => g.dir));
+    retainSyncBuilds(s.root === prev.root ? dirs : null);
+    const queued = queuedSyncs.get("gradle");
+    if (queued) {
+      for (const dir of queued.keys()) if (dir === null ? !dirs.size : !dirs.has(dir)) queued.delete(dir);
+    }
+  }
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
   const { offline: mavenOffline, skipTests: mavenSkipTests } = s.settings.maven;
@@ -1099,20 +1107,15 @@ async function runSyncTool(
     }));
     // A build file saved while this sync was in flight may have been missed by `next`.
     if (buildSaveSeq > syncedSaveSeq) void readModel(true);
-    const error =
-      tool === "maven"
-        ? next.maven?.syncError
-        : (next.gradle ?? [])
-            .map((g) => g.syncError)
-            .filter(Boolean)
-            .join("\n");
+    const failures = tool === "gradle" ? next.gradle?.filter((g) => g.syncError) : undefined;
+    const error = tool === "maven" ? next.maven?.syncError : failures?.map((g) => g.syncError).join("\n");
     failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
         level: "warning",
         title: tool === "maven" ? "Maven sync finished with errors" : "Gradle sync failed",
-        ...withShowInBuild(tool, buildToolRecovery(error)),
+        ...withShowInBuild(tool, buildToolRecovery(error), failures?.[0]?.dir),
         key: `build-sync-${tool}`,
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
@@ -1162,9 +1165,13 @@ async function runSyncTool(
 }
 
 /** A failed Gradle sync also offers its Sync tab in the Build tool window. */
-function withShowInBuild<R extends { actions: { label: string; run: () => void }[] }>(tool: BuildTool, recovery: R): R {
+function withShowInBuild<R extends { actions: { label: string; run: () => void }[] }>(
+  tool: BuildTool,
+  recovery: R,
+  dir?: string,
+): R {
   if (tool !== "gradle") return recovery;
-  const show = { label: tx("Show in Build"), run: () => void executeAction("build.showSync") };
+  const show = { label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) };
   return { ...recovery, actions: [...recovery.actions, show] };
 }
 
