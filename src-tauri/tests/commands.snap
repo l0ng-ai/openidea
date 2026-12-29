@@ -387,6 +387,7 @@ deploy_coverage                              always             project_host bin
 deploy_delete_remote                         trusted            project_host bindings async
 deploy_download                              trusted            project_host bindings async
 deploy_info                                  trusted            project_host bindings async
+deploy_overwrite                             trusted            project_host bindings async
 deploy_server_root                           trusted            project_host bindings async
 deploy_sync                                  trusted            project_host bindings async
 deploy_test_connection                       always             project_host bindings async

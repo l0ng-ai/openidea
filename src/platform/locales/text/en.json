@@ -2895,6 +2895,7 @@
   "Files need to be resolved": "Files need to be resolved",
   "Files of the initial commit:": "Files of the initial commit:",
   "Files opened in associated applications": "Files opened in associated applications",
+  "Files saved in the IDE were kept during rollback": "Files saved in the IDE were kept during rollback",
   "Files to commit": "Files to commit",
   "Files to create": "Files to create",
   "For example: en, de, pt_BR": "For example: en, de, pt_BR",
@@ -10030,5 +10031,10 @@
   "Passed to sphinx-build after the directories": "Passed to sphinx-build after the directories",
   "docs": "docs",
   "docs/_build": "docs/_build",
+  "Warn before overwriting a modified remote file": "Warn before overwriting a modified remote file",
+  "After the first upload or download, check the remote contents before each upload, including automatic uploads.": "After the first upload or download, check the remote contents before each upload, including automatic uploads.",
+  "Upload paused because the remote file changed": "Upload paused because the remote file changed",
+  "Overwrite Remote": "Overwrite Remote",
+  "Deployment settings changed. Upload the file again.": "Deployment settings changed. Upload the file again.",
   "html": "html"
 }
