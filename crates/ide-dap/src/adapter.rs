@@ -960,6 +960,9 @@ impl AdapterSpec {
 /// an adapter, whose own environment most adapters hand to the program they start.
 pub(crate) fn prepare_adapter(cmd: &mut std::process::Command, spec: &AdapterSpec) {
     cmd.current_dir(&spec.cwd).envs(spec.env.iter().map(|(k, v)| (k, v)));
+    // Like elevated adapters, keep the runtime reachable through cmd.exe shims such as js-debug's.
+    #[cfg(windows)]
+    ide_core::process::prepare_windows_run_path(cmd, false);
     ide_core::process::prepare_with(cmd, spec.program_env());
 }
 
@@ -1548,6 +1551,27 @@ mod tests {
             let dirs: Vec<PathBuf> = std::env::split_paths(&ide_core::tool_path::search_path()).collect();
             assert!(dirs.contains(&PathBuf::from("/usr/local/bin")), "{dirs:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn batch_adapter_finds_runtime_when_missing_tool_dirs_overflow_path() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("Node Runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::write(runtime.join("test-runtime.cmd"), "@echo runtime found\r\n").unwrap();
+        let adapter = root.path().join("js-debug-adapter.cmd");
+        std::fs::write(&adapter, "@echo off\r\ncall test-runtime.cmd\r\n").unwrap();
+        let missing = (0..100).map(|i| root.path().join(format!("{}-{i}", "uninstalled".repeat(8))));
+        let path = std::env::join_paths(missing.chain([runtime])).unwrap();
+        assert!(ide_core::process::exceeds_windows_cmd_limit(&path));
+        let mut spec = resolve(&builtin("js-debug").unwrap(), root.path().to_owned());
+        spec.env.push(("Path".into(), path.into_string().unwrap()));
+        let mut cmd = std::process::Command::new(adapter);
+        prepare_adapter(&mut cmd, &spec);
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "runtime found");
     }
 
     #[tokio::test]
