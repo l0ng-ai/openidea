@@ -148,6 +148,19 @@ type PluginFilter = dyn Fn(&str) -> bool + Send + Sync;
 /// Maximum filename byte length lowercased on the stack by [`NameClassifier`].
 const MAX_STACK_NAME_LEN: usize = 128;
 
+/// Calls `f` with `name` ASCII-lowercased, using a stack buffer for short ASCII names.
+fn with_ascii_lowercase<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    if name.len() <= MAX_STACK_NAME_LEN && name.is_ascii() {
+        let mut buf = [0u8; MAX_STACK_NAME_LEN];
+        for (dst, &src) in buf.iter_mut().zip(name.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        f(std::str::from_utf8(&buf[..name.len()]).unwrap_or_default())
+    } else {
+        f(&name.to_ascii_lowercase())
+    }
+}
+
 /// Lightweight filename-to-language classifier backed by a snapshot of [`LanguageRegistry`]'s
 /// precomputed lookup tables (including user File Types and plugin languages).
 ///
@@ -172,16 +185,7 @@ impl NameClassifier {
         if !file_name.contains('.') {
             return None;
         }
-        if file_name.len() <= MAX_STACK_NAME_LEN && file_name.is_ascii() {
-            let mut buf = [0u8; MAX_STACK_NAME_LEN];
-            for (dst, &src) in buf.iter_mut().zip(file_name.as_bytes()) {
-                *dst = src.to_ascii_lowercase();
-            }
-            let lower = std::str::from_utf8(&buf[..file_name.len()]).unwrap_or_default();
-            return Self::detect_ext(t, languages, lower);
-        }
-        let lower = file_name.to_ascii_lowercase();
-        Self::detect_ext(t, languages, &lower)
+        with_ascii_lowercase(file_name, |lower| Self::detect_ext(t, languages, lower))
     }
 
     fn detect_ext<'a>(t: &Tables, languages: &'a [LanguageConfig], lower: &str) -> Option<&'a LanguageId> {
@@ -566,10 +570,10 @@ impl LanguageRegistry {
         if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
             return languages[*i].id.clone();
         }
-        let user_ext = file_name
-            .to_ascii_lowercase()
-            .match_indices('.')
-            .any(|(dot, _)| t.user_exts.contains(&file_name[dot + 1..].to_ascii_lowercase()));
+        let user_ext = !t.user_exts.is_empty()
+            && with_ascii_lowercase(file_name, |lower| {
+                lower.match_indices('.').any(|(dot, _)| t.user_exts.contains(&lower[dot + 1..]))
+            });
         let framework_language = |root_marker_in_parent| {
             languages.iter().find(|l| {
                 l.framework_files
@@ -581,13 +585,18 @@ impl LanguageRegistry {
         if let Some(l) = framework_language(true).or_else(|| framework_language(false)) {
             return l.id.clone();
         }
-        let lower = file_name.to_ascii_lowercase();
-        let mut rest = lower.as_str();
-        while let Some(dot) = rest.find('.') {
-            rest = &rest[dot + 1..];
-            if let Some(&i) = t.by_ext.get(rest) {
-                return languages[i].id.clone();
+        let ext = with_ascii_lowercase(file_name, |lower| {
+            let mut rest = lower;
+            while let Some(dot) = rest.find('.') {
+                rest = &rest[dot + 1..];
+                if let Some(&i) = t.by_ext.get(rest) {
+                    return Some(i);
+                }
             }
+            None
+        });
+        if let Some(i) = ext {
+            return languages[i].id.clone();
         }
         if let Some(line) = first_line {
             if let Some((_, i)) = t.hashbangs.iter().find(|(h, _)| hashbang_runs(line, h)) {
@@ -689,6 +698,9 @@ fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
 pub fn wildcard_match(pattern: &str, name: &str) -> bool {
+    if pattern.is_ascii() && name.is_ascii() {
+        return wildcard_match_bytes(pattern.as_bytes(), name.as_bytes());
+    }
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
@@ -710,6 +722,29 @@ pub fn wildcard_match(pattern: &str, name: &str) -> bool {
         }
     }
     p[pi..].iter().all(|&c| c == '*')
+}
+
+/// ASCII fast path of [`wildcard_match`]: bytes are characters, so `?` matches exactly one byte.
+fn wildcard_match_bytes(p: &[u8], n: &[u8]) -> bool {
+    let (mut pi, mut ni) = (0, 0);
+    // Position after the last `*` and the name position it is matched up to.
+    let mut star: Option<(usize, usize)> = None;
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi + 1, ni));
+            pi += 1;
+        } else if let Some((sp, sn)) = star {
+            pi = sp;
+            ni = sn + 1;
+            star = Some((sp, sn + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == b'*')
 }
 
 fn parse(src: &str) -> Result<LanguageConfig, String> {
@@ -2144,6 +2179,12 @@ mod tests {
         assert!(!wildcard_match("file?.txt", "file.txt"));
         assert!(wildcard_match("*", ""));
         assert!(wildcard_match("a**", "abc"));
+        assert!(wildcard_match("file?.txt", "fileé.txt"));
+        assert!(!wildcard_match("file??.txt", "fileé.txt"));
+        assert!(wildcard_match("é.*", "é.dev"));
+        assert!(!wildcard_match("é.*", "e.dev"));
+        assert!(!wildcard_match("a??c", "aéc"));
+        assert!(wildcard_match("a?c", "aéc"));
     }
 
     fn assoc(patterns: &[&str], removed: &[&str], hashbangs: &[&str]) -> FileTypeAssociation {
