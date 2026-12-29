@@ -89,7 +89,7 @@ On **Settings › Languages & Frameworks › Python Interpreter**, choose **Add 
 - **Hatch Environment** is available when the project has `hatch.toml` or a `[tool.hatch]` table in `pyproject.toml`. Pick an environment to run `hatch env create <environment>` in the project. Hatch must be on `PATH` and receives the base interpreter as `HATCH_PYTHON`. Hatch reuses an existing environment. If its Python version differs from the base interpreter, the dialog reports the mismatch. Remove the environment with `hatch env remove <environment>` to recreate it. The interpreter list shows `Hatch: <project>` for `default` and `Hatch: <project>:<environment>` for the others, including environments at custom paths reported by `hatch env find`.
 - **Conda Environment**: `conda create -n <name>` in conda's envs directory, with the chosen Python version.
 
-You can also select an existing interpreter or environment folder. The new interpreter becomes the project interpreter.
+You can also select an existing interpreter, or browse to a Python executable or a virtualenv folder. The new interpreter becomes the project interpreter.
 
 ### Packages
 

@@ -89,7 +89,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 - 项目包含 `hatch.toml` 或在 `pyproject.toml` 中定义了 `[tool.hatch]` 表时，可以选择 **Hatch 环境**。选定环境后，IDE 会在项目中执行 `hatch env create <环境>`。Hatch 需要在 `PATH` 上，基础解释器通过 `HATCH_PYTHON` 传入。Hatch 会复用已有环境。如果环境与基础解释器的 Python 版本不同，对话框会提示。要重新创建环境，请先用 `hatch env remove <环境>` 删除它。解释器列表将 `default` 环境显示为 `Hatch: <项目>`，其他环境显示为 `Hatch: <项目>:<环境>`，包括 `hatch env find` 返回的自定义路径中的环境。
 - **Conda 环境**：执行 `conda create -n <名称>`，环境建在 conda 的 envs 目录中，Python 版本为所选版本。
 
-也可以直接选择已有的解释器或环境目录。新解释器会成为项目解释器。
+也可以直接选择已有的解释器，或浏览选择 Python 可执行文件或虚拟环境文件夹。新解释器会成为项目解释器。
 
 ### 软件包
 
