@@ -115,14 +115,17 @@ describe("Icon", () => {
   it("repaints markup outside React when the icon theme changes", () => {
     const unregister = registerExternalIcons([["ext:t/arrow", '<svg viewBox="0 0 16 16"><path d="M1 1h9z"/></svg>']]);
     document.body.innerHTML = `<div>${iconMarkupOrFallback("chevron-right", 14)}</div>`;
+    const svg = document.body.querySelector("svg");
     setFileIconTheme({
       file: () => null,
       folder: () => null,
       icon: (n) => (n === "chevron-right" ? "ext:t/arrow" : null),
     });
+    expect(document.body.querySelector("svg")).toBe(svg);
     expect(document.body.innerHTML).toContain("M1 1h9z");
     expect(document.body.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
     setFileIconTheme(null);
+    expect(document.body.querySelector("svg")).toBe(svg);
     expect(document.body.innerHTML).not.toContain("M1 1h9z");
     unregister();
     document.body.innerHTML = "";
