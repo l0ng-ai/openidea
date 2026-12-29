@@ -250,11 +250,28 @@ export const useStatusInfo = create<{ text: string | null; seq: number }>(() => 
 
 let statusInfoTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function showStatusInfo(text: string, ms = 8000) {
+function showStatusInfoUntil(text: string, ms: number | null): () => void {
   clearTimeout(statusInfoTimer);
   const seq = useStatusInfo.getState().seq + 1;
   useStatusInfo.setState({ text, seq });
-  statusInfoTimer = setTimeout(() => {
-    if (useStatusInfo.getState().seq === seq) useStatusInfo.setState({ text: null });
-  }, ms);
+  statusInfoTimer =
+    ms === null
+      ? undefined
+      : setTimeout(() => {
+          if (useStatusInfo.getState().seq === seq) useStatusInfo.setState({ text: null });
+        }, ms);
+  return () => {
+    if (useStatusInfo.getState().seq !== seq) return;
+    clearTimeout(statusInfoTimer);
+    useStatusInfo.setState({ text: null, seq: seq + 1 });
+  };
+}
+
+export function showStatusInfo(text: string, ms = 8000): void {
+  showStatusInfoUntil(text, ms);
+}
+
+/** Shows a status message until its dismiss function runs or a newer message replaces it. */
+export function holdStatusInfo(text: string): () => void {
+  return showStatusInfoUntil(text, null);
 }

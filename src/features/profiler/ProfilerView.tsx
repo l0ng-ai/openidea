@@ -323,16 +323,22 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
   const [sort, setSort] = useState<MethodSort>("self");
   const [selected, setSelected] = useState<number | null>(null);
   const total = profile.total ?? 0;
-  const counted = profile.methods.some((m) => m.calls !== null);
-  const rows = useMemo(() => {
-    const matches = matchingFrames(profile, query);
-    const list = profile.methods.filter((m) => !matches || matches.has(m.frame));
+  const counted = useMemo(() => profile.methods.some((m) => m.calls !== null), [profile]);
+  // Sort the full list once per (profile, sort); typing in Search frames then only filters this order.
+  const sorted = useMemo(() => {
+    if (sort === "self") return profile.methods; // already sorted by self weight in the backend
+    const list = [...profile.methods];
     const name = (f: number) => profile.frames[f]!.name;
     if (sort === "name") list.sort((a, b) => name(a.frame).localeCompare(name(b.frame)));
     else if (sort === "total") list.sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
-    else if (sort === "calls") list.sort((a, b) => (b.calls ?? 0) - (a.calls ?? 0));
+    else list.sort((a, b) => (b.calls ?? 0) - (a.calls ?? 0));
+    return list;
+  }, [profile, sort]);
+  const rows = useMemo(() => {
+    const matches = matchingFrames(profile, query);
+    const list = matches ? sorted.filter((m) => matches.has(m.frame)) : sorted;
     return list.slice(0, MAX_METHODS);
-  }, [profile, query, sort]);
+  }, [profile, query, sorted]);
   const sites = useMemo(() => (selected === null ? null : callSites(profile, selected)), [profile, selected]);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Rows have a fixed height, so the body is windowed and two spacer rows keep the scrollbar honest.

@@ -28,6 +28,7 @@ import {
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
 import { decoratorInfo, type DecoratorInfo } from "./pythonNestedDecorators";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -439,11 +440,7 @@ export function propertyDefinitionFindings(state: EditorState, tree?: Tree): Pro
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: PropertyDefinitionFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "ClassDefinition") checkClass(ref.node, doc, out);
-    },
-  });
+  for (const node of nodesNamed(tree, "ClassDefinition")) checkClass(node, doc, out);
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

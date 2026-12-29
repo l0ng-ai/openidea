@@ -254,7 +254,8 @@ async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
   const { details } = useDatabase.getState();
   const tables = shown.flatMap((t): DiagramTable[] => {
     const d = details[detailsKey(t.id, t.schema, t.name)];
-    return d?.status === "ok" ? [{ ...t, details: d.value }] : [];
+    if (d?.status !== "ok") return [];
+    return [{ ...t, details: d.value }];
   });
   if (!tables.length) return;
   const [limit, total] = [tables.length, all.length];

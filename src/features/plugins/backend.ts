@@ -145,7 +145,7 @@ export interface PluginsBackend {
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   pickerAction(promptId: string, action: PickerAction): Promise<PickerPage | null>;
-  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
+  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, `[key]`, anything for OK, `null` when dismissed. */
   answerPrompt(promptId: string, answer: string[] | null): Promise<void>;
   /** This window's answer to a plugin's `commitRequested`. */
   answerCommand(requestId: string, answer: CommandAnswer): Promise<void>;

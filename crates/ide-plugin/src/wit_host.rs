@@ -737,7 +737,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1275,6 +1276,15 @@ impl ui::Host for StoreData {
         let prompt =
             Prompt::Input { prompt: clip(prompt, MAX_TITLE), value: value.map(|v| clip(v, 4096)), multiline: true };
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
+    }
+
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("ui.read-key", 28).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
     }
 
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
@@ -3980,7 +3990,22 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, None).map_err(to_wit))
+    }
+
+    fn reveal_at(&mut self, view: String, path: String, range: wit::Range) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.reveal-at", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(e) = validate_ui_path(&path) {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        let anchor = crate::RevealAnchor { path, range: core_range(range) };
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, Some(anchor)).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -6097,6 +6122,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -6152,6 +6184,15 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
             })
             .map_err(to_wit))
     }
+}
+
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
 }
 
 pub(crate) mod mcp_bindings {

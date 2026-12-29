@@ -4,28 +4,48 @@
  * (Settings › Python › Docstrings). Only the first string expression of a module, class or
  * function is a docstring; ordinary strings, comments, bytes and f-strings are left alone.
  */
-import { indentUnit } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { editorPrefs } from "@/platform/editorSettings";
 import { stringExpression } from "./docstring";
 import { pythonSyntax } from "./syntax";
 
-/** Whether the caret at `pos` is inside a docstring's content (not its quotes). */
-function inDocstring(state: EditorState, pos: number): boolean {
-  const tree = pythonSyntax(state);
+function stringNodeAt(tree: Tree, pos: number): SyntaxNode | null {
   let node: SyntaxNode | null = tree.resolveInner(pos, -1);
   while (node && node.name !== "String") node = node.parent;
+  return node;
+}
+
+/** Whether the caret at `pos` is inside a docstring's content (not its quotes). */
+function inDocstring(state: EditorState, pos: number): boolean {
+  const target = Math.min(state.doc.length, state.doc.lineAt(pos).to + 1);
+  const current = syntaxTree(state);
+  let tree = current.length >= target ? current : (ensureSyntaxTree(state, target, 50) ?? current);
+  let node = stringNodeAt(tree, pos);
   if (!node) return false;
-  if (!docstringExpression(node, state.doc)) return false;
-  const literal = state.doc.sliceString(node.from, node.to);
-  const opening = /^[A-Za-z]{0,2}("""|'''|"|')/.exec(literal);
+  let expression = docstringExpression(node, state.doc);
+  if (!expression) return false;
+  // A partial tree closes ContinuedString/ParenthesizedExpression at the frontier; only
+  // the full tree can tell whether a later part or operator makes this not a docstring.
+  if (expression.name !== "String" && tree.length < state.doc.length) {
+    tree = pythonSyntax(state);
+    node = stringNodeAt(tree, pos);
+    if (!node) return false;
+    expression = docstringExpression(node, state.doc);
+    if (!expression) return false;
+  }
+  const opening = /^[A-Za-z]{0,2}("""|'''|"|')/.exec(
+    state.doc.sliceString(node.from, Math.min(node.to, node.from + 5)),
+  );
   if (!opening) return false;
   const quote = opening[1]!;
   const contentStart = node.from + opening[0].length;
-  const closed = literal.length >= opening[0].length + quote.length && literal.endsWith(quote);
+  const closed =
+    node.to - node.from >= opening[0].length + quote.length &&
+    state.doc.sliceString(node.to - quote.length, node.to) === quote;
   const contentEnd = closed ? node.to - quote.length : node.to;
   if (pos < contentStart) return false;
   if (closed) {

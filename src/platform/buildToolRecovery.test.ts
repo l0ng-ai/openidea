@@ -5,7 +5,10 @@ vi.mock("./actions", async (original) => ({
   ...(await original<typeof import("./actions")>()),
   executeAction,
 }));
+import { registerAction } from "./actions";
 import { buildToolRecovery } from "./buildToolRecovery";
+import { setLocale } from "./i18n";
+import { DOWNLOAD_JDK_ACTION } from "./jdk";
 
 afterEach(() => vi.clearAllMocks());
 
@@ -114,4 +117,30 @@ it("offers the Gradle JVM first when a sync's build needs a newer JVM than Gradl
   expect(result.actions[0]!.label).toBe("Choose Gradle JVM");
   result.actions[0]!.run();
   expect(executeAction).toHaveBeenCalledWith("file.settings", "build.gradle");
+});
+
+it("offers only the Gradle JVM when it is too new for the project's Gradle", () => {
+  const off = registerAction({ id: DOWNLOAD_JDK_ACTION, title: "Download JDK", hidden: true, run: () => {} });
+  const message =
+    "This Gradle version does not support Java 21. " +
+    "Choose an older Gradle JVM or use a newer Gradle version.\n" +
+    "BUG! exception in phase 'semantic analysis' in source unit '_BuildScript_' Unsupported class file major version 65";
+  const result = buildToolRecovery(message);
+  off();
+  expect(result.body).toBe(message);
+  expect(result.actions.map((action) => action.label)).toEqual(["Choose Gradle JVM"]);
+});
+
+it("translates the hint about a Gradle JVM that is too new and leaves Gradle's output alone", async () => {
+  await setLocale("zh");
+  try {
+    const { body } = buildToolRecovery(
+      "This Gradle version does not support Java 21. Choose an older Gradle JVM or use a newer Gradle version.\nBUG! exception",
+    );
+    expect(body).toBe(
+      "此 Gradle 版本不支持 Java 21。请选择较旧的 Gradle JVM，或使用较新的 Gradle 版本。\nBUG! exception",
+    );
+  } finally {
+    await setLocale("en");
+  }
 });

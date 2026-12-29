@@ -26,7 +26,7 @@ import {
   editorService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
-import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
+import { sbtExpandableKeys, useSbtTree } from "./sbtTree";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { downloadArtifactArg, downloadMavenArtifact } from "./downloadArtifact";
@@ -89,6 +89,7 @@ import {
   useBuild,
 } from "./store";
 
+const SbtView = lazyComponent(() => import("./SbtView").then((m) => m.SbtView));
 const GradleView = lazyComponent(() => import("./BuildToolView").then((m) => m.GradleView));
 const MavenView = lazyComponent(() => import("./BuildToolView").then((m) => m.MavenView));
 

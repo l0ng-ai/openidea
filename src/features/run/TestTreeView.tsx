@@ -492,8 +492,17 @@ export function TestTreeView({
     if (n.location) void openTarget(n.location, cwd, focus, module, container);
     return step;
   });
-  const hasPrevFailed = findOccurrence(roots, selected, -1, treeModel) !== null;
-  const hasNextFailed = findOccurrence(roots, selected, 1, treeModel) !== null;
+  // The More Actions menu's Previous / Next Failed Test flags; skip the two full-tree walks while it is closed.
+  const failedNav = useMemo(
+    () =>
+      moreMenu
+        ? {
+            prev: findOccurrence(roots, selected, -1, treeModel) !== null,
+            next: findOccurrence(roots, selected, 1, treeModel) !== null,
+          }
+        : { prev: false, next: false },
+    [moreMenu, roots, selected],
+  );
 
   return (
     <div className={styles.testPane}>
@@ -583,13 +592,13 @@ export function TestTreeView({
               kind: "action",
               action: "navigate.prevOccurrence",
               label: "Previous Failed Test",
-              disabled: !hasPrevFailed,
+              disabled: !failedNav.prev,
             },
             {
               kind: "action",
               action: "navigate.nextOccurrence",
               label: "Next Failed Test",
-              disabled: !hasNextFailed,
+              disabled: !failedNav.next,
             },
             { kind: "separator" },
             {

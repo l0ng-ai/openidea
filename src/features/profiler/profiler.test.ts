@@ -134,6 +134,29 @@ describe("profiler model", () => {
     expect(colorSlot("main")).toBe(colorSlot("main"));
     expect(colorSlot("main")).toBeGreaterThanOrEqual(1);
   });
+
+  it("searches frames case-insensitively with cached lowercase names per profile", () => {
+    expect(matchingFrames(profile, "")).toBeNull();
+    expect([...matchingFrames(profile, "MAIN")!]).toEqual([1]);
+    expect([...matchingFrames(profile, "wo")!]).toEqual([2]);
+    expect([...matchingFrames(profile, "nothing")!]).toEqual([]);
+    // Repeated calls reuse the cached lowercase names but return independent sets.
+    const first = matchingFrames(profile, "io")!;
+    expect([...first]).toEqual([3]);
+    first.clear();
+    expect([...matchingFrames(profile, "io")!]).toEqual([3]);
+    // Another profile object keeps its own cached names.
+    const other: Profile = {
+      ...profile,
+      frames: [
+        { name: "all", file: null, line: null, kind: "code" },
+        { name: "other", file: null, line: null, kind: "code" },
+      ],
+    };
+    expect([...matchingFrames(other, "OTHER")!]).toEqual([1]);
+    expect([...matchingFrames(other, "work")!]).toEqual([]);
+    expect([...matchingFrames(profile, "work")!]).toEqual([2]);
+  });
 });
 
 describe("flameStep", () => {

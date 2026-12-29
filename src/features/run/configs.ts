@@ -292,6 +292,26 @@ export function uid(): string {
   return `user:${rnd}${++counter}`;
 }
 
+/**
+ * What follows the name of one of `entries`: its module directory, when several of them have that name.
+ */
+export function moduleSuffixes(entries: readonly RunConfig[]): (config: RunConfig) => string {
+  const count = new Map<string, number>();
+  for (const c of entries) count.set(c.name, (count.get(c.name) ?? 0) + 1);
+  return (c) => {
+    if ((count.get(c.name) ?? 0) < 2) return "";
+    const relativeCwd =
+      c.cwd && !c.cwd.startsWith("/") && !c.cwd.startsWith("\\") && !/^[A-Za-z]:/.test(c.cwd) ? c.cwd : null;
+    const module = c.module ?? relativeCwd;
+    return module ? ` (${module})` : "";
+  };
+}
+
+/** The label of `config` beside `configs`; a session's configuration keeps the name it was launched with. */
+export function configLabel(config: RunConfig, configs: readonly RunConfig[]): string {
+  return config.name + moduleSuffixes([config, ...configs.filter((c) => c.id !== config.id)])(config);
+}
+
 export function uniqueName(base: string, configs: readonly RunConfig[]): string {
   const names = new Set(configs.map((c) => c.name));
   if (!names.has(base)) return base;

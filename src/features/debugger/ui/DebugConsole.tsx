@@ -16,7 +16,7 @@ import { copySelectionOnKeyDown, copyText } from "@/ui/selectableText";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { EmptyState, Icon, IconButton, showContextMenu, T, type MenuItem } from "@/ui";
-import { commandLineFolds, commandLinePlaceholder } from "@/ui/commandLineFold";
+import { CommandLineFoldTracker, commandLinePlaceholder } from "@/ui/commandLineFold";
 import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { setConsoleSoftWrap, useWorkflowSettings } from "@/platform/workflowSettings";
@@ -216,7 +216,8 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
   const [widest] = useState(() => new WidestColumns());
   const columns = useMemo(() => widest.measure(lines ?? []), [widest, lines]);
   // IDEA's command line folding: a long launch command line shows as its program and ` ...`.
-  const commandFolds = useMemo(() => commandLineFolds(lines ?? NO_LINES, printedByIde, cut), [lines]);
+  const [foldTracker] = useState(() => new CommandLineFoldTracker<ConsoleLine>());
+  const commandFolds = useMemo(() => foldTracker.foldsFor(lines ?? NO_LINES, printedByIde, cut), [foldTracker, lines]);
   const [expandedCommands, setExpandedCommands] = useState<ReadonlySet<number>>(() => new Set());
   const collapsed = useMemo(() => {
     const starts = new Set<number>();
