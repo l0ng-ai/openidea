@@ -340,6 +340,7 @@
   "1 worker": "1 worker",
   "10 FPS": "10 FPS",
   "12288 MB": "12288 MB",
+  "127.0.0.1": "127.0.0.1",
   "15 FPS": "15 FPS",
   "15m": "15m",
   "16 unchanged lines": "16 unchanged lines",
@@ -351,6 +352,7 @@
   "5m": "5m",
   "60 FPS": "60 FPS",
   "6144 MB": "6144 MB",
+  "8000": "8000",
   "8192 MB": "8192 MB",
   "8192 MB in Vue hybrid mode, else the server default": "8192 MB in Vue hybrid mode, else the server default",
   "<no author>": "<no author>",
@@ -5962,6 +5964,7 @@
   "Run `{command}` in a terminal and sign in.": "Run `{command}` in a terminal and sign in.",
   "Run `{command}` in a terminal.": "Run `{command}` in a terminal.",
   "Run a Celery worker or send a task to it": "Run a Celery worker or send a task to it",
+  "Run a Django application with manage.py runserver": "Run a Django application with manage.py runserver",
   "Run a FastAPI application with uvicorn": "Run a FastAPI application with uvicorn",
   "Run a Flask application with flask run": "Run a Flask application with flask run",
   "Run a Flutter app on a device": "Run a Flutter app on a device",
@@ -9291,6 +9294,7 @@
   "Django include tag": "Django include tag",
   "Django load tag": "Django load tag",
   "Django now tag": "Django now tag",
+  "Django server": "Django server",
   "Django spaceless block": "Django spaceless block",
   "Django static tag": "Django static tag",
   "Django templatetag tag": "Django templatetag tag",
@@ -10030,5 +10034,9 @@
   "Passed to sphinx-build after the directories": "Passed to sphinx-build after the directories",
   "docs": "docs",
   "docs/_build": "docs/_build",
-  "html": "html"
+  "html": "html",
+  "Manage script": "Manage script",
+  "Path to manage.py, relative to the working directory": "Path to manage.py, relative to the working directory",
+  "e.g. --noreload --settings mysite.settings": "e.g. --noreload --settings mysite.settings",
+  "manage.py": "manage.py"
 }

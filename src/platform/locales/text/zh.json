@@ -389,6 +389,7 @@
   "1 worker": "1 位执行成员",
   "10 FPS": "10 帧/秒",
   "12288 MB": "12288 MB",
+  "127.0.0.1": "127.0.0.1",
   "127.0.0.1 is this computer only. Use 0.0.0.0 or a LAN address to let other computers connect.": "127.0.0.1 仅限本机。要让其他电脑连接，使用 0.0.0.0 或局域网地址。",
   "15 FPS": "15 帧/秒",
   "15 minutes": "15 分钟",
@@ -410,6 +411,7 @@
   "5m": "5 分钟",
   "60 FPS": "60 帧/秒",
   "6144 MB": "6144 MB",
+  "8000": "8000",
   "8192 MB": "8192 MB",
   "8192 MB in Vue hybrid mode, else the server default": "Vue 混合模式下 8192 MB，否则用服务器默认值",
   "<No interpreter>": "<无解释器>",
@@ -10626,6 +10628,7 @@
   "Run `{command}` in a terminal.": "在终端中运行 `{command}`。",
   "Run a .NET project with a launch profile": "使用启动配置运行 .NET 项目",
   "Run a Celery worker or send a task to it": "运行 Celery worker，或向它发送任务",
+  "Run a Django application with manage.py runserver": "使用 manage.py runserver 运行 Django 应用",
   "Run a FastAPI application with uvicorn": "使用 uvicorn 运行 FastAPI 应用",
   "Run a Flask application with flask run": "使用 flask run 运行 Flask 应用",
   "Run a Flutter app on a device": "在设备上运行 Flutter 应用",
@@ -16053,6 +16056,7 @@
   "Django include tag": "Django include 标签",
   "Django load tag": "Django load 标签",
   "Django now tag": "Django now 标签",
+  "Django server": "Django 服务器",
   "Django spaceless block": "Django spaceless 块",
   "Django static tag": "Django static 标签",
   "Django templatetag tag": "Django templatetag 标签",
@@ -16759,5 +16763,9 @@
   "Passed to sphinx-build after the directories": "在目录参数之后传给 sphinx-build",
   "docs": "docs",
   "docs/_build": "docs/_build",
-  "html": "html"
+  "html": "html",
+  "Manage script": "管理脚本",
+  "Path to manage.py, relative to the working directory": "manage.py 的路径，相对于工作目录",
+  "e.g. --noreload --settings mysite.settings": "例如 --noreload --settings mysite.settings",
+  "manage.py": "manage.py"
 }
