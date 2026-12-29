@@ -19,6 +19,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "spring-boot",
     "quarkus",
     "micronaut",
+    "maven-archetype",
     "ktor",
     "android",
     "scala",
@@ -419,7 +420,7 @@ pub fn catalog() -> Vec<GeneratorInfo> {
 mod tests {
     use super::*;
     use crate::model::{ArgDef, StepDef};
-    use crate::template::{FILTERS, filters, references};
+    use crate::template::{filters, known_filter, references};
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -522,7 +523,7 @@ mod tests {
                     );
                 }
                 for f in filters(t) {
-                    assert!(FILTERS.contains(&f.as_str()), "{}: unknown filter `{f}`", def.id);
+                    assert!(known_filter(&f), "{}: unknown filter `{f}`", def.id);
                 }
             }
             for when in whens(&def) {

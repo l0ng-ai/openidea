@@ -490,7 +490,11 @@ pub async fn fs_delete_many(
                 results.push(None);
                 let Some((repos, backends)) = &roots else { continue };
                 if let Some(backend) = crate::project::backend_for(backends, repos, &path) {
-                    let _ = backend.files_deleted(&deleted);
+                    // Subversion schedules the deletion in the frontend confirmation (`vcs_stage`),
+                    // like its additions; only the other systems record it here.
+                    if super::svn::as_svn(backend.as_ref()).is_none() {
+                        let _ = backend.files_deleted(&deleted);
+                    }
                 } else if let Some(repo) = repos.for_path(&path) {
                     by_repo.entry(repo.root().to_owned()).or_default().extend(deleted);
                 }
@@ -545,7 +549,15 @@ fn delete_recorded(
 ) -> IdeResult<DeletionUndo> {
     let (undo, paths) = delete_item(project, path, undoable, permanently)?;
     if let Some(p) = project {
-        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+        let result = p.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+            // New SVN paths and deletions go through the same frontend confirmation as Git's;
+            // scheduling the deletion here made Cancel keep it scheduled.
+            Some(_) => Ok(()),
+            None => backend.files_deleted(&paths),
+        });
+        if let Err(e) = result {
+            tracing::debug!("vcs files_deleted for {}: {e}", path.display());
+        }
     }
     Ok(undo)
 }
