@@ -10036,5 +10036,7 @@
   "Upload paused because the remote file changed": "Upload paused because the remote file changed",
   "Overwrite Remote": "Overwrite Remote",
   "Deployment settings changed. Upload the file again.": "Deployment settings changed. Upload the file again.",
-  "html": "html"
+  "html": "html",
+  "Show return values": "Show return values",
+  "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call."
 }

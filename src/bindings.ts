@@ -20925,6 +20925,7 @@ export type PythonClassFacts = {
 export type PythonDebuggerSettings = {
 	attachSubprocess?: boolean,
 	gevent?: boolean,
+	showReturnValues?: boolean,
 };
 
 /**  One Python module's classes, in source order. */
