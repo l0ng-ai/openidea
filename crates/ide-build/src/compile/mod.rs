@@ -8,10 +8,7 @@ pub(crate) mod fingerprint;
 pub use fingerprint::invalidate_linked_inputs;
 mod launch_resources;
 mod linked;
-pub(crate) mod linked_launch;
-pub use linked_launch::{
-    NativePackageCandidate, NativePackageInputs, linked_native_candidates, prepare_linked_launch_with_native,
-};
+mod linked_launch;
 mod modules;
 mod parse;
 mod single;

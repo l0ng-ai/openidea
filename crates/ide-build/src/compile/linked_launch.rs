@@ -4,163 +4,6 @@ use super::*;
 use std::fs;
 use std::io::Write;
 
-/// A reactor has its own cache and sees only the upstream publications it depends on.
-#[derive(Debug)]
-struct Producer {
-    dir: String,
-    keys: Vec<String>,
-    upstream: BTreeSet<String>,
-}
-
-/// Compute the reachable reactor DAG from exact workspace dependencies.
-/// Select modules explicitly so unrelated applications are never packaged.
-fn producers(m: &maven::MavenModel, modules: &[String], test: bool) -> IdeResult<Vec<Producer>> {
-    let Some(start) = modules.first().and_then(|dir| maven_reactor(m, dir)) else { return Ok(vec![]) };
-    if m.projects.iter().filter(|p| !p.aggregated).count() < 2 {
-        return Ok(vec![]);
-    }
-    let mut index = HashMap::new();
-    for p in &m.projects {
-        let key = (&p.group_id, &p.artifact_id, &p.version);
-        index.entry(key).and_modify(|v| *v = None).or_insert(Some(p));
-    }
-    let mut pending: Vec<_> = m.projects.iter().filter(|p| modules.contains(&p.dir)).collect();
-    let mut seen = HashSet::new();
-    let mut edges = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut selected = BTreeMap::<String, BTreeSet<String>>::new();
-    while let Some(p) = pending.pop() {
-        if !seen.insert(&p.pom) {
-            continue;
-        }
-        let top = maven::reactor_for(m, p);
-        edges.entry(top.dir.clone()).or_default();
-        if top.dir != start.dir {
-            selected.entry(top.dir.clone()).or_default().insert(p.key());
-        }
-        for dep in p.dependencies.iter().chain(&p.unpack_inputs) {
-            if !dep.resolved() || dep.scope == "system" || (dep.scope == "test" && !test && top.dir == start.dir) {
-                continue;
-            }
-            let Some(version) = &dep.version else { continue };
-            let Some(candidate) = index.get(&(&dep.group_id, &dep.artifact_id, version)) else { continue };
-            let next = candidate
-                .ok_or_else(|| IdeError::invalid(format!("Ambiguous linked Maven artifact: {}", dep.artifact_id)))?;
-            let other = maven::reactor_for(m, next);
-            if top.dir != other.dir {
-                edges.entry(top.dir.clone()).or_default().insert(other.dir.clone());
-            }
-            pending.push(next);
-        }
-    }
-    let mut dependencies = edges.clone();
-    let mut order = vec![];
-    while !edges.is_empty() {
-        let Some(dir) = edges.iter().find(|(_, deps)| deps.is_empty()).map(|(dir, _)| dir.clone()) else {
-            return Err(IdeError::invalid("Cycle between linked Maven reactors"));
-        };
-        edges.remove(&dir);
-        for deps in edges.values_mut() {
-            deps.remove(&dir);
-        }
-        if let Some(keys) = selected.remove(&dir) {
-            let upstream = dependencies.remove(&dir).unwrap_or_default();
-            order.push(Producer { dir, keys: keys.into_iter().collect(), upstream });
-        }
-    }
-    Ok(order)
-}
-
-/// A reactor eligible to try the IDE's native compiler before packaging.
-/// Partial reactors and dependencies that require other reactor archives keep
-/// Maven's own lifecycle; no project names or coordinates are special-cased.
-pub struct NativePackageCandidate {
-    pub reactor: String,
-    pub modules: Vec<PathBuf>,
-}
-
-pub fn linked_native_candidates(
-    root: &Path,
-    model: &BuildModel,
-    module: &Path,
-    test: bool,
-) -> IdeResult<Vec<NativePackageCandidate>> {
-    let Some(m) = &model.maven else { return Ok(Vec::new()) };
-    let mut candidates = Vec::new();
-    for producer in producers(m, &[rel_str(root, module)], test)? {
-        if !producer.upstream.is_empty() {
-            continue;
-        }
-        let Some(top) = maven_reactor(m, &producer.dir) else { continue };
-        let modules: Vec<_> = reactor_projects(m, top).into_iter().filter(|p| p.packaging != "pom").collect();
-        if modules.is_empty() || modules.iter().any(|p| p.packaging != "jar" || !producer.keys.contains(&p.key())) {
-            continue;
-        }
-        // A classifier of another module must resolve as an actual artifact,
-        // not as that module's main classes. Leave these builds to Maven.
-        if modules.iter().any(|p| {
-            p.dependencies.iter().any(|d| {
-                d.classifier.is_some()
-                    && modules.iter().any(|q| q.group_id == d.group_id && q.artifact_id == d.artifact_id)
-            })
-        }) {
-            continue;
-        }
-        candidates.push(NativePackageCandidate {
-            reactor: producer.dir,
-            modules: modules.iter().map(|p| subdir(root, &p.dir)).collect(),
-        });
-    }
-    Ok(candidates)
-}
-
-/// A successful native build's source and output contents. The package phase
-/// may run generators again; only reuse it when their bytes are unchanged.
-/// Custom output locations are deliberately left to the normal Maven lifecycle.
-pub struct NativePackageInputs {
-    module: PathBuf,
-    paths: Vec<PathBuf>,
-    digest: String,
-}
-
-impl NativePackageInputs {
-    pub fn seal(
-        module: &Path,
-        source_roots: &[PathBuf],
-        output: &Path,
-        cancel: &CancellationToken,
-    ) -> IdeResult<Option<Self>> {
-        let module = ide_core::canonicalize(module)?;
-        let output = ide_core::canonicalize(output)?;
-        if ide_core::canonicalize(module.join("target/classes")).ok().as_ref() != Some(&output) || !output.is_dir() {
-            return Ok(None);
-        }
-        let mut paths = vec![output, module.join("pom.xml")];
-        for source in source_roots {
-            let source = ide_core::canonicalize(source).unwrap_or_else(|_| source.clone());
-            if !source.starts_with(&module) {
-                return Ok(None);
-            }
-            paths.push(source);
-        }
-        let digest = Self::stamp(&module, &paths, cancel)?;
-        Ok(Some(Self { module, paths, digest }))
-    }
-
-    fn stamp(module: &Path, paths: &[PathBuf], cancel: &CancellationToken) -> IdeResult<String> {
-        let mut files = fingerprint::scan_all(module, paths.to_vec(), cancel)?;
-        for (_, modified, hash) in files.values_mut().flatten() {
-            if hash.is_some() {
-                *modified = std::time::SystemTime::UNIX_EPOCH;
-            }
-        }
-        fingerprint::linked_hash(&files)
-    }
-
-    fn matches(&self, cancel: &CancellationToken) -> bool {
-        Self::stamp(&self.module, &self.paths, cancel).is_ok_and(|hash| hash == self.digest)
-    }
-}
-
 /// Store the complete Maven publication (including classifiers), never an inferred jar name.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Publication {
@@ -207,19 +50,6 @@ fn save_record(path: &Path, record: &Publication) -> IdeResult<()> {
     Ok(())
 }
 
-/// Assemble the transitive workspace reader input in dependency order, once per reactor.
-fn workspace_file<'a>(records: impl Iterator<Item = &'a Publication>) -> IdeResult<PathBuf> {
-    let mut manifest = String::new();
-    let mut hash = blake3::Hasher::new();
-    for record in records {
-        hash.update(record.inputs.as_bytes());
-        hash.update(record.outputs.as_bytes());
-        manifest.push_str(&record.manifest);
-    }
-    launch_file(manifest.as_bytes(), &format!("{}.tsv", hash.finalize()))
-}
-
-/// Only reuse a verified publication. An unreadable cache or unresolved model falls back to Maven.
 /// Reuse only verified publications. The upstream launch planner still owns
 /// reactor order, locking, plugin selection and clean-build recovery.
 #[allow(clippy::too_many_arguments)]
@@ -360,181 +190,6 @@ fn cached_package(
         input_detail: None,
         output_detail: None,
     })
-}
-
-#[cfg(test)]
-/// Validate producer inputs before the downstream compile or classpath probe sees any artifact.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_native_test_launch(
-    root: &Path,
-    cache: (&Path, Option<PathBuf>),
-    model: &mut BuildModel,
-    modules: &[PathBuf],
-    test: bool,
-    kind: BuildKind,
-    cancel: &CancellationToken,
-    on_event: &(dyn Fn(BuildEvent) + Sync),
-) -> IdeResult<Option<PathBuf>> {
-    prepare_linked_launch_with_native(root, cache, model, modules, test, kind, cancel, on_event, &BTreeMap::new())
-}
-
-/// The caller has already incrementally compiled and sealed eligible reactors.
-/// A package cache hit remains a hit, regardless of which compiler produced it.
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_linked_launch_with_native(
-    root: &Path,
-    cache: (&Path, Option<PathBuf>),
-    model: &mut BuildModel,
-    modules: &[PathBuf],
-    test: bool,
-    kind: BuildKind,
-    cancel: &CancellationToken,
-    on_event: &(dyn Fn(BuildEvent) + Sync),
-    native: &BTreeMap<String, Vec<NativePackageInputs>>,
-) -> IdeResult<Option<PathBuf>> {
-    let Some(m) = &mut model.maven else { return Ok(None) };
-    let dirs: Vec<_> = modules.iter().map(|path| rel_str(root, path)).collect();
-    let order = producers(m, &dirs, test)?;
-    if order.is_empty() {
-        return Ok(None);
-    }
-    let outputs = maven_outputs(root);
-    let _guard = acquire_turn(
-        || outputs.try_write(),
-        cancel,
-        || on_event(BuildEvent::Progress { message: WAITING.into(), fraction: None }),
-    )?;
-    let mut records: Vec<Publication> = Vec::new();
-    let mut closure = BTreeMap::<String, BTreeSet<usize>>::new();
-    for Producer { dir, keys, upstream } in order {
-        let top = maven_reactor(m, &dir).ok_or_else(|| IdeError::invalid("Missing linked reactor"))?;
-        let mut required = BTreeSet::new();
-        for dep in upstream {
-            let ancestors = closure.get(&dep).ok_or_else(|| IdeError::internal("Missing upstream publication"))?;
-            required.extend(ancestors.iter().copied());
-        }
-        let dependencies = workspace_file(required.iter().map(|&i| &records[i]))?;
-        let scope = serde_json::to_vec(&(root, &dir, &keys)).map_err(|e| IdeError::internal(e.to_string()))?;
-        let path = cache.0.join("linked-maven").join(format!("{}.json", blake3::hash(&scope)));
-        let projects = reactor_projects(m, top);
-        let mut step = maven_build_step(
-            &top.command,
-            &["-B", "-Dstyle.color=never", maven::LOCAL_REPO_TRACKING_ARG],
-            &subdir(root, &dir),
-        );
-        step.env = top.env.clone();
-        step.args.extend(top.pom_args().into_iter().flatten().map(str::to_owned));
-        step.args.extend(top.options.iter().cloned());
-        offer_local_parents(m, top, &mut step)?;
-        // This stable path carries only direct and transitive dependency fingerprints.
-        use_manifest(&mut step, &dependencies)?;
-        step.args.extend([
-            "-pl".into(),
-            keys.join(","),
-            "-am".into(),
-            "-DskipTests".into(),
-            "-Djacoco.skip=true".into(),
-            "package".into(),
-        ]);
-        let plan = BuildPlan {
-            system: BuildSystem::Maven,
-            title: "Package linked Maven dependencies".into(),
-            steps: vec![step],
-        };
-        let publication = cached_package(
-            root,
-            &path,
-            kind,
-            cancel,
-            || match fingerprint::linked_inputs(root, &projects, &plan, cache.1.clone(), cancel) {
-                Ok(hash) => hash,
-                Err(error) => {
-                    tracing::warn!(%error, "Cannot fingerprint linked Maven inputs; rebuilding");
-                    None
-                }
-            },
-            |clean| {
-                let package = |skip_main: bool, clean: bool| -> IdeResult<String> {
-                    // Maven appends only this reactor's output. Never append to a shared input file.
-                    let tmp =
-                        tempfile::NamedTempFile::new_in(ide_core::private_temp::dir("maven-launch")?)?.into_temp_path();
-                    let mut actual = plan.clone();
-                    let args = &mut actual.steps[0].args;
-                    args.insert(0, format!("-Dopenidea.launch.record={}", tmp.display()));
-                    if skip_main {
-                        args.insert(0, "-Dmaven.main.skip=true".into());
-                    }
-                    if clean {
-                        args.insert(args.len() - 1, "clean".into());
-                    }
-                    let result = run_sharing_outputs(root, &actual, cancel, on_event)?;
-                    if let Some(failure) = launch_failure(&result) {
-                        return Err(IdeError::internal(failure));
-                    }
-                    Ok(fs::read_to_string(tmp)?)
-                };
-                if !clean
-                    && let Some(seals) = native.get(&dir)
-                    && !seals.is_empty()
-                    && projects.iter().filter(|p| p.packaging != "pom").count() == seals.len()
-                    && projects.iter().filter(|p| p.packaging != "pom").all(|p| {
-                        p.packaging == "jar"
-                            && keys.contains(&p.key())
-                            && ide_core::canonicalize(subdir(root, &p.dir))
-                                .ok()
-                                .is_some_and(|path| seals.iter().any(|seal| seal.module == path))
-                    })
-                    && seals.iter().all(|seal| seal.matches(cancel))
-                {
-                    on_event(BuildEvent::Output {
-                        text: "Packaging current native Java outputs with Maven\n".into(),
-                        stderr: false,
-                    });
-                    let packaged = package(true, false);
-                    if cancel.is_cancelled() {
-                        return Err(IdeError::cancelled());
-                    }
-                    if let Ok(manifest) = packaged
-                        && !manifest.is_empty()
-                        && seals.iter().all(|seal| seal.matches(cancel))
-                    {
-                        return Ok(manifest);
-                    }
-                    // A generator or lifecycle goal changed native inputs/outputs,
-                    // or the project rejects the skipped compiler. Build normally.
-                    on_event(BuildEvent::Output {
-                        text: "Native package outputs could not be verified; compiling with Maven\n".into(),
-                        stderr: false,
-                    });
-                    // The failed package may have left partial outputs; do not reuse them.
-                    return package(false, true);
-                }
-                package(false, clean)
-            },
-        )?;
-        required.insert(records.len());
-        closure.insert(dir, required);
-        records.push(publication);
-    }
-    let file = workspace_file(records.iter())?;
-    let dir = maven_reactor(m, &dirs[0]).unwrap().dir.clone();
-    let top = m.projects.iter_mut().find(|p| p.dir == dir).unwrap();
-    let mut step = maven_build_step(&top.command, &[], &subdir(root, &dir));
-    step.env = top.env.clone();
-    step.args = top.options.clone();
-    use_manifest(&mut step, &file)?;
-    top.options = step.args;
-    Ok(Some(file))
-}
-
-/// Preserve user extensions when adding the IDE's existing Maven workspace reader.
-fn use_manifest(step: &mut BuildStep, file: &Path) -> IdeResult<()> {
-    if !step.args.iter().any(|arg| arg.starts_with(EXTENSIONS)) {
-        step.args.extend(own_extensions(step).map(|paths| format!("{EXTENSIONS}{paths}")));
-    }
-    add_extension(step)?;
-    step.args.push(format!("-Dopenidea.launch.artifacts={}", file.display()));
-    Ok(())
 }
 
 #[cfg(test)]
@@ -894,7 +549,6 @@ mod tests {
             let dir = PathBuf::from(base);
             let root = dir.join("app");
             let repo = dir.join("repository");
-            let cache = dir.join("cache");
             let links = [dir.join("api/pom.xml").to_string_lossy().into_owned()];
             let mut m = maven::load_with_linked(&root, Some(repo.clone()), &[], &links);
             for p in &mut m.projects {
@@ -912,19 +566,18 @@ mod tests {
                 BuildEvent::Output { text, .. } => print!("{text}"),
                 _ => {}
             };
-            let publication = prepare_native_test_launch(
+            prepare_linked_launch(
                 &root,
-                (&cache, Some(repo)),
                 &mut model,
                 std::slice::from_ref(&root),
                 false,
                 BuildKind::Build,
+                &[],
                 &cancel,
                 &events,
             )
-            .unwrap()
             .unwrap();
-            assert!(fs::read_to_string(publication).unwrap().contains("example:api:1\tjar\t"));
+            assert!(uses_linked_artifacts(&model));
             let expected = fs::read_to_string(dir.join("expected.txt")).unwrap();
             {
                 let commands = steps.lock().unwrap();
@@ -939,7 +592,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         fs::create_dir_all(root.join("repository")).unwrap();
-        fs::create_dir_all(root.join("cache")).unwrap();
         for (name, dep) in [
             (
                 "app",
@@ -985,51 +637,6 @@ mod tests {
                 assert_eq!(before, after);
             }
         }
-    }
-
-    #[test]
-    fn linked_order_respects_versions_and_ignores_unrelated_modules() {
-        let tmp = tempfile::tempdir().unwrap();
-        let model = fixture(tmp.path(), "1");
-        let plan = producers(model.maven.as_ref().unwrap(), &[String::new()], false).unwrap();
-        assert!(plan[0].upstream.is_empty());
-        assert!(plan[1].upstream.contains(&plan[0].dir));
-        assert_eq!(plan.into_iter().flat_map(|p| p.keys).collect::<Vec<_>>(), ["example:core", "example:api"]);
-        let other = fixture(tmp.path(), "2");
-        assert!(producers(other.maven.as_ref().unwrap(), &[String::new()], false).unwrap().is_empty());
-    }
-
-    #[test]
-    fn linked_unpack_without_classpath_dependency() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let _ = fixture(root, "1");
-        let pom = r#"<project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
-            <artifactId>app</artifactId><version>1</version><build><plugins><plugin>
-            <artifactId>maven-dependency-plugin</artifactId><executions>
-            <execution><goals><goal>unpack</goal></goals><configuration><artifactItems>
-            <artifactItem><groupId>example</groupId><artifactId>api</artifactId>
-            <version>${project.version}</version></artifactItem></artifactItems></configuration></execution>
-            <execution><goals><goal>copy</goal></goals><configuration><artifactItems>
-            <artifactItem><groupId>example</groupId><artifactId>unrelated</artifactId>
-            <version>1</version></artifactItem></artifactItems></configuration></execution>
-            </executions></plugin></plugins></build></project>"#;
-        fs::write(root.join("app/pom.xml"), pom).unwrap();
-        let links = ["api", "core", "unrelated"].map(|p| root.join(p).join("pom.xml").to_string_lossy().into_owned());
-        let model = maven::load_with_linked(&root.join("app"), None, &[], &links);
-        assert!(model.projects.iter().find(|p| p.artifact_id == "app").unwrap().dependencies.is_empty());
-        let plan = producers(&model, &[String::new()], false).unwrap();
-        assert_eq!(plan.into_iter().flat_map(|p| p.keys).collect::<Vec<_>>(), ["example:core", "example:api"]);
-    }
-
-    #[test]
-    fn linked_cycle_is_rejected_before_starting_maven() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut m = fixture(tmp.path(), "1").maven.unwrap();
-        let mut dep = m.projects.iter().find(|p| p.artifact_id == "app").unwrap().dependencies[0].clone();
-        dep.artifact_id = "app".into();
-        m.projects.iter_mut().find(|p| p.artifact_id == "core").unwrap().dependencies.push(dep);
-        assert!(producers(&m, &[String::new()], false).is_err());
     }
 
     mod incremental;

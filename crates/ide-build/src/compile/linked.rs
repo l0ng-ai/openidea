@@ -37,7 +37,7 @@ impl<'a> Upstream<'a> {
             }
             selected.insert(module.clone(), tests);
             for p in maven_launch_projects(root, m, &module, tests) {
-                for dep in p.dependencies.iter().chain(&p.unpack_inputs) {
+                for dep in &p.dependencies {
                     if !dep.resolved() || dep.scope == "system" || (dep.scope == "test" && !tests) {
                         continue;
                     }
