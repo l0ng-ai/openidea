@@ -565,23 +565,52 @@ function pythonRaises(body: SyntaxNode, text: string): string[] {
   return [...names];
 }
 
+interface PythonDocParam {
+  name: string;
+  type: string;
+}
+
+/** The type text of a `TypeDef` annotation (`: int` or `-> str`), trimmed. */
+function pythonAnnotation(node: SyntaxNode | null, text: string): string {
+  if (!node) return "";
+  let raw = text.slice(node.from, node.to).trim();
+  if (raw.startsWith("->")) raw = raw.slice(2);
+  else if (raw.startsWith(":")) raw = raw.slice(1);
+  return raw.replace(/\s*\r?\n\s*/g, " ").trim();
+}
+
+/** A Python function's named parameters with their annotations, skipping `self` and `cls`. */
+function pythonParams(owner: SyntaxNode, text: string): PythonDocParam[] {
+  const params: PythonDocParam[] = [];
+  const list = owner.getChild("ParamList");
+  let current: PythonDocParam | null = null;
+  const flush = () => {
+    if (current && current.name !== "self" && current.name !== "cls") params.push(current);
+    current = null;
+  };
+  for (let child = list?.firstChild; child; child = child.nextSibling) {
+    if (child.name === ",") {
+      flush();
+    } else if (child.name === "Comment") {
+      continue;
+    } else if (!current) {
+      if (child.name === "VariableName") current = { name: text.slice(child.from, child.to), type: "" };
+    } else if (child.name === "TypeDef" && !current.type) {
+      current.type = pythonAnnotation(child, text);
+    }
+  }
+  flush();
+  return params;
+}
+
 /** The lines below a Python function docstring's summary. */
 export function pythonDocStub(text: string, owner: SyntaxNode, format: PythonDocFormat): string[] {
   if (format === "plain" || owner.name !== "FunctionDefinition") return [];
-  const params: string[] = [];
-  let start = true;
-  for (let param = owner.getChild("ParamList")?.firstChild; param; param = param.nextSibling) {
-    if (param.name === ",") start = true;
-    if (!start || param.name !== "VariableName") continue;
-    const name = text.slice(param.from, param.to);
-    if (name !== "self" && name !== "cls") params.push(name);
-    start = false;
-  }
+  const params = pythonParams(owner, text);
   const name = owner.getChild("VariableName");
-  const annotation = owner.getChild("TypeDef");
-  const returnType = annotation && text.slice(annotation.from + 2, annotation.to);
+  const returnType = pythonAnnotation(owner.getChild("TypeDef"), text);
   const returns =
-    !!name && text.slice(name.from, name.to) !== "__init__" && returnType?.replace(/[()\s]/g, "") !== "None";
+    !!name && text.slice(name.from, name.to) !== "__init__" && returnType.replace(/[()\s]/g, "") !== "None";
   const body = owner.getChild("Body");
   const raises = body ? pythonRaises(body, text) : [];
   switch (format) {
@@ -589,23 +618,26 @@ export function pythonDocStub(text: string, owner: SyntaxNode, format: PythonDoc
     case "epytext": {
       const [mark, raise] = format === "rest" ? [":", ":raises"] : ["@", "@raise"];
       return [
-        ...params.map((p) => `${mark}param ${p}:`),
+        ...params.flatMap((p) => [`${mark}param ${p.name}:`, ...(p.type ? [`${mark}type ${p.name}: ${p.type}`] : [])]),
         ...(returns ? [`${mark}return:`] : []),
+        ...(returns && returnType ? [`${mark}rtype: ${returnType}`] : []),
         ...raises.map((r) => `${raise} ${r}:`),
       ];
     }
     case "google": {
       const sections = [
-        params.length ? ["Args:", ...params.map((p) => `    ${p}:`)] : [],
-        returns ? ["Returns:", ""] : [],
+        params.length ? ["Args:", ...params.map((p) => `    ${p.name}${p.type ? ` (${p.type})` : ""}:`)] : [],
+        returns ? (returnType ? ["Returns:", `    ${returnType}:`] : ["Returns:", ""]) : [],
         raises.length ? ["Raises:", ...raises.map((r) => `    ${r}:`)] : [],
       ].filter((s) => s.length);
       return sectioned(sections);
     }
     case "numpy": {
       const sections = [
-        params.length ? ["Parameters", "----------", ...params] : [],
-        returns ? ["Returns", "-------", ""] : [],
+        params.length
+          ? ["Parameters", "----------", ...params.map((p) => (p.type ? `${p.name} : ${p.type}` : p.name))]
+          : [],
+        returns ? (returnType ? ["Returns", "-------", returnType] : ["Returns", "-------", ""]) : [],
         raises.length ? ["Raises", "------", ...raises] : [],
       ].filter((s) => s.length);
       return sectioned(sections);
