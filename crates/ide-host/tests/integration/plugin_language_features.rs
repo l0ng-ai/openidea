@@ -94,12 +94,8 @@ kinds = ['injections']
 languages = ['log']
 "#,
     );
-    let doc = ProviderDocument {
-        path: tmp.path().join("a.log"),
-        language: "log".into(),
-        version: 1,
-        text: "line\n".into(),
-    };
+    let doc =
+        ProviderDocument { path: tmp.path().join("a.log"), language: "log".into(), version: 1, text: "line\n".into() };
     assert!(p.provides_for(ProviderKind::Injections, "log"));
     assert!(!p.provides_for(ProviderKind::Colors, "log"));
     assert!(!p.provides_for(ProviderKind::GutterActions, "log"));
