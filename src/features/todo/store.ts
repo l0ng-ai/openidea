@@ -44,13 +44,7 @@ function sameTodoItems(a: readonly TodoItem[], b: readonly TodoItem[]): boolean 
     a.length === b.length &&
     a.every((x, i) => {
       const y = b[i]!;
-      return (
-        x.path === y.path &&
-        x.line === y.line &&
-        x.col === y.col &&
-        x.keyword === y.keyword &&
-        x.text === y.text
-      );
+      return x.path === y.path && x.line === y.line && x.col === y.col && x.keyword === y.keyword && x.text === y.text;
     })
   );
 }
