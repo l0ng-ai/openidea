@@ -640,8 +640,7 @@ pub async fn dependency_versions(
                 };
                 let source = PypiSource { private_index: &private_index };
                 let mut out = Vec::new();
-                for requirement in manifest.requirements {
-                    let dependency = requirement.dependency;
+                for python::PythonRequirement { dependency, specifier, .. } in manifest.requirements {
                     if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
                         continue;
                     }
@@ -652,7 +651,10 @@ pub async fn dependency_versions(
                         return Err(IdeError::cancelled());
                     }
                     let versions = cache.versions(&source, &dependency.package, &cancel)?;
-                    let update = python::update(&dependency.requirement, &versions);
+                    let update = match specifier.as_deref() {
+                        Some(specifier) => python::update_specifier(specifier, &versions),
+                        None => python::update(&dependency.requirement, &versions),
+                    };
                     out.push(DependencyVersions { dependency, versions, update });
                 }
                 return Ok(out);
@@ -729,8 +731,8 @@ pub async fn dependency_versions(
     result
 }
 
-/// The requirements of a `requirements*.txt` / `pyproject.toml` the project's interpreter
-/// doesn't satisfy; `None` for other files, or with no local interpreter to ask.
+/// The requirements of a `requirements*.txt`, `pyproject.toml` or `Pipfile` the project's
+/// interpreter doesn't satisfy; `None` for other files, or with no local interpreter to ask.
 #[command(trust = trusted)]
 pub async fn python_requirements(
     host: &Host,
@@ -942,6 +944,7 @@ mod tests {
                 "requests" => vec!["3.0.0".into(), "2.32.3".into()],
                 "django" => vec!["5.1.0".into(), "4.2.10".into(), "4.2.0".into()],
                 "typing-extensions" => vec!["4.12.2".into()],
+                "pytest" => vec!["8.3.0".into()],
                 _ => vec![],
             })
         }
@@ -1182,6 +1185,55 @@ localRepository = "{}"
             .unwrap();
         assert_eq!(at_cursor.len(), 1);
         assert_eq!(at_cursor[0].dependency.package, "typing_extensions");
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pipfile_inspects_packages_and_completes_the_specifier() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "[[source]]\nurl = \"https://pypi.org/simple\"\nname = \"pypi\"\n\n\
+            [packages]\nrequests = \">=2.31\"\nDjango = {version = \">=4.2,<5\", extras = [\"argon2\"]}\n\
+            [dev-packages]\npytest = \"*\"\n";
+        let path = root.join("Pipfile");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        for package in ["requests", "django", "pytest"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(490)).await.unwrap();
+        assert_eq!(all.len(), 3);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let span = |from: u32, to: u32| String::from_utf16(&units[from as usize..to as usize]).unwrap();
+        let requests = &all[0];
+        assert_eq!(requests.dependency.package, "requests");
+        assert_eq!(requests.dependency.requirement, "requests>=2.31");
+        assert_eq!(span(requests.dependency.from, requests.dependency.to), ">=2.31");
+        assert_eq!(requests.versions, ["3.0.0", "2.32.3"]);
+        assert_eq!(requests.update.as_ref().unwrap().latest, "3.0.0");
+        assert_eq!(requests.update.as_ref().unwrap().replacement, ">=3.0.0");
+        let django = &all[1];
+        assert_eq!(django.dependency.package, "Django");
+        assert_eq!(django.dependency.requirement, "Django[argon2]>=4.2,<5");
+        assert_eq!(span(django.dependency.from, django.dependency.to), ">=4.2,<5");
+        assert_eq!(django.update.as_ref().unwrap().latest, "4.2.10");
+        assert_eq!(django.update.as_ref().unwrap().replacement, ">=4.2.10,<5");
+        let pytest = &all[2];
+        assert_eq!(pytest.dependency.package, "pytest");
+        assert_eq!(pytest.dependency.requirement, "pytest");
+        assert_eq!(span(pytest.dependency.from, pytest.dependency.to), "*");
+        assert_eq!(pytest.versions, ["8.3.0"]);
+        assert!(pytest.update.is_none());
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(django.dependency.from + 3), RequestId(491))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "Django");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(492)).await.unwrap().is_empty());
         host.close_project("main");
     }
 

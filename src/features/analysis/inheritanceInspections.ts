@@ -626,6 +626,15 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
       const mine = ++sequence;
       const text = view.state.doc;
       try {
+        const facts = await pythonFactsOf(ctx.doc, text);
+        if (disposed || mine !== sequence || view.state.doc !== text) return;
+        // Every rule is about a class: no class, nothing to fetch the outline or graph for.
+        if (!facts.classes.length) {
+          latestFacts.delete(view);
+          relatedPaths = new Set();
+          setFileDiagnostics(ctx.path, SOURCE, []);
+          return;
+        }
         let outline = activeOutlines.get(text);
         if (!outline) {
           const fetched = await lspRequest(() => commands.docOutline(ctx.doc));
@@ -633,14 +642,15 @@ export function pythonInheritanceExtension(ctx: EditorDocContext): Extension {
           outline = fetched;
         }
         if (disposed || mine !== sequence || view.state.doc !== text) return;
-        // Every rule is about a class: no class, nothing to fetch the graph for.
+        // The outline can lag behind the parser while a server settles: stay silent when it
+        // still has no class, as before.
         if (!hasClass(outline)) {
           latestFacts.delete(view);
           relatedPaths = new Set();
           setFileDiagnostics(ctx.path, SOURCE, []);
           return;
         }
-        const [facts, project] = await Promise.all([pythonFactsOf(ctx.doc, text), projectPythonIndex()]);
+        const project = await projectPythonIndex();
         const reads = new Set<string>();
         const found = await inheritanceDiagnostics({
           path: ctx.path,
