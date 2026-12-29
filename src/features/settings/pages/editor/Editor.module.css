@@ -268,7 +268,8 @@
 }
 /* A software keyboard can leave less room than the two panel minima combined. */
 :global(:root[data-form-factor="phone"][data-keyboard]) {
-  .fontSplit:not(:has(.previewArea:focus)) > :not(:first-child),
+  .fontSplit:not(:has(.previewArea:focus)) > [data-panel]:last-child,
+  .fontSplit:not(:has(.previewArea:focus)) > [role="separator"],
   .schemeSplit > :not(:first-child) {
     /* The split library sets display on each panel inline. */
     display: none !important;

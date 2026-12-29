@@ -455,7 +455,10 @@
     justify-content: center;
   }
 }
-:global(:root[data-form-factor="phone"][data-keyboard]) .liveSplit:has(.liveEditor:focus-within) > :not(:last-child) {
+:global(:root[data-form-factor="phone"][data-keyboard])
+  .liveSplit:has(.liveEditor:focus-within)
+  > [data-panel]:first-child,
+:global(:root[data-form-factor="phone"][data-keyboard]) .liveSplit:has(.liveEditor:focus-within) > [role="separator"] {
   display: none !important;
 }
 .liveList .groupHeader {
