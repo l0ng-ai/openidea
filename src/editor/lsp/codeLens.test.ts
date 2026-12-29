@@ -707,6 +707,92 @@ describe("background usage counts", () => {
   });
 });
 
+describe("usages lens delay after an edit", () => {
+  async function startPass() {
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+  }
+
+  async function finishPass(pending: ReturnType<typeof deferred<ReturnType<typeof refs>>>, ms: number) {
+    await startPass();
+    await vi.advanceTimersByTimeAsync(ms);
+    pending.resolve(refs(2));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("waits for the last pass duration before recounting after an edit", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 4000);
+    expect(titles(view)).toEqual(["2 usages"]);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    expect(titles(view)).toEqual(["2 usages"]);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("keeps the 900 ms delay after a fast pass", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 50);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await vi.advanceTimersByTimeAsync(899);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("does not delay the next pass after an edit by more than 10 s", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 12_000);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("uses a cancelled pass's elapsed time so the next delay only grows", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await startPass();
+    await vi.advanceTimersByTimeAsync(4000);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    expect(ipc.cancelRequest).toHaveBeenCalledWith(ipc.lspReferences.mock.calls[0]![0]);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    first.resolve(refs(99));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+
+  it("still recounts 900 ms after another document is edited", async () => {
+    const first = deferred<ReturnType<typeof refs>>();
+    ipc.lspReferences.mockReturnValueOnce(first.promise).mockResolvedValue(refs(5));
+    const view = editor();
+    await finishPass(first, 4000);
+    _emitEditorEvent({ type: "docChanged", doc: 9, path: "/p/b.rs", baseVersion: 1, version: 2, changes: [] });
+    await vi.advanceTimersByTimeAsync(900);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ipc.lspReferences).toHaveBeenCalledTimes(2);
+    expect(titles(view)).toEqual(["5 usages"]);
+  });
+});
+
 describe("recounting when the project's documents change", () => {
   it("recounts when another document is edited (the call sites)", async () => {
     const view = editor();

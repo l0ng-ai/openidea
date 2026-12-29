@@ -39,7 +39,7 @@ import {
   type SymbolKind,
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { debounce, docOf, isUnavailable, lspDoc, lspRequest } from "./lsp";
+import { docOf, isUnavailable, lspDoc, lspRequest } from "./lsp";
 import { dedupeLocations } from "./navigation";
 import { overriddenMethods, overriddenReferences, type OutlineCache } from "./overriddenReferences";
 import { posToOffset } from "./positions";
@@ -66,6 +66,9 @@ const LENS_KINDS = new Set<SymbolKind>([
 
 const MAX_PER_PASS = 40;
 const CONCURRENCY = 4;
+/** Debounce before a usages pass. Fast servers keep this; a slow last pass waits longer after an edit. */
+const PASS_DELAY_MS = 900;
+const MAX_EDIT_PASS_DELAY_MS = 10_000;
 /** The Dart analyzer is a single isolate; overlapping references stall completion. */
 const DART_CONCURRENCY = 1;
 /** Lines above/below the viewport that are counted too, so scrolling feels instant. */
@@ -319,9 +322,14 @@ function openUsages(view: EditorView, offset: number) {
 }
 
 class UsagesLensPlugin {
-  private schedule = debounce(() => void this.run(), 900);
+  private timer: ReturnType<typeof setTimeout> | undefined;
   /** `${line}:${col}:${name}` → count, valid for `cacheDoc`. */
   private cache = new Map<string, number>();
+  /** Duration of the last pass in this editor; a cancelled pass contributes its elapsed time. */
+  private lastPassMs = 0;
+  private passStartedAt: number | null = null;
+  /** The next pass was scheduled by an edit in this editor, so it may wait longer than `PASS_DELAY_MS`. */
+  private afterEdit = false;
   private cacheDoc: Text | null = null;
   private outline: { doc: Text; items: OutlineItem[]; targets: LensTarget[] } | null = null;
   private generation = 0;
@@ -412,7 +420,7 @@ class UsagesLensPlugin {
   update(u: ViewUpdate) {
     // A re-shown tab ran nothing while hidden, and its counts may have been
     // invalidated meanwhile; when they are cached the pass only redraws.
-    if (u.docChanged) this.refresh();
+    if (u.docChanged) this.refresh(true);
     else if (u.viewportChanged || shownAgain(u)) {
       // Scrolling and layout changes don't invalidate references. Keep the current
       // batch's counts and look at the latest viewport once they come back.
@@ -424,16 +432,31 @@ class UsagesLensPlugin {
   private cancel() {
     this.generation++;
     this.viewportChanged = false;
+    if (this.passStartedAt !== null) {
+      this.lastPassMs = Math.max(this.lastPassMs, Date.now() - this.passStartedAt);
+      this.passStartedAt = null;
+    }
     for (const id of this.pending) void commands.cancelRequest(id).catch(() => {});
     this.pending.clear();
   }
 
-  private refresh() {
+  private refresh(afterEdit = false) {
+    this.afterEdit = afterEdit;
     this.cancel();
     this.schedule();
   }
 
+  private passDelay() {
+    return this.afterEdit ? Math.min(MAX_EDIT_PASS_DELAY_MS, Math.max(PASS_DELAY_MS, this.lastPassMs)) : PASS_DELAY_MS;
+  }
+
+  private schedule() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.run(), this.passDelay());
+  }
+
   private async run() {
+    this.afterEdit = false;
     const view = this.view;
     this.skipped = !view.dom.isConnected;
     if (this.skipped) return;
@@ -474,6 +497,7 @@ class UsagesLensPlugin {
       this.retries = new Map();
       this.cacheDoc = text;
     }
+    this.passStartedAt = Date.now();
     this.activeGeneration = gen;
     try {
       if (this.outline?.doc !== text) {
@@ -647,6 +671,10 @@ class UsagesLensPlugin {
           view.dispatch({ effects: setLenses.of(shown.filter((l) => !l.placeholder)) });
       }
     } finally {
+      if (this.passStartedAt !== null && this.activeGeneration === gen) {
+        this.lastPassMs = Date.now() - this.passStartedAt;
+        this.passStartedAt = null;
+      }
       if (this.activeGeneration === gen) {
         this.activeGeneration = null;
         if (this.viewportChanged && wanted() && !this.closed) {
@@ -659,7 +687,7 @@ class UsagesLensPlugin {
 
   destroy() {
     this.closed = true;
-    this.schedule.cancel();
+    clearTimeout(this.timer);
     this.unsubscribe();
     this.offReady();
     this.offSettled();
