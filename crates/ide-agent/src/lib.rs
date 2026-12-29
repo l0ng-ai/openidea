@@ -3153,7 +3153,7 @@ impl AgentManager {
         };
         let listed = tokio::time::timeout(SESSION_LIST_TIMEOUT, list_sessions(&peer, &spec.id, roots)).await;
         peer.kill();
-        match listed {
+        let mut sessions = match listed {
             Ok(Ok(Some(sessions))) => sessions,
             Ok(Ok(None)) => {
                 self.shared.no_session_list.lock().insert(spec.id.clone());
@@ -3168,7 +3168,22 @@ impl AgentManager {
                 self.shared.failed_session_list.lock().insert(spec.id.clone());
                 Vec::new()
             }
+        };
+        // `session/list` returns OpenCode's subagent sessions flat and without a parent; the
+        // database has it. A failure here (no database, locked file) leaves the list flat.
+        if spec.base_id() == "opencode"
+            && let Some(db) = external::opencode_db_path()
+        {
+            let parents = external::opencode_parents(&db).await;
+            if !parents.is_empty() {
+                for session in &mut sessions {
+                    if let Some(parent) = parents.get(&session.session_id) {
+                        session.parent_session_id = Some(parent.clone());
+                    }
+                }
+            }
         }
+        sessions
     }
 
     /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
@@ -16207,6 +16222,9 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         .unwrap_or(0.0);
     let created_ms =
         session.get("timeCreated").and_then(Value::as_str).and_then(|t| automation::parse_iso_timestamp_ms(t).ok());
+    // Agents that name the parent (the day the protocol carries it) need no database.
+    let parent_session_id =
+        session.get("parentSessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
     Some(ExternalSession {
         provider: provider.to_owned(),
         session_id: session_id.to_owned(),
@@ -16216,6 +16234,7 @@ fn listed_session(provider: &str, root: Option<&Path>, session: &Value) -> Optio
         created_ms,
         in_use: false,
         forkable: false,
+        parent_session_id,
         worktree: None,
     })
 }

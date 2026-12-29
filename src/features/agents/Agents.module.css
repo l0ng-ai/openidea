@@ -435,6 +435,44 @@
   min-width: 0;
   width: 100%;
 }
+/* The caret of a parent row that started subagent sessions; the space is kept when it has none. */
+.chooserToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--fg-muted);
+}
+.chooserToggle:hover:enabled {
+  background: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 6%, transparent));
+  color: var(--fg-strong);
+}
+.chooserToggle:disabled {
+  cursor: default;
+}
+/* A subagent's session under its parent: indented past the caret, behind a guide line. */
+.chooserChild {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  width: 100%;
+  padding-left: calc(var(--space-4) + var(--space-1));
+  margin-left: var(--space-1);
+  border-left: 1px solid var(--border-weak);
+  color: var(--fg-muted);
+}
+.chooserChildIcon {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
+}
 .chooserFooter {
   display: flex;
   align-items: center;

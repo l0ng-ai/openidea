@@ -17521,5 +17521,6 @@
   "'long' literal ending with 'l' instead of 'L'": "'long' 字面量以 'l' 而非 'L' 结尾",
   "'long' literal {0} ends with lowercase 'l'": "'long' 字面量 {0} 以小写 'l' 结尾",
   "Replace 'l' with 'L'": "将 'l' 替换为 'L'",
-  "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.": "报告以小写 'l' 结尾的 'long' 字面量，例如 '100l'，因为该字母很容易被看成数字一。Alt+Enter 提供“将 'l' 替换为 'L'”，把它写成 '100L'。此检查只读取语法树。"
+  "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.": "报告以小写 'l' 结尾的 'long' 字面量，例如 '100l'，因为该字母很容易被看成数字一。Alt+Enter 提供“将 'l' 替换为 'L'”，把它写成 '100L'。此检查只读取语法树。",
+  "Show subagents": "显示子智能体"
 }
