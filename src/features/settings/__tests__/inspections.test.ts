@@ -190,6 +190,7 @@ describe("inspections tree", () => {
       "builtin:python-decorator-outside-class",
       "builtin:python-default-argument",
       "builtin:python-division-by-zero",
+      "builtin:python-duplicate-dict-keys",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",

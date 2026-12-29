@@ -518,6 +518,10 @@ export const PYTHON_DEFAULT_ARGUMENT_INSPECTION = "builtin:python-default-argume
 export const PYTHON_DIVISION_BY_ZERO_PRODUCER = "python-division-by-zero";
 export const PYTHON_DIVISION_BY_ZERO_INSPECTION = "builtin:python-division-by-zero";
 
+/** PyCharm's "Dictionary contains duplicate keys" inspection (`features/analysis/pythonDuplicateDictKeys.ts`). */
+export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
+export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -1355,6 +1359,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a division, floor division, remainder or corresponding augmented assignment whose divisor is a syntactically known zero and whose dividend is a syntactically known built-in number: a numeric literal, a unary or parenthesized numeric literal, or a same-scope name assigned a numeric literal or annotated int, float or complex. Zero divisors include zero literals in any numeric format, False, unary + or - and parenthesized zeros, and same-scope names assigned a zero literal; complex dividends are reported only for '/'. Names assigned conditionally, names rebound via global or nonlocal, outer-scope names, attributes and call results are left alone, and '%' is skipped when the dividend is a string, bytes or bytearray literal or a same-scope name assigned or annotated as one. The check reads only the syntax tree. This is a syntax-only check with no quick fix and no constant folding: PyCharm's type evaluation of the dividend and its checks for divmod, operator functions and Fraction are not available. '# noinspection PyDivisionByZero' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_DUPLICATE_DICT_KEYS_INSPECTION,
+    suppressId: "PyDictDuplicateKeys",
+    producer: PYTHON_DUPLICATE_DICT_KEYS_PRODUCER,
+    name: "Dictionary contains duplicate keys",
+    group: "Python",
+    description:
+      "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
     defaultLevel: "warning",
   },
   {

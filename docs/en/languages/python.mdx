@@ -340,6 +340,21 @@ Names assigned conditionally or in another block, names declared `global` or `no
 
 The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDivisionByZero` suppresses it. It does not constant-fold expressions, and unlike PyCharm it does not use type inference for the dividend or check calls such as `divmod(x, 0)`, `operator.floordiv` or `Fraction(x, 0)`.
 
+### Duplicate dictionary keys
+
+A dictionary literal or `dict(…)` call that lists the same statically known key more than once is reported as a warning **Dictionary contains duplicate keys `a`** on each occurrence of the key. Both forms are checked: a dictionary display such as `{'a': 1, 'a': 2}`, and `dict` calls with keyword arguments such as `dict(a=1, a=2)` or with a single list or tuple literal of two-element tuples such as `dict([('a', 1), ('a', 2)])` or `dict((('a', 1), ('a', 2)))`. A `dict` call is checked only when the file does not bind or import the name `dict` anywhere.
+
+Keys are compared by value where the syntax allows it:
+
+- string literals are decoded, so `'a'`, `"a"` and `'''a'''` are the same key, as are `"\x61"`, `"\u0061"` and `"a"`; prefixes are handled, raw strings keep their backslashes (`r"\n"` is not `"\n"`), plain f-strings without replacement fields count as strings, and bytes literals (`b"a"`, `rb"a"`) are kept in a separate namespace from strings so `b"a"` and `"a"` are not reported as duplicates;
+- numeric literals are normalised to their value, including unary `+` and `-` and complex literals, so `1`, `1.0`, `1e0`, `0x1`, `+1` and `1+0j` are the same key, as are `0`, `-0`, `0.0` and `0j`, while `1j` is only `1j`; integers are compared exactly and floats as IEEE doubles;
+- `True`, `False` and `None` are compared as written and are not equated with `1` and `0`;
+- plain variable names and dotted attribute chains such as `x` and `a.b` are compared by their source text, so `{x: 1, x: 2}` and `{a.b: 1, a.b: 2}` are reported, while a name and a string with the same text are different keys.
+
+Calls, subscripts, tuples, lists, dictionaries, sets, comprehensions, unpacking (`**d`), parenthesized keys and f-strings with replacement fields are dynamic and skipped, as is any literal whose escapes cannot be decoded reliably (for example `\N{…}` names). In a `dict(…)` call only keyword arguments and the elements of a single list or tuple literal that are two-element tuples are checked; other arguments are skipped.
+
+With the caret on a reported key in a dictionary literal, `⌥⏎` / `Alt+Enter` offers **Remove this key**, which removes the entry (`key: value`) and its separator comma — the following comma when there is one, otherwise the preceding one — keeping the remaining entries intact. No fix is offered for `dict(…)` calls, for an entry containing comments, or for an entry spanning lines. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDictDuplicateKeys` suppresses it. Unlike PyCharm, it does not conflate bytes and string keys, and it cannot resolve references or evaluate dynamic key expressions.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

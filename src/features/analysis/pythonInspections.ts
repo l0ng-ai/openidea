@@ -8,6 +8,7 @@ import { pythonDecoratorOutsideClassInspection } from "./pythonDecoratorOutsideC
 import { pythonDefaultArgumentInspection } from "./pythonDefaultArgument";
 import { pythonDictCreationInspection } from "./pythonDictCreation";
 import { pythonDivisionByZeroInspection } from "./pythonDivisionByZero";
+import { pythonDuplicateDictKeysInspection } from "./pythonDuplicateDictKeys";
 import { pythonIncorrectDocstringInspection } from "./pythonIncorrectDocstring";
 import { pythonListCreationInspection } from "./pythonListCreation";
 import { pythonLoopTargetInspection } from "./pythonLoopTargetInspection";
@@ -40,6 +41,7 @@ const syntaxInspections = [
   pythonDecoratorOutsideClassInspection,
   pythonDefaultArgumentInspection,
   pythonDivisionByZeroInspection,
+  pythonDuplicateDictKeysInspection,
 ];
 
 export function activate(): () => void {
