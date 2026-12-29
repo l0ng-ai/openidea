@@ -55,16 +55,60 @@
   text-decoration-color: currentColor;
 }
 
-.input {
+.inputWrap {
+  position: relative;
   flex: none;
-  resize: none;
+  background: var(--bg-editor);
+}
+
+.input,
+.inputLayer {
+  box-sizing: border-box;
+  margin: 0;
   border: 0;
   border-top: 1px solid var(--border);
   padding: var(--space-1) var(--space-2);
-  background: var(--bg-editor);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.input {
+  position: relative;
+  display: block;
+  width: 100%;
+  resize: none;
+  background: transparent;
   color: var(--fg-editor);
   /* Like the Debug Console's prompt: the caret shows focus; a ring would be cut by the window's rounded corner. */
   outline: none;
+}
+
+/* The input's own glyphs are transparent so the highlight layer below paints them; without
+   this the selection would be an empty highlight. */
+.inputHighlighted {
+  color: transparent;
+  caret-color: var(--fg-editor);
+}
+.inputHighlighted::selection {
+  background: var(--bg-editor-selection);
+  color: var(--fg-editor);
+}
+
+/* The highlight layer under the textarea: the same box, font and wrapping so lines align. */
+.inputLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--fg-editor);
+}
+/* A trailing newline alone takes no line box; this keeps a final empty line as tall as the textarea's. */
+.inputLayer::after {
+  content: "\200B";
+  white-space: pre-wrap;
 }
 
 /* Completion above the input: menu metrics, scrolling past 12 rows. */
