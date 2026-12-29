@@ -8,6 +8,7 @@ import { dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { editorService } from "@/workbench/contributions";
+import { flaskEnv } from "./flaskApp";
 import {
   completeRequest,
   fileRequest,
@@ -177,8 +178,8 @@ function onMessage(message: ConsoleMessage) {
     return;
   }
   if ("ready" in message) {
-    const { version, ipython, django } = message.ready;
-    const extras = [ipython, django && `Django ${django}`].filter(Boolean).join(", ");
+    const { version, ipython, django, flask } = message.ready;
+    const extras = [ipython, django && `Django ${django}`, flask && `Flask ${flask}`].filter(Boolean).join(", ");
     useConsole.setState({ header: extras ? `Python ${version} (${extras})` : `Python ${version}`, status: "idle" });
   } else {
     useConsole.setState({ variables: message.done.variables, status: "idle" });
@@ -257,7 +258,7 @@ export async function startConsole() {
       }
       // "system" chunks echo the command line, which is the driver's source here.
     };
-    const env = await djangoEnv(active);
+    const env = { ...(await djangoEnv(active)), ...(await flaskEnv(root)) };
     const driver = await loadDriver();
     if (mine !== generation) return;
     const info = await call(commands.runStart(config(python, root, env, driver), channel, null));

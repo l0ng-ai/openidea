@@ -101,12 +101,14 @@ async fn debug_start_with_password(
         let plots = super::plots::prepare(host, &project).await;
         // The debuggee inherits the IDE's environment as a run started in its folder does.
         let dir = config.cwd.as_deref().map(|c| c.to_path_buf()).unwrap_or_else(|| project.root.clone());
-        super::python::prepare_debug(
-            &mut config,
-            &paths,
-            plots.as_ref().map(|p| (p, dir.as_path())),
-            conda.as_deref(),
-        )?;
+        // A conda environment's `activate.d` scripts run here.
+        config = host
+            .blocking(move || {
+                let plots = plots.as_ref().map(|p| (p, dir.as_path()));
+                super::python::prepare_debug(&mut config, &paths, plots, conda.as_deref())?;
+                Ok(config)
+            })
+            .await?;
     }
     let label = window;
     let mut window_sink = host.window_sink(label);

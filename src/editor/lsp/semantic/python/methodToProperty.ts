@@ -8,7 +8,7 @@
  * The whole conversion is refused when usages cannot be searched completely or any
  * usage is not a zero-argument member call.
  */
-import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
+import { language } from "@codemirror/language";
 import { Text, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -29,6 +29,7 @@ import { showHint } from "../../hint";
 import { docOf, lspRequest } from "../../lsp";
 import { comparePos, offsetToPos } from "../../positions";
 import { classMembers, enclosingClass } from "./members";
+import { pythonSyntax } from "./syntax";
 
 const RECEIVERS = new Set(["self", "cls"]);
 const PYTHON_FILE = /\.(?:py|pyi|pyw)$/i;
@@ -76,7 +77,7 @@ function eligibleMethod(view: EditorView): EligibleMethod | null {
 }
 
 function methodPlan(state: EditorState, pos: number): MethodPlan | null {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   if (tree.length < state.doc.length) return null;
   const fn = methodNodeAt(tree, state.doc, pos);
   if (!fn) return null;

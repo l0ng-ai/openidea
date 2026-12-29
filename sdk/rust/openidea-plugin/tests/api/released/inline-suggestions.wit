@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 /// Optional export (API 1.26, world `plugin-inline-suggestions`): ghost text
 /// with several variants, cycled with Show Next/Previous Inline Proposal. A
