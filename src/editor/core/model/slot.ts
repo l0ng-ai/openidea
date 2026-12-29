@@ -68,6 +68,8 @@ import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
 
 export interface SlotHost {
+  /** The selected tab changes before React detaches the previous view. */
+  readonly activeSlot?: EditorSlot | null;
   locateTab?(tabId: string): { tab: { input: { path?: string } } } | null;
   onFocus(slot: EditorSlot): void;
   onBlur(slot: EditorSlot): void;
@@ -108,6 +110,7 @@ const rewritesIndents = (tr: Transaction) =>
 /** Hidden views kept for showing again, least recently hidden first. */
 const KEPT_VIEWS = 8;
 const keptSlots: EditorSlot[] = [];
+let trimScheduled = false;
 
 /**
  * Holds the visible tabs' tooltip layers. A layer added to `document.body` itself on every
@@ -129,7 +132,8 @@ export function releaseKeptViews(): number {
 }
 
 export class EditorSlot {
-  private stored: EditorState;
+  /** The view owns the state until it is destroyed. Never pin its earlier snapshot too. */
+  private stored: EditorState | null;
   private historyTarget: WorkspaceHistoryTarget;
   private detachHistory: () => void;
   /** The view while the tab is visible. */
@@ -267,7 +271,7 @@ export class EditorSlot {
   }
 
   get state(): EditorState {
-    return this.live?.state ?? this.stored;
+    return this.live?.state ?? this.stored!;
   }
 
   currentState(): EditorState {
@@ -365,7 +369,6 @@ export class EditorSlot {
     const kept = this.kept;
     let view: EditorView;
     if (kept) {
-      this.kept = null;
       keptSlots.splice(keptSlots.indexOf(this), 1);
       parent.appendChild(kept.dom);
       // Detached, it lost its scroll offset. A zero offset needs no restore: writing scrollTop
@@ -373,16 +376,18 @@ export class EditorSlot {
       if (this.scrollPos.top) kept.scrollDOM.scrollTop = this.scrollPos.top;
       if (this.scrollPos.left) kept.scrollDOM.scrollLeft = this.scrollPos.left;
       view = this.view = kept;
+      this.kept = null;
       this.syncContributions();
       // Plugins that skipped work while it was hidden catch up.
       view.dispatch({ effects: this.scroll ? [this.scroll, viewShown.of(null)] : viewShown.of(null) });
     } else {
       this.syncContributions();
       view = this.view = new EditorView({
-        state: this.stored,
+        state: this.state,
         parent,
         dispatchTransactions: (trs, v) => this.onTransactions(trs, v),
       });
+      this.stored = null;
       if (this.scroll) view.dispatch({ effects: this.scroll });
     }
     this.scroll = null;
@@ -444,14 +449,29 @@ export class EditorSlot {
     this.restoreTransient(view);
     if (this.handle) _removeEditor(this.handle);
     this.handle = null;
+    this.kept = view;
     this.view = null;
     this.zoomVersion = fontZoomVersion();
-    this.kept = view;
     if (!keep) return this.release();
     view.dom.remove();
     this.tooltipLayer?.remove();
     keptSlots.push(this);
-    if (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
+    if (keptSlots.length <= KEPT_VIEWS) return;
+    // React detaches the outgoing editor before mounting the selected one in the same commit.
+    // It can also remount the same editor. Allow one transient slot until that mount finishes.
+    if (keptSlots.length === KEPT_VIEWS + 1 && this.host.activeSlot?.kept) {
+      if (!trimScheduled) {
+        trimScheduled = true;
+        queueMicrotask(() => {
+          trimScheduled = false;
+          EditorSlot.trimKeptViews();
+        });
+      }
+    } else EditorSlot.trimKeptViews();
+  }
+
+  private static trimKeptViews() {
+    while (keptSlots.length > KEPT_VIEWS) keptSlots.shift()!.release();
   }
 
   /** Destroys every hidden tab's detached view while preserving its EditorState. */
@@ -466,12 +486,12 @@ export class EditorSlot {
     const view = this.kept;
     if (!view) return;
     this.restoreTransient(view);
+    this.stored = view.state;
     this.kept = null;
     const i = keptSlots.indexOf(this);
     if (i >= 0) keptSlots.splice(i, 1);
     this.savedTopLine = topLineAt(view, this.scrollPos.top);
     this.scroll = scrollSnapshotAt(view, this.scrollPos);
-    this.stored = view.state;
     view.destroy();
     this.tooltipLayer?.remove();
   }
@@ -549,11 +569,11 @@ export class EditorSlot {
       this.live.dispatch(spec);
       return;
     }
-    const tr = "startState" in spec ? spec : this.stored.update(spec);
+    const tr = "startState" in spec ? spec : this.state.update(spec);
     this.stored = tr.state;
     if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr), isRemote(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
-    followLinkedSaveCleanup([tr], { state: this.stored, dispatch: (next) => this.dispatchLocal(next) });
+    followLinkedSaveCleanup([tr], { state: this.state, dispatch: (next) => this.dispatchLocal(next) });
   }
 
   /** Removes a composition's temporary preedit before the view is detached or discarded. */
@@ -576,14 +596,14 @@ export class EditorSlot {
     const viewChanges = this.transient.external(changes);
     const spec: TransactionSpec = { changes: viewChanges, annotations };
     if (this.live) this.live.dispatch(spec);
-    else this.stored = this.stored.update(spec).state;
+    else this.stored = this.state.update(spec).state;
   }
 
   /** Applies effects (reconfiguration) to the view or the stored state. */
   reconfigure(effects: StateEffect<unknown>[]) {
     if (!effects.length) return;
     if (this.live) this.live.dispatch({ effects });
-    else this.stored = this.stored.update({ effects }).state;
+    else this.stored = this.state.update({ effects }).state;
     if (this.handle) this.handle.ctx = this.model.ctx();
   }
 
@@ -667,7 +687,7 @@ export class EditorSlot {
   /** Updates the state of a hidden tab (its kept view, if any). */
   private dispatchState(spec: TransactionSpec) {
     if (this.kept) this.kept.dispatch(spec);
-    else this.stored = this.stored.update(spec).state;
+    else this.stored = this.state.update(spec).state;
   }
 
   caret(): { line: number; col: number; offset: number } {
