@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
-import { useContributions } from "@/workbench/contributions";
+import { getFileDecoration, useContributions, useProjectViewRoots } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import type { DataSource } from "@/platform/ipc";
 
@@ -21,6 +21,7 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 
 import { activate } from "./index";
+import { DB_CONSOLES_ROOT } from "./sqlLanguage";
 import { DB_TOOL_WINDOW, useDatabase } from "./store";
 
 const stripe = () => useContributions.getState().toolWindows.get(DB_TOOL_WINDOW)?.stripe;
@@ -48,14 +49,21 @@ describe("Database tool window", () => {
 
   it("asks for the sources quietly when a project opens, before the window loads them", async () => {
     dispose = activate();
-    mocks.sources.mockResolvedValueOnce([{ id: "pg" }]);
+    mocks.sources.mockResolvedValueOnce([{ id: "pg", name: "Orders", driver: "postgres" }]);
     useProject.setState({ project: { root: "/app" } as never });
     await waitFor(() => expect(stripe()).toBeUndefined());
+    await waitFor(() => {
+      const root = useProjectViewRoots.getState().roots.get(DB_CONSOLES_ROOT);
+      expect(root?.includeNames).toEqual(["pg"]);
+      expect(root?.includePrefixes).toEqual(["pg."]);
+    });
+    expect(getFileDecoration("/data/consoles/db/pg")).toMatchObject({ label: "Orders", icon: "db-postgres" });
 
     mocks.sources.mockRejectedValueOnce(new Error("no backend"));
     useProject.setState({ project: { root: "/other" } as never });
     await waitFor(() => expect(mocks.sources).toHaveBeenCalledTimes(2));
     expect(stripe()).toBe("onUse");
     expect(useDatabase.getState().loaded).toBe(false);
+    expect(useProjectViewRoots.getState().roots.get(DB_CONSOLES_ROOT)?.includeNames).toEqual([]);
   });
 });

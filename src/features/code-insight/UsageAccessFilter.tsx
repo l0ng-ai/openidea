@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { create } from "zustand";
 import clsx from "clsx";
 import { useTx } from "@/platform/i18n";
@@ -121,8 +122,8 @@ export const hasImportStatements = (items: readonly Usage[]) => items.some(isImp
 export function UsageAccessFilter({ items, vertical }: { items: readonly Usage[]; vertical?: boolean }) {
   const tx = useTx();
   const options = useUsageAccessOptions();
-  const access = supportsUsageAccess(items);
-  const imports = hasImportStatements(items);
+  const access = useMemo(() => supportsUsageAccess(items), [items]);
+  const imports = useMemo(() => hasImportStatements(items), [items]);
   if (!access && !imports) return null;
   return (
     <div
