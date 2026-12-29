@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
+  <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
 </p>
 
 <p align="center">
@@ -81,6 +81,7 @@ WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 ## 社区
 
 - [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
+- [@l0ng_ai](https://x.com/l0ng_ai) 在 X 上分享 OpenIDEA 的开发进展。
 - QQ 群（群号 `959996167`），扫码加入：
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ 群二维码" width="200">
