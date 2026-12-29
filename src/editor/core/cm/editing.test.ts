@@ -866,6 +866,14 @@ describe("Python indentation", async () => {
     if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, r.from, r.to, ":", insert))) v.dispatch(insert());
     expect(show(v)).toBe("try:\n    load()\nexcept:|");
   });
+
+  it("leaves a top-level bare except: at column 0 as it is typed", () => {
+    const v = make("try:\n    load()\nexcept|", [ext, indentOnInput()]);
+    const r = v.state.selection.main;
+    const insert = () => v.state.update(v.state.replaceSelection(":"), { userEvent: "input.type" });
+    if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, r.from, r.to, ":", insert))) v.dispatch(insert());
+    expect(show(v)).toBe("try:\n    load()\nexcept:|");
+  });
 });
 
 describe("C++ access specifiers", async () => {
