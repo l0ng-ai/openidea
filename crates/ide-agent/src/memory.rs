@@ -728,7 +728,7 @@ pub fn create_memory(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&dest, formatted).map_err(|e| e.to_string())?;
+    ide_vfs::save_file(&dest, formatted.as_bytes()).map_err(|e| e.message)?;
     Ok(dest)
 }
 
@@ -767,7 +767,7 @@ pub fn promote_memory(
     } else {
         block
     };
-    std::fs::write(&dest, next).map_err(|e| e.to_string())?;
+    ide_vfs::save_file(&dest, next.as_bytes()).map_err(|e| e.message)?;
 
     if input.remove_source && source.writable {
         let _ = std::fs::remove_file(&source.path.0);
@@ -1673,6 +1673,63 @@ mod tests {
         write(&ws.join("AGENTS.md"), "mine");
         create(McpScope::Workspace, AgentsMd, "").unwrap();
         assert_eq!(std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "mine\n\nnew text\n");
+    }
+
+    /// A file size limit stands in for a full disk. It holds for a whole process, so the writes
+    /// run in one of their own.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_write_leaves_agents_md_as_it_was() {
+        const DIR: &str = "OPENIDEA_TEST_AGENTS_MD_DIR";
+        let test = "memory::tests::a_failed_write_leaves_agents_md_as_it_was";
+        let paths = |dir: &Path| (dir.join("ws"), dir.join("home"));
+
+        if let Some(dir) = std::env::var_os(DIR) {
+            let (ws, home) = paths(Path::new(&dir));
+            for scope in [McpScope::Workspace, McpScope::User] {
+                let input = CreateAgentMemoryInput {
+                    scope,
+                    target: AgentMemoryCreateTarget::AgentsMd,
+                    name: String::new(),
+                    description: None,
+                    paths: Vec::new(),
+                    content: "new text ".repeat(8192),
+                };
+                create_memory(&input, Some(&ws), Some(&home)).unwrap_err();
+            }
+            let input =
+                PromoteAgentMemoryInput { source_id: "claudeAuto::long.md".into(), heading: None, remove_source: true };
+            let found = discover_memories(std::slice::from_ref(&ws), Some(&home));
+            let error = promote_memory(&input, &found, &ws).unwrap_err();
+            assert!(!error.contains("not found"), "{error}");
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, home) = paths(tmp.path());
+        let files = [ws.join("AGENTS.md"), home.join(".codex/AGENTS.md")];
+        for file in &files {
+            write(file, "mine\n");
+        }
+        let escaped = crate::native::claude::history::escape(&ide_core::canonicalize(&ws).unwrap());
+        let note = home.join(".claude/projects").join(escaped).join("memory/long.md");
+        write(&note, &"a long note ".repeat(8192));
+
+        let run = std::process::Command::new("sh")
+            .args(["-c", r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact "$1""#])
+            .arg(std::env::current_exe().unwrap())
+            .arg(test)
+            .env(DIR, tmp.path())
+            .output()
+            .unwrap();
+
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(output.contains("1 passed"), "{output}");
+        for file in &files {
+            assert!(std::fs::read_to_string(file).unwrap() == "mine\n", "{} changed", file.display());
+            assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no copy left behind");
+        }
+        assert!(note.exists());
     }
 
     #[test]
