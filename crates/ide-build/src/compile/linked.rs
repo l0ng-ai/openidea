@@ -141,6 +141,9 @@ pub fn prepare_linked_launch(
                 && let Ok(old) = serde_json::from_slice::<BTreeSet<PathBuf>>(&bytes)
             {
                 clean |= !old.is_subset(&files);
+            } else if let Some(maven) = &build.maven {
+                // Without a usable input record the existing outputs may belong to another branch.
+                clean |= maven_launch_output_dirs(dir, maven, module, tests).iter().any(|p| p.is_dir());
             }
             records.push((path, files));
         }
@@ -278,6 +281,10 @@ mod tests {
         let jar = lib.0.join("target/lib-1-SNAPSHOT.jar");
         let resources = lib.0.join("src/main/resources");
         fs::create_dir_all(&resources).unwrap();
+        // Output left by a different branch before the first delegated launch.
+        let stale = lib.0.join("target/classes/old-branch.xml");
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, "<stale/>").unwrap();
         fs::write(resources.join("deleted.xml"), "<old/>").unwrap();
         prepare_linked_launch(
             &app,
@@ -291,6 +298,7 @@ mod tests {
         )
         .unwrap();
         assert!(lib.0.join("target/classes/deleted.xml").exists());
+        assert!(!stale.exists());
         fs::remove_file(resources.join("deleted.xml")).unwrap();
         prepare_linked_launch(
             &app,
