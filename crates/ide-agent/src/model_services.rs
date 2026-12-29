@@ -1,6 +1,6 @@
 //! Adapt a shared service to each supported CLI at launch time.
 use crate::{AgentManager, AgentSource, EnvSecrets, provider::ProviderSpec};
-use ide_ai::{AiCatalog, AiModel, AiProtocol, AiService, ResolvedModel};
+use ide_ai::{AiCatalog, AiModel, AiProtocol, AiService, INLINE_PROMPT_CONSUMER, ResolvedModel};
 use ide_core::{IdeError, IdeResult};
 use serde_json::json;
 
@@ -48,11 +48,7 @@ impl AgentManager {
     pub fn set_model_services(&self, settings: AiCatalog) -> IdeResult<AiCatalog> {
         let store = self.service_store()?;
         let specs = self.shared.paths.provider_specs();
-        let saved = settings.save(store, |consumer, model| {
-            consumer
-                .strip_prefix("agent/")
-                .is_some_and(|id| specs.iter().any(|spec| spec.id == id && supports(model, spec)))
-        })?;
+        let saved = settings.save(store, |consumer, model| accepts_binding(consumer, model, &specs))?;
         self.shared.replace_providers(self.shared.paths.provider_specs());
         for spec in specs {
             if spec.service.is_some() || saved.bindings.contains_key(&format!("agent/{}", spec.id)) {
@@ -61,6 +57,16 @@ impl AgentManager {
         }
         Ok(saved)
     }
+}
+
+/// Which bindings `AiCatalog::save` may keep: agents only with a protocol their
+/// spec speaks, and inline prompting with any enabled model (it asks the model
+/// directly, so no agent protocol applies).
+fn accepts_binding(consumer: &str, model: &ResolvedModel, specs: &[ProviderSpec]) -> bool {
+    consumer == INLINE_PROMPT_CONSUMER
+        || consumer
+            .strip_prefix("agent/")
+            .is_some_and(|id| specs.iter().any(|spec| spec.id == id && supports(model, spec)))
 }
 
 fn supports(service: &ResolvedModel, spec: &ProviderSpec) -> bool {
@@ -235,5 +241,14 @@ mod tests {
         }
         // The bound model stays the default; siblings are only offered for switching.
         assert_eq!(value["model"], "openidea/custom/model");
+    }
+
+    #[test]
+    fn inline_prompting_accepts_any_enabled_model_without_an_agent_spec() {
+        for protocol in [Responses, ChatCompletions, Anthropic, AnthropicBearer, Gemini] {
+            assert!(accepts_binding(INLINE_PROMPT_CONSUMER, &example(protocol), &[]));
+        }
+        assert!(!accepts_binding("agent/unknown", &example(ChatCompletions), &[]));
+        assert!(!accepts_binding("other", &example(ChatCompletions), &[]));
     }
 }

@@ -343,6 +343,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVisionAuthorPosition: "top" as "top" | "right",
   },
   inlineCompletion: { enabled: true, onlyOnPause: false, pauseMs: 500, disabledLanguages: [] as string[] },
+  inlinePrompt: { enabled: true, disabledLanguages: [] as string[] },
   gutterIconsDisabled: [] as string[],
   /** Opt-in gutter icon groups (off by default) that were turned on. */
   gutterIconsEnabled: [] as string[],
@@ -519,6 +520,7 @@ export function powerSaveExtras(p: EditorExtras): EditorExtras {
     codeEditing: { ...p.codeEditing, quickDocOnHover: false, highlightUsages: false },
     inlay: { ...p.inlay, codeVisionUsages: false, codeVisionInheritors: false },
     inlineCompletion: { ...p.inlineCompletion, enabled: false },
+    inlinePrompt: { ...p.inlinePrompt, enabled: false },
   };
 }
 

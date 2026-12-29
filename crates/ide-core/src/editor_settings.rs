@@ -547,6 +547,21 @@ impl Default for InlineCompletionSettings {
     }
 }
 
+/// Editor › General › Inline Prompting: a model writes or rewrites code at the
+/// caret from a natural-language prompt, as in IntelliJ's inline prompting.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InlinePromptSettings {
+    pub enabled: bool,
+    pub disabled_languages: Vec<String>,
+}
+
+impl Default for InlinePromptSettings {
+    fn default() -> Self {
+        Self { enabled: true, disabled_languages: Vec::new() }
+    }
+}
+
 /// Editor › Color Scheme override of one text attribute.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]

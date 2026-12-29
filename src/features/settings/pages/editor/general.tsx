@@ -7,7 +7,9 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
+import type { AiSelection } from "@/bindings";
 import { useDocumentationSettings, updateDocumentationSettings } from "@/platform/documentationSettings";
+import { modelServices, useModelServices, ModelPicker } from "@/workbench/modelServices";
 import {
   MAX_CODE_INSIGHT_FILE_SIZE_MB,
   MAX_VERTICAL_SCROLL_OFFSET,
@@ -15,7 +17,8 @@ import {
   gutterIconGroupOn,
 } from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
-import { Checkbox, Icon, Radio, type IconName } from "@/ui";
+import { Button, Checkbox, Icon, Radio, type IconName } from "@/ui";
+import { executeAction } from "@/platform/actions";
 import { Row, SearchLabel, Select, Toggle } from "../../components/Form";
 import { useLabelMatch, useLiveExternal, usePageContext, useSearchQuery, useSetting } from "../../components/context";
 import { labelMatches } from "../../model/pages";
@@ -106,6 +109,60 @@ function InlineCompletionLanguages() {
   const [on] = useSetting<boolean>(`${P}.inlineCompletion.enabled`);
   return (
     <LanguageChecks k={`${P}.inlineCompletion.disabledLanguages`} label="Show inline completion for:" disabled={!on} />
+  );
+}
+
+function InlinePromptLanguages() {
+  const [on] = useSetting<boolean>(`${P}.inlinePrompt.enabled`);
+  return <LanguageChecks k={`${P}.inlinePrompt.disabledLanguages`} label="Show inline prompting for:" disabled={!on} />;
+}
+
+/** The provider and model inline prompting asks; unset falls back to the first enabled model. */
+function InlinePromptModel() {
+  const field = useModelServices(modelServices);
+  if (!field.available || !field.value) return null;
+  const data = field.value;
+  const services = data.services
+    .map((s) => ({ ...s, models: s.models.filter((m) => m.enabled) }))
+    .filter((s) => s.models.length);
+  if (!services.length) {
+    return (
+      <div>
+        <p className={styles.note}>{tx("No model provider is configured yet")}</p>
+        <Button icon="plus" onClick={() => void executeAction("file.settings", "agents.modelServices")}>
+          {tx("Add Provider")}
+        </Button>
+      </div>
+    );
+  }
+  const selection = data.bindings.inlinePrompt as AiSelection | undefined;
+  const current = services.find((s) => s.id === selection?.serviceId);
+  const change = (value?: AiSelection) => {
+    const bindings = { ...data.bindings };
+    if (value) bindings.inlinePrompt = value;
+    else delete bindings.inlinePrompt;
+    void field.set({ ...data, bindings });
+  };
+  return (
+    <div>
+      <Select
+        aria-label="Provider"
+        disabled={field.saving}
+        value={current?.id ?? ""}
+        options={[
+          { value: "", label: "First enabled model" },
+          ...services.map((s) => ({ value: s.id, label: s.name })),
+        ]}
+        onChange={(id) => {
+          if (id === current?.id) return;
+          const first = services.find((s) => s.id === id)?.models[0];
+          change(first ? { serviceId: id, model: first.id, protocol: first.protocol, overrides: {} } : undefined);
+        }}
+      />
+      {current && selection && (
+        <ModelPicker models={current.models} selection={selection} onChange={change} disabled={field.saving} />
+      )}
+    </div>
   );
 }
 
@@ -1144,6 +1201,39 @@ const INLINE_COMPLETION = editorPage({
   ],
 });
 
+const INLINE_PROMPT = editorPage({
+  id: "editor.general.inlinePrompt",
+  title: "Inline Prompting",
+  order: 8,
+  keywords: ["ai", "prompt", "inline", "generate", "rewrite", "assistant"],
+  sections: [
+    {
+      items: [
+        {
+          t: "note",
+          text: "Ask a model to write or rewrite code right at the caret, as in IntelliJ. The trigger opens a prompt bar above the line; Enter sends it and the reply appears as a preview — Enter accepts it, Escape restores what was there.",
+        },
+        {
+          t: "check",
+          key: `${P}.inlinePrompt.enabled`,
+          label: "Enable inline prompting",
+          children: [
+            {
+              t: "custom",
+              label: "Model",
+              component: InlinePromptModel,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      title: "Languages",
+      items: [{ t: "custom", label: "Show inline prompting for:", component: InlinePromptLanguages }],
+    },
+  ],
+});
+
 const STICKY = editorPage({
   id: "editor.general.stickyLines",
   title: "Sticky Lines",
@@ -1328,6 +1418,7 @@ export const GENERAL_PAGES = [
   TABS,
   GUTTER,
   INLINE_COMPLETION,
+  INLINE_PROMPT,
   RICH_COPY,
   SMART_KEYS,
   STICKY,
