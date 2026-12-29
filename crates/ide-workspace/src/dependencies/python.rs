@@ -600,8 +600,29 @@ fn named(requirement: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-fn utf16(text: &str, byte: usize) -> u32 {
-    text[..byte].encode_utf16().count() as u32
+/// Converts byte offsets to UTF-16 offsets, remembering how far it has scanned so a manifest
+/// whose spans come in document order is scanned once.
+struct Utf16<'a> {
+    text: &'a str,
+    byte: usize,
+    units: u32,
+}
+
+impl<'a> Utf16<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, byte: 0, units: 0 }
+    }
+
+    fn at(&mut self, byte: usize) -> u32 {
+        if byte < self.byte {
+            self.byte = 0;
+            self.units = 0;
+        }
+        let segment = &self.text[self.byte..byte];
+        self.units += if segment.is_ascii() { segment.len() as u32 } else { segment.encode_utf16().count() as u32 };
+        self.byte = byte;
+        self.units
+    }
 }
 
 /// pip's logical lines: a line ending in `\` continues on the next, except a comment line.
@@ -755,6 +776,7 @@ fn requirements_txt(
     depth: usize,
     out: &mut PythonManifest,
 ) {
+    let mut utf16 = Utf16::new(text);
     for (line, origin) in logical_lines(text) {
         let content = strip_comment(&line);
         let lead = content.len() - content.trim_start().len();
@@ -794,8 +816,8 @@ fn requirements_txt(
             dependency: ManifestDependency {
                 package,
                 requirement: requirement.to_owned(),
-                from: utf16(text, origin[lead]),
-                to: utf16(text, origin[end - 1] + 1),
+                from: utf16.at(origin[lead]),
+                to: utf16.at(origin[end - 1] + 1),
             },
             install: (!relative_file_url(requirement)).then(|| content.to_owned()),
             specifier: None,
@@ -832,6 +854,7 @@ fn pyproject(text: &str) -> PythonManifest {
     };
     let mut out = PythonManifest::default();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut utf16 = Utf16::new(text);
     let dependencies = project.and_then(|project| project.get("dependencies")).and_then(Item::as_array);
     let has_project_dependencies = dependencies.is_some();
     if let Some(array) = dependencies {
@@ -851,8 +874,8 @@ fn pyproject(text: &str) -> PythonManifest {
                 dependency: ManifestDependency {
                     package,
                     requirement: requirement.to_owned(),
-                    from: utf16(text, span.start + delimiter),
-                    to: utf16(text, span.end - delimiter),
+                    from: utf16.at(span.start + delimiter),
+                    to: utf16.at(span.end - delimiter),
                 },
                 install: (!own_index && source.is_none() && !relative_file_url(requirement))
                     .then(|| requirement.to_owned()),
@@ -863,10 +886,10 @@ fn pyproject(text: &str) -> PythonManifest {
     }
     if !has_project_dependencies {
         if let Some(table) = tool(&["poetry", "dependencies"]).and_then(Item::as_table_like) {
-            poetry_table(text, table, true, &mut out, &mut seen);
+            poetry_table(text, table, true, &mut out, &mut seen, &mut utf16);
         }
         if let Some(table) = tool(&["poetry", "dev-dependencies"]).and_then(Item::as_table_like) {
-            poetry_table(text, table, false, &mut out, &mut seen);
+            poetry_table(text, table, false, &mut out, &mut seen, &mut utf16);
         }
         if let Some(groups) = tool(&["poetry", "group"]).and_then(Item::as_table_like) {
             for (_, group) in groups.iter() {
@@ -875,7 +898,7 @@ fn pyproject(text: &str) -> PythonManifest {
                     continue;
                 }
                 if let Some(table) = group.get("dependencies").and_then(Item::as_table_like) {
-                    poetry_table(text, table, false, &mut out, &mut seen);
+                    poetry_table(text, table, false, &mut out, &mut seen, &mut utf16);
                 }
             }
         }
@@ -892,6 +915,7 @@ fn poetry_table(
     skip_python: bool,
     out: &mut PythonManifest,
     seen: &mut HashSet<String>,
+    utf16: &mut Utf16<'_>,
 ) {
     for (name, item) in table.iter() {
         if skip_python && name == "python" {
@@ -901,7 +925,7 @@ fn poetry_table(
         if seen.contains(&normalized) {
             continue;
         }
-        if let Some(requirement) = poetry_entry(text, name, item) {
+        if let Some(requirement) = poetry_entry(text, name, item, utf16) {
             out.requirements.push(requirement);
             seen.insert(normalized);
         }
@@ -912,7 +936,7 @@ fn poetry_table(
 /// (`django = { version = "^4.2", extras = ["argon2"], ... }`). Registry dependencies only;
 /// optional entries, entries whose `python` constraint can't become a marker, and entries
 /// pointing to a path, git repository or URL are skipped.
-fn poetry_entry(text: &str, name: &str, item: &Item) -> Option<PythonRequirement> {
+fn poetry_entry(text: &str, name: &str, item: &Item, utf16: &mut Utf16<'_>) -> Option<PythonRequirement> {
     let mut specifier = String::new();
     let mut extras: Vec<&str> = Vec::new();
     let mut markers: Option<&str> = None;
@@ -920,7 +944,7 @@ fn poetry_entry(text: &str, name: &str, item: &Item) -> Option<PythonRequirement
     let mut span = None;
     if let Some(value) = item.as_str() {
         specifier = value.to_owned();
-        span = string_span(text, item);
+        span = string_span(text, item, utf16);
     } else {
         let table = item.as_table_like()?;
         if ["path", "git", "url", "develop"].iter().any(|key| table.get(key).is_some()) {
@@ -933,7 +957,7 @@ fn poetry_entry(text: &str, name: &str, item: &Item) -> Option<PythonRequirement
             && let Some(value) = version.as_str()
         {
             specifier = value.to_owned();
-            span = string_span(text, version);
+            span = string_span(text, version, utf16);
         }
         extras = table
             .get("extras")
@@ -943,7 +967,7 @@ fn poetry_entry(text: &str, name: &str, item: &Item) -> Option<PythonRequirement
         markers = table.get("markers").and_then(Item::as_str).filter(|markers| !markers.is_empty());
         python = table.get("python").and_then(Item::as_str);
         if span.is_none() {
-            span = item.span().map(|range| (utf16(text, range.start), utf16(text, range.end)));
+            span = item.span().map(|range| (utf16.at(range.start), utf16.at(range.end)));
         }
     }
     let (from, to) = span?;
@@ -986,6 +1010,7 @@ fn poetry_entry(text: &str, name: &str, item: &Item) -> Option<PythonRequirement
 fn pipfile(text: &str) -> PythonManifest {
     let Ok(doc) = text.parse::<Document<String>>() else { return PythonManifest::default() };
     let mut out = PythonManifest::default();
+    let mut utf16 = Utf16::new(text);
     for section in ["packages", "dev-packages"] {
         let Some(packages) = doc.get(section).and_then(Item::as_table_like) else { continue };
         for (name, item) in packages.iter() {
@@ -995,13 +1020,13 @@ fn pipfile(text: &str) -> PythonManifest {
             let mut span = None;
             if let Some(value) = item.as_str() {
                 specifier = Some(value);
-                span = string_span(text, item);
+                span = string_span(text, item, &mut utf16);
             } else if let Some(table) = item.as_table_like() {
                 if let Some(version) = table.get("version")
                     && let Some(value) = version.as_str()
                 {
                     specifier = Some(value);
-                    span = string_span(text, version);
+                    span = string_span(text, version, &mut utf16);
                 }
                 extras = table
                     .get("extras")
@@ -1010,7 +1035,7 @@ fn pipfile(text: &str) -> PythonManifest {
                     .unwrap_or_default();
                 markers = table.get("markers").and_then(Item::as_str).filter(|markers| !markers.is_empty());
                 if span.is_none() {
-                    span = item.span().map(|range| (utf16(text, range.start), utf16(text, range.end)));
+                    span = item.span().map(|range| (utf16.at(range.start), utf16.at(range.end)));
                 }
             }
             let Some((from, to)) = span else { continue };
@@ -1039,14 +1064,14 @@ fn pipfile(text: &str) -> PythonManifest {
 }
 
 /// The UTF-16 span of a TOML string item's contents, between its quotes.
-fn string_span(text: &str, item: &Item) -> Option<(u32, u32)> {
+fn string_span(text: &str, item: &Item, utf16: &mut Utf16<'_>) -> Option<(u32, u32)> {
     let span = item.span()?;
     let raw = text.get(span.clone())?;
     let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
     if raw.len() < delimiter * 2 {
         return None;
     }
-    Some((utf16(text, span.start + delimiter), utf16(text, span.end - delimiter)))
+    Some((utf16.at(span.start + delimiter), utf16.at(span.end - delimiter)))
 }
 
 #[cfg(test)]
@@ -1470,6 +1495,31 @@ python_version = "3.11"
         );
         assert!(m.options.is_empty());
         assert!(manifest(Path::new("/p/Pipfile"), "[packages\n", &no_files).requirements.is_empty());
+    }
+
+    #[test]
+    fn out_of_order_toml_tables_keep_spans_after_unicode_comments() {
+        let poetry = "# 中文 😀 comment\n\
+            [tool.poetry.dev-dependencies]\npytest = \"^8.0\"\n\n\
+            [tool.poetry.dependencies]\nrequests = \"^2.31\"\ntyping-extensions = { extras = [\"typing\"] }\n";
+        let m = manifest(Path::new("/p/pyproject.toml"), poetry, &no_files);
+        assert_eq!(
+            rows(&m, poetry),
+            [
+                row("requests", "requests>=2.31,<3.0", "^2.31", None),
+                row("typing-extensions", "typing-extensions[typing]", "{ extras = [\"typing\"] }", None),
+                row("pytest", "pytest>=8.0,<9.0", "^8.0", None),
+            ]
+        );
+
+        let pipfile = "# 中文 😀 comment\n\
+            [dev-packages]\npytest = \"~=8.0\"\n\n\
+            [packages]\nrequests = \">=2.31\"\n";
+        let m = manifest(Path::new("/p/Pipfile"), pipfile, &no_files);
+        assert_eq!(
+            rows(&m, pipfile),
+            [row("requests", "requests>=2.31", ">=2.31", None), row("pytest", "pytest~=8.0", "~=8.0", None),]
+        );
     }
 
     #[test]
