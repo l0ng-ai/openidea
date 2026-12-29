@@ -68,7 +68,7 @@ import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdat
 import { isUpdatable } from "./updatePolicies";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { canHotReload, hotReload, hotRestart, supportsHotReload } from "./flutterHotReload";
-import { configIcon } from "./configs";
+import { configIcon, configLabel } from "./configs";
 import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
@@ -622,9 +622,13 @@ export function testsRun(session: RunSession, tests: { finished: boolean } | nul
   return isLive(session) && !(session.watching && tests?.finished) ? "running" : "done";
 }
 
-function sessionItems(sessions: readonly RunSession[], targets: readonly RunTargetValid[]): TabItem[] {
+function sessionItems(
+  sessions: readonly RunSession[],
+  targets: readonly RunTargetValid[],
+  configs: readonly RunConfig[],
+): TabItem[] {
   return sessions.map((s) => {
-    const label = remoteLabel(s.config, targets);
+    const label = remoteLabel({ ...s.config, name: configLabel(s.config, configs) }, targets);
     const outcome =
       s.status === "finished"
         ? tx`Finished in ${formatDuration((s.endedAt ?? s.startedAt) - s.startedAt)}, exit code ${s.exitCode ?? "?"}`
@@ -661,6 +665,7 @@ function currentTab(
 
 /** Session (and stack trace) tabs in the tool window header. */
 export function RunTabs() {
+  const configs = useRun((s) => s.configs);
   const sessions = useRun((s) => s.sessions);
   const traces = useStackTraces((s) => s.tabs);
   const runTargets = useWorkflowSettings((s) => s.runTargets);
@@ -671,7 +676,7 @@ export function RunTabs() {
   const archived = archivedAgentSessions(sessions, tabLimit);
   const shown = archived.length ? sessions.filter((s) => !archived.includes(s)) : sessions;
   const items: TabItem[] = [
-    ...sessionItems(shown, runTargets),
+    ...sessionItems(shown, runTargets, configs),
     ...traces.map((t) => ({ id: t.id, label: t.title, text: t.title, closable: true, tooltip: t.title })),
   ];
   const activeId = "session" in current ? current.session.id : current.trace.id;
