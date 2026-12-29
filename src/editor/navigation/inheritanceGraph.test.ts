@@ -52,6 +52,7 @@ const {
   updateInheritanceGraphForEdits,
 } = await import("./inheritanceGraph");
 const { moveResults } = await import("@/editor/resultPositions");
+const { classAt, projectPythonHierarchy } = await import("./pythonHierarchy");
 
 beforeEach(() => {
   readFiles.mockReset();
@@ -253,6 +254,17 @@ describe("projectPythonIndex across a patched save", () => {
     expect(patched.index.byName.has("Old")).toBe(false);
     expect(patched.index.byName.get("New")?.map((c) => c.name)).toEqual(["New"]);
     expect(await projectPythonIndex()).toBe(patched);
+  });
+
+  it("answers classAt from the patched hierarchy, without a separate line index", async () => {
+    openPaths.push("/p/a.py");
+    await projectPythonHierarchy();
+    live = [cls("/p/a.py", "New", ["Base"])];
+    updateInheritanceGraphForChanged(["/p/a.py"]);
+    const hierarchy = await projectPythonHierarchy();
+    expect(classAt(hierarchy, "/p/a.py", { line: 0, col: 0 })?.name).toBe("New");
+    expect(classAt(hierarchy, "/p/base.py", { line: 0, col: 0 })?.name).toBe("Base");
+    expect(classAt(hierarchy, "/p/missing.py", { line: 0, col: 0 })).toBeNull();
   });
 });
 
