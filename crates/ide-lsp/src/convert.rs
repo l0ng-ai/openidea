@@ -1222,9 +1222,34 @@ pub fn inlay_hint(conv: &Conv, path: &Path, h: lsp::InlayHint) -> InlayHint {
 /// Deltas are read as signed because some servers (JDT LS) emit tokens out of order; tokens that
 /// land before the document start are dropped and exact duplicates removed.
 pub fn decode_semantic_tokens(data: &[i64], enc: Encoding, text: Option<&DocText>) -> Vec<u32> {
-    let mut out: Vec<[u32; 5]> = Vec::with_capacity(data.len() / 5);
+    // Most servers emit tokens in document order: collect straight into the flat output, dropping
+    // exact adjacent duplicates — what the stable sort + dedup below does on ordered input.
+    let mut out: Vec<u32> = Vec::with_capacity(data.len() / 5 * 5);
+    let mut prev_key = None;
+    for token in semantic_token_quints(data, enc, text) {
+        let key = (token[0], token[1]);
+        if prev_key.is_some_and(|prev| key < prev) {
+            // Out-of-order (JDT LS): decode again and sort stably, as before.
+            let mut tokens: Vec<[u32; 5]> = semantic_token_quints(data, enc, text).collect();
+            tokens.sort_by_key(|t| (t[0], t[1]));
+            tokens.dedup();
+            return tokens.into_flattened();
+        }
+        prev_key = Some(key);
+        if !out.ends_with(&token) {
+            out.extend_from_slice(&token);
+        }
+    }
+    out
+}
+
+fn semantic_token_quints<'a>(
+    data: &'a [i64],
+    enc: Encoding,
+    text: Option<&'a DocText>,
+) -> impl Iterator<Item = [u32; 5]> + 'a {
     let (mut line, mut start) = (0i64, 0i64);
-    for &[dl, ds, len, ty, mods] in data.as_chunks::<5>().0 {
+    data.as_chunks::<5>().0.iter().filter_map(move |&[dl, ds, len, ty, mods]| {
         if dl == 0 {
             start = start.saturating_add(ds);
         } else {
@@ -1232,7 +1257,7 @@ pub fn decode_semantic_tokens(data: &[i64], enc: Encoding, text: Option<&DocText
             start = ds;
         }
         let (Ok(line), Ok(start), Ok(len)) = (u32::try_from(line), u32::try_from(start), u32::try_from(len)) else {
-            continue;
+            return None;
         };
         let (col, len16) = match (enc, text) {
             (Encoding::Utf16, _) | (_, None) => (start, len),
@@ -1241,11 +1266,8 @@ pub fn decode_semantic_tokens(data: &[i64], enc: Encoding, text: Option<&DocText
                 (a, b - a)
             }
         };
-        out.push([line, col, len16, ty as u32, mods as u32]);
-    }
-    out.sort_by_key(|t| (t[0], t[1]));
-    out.dedup();
-    out.into_flattened()
+        Some([line, col, len16, ty as u32, mods as u32])
+    })
 }
 
 /// Applies a `SemanticTokensDelta`'s `edits` to the raw (relative) data they were computed
@@ -1971,6 +1993,69 @@ mod tests {
         ]);
         // A token that would start before the document is dropped rather than wrapped.
         assert_eq!(decode_semantic_tokens(&[0, -1, 2, 0, 0, 0, 5, 1, 0, 0], Encoding::Utf16, None), [0, 4, 1, 0, 0]);
+    }
+
+    #[test]
+    fn semantic_tokens_sorted_keeps_same_position_types_and_dedups() {
+        #[rustfmt::skip]
+        let data: [i64; 35] = [
+            // (0, 0) type 1, then its exact duplicate.
+            0, 0, 3, 1, 0, 0, 0, 3, 1, 0,
+            // Same position, different type: kept, as is a later token equal to the first.
+            0, 0, 2, 2, 1, 0, 0, 2, 2, 1, 0, 0, 3, 1, 0,
+            // (0, 5), then (1, 0).
+            0, 5, 4, 3, 2, 1, 0, 1, 4, 0,
+        ];
+        #[rustfmt::skip]
+        assert_eq!(decode_semantic_tokens(&data, Encoding::Utf16, None), [
+            0, 0, 3, 1, 0,
+            0, 0, 2, 2, 1,
+            0, 0, 3, 1, 0,
+            0, 5, 4, 3, 2,
+            1, 0, 1, 4, 0,
+        ]);
+    }
+
+    #[test]
+    fn semantic_tokens_out_of_order_dedups_after_sorting() {
+        // (0, 0) A, (0, 5) B twice, then back to (0, 0) for C and A again: the stable sort
+        // groups the (0, 0) tokens in input order and dedup drops only adjacent duplicates.
+        #[rustfmt::skip]
+        let data: [i64; 25] = [
+            0, 0, 3, 1, 0,
+            0, 5, 2, 2, 0,
+            0, 0, 2, 2, 0,
+            0, -5, 4, 3, 0,
+            0, 0, 3, 1, 0,
+        ];
+        #[rustfmt::skip]
+        assert_eq!(decode_semantic_tokens(&data, Encoding::Utf16, None), [
+            0, 0, 3, 1, 0,
+            0, 0, 4, 3, 0,
+            0, 0, 3, 1, 0,
+            0, 5, 2, 2, 0,
+        ]);
+    }
+
+    #[test]
+    fn semantic_tokens_later_out_of_order_falls_back() {
+        // Ordered prefix (0, 0), (0, 4), (1, 2), then the column moves backwards on line 1.
+        #[rustfmt::skip]
+        let data: [i64; 25] = [
+            0, 0, 1, 1, 0,
+            0, 4, 2, 2, 0,
+            1, 2, 3, 3, 0,
+            0, -1, 4, 4, 0,
+            0, 2, 5, 5, 0,
+        ];
+        #[rustfmt::skip]
+        assert_eq!(decode_semantic_tokens(&data, Encoding::Utf16, None), [
+            0, 0, 1, 1, 0,
+            0, 4, 2, 2, 0,
+            1, 1, 4, 4, 0,
+            1, 2, 3, 3, 0,
+            1, 3, 5, 5, 0,
+        ]);
     }
 
     #[test]

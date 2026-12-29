@@ -43,8 +43,10 @@ const ok = <T>(data: T) => ({ status: "ok" as const, data });
 const missing = () => ({ status: "error" as const, error: { kind: "notFound" as const, message: "not found" } });
 const { contributedQuickFixes } = await import("@/editor/api");
 const { registerAction } = await import("@/platform/actions");
+const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { useProject } = await import("@/platform/project");
-const { installMissingPackage, missingImportFixes, missingModule, packageFor } = await import("./missingImport");
+const { installMissingPackage, missingImportFixes, missingModule, MODULE_CHECK_BACKSTOP_MS, packageFor } =
+  await import("./missingImport");
 
 let unregisterLibraries: () => void;
 const views: EditorView[] = [];
@@ -246,6 +248,166 @@ describe("install package quick fix", () => {
     expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls);
     expect(mocks.fsEntryKind).toHaveBeenCalledTimes(fsCalls);
     expect(offered(view)).toEqual(["Install package requests", "Install package flask"]);
+  });
+
+  it("checks a package once for all its unresolved submodules", async () => {
+    const view = editor("/p/pkg/app.py", "import google.auth\nimport google.cloud.storage\n");
+    publish(view, "google.auth", "google.cloud.storage");
+    await vi.waitFor(() =>
+      expect(offered(view)).toEqual(["Install package google-auth", "Install package google-cloud-storage"]),
+    );
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(1);
+    expect(mocks.navResolveModule).toHaveBeenCalledWith("google", "/p/pkg/app.py");
+  });
+
+  it("does not dispatch when the installable packages are unchanged", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    const dispatch = vi.spyOn(view, "dispatch");
+    publish(view, "requests");
+    await settled();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches when the installable packages change", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\nimport flask\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    const dispatch = vi.spyOn(view, "dispatch");
+    publish(view, "flask");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package flask"]));
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates module checks when files are created or removed, not when modified", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    const navCalls = mocks.navResolveModule.mock.calls.length;
+
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/pkg/requests.py"], removed: [] });
+    await settled();
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls);
+
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/pkg/requests.py"], modified: [], removed: [] });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 1));
+
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/pkg/requests.py"] });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 2));
+
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], ignoreRules: ["/p"] });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 3));
+  });
+
+  it("keeps module checks when a created or removed path names no cached module", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    const navCalls = mocks.navResolveModule.mock.calls.length;
+    const dispatch = vi.spyOn(view, "dispatch");
+
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/pkg/unrelated.py"], modified: [], removed: [] });
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/pkg/requests_helper.py"], modified: [], removed: [] });
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/other/unrelated"] });
+    emitLocalIdeEvent({ type: "fsChanged", created: ["\\p\\pkg\\unrelated"], modified: [], removed: [] });
+    await settled();
+
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(offered(view)).toEqual(["Install package requests"]);
+  });
+
+  it("drops only the cached checks whose top-level module a created path names", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\nimport flask\n");
+    publish(view, "requests", "flask");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests", "Install package flask"]));
+    mocks.navResolveModule.mockClear();
+
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/pkg/requests/__init__.py"], modified: [], removed: [] });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(1));
+    expect(mocks.navResolveModule).toHaveBeenCalledWith("requests", "/p/pkg/app.py");
+    await settled();
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(1);
+
+    publish(view, "requests", "flask");
+    await settled();
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(1);
+    expect(offered(view)).toEqual(["Install package requests", "Install package flask"]);
+  });
+
+  it("refreshes the installable packages after a file is created", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    mocks.fsEntryKind.mockImplementation(async (path: string) =>
+      path === "/p/pkg/requests.py" ? ok("file") : missing(),
+    );
+    const dispatch = vi.spyOn(view, "dispatch");
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/pkg/requests.py"], modified: [], removed: [] });
+    await vi.waitFor(() => expect(offered(view)).toEqual([]));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("invalidates module checks when project roots or excluded folders change", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    const navCalls = mocks.navResolveModule.mock.calls.length;
+
+    emitLocalIdeEvent({ type: "projectRootsChanged", root: "/p" });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 1));
+
+    emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/pkg"] });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 2));
+
+    useProject.setState({ settings: { projectStructure: {} } as never });
+    await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 3));
+  });
+
+  it.each(["navResolveModule", "fsEntryKind"] as const)(
+    "offers the fix after a failed %s check and checks again",
+    async (command) => {
+      mocks[command].mockRejectedValueOnce(new Error("ipc unavailable"));
+      const view = editor("/p/pkg/app.py", "import requests\n");
+      publish(view, "requests");
+      await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+      publish(view, "requests");
+      await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(2));
+    },
+  );
+
+  it("re-checks modules after the backstop timeout", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const view = editor("/p/pkg/app.py", "import requests\n");
+      publish(view, "requests");
+      await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+      const navCalls = mocks.navResolveModule.mock.calls.length;
+      publish(view, "requests");
+      await settled();
+      expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls);
+      await vi.advanceTimersByTimeAsync(MODULE_CHECK_BACKSTOP_MS);
+      publish(view, "requests");
+      await vi.waitFor(() => expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops watching for changes after the view is destroyed", async () => {
+    const view = editor("/p/pkg/app.py", "import requests\n");
+    publish(view, "requests");
+    await vi.waitFor(() => expect(offered(view)).toEqual(["Install package requests"]));
+    const navCalls = mocks.navResolveModule.mock.calls.length;
+    views.splice(views.indexOf(view), 1);
+    view.destroy();
+    emitLocalIdeEvent({ type: "fsChanged", created: ["/p/pkg/requests.py"], modified: [], removed: [] });
+    emitLocalIdeEvent({ type: "projectRootsChanged", root: "/p" });
+    emitLocalIdeEvent({ type: "excludedDirsChanged", dirs: ["/p/pkg"] });
+    useProject.setState({ project: { root: "/other" } as never });
+    await settled();
+    expect(mocks.navResolveModule).toHaveBeenCalledTimes(navCalls);
   });
 });
 

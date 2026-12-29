@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileMatches, SearchQuery, SearchSummary } from "@/platform/ipc";
 import {
   FindSession,
+  MatchRowBuilder,
   matchRows,
   previewReplacement,
   rangesToIndices,
@@ -303,5 +304,70 @@ describe("result helpers", () => {
         [1, 3],
       ]),
     ).toEqual([0, 1, 2]);
+  });
+});
+
+describe("MatchRowBuilder", () => {
+  const files: FileMatches[] = Array.from({ length: 12 }, (_, i) => ({
+    path: `/p/f${i}.ts`,
+    relPath: `f${i}.ts`,
+    matches: Array.from({ length: (i % 3) + 1 }, (_, j) => ({
+      line: i + j,
+      text: `  foo bar ${j}`,
+      ranges: [[2, 5]] as Array<[number, number]>,
+      textOffset: i * 100,
+    })),
+  }));
+
+  it("builds the same rows incrementally as from scratch", () => {
+    const builder = new MatchRowBuilder();
+    let rows = builder.sync([]);
+    // Uneven batch sizes, including batches that change nothing.
+    for (const end of [1, 2, 2, 5, 5, 11, 12]) rows = builder.sync(files.slice(0, end));
+    expect(rows).toEqual(matchRows(files));
+    expect(builder.sync(files)).toBe(rows);
+  });
+
+  it("preserves the read-only library marker in both incremental and rebuilt rows", () => {
+    const builder = new MatchRowBuilder();
+    const project = file("project.ts", [1]);
+    const library = { ...file("lib.ts", [2]), library: true };
+    const before = builder.sync([project]);
+    expect(before[0]!.library).toBeUndefined();
+
+    const appended = builder.sync([project, library]);
+    expect(appended[1]!.library).toBe(true);
+    expect(appended).toEqual(matchRows([project, library]));
+
+    const rebuilt = builder.sync([library]);
+    expect(rebuilt[0]!.library).toBe(true);
+    expect(rebuilt).toEqual(matchRows([library]));
+  });
+
+  it("returns a new rows array only when files were appended", () => {
+    const builder = new MatchRowBuilder();
+    const list = files.slice(0, 3);
+    const before = builder.sync(list);
+    expect(builder.sync(list)).toBe(before);
+    expect(builder.sync([...list])).toBe(before);
+    const after = builder.sync(files.slice(0, 4));
+    expect(after).not.toBe(before);
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after).toEqual(matchRows(files.slice(0, 4)));
+  });
+
+  it("rebuilds when the list is not an extension of the previous one", () => {
+    const builder = new MatchRowBuilder();
+    const list = files.slice(0, 4);
+    builder.sync(list);
+    const shorter = files.slice(0, 2);
+    expect(builder.sync(shorter)).toEqual(matchRows(shorter));
+    builder.sync(list);
+    const otherFirst = [files[8]!, ...files.slice(1, 4)];
+    expect(builder.sync(otherFirst)).toEqual(matchRows(otherFirst));
+    builder.sync(list);
+    const otherLast = [...files.slice(0, 3), files[9]!];
+    expect(builder.sync(otherLast)).toEqual(matchRows(otherLast));
+    expect(builder.sync([])).toEqual([]);
   });
 });

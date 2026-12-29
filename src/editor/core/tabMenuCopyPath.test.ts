@@ -35,7 +35,11 @@ function runCopyPath(active: string, clicked: Tab) {
     closed: [],
   } as unknown as TabsState;
   useProject.setState({ project: { root: "/p" } as never });
-  const host = { tabsState: () => state, tabText: () => undefined } as unknown as TabMenuHost;
+  const host = {
+    tabsState: () => state,
+    tabText: () => undefined,
+    canReturnTab: () => false,
+  } as unknown as TabMenuHost;
   const copy = buildTabContextMenu(host, "p1", clicked).find(
     (item): item is MenuItem & { run: () => void } => "label" in item && item.label === "Copy Path/Reference…",
   );

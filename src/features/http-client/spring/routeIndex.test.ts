@@ -271,7 +271,7 @@ describe("the Spring index after a change", () => {
     libraryConstants.mockResolvedValue(jar("/v1"));
     dispose = registerSpringEndpointProvider();
     expect(await urls()).toEqual(["/v1/a/list /p/src/AController.java"]);
-    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths");
+    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths", expect.any(Number));
 
     libraryConstants.mockResolvedValue(jar("/v2"));
     notifyBuildSynced(tool, false);

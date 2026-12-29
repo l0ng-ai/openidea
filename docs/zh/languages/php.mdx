@@ -101,6 +101,14 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
 
   替代语法（`if (…):`）、代码移动处的注释、跨多行的字符串以及不完整的代码不处理。这些操作只读取语法树。
 
+- **花括号、声明和严格类型**：按 **Alt+Enter**（macOS：**⌥↵**）可选择：
+  - 在分支体为单条语句的分支头部选择 **为 'if' 语句添加花括号**（以及 `elseif`、`else`、`for`、`foreach`、`while`、`do`）：`if ($a) foo();` 变为分三行书写的 `if ($a) { foo(); }`。**移除 'if' 语句的花括号** 则对只有一条语句的块执行相反操作；当块中是一个 `if` 且其后有 `else` 时不提供，因为那样 `else` 会归属内部的 `if`。
+  - 在 `public $a, $b = 1;`、`const X = 1, Y = 2;`、`static $a, $b;` 或 `global $a, $b;` 上选择 **拆分为单独的声明**：每行一个声明，修饰符和类型相同。
+  - 在 `$a = $b = 0;` 上选择 **拆分为单独的赋值**：得到 `$b = 0;` 和 `$a = $b;`。中间的赋值目标必须是普通变量，且该语句不能是不带花括号的 `if` 或循环的主体。
+  - 在以 `<?php` 开头且没有 `strict_types` 声明的文件中，在 `<?php` 标记上选择 **添加 'declare(strict_types=1)'**。
+
+  替代语法（`if (…):`）、被修改代码中的注释、跨多行的字符串以及不完整的代码不处理。这些操作只读取语法树。
+
 - **不必要的 'return/continue' 语句**：作为函数或方法最后一条语句的裸 `return;`，以及作为循环最后一条语句的裸 `continue;`，会作为弱警告报告；按 **Alt+Enter**（macOS：**⌥↵**）› **移除** 可删除该语句，语句独占一行时连同该行一起删除。带表达式的 return 或 continue 语句、没有花括号的循环体、`if`、`switch`、`try` 或 `finally` 等嵌套块中的语句、闭包以及不完整的代码不会被报告。此检查只读取语法树。
 - **检测到传统语法的数组字面量**：传统的 `array(…)` 数组字面量会报告为弱警告，**Alt+Enter**（macOS：**⌥↵**）› **转换为短数组语法** 会将其改写为 `[…]`；其中嵌套的字面量也会一并转换，`Foo::array(…)` 不作提示。默认关闭，可在 **设置 › 编辑器 › 检查** 中打开。
 - **双引号不必要**：不包含插值、转义序列或单引号的字符串字面量（如 `"text"`）会作为弱警告报告；**替换不必要的双引号** 快速修复（**Alt+Enter**（macOS：**⌥↵**）› **替换引号**）可在保持值不变的前提下将其改写为单引号。任何反斜杠都算作转义序列（即使位于另一个反斜杠、双引号或美元符号之前），因此含有转义的字符串不会报告；插入的变量（`$name`、`{$name}`、`${name}`）、包含单引号的字符串、heredoc 和 nowdoc 字面量，以及嵌入的非 PHP 代码中的字符串也不会报告。该检查只读取语法树。默认关闭，可在 **设置 › 编辑器 › 检查** 中打开。
@@ -118,6 +126,10 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
   - 函数别名，例如 `sizeof($a)` › **替换为 'count()'**；还有 `join` › `implode`、`chop` › `rtrim`、`is_integer`/`is_long` › `is_int`、`is_double` › `is_float`、`key_exists` › `array_key_exists`、`fputs` › `fwrite`、`strchr` › `strstr`、`pos` › `current` 等。
   - `$a ? $a : $b` › **替换为 '?:'** 得到 `$a ?: $b`，从 PHP 5.3 起，条件中不能有调用或其他副作用。
   - 多余的类型转换，例如 `(int) (int) $x` 和 `(int) 5` › **移除多余的类型转换**。
+  - 从不使用 `$this` 的 `function ($x) { … }` 和 `fn($x) => …` › **将闭包设为 static** 得到 `static function …`，从 PHP 5.4 起。包含其他文件的闭包不处理。默认关闭，因为 Pest 和 Laravel 等框架会将闭包绑定到对象；可在 **设置 › 编辑器 › 检查** 中打开。
+  - `$a !== null ? $a->b() : null` 和 `$a === null ? null : $a->b` › **替换为 '?->'** 得到 `$a?->b()`，从 PHP 8.0 起。仅限严格比较，且 `$a` 中不能有调用或其他副作用。
+  - `Closure::fromCallable('strlen')` › **替换为一等可调用语法** 得到 `strlen(...)`，从 PHP 8.1 起；也适用于 `'Foo::bar'`、`[$this, 'run']`、`[Foo::class, 'run']` 和 `['Foo', 'run']`。在有命名空间或 `use` 导入的文件中，取自字符串的名称会加上前导 `\`。
+  - `implode($parts, ', ')`（PHP 8.0 移除的参数顺序）› **交换参数** 得到 `implode(', ', $parts)`；`join` 同理。
 - **从 'void' 函数返回值**：在声明为 `: void` 的函数、方法或闭包中写 `return $value;`（PHP 会以 "A void function must not return a value" 拒绝）会在返回值上作为错误报告。按 **Alt+Enter**（macOS：**⌥↵**）可选择 **删除返回参数**（保留 `return;`）；当语法能确定值的类型时，还可选择 **将返回类型从 'void' 改为 '…'**：类中的 `$this` 和 `new Foo()` 取对应的类，字面量、类型转换、`.` 和比较分别取 `string`、`int`、`float`、`bool` 或 `array`。箭头函数和不完整的代码不会被报告。此检查只读取语法树。它默认关闭，因为 Intelephense 会报告同样的错误（P1006）；在 Intelephense 的错误上也提供这些快速修复。使用其他 PHP 服务器时，可在 **设置 › 编辑器 › 检查** 中将其打开。
 - **不必要的 'else'**：当 `if` 及之前的 `elseif` 分支都以带表达式的 `return` 或 `throw` 语句结束时，其后的 `else` 分支是多余的（如 `if ($a) { return 1; } else { return 2; }`）；按 **Alt+Enter**（macOS：**⌥↵**）› **移除 else** 可删除 `else` 关键字、去掉其花括号，并把分支体移到 `if` 之后。此检查与 JetBrains 的 INFORMATION 级别一样默认为 `none`（提示）级别，因此默认不高亮；在 **设置 › 编辑器 › 检查** 中提高级别即可高亮，在 `else` 上按 **Alt+Enter** 也仍会提供 **移除 else**。分支末尾不是直接的 `return`/`throw`（如嵌套 `if`、循环、`switch`、`try`/`catch`、`exit`/`die` 或 `goto`）、裸 `return;`、替代语法（`else:`/`endif`）、分支与 `else` 之间或 `else` 与其分支体之间的注释，以及不完整的代码都不会报告；包含注释的 `else` 分支体只报告，不提供快速修复。此检查只读取语法树。
 

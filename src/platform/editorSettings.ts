@@ -167,6 +167,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   dimInactiveCode: true,
   /** Docstring markup format the Python editor highlights (`plain` disables tag parsing). */
   docstringFormat: "rest" as DocstringFormat,
+  /** Settings › Python › Docstrings: write the signature's annotations into the stub as type placeholders. */
+  docstringTypePlaceholders: false,
   /** Color Scheme › Language Defaults › Rainbow brackets. */
   rainbowBrackets: false,
   /** The bracket kinds rainbow brackets colour; angle: generics and markup tags. */
@@ -258,6 +260,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     fileHeader: true,
     imports: true,
     docComments: false,
+    methodBodies: false,
     goShortBlocks: true,
   },
   tabs: {

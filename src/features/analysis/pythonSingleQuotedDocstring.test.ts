@@ -11,6 +11,7 @@ import { useProject } from "@/platform/project";
 import { completedSyntaxState } from "@/test/syntax";
 import {
   pythonSingleQuotedDocstringExtension,
+  pythonSingleQuotedDocstringInspection,
   singleQuotedDocstringFindings,
   type SingleQuotedDocstringFinding,
 } from "./pythonSingleQuotedDocstring";
@@ -212,6 +213,15 @@ describe("singleQuotedDocstringFindings", () => {
       { spans: ["'''", "'''"], fix: '"""line one\n    line two"""' },
     ]);
   });
+
+  it("skips documents longer than 200 000 characters while scanning at the limit", () => {
+    const doc = "def f():\n    'doc'\n";
+    const atLimit = doc + " ".repeat(200_000 - doc.length);
+    expect(atLimit).toHaveLength(200_000);
+    expect(scan(atLimit)).toHaveLength(1);
+    expect(scan(`${atLimit} `)).toEqual([]);
+    expect(pythonSingleQuotedDocstringInspection.maxLength).toBe(200_000);
+  });
 });
 
 describe("the inspection in the editor", () => {
@@ -366,6 +376,13 @@ def f():
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(ipc.docPythonFacts).not.toHaveBeenCalled();
     expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("clears published diagnostics when the document grows past the size limit", async () => {
+    const view = mount("def f():\n    'doc'\n");
+    await reported(2);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " ".repeat(200_000) } });
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toEqual([]), { timeout: 3000 });
   });
 
   it("applies only to writable Python documents", () => {

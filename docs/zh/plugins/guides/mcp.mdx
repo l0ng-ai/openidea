@@ -88,6 +88,33 @@ register_plugin!(Notes, mcp);
 - WIT 导出为 `mcp-provider.call(tool, arguments, ctx)`；world `plugin-mcp` 包含基础插件 world，
   只含导出的 `mcp-tools` world 与之组合。
 
+## 控制工具可见性（API 1.28）
+
+设置 `engines.openidea = "^1.28"`，保留已有的 `McpProvider` 实现，
+用 `register_plugin!(Notes, mcp, mcp_visibility)` 注册两个导出。示例使用名为 `search` 的布尔型插件设置。
+
+```rust
+use openidea_plugin::{McpToolVisibility, ToolVisibility, host};
+
+impl McpToolVisibility for Notes {
+    fn exposed_tools(&mut self, _: &Invocation) -> Result<Vec<ToolVisibility>, Error> {
+        Ok(vec![ToolVisibility {
+            name: "find_notes".into(),
+            exposed: host::setting_bool("search").unwrap_or(true),
+            description: None,
+        }])
+    }
+}
+```
+
+使用插件内的工具名。非空列表只覆盖列出的工具，空列表隐藏所有工具。
+查询出错时宿主记录警告并使用清单默认值。未实现这个导出的插件保持原有行为。
+直接调用隐藏的工具会收到 `tool-not-exposed`。宿主仍会检查项目信任、权限和操作确认。
+
+宿主按项目窗口缓存结果。修改插件设置会自动使缓存失效。其他运行状态变化后，
+请在查询之外调用 `host::mcp_tools_changed()`。客户端收到 `notifications/tools/list_changed`
+后可重新请求 `tools/list`。HTTP 客户端使用带认证的 GET 事件流，stdio 桥接器会自动订阅。
+
 ## 调用如何执行
 
 - 每次请求都会列出已启用的工具，所以禁用或卸载插件会立即撤回它们。

@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
 import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
+import { LanguagePopupHost } from "@/workbench/LanguagePopup";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { installImeKeyGuard } from "@/platform/ime";
@@ -606,6 +607,17 @@ describe("Composer links", () => {
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
 
+  it("formats simple Markdown around the chips of a sent message", () => {
+    const { container } = render(
+      <ReferencedText text={"## Goal\n- **see @src/a.ts now** and `pnpm test`\n- keep __init__"} cwd="/w" />,
+    );
+    // What a selection copies: the text as typed, but for the chip.
+    expect(container.textContent).toBe("## Goal\n- **see a.ts now** and `pnpm test`\n- keep __init__");
+    expect(container.querySelector("strong")).toHaveTextContent("Goal");
+    expect(container.querySelector("strong [data-ref-rel='src/a.ts']")).not.toBeNull();
+    expect(container.querySelector("code")?.textContent).toBe("pnpm test");
+  });
+
   it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
     const { container } = render(
       <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
@@ -818,6 +830,31 @@ describe("Composer pasted code and terminal output", () => {
     expect(box.querySelectorAll(`.${chipStyles.codeBlock}`)).toHaveLength(3);
     expect(box.querySelectorAll(`.${chipStyles.codeBlockFirst}`)).toHaveLength(1);
     expect(box.querySelectorAll(`.${chipStyles.codeBlockLast}`)).toHaveLength(1);
+  });
+
+  it.each(["a click", "Alt+Enter"])("changes the language of the code block being edited with %s", async (how) => {
+    const box = renderComposer();
+    render(<LanguagePopupHost />);
+    typeIn(box, "```\nval x = 1\n```");
+    act(() => {
+      const view = EditorView.findFromDOM(box)!;
+      view.dispatch({ selection: { anchor: view.state.doc.line(2).to } });
+    });
+    if (how === "a click") fireEvent.click(within(box).getByRole("button", { name: "Markdown" }));
+    else fireEvent.keyDown(box, { key: "Enter", code: "Enter", altKey: true });
+    const popup = await screen.findByRole("dialog", { name: "Code language" });
+    expect(within(popup).getByRole("option", { name: "Markdown" })).toHaveAttribute("aria-selected", "true");
+    // By name, or by what people write on a fence.
+    const filter = within(popup).getByLabelText("Filter languages");
+    fireEvent.change(filter, { target: { value: "ts" } });
+    expect(within(popup).getByRole("option", { name: "TypeScript" })).toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "kotl" } });
+    fireEvent.keyDown(filter, { key: "Enter", code: "Enter" });
+    expect(screen.queryByRole("dialog", { name: "Code language" })).toBeNull();
+    expect(textOf(box)).toBe("```kotlin\nval x = 1\n```");
+    expect(within(box).getByRole("button", { name: "Kotlin" })).toBeInTheDocument();
+    act(() => EditorView.findFromDOM(box)!.dispatch({ selection: { anchor: 0 } }));
+    expect(screen.getByRole("group", { name: "Kotlin" })).toHaveTextContent("1 line");
   });
 
   it("pastes a single line copied from a terminal as plain text", () => {

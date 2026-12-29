@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { Channel } from "@tauri-apps/api/core";
 import type { FileMatches, SearchEvent } from "@/platform/ipc";
+import type { TodoItem } from "@/platform/todo";
 
 const backend = vi.hoisted(() => ({
   searchStart: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 
 import { useProject } from "@/platform/project";
-import { installTodoIndex, queueRefresh, rescanFiles, scanProject, scanScope, useTodos } from "./store";
+import { installTodoIndex, queueRefresh, rescanFiles, scanProject, scanScope, setLiveTodos, useTodos } from "./store";
 
 const todo = (path: string): FileMatches => ({
   path,
@@ -21,6 +22,14 @@ const todo = (path: string): FileMatches => ({
   matches: [{ line: 0, text: "// TODO one", textOffset: 0, ranges: [[3, 7]] }],
 });
 const done = { type: "done", summary: { cancelled: false, limitHit: false } } as SearchEvent;
+const liveItem = (over: Partial<TodoItem> = {}): TodoItem => ({
+  path: "/p/a.ts",
+  line: 0,
+  col: 3,
+  keyword: "TODO",
+  text: "TODO one",
+  ...over,
+});
 const project = (root: string | null) => useProject.setState({ project: root ? ({ root } as never) : null });
 const channels: Channel<SearchEvent>[] = [];
 const dispose: (() => void)[] = [];
@@ -43,7 +52,7 @@ afterEach(async () => {
   project(null);
   vi.clearAllMocks();
   vi.useRealTimers();
-  useTodos.setState({ scanned: new Map(), scanning: false, scoped: new Map(), scopedScanning: false });
+  useTodos.setState({ scanned: new Map(), live: new Map(), scanning: false, scoped: new Map(), scopedScanning: false });
 });
 
 it("drops the previous project's scan after the project changes", async () => {
@@ -174,4 +183,53 @@ it("a refresh drops the removals queued before it", async () => {
   await scan;
   await vi.advanceTimersByTimeAsync(2000);
   expect([...useTodos.getState().scanned.keys()]).toEqual(["/p/a/x.ts"]);
+});
+
+it("keeps the live state when the items did not change", () => {
+  setLiveTodos("/p/a.ts", [liveItem()]);
+  const before = useTodos.getState();
+  const listener = vi.fn();
+  const unsub = useTodos.subscribe(listener);
+  setLiveTodos("/p/a.ts", [liveItem()]);
+  unsub();
+  expect(useTodos.getState()).toBe(before);
+  expect(listener).not.toHaveBeenCalled();
+});
+
+it("stores the first empty live list for a new path", () => {
+  setLiveTodos("/p/a.ts", []);
+  const before = useTodos.getState();
+  expect(before.live.has("/p/a.ts")).toBe(true);
+  setLiveTodos("/p/a.ts", []);
+  expect(useTodos.getState()).toBe(before);
+});
+
+it("updates the live list when an item field or the length changes", () => {
+  setLiveTodos("/p/a.ts", [liveItem()]);
+  const changes = [
+    liveItem({ path: "/p/b.ts" }),
+    liveItem({ line: 1 }),
+    liveItem({ col: 4 }),
+    liveItem({ keyword: "FIXME" }),
+    liveItem({ text: "TODO two" }),
+  ];
+  for (const item of changes) {
+    const before = useTodos.getState();
+    setLiveTodos("/p/a.ts", [item]);
+    expect(useTodos.getState()).not.toBe(before);
+    expect(useTodos.getState().live.get("/p/a.ts")).toEqual([item]);
+  }
+  const before = useTodos.getState();
+  setLiveTodos("/p/a.ts", [liveItem(), liveItem({ line: 1 })]);
+  expect(useTodos.getState()).not.toBe(before);
+  expect(useTodos.getState().live.get("/p/a.ts")).toHaveLength(2);
+});
+
+it("removes the live list on null and ignores a repeated removal", () => {
+  setLiveTodos("/p/a.ts", [liveItem()]);
+  setLiveTodos("/p/a.ts", null);
+  expect(useTodos.getState().live.has("/p/a.ts")).toBe(false);
+  const before = useTodos.getState();
+  setLiveTodos("/p/a.ts", null);
+  expect(useTodos.getState()).toBe(before);
 });

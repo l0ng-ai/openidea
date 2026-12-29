@@ -434,13 +434,13 @@ function sharedFolders(a: string, b: string): number {
 
 const projectOf = ({ source }: PythonFile) => source.path.slice(0, source.path.length - source.rel.length);
 
-interface ModuleFiles {
+export interface ModuleFiles {
   /** The files the module may be, the likeliest first. */
   files: PythonFile[];
   /** Whether the first one is found from a folder above the importing file. */
   above: boolean;
 }
-type FindModule = (module: string, user: PythonFile) => ModuleFiles;
+export type FindModule = (module: string, user: PythonFile) => ModuleFiles;
 
 /**
  * Finds the files a module may be as `user` imports it: first those found from a folder above both
@@ -753,7 +753,7 @@ export function routesOf(files: readonly PythonFile[], only?: string): PythonRou
       }
     }
   }
-  return [...routes, ...djangoRoutes(files, stringOf, valueOf, only)];
+  return [...routes, ...djangoRoutes(files, stringOf, valueOf, only, modules)];
 }
 
 export function lineStarts(text: string): number[] {

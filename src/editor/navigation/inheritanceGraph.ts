@@ -141,20 +141,37 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   return cache.promise;
 }
 
+/** The paths a loaded inheritance graph depends on: class-bearing files plus files whose imports resolved a base. */
+export interface InheritanceGraphPaths {
+  has(path: string): boolean;
+  [Symbol.iterator](): Iterator<string>;
+}
+
 /**
  * Paths of the Python files the loaded inheritance graph depends on: those declaring its classes
  * and those whose imports resolved a base. Null when no graph is loaded (never fetched,
  * forgotten, or its request failed). A change to one of these files can change another open
  * document's inheritance checks; callers refresh everything when this is null because they
- * cannot tell which documents the change affects.
+ * cannot tell which documents the change affects. With a project index the result is a live
+ * view over its maps, not a snapshot: consume it before the next patch mutates the index.
  */
-export function inheritanceGraphPaths(): Promise<ReadonlySet<string> | null> | null {
+export function inheritanceGraphPaths(): Promise<InheritanceGraphPaths | null> | null {
   const loaded = cache;
   if (!loaded) return null;
   const indexed = indexCache?.source === loaded.promise ? indexCache.pending : null;
   return Promise.all([loaded.promise, indexed]).then(
-    ([graph, project]) =>
-      cache === loaded ? new Set([...graph.map((cls) => cls.path), ...(project?.index.importSources ?? [])]) : null,
+    ([graph, project]): InheritanceGraphPaths | null => {
+      if (cache !== loaded) return null;
+      if (!project) return new Set(graph.map((cls) => cls.path));
+      const { byPath, importSources } = project.index;
+      return {
+        has: (path: string) => byPath.has(path) || importSources.has(path),
+        *[Symbol.iterator]() {
+          yield* byPath.keys();
+          for (const path of importSources) if (!byPath.has(path)) yield path;
+        },
+      };
+    },
     () => null,
   );
 }

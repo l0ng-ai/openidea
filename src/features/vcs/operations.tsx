@@ -39,7 +39,6 @@ import {
   stoppedText,
   type GitOperationOptions,
 } from "./ops";
-import { resumeRebaseWithEditor } from "./rebaseEditor";
 import { pausedBranchRebase } from "./branchRebase";
 import { loadLogDetails } from "./logDetails";
 import { isProtectedRemoteBranch } from "./branches";
@@ -74,6 +73,7 @@ import { ipcPath } from "@/platform/paths";
 import { lazyFunction } from "@/platform/lazyFunction";
 
 const compareToolModule = () => import("./compareTool");
+const resumeRebaseWithEditor = lazyFunction(() => import("./rebaseEditor"), "resumeRebaseWithEditor");
 const showComparisonTab = lazyFunction(compareToolModule, "showComparisonTab");
 const showWorktreeComparison = lazyFunction(compareToolModule, "showWorktreeComparison");
 

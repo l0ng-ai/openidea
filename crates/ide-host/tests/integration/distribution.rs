@@ -577,6 +577,33 @@ fn a_failing_download_without_a_fresh_entry_still_names_its_source() {
     assert!(err.message.contains("acme.hello-1.0.0.oiplugin"), "{}", err.message);
 }
 
+/// The list says when it was read, also after a restart, and a failed refresh leaves it as it is.
+#[test]
+fn the_marketplace_knows_when_it_was_read() {
+    let f = fixture();
+    assert_eq!(f.host.market_read_at(), None);
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let url = write_index(&market, &key, vec![], vec![], false);
+    f.host.set_market_url(Some(url.clone()));
+    let before = std::time::SystemTime::now();
+    f.host.refresh_market().unwrap();
+    let read = f.host.market_read_at().unwrap();
+    assert!(read >= before);
+
+    std::fs::remove_file(url).unwrap();
+    f.host.refresh_market().unwrap_err();
+    assert_eq!(f.host.market_read_at(), Some(read));
+
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let kept = std::fs::File::options().write(true).open(f.plugins_dir.join(MARKET_INDEX_FILE)).unwrap();
+    kept.set_modified(read - day).unwrap();
+    let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    let age = read.duration_since(again.market_read_at().unwrap()).unwrap();
+    assert!(age.abs_diff(day) < std::time::Duration::from_secs(1), "{age:?}");
+}
+
 #[test]
 fn a_failing_download_still_names_its_source_when_refresh_removes_the_offer() {
     let f = fixture();
@@ -748,6 +775,70 @@ fn serve_bytes(bytes: Vec<u8>, paths: Arc<Mutex<Vec<String>>>) -> String {
         }
     });
     base
+}
+
+/// A watched download tells how much of the package is here, and of how much.
+#[test]
+fn a_watched_download_tells_how_much_is_here() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (package, mut entry) = signed_hello(&market, "1.0.0", &key, &f.host);
+    let bytes = std::fs::read(package).unwrap();
+    let size = bytes.len() as u64;
+    entry.download = format!("{}/hello.oiplugin", serve_bytes(bytes, Arc::default()));
+    f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    let told = Mutex::new(Vec::new());
+    let watch = DownloadWatch {
+        progress: &|read, total| told.lock().push((read, total)),
+        cancel: &ide_core::CancellationToken::new(),
+    };
+    let dir = f.host.download_market_version_watched("acme.hello", None, Some(watch)).unwrap();
+    assert_eq!(f.host.preview_install(&dir).unwrap().version, "1.0.0");
+    let told = told.into_inner();
+    assert!(told.is_sorted() && told.iter().all(|(_, total)| *total == Some(size)), "{told:?}");
+    assert_eq!(told.last(), Some(&(size, Some(size))));
+}
+
+/// Cancelled half way, a download ends although its server still holds it: nothing of the
+/// package stays, and the mirror it came through is not taken for a broken one.
+#[test]
+fn a_cancelled_download_ends_at_once_and_leaves_nothing() {
+    use std::io::Write;
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (package, mut entry) = signed_hello(&market, "1.0.0", &key, &f.host);
+    entry.download = "https://github.com/acme/openidea-hello/releases/download/v1.0.0/hello.oiplugin".into();
+    let download = entry.download.clone();
+    f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    let bytes = std::fs::read(package).unwrap();
+    let (_test, over) = std::sync::mpsc::channel::<()>();
+    let mirror = serve_with(move |stream| {
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len());
+        let _ = stream.write_all(&bytes[..bytes.len() / 2]);
+        // The other half never comes.
+        let _ = over.recv();
+    });
+    let downloads = download_sources(mirror.trim_end_matches("index.json"));
+    f.host.set_downloads(downloads.clone());
+
+    let cancel = ide_core::CancellationToken::new();
+    let watch = DownloadWatch { progress: &|_, _| cancel.cancel(), cancel: &cancel };
+    let started = std::time::Instant::now();
+    let err = f.host.download_market_version_watched("acme.hello", None, Some(watch)).unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "{}", err.message);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    let left: Vec<_> = std::fs::read_dir(f.plugins_dir.join(".downloads")).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+    let next = ide_tools::mirror::candidates(&download, &downloads);
+    assert!(next[0].mirror.is_some(), "the mirror keeps its turn");
 }
 
 /// A listing's screenshots come from the file the index names, only when its hash matches;

@@ -1427,7 +1427,7 @@ describe("project producers", () => {
 
   it("django: tests.py, TestCase classes and test packages run through manage.py test", () => {
     const django = [
-      cfg({ id: "django:runserver", kind: "python", command: ".venv/bin/python", args: ["manage.py", "runserver"] }),
+      cfg({ id: "django:runserver", kind: "django", command: ".venv/bin/python", args: ["manage.py", "runserver"] }),
       cfg({
         id: "django:test",
         kind: "django-test",
