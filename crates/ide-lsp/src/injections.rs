@@ -142,16 +142,21 @@ impl LspManager {
         } else {
             Vec::new()
         };
-        let has_injections = self.injections.documents.read().values().any(|d| d.host == doc);
-        if ranges.is_empty() && !has_injections {
-            // Nothing to mask or attach and no injected documents to close: record the version without
-            // a blocking pass, under the same gate and checks as `set_injections_at`.
-            let _gate = self.injections.gate.lock();
-            if generation == self.injection_generation() && self.snapshot(doc).is_ok_and(|s| s.version == snap.version)
+        // Nothing to attach and no injected documents to close: record the version without a
+        // blocking pass, under the same gate and checks as `set_injections_at`. A pass that holds the
+        // gate may take long: wait for it on the blocking pool as well.
+        let gate = ranges.is_empty().then(|| self.injections.gate.try_lock()).flatten();
+        let nothing = gate.is_some_and(|_gate| {
+            let nothing = !self.injections.documents.read().values().any(|d| d.host == doc);
+            if nothing
+                && generation == self.injection_generation()
+                && self.snapshot(doc).is_ok_and(|s| s.version == snap.version)
             {
                 self.injections.refreshed.lock().insert(doc, snap.version as u32);
             }
-        } else if let Some(me) = self.me.upgrade() {
+            nothing
+        });
+        if !nothing && let Some(me) = self.me.upgrade() {
             tokio::task::spawn_blocking(move || me.set_injections_at(doc, snap.version as u32, ranges, generation))
                 .await
                 .map_err(|e| IdeError::unavailable(e.to_string()))?;
