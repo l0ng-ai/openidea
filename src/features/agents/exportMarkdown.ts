@@ -482,7 +482,6 @@ export async function exportTaskAsMarkdown(task: AgentTask): Promise<boolean> {
 
     let path: string | null;
     try {
-      // Lazy on purpose: loading platform/dialog starts its GTK capability probe at module load.
       const { save } = await import("@/platform/dialog");
       path = await save({
         title: tx("Export Conversation as Markdown"),
