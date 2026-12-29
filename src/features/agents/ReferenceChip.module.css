@@ -113,6 +113,24 @@
   text-underline-offset: 3px;
 }
 
+/* The Markdown marks of a sent message: unseen, but copied with it. */
+.mark {
+  font-size: 0;
+}
+
+.bullet::before {
+  content: "•";
+}
+
+/* `code` in a sent message. */
+.code {
+  padding: 1px 4px;
+  border-radius: var(--radius-selection);
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: 0.92em;
+}
+
 /* A quoted reply or selection in a sent message: as a Markdown quote in a reply. */
 .quote {
   margin: 2px 0 6px;
