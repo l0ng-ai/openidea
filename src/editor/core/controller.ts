@@ -1043,9 +1043,14 @@ export class EditorController implements SlotHost {
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
     if (slot.wantsFocus) {
-      slot.wantsFocus = false;
-      requestAnimationFrame(() => {
-        if (!slot.disposed && this.activeTabOf()?.id === slot.tabId) slot.focus();
+      // Don't take focus back from a field the user entered while the frame was pending.
+      const origin = document.activeElement && new WeakRef(document.activeElement);
+      slot.focusAfterMount(() => {
+        const current = document.activeElement;
+        return (
+          this.activeTabOf()?.id === slot.tabId &&
+          (!current || current === document.body || current === origin?.deref())
+        );
       });
     }
   }

@@ -157,6 +157,7 @@ export class EditorSlot {
   disposed = false;
   /** Focus the view as soon as it is mounted. */
   wantsFocus = false;
+  private pendingFocus: { id: number; canFocus: () => boolean } | null = null;
   /** Temporary changes (an IME composition's preedit) carried by the view but not the model. */
   private readonly transient = new TransientDoc();
   /** View update observers (find bar counter, etc.). */
@@ -402,8 +403,28 @@ export class EditorSlot {
     return view;
   }
 
+  /** A hidden window can suspend animation frames indefinitely. Only the current mount owns this request. */
+  focusAfterMount(canFocus: () => boolean) {
+    this.wantsFocus = false;
+    if (this.disposed || this.pendingFocus) return;
+    const pending = { id: 0, canFocus };
+    this.pendingFocus = pending;
+    pending.id = requestAnimationFrame(() => {
+      if (this.pendingFocus !== pending) return;
+      this.pendingFocus = null;
+      if (!this.disposed && this.view && canFocus()) this.focus();
+    });
+  }
+
   /** Hides the view: keeps it detached for the most recent tabs, else (or `keep: false`) destroys it. */
   unmount(keep = true) {
+    const pending = this.pendingFocus;
+    if (pending) {
+      this.pendingFocus = null;
+      cancelAnimationFrame(pending.id);
+      // Preserve the intent if React immediately remounts the same active tab.
+      this.wantsFocus = keep && pending.canFocus();
+    }
     const view = this.view;
     if (!view) return;
     clearFocusedContext(this.readContext);
@@ -446,6 +467,7 @@ export class EditorSlot {
     if (this.disposed) return;
     this.detachHistory();
     this.unmount(false);
+    this.wantsFocus = false;
     this.release();
     this.disposed = true;
     this.model.removeSlot(this);
