@@ -2770,6 +2770,26 @@ describe("session state across tasks and hosts", () => {
     expect(backend.fetched).toEqual(["A"]);
   });
 
+  it("keeps a short tail on phones and loads earlier replies when scrolling up", async () => {
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    onTestFinished(() => act(() => useFormFactor.setState(initial)));
+    const entries = Array.from({ length: 150 }, (_, i): AgentEntry => ({ type: "agent", text: `Reply ${i}` }));
+    useAgents.setState({ entries: new Map(useAgents.getState().entries).set("A", entries) });
+    render(<SessionEditor input={input("A")} />);
+    await act(async () => {});
+    const el = stream();
+    expect(screen.getByText("Reply 149")).toBeInTheDocument();
+    expect(el.children.length).toBeLessThanOrEqual(40);
+    const painted = el.children.length;
+    Object.defineProperties(el, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+    el.scrollTop = 300;
+    fireEvent.wheel(el, { deltaY: -100 });
+    el.scrollTop = 10;
+    fireEvent.scroll(el);
+    await waitFor(() => expect(el.children.length).toBeGreaterThan(painted));
+  });
+
   it("opens a long conversation at its end and renders the earlier entries after it", async () => {
     const entries = Array.from({ length: 150 }, (_, i): AgentEntry => ({ type: "agent", text: `Reply ${i}` }));
     useAgents.setState({
