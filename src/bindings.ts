@@ -25006,10 +25006,17 @@ export type TomcatSyncResult = {
 	/**  The deployment now carries the module's current classes and web resources. */
 	synced: boolean,
 	/**
-	 *  A class was added or removed, or a resource inside a dependency module's archive changed:
-	 *  HotSwap cannot apply it, so the webapp needs a reload.
+	 *  A class was added or removed, or a resource entry left a dependency module's archive:
+	 *  HotSwap cannot apply it, so the webapp needs a reload. A changed resource is copied to
+	 *  `WEB-INF/classes` instead and doesn't need one.
 	 */
 	reload: boolean,
+	/**
+	 *  The class files this sync wrote to the deployment, from the module output directories.
+	 *  Only these changed: a build can write every class of a module without changing them
+	 *  (e.g. a from-scratch build), and HotSwap must not try to redefine all of those.
+	 */
+	changedClasses?: string[],
 };
 
 /**  How tool calls between messages show. */
