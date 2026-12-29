@@ -168,14 +168,10 @@ function current(root: string): Index {
   const project = projectOf(root);
   const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
   if (cached?.key !== key || !cached.files) {
-    const files = scan(root).catch((error: unknown) => {
-      if (cached?.files === files) cached = null;
-      throw error;
-    });
     const index: Index = {
       key,
       root,
-      files,
+      files: null,
       paths: null,
       routes: null,
       edited: null,
@@ -184,6 +180,10 @@ function current(root: string): Index {
       goneFolders: [],
       newPaths: [],
     };
+    index.files = scan(index).catch((error: unknown) => {
+      if (cached === index && index.files) cached = null;
+      throw error;
+    });
     cached = index;
   }
   return cached;
@@ -224,17 +224,35 @@ function sourcePath(root: string, path: string): string | null {
 const mayBeFolder = (root: string, path: string) =>
   !/\/\.|\.[a-z]\w*$/i.test(path) && sourcePath(root, `${path}/x.go`) !== null;
 
-async function scan(root: string): Promise<Map<string, GoFile>> {
+async function scan(index: Index): Promise<Map<string, GoFile>> {
   const files = new Map<string, GoFile>();
-  let paused = performance.now();
-  for (const source of await readRouteSources("goRouteSources")) {
-    const path = ipcPath(source.path);
-    const rel = sourcePath(root, path);
-    if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));
-    if (performance.now() - paused < SLICE_MS) continue;
-    // oxlint-disable-next-line no-await-in-loop -- lets the window respond between slices of a large project.
-    await new Promise((resolve) => setTimeout(resolve));
-    paused = performance.now();
+  const sources = await readRouteSources("goRouteSources");
+  if (cached !== index) return files;
+  // A hidden WebKit window can delay each timer by seconds. Post a task instead so a
+  // rescan after clearing caches still yields to input without waiting on those timers.
+  const channel = typeof MessageChannel === "function" ? new MessageChannel() : null;
+  try {
+    let paused = performance.now();
+    for (const source of sources) {
+      const path = ipcPath(source.path);
+      const rel = sourcePath(index.root, path);
+      if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));
+      if (performance.now() - paused < SLICE_MS) continue;
+      // oxlint-disable-next-line no-await-in-loop -- let the window respond between slices of a large project.
+      await new Promise<void>((resolve) => {
+        if (!channel) {
+          setTimeout(resolve);
+          return;
+        }
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      });
+      if (cached !== index) break;
+      paused = performance.now();
+    }
+  } finally {
+    channel?.port1.close();
+    channel?.port2.close();
   }
   return files;
 }

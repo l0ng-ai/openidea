@@ -48,6 +48,57 @@ const changed = (kind: "created" | "modified" | "removed", path: string) =>
 const text = (data: string) => ({ status: "ok" as const, data });
 
 describe("the Go endpoint provider", () => {
+  it.each([true, false])("only waits on timers without a task channel (supported: %s)", async (supported) => {
+    start();
+    if (!supported) vi.stubGlobal("MessageChannel", undefined);
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 20));
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    try {
+      expect(await urls()).toEqual(["Gin GET /api/users"]);
+      if (supported) expect(timer).not.toHaveBeenCalled();
+      else expect(timer).toHaveBeenCalled();
+    } finally {
+      timer.mockRestore();
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stops parsing after trust changes between slices and closes both ports", async () => {
+    const project = { root: "/p", trusted: true } as ProjectInfo;
+    useProject.setState({ project });
+    start();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 20));
+    const parsed = vi.spyOn(goSource, "parseGo");
+    const receive = { close: vi.fn(), onmessage: null as (() => void) | null };
+    const send = {
+      close: vi.fn(),
+      postMessage() {
+        useProject.setState({ project: { ...project, trusted: false } });
+        queueMicrotask(() => receive.onmessage?.());
+      },
+    };
+    vi.stubGlobal(
+      "MessageChannel",
+      class {
+        port1 = receive;
+        port2 = send;
+      },
+    );
+    try {
+      expect(await urls()).toEqual([]);
+      expect(parsed).toHaveBeenCalledOnce();
+      expect(receive.close).toHaveBeenCalledOnce();
+      expect(send.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      parsed.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("releases both project and gutter results and rescans only on demand", async () => {
     start();
     const path = ipcPath("/p/users/users.go");
@@ -85,6 +136,21 @@ describe("the Go endpoint provider", () => {
     expect(scanSources).toHaveBeenCalledTimes(1);
     scanSources.mockResolvedValue({ status: "ok", data: [] });
     expect(await urls()).toEqual([]);
+    expect(scanSources).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not replace a new index with a late answer after repeated clears", async () => {
+    useProject.setState({ project: { root: "/p", trusted: true } as ProjectInfo });
+    start();
+    let finish = (_: Awaited<ReturnType<typeof commands.goRouteSources>>) => {};
+    scanSources.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const old = urls();
+    releaseEndpointCaches();
+    releaseEndpointCaches();
+    expect(await urls()).toEqual(["Gin GET /api/users"]);
+    finish({ status: "ok", data: [] });
+    expect(await old).toEqual(["Gin GET /api/users"]);
+    expect(await urls()).toEqual(["Gin GET /api/users"]);
     expect(scanSources).toHaveBeenCalledTimes(2);
   });
 
