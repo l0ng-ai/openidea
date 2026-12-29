@@ -89,6 +89,35 @@ async function setup() {
 }
 
 describe("private input navigation association", () => {
+  it("retires a non-arrow callback before a new native arrow is delivered", async () => {
+    const { ordering, bridge, context, events, resolveRecipients } = await setup();
+    const id = ordering.observe(context("comment"));
+    expect(id).toMatch(/^context-/);
+    const posting = ordering.post(events, id);
+    resolveRecipients(["subscriber"]);
+    await posting;
+    expect(await ordering.command(id!, "subscriber")).toEqual({});
+    ordering.prepare("2");
+    expect(await ordering.command(id!, "subscriber")).toBe(false);
+    ordering.finished(id!, "subscriber");
+    expect(bridge.complete).not.toHaveBeenCalled();
+    ordering.dispose();
+  });
+
+  it("keeps the sole late switch after a drained arrow stays in the same context", async () => {
+    const { ordering, bridge, arrow, sendArrow, context, events, resolveRecipients } = await setup();
+    arrow("1");
+    const posting = ordering.post(events, ordering.observe(context("comment")));
+    resolveRecipients(["subscriber"]);
+    await posting;
+    sendArrow();
+    await tick();
+    expect(await ordering.command("1", "subscriber")).toEqual({ navigation: "1" });
+    expect(await ordering.command("1", "subscriber")).toBe(false);
+    expect(bridge.complete).not.toHaveBeenCalled();
+    ordering.dispose();
+  });
+
   it("declines a stale native prepare and returns the held original arrow to its owner", async () => {
     const { bridge, ordering, setFocused } = await setup();
     setFocused(false);
@@ -161,7 +190,7 @@ describe("private input navigation association", () => {
     expect(bridge.complete).not.toHaveBeenCalled();
     resolveRecipients(["subscriber"]);
     await posting;
-    expect(await command).toBe(true);
+    expect(await command).toEqual({ navigation: "1" });
     ordering.dispose();
   });
 
@@ -170,7 +199,7 @@ describe("private input navigation association", () => {
     arrow("1");
     const posting = ordering.post(events, ordering.observe(context("comment")));
     const command = ordering.command("1", "subscriber");
-    expect(ordering.observe(context("code"))).toBeUndefined();
+    expect(ordering.observe(context("code"))).toMatch(/^context-/);
     expect(bridge.complete).toHaveBeenCalledExactlyOnceWith("1");
     resolveRecipients(["subscriber"]);
     await posting;
@@ -185,7 +214,7 @@ describe("private input navigation association", () => {
     const action = ordering.command("2", "subscriber");
     resolveRecipients(["subscriber"]);
     await posting;
-    expect(await action).toBe(true);
+    expect(await action).toEqual({ navigation: "2" });
     expect(await ordering.command("2", "subscriber")).toBe(false);
     ordering.finished("2", "subscriber");
     await tick();
@@ -216,7 +245,7 @@ describe("private input navigation association", () => {
     const posting = ordering.post(events, ordering.observe(context("comment")));
     resolveRecipients(["subscriber"]);
     await posting;
-    expect(await ordering.command("1", "subscriber")).toBe(true);
+    expect(await ordering.command("1", "subscriber")).toEqual({ navigation: "1" });
     arrow("2");
     ordering.finished("1", "subscriber");
     expect(ordering.observe(context("comment"))).toBeUndefined();

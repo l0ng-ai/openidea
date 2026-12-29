@@ -33,6 +33,7 @@ export class InputOrdering {
   private eligible = false;
   private armed = false;
   private query = 0;
+  private contextId?: string;
   private prepared: { id: string; owner: FocusedEditorContext } | null = null;
   private current: Navigation | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -56,6 +57,7 @@ export class InputOrdering {
     this.timer = undefined;
     this.prepared = null;
     this.current = null;
+    this.contextId = undefined;
   }
 
   private setArmed(next: boolean, deliver = false, force = false) {
@@ -106,15 +108,20 @@ export class InputOrdering {
     }
     this.setArmed(this.eligible);
     const navigation = this.current;
-    if (!same || !changed || !navigation || !this.isCurrent(navigation)) return;
-    if (navigation.transitioned) {
+    if (same && !changed) return;
+    if (navigation && this.isCurrent(navigation)) {
+      if (!navigation.transitioned) {
+        navigation.transitioned = true;
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        return navigation.id;
+      }
       this.complete(navigation);
-      return;
     }
-    navigation.transitioned = true;
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    return navigation.id;
+    // Mouse and focus transitions can also produce delayed plugin commands.
+    // Scope them without starting a native wait or completing a later arrow.
+    this.contextId = `context-${crypto.randomUUID()}`;
+    return this.contextId;
   }
 
   focusRestored() {
@@ -177,6 +184,7 @@ export class InputOrdering {
       attempted: false,
       finished: new Set(),
     };
+    this.contextId = undefined;
     this.current = nav;
     // A same-context move does not produce a semantic event.
     this.timer = setTimeout(() => {
@@ -209,7 +217,10 @@ export class InputOrdering {
 
   // The IPC admission only queued the event. Its actual invocation must issue
   // the command with this same token, while the native navigation is live.
-  async command(navigation: string, pluginId: string): Promise<boolean> {
+  async command(navigation: string, pluginId: string): Promise<false | { navigation?: string }> {
+    if (navigation === this.contextId) {
+      return !this.prepared && this.sample && this.focused(this.sample) ? {} : false;
+    }
     const nav = this.current;
     if (!nav || nav.id !== navigation || !nav.expected || !this.isCurrent(nav)) return false;
     try {
@@ -217,7 +228,7 @@ export class InputOrdering {
         return false;
       // One native navigation has one ordered source request.
       nav.attempted = true;
-      return true;
+      return { navigation };
     } catch {
       return false;
     }

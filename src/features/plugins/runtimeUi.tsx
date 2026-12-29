@@ -1004,10 +1004,9 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
         e.id === "inputMethod.toggle";
       if (navigation && inputAction) {
         const pluginId = e.chain.at(-1);
-        if (!pluginId || !inputOrdering || !(await inputOrdering.command(navigation, pluginId))) {
-          throw new Error("Input navigation expired");
-        }
-        await executeActionOrThrow(e.id, arg, navigation);
+        const scope = pluginId && (await inputOrdering?.command(navigation, pluginId));
+        if (!scope) throw new Error("Input context expired");
+        await executeActionOrThrow(e.id, arg, scope.navigation);
       } else {
         await executeActionOrThrow(e.id, arg);
       }
