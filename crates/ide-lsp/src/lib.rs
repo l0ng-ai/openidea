@@ -32,6 +32,7 @@ pub mod jdtls;
 mod kotlin_lsp;
 mod launch;
 mod library_source;
+mod linked_maven;
 mod loading;
 mod maven_placeholder;
 mod message_requests;
@@ -486,9 +487,9 @@ pub struct LspManager {
     me: Weak<LspManager>,
     project_root: PathBuf,
     content_roots: RwLock<Vec<PathBuf>>,
-    /// Maven projects linked from outside `project_root`. jdtls scans them as extra
-    /// workspace folders; `projectConfigurations` stays unset so the opened root is
-    /// still discovered automatically.
+    /// Maven projects linked from outside `project_root`. Both Java analyzers
+    /// import them as workspace folders; jdtls keeps `projectConfigurations`
+    /// unset so the opened root is still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
     /// Folders of Maven or Gradle builds inside `project_root` (canonical). Two or more
     /// independent builds share one java-analyzer at the opened
@@ -1025,6 +1026,11 @@ impl LspManager {
         };
         if changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
+            // java-analyzer imports its workspace folders on initialization.
+            // Link/unlink also changes which server owns an external file.
+            if self.servers.lock().iter().any(|s| s.name == "java-analyzer") {
+                self.runtime.spawn(async move { me.restart_java_analyzer().await });
+            }
         }
     }
 
@@ -1266,7 +1272,12 @@ impl LspManager {
             }
         }
         let linked = self.linked_build_roots.read();
-        (if shared_builds(&linked).contains(&marked) { project.to_path_buf() } else { root }, None)
+        // A single in-window Maven reactor plus an explicit external reactor
+        // is also a shared workspace, even if the opened folder has no POM.
+        let external = project == self.project_root
+            && !self.jdtls_import_roots.read().is_empty()
+            && (marked == project || linked.contains(&marked));
+        (if shared_builds(&linked).contains(&marked) || external { project.to_path_buf() } else { root }, None)
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -1346,7 +1357,7 @@ impl LspManager {
         // workspace's opened project is one of the members.
         let mut roots = server.java_workspace_folders.clone().unwrap_or_else(|| vec![server.root.clone()]);
         if server.name == "java-analyzer" {
-            roots.extend(server.nested_java_builds());
+            self.extend_analyzer_roots(server, &mut roots);
         }
         roots
     }
@@ -1362,7 +1373,8 @@ impl LspManager {
     }
 
     fn imports_external_java(&self, config: &LanguageServerConfig, path: &Path) -> bool {
-        is_local_jdtls(config) && self.jdtls_import_roots.read().iter().any(|root| path.starts_with(root))
+        (is_local_jdtls(config) || config.name == "java-analyzer")
+            && self.jdtls_import_roots.read().iter().any(|root| path.starts_with(root))
     }
 
     /// Files edited without a project: each is served only while `trusted` says so, from its own
@@ -1410,9 +1422,17 @@ impl LspManager {
         let sketch = (cfg.name == arduino::SERVER).then(|| arduino::sketch_root(&project, path)).flatten();
         let (root, java_workspace_folders) =
             if shared.as_ref().is_some_and(|state| state.shared) || self.imports_external_java(cfg, path) {
-                // One server for the opened root and a linked external Maven project, so
-                // Java completion and navigation see the import jdtls made of both.
-                (self.project_root.clone(), None)
+                // One server for the opened root and an explicitly linked Maven
+                // project, so completion and navigation see the live source graph.
+                // Preserve the shared Maven workspace route rather than creating
+                // a second analyzer at the same root for external source files.
+                let folders = if cfg.name == "java-analyzer" {
+                    let members = self.java_workspace_members.read();
+                    (!members.is_empty()).then(|| members.clone())
+                } else {
+                    None
+                };
+                (self.project_root.clone(), folders)
             } else {
                 sketch
                     .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
