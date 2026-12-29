@@ -1180,14 +1180,8 @@ impl ProcessManager {
                 let exit = if code == 0
                     && let Some((run, cwd)) = followup
                 {
-                    match run_followup(
-                        &waiter_root,
-                        &run,
-                        &cwd,
-                        &waiter_entry,
-                        &waiter_tx,
-                        followup_password.as_ref(),
-                    ) {
+                    match run_followup(&waiter_root, &run, &cwd, &waiter_entry, &waiter_tx, followup_password.as_ref())
+                    {
                         Ok(exit) => exit,
                         Err(e) => Exit::Pipes(Err(e)),
                     }
@@ -1319,11 +1313,7 @@ impl ProcessManager {
                     let pid = *entry.pid.lock();
                     let interrupted = entry.pty.is_none()
                         && pid.is_some_and(|pid| {
-                            entry
-                                .job
-                                .lock()
-                                .as_ref()
-                                .is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                            entry.job.lock().as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
                         });
                     if interrupted && exits_within(grace) {
                         return;

@@ -583,8 +583,7 @@ impl std::fmt::Display for LauncherExit {
     }
 }
 
-impl LauncherExit {
-}
+impl LauncherExit {}
 
 impl ElevationLauncher {
     fn try_wait(&mut self) -> io::Result<Option<LauncherExit>> {
@@ -941,7 +940,6 @@ fn launch_helper(
             }
             Ok(Some(ElevationLauncher::Child(child)))
         } else {
-
             #[cfg(target_os = "macos")]
             {
                 fn shell_quote(s: &str) -> String {
@@ -1074,9 +1072,8 @@ fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     let mut user_buf = vec![0usize; (user_len as usize).div_ceil(std::mem::size_of::<usize>())];
-    if unsafe {
-        GetTokenInformation(raw, TokenUser, user_buf.as_mut_ptr() as *mut c_void, user_len, &mut user_len)
-    } == 0
+    if unsafe { GetTokenInformation(raw, TokenUser, user_buf.as_mut_ptr() as *mut c_void, user_len, &mut user_len) }
+        == 0
     {
         return Err(io::Error::last_os_error());
     }
@@ -1087,14 +1084,7 @@ fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
 
     let mut dup_raw: HANDLE = std::ptr::null_mut();
     if unsafe {
-        DuplicateTokenEx(
-            raw,
-            TOKEN_ALL_ACCESS,
-            std::ptr::null(),
-            SecurityImpersonation,
-            TokenPrimary,
-            &mut dup_raw,
-        )
+        DuplicateTokenEx(raw, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut dup_raw)
     } == 0
     {
         return Err(io::Error::last_os_error());
@@ -1129,23 +1119,16 @@ fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
     let mut label_buf = vec![0usize; label_len.div_ceil(std::mem::size_of::<usize>())];
     let label = label_buf.as_mut_ptr() as *mut TOKEN_MANDATORY_LABEL;
     unsafe {
-        *label = TOKEN_MANDATORY_LABEL {
-            Label: SID_AND_ATTRIBUTES { Sid: medium_sid.0, Attributes: SE_GROUP_INTEGRITY },
-        };
+        *label =
+            TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: medium_sid.0, Attributes: SE_GROUP_INTEGRITY } };
         std::ptr::copy_nonoverlapping(
             medium_sid.0 as *const u8,
             (label as *mut u8).add(std::mem::size_of::<TOKEN_MANDATORY_LABEL>()),
             sid_len,
         );
     }
-    if unsafe {
-        SetTokenInformation(
-            restricted_raw,
-            TokenIntegrityLevel,
-            label as *const c_void,
-            label_len as u32,
-        )
-    } == 0
+    if unsafe { SetTokenInformation(restricted_raw, TokenIntegrityLevel, label as *const c_void, label_len as u32) }
+        == 0
     {
         return Err(io::Error::last_os_error());
     }
@@ -1203,10 +1186,7 @@ fn launch_helper_with_filtered_token(
     let command = format!("{} {HELPER_FLAG} {port} {}", quote_windows_arg(&exe_text), quote_windows_arg(&secret_text));
     let mut command_w = wide_str(&command);
     let application_w = wide(exe.as_os_str());
-    let startup = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        ..unsafe { std::mem::zeroed() }
-    };
+    let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..unsafe { std::mem::zeroed() } };
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe {
         CreateProcessWithTokenW(
