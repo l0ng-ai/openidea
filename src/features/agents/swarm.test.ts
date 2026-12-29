@@ -102,6 +102,40 @@ describe("swarm", () => {
     expect(coordinator.status).toBe("ready");
   });
 
+  it("falls back to the coordinator's own status once all workers are removed", () => {
+    const removedOnly: AgentSwarm["members"] = [
+      { name: "coordinator", task: "c", provider: "claude" },
+      { name: "api", task: "a", provider: "codex", removed: true },
+      { name: "web", task: "w", provider: "claude", removed: true },
+    ];
+    const tasks = new Map([
+      ["c", task("c", "ready")],
+      ["a", task("a", "needsInput")],
+      ["w", task("w", "failed")],
+    ]);
+    const entry = (members: AgentSwarm["members"], state: AgentSwarm["state"] = "running") =>
+      swarmListTasks(tasks, new Map([["s1", swarm({ state, members })]])).get("c")!;
+
+    const idle = entry(removedOnly);
+    expect(idle).not.toHaveProperty("swarmStatus");
+    expect(taskGroupStatus(idle)).toBe("ready");
+
+    tasks.set("c", task("c", "running"));
+    const active = entry(removedOnly);
+    expect(active).not.toHaveProperty("swarmStatus");
+    expect(taskGroupStatus(active)).toBe("running");
+
+    tasks.set("c", task("c", "ready"));
+    const stopped = entry(removedOnly, "stopped");
+    expect(stopped).toHaveProperty("swarmStatus", "stopped");
+    expect(taskGroupStatus(stopped)).toBe("stopped");
+
+    tasks.set("w", task("w", "ready"));
+    const mixed = entry([...removedOnly.slice(0, 2), { name: "web", task: "w", provider: "claude" }]);
+    expect(mixed).toHaveProperty("swarmStatus", "running");
+    expect(taskGroupStatus(mixed)).toBe("running");
+  });
+
   it("tells a member waiting for a place from one starting", () => {
     expect(memberState(undefined, false, true)).toBe("queued");
     expect(memberState(task("a", "running"), false, true)).toBe("working");
