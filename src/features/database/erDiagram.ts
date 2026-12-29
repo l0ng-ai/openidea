@@ -1,5 +1,5 @@
 /** Diagrams › Show Diagram: the selected tables, their keys and indexes, linked by their foreign keys. */
-import type { DbTableDetails } from "@/platform/ipc";
+import type { DbForeignKey, DbTableDetails } from "@/platform/ipc";
 import type { EditorInput } from "@/workbench/contributions";
 
 export const DIAGRAM_KIND = "db-diagram";
@@ -10,6 +10,8 @@ export interface DiagramTable {
   schema: string;
   name: string;
   details: DbTableDetails;
+  /** Its virtual foreign keys. */
+  virtualKeys?: DbForeignKey[];
 }
 
 export interface DiagramData {
@@ -61,6 +63,8 @@ export interface DiagramEdge {
   toColumns: string[];
   /** A referencing column is nullable: a row may reference nothing. */
   optional: boolean;
+  /** Of a virtual foreign key. */
+  virtual?: boolean;
 }
 
 const sameColumns = (a: readonly string[], b: readonly string[]) =>
@@ -68,7 +72,7 @@ const sameColumns = (a: readonly string[], b: readonly string[]) =>
 
 /**
  * The diagram of `tables`: their columns with key and index markers, and an
- * edge per foreign key whose referenced table is one of `tables`. Labels are
+ * edge per (virtual) foreign key whose referenced table is one of `tables`. Labels are
  * qualified by schema when the tables span several schemas or data sources.
  */
 export function diagramModel(tables: readonly DiagramTable[]): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
@@ -78,7 +82,9 @@ export function diagramModel(tables: readonly DiagramTable[]): { nodes: DiagramN
   const folded = new Map(tables.map((t, i) => [tableKey(t).toLowerCase(), i]));
   const edges: DiagramEdge[] = [];
   const nodes = tables.map((t, i): DiagramNode => {
-    const { columns, indexes, foreignKeys } = t.details;
+    const { columns, indexes } = t.details;
+    const virtual = t.virtualKeys ?? [];
+    const foreignKeys = [...t.details.foreignKeys, ...virtual];
     const primary = columns.filter((c) => c.primaryKey).map((c) => c.name);
     // The primary key's own index (`users_pkey`) adds nothing to its PK marker.
     const shown = indexes.filter((x) => !(x.unique && sameColumns(x.columns, primary)));
@@ -88,7 +94,14 @@ export function diagramModel(tables: readonly DiagramTable[]): { nodes: DiagramN
       const to = index.get(ref) ?? folded.get(ref.toLowerCase());
       if (to === undefined) continue;
       const optional = k.columns.some((name) => columns.find((c) => c.name === name)?.nullable ?? true);
-      edges.push({ from: i, fromColumns: k.columns, to, toColumns: k.refColumns, optional });
+      edges.push({
+        from: i,
+        fromColumns: k.columns,
+        to,
+        toColumns: k.refColumns,
+        optional,
+        ...(virtual.includes(k) && { virtual: true }),
+      });
     }
     return {
       key: tableKey(t),

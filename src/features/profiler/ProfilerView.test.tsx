@@ -216,6 +216,55 @@ describe("ProfilerView", () => {
     expect(screen.queryByRole("columnheader", { name: "Calls" })).toBeNull();
   });
 
+  it("filters the method list from the Search frames box and keeps the sort order", () => {
+    const code = (name: string) => ({ name, file: null, line: null, kind: "code" as const });
+    addSnapshot("work.pstats", {
+      ...profile("cpu", 200),
+      profiler: "cProfile",
+      frames: [code("all"), code("parse"), code("work"), code("sum"), code("run")],
+      nodes: [
+        { frame: 0, total: 200, selfWeight: 0, children: [1] },
+        { frame: 1, total: 200, selfWeight: 0, children: [] },
+      ],
+      methods: [
+        // Backend order: heaviest self weight first.
+        { frame: 1, selfWeight: 50, total: 20, calls: 1, primitiveCalls: 1 },
+        { frame: 2, selfWeight: 30, total: 90, calls: 5, primitiveCalls: 5 },
+        { frame: 3, selfWeight: 15, total: 40, calls: 10, primitiveCalls: 10 },
+        { frame: 4, selfWeight: 5, total: 100, calls: 2, primitiveCalls: 2 },
+      ],
+    });
+    useProfiler.setState({ tab: "methods" });
+    render(<ProfilerView />);
+    const list = screen.getByRole("table", { name: "Method list" });
+    const rows = () =>
+      Array.from(list.querySelectorAll("tbody tr[id^='method-']")).map(
+        (row) => row.querySelector("td span")!.textContent,
+      );
+    const search = screen.getByRole("textbox", { name: "Search frames" });
+    const sortBy = (label: string) => fireEvent.click(within(list).getByRole("button", { name: label }));
+
+    expect(rows()).toEqual(["parse", "work", "sum", "run"]);
+    sortBy("Total");
+    expect(rows()).toEqual(["run", "work", "sum", "parse"]);
+    sortBy("Method");
+    expect(rows()).toEqual(["parse", "run", "sum", "work"]);
+
+    // Typing filters the pre-sorted list without changing its order.
+    fireEvent.change(search, { target: { value: "R" } });
+    expect(rows()).toEqual(["parse", "run", "work"]);
+    sortBy("Self");
+    expect(rows()).toEqual(["parse", "work", "run"]);
+    sortBy("Total");
+    expect(rows()).toEqual(["run", "work", "parse"]);
+    sortBy("Method");
+    expect(rows()).toEqual(["parse", "run", "work"]);
+
+    // Clearing the search restores every method.
+    fireEvent.change(search, { target: { value: "" } });
+    expect(rows()).toEqual(["parse", "run", "sum", "work"]);
+  });
+
   it("lists the threads of a yappi run, merged first", async () => {
     const cpu = profile("cpu", 100);
     const threads = [

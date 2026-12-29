@@ -4,8 +4,8 @@ use super::theme::ThemeDef;
 use ide_extension::package::PluginIcon;
 use ide_extension::{CapabilityInfo, ContributionInfo, UiContribution};
 pub use ide_plugin::{
-    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, StatusItem,
-    WorkbenchEvent,
+    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, RevealAnchor,
+    StatusItem, WorkbenchEvent,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -541,9 +541,15 @@ pub enum PluginEvent {
     /// waiting prompt here, or because an OAuth browser loopback callback arrived for this window).
     #[serde(rename_all = "camelCase")]
     PromptWaiting { plugin_id: String },
-    /// Bring the tool window of the plugin's view `view` to the front.
+    /// Bring the tool window of the plugin's view `view` to the front, or open a plugin dialog
+    /// (optionally anchored to an editor range via `views.reveal-at`, API 1.28).
     #[serde(rename_all = "camelCase")]
-    RevealView { plugin_id: String, view: String },
+    RevealView {
+        plugin_id: String,
+        view: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<RevealAnchor>,
+    },
     /// A plugin view's stripe badge was set (`badge`) or cleared in the receiving window (API 1.21).
     #[serde(rename_all = "camelCase")]
     ViewBadgeChanged { plugin_id: String, view: String, badge: Option<String> },

@@ -1,5 +1,6 @@
 /** New Project…: whether its in-page dialog is open, and its window. Apart from the dialog, which loads with it. */
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { executeAction } from "@/platform/actions";
 import { logError } from "@/platform/errorLog";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isRemoteWindow } from "@/platform/remote";
@@ -27,6 +28,8 @@ function openCreatedProject(dir: string) {
   void getCurrentWebviewWindow()
     .setFocus()
     .catch(() => {});
+  // Open Recent already handles SSH locations, window choice and project trust.
+  if (dir.startsWith("ssh://")) return executeAction("file.openRecentProject", dir);
   return openProjectWithPolicy(dir);
 }
 

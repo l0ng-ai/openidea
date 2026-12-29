@@ -1196,7 +1196,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const smartResult = await smartItems(list.items, expected, (item) => resolveItem(doc.doc, item), {
       typed,
       member: ctx.state.sliceDoc(from - 1, from) === ".",
-      mentioned: mentionedNames(ctx.state.doc.toString()),
+      mentioned: () => mentionedNames(ctx.state.doc.toString()),
       bases: (name) => bases.get(name) ?? [],
       aborted: () => ctx.aborted,
     });

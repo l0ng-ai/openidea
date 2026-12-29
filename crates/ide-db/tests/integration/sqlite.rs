@@ -3,7 +3,7 @@
 use ide_core::{CancellationToken, IdeResult, error::ErrorKind};
 use ide_db::{
     CellValue, DataSource, DbDriver, DbKeyKind, DbManager, DbOptions, DbProperty, DbRowEdit, DbSchemaSelection,
-    DbTableKind, DbVisibilityChange, QueryResult, SortKey,
+    DbTableKind, DbVirtualForeignKey, DbVisibilityChange, QueryResult, SortKey,
 };
 use std::time::Duration;
 
@@ -360,6 +360,11 @@ async fn visibility_edits_preserve_the_held_transaction() -> IdeResult<()> {
     )?;
     assert!(db.source("s1")?.introspection.all_schemas);
     assert_eq!(count(&db).await, "4", "the scoped save must keep the live transaction");
+    source = db.source("s1")?;
+    source.virtual_foreign_keys = vec![DbVirtualForeignKey { table: "users".into(), ..Default::default() }];
+    db.save_sources(vec![source.clone()]).await?;
+    assert_eq!(db.source("s1")?.virtual_foreign_keys, source.virtual_foreign_keys);
+    assert_eq!(count(&db).await, "4", "declaring a virtual foreign key must keep the live transaction");
 
     db.reconcile_sources().await;
     let root = tmp.path();

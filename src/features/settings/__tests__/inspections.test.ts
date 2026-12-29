@@ -106,6 +106,10 @@ describe("PHPStan inspections", () => {
       "builtin:php-alias-function",
       "builtin:php-short-ternary",
       "builtin:php-redundant-cast",
+      "builtin:php-static-closure",
+      "builtin:php-nullsafe",
+      "builtin:php-first-class-callable",
+      "builtin:php-implode-order",
       "builtin:php-unnecessary-else-branch",
       "builtin:php-switch-match",
     ]);
@@ -190,6 +194,10 @@ describe("inspections tree", () => {
       "builtin:python-decorator-outside-class",
       "builtin:python-default-argument",
       "builtin:python-division-by-zero",
+      "builtin:python-set-function-to-literal",
+      "builtin:python-broad-exception",
+      "builtin:python-property-definition",
+      "builtin:python-duplicate-dict-keys",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",

@@ -5,7 +5,7 @@ use crate::Host;
 use crate::ops::Channel;
 use ide_command::command;
 
-use ide_core::{IdeResult, IpcPath, RequestId};
+use ide_core::{CancellationToken, IdeResult, IpcPath, RequestId};
 use ide_scaffold::{CreateRequest, Field, GeneratorInfo, Requirement, ScaffoldEvent, Values};
 use std::path::PathBuf;
 
@@ -86,19 +86,45 @@ pub async fn scaffold_create(
     request: RequestId,
     on_event: Channel<ScaffoldEvent>,
 ) -> IdeResult<IpcPath> {
-    // Trusted because the user just created it; a failed or cancelled run leaves no files behind.
-    let cancel = host.begin_request(request);
+    create_project(host, req, request, on_event, host.begin_request(request), false).await
+}
+
+/// Creates a project in a new directory. The desktop asks about trust when it opens the result.
+/// A separate command keeps an older server from silently accepting an existing empty folder.
+#[command(trust = always)]
+pub async fn scaffold_create_new(
+    host: &Host,
+    window: &str,
+    req: CreateRequest,
+    request: RequestId,
+    on_event: Channel<ScaffoldEvent>,
+) -> IdeResult<IpcPath> {
+    let cancel = host.begin_window_request(window, request);
+    create_project(host, req, request, on_event, cancel, true).await
+}
+
+async fn create_project(
+    host: &Host,
+    req: CreateRequest,
+    request: RequestId,
+    on_event: Channel<ScaffoldEvent>,
+    cancel: CancellationToken,
+    new_only: bool,
+) -> IdeResult<IpcPath> {
     let configured = configured_goroot(host);
     let result = blocking(move || {
         let goroot = goroot(configured, &req.generator, &req.values);
-        ide_scaffold::create(&req, goroot.as_deref(), &cancel, &|e| {
+        let create = if new_only { ide_scaffold::create_new } else { ide_scaffold::create };
+        create(&req, goroot.as_deref(), &cancel, &|e| {
             let _ = on_event.send(e);
         })
     })
     .await;
     host.end_request(request);
     let dir = result?;
-    host.set_project_trust(&dir, true, false).await?;
+    if !new_only {
+        host.set_project_trust(&dir, true, false).await?;
+    }
     Ok(dir.into())
 }
 
@@ -106,6 +132,7 @@ ide_command::domain!(
     scaffold:
     scaffold_catalog,
     scaffold_create,
+    scaffold_create_new,
     scaffold_free_name,
     scaffold_options,
     scaffold_requirements,

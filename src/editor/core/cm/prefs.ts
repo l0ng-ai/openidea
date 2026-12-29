@@ -1378,7 +1378,13 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
   if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
-    keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
+    keys.push({
+      key: "Enter",
+      run: enterInDocstring(
+        () => editorPrefs().docstringFormat,
+        () => editorPrefs().docstringTypePlaceholders,
+      ),
+    });
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },

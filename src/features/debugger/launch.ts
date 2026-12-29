@@ -133,6 +133,7 @@ function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoint
     subProcess: dbg.python.attachSubprocess,
   };
   if (dbg.python.gevent) extra.gevent = true;
+  if (dbg.python.showReturnValues) extra.showReturnValue = true;
   const name = commandName(rc.command);
   let args = rc.args;
   let tool: string | null = PYTHON_NAME.test(name) ? null : name;

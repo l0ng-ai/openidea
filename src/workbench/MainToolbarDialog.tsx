@@ -1,7 +1,6 @@
 /** Customize Main Toolbar dialog: the entries of each side, reorderable, plus added actions. */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { useActions } from "@/platform/actions";
 import { isAbsolutePath } from "@/platform/paths";
 import { basename } from "@/platform/project";
@@ -32,14 +31,6 @@ import {
   type ToolbarSide,
 } from "./mainToolbar";
 import styles from "./MainToolbarDialog.module.css";
-
-const useCustomize = create<{ open: boolean }>(() => ({ open: false }));
-export const showCustomizeToolbar = () => useCustomize.setState({ open: true });
-
-export function MainToolbarDialogHost() {
-  const open = useCustomize((s) => s.open);
-  return open ? <CustomizeDialog onClose={() => useCustomize.setState({ open: false })} /> : null;
-}
 
 type Side = ToolbarSide;
 
@@ -73,7 +64,7 @@ function remove(layout: ToolbarLayout, side: Side, index: number): ToolbarLayout
   };
 }
 
-function CustomizeDialog({ onClose }: { onClose: () => void }) {
+export function CustomizeDialog({ onClose }: { onClose: () => void }) {
   const tx = useTx();
   const t = useT();
   const items = useContributions((s) => s.titleItems);
@@ -508,8 +499,9 @@ function AddPicker({ hidden, present, onPick }: { hidden: string[]; present: str
         searchTerms: label === raw ? [label] : [label, raw],
       };
     });
+    const asWidgets = new Set([...items.values()].map((i) => i.action));
     const actions = [...actionMap.values()]
-      .filter((a) => !a.hidden && !present.includes(`${ACTION_PREFIX}${a.id}`))
+      .filter((a) => !a.hidden && !asWidgets.has(a.id) && !present.includes(`${ACTION_PREFIX}${a.id}`))
       .map((a) => ({
         id: `${ACTION_PREFIX}${a.id}`,
         label: a.title,

@@ -923,8 +923,8 @@ function flush(sessionId: string) {
   const chunks = rt.queue.splice(0);
   for (const c of chunks) {
     for (const shown of c.kind === "stdout" && rt.stdout ? rt.stdout.feed(c.text) : [c]) {
-      if (!shown.text) continue;
       rt.console.append(shown);
+      if (!shown.text) continue;
       for (const l of rt.outputListeners) l(shown.kind, shown.text);
       if (shown.kind === "stderr" && c.kind === "stdout") rt.onDecodedStderr?.();
     }
@@ -2376,10 +2376,21 @@ export function debugSession(sessionId: string, options: { show?: boolean } = {}
   void executeAction("run.debugConfig", options.show === false ? { config, show: false } : config);
 }
 
-/** Paths of the failed tests of a session's last run. */
+/**
+ * Failed paths per results tree, recomputed once the tree's version changes. The cached paths
+ * share the tree's live node paths: callers only read or iterate them, never mutate them.
+ */
+const failedCache = new WeakMap<TestResults, { version: number; paths: string[][] }>();
+
+/** Paths of the failed tests of a session's last run. Treat the returned paths as readonly. */
 export function failedTests(sessionId: string): string[][] {
   const tests = runtimes.get(sessionId)?.tests;
-  return tests ? failedTestPaths(tests) : [];
+  if (!tests) return [];
+  const cached = failedCache.get(tests);
+  if (cached && cached.version === tests.version) return cached.paths;
+  const paths = failedTestPaths(tests);
+  failedCache.set(tests, { version: tests.version, paths });
+  return paths;
 }
 
 /** "Rerun Failed Tests": reruns only the failed tests in the same tab. Returns false when unsupported. */
@@ -2584,6 +2595,8 @@ export function clearConsole(sessionId: string) {
   flush(sessionId);
   rt.input = "";
   rt.console.clear();
+  rt.stdout?.clearOutput?.();
+  rt.parser?.clearOutput?.();
   rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
   rt.tests?.clearOutput();

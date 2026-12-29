@@ -6,6 +6,23 @@ import type { EditorStatus } from "../controller";
 
 const { openFile, slots } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}), slots: new Map() }));
 
+/** Writes the dotted key into the current settings, as the host does. */
+const ipc = vi.hoisted(() => ({
+  settingsSet: vi.fn(async (_scope: string, key: string, value: string) => {
+    const { useProject } = await import("@/platform/project");
+    const settings = structuredClone(useProject.getState().settings ?? {}) as Record<string, unknown>;
+    const path = key.split(".");
+    let node = settings;
+    for (const part of path.slice(0, -1)) node = (node[part] ??= {}) as Record<string, unknown>;
+    node[path.at(-1)!] = JSON.parse(value);
+    return { status: "ok" as const, data: settings };
+  }),
+}));
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  return { ...real, commands: { ...real.commands, ...ipc } };
+});
+
 vi.mock("../controller", async () => {
   const { create } = await import("zustand");
   return {
@@ -37,6 +54,13 @@ vi.mock("@/ui/filePresentation", async (original) => {
   };
 });
 
+// The real chain still runs; the spy only counts scans so hidden strips can be
+// checked for not consulting the outline.
+vi.mock("./outline", async (original) => {
+  const mod = await original<typeof import("./outline")>();
+  return { ...mod, symbolChain: vi.fn(mod.symbolChain) };
+});
+
 const { useEditorStatus, useTabs } = await import("../controller");
 const { useDocMeta, useOutline } = await import("../model/document");
 const { useProject } = await import("@/platform/project");
@@ -45,6 +69,7 @@ const { Breadcrumbs, CodeBreadcrumbs, CaretStatus } = await import("./StatusItem
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
 const { useContextMenuStore } = await import("@/ui");
 const { clearBreadcrumbOverrides, useBreadcrumbOverrides } = await import("../breadcrumbs");
+const { symbolChain } = await import("./outline");
 
 afterEach(() => clearBreadcrumbOverrides());
 
@@ -194,6 +219,83 @@ describe("caret-driven status widgets", () => {
       expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
     } finally {
       view.unmount();
+    }
+  });
+
+  it("does not scan the outline for hidden breadcrumb strips and still updates visible ones", () => {
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    useTabs.setState({ panes: {}, activePane: "" });
+    act(() => useEditorStatus.setState({ status: caret(3, 4) }));
+    const scans = vi.mocked(symbolChain);
+    try {
+      // The status-bar navigation bar is hidden while the bar sits on top, and the
+      // bottom code breadcrumbs are hidden while the user placed breadcrumbs on top.
+      useProject.setState({
+        project: null,
+        settings: {
+          appearance: { navigationBar: "top" },
+          editor: { breadcrumbs: { show: true, placement: "top", disabledLanguages: [] } },
+        } as unknown as Settings,
+      });
+      const misplaced = render(
+        <>
+          <Breadcrumbs inStatusBar />
+          <CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />
+        </>,
+      );
+      expect(screen.queryByRole("navigation", { name: "Breadcrumbs" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+      scans.mockClear();
+      act(() => useEditorStatus.setState({ status: caret(14, 0) }));
+      expect(scans).not.toHaveBeenCalled();
+      misplaced.unmount();
+
+      // Navigation bar hidden, code breadcrumbs switched off.
+      useProject.setState({
+        settings: {
+          appearance: { navigationBar: "hidden" },
+          editor: { breadcrumbs: { show: false, placement: "bottom", disabledLanguages: [] } },
+        } as unknown as Settings,
+      });
+      const off = render(
+        <>
+          <Breadcrumbs />
+          <CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />
+        </>,
+      );
+      expect(screen.queryByRole("navigation", { name: "Breadcrumbs" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+      scans.mockClear();
+      act(() => useEditorStatus.setState({ status: caret(4, 4) }));
+      expect(scans).not.toHaveBeenCalled();
+      off.unmount();
+
+      // Visible strips still scan the outline and follow the caret into the next symbol.
+      useProject.setState({
+        settings: {
+          appearance: { navigationBar: "top" },
+          editor: { breadcrumbs: { show: true, placement: "bottom", disabledLanguages: [] } },
+        } as unknown as Settings,
+      });
+      act(() => useEditorStatus.setState({ status: caret(3, 4) }));
+      const visible = render(
+        <>
+          <Breadcrumbs />
+          <CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />
+        </>,
+      );
+      expect(screen.getAllByText("place")).toHaveLength(2);
+      scans.mockClear();
+      act(() => useEditorStatus.setState({ status: caret(14, 0) }));
+      expect(scans).toHaveBeenCalled();
+      expect(screen.getAllByText("cancel")).toHaveLength(2);
+      expect(screen.queryByText("place")).toBeNull();
+      visible.unmount();
+    } finally {
+      useOutline.setState({}, true);
+      useEditorStatus.setState({ status: null });
+      useTabs.setState({ panes: {}, activePane: "" });
+      useProject.setState({ project: null, settings: null });
     }
   });
 });
@@ -516,14 +618,20 @@ describe("code breadcrumb symbol chooser", () => {
     view.unmount();
   });
 
-  it("opens the sibling chooser from the crumb's context menu", async () => {
+  it("opens the sibling chooser and breadcrumb placement from the crumb's context menu", async () => {
     useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
     const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
     const crumbs = screen.getAllByRole("button");
     fireEvent.contextMenu(crumbs[crumbs.length - 1]!);
-    const menuItem = useContextMenuStore
-      .getState()
-      .menu?.items.find((i) => "label" in i && i.label === "Choose Symbol…") as { run?: () => void } | undefined;
+    const items = useContextMenuStore.getState().menu?.items ?? [];
+    const menuItem = items.find((i) => "label" in i && i.label === "Choose Symbol…") as
+      | { run?: () => void }
+      | undefined;
+    const breadcrumbs = items.find((i) => "label" in i && i.label === "Breadcrumbs") as
+      | { submenu?: { label?: string; checked?: boolean }[] }
+      | undefined;
+    expect(breadcrumbs?.submenu?.map((i) => i.label)).toEqual(["Top", "Bottom", "Don't Show"]);
+    expect(breadcrumbs?.submenu?.[1]?.checked).toBe(true);
     expect(menuItem?.run).toBeTruthy();
     act(() => menuItem!.run!());
     const list = await screen.findByRole("listbox", { name: "Orders" });
@@ -537,6 +645,65 @@ describe("code breadcrumb symbol chooser", () => {
       }),
     );
     view.unmount();
+  });
+
+  it("opens breadcrumb placement from the empty bar and saves Top / Bottom / Don't Show", async () => {
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10)])] });
+    useBreadcrumbOverrides.setState({ t1: true });
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    fireEvent.contextMenu(screen.getByRole("navigation", { name: "Code breadcrumbs" }));
+    const items = useContextMenuStore.getState().menu?.items ?? [];
+    const breadcrumbs = items.find((i) => "label" in i && i.label === "Breadcrumbs") as
+      | { submenu?: { label?: string; run?: () => void }[] }
+      | undefined;
+    expect(breadcrumbs?.submenu?.map((i) => i.label)).toEqual(["Top", "Bottom", "Don't Show"]);
+    ipc.settingsSet.mockClear();
+    act(() => breadcrumbs!.submenu!.find((i) => i.label === "Top")!.run!());
+    await waitFor(() =>
+      expect(ipc.settingsSet).toHaveBeenNthCalledWith(1, "global", "editor.breadcrumbs.placement", '"top"'),
+    );
+    expect(ipc.settingsSet).not.toHaveBeenCalledWith("global", "editor.breadcrumbs.show", "true");
+    expect(useBreadcrumbOverrides.getState().t1).toBeUndefined();
+    view.unmount();
+
+    useProject.setState({
+      settings: { editor: { breadcrumbs: { show: false, placement: "bottom", disabledLanguages: [] } } } as never,
+    });
+    useBreadcrumbOverrides.setState({ t1: true });
+    ipc.settingsSet.mockClear();
+    const hidden = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    fireEvent.contextMenu(screen.getByRole("navigation", { name: "Code breadcrumbs" }));
+    const bottomBreadcrumbs = useContextMenuStore
+      .getState()
+      .menu?.items.find((i) => "label" in i && i.label === "Breadcrumbs") as
+      | { submenu?: { label?: string; run?: () => void }[] }
+      | undefined;
+    const bottom = bottomBreadcrumbs?.submenu?.find((i) => i.label === "Bottom");
+    expect(bottom?.run).toBeTruthy();
+    act(() => bottom!.run!());
+    await waitFor(() =>
+      expect(ipc.settingsSet).toHaveBeenNthCalledWith(2, "global", "editor.breadcrumbs.show", "true"),
+    );
+    expect(ipc.settingsSet).toHaveBeenNthCalledWith(1, "global", "editor.breadcrumbs.placement", '"bottom"');
+    hidden.unmount();
+
+    useProject.setState({
+      settings: { editor: { breadcrumbs: { show: true, placement: "bottom", disabledLanguages: [] } } } as never,
+    });
+    useBreadcrumbOverrides.setState({ t1: true });
+    ipc.settingsSet.mockClear();
+    const off = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    fireEvent.contextMenu(screen.getByRole("navigation", { name: "Code breadcrumbs" }));
+    const hideBreadcrumbs = useContextMenuStore
+      .getState()
+      .menu?.items.find((i) => "label" in i && i.label === "Breadcrumbs") as
+      | { submenu?: { label?: string; run?: () => void }[] }
+      | undefined;
+    const hide = hideBreadcrumbs?.submenu?.find((i) => i.label === "Don't Show");
+    expect(hide?.run).toBeTruthy();
+    act(() => hide!.run!());
+    await waitFor(() => expect(ipc.settingsSet).toHaveBeenCalledWith("global", "editor.breadcrumbs.show", "false"));
+    off.unmount();
   });
 
   it("opens the sibling chooser with Alt+Down while the strip has focus", async () => {

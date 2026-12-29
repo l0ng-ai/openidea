@@ -235,6 +235,20 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
   });
 
+  it("defaults Python showReturnValues to off and accepts only booleans", () => {
+    expect(DEFAULT_WORKFLOW.debugger.python.showReturnValues).toBe(false);
+    expect(validateWorkflow({}).debugger.python).toEqual({
+      attachSubprocess: true,
+      gevent: false,
+      showReturnValues: false,
+    });
+    const show = (showReturnValues: unknown) =>
+      validateWorkflow({ debugger: { python: { showReturnValues } } }).debugger.python.showReturnValues;
+    expect(show(true)).toBe(true);
+    expect(show(false)).toBe(false);
+    for (const value of [undefined, null, "true", 1]) expect(show(value)).toBe(false);
+  });
+
   it("defaults debugger builtInServerPort to 63342 and clamps to valid unprivileged ports", () => {
     expect(DEFAULT_WORKFLOW.debugger.builtInServerPort).toBe(63342);
     expect(validateWorkflow({ debugger: { builtInServerPort: 63341 } }).debugger.builtInServerPort).toBe(63341);

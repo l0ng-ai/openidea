@@ -368,7 +368,9 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
             hint={
               sql
                 ? "Wrap SELECT and INSERT lists at this margin where possible. Also sets the editor guide."
-                : "Shown as the right margin guide in the editor."
+                : lang.id === "java"
+                  ? "The right margin guide in the editor, and where Reformat Code wraps Java. java-analyzer ignores the general value, and a width in .editorconfig comes first there."
+                  : "Shown as the right margin guide in the editor."
             }
           >
             <NumberInput

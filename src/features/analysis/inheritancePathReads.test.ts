@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   docPythonOutlineAt: vi.fn<(path: string) => Promise<unknown>>(),
   docOpen: vi.fn<(path: string) => Promise<unknown>>(),
   docClose: vi.fn<(doc: number) => Promise<unknown>>(),
+  projectPythonIndex: vi.fn<() => void>(),
   graphLoaded: true,
   graphPaths: new Set<string>(),
   settleListeners: [] as (() => void)[],
@@ -70,7 +71,10 @@ vi.mock("@/editor/navigation/inheritanceGraph", async (orig) => {
   const project = { classes: mocks.graph, index, subclasses: index.subclasses };
   return {
     ...real,
-    projectPythonIndex: async () => project,
+    projectPythonIndex: async () => {
+      mocks.projectPythonIndex();
+      return project;
+    },
     inheritanceGraphPaths: () => (mocks.graphLoaded ? Promise.resolve(new Set(mocks.graphPaths)) : null),
   };
 });
@@ -109,6 +113,28 @@ const CHILD_FACTS: PythonFacts = {
   ],
   suppressions: [],
   shadowings: [],
+};
+
+const CHILD_FACTS_TWO_METHODS: PythonFacts = {
+  ...CHILD_FACTS,
+  classes: [
+    {
+      ...CHILD_FACTS.classes[0]!,
+      methods: [
+        ...CHILD_FACTS.classes[0]!.methods,
+        {
+          name: "stop",
+          selection: range(4, 8, 4, 12),
+          definitionLine: 3,
+          params: ["self"],
+          abstractMethod: false,
+          overrideDecorated: true,
+          body: { kind: "empty" },
+          unusedReceiver: null,
+        },
+      ],
+    },
+  ],
 };
 
 const NO_CLASS_FACTS: PythonFacts = {
@@ -224,6 +250,7 @@ beforeEach(() => {
     mocks.docPythonOutlineAt,
     mocks.docOpen,
     mocks.docClose,
+    mocks.projectPythonIndex,
   ])
     fn.mockReset();
   mocks.graphLoaded = true;
@@ -392,7 +419,12 @@ it("refreshes a document when its own file changes even if the graph knows no pa
   });
   try {
     emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [PATH], removed: [] });
-    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
+    await vi.waitFor(() => expect(mocks.projectPythonIndex).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await wait(300);
+    // The unchanged text reuses its facts and outline, so the re-run finds the same
+    // diagnostics and does not publish them again.
+    expect(publications).toBe(0);
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
     expect(mocks.docOutline).toHaveBeenCalledTimes(1);
     expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
   } finally {
@@ -409,7 +441,10 @@ it("refreshes open documents when the inheritance graph is unknown", async () =>
   });
   try {
     emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/other.py"], removed: [] });
-    await vi.waitFor(() => expect(publications).toBe(1), { timeout: 3000 });
+    await vi.waitFor(() => expect(mocks.projectPythonIndex).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await wait(300);
+    expect(publications).toBe(0);
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
     expect(mocks.docOutline).toHaveBeenCalledTimes(1);
     expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(1);
   } finally {
@@ -426,4 +461,84 @@ it("refreshes every open document and re-reads outlines and related files when t
   expect(mocks.docOutline).toHaveBeenCalledTimes(2);
   expect(mocks.docPythonFactsAt).toHaveBeenCalledTimes(2);
   expect(mocks.docPythonOutlineAt).toHaveBeenCalledTimes(2);
+});
+
+it("publishes only once when the analysis re-runs with unchanged diagnostics", async () => {
+  await runInitial();
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    views[views.length - 1]!.dispatch({ changes: { from: 0, insert: "# comment\n" } });
+    await vi.waitFor(() => expect(mocks.docOutline).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await wait(300);
+    expect(mocks.docPythonFacts).toHaveBeenCalledTimes(2);
+    expect(publications).toBe(0);
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
+  } finally {
+    off();
+  }
+});
+
+it("republishes when the diagnostics change", async () => {
+  await runInitial();
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    mocks.docPythonFacts.mockResolvedValue(CHILD_FACTS_TWO_METHODS);
+    views[views.length - 1]!.dispatch({ changes: { from: 0, insert: "# comment\n" } });
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(2), { timeout: 3000 });
+    expect(publications).toBe(1);
+    expect(diagnosticsFor(PATH).map((d) => d.message)).toEqual([
+      "Method 'run' is marked @override but no base class declares it",
+      "Method 'stop' is marked @override but no base class declares it",
+    ]);
+  } finally {
+    off();
+  }
+});
+
+it("publishes again after the editor is destroyed and remounted on the same content", async () => {
+  mocks.docOutline.mockResolvedValue(CHILD_OUTLINE);
+  mocks.docPythonFacts.mockResolvedValue(CHILD_FACTS);
+  mocks.docPythonFactsAt.mockResolvedValue(BASE_FACTS);
+  mocks.docPythonOutlineAt.mockResolvedValue(BASE_OUTLINE);
+  const view = mount(SRC);
+  await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(1), { timeout: 3000 });
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    view.destroy();
+    views.splice(views.indexOf(view), 1);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+    expect(publications).toBe(1);
+    mount(SRC);
+    await vi.waitFor(() => expect(diagnosticsFor(PATH)).toHaveLength(1), { timeout: 3000 });
+    expect(publications).toBe(2);
+  } finally {
+    off();
+  }
+});
+
+it("publishes again when its diagnostics are cleared and the analysis re-runs unchanged", async () => {
+  await runInitial();
+  let publications = 0;
+  const off = subscribeDiagnostics(PATH, () => {
+    publications++;
+  });
+  try {
+    setFileDiagnostics(PATH, "Python", []);
+    expect(diagnosticsFor(PATH)).toEqual([]);
+    const cleared = publications;
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [PATH], removed: [] });
+    await vi.waitFor(() => expect(publications).toBe(cleared + 1), { timeout: 3000 });
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
+  } finally {
+    off();
+  }
 });

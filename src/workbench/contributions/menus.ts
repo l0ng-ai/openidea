@@ -27,6 +27,8 @@ export interface ProjectViewRootEntry {
   excludeNames?: readonly string[];
   /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
   includeNames?: readonly string[];
+  /** When set, direct child names starting with any of these prefixes are also listed (case-insensitive). */
+  includePrefixes?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
