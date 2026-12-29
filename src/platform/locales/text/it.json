@@ -37,6 +37,7 @@
   "Exec…": "Exec…",
   "Go to Changed File": "Vai al file modificato",
   "Characters": "Caratteri",
+  "Checking the package…": "Controllo del pacchetto…",
   "Remove duplicate dependency": "Rimuovi dipendenza duplicata",
   "Reports duplicate <dependency> declarations with the same groupId, artifactId, type and classifier inside a Maven POM <dependencies> block. Alt+Enter removes the duplicate declaration.": "Segnala le dichiarazioni <dependency> duplicate con gli stessi groupId, artifactId, type e classifier in un blocco <dependencies> di un POM Maven. Alt+Invio rimuove la dichiarazione duplicata.",
   "Run Command in Container": "Esegui comando nel container",

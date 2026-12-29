@@ -45,6 +45,7 @@ import type {
   PluginViewBadge,
   ServiceTab,
   UiContribution,
+  UpdateProgress,
   View,
   ViewEvent,
   Viewport,
@@ -173,8 +174,16 @@ export interface PluginsBackend {
   market(refresh: boolean): Promise<MarketPlugin[]>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
-  /** Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from. */
-  marketDownload(id: string, version?: string): Promise<string>;
+  /**
+   * Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from.
+   * Aborting `signal` stops the download, which then rejects as cancelled.
+   */
+  marketDownload(
+    id: string,
+    version: string | undefined,
+    onProgress: (p: UpdateProgress) => void,
+    signal: AbortSignal,
+  ): Promise<string>;
   /** What installing a marketplace plugin brings along, with these optional dependencies. */
   marketInstallSet(id: string, optional: string[]): Promise<InstallSet>;
   /** Downloads and checks the marketplace's update of the installed `id`, kept for the next start; null when none is offered. */
@@ -426,7 +435,18 @@ export const tauriPluginsBackend: PluginsBackend = {
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
   },
-  marketDownload: (id, version) => call(commands.pluginMarketDownload(id, version ?? null)),
+  marketDownload: async (id, version, onProgress, signal) => {
+    const request = nextRequestId();
+    const progress = new Channel<UpdateProgress>();
+    progress.onmessage = onProgress;
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginMarketDownload(id, version ?? null, request, progress));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   marketInstallSet: (id, optional) => call(commands.pluginMarketInstallSet(id, optional)),
   downloadUpdate: (id) => call(commands.pluginDownloadUpdate(id)),
   takeDownloadedUpdates: () => call(commands.pluginTakeDownloadedUpdates()),

@@ -2222,6 +2222,7 @@
   "Checking the Flutter SDK…": "正在检查 Flutter SDK…",
   "Checking the IDE backend on the host…": "正在检查主机上的 IDE 后端…",
   "Checking the host’s idle timeout…": "正在获取主机的空闲超时…",
+  "Checking the package…": "正在校验插件包…",
   "Checking the plugin marketplace for counterparts of your JetBrains plugins…": "正在插件市场中查找与你的 JetBrains 插件对应的插件…",
   "Checking tools": "正在检查工具",
   "Checking…": "正在检查…",
