@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
 </p>
 
 <p align="center">
@@ -75,6 +75,7 @@ Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
 ## İcma
 
 - [Discord](https://discord.gg/AsZqMgxZm): suallar, rəylər və yeni buraxılış xəbərləri.
+- [@l0ng_ai](https://x.com/l0ng_ai) X-də OpenIDEA-nın inkişafı ilə bağlı yenilikləri paylaşır.
 - QQ qrupu (ID `959996167`), qoşulmaq üçün kodu skan edin:
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ qrupunun QR kodu" width="200">
