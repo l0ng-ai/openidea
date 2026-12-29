@@ -20,7 +20,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [features]
-# `bind_local`: endpoints on the loopback interface without relays, for tests.
+# For tests: `bind_local` (loopback endpoints without relays) and a 200 ms wait for the relay.
 testing = []
 
 [dev-dependencies]

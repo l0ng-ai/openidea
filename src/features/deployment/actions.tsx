@@ -8,6 +8,7 @@ import {
   isCancelled,
   isTauri,
   nextRequestId,
+  type DeploymentConflict,
   type TransferReport,
   type SyncEntry,
   type SyncStep,
@@ -206,7 +207,12 @@ export function showReport(
   report: TransferReport,
   verb: "upload" | "download" | "delete" | "sync",
   target: RemoteHostLike,
+  revisions?: readonly RevisionFile[],
 ) {
+  if (report.conflicts?.length) {
+    if (verb === "upload") showConflicts(report.conflicts, revisions, true);
+    if (!report.files && !report.errors.length && report.skipped === report.conflicts.length) return;
+  }
   const resolved = toRemoteHostTarget(target);
   const s = summarizeReport(report, verb, targetLabel(resolved));
   notifications().notify({
@@ -217,6 +223,65 @@ export function showReport(
     // One per server, so each server of a group reports on its own.
     key: `deployment.${verb}.${resolved.id}`,
   });
+}
+
+export function showConflicts(
+  conflicts: DeploymentConflict[],
+  revisions?: readonly RevisionFile[],
+  userInitiated = false,
+) {
+  const root = projectRoot();
+  if (!root) return;
+  for (const conflict of conflicts) {
+    const server = resolveServer(deployment(), conflict.server);
+    if (!server) continue;
+    const revision = revisions?.find((file) => file.path === conflict.path)?.revision ?? null;
+    if (revisions && !revision) continue;
+    const key = `deployment.conflict.${conflict.server}.${conflict.path}`;
+    let answered = false;
+    const skip = () => {
+      answered = true;
+      notifications().expire?.(key);
+    };
+    notifications().notify({
+      group: GROUP,
+      key,
+      sticky: true,
+      userInitiated,
+      suppressGroupAction: false,
+      system: false,
+      level: "warning",
+      title: "Upload paused because the remote file changed",
+      body: `${serverLabel(server)}: ${conflict.remotePath}${revision ? ` (${revision})` : ""}`,
+      actions: [
+        {
+          label: "Compare",
+          run: async () => {
+            if (answered || projectRoot() !== root) return;
+            await compareWithServer(server, root, conflict.path, revision);
+            // Invoking a balloon action dismisses it. Leave the decision available beside the diff.
+            if (!answered && projectRoot() === root) showConflicts([conflict], revisions, true);
+          },
+        },
+        { label: "Skip", run: skip },
+        {
+          label: "Overwrite Remote",
+          run: async () => {
+            if (answered || projectRoot() !== root) return;
+            skip();
+            try {
+              const report = await withSsh(deploymentSecretKey(server), () =>
+                call(commands.deployOverwrite(conflict, revision, nextRequestId())),
+              );
+              if (projectRoot() === root) showReport(report, "upload", server, revisions);
+            } catch (error) {
+              showFailure("Cannot upload to {server}", server, error);
+            }
+          },
+        },
+      ],
+    });
+  }
 }
 
 function showFailure(title: string, target: RemoteHostLike, e: unknown) {
@@ -252,7 +317,7 @@ async function transfer(
           : commands.deployDownload(paths, server.id, request),
       ),
     );
-    showReport(report, direction, server);
+    showReport(report, direction, server, revisions);
   } catch (e) {
     showFailure(direction === "upload" ? "Cannot upload to {server}" : "Cannot download from {server}", server, e);
   }
@@ -328,13 +393,17 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
   const title = "Compare with Deployed Version on…";
   const server = chooseServer ? await pickServer(title, paths) : await defaultServer(title, paths);
   if (!server || projectRoot() !== root) return;
+  await compareWithServer(server, root, path, null);
+}
+
+async function compareWithServer(server: DeploymentServerValid, root: string, path: string, revision: string | null) {
   try {
     const entries = await withSsh(deploymentSecretKey(server), () =>
       call(commands.deployCompare(path, server.id, nextRequestId())),
     );
-    const entry = entries.find((item) => item.path === relativePath(root, path) && item.local);
+    const entry = entries.find((item) => item.path === relativePath(root, path) && (item.local || revision));
     if (!entry) return notifyNoCoverage(server);
-    await openPreview(server, root, entry);
+    await openPreview(server, root, entry, revision);
   } catch (error) {
     showFailure("Cannot open comparison for {server}", server, error);
   }
@@ -376,10 +445,22 @@ export async function compareRemoteFile(
   }
 }
 
-async function openPreview(server: DeploymentServerValid, root: string, entry: SyncEntry) {
-  const preview = await createDeploymentComparison(server, root).preview(entry, new AbortController().signal);
+async function openPreview(server: DeploymentServerValid, root: string, entry: SyncEntry, revision?: string | null) {
+  const preview = await createDeploymentComparison(server, root).preview(
+    revision ? { ...entry, local: null } : entry,
+    new AbortController().signal,
+  );
   if (projectRoot() !== root) return;
   if (preview.kind === "text") {
+    if (revision) {
+      const text = await call(commands.vcsFileAt(preview.data.path, revision));
+      if (projectRoot() !== root) return;
+      if (text == null) {
+        notifications().notify({ group: GROUP, level: "warning", title: "Cannot compare", body: entry.path });
+        return;
+      }
+      preview.data.left = { type: "text", text, label: revision };
+    }
     await executeAction("vcs.openDiff", preview.data);
   } else {
     notifications().notify({
