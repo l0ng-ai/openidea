@@ -1470,6 +1470,21 @@ fn folding_xml_custom_regions() {
 }
 
 #[test]
+fn folding_python_inline_region_marker_in_single_line_node() {
+    let src = "x = 1  # region R\ny = 2\n# endregion\n";
+    assert_eq!(folds("python", src), vec![(0, 2, FoldKind::Region)]);
+}
+
+#[test]
+fn folding_single_line_nodes_without_comments_are_unchanged() {
+    let src = "x = a.b.c(d, e, f)\ny = [1, 2, 3]\n";
+    let found = folds("python", src);
+    assert!(found.is_empty(), "no-comment single-line nodes must not fold: {found:?}");
+    let src = "x = 1  # one\n# two\n# three\ny = 2\n";
+    assert_eq!(folds("python", src), vec![(1, 2, FoldKind::Comment)]);
+}
+
+#[test]
 fn folding_custom_regions_use_configured_comment_tokens() {
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../../../fixtures/folding/regions.json")).unwrap();
