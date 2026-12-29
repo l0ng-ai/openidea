@@ -10104,6 +10104,8 @@
   "Show inline prompting for:": "Show inline prompting for:",
   "Ask a model to write or rewrite code right at the caret, as in IntelliJ. The trigger opens a prompt bar above the line; Enter sends it and the reply appears as a preview — Enter accepts it, Escape restores what was there.": "Ask a model to write or rewrite code right at the caret, as in IntelliJ. The trigger opens a prompt bar above the line; Enter sends it and the reply appears as a preview — Enter accepts it, Escape restores what was there.",
   "No model provider is configured yet": "No model provider is configured yet",
+  "Show return values": "Show return values",
+  "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.",
   "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "Run a Django application with manage.py runserver",
