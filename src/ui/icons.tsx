@@ -669,6 +669,8 @@ const ICONS = {
   "thread-running": "openidea/debugger/threadRunning",
   "thread-suspended": "openidea/debugger/threadSuspended",
   "thread-breakpoint": "openidea/debugger/threadBreakpoint",
+  "debug-listen": "openidea/debugger/listen",
+  "debug-listening": "openidea/debugger/listening",
   "thread-dump": "openidea/debugger/threadDump",
   "step-over": "run/stepOver",
   "step-into": "run/stepInto",
