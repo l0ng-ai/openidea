@@ -12,6 +12,7 @@ import { onLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/plat
 import {
   applyProfile,
   inspectionProfile,
+  isTypoStyled,
   subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
@@ -27,18 +28,40 @@ export interface SeverityCounts {
   hint: number;
 }
 
+/** Value equality over every Diagnostic field; `typo` is a runtime field added by applyProfile. */
+function sameDiagnostic(a: Diagnostic, b: Diagnostic): boolean {
+  return (
+    a.range.start.line === b.range.start.line &&
+    a.range.start.col === b.range.start.col &&
+    a.range.end.line === b.range.end.line &&
+    a.range.end.col === b.range.end.col &&
+    a.severity === b.severity &&
+    a.message === b.message &&
+    (a.source ?? null) === (b.source ?? null) &&
+    (a.code ?? null) === (b.code ?? null) &&
+    !!a.unnecessary === !!b.unnecessary &&
+    !!a.deprecated === !!b.deprecated &&
+    (a.server ?? null) === (b.server ?? null) &&
+    isTypoStyled(a) === isTypoStyled(b)
+  );
+}
+
+function sameDiagnostics(a: readonly Diagnostic[], b: readonly Diagnostic[]): boolean {
+  return a.length === b.length && a.every((d, i) => sameDiagnostic(d, b[i]!));
+}
+
 /**
  * `prev` (one file's sources) with `source`'s diagnostics replaced; undefined when nothing
- * changes. An empty result means the file has no problems left.
+ * changes (including when the stored list is value-equal, in which case it is retained). An
+ * empty result means the file has no problems left.
  */
 function replaceSource(prev: FileDiagnostics | undefined, source: string, items: readonly Diagnostic[]) {
   if (!items.length && !prev?.has(source)) return undefined;
+  const next = items.length ? items.map((d) => (d.source ? d : { ...d, source })) : null;
+  const previous = next ? prev?.get(source) : undefined;
+  if (next && previous && sameDiagnostics(previous, next)) return undefined;
   const sources = new Map(prev ?? []);
-  if (items.length)
-    sources.set(
-      source,
-      items.map((d) => (d.source ? d : { ...d, source })),
-    );
+  if (next) sources.set(source, next);
   else sources.delete(source);
   return sources;
 }
