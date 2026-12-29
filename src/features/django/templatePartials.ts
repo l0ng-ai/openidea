@@ -24,6 +24,7 @@ import {
   subscribeInspectionProfile,
 } from "@/platform/inspections";
 import { position } from "./pyscan";
+import { templateText } from "./templateSnapshot";
 
 export { templateFileOf } from "./templates";
 
@@ -249,6 +250,15 @@ function inProgressPartialTag(text: string, offset: number, raw: readonly RawSpa
 /** Completion in `{% partial %}` of the template's own `{% partialdef %}` names. */
 export function partialCompletion(): (ctx: CompletionContext) => CompletionResult | null {
   return (ctx) => {
+    // Cheap gate before copying and scanning the document. Django's own template lexer matches tags
+    // with a single-line regex (no DOTALL), so a `{%` on an earlier line can never be an open tag;
+    // the `\s` in PARTIAL_TAG_HEAD only matched such invalid multi-line tags by accident. Tags in
+    // `{# … #}` comments and `{% comment %}` / `{% verbatim %}` blocks are still rejected below
+    // through `scan.raw`.
+    const line = ctx.state.doc.lineAt(ctx.pos);
+    const before = ctx.state.sliceDoc(line.from, ctx.pos);
+    const start = before.lastIndexOf("{%");
+    if (start < 0 || before.includes("%}", start) || !PARTIAL_TAG_HEAD.test(before.slice(start))) return null;
     const text = ctx.state.doc.toString();
     const scan = scanTemplate(text);
     const open = inProgressPartialTag(text, ctx.pos, scan.raw);
@@ -326,7 +336,7 @@ export function djangoTemplatePartialExtension(ctx: EditorDocContext): Extension
       const enabled = inspectionProfile()[DJANGO_UNRESOLVED_PARTIAL_INSPECTION]?.enabled !== false;
       let found: UnresolvedPartialName[] = [];
       if (enabled && doc.length <= MAX_LENGTH) {
-        const text = doc.toString();
+        const text = templateText(doc);
         if (text.includes("partial")) found = unresolvedPartialNames(text);
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;
@@ -373,7 +383,7 @@ export function djangoTemplatePartialExtension(ctx: EditorDocContext): Extension
         run: () => {
           // The document may have changed while the popup was open.
           if (view.state.readOnly || view.state.doc !== doc) return;
-          const use = parseDjangoPartials(doc.toString()).uses.find(
+          const use = parseDjangoPartials(templateText(doc)).uses.find(
             (candidate) =>
               candidate.name === problem.name && candidate.nameFrom === problem.from && candidate.nameTo === problem.to,
           );

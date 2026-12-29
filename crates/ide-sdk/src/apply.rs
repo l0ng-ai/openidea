@@ -1929,11 +1929,18 @@ pub fn configure_server_with_trust(
         }
     }
 
+    // Walks the project, so only for the server whose Vue support it decides.
+    let vue_pkg = if name == "vtsls" {
+        vue_plugin_package(root, server_root, s, trusted).filter(|_| vue::used(server_root, ts_root))
+    } else {
+        None
+    };
     if let Some(lib) = tsdk_in(root, ts_root, server_root, s, trusted) {
         let lib_s = lib.to_string_lossy().into_owned();
         match name {
             // vtsls keeps its bundled TypeScript unless told to use the configured one.
-            "vtsls" => merge_init_options(
+            // The Vue plugin loads in an older one, but its templates lose their types.
+            "vtsls" if vue_pkg.is_none() || vue_tsdk_compatible(&lib, s, (5, 0)) => merge_init_options(
                 cfg,
                 json!({ "typescript": { "tsdk": lib_s }, "vtsls": { "autoUseWorkspaceTsdk": true } }),
             ),
@@ -1943,12 +1950,6 @@ pub fn configure_server_with_trust(
             _ => {}
         }
     }
-    // Walks the project, so only for the server whose Vue support it decides.
-    let vue_pkg = if name == "vtsls" {
-        vue_plugin_package(root, server_root, s, trusted).filter(|_| vue::used(server_root, ts_root))
-    } else {
-        None
-    };
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
@@ -2407,6 +2408,14 @@ fn vue_plugin_package(root: &Path, server_root: &Path, s: &Settings, trusted: bo
     vue_server_package(root, server_root, s, &command(name).to_string_lossy()).or_else(fallback)
 }
 
+/// Whether Vue's tooling works on `lib`. Only Auto turns down a known older version.
+fn vue_tsdk_compatible(lib: &Path, s: &Settings, minimum: (u64, u64)) -> bool {
+    !matches!(s.languages.typescript.version.trim(), "" | "auto")
+        || crate::discover::typescript_version(lib)
+            .and_then(|v| semver::Version::parse(&v).ok())
+            .is_none_or(|v| (v.major, v.minor) >= minimum)
+}
+
 /// vue-language-server loads TypeScript as a library (`--tsdk`, else its own
 /// `require('typescript')`): the selected version, else its own, else the
 /// project's — whichever still has the language-service API.
@@ -2418,11 +2427,13 @@ fn configure_vue_typescript(
     s: &Settings,
     trusted: bool,
 ) {
-    let selected = tsdk_in(root, ts_root, server_root, s, trusted).filter(|l| has_ts_api(l));
+    // The server reads ts.server.protocol from typescript.js, which has it since 5.3.
+    let usable = |lib: &PathBuf| has_ts_api(lib) && vue_tsdk_compatible(lib, s, (5, 3));
+    let selected = tsdk_in(root, ts_root, server_root, s, trusted).filter(usable);
     let package = vue_server_package(root, server_root, s, &cfg.command)
         .or_else(|| vue::server_package(&cfg.command, &search_path()));
-    let own = package.as_deref().and_then(own_typescript);
-    let workspace = || trusted.then(|| workspace_tsdk_in(ts_root, server_root)).flatten().filter(|l| has_ts_api(l));
+    let own = package.as_deref().and_then(own_typescript).filter(usable);
+    let workspace = || trusted.then(|| workspace_tsdk_in(ts_root, server_root)).flatten().filter(usable);
     let lib = match selected {
         Some(lib) => Some(lib),
         None if own.is_some() => None,

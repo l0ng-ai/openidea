@@ -76,7 +76,7 @@ function firstDirect(node: SyntaxNode, name: string): SyntaxNode | null {
   return null;
 }
 
-export function collectBindings(tree: Tree, doc: Text): Binding[] {
+function walkBindings(tree: Tree, doc: Text): Binding[] {
   const bindings: Binding[] = [];
   const add = (scope: Scope, node: SyntaxNode, report: boolean) => {
     bindings.push({
@@ -251,6 +251,21 @@ export function collectBindings(tree: Tree, doc: Text): Binding[] {
   };
 
   walk(tree.topNode, { kind: "module" });
+  return bindings;
+}
+
+const bindingsByTree = new WeakMap<Tree, Binding[]>();
+
+/**
+ * The bindings of `tree` (parsed from `doc`), collected once per syntax tree: the shadowing
+ * built-ins and default-argument inspections run in the same pass and share one walk.
+ */
+export function collectBindings(tree: Tree, doc: Text): Binding[] {
+  let bindings = bindingsByTree.get(tree);
+  if (!bindings) {
+    bindings = walkBindings(tree, doc);
+    bindingsByTree.set(tree, bindings);
+  }
   return bindings;
 }
 

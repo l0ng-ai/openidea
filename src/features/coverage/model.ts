@@ -73,6 +73,7 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
   }
   return (
     config.kind === "python" ||
+    config.kind === "django" ||
     config.kind === "pytest" ||
     /^(python[\d.]*|py|pytest|py\.test)$/.test(program) ||
     ((program === "uv" || program === "poetry") && args[0] === "run")

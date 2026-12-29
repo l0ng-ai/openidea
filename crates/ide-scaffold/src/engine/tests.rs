@@ -464,6 +464,28 @@ fn versions_and_ansi() {
 }
 
 #[test]
+fn a_new_project_never_replaces_a_folder_even_if_it_fills_during_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("site");
+    let req = request("html", tmp.path(), "site", &[]);
+    let cancel = CancellationToken::new();
+    let race = |_: ScaffoldEvent| {
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("notes.txt"), "mine").unwrap();
+    };
+    assert!(create_new(&req, None, &cancel, &race).is_err());
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "mine");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+
+    std::fs::remove_file(target.join("notes.txt")).unwrap();
+    assert!(create_new(&req, None, &cancel, &|_| panic!("generator started")).is_err());
+    // The local wizard can still use an existing empty folder.
+    create(&req, None, &cancel, &|_| {}).unwrap();
+    assert!(target.join("index.html").is_file());
+}
+
+#[test]
 fn taken_targets_and_free_names() {
     let tmp = tempfile::tempdir().unwrap();
     let at = |n: &str| tmp.path().join(n);

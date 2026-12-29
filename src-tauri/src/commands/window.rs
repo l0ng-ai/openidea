@@ -913,7 +913,7 @@ pub fn app_update_announcement(
     Ok(state.updates.claim_announcement(window.label(), &version, automatic))
 }
 
-/// Progress of [`app_install_update`], streamed to the UI's background task.
+/// Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UpdateProgress {

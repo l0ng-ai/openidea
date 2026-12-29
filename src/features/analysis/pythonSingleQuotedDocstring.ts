@@ -34,6 +34,9 @@ import {
   pythonSyntaxExtensions,
 } from "./pythonSyntaxRunner";
 
+/** Larger documents are not scanned after each edit. */
+const MAX_LENGTH = 200_000;
+
 export interface SingleQuotedDocstringFinding {
   literalFrom: number;
   literalTo: number;
@@ -175,6 +178,7 @@ function hasError(node: SyntaxNode): boolean {
 
 /** Every non-triple-double-quoted docstring of `state`, in source order. */
 export function singleQuotedDocstringFindings(state: EditorState, tree?: Tree): SingleQuotedDocstringFinding[] {
+  if (state.doc.length > MAX_LENGTH) return [];
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: SingleQuotedDocstringFinding[] = [];
   tree.iterate({
@@ -207,6 +211,7 @@ export const pythonSingleQuotedDocstringInspection = pythonSyntaxInspection<Sing
   producer: PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
   debugName: "pythonSingleQuotedDocstring",
   isOn,
+  maxLength: MAX_LENGTH,
   find: (state, tree) => singleQuotedDocstringFindings(state, tree),
   report: (doc: Text, findings: readonly SingleQuotedDocstringFinding[], facts: PythonFacts) => {
     const diagnostics: Diagnostic[] = [];

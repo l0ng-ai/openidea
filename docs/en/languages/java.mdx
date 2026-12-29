@@ -205,6 +205,8 @@ Java debugging uses Microsoft java-debug inside jdtls, and Kotlin debugging uses
 
 **Run › Debugging Actions › Reload Changed Classes** (HotSwap) compiles your edits and reloads them into the running session. Saving a Java file offers the reload, and the module is built only when you accept, the same way as when the session started: with the IDE's Java build, or with Maven or Gradle when they build your launches. Only classes whose contents changed are reloaded. Spring Boot and Tomcat configurations also offer **Run › Update Application** (`⌘F10` / `Ctrl+F10`) with the **On 'Update' action** choices.
 
+Standard HotSwap replaces method bodies only. To add or remove methods and fields as well, turn on **Enhanced class redefinition** in the Application, Spring Boot or Tomcat configuration and choose JetBrains Runtime 17 or later as its JRE. JetBrains Runtime 11 works only in its DCEVM builds, and there is none for Java 8. With another JDK the session starts without the option and the console says so.
+
 See [Debugging](/en/guide/debugging).
 
 ## Frameworks

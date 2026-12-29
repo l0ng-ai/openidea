@@ -89,7 +89,7 @@ fn django_runserver_and_tests_with_comments_and_trailing_commas() {
 
     let server = get(&r, "Django");
     assert_eq!(server.id, "user:django");
-    assert_eq!(server.kind, "python");
+    assert_eq!(server.kind, "django");
     // No `python`: the project's virtualenv, which the debugger launches directly.
     assert_eq!(server.command, VENV_PYTHON);
     assert_eq!(server.args, s(&["manage.py", "runserver", "0.0.0.0:8000", "--noreload"]));
@@ -112,6 +112,30 @@ fn django_runserver_and_tests_with_comments_and_trailing_commas() {
     assert_eq!(tests.command, ".venv/bin/python");
     assert_eq!(tests.args, s(&["manage.py", "test", "polls", "--keepdb"]));
     assert!(ignored(&r, "Django tests").is_empty());
+}
+
+#[test]
+fn manage_py_runserver_is_a_django_server_configuration() {
+    let (_dir, r) = run(r#"{ "configurations": [
+        { "name": "Server", "type": "debugpy", "request": "launch", "program": "manage.py", "args": ["runserver"] },
+        { "name": "Dot server", "type": "debugpy", "request": "launch", "program": "./manage.py",
+          "args": ["runserver", "0.0.0.0:8000"] },
+        { "name": "Check", "type": "debugpy", "request": "launch", "program": "manage.py", "args": ["check"] },
+        { "name": "Nested server", "type": "debugpy", "request": "launch",
+          "program": "backend/manage.py", "args": ["runserver"] }
+    ] }"#);
+    let server = get(&r, "Server");
+    assert_eq!(server.kind, "django");
+    assert!(!server.is_test);
+    assert_eq!(server.args, s(&["manage.py", "runserver"]));
+    let dot = get(&r, "Dot server");
+    assert_eq!(dot.kind, "django");
+    assert!(!dot.is_test);
+    assert_eq!(dot.args, s(&["manage.py", "runserver", "0.0.0.0:8000"]));
+    let check = get(&r, "Check");
+    assert_eq!((check.kind.as_str(), check.is_test), ("python", false));
+    let nested = get(&r, "Nested server");
+    assert_eq!((nested.kind.as_str(), nested.args.clone()), ("python", s(&["backend/manage.py", "runserver"])));
 }
 
 #[test]
@@ -326,7 +350,7 @@ fn existing_names_are_skipped_and_ids_stay_unique() {
     let detected = RunConfig {
         id: "django:runserver".into(),
         name: "manage.py runserver".into(),
-        kind: "python".into(),
+        kind: "django".into(),
         command: "python3".into(),
         args: s(&["manage.py", "runserver"]),
         cwd: None,

@@ -17,6 +17,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import { latestSyntaxFacts, pythonSyntaxInspection, pythonSyntaxExtensions } from "./pythonSyntaxRunner";
 
@@ -574,34 +575,34 @@ export function divisionByZeroFindings(state: EditorState, tree?: Tree): Divisio
   ) => {
     if (reportsDivision(dividend, divisor, operator, scope, doc)) findings.push({ from, to });
   };
-  tree.iterate({
-    enter(cursor) {
-      const node = cursor.node;
-      if (node.name === "BinaryExpression") {
-        const children = childrenOf(node);
-        if (children.length !== 3 || hasError(node)) return;
-        const [dividend, op, divisor] = children;
-        if (op!.name !== "ArithOp") return;
-        const operator = doc.sliceString(op!.from, op!.to);
-        if (operator !== "/" && operator !== "//" && operator !== "%") return;
-        check(dividend!, divisor!, operator, scopeAt(node), node.from, node.to);
-        return;
-      }
-      if (node.name === "UpdateStatement") {
-        if (hasError(node)) return;
-        const children = childrenOf(node);
-        const opAt = children.findIndex((child) => child.name === "UpdateOp");
-        if (opAt < 0) return;
-        const op = doc.sliceString(children[opAt]!.from, children[opAt]!.to);
-        const operator = op === "/=" ? "/" : op === "//=" ? "//" : op === "%=" ? "%" : null;
-        if (!operator) return;
-        const targets = children.slice(0, opAt);
-        const values = children.slice(opAt + 1);
-        if (targets.length !== 1 || values.length !== 1) return;
-        check(targets[0]!, values[0]!, operator, scopeAt(node), node.from, node.to);
-      }
-    },
-  });
+  const visit = (node: SyntaxNode) => {
+    if (node.name === "BinaryExpression") {
+      const children = childrenOf(node);
+      if (children.length !== 3 || hasError(node)) return;
+      const [dividend, op, divisor] = children;
+      if (op!.name !== "ArithOp") return;
+      const operator = doc.sliceString(op!.from, op!.to);
+      if (operator !== "/" && operator !== "//" && operator !== "%") return;
+      check(dividend!, divisor!, operator, scopeAt(node), node.from, node.to);
+      return;
+    }
+    if (node.name === "UpdateStatement") {
+      if (hasError(node)) return;
+      const children = childrenOf(node);
+      const opAt = children.findIndex((child) => child.name === "UpdateOp");
+      if (opAt < 0) return;
+      const op = doc.sliceString(children[opAt]!.from, children[opAt]!.to);
+      const operator = op === "/=" ? "/" : op === "//=" ? "//" : op === "%=" ? "%" : null;
+      if (!operator) return;
+      const targets = children.slice(0, opAt);
+      const values = children.slice(opAt + 1);
+      if (targets.length !== 1 || values.length !== 1) return;
+      check(targets[0]!, values[0]!, operator, scopeAt(node), node.from, node.to);
+    }
+  };
+  for (const name of ["BinaryExpression", "UpdateStatement"]) {
+    for (const node of nodesNamed(tree, name)) visit(node);
+  }
   return findings.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

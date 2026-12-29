@@ -1206,6 +1206,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
+    pub(super) mcp_visibility: super::mcp::VisibilityCache,
     pub sink: Arc<dyn PluginEventSink>,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
@@ -1365,6 +1366,7 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            mcp_visibility: super::mcp::VisibilityCache::new(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
@@ -1569,6 +1571,7 @@ impl Shared {
     /// Cancels prompts and drops context keys scoped to window `client` (it closed).
     /// Refuses further writes for it (late commands) until [`Self::reopen_client`].
     pub fn forget_client(&self, client: &str) {
+        self.mcp_visibility.forget_window(client);
         let mut closed = self.closed_clients.lock();
         closed.insert(client.to_owned());
         self.end_tasks_matching(|task| task.owner.window() == Some(client));
@@ -2892,6 +2895,10 @@ impl HostApi for PluginApi {
     ) -> Result<(), HostError> {
         self.connect_database(root, client, id, cancel, timeout)
     }
+    fn mcp_tools_changed(&self) {
+        self.shared.mcp_visibility.invalidate_plugin(self.pkg.id());
+    }
+
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>> {
         let host = self.shared.workspace()?.database_host()?;
         let root = host.project(client).ok()?.root.clone();
@@ -3914,12 +3921,39 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<ide_plugin::RevealAnchor>,
+    ) -> Result<(), HostError> {
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
         let dialog =
             self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
-        if !is_view {
+        if anchor.is_some() {
+            if !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            let Some(dialog) = &dialog else {
+                return Err(if is_view {
+                    HostError::Invalid(format!(
+                        "`reveal-at` only opens dialogs declared with `popup = true`, not view {view:?}"
+                    ))
+                } else {
+                    HostError::NotFound(format!("the plugin declares no dialog {view:?}"))
+                });
+            };
+            if dialog.decl["popup"] != true {
+                return Err(HostError::Invalid(format!(
+                    "dialog {view:?} must declare `popup = true` to use `reveal-at`"
+                )));
+            }
+            from_window(client, "reveal a popup at an editor range")?;
+        } else if !is_view {
             if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
@@ -3935,7 +3969,7 @@ impl HostApi for PluginApi {
         }
         self.shared
             .sink
-            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned(), anchor });
         Ok(())
     }
 

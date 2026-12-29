@@ -130,6 +130,16 @@ export function docComments(state: EditorState): DocComment[] {
   // Find their doc comments from the text instead: a `///` / `//!` run or a `/** */` block
   // that owns its lines, exactly as the tree walk below would.
   if (!syntaxTree(state).length) return textDocComments(state);
+  // Only `//`/`///`/`//!` line comments and `/**` block comments can be rendered docs.
+  // A language whose line token is defined and cannot open one of those, and whose
+  // block token cannot open `/**`, has none: skip the walk (Python `#`, shell, YAML,
+  // Ruby, …). Unknown or block-only token syntax keeps walking, so a markup host
+  // embedding a `//` language still finds its comments.
+  const tokens = state.languageDataAt<{ line?: string; block?: { open: string } }>("commentTokens", 0)[0];
+  const lineFits =
+    !!tokens?.line && ("///".startsWith(tokens.line) || "//!".startsWith(tokens.line) || "/**".startsWith(tokens.line));
+  const blockFits = !!tokens?.block?.open && "/**".startsWith(tokens.block.open);
+  if (tokens?.line && !lineFits && !blockFits) return [];
   const out: DocComment[] = [];
   /** The block comment being assembled, until a node ends it with the closing marker. */
   let open: DocComment | null = null;

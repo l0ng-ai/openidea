@@ -254,7 +254,8 @@ async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
   const { details } = useDatabase.getState();
   const tables = shown.flatMap((t): DiagramTable[] => {
     const d = details[detailsKey(t.id, t.schema, t.name)];
-    return d?.status === "ok" ? [{ ...t, details: d.value }] : [];
+    if (d?.status !== "ok") return [];
+    return [{ ...t, details: d.value }];
   });
   if (!tables.length) return;
   const [limit, total] = [tables.length, all.length];
@@ -1089,9 +1090,11 @@ export function registerDatabaseTreeActions(): () => void {
 
 /** One console opens directly; with several, DataGrip's list of them plus New Query Console. */
 async function jumpToConsole(id: string): Promise<void> {
-  const files = await consoleFiles(id).catch(() => []);
-  if (files.length <= 1) return openConsole(id);
-  const names = files.map((f) => (f.split(/[\\/]/).pop() ?? f).replace(/\.sql$/, ""));
+  const ddl = useDatabase.getState().ddlFiles;
+  const files = (await consoleFiles(id).catch(() => [])).filter((f) => !(f in ddl));
+  if (files.length === 0) return openConsole(id);
+  if (files.length === 1) return openConsoleFile(id, files[0]!);
+  const names = files.map((f) => (f.split(/[\\/]/).pop() ?? f).replace(/\.sql$/i, ""));
   const create = tx("New Query Console");
   const picked = await chooseItem({ title: "Query Consoles", items: [...names, create] });
   if (picked === create) await newConsole(id);

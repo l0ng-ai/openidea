@@ -3,6 +3,7 @@
 use super::{DependencyUpdate, ManifestDependency};
 use pep508_rs::pep440_rs::{Operator, Version, VersionSpecifier, VersionSpecifiers};
 use pep508_rs::{Requirement, VerbatimUrl, VersionOrUrl};
+use std::collections::HashSet;
 use std::path::Path;
 use std::str::FromStr;
 use toml_edit::{Document, Item, TableLike};
@@ -50,8 +51,9 @@ pub struct PythonRequirement {
     /// The requirements-file line that installs it (with its `--hash`es); `None` when pip
     /// alone wouldn't install it from where the project means (uv sources, own indexes).
     pub install: Option<String>,
-    /// For a `Pipfile` entry, whose span covers only its version specifier, the specifier text
-    /// (empty when the entry has none); `None` when the span covers the whole requirement.
+    /// For a `Pipfile` or Poetry entry, whose span covers only its version specifier, the
+    /// specifier text (empty when the entry has none); `None` when the span covers the whole
+    /// requirement.
     pub specifier: Option<String>,
 }
 
@@ -150,12 +152,240 @@ pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate
     })
 }
 
-/// The newest release a bare version specifier (a `Pipfile` entry's span) should move to, and
-/// the new specifier text only.
+/// The newest release a bare version specifier (a `Pipfile` entry's span) or a Poetry
+/// constraint should move to, and the new specifier text only.
 pub fn update_specifier(specifier: &str, versions: &[String]) -> Option<DependencyUpdate> {
-    let update = update(&format!("x{specifier}"), versions)?;
-    let replacement = update.replacement.strip_prefix('x')?.to_owned();
-    Some(DependencyUpdate { latest: update.latest, replacement })
+    let trimmed = specifier.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return None;
+    }
+    // A bare or wildcard version is Poetry syntax, not a PEP 440 specifier (and `x1.2.*` isn't
+    // a requirement pep508_rs can parse).
+    if trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+        return poetry_update(trimmed, versions);
+    }
+    let requirement = format!("x{specifier}");
+    if let Some(update) = update(&requirement, versions) {
+        let replacement = update.replacement.strip_prefix('x')?.to_owned();
+        return Some(DependencyUpdate { latest: update.latest, replacement });
+    }
+    // A PEP 440 specifier that can't move (already newest, or a bound) stays as it is.
+    if VersionSpecifiers::from_str(specifier).is_ok() {
+        return None;
+    }
+    poetry_update(trimmed, versions)
+}
+
+/// Updates a Poetry constraint (`^1.2`, `~1.2.3`, `1.2.3`, `1.2.*`) to the newest release it
+/// allows, keeping its operator and shape.
+fn poetry_update(specifier: &str, versions: &[String]) -> Option<DependencyUpdate> {
+    let specifier = specifier.trim();
+    if specifier.is_empty() || specifier == "*" {
+        return None;
+    }
+    let releases: Vec<(Version, &str)> =
+        versions.iter().filter_map(|raw| Version::from_str(raw).ok().map(|version| (version, raw.as_str()))).collect();
+    if releases.is_empty() {
+        return None;
+    }
+    let has_final = releases.iter().any(|(version, _)| !version.any_prerelease());
+    let caret = specifier.starts_with('^');
+    let tilde = specifier.starts_with('~') && !specifier.starts_with("~=");
+    if caret || tilde {
+        let parts = parse_dotted(specifier[1..].trim())?;
+        if tilde && parts.len() < 2 {
+            return None;
+        }
+        let range = poetry_range(specifier)?;
+        let specifiers = VersionSpecifiers::from_str(&range).ok()?;
+        let current = Version::from_str(&join_parts(&parts)).ok()?;
+        let allow_prerelease = specifiers.iter().any(VersionSpecifier::any_prerelease);
+        let target = releases
+            .iter()
+            .filter(|release| {
+                (allow_prerelease || !has_final || !release.0.any_prerelease()) && specifiers.contains(&release.0)
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))?;
+        if target.0 <= current {
+            return None;
+        }
+        let operator = if caret { '^' } else { '~' };
+        return Some(DependencyUpdate { latest: target.1.to_owned(), replacement: format!("{operator}{}", target.1) });
+    }
+    if specifier.starts_with(|c: char| c.is_ascii_digit()) {
+        if let Some(prefix) = specifier.strip_suffix(".*") {
+            let parts = parse_dotted(prefix)?;
+            let pattern = VersionSpecifiers::from_str(&format!("=={specifier}")).ok()?;
+            let allow_prerelease = pattern.iter().any(VersionSpecifier::any_prerelease);
+            let target = releases
+                .iter()
+                .filter(|release| allow_prerelease || !has_final || !release.0.any_prerelease())
+                .max_by(|a, b| a.0.cmp(&b.0))?;
+            let prefix: Vec<u64> =
+                (0..parts.len()).map(|index| target.0.release().get(index).copied().unwrap_or(0)).collect();
+            if prefix <= parts {
+                return None;
+            }
+            let prefix = join_parts(&prefix);
+            return Some(DependencyUpdate { latest: target.1.to_owned(), replacement: format!("{prefix}.*") });
+        }
+        let exact = VersionSpecifiers::from_str(&format!("=={specifier}")).ok()?;
+        let current = Version::from_str(specifier).ok()?;
+        let allow_prerelease = exact.iter().any(VersionSpecifier::any_prerelease);
+        let target = releases
+            .iter()
+            .filter(|release| allow_prerelease || !has_final || !release.0.any_prerelease())
+            .max_by(|a, b| a.0.cmp(&b.0))?;
+        return (target.0 > current)
+            .then(|| DependencyUpdate { latest: target.1.to_owned(), replacement: target.1.to_owned() });
+    }
+    None
+}
+
+/// The release segments of a plain dotted Poetry version (`1`, `1.2`, `1.2.3`).
+fn parse_dotted(version: &str) -> Option<Vec<u64>> {
+    if version.is_empty() {
+        return None;
+    }
+    version
+        .split('.')
+        .map(|segment| {
+            if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            segment.parse::<u64>().ok()
+        })
+        .collect()
+}
+
+fn join_parts(parts: &[u64]) -> String {
+    parts.iter().map(|part| part.to_string()).collect::<Vec<_>>().join(".")
+}
+
+/// The upper bound of a tilde constraint: `~1.2.3` → `1.3.0`, `~1.2` → `1.3`, `~1` → `2`.
+fn tilde_upper(parts: &[u64]) -> Option<Vec<u64>> {
+    let mut upper = parts.to_vec();
+    if upper.is_empty() {
+        return None;
+    }
+    if upper.len() == 1 {
+        upper[0] += 1;
+    } else {
+        upper[1] += 1;
+        for part in &mut upper[2..] {
+            *part = 0;
+        }
+    }
+    Some(upper)
+}
+
+/// A Poetry caret (`^1.2`) or tilde (`~1.2.3`) constraint as the PEP 440 range it covers:
+/// `^1.2` → `>=1.2,<2.0` and `~1.2.3` → `>=1.2.3,<1.3.0`.
+fn poetry_range(clause: &str) -> Option<String> {
+    let (caret, version) = if let Some(rest) = clause.strip_prefix('^') {
+        (true, rest.trim())
+    } else if clause.starts_with('~') && !clause.starts_with("~=") {
+        (false, clause[1..].trim())
+    } else {
+        return None;
+    };
+    let parts = parse_dotted(version)?;
+    let upper = if caret {
+        let mut upper = parts.clone();
+        match upper.iter().position(|&part| part != 0) {
+            Some(index) => {
+                upper[index] += 1;
+                for part in &mut upper[index + 1..] {
+                    *part = 0;
+                }
+            }
+            None => {
+                let last = upper.len() - 1;
+                upper[last] += 1;
+            }
+        }
+        upper
+    } else {
+        tilde_upper(&parts)?
+    };
+    Some(format!(">={},<{}", join_parts(&parts), join_parts(&upper)))
+}
+
+const PEP_OPERATORS: [&str; 8] = ["===", "~=", "==", "!=", "<=", ">=", "<", ">"];
+
+/// A Poetry version constraint translated to a PEP 440 specifier: `^1.2` → `>=1.2,<2.0`,
+/// `~1.2.3` → `>=1.2.3,<1.3.0`, `1.2.*` → `==1.2.*`, `*` → `""`. `None` when a clause uses
+/// syntax PEP 440 can't express (`||` alternatives, garbage).
+fn poetry_constraint(specifier: &str) -> Option<String> {
+    let trimmed = specifier.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return Some(String::new());
+    }
+    let mut out = Vec::new();
+    for clause in trimmed.split(',') {
+        let clause = clause.trim();
+        if clause.is_empty() || clause == "*" || clause.contains("||") {
+            return None;
+        }
+        if clause.starts_with('^') || (clause.starts_with('~') && !clause.starts_with("~=")) {
+            out.push(poetry_range(clause)?);
+            continue;
+        }
+        if clause.starts_with(|c: char| c.is_ascii_digit()) {
+            if clause.chars().any(char::is_whitespace) {
+                return None;
+            }
+            let exact = format!("=={clause}");
+            VersionSpecifier::from_str(&exact).ok()?;
+            out.push(exact);
+            continue;
+        }
+        let operator = PEP_OPERATORS.iter().find(|operator| clause.starts_with(**operator))?;
+        let version = clause[operator.len()..].trim();
+        if version.is_empty() || version.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let normalized = format!("{operator}{version}");
+        VersionSpecifier::from_str(&normalized).ok()?;
+        out.push(normalized);
+    }
+    let specifier = out.join(",");
+    VersionSpecifiers::from_str(&specifier).ok()?;
+    Some(specifier)
+}
+
+/// A Poetry `python` constraint as a `python_version` environment marker, or `None` when it
+/// can't be translated (the entry is then skipped to avoid false warnings).
+fn poetry_python_marker(constraint: &str) -> Option<String> {
+    let specifier = poetry_constraint(constraint)?;
+    if specifier.is_empty() {
+        return Some(String::new());
+    }
+    let mut clauses: Vec<String> = Vec::new();
+    for clause in specifier.split(',') {
+        if let Some(version) = clause.strip_prefix("~=") {
+            // `~=` in a `python_version` marker is unreliable, so expand it like `~`.
+            let parts = parse_dotted(version)?;
+            if parts.len() < 2 {
+                return None;
+            }
+            let upper = tilde_upper(&parts)?;
+            clauses.push(format!(">={}", join_parts(&parts)));
+            clauses.push(format!("<{}", join_parts(&upper)));
+        } else {
+            clauses.push(clause.to_owned());
+        }
+    }
+    let marker = clauses
+        .iter()
+        .map(|clause| {
+            let operator = PEP_OPERATORS.iter().find(|operator| clause.starts_with(**operator))?;
+            let version = &clause[operator.len()..];
+            Some(format!("python_version {operator} \"{version}\""))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .join(" and ");
+    Some(marker)
 }
 
 /// Whether the manifest itself names a package index other than PyPI: pip's options in a
@@ -573,11 +803,13 @@ fn requirements_txt(
     }
 }
 
-/// Only `[project].dependencies`: extras and dependency groups are optional by design.
+/// `[project].dependencies` and, when the file declares none, the `[tool.poetry]` dependency
+/// tables (`dependencies`, `dev-dependencies` and non-optional groups): extras and optional
+/// dependencies are skipped.
 fn pyproject(text: &str) -> PythonManifest {
     let Ok(doc) = text.parse::<Document<String>>() else { return PythonManifest::default() };
-    let Some(project) = doc.get("project").and_then(Item::as_table_like) else { return PythonManifest::default() };
-    let own = project.get("name").and_then(Item::as_str).map(normalize);
+    let project = doc.get("project").and_then(Item::as_table_like);
+    let own = project.and_then(|project| project.get("name")).and_then(Item::as_str).map(normalize);
     let tool = |path: &[&str]| -> Option<&Item> {
         path.iter().try_fold(doc.get("tool")?, |item, key| item.as_table_like()?.get(key))
     };
@@ -599,32 +831,154 @@ fn pyproject(text: &str) -> PythonManifest {
         sources.iter().find(|(key, _)| normalize(key) == name).map(|(_, item)| item)
     };
     let mut out = PythonManifest::default();
-    let Some(array) = project.get("dependencies").and_then(Item::as_array) else { return out };
-    for value in array.iter() {
-        let (Some(requirement), Some(span)) = (value.as_str(), value.span()) else { continue };
-        let Some(raw) = text.get(span.clone()) else { continue };
-        let requirement = requirement.trim();
-        let Some(package) = named(requirement) else { continue };
-        let name = normalize(&package);
-        let source = source(&name);
-        let member = source.and_then(|s| s.get("workspace")).and_then(Item::as_bool) == Some(true);
-        if own.as_deref() == Some(name.as_str()) || member {
-            continue;
+    let mut seen: HashSet<String> = HashSet::new();
+    let dependencies = project.and_then(|project| project.get("dependencies")).and_then(Item::as_array);
+    let has_project_dependencies = dependencies.is_some();
+    if let Some(array) = dependencies {
+        for value in array.iter() {
+            let (Some(requirement), Some(span)) = (value.as_str(), value.span()) else { continue };
+            let Some(raw) = text.get(span.clone()) else { continue };
+            let requirement = requirement.trim();
+            let Some(package) = named(requirement) else { continue };
+            let name = normalize(&package);
+            let source = source(&name);
+            let member = source.and_then(|s| s.get("workspace")).and_then(Item::as_bool) == Some(true);
+            if own.as_deref() == Some(name.as_str()) || member {
+                continue;
+            }
+            let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
+            out.requirements.push(PythonRequirement {
+                dependency: ManifestDependency {
+                    package,
+                    requirement: requirement.to_owned(),
+                    from: utf16(text, span.start + delimiter),
+                    to: utf16(text, span.end - delimiter),
+                },
+                install: (!own_index && source.is_none() && !relative_file_url(requirement))
+                    .then(|| requirement.to_owned()),
+                specifier: None,
+            });
+            seen.insert(name);
         }
-        let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
-        out.requirements.push(PythonRequirement {
-            dependency: ManifestDependency {
-                package,
-                requirement: requirement.to_owned(),
-                from: utf16(text, span.start + delimiter),
-                to: utf16(text, span.end - delimiter),
-            },
-            install: (!own_index && source.is_none() && !relative_file_url(requirement))
-                .then(|| requirement.to_owned()),
-            specifier: None,
-        });
+    }
+    if !has_project_dependencies {
+        if let Some(table) = tool(&["poetry", "dependencies"]).and_then(Item::as_table_like) {
+            poetry_table(text, table, true, &mut out, &mut seen);
+        }
+        if let Some(table) = tool(&["poetry", "dev-dependencies"]).and_then(Item::as_table_like) {
+            poetry_table(text, table, false, &mut out, &mut seen);
+        }
+        if let Some(groups) = tool(&["poetry", "group"]).and_then(Item::as_table_like) {
+            for (_, group) in groups.iter() {
+                let Some(group) = group.as_table_like() else { continue };
+                if group.get("optional").and_then(Item::as_bool) == Some(true) {
+                    continue;
+                }
+                if let Some(table) = group.get("dependencies").and_then(Item::as_table_like) {
+                    poetry_table(text, table, false, &mut out, &mut seen);
+                }
+            }
+        }
     }
     out
+}
+
+/// Adds one `[tool.poetry]` dependency table in document order, skipping entries already
+/// collected under the same PEP 503 name and the `python` interpreter constraint of
+/// `[tool.poetry.dependencies]`.
+fn poetry_table(
+    text: &str,
+    table: &dyn TableLike,
+    skip_python: bool,
+    out: &mut PythonManifest,
+    seen: &mut HashSet<String>,
+) {
+    for (name, item) in table.iter() {
+        if skip_python && name == "python" {
+            continue;
+        }
+        let normalized = normalize(name);
+        if seen.contains(&normalized) {
+            continue;
+        }
+        if let Some(requirement) = poetry_entry(text, name, item) {
+            out.requirements.push(requirement);
+            seen.insert(normalized);
+        }
+    }
+}
+
+/// One Poetry dependency entry: a string constraint (`requests = "^2.31"`) or an inline table
+/// (`django = { version = "^4.2", extras = ["argon2"], ... }`). Registry dependencies only;
+/// optional entries, entries whose `python` constraint can't become a marker, and entries
+/// pointing to a path, git repository or URL are skipped.
+fn poetry_entry(text: &str, name: &str, item: &Item) -> Option<PythonRequirement> {
+    let mut specifier = String::new();
+    let mut extras: Vec<&str> = Vec::new();
+    let mut markers: Option<&str> = None;
+    let mut python: Option<&str> = None;
+    let mut span = None;
+    if let Some(value) = item.as_str() {
+        specifier = value.to_owned();
+        span = string_span(text, item);
+    } else {
+        let table = item.as_table_like()?;
+        if ["path", "git", "url", "develop"].iter().any(|key| table.get(key).is_some()) {
+            return None;
+        }
+        if table.get("optional").and_then(Item::as_bool) == Some(true) {
+            return None;
+        }
+        if let Some(version) = table.get("version")
+            && let Some(value) = version.as_str()
+        {
+            specifier = value.to_owned();
+            span = string_span(text, version);
+        }
+        extras = table
+            .get("extras")
+            .and_then(Item::as_array)
+            .map(|array| array.iter().filter_map(|extra| extra.as_str()).collect::<Vec<&str>>())
+            .unwrap_or_default();
+        markers = table.get("markers").and_then(Item::as_str).filter(|markers| !markers.is_empty());
+        python = table.get("python").and_then(Item::as_str);
+        if span.is_none() {
+            span = item.span().map(|range| (utf16(text, range.start), utf16(text, range.end)));
+        }
+    }
+    let (from, to) = span?;
+    let python_marker = match python {
+        Some(constraint) => poetry_python_marker(constraint)?,
+        None => String::new(),
+    };
+    let mut requirement = name.to_owned();
+    if !extras.is_empty() {
+        requirement.push('[');
+        requirement.push_str(&extras.join(","));
+        requirement.push(']');
+    }
+    requirement.push_str(&poetry_constraint(&specifier)?);
+    let mut parts: Vec<String> = Vec::new();
+    let has_python = !python_marker.is_empty();
+    if has_python {
+        parts.push(python_marker);
+    }
+    if let Some(markers) = markers {
+        let markers = markers.trim();
+        if !markers.is_empty() {
+            let wrap = has_python && markers.contains(" or ");
+            parts.push(if wrap { format!("({markers})") } else { markers.to_owned() });
+        }
+    }
+    if !parts.is_empty() {
+        requirement.push_str("; ");
+        requirement.push_str(&parts.join(" and "));
+    }
+    Some(PythonRequirement {
+        dependency: ManifestDependency { package: name.to_owned(), requirement, from, to },
+        install: None,
+        specifier: Some(specifier),
+    })
 }
 
 /// The `[packages]` and `[dev-packages]` of a `Pipfile`. A span is the version specifier string
@@ -943,6 +1297,141 @@ local-lib = { path = "../local" }
     }
 
     #[test]
+    fn pyproject_checks_poetry_dependencies() {
+        let text = r#"[tool.poetry]
+name = "demo"
+version = "1.0.0"
+
+[tool.poetry.dependencies]
+python = "^3.11"
+requests = "^2.31"
+django = "~4.2"
+flask = { version = "^2.3", extras = ["dotenv"], markers = "python_version >= '3.8'" }
+typing-extensions = { extras = ["typing"] }
+old = { version = "^1.0", python = "^3.9" }
+local-lib = { path = "../local" }
+git-lib = { git = "https://example.com/git-lib.git" }
+url-lib = { url = "https://example.com/url-lib.whl" }
+develop-lib = { version = "^1.0", develop = true }
+optional-lib = { version = "^1.0", optional = true }
+any = "*"
+
+[tool.poetry.dev-dependencies]
+pytest = "^8.0"
+requests = "^2.30"
+
+[tool.poetry.group.docs.dependencies]
+sphinx = "^7.0"
+
+[tool.poetry.group.extra]
+optional = true
+
+[tool.poetry.group.extra.dependencies]
+black = "^24.0"
+"#;
+        let m = manifest(Path::new("/p/pyproject.toml"), text, &no_files);
+        assert_eq!(
+            rows(&m, text),
+            [
+                row("requests", "requests>=2.31,<3.0", "^2.31", None),
+                row("django", "django>=4.2,<4.3", "~4.2", None),
+                row("flask", "flask[dotenv]>=2.3,<3.0; python_version >= '3.8'", "^2.3", None),
+                row("typing-extensions", "typing-extensions[typing]", "{ extras = [\"typing\"] }", None),
+                row("old", "old>=1.0,<2.0; python_version >= \"3.9\" and python_version < \"4.0\"", "^1.0", None),
+                row("any", "any", "*", None),
+                row("pytest", "pytest>=8.0,<9.0", "^8.0", None),
+                row("sphinx", "sphinx>=7.0,<8.0", "^7.0", None),
+            ]
+        );
+        assert_eq!(
+            m.requirements.iter().map(|r| r.specifier.as_deref()).collect::<Vec<_>>(),
+            [Some("^2.31"), Some("~4.2"), Some("^2.3"), Some(""), Some("^1.0"), Some("*"), Some("^8.0"), Some("^7.0"),]
+        );
+        assert!(m.requirements.iter().all(|r| r.install.is_none()));
+        assert!(m.options.is_empty());
+        assert!(manifest(Path::new("/p/pyproject.toml"), "[tool.poetry\n", &no_files).requirements.is_empty());
+    }
+
+    #[test]
+    fn pyproject_translates_poetry_constraints() {
+        let text = r#"[tool.poetry.dependencies]
+caret-patch = "^0.2.3"
+caret-zero = "^0.0.3"
+caret-short = "^0.2"
+caret-double-zero = "^0.0"
+caret-major-zero = "^0"
+tilde-patch = "~1.2.3"
+tilde-major = "~1"
+tilde-minor = "~1.2"
+wildcard = "1.2.*"
+bare = "1.2.3"
+bounded = ">=1.0,<2.0"
+spaced = ">= 1.0, < 2.0"
+excluded = "!=1.2.*"
+compound = "^1.2,!=1.5.*"
+alternatives = "1.0 || 2.0"
+garbage = "not a version"
+"#;
+        let m = manifest(Path::new("/p/pyproject.toml"), text, &no_files);
+        assert_eq!(
+            rows(&m, text),
+            [
+                row("caret-patch", "caret-patch>=0.2.3,<0.3.0", "^0.2.3", None),
+                row("caret-zero", "caret-zero>=0.0.3,<0.0.4", "^0.0.3", None),
+                row("caret-short", "caret-short>=0.2,<0.3", "^0.2", None),
+                row("caret-double-zero", "caret-double-zero>=0.0,<0.1", "^0.0", None),
+                row("caret-major-zero", "caret-major-zero>=0,<1", "^0", None),
+                row("tilde-patch", "tilde-patch>=1.2.3,<1.3.0", "~1.2.3", None),
+                row("tilde-major", "tilde-major>=1,<2", "~1", None),
+                row("tilde-minor", "tilde-minor>=1.2,<1.3", "~1.2", None),
+                row("wildcard", "wildcard==1.2.*", "1.2.*", None),
+                row("bare", "bare==1.2.3", "1.2.3", None),
+                row("bounded", "bounded>=1.0,<2.0", ">=1.0,<2.0", None),
+                row("spaced", "spaced>=1.0,<2.0", ">= 1.0, < 2.0", None),
+                row("excluded", "excluded!=1.2.*", "!=1.2.*", None),
+                row("compound", "compound>=1.2,<2.0,!=1.5.*", "^1.2,!=1.5.*", None),
+            ]
+        );
+        assert!(m.options.is_empty());
+    }
+
+    #[test]
+    fn pyproject_prefers_project_dependencies_over_poetry_dependencies() {
+        let text = "[project]\nname = \"x\"\ndependencies = [\"a>=1\"]\n\n\
+            [tool.poetry.dependencies]\nb = \"^2\"\n\n\
+            [tool.poetry.dev-dependencies]\nc = \"^3\"\n\n\
+            [tool.poetry.group.dev.dependencies]\nd = \"^4\"\n";
+        let m = manifest(Path::new("/p/pyproject.toml"), text, &no_files);
+        assert_eq!(rows(&m, text), [row("a", "a>=1", "a>=1", Some("a>=1"))]);
+        assert!(m.options.is_empty());
+
+        let poetry_only = "[project]\nname = \"x\"\n\n\
+            [tool.poetry.dependencies]\nrequests = \"^2.31\"\n\n\
+            [tool.poetry.dev-dependencies]\npytest = \"^8.0\"\n";
+        let m = manifest(Path::new("/p/pyproject.toml"), poetry_only, &no_files);
+        assert_eq!(
+            rows(&m, poetry_only),
+            [row("requests", "requests>=2.31,<3.0", "^2.31", None), row("pytest", "pytest>=8.0,<9.0", "^8.0", None),]
+        );
+    }
+
+    #[test]
+    fn pyproject_dedupes_poetry_dependencies_across_tables() {
+        let text = "[tool.poetry.dependencies]\nrequests = \"^2.31\"\n\n\
+            [tool.poetry.dev-dependencies]\nrequests = \"^2.30\"\npytest = \"^8.0\"\n\n\
+            [tool.poetry.group.dev.dependencies]\npytest = \"^7.0\"\nsphinx = \"^7.0\"\n";
+        let m = manifest(Path::new("/p/pyproject.toml"), text, &no_files);
+        assert_eq!(
+            rows(&m, text),
+            [
+                row("requests", "requests>=2.31,<3.0", "^2.31", None),
+                row("pytest", "pytest>=8.0,<9.0", "^8.0", None),
+                row("sphinx", "sphinx>=7.0,<8.0", "^7.0", None),
+            ]
+        );
+    }
+
+    #[test]
     fn pipfile_checks_packages_and_dev_packages_with_specifier_spans() {
         let text = r#"# 中文 😀 comment
 [[source]]
@@ -1020,6 +1509,41 @@ python_version = "3.11"
         assert!(update_specifier("*", &latest).is_none());
         assert!(update_specifier("", &latest).is_none());
         assert!(update_specifier(">=2.32.3", &latest).is_none());
+    }
+
+    #[test]
+    fn updates_poetry_specifiers() {
+        let caret = update_specifier("^2.31", &releases(&["2.32.3", "2.31.0"])).unwrap();
+        assert_eq!((caret.latest.as_str(), caret.replacement.as_str()), ("2.32.3", "^2.32.3"));
+        let caret_patch = update_specifier("^1.2.3", &releases(&["2.5.1", "1.4.9"])).unwrap();
+        assert_eq!((caret_patch.latest.as_str(), caret_patch.replacement.as_str()), ("1.4.9", "^1.4.9"));
+        let zero_caret = update_specifier("^0.2.3", &releases(&["0.2.9", "0.2.3"])).unwrap();
+        assert_eq!((zero_caret.latest.as_str(), zero_caret.replacement.as_str()), ("0.2.9", "^0.2.9"));
+        assert!(update_specifier("^0.0.3", &releases(&["0.0.4", "0.0.3"])).is_none());
+        assert!(update_specifier("^2.0", &releases(&["2.0.0"])).is_none());
+        let stable = update_specifier("^2.0", &releases(&["2.1.0b1", "2.0.5"])).unwrap();
+        assert_eq!(stable.replacement, "^2.0.5");
+        let tilde = update_specifier("~1.2.3", &releases(&["1.2.9", "1.2.3"])).unwrap();
+        assert_eq!((tilde.latest.as_str(), tilde.replacement.as_str()), ("1.2.9", "~1.2.9"));
+        let short = update_specifier("~1.2", &releases(&["1.2.5", "1.2"])).unwrap();
+        assert_eq!((short.latest.as_str(), short.replacement.as_str()), ("1.2.5", "~1.2.5"));
+        assert!(update_specifier("~1.2", &releases(&["2.5.1", "1.4.9"])).is_none());
+        assert!(update_specifier("~1.2.3", &releases(&["1.3.0"])).is_none());
+        assert!(update_specifier("~1", &releases(&["1.9.3"])).is_none());
+        assert!(update_specifier("~1", &releases(&["2.5.1", "1.4.9"])).is_none());
+        let bare = update_specifier("1.2.3", &releases(&["2.0.0", "1.2.4", "1.2.3"])).unwrap();
+        assert_eq!((bare.latest.as_str(), bare.replacement.as_str()), ("2.0.0", "2.0.0"));
+        assert!(update_specifier("1.2.3", &releases(&["1.2.3"])).is_none());
+        let wildcard = update_specifier("1.2.*", &releases(&["1.3.4", "1.2.9"])).unwrap();
+        assert_eq!((wildcard.latest.as_str(), wildcard.replacement.as_str()), ("1.3.4", "1.3.*"));
+        assert!(update_specifier("1.2.*", &releases(&["1.2.9"])).is_none());
+        assert!(update_specifier("*", &releases(&["2.32.3"])).is_none());
+        assert!(update_specifier("^1.0 || ^2.0", &releases(&["2.1.0", "1.1.0"])).is_none());
+        let pep440 = update_specifier(">=1.0,<2.0", &releases(&["2.1.0", "1.5.0"])).unwrap();
+        assert_eq!((pep440.latest.as_str(), pep440.replacement.as_str()), ("1.5.0", ">=1.5.0,<2.0"));
+        assert!(update_specifier(">=1.0,<2.0", &releases(&["1.0.0", "2.5.0"])).is_none());
+        let compatible = update_specifier("~=1.4", &releases(&["2.5.1", "1.4.9"])).unwrap();
+        assert_eq!((compatible.latest.as_str(), compatible.replacement.as_str()), ("2.5.1", "~=2.5"));
     }
 
     #[test]

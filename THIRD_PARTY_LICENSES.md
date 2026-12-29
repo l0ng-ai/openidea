@@ -15,6 +15,13 @@ logo paths from [Simple Icons](https://github.com/simple-icons/simple-icons) (`p
 PostgreSQL elephant is filled, and the MySQL dolphin is drawn without the wordmark and with a thicker
 line. The logos remain trademarks of their owners.
 
+## Powerline signs of JetBrains Mono
+
+`src/styles/jetbrains-mono-powerline.woff2` holds the glyphs U+E0A0–E0A2 and U+E0B0–E0B3 of
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 Regular (Copyright 2020 The
+JetBrains Mono Project Authors), licensed under the
+[SIL Open Font License 1.1](https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt).
+
 ## DuckDB symbol
 
 DuckDB is a trademark of the DuckDB Foundation. The data source icon uses the
@@ -285,6 +292,18 @@ OpenIDEA: control-flow blocks (`@if`, `@for`, `@switch`, `@defer`, ...) and `@le
 declarations, key and animation binding names (`(keydown.enter)`, `[@fade]`,
 `(@fade.done)`), runs of text that entities split (`a && b`) parsed as one, and one
 token for `{` and `}`.
+
+## CodeMirror Go language support
+
+`src/editor/core/cm/go/` (`go.grammar`, `tokens.ts`, `highlight.ts`
+and the generated `parser.ts` and `parser.terms.ts`) is derived from
+[@lezer/go](https://github.com/lezer-parser/go) 1.0.3, and its `index.ts` from
+[@codemirror/lang-go](https://github.com/codemirror/lang-go) 6.0.1. Copyright (C) 2020 and
+(C) 2024 by Marijn Haverbeke and others. MIT licence, full text in
+`src/editor/core/cm/go/LICENSE`. Modifications by OpenIDEA: automatic semicolons after
+`true`, `nil` and block comments and in reused nodes, `for range x` without variables,
+generic functions as values (`f[K, V]`), generic type aliases, `*T(x)` and `<-chan T(x)`
+read as operators on a conversion, and names such as `_64bit`.
 
 ## Julia CodeMirror language support
 

@@ -731,6 +731,108 @@ pub async fn dependency_versions(
     result
 }
 
+/// The feature string at a position of a `Cargo.toml` and what its dependency offers.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoDependencyFeatures {
+    pub package: String,
+    /// UTF-16 offsets of the string's contents (quotes excluded).
+    pub from: u32,
+    pub to: u32,
+    /// The other features the array lists.
+    pub listed: Vec<String>,
+    /// The dependency's own manifest, which `features` have their ranges in.
+    pub manifest: ide_core::IpcPath,
+    pub features: Vec<cargo::CargoPackageFeature>,
+}
+
+/// The features offered to the `features = […]` string at UTF-16 `offset` of a `Cargo.toml`, read
+/// from the dependency's downloaded sources; `None` elsewhere, or when it isn't downloaded.
+#[command(trust = trusted)]
+pub async fn cargo_dependency_features(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    offset: u32,
+    request: RequestId,
+) -> IdeResult<Option<CargoDependencyFeatures>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = host
+        .blocking(move || {
+            let snap = project.documents.snapshot(doc)?;
+            if snap.large || snap.path.file_name().is_none_or(|name| name != "Cargo.toml") {
+                return Ok(None);
+            }
+            let Some(reference) = cargo::feature_at(&snap.text, offset) else { return Ok(None) };
+            let Some(dir) = snap.path.parent() else { return Ok(None) };
+            let Some((source, base)) = cargo_dependency_source(reference.source, &reference.key, &snap.text, dir)
+            else {
+                return Ok(None);
+            };
+            let manifest = match &source.path {
+                Some(path) => base.join(path).join("Cargo.toml"),
+                None => {
+                    // Cargo runs what the project's configuration names.
+                    project.require_trust()?;
+                    let settings = project.settings.effective();
+                    let packages = ide_sdk::libraries::cargo_packages(dir, &project.root, &settings, &cancel);
+                    let names = packages.iter().map(|package| package.name.as_str());
+                    let Some(at) = cargo_package(names, &source.package, source.requirement.as_deref()) else {
+                        return Ok(None);
+                    };
+                    packages[at].path.join("Cargo.toml")
+                }
+            };
+            let Ok(text) = std::fs::read_to_string(&manifest) else { return Ok(None) };
+            Ok(Some(CargoDependencyFeatures {
+                package: source.package,
+                from: reference.from,
+                to: reference.to,
+                listed: reference.listed,
+                manifest: ide_core::canonicalize(&manifest).unwrap_or(manifest).into(),
+                features: cargo::features(&text),
+            }))
+        })
+        .await;
+    host.end_request(request);
+    result
+}
+
+/// Where a dependency of the manifest in `dir` is declared, and the folder its `path` is relative
+/// to: the manifest itself, or for `workspace = true` the nearest one with `[workspace.dependencies]`.
+fn cargo_dependency_source(
+    source: cargo::DependencySource,
+    key: &str,
+    text: &str,
+    dir: &Path,
+) -> Option<(cargo::DependencySource, PathBuf)> {
+    if !source.inherited {
+        return Some((source, dir.to_path_buf()));
+    }
+    if let Some(own) = cargo::workspace_dependency(text, key) {
+        return Some((own, dir.to_path_buf()));
+    }
+    dir.ancestors().skip(1).find_map(|root| {
+        let text = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+        Some((cargo::workspace_dependency(&text, key)?, root.to_path_buf()))
+    })
+}
+
+/// Of packages named `name version`, the newest of `name` that `requirement` allows.
+fn cargo_package<'a>(packages: impl Iterator<Item = &'a str>, name: &str, requirement: Option<&str>) -> Option<usize> {
+    let requirement = requirement.map(semver::VersionReq::parse).transpose().ok()?;
+    packages
+        .enumerate()
+        .filter_map(|(at, package)| {
+            let (package, version) = package.rsplit_once(' ')?;
+            let version = semver::Version::parse(version).ok().filter(|_| package == name)?;
+            requirement.as_ref().is_none_or(|r| r.matches(&version)).then_some((version, at))
+        })
+        .max()
+        .map(|(_, at)| at)
+}
+
 /// The requirements of a `requirements*.txt`, `pyproject.toml` or `Pipfile` the project's
 /// interpreter doesn't satisfy; `None` for other files, or with no local interpreter to ask.
 #[command(trust = trusted)]
@@ -1237,6 +1339,93 @@ localRepository = "{}"
         host.close_project("main");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn poetry_pyproject_inspects_packages_and_completes_the_specifier() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "[tool.poetry.dependencies]\n\
+            requests = \"^2.31\"\ndjango = \"~4.2\"\n\n\
+            [tool.poetry.group.dev.dependencies]\npytest = \"^8.0\"\n";
+        let path = root.join("pyproject.toml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        for package in ["requests", "django", "pytest"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(495)).await.unwrap();
+        assert_eq!(all.len(), 3);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let span = |from: u32, to: u32| String::from_utf16(&units[from as usize..to as usize]).unwrap();
+        let requests = &all[0];
+        assert_eq!(requests.dependency.package, "requests");
+        assert_eq!(requests.dependency.requirement, "requests>=2.31,<3.0");
+        assert_eq!(span(requests.dependency.from, requests.dependency.to), "^2.31");
+        assert_eq!(requests.update.as_ref().unwrap().latest, "2.32.3");
+        assert_eq!(requests.update.as_ref().unwrap().replacement, "^2.32.3");
+        let django = &all[1];
+        assert_eq!(django.dependency.package, "django");
+        assert_eq!(django.dependency.requirement, "django>=4.2,<4.3");
+        assert_eq!(span(django.dependency.from, django.dependency.to), "~4.2");
+        assert_eq!(django.update.as_ref().unwrap().latest, "4.2.10");
+        assert_eq!(django.update.as_ref().unwrap().replacement, "~4.2.10");
+        let pytest = &all[2];
+        assert_eq!(pytest.dependency.package, "pytest");
+        assert_eq!(pytest.dependency.requirement, "pytest>=8.0,<9.0");
+        assert_eq!(span(pytest.dependency.from, pytest.dependency.to), "^8.0");
+        assert_eq!(pytest.update.as_ref().unwrap().latest, "8.3.0");
+        assert_eq!(pytest.update.as_ref().unwrap().replacement, "^8.3.0");
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(django.dependency.from + 2), RequestId(496))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "django");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(497)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn features_of_a_path_dependency_are_read_from_its_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        for dir in ["app", "own"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"app\", \"own\"]\n[workspace.dependencies]\nown = { path = \"own\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("own/Cargo.toml"), "[package]\nname = \"own\"\n[features]\nfast = []\n").unwrap();
+        let text = "[dependencies]\nown = { workspace = true, features = [\"\"] }\n";
+        let path = root.join("app/Cargo.toml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let doc = project.documents.open(&path).unwrap().id;
+        let at = text.find("\"\"").unwrap() as u32 + 1;
+        let found = cargo_dependency_features(&host, "main", doc, at, RequestId(501)).await.unwrap().unwrap();
+        assert_eq!((found.package.as_str(), found.from, found.to), ("own", at, at));
+        assert_eq!(found.features[0].name, "fast");
+        assert_eq!(AsRef::<Path>::as_ref(&found.manifest), root.join("own/Cargo.toml"));
+        assert!(cargo_dependency_features(&host, "main", doc, 3, RequestId(502)).await.unwrap().is_none());
+        host.close_project("main");
+    }
+
+    #[test]
+    fn the_newest_package_a_requirement_allows_is_read() {
+        let packages = ["rand 0.8.5", "rand 0.9.1", "rand_core 0.9.0", "rand 0.8.4"];
+        let find = |name, requirement| cargo_package(packages.into_iter(), name, requirement);
+        assert_eq!(find("rand", Some("0.8")), Some(0));
+        assert_eq!(find("rand", None), Some(1));
+        assert_eq!(find("rand", Some("1")), None);
+        assert_eq!(find("serde", None), None);
+    }
+
     #[test]
     fn a_private_index_keeps_package_names_from_pypi() {
         let source = PypiSource { private_index: &|| Ok(true) };
@@ -1319,4 +1508,4 @@ localRepository = "{}"
     }
 }
 
-ide_command::domain!(dependencies: dependency_versions, maven_update_dependency_version, python_requirements, pypi_package, pypi_search);
+ide_command::domain!(dependencies: dependency_versions, cargo_dependency_features, maven_update_dependency_version, python_requirements, pypi_package, pypi_search);

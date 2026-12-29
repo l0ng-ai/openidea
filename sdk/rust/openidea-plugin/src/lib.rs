@@ -523,6 +523,7 @@ macro_rules! __optional_exports {
     (run_configuration_completion, $plugin:ty, $component:ident) => { $crate::__run_configuration_completion_exports!($plugin, $component); };
     (injections, $plugin:ty, $component:ident) => { $crate::__injections_exports!($plugin, $component); };
     (language_features, $plugin:ty, $component:ident) => { $crate::__language_features_exports!($plugin, $component); };
+    (mcp_visibility, $plugin:ty, $component:ident) => { $crate::__mcp_visibility_exports!($plugin, $component); };
     (mcp, $plugin:ty, $component:ident) => { $crate::__mcp_exports!($plugin, $component); };
     (run_configurations, $plugin:ty, $component:ident) => { $crate::__run_configurations_exports!($plugin, $component); };
     (launch_configurations, $plugin:ty, $component:ident) => { $crate::__launch_configurations_exports!($plugin, $component); };
@@ -1914,6 +1915,22 @@ pub mod __rt {
         with::<T, _>(|p| p.call_api(&project, caller, api, method, params)).map_err(error_out)
     }
 
+    pub fn exposed_tools<T: Plugin + crate::McpToolVisibility + Default>(
+        ctx: &b::invocation::Invocation,
+    ) -> Result<
+        Vec<crate::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::ToolVisibility>,
+        b::types::Error,
+    > {
+        use crate::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::ToolVisibility;
+        let ctx = Invocation::__new(ctx);
+        with::<T, _>(|p| p.exposed_tools(&ctx)).map_err(error_out).map(|items| {
+            items
+                .into_iter()
+                .map(|i| ToolVisibility { name: i.name, exposed: i.exposed, description: i.description })
+                .collect()
+        })
+    }
+
     pub fn mcp_call<T: Plugin + crate::McpProvider + Default>(
         tool: &str,
         arguments: &str,
@@ -2477,6 +2494,44 @@ fn injections(doc: $crate::injections_bindings::exports::openidea::plugin::injec
 /// Embedded-language range providers (API 1.4).
 pub mod injections {
     pub use crate::language_features::{Document, Injection, Injections};
+}
+
+/// Visibility of a local name declared in contributes.mcpTools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolVisibility {
+    pub name: String,
+    pub exposed: bool,
+    pub description: Option<String>,
+}
+
+/// Register with `register_plugin!(MyPlugin, mcp, mcp_visibility)`.
+/// An empty list hides all tools. In a nonempty list, omissions retain manifest defaults.
+pub trait McpToolVisibility {
+    fn exposed_tools(&mut self, ctx: &Invocation) -> Result<Vec<ToolVisibility>, Error>;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod visibility_bindings {
+    wit_bindgen::generate!({ world: "mcp-visibility", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_visibility_world", default_bindings_module: "openidea_plugin::visibility_bindings",
+        with: {
+            "openidea:plugin/types@1.28.0": crate::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation@1.28.0": crate::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __mcp_visibility_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::Guest for $component {
+            fn exposed_tools(ctx: &$crate::bindings::openidea::plugin::invocation::Invocation) -> Result<Vec<$crate::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::ToolVisibility>, $crate::bindings::openidea::plugin::types::Error> {
+                $crate::__rt::exposed_tools::<$plugin>(ctx)
+            }
+        }
+        $crate::visibility_bindings::__export_visibility_world!($component with_types_in $crate::visibility_bindings);
+    };
 }
 
 /// Implements tools declared in contributes.mcpTools. Arguments/results are JSON/text.

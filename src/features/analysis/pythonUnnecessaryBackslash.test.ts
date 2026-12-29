@@ -1,6 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
+import type { Tree } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor } from "@/editor/lsp/diagnostics";
@@ -149,6 +150,29 @@ describe("unnecessaryBackslashFindings", () => {
 
   it("leaves a backslash followed by spaces alone, since Python only continues on an immediate line break", () => {
     expect(scan("x = [1, \\  \n    2]\n")).toEqual([]);
+  });
+
+  it("skips the syntax scan when no line ends with a backslash", () => {
+    const state = completedSyntaxState(EditorState.create({ doc: "x = (1 + 2)\n", extensions: [python] }));
+    const tree = {
+      get length(): number {
+        throw new Error("the syntax tree should not be read");
+      },
+      iterate() {
+        throw new Error("the syntax tree should not be iterated");
+      },
+    } as unknown as Tree;
+    expect(unnecessaryBackslashFindings(state, tree)).toEqual([]);
+    expect(scan("x = (1 + 2)\n")).toEqual([]);
+  });
+
+  it("still reports a continuation with CRLF line endings", () => {
+    const src = "x = [1, \\\r\n    2]\r\n";
+    const state = completedSyntaxState(EditorState.create({ doc: src, extensions: [python] }));
+    const found = unnecessaryBackslashFindings(state);
+    expect(found).toHaveLength(1);
+    expect(state.doc.sliceString(found[0]!.from, found[0]!.to)).toBe("\\");
+    expect(applyFindings(state.doc.toString(), found)).toBe("x = [1, 2]\n");
   });
 
   const outside: [string, string][] = [

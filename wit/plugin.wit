@@ -217,6 +217,7 @@ world language-injections { export injections; }
 world plugin-mcp { include plugin; export mcp-provider; }
 /// Export-only MCP tools, composed with the base plugin world.
 world mcp-tools { export mcp-provider; }
+world mcp-visibility { export mcp-tool-visibility; }
 
 /// A plugin that validates launches through its run targets (API 1.5).
 world plugin-run-target-validation { include plugin; export run-target-validation; }

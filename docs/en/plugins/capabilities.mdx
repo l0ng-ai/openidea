@@ -90,6 +90,10 @@ window’s current native source without subscribing to changes or switching the
 A headless host, a plugin running on a remote project's server, no invoking window, or a window without focus returns `None`; denied
 consent is an error. The source ID is opaque and the language and IME-open flag are optional.
 
+`host::read_key()` (API 1.28) also uses `events.input`. It waits for one key press in the
+focused editor and returns its DOM `KeyboardEvent.key`, or `None` when the editor loses focus
+or the prompt closes. While waiting, the status bar shows which plugin is waiting for a key.
+
 The **API** column is the oldest plugin API the manifest may admit when it declares the capability. For example, a manifest with `net.http:` must require `engines.openidea = "^1.4"` or later; installing and `openidea-plugin check` refuse it otherwise.
 
 ## Processes

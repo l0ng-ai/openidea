@@ -7,6 +7,7 @@
  * dependency project's classes would be invisible anyway. The IDE index knows every
  * `class X(Base)` of every content root, which is the whole answer this needs.
  */
+import type { Text } from "@codemirror/state";
 import { commands, type ClassInheritance, type Location, type OutlineItem } from "@/platform/ipc";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
@@ -140,20 +141,37 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   return cache.promise;
 }
 
+/** The paths a loaded inheritance graph depends on: class-bearing files plus files whose imports resolved a base. */
+export interface InheritanceGraphPaths {
+  has(path: string): boolean;
+  [Symbol.iterator](): Iterator<string>;
+}
+
 /**
  * Paths of the Python files the loaded inheritance graph depends on: those declaring its classes
  * and those whose imports resolved a base. Null when no graph is loaded (never fetched,
  * forgotten, or its request failed). A change to one of these files can change another open
  * document's inheritance checks; callers refresh everything when this is null because they
- * cannot tell which documents the change affects.
+ * cannot tell which documents the change affects. With a project index the result is a live
+ * view over its maps, not a snapshot: consume it before the next patch mutates the index.
  */
-export function inheritanceGraphPaths(): Promise<ReadonlySet<string> | null> | null {
+export function inheritanceGraphPaths(): Promise<InheritanceGraphPaths | null> | null {
   const loaded = cache;
   if (!loaded) return null;
   const indexed = indexCache?.source === loaded.promise ? indexCache.pending : null;
   return Promise.all([loaded.promise, indexed]).then(
-    ([graph, project]) =>
-      cache === loaded ? new Set([...graph.map((cls) => cls.path), ...(project?.index.importSources ?? [])]) : null,
+    ([graph, project]): InheritanceGraphPaths | null => {
+      if (cache !== loaded) return null;
+      if (!project) return new Set(graph.map((cls) => cls.path));
+      const { byPath, importSources } = project.index;
+      return {
+        has: (path: string) => byPath.has(path) || importSources.has(path),
+        *[Symbol.iterator]() {
+          yield* byPath.keys();
+          for (const path of importSources) if (!byPath.has(path)) yield path;
+        },
+      };
+    },
     () => null,
   );
 }
@@ -192,6 +210,24 @@ export function importBindings(lines: readonly string[]): Map<string, ImportBind
     }
   }
   return out;
+}
+
+/** By document text: each keystroke compares with the text the one before it left. */
+const textBindings = new WeakMap<Text, Map<string, ImportBinding>>();
+
+function textImportBindings(text: Text): Map<string, ImportBinding> {
+  let bindings = textBindings.get(text);
+  if (!bindings) textBindings.set(text, (bindings = importBindings([...text.iterLines()])));
+  return bindings;
+}
+
+function sameImportBindings(before: Map<string, ImportBinding>, after: Map<string, ImportBinding>): boolean {
+  if (before.size !== after.size) return false;
+  for (const [local, binding] of before) {
+    const next = after.get(local);
+    if (!next || next.module !== binding.module || next.name !== binding.name) return false;
+  }
+  return true;
 }
 
 /** What an index needs from the editor: a file's lines, and a module's file. */
@@ -454,8 +490,10 @@ export function projectPythonIndex(): Promise<PythonIndex> {
 }
 
 /** An open buffer's imports can change before the saved declarations refresh the index. */
-export function invalidatePythonImports(path: string) {
+export function invalidatePythonImports(path: string, before?: Text, after?: Text) {
   if (!indexCache) return;
+  // The index keeps nothing else of a file's text, so other edits leave the subclass maps alone.
+  if (before && after && sameImportBindings(textImportBindings(before), textImportBindings(after))) return;
   void indexCache.pending.then(
     ({ index }) => index.invalidateImports(path),
     () => {},

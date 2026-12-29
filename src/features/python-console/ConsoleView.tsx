@@ -10,6 +10,7 @@ import { Button, EmptyState, IconButton, pointerRests, Popup, SplitGroup, SplitH
 import { spanStyle } from "@/ui/ansi";
 import { segmentSpans } from "@/ui/spanSegments";
 import { openOutputLink, splitOutputLines, type OutputLine } from "./outputLinks";
+import { PythonHighlight } from "./pythonHighlight";
 import {
   complete,
   execute,
@@ -195,6 +196,7 @@ function ConsoleInput({ style, busy }: { style: React.CSSProperties; busy: boole
   const [completions, setCompletions] = useState<CompletionList | null>(null);
   const [field, setField] = useState<HTMLTextAreaElement | null>(null);
   const browse = useRef<number | null>(null);
+  const layer = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const pendingCaret = useRef<number | null>(null);
   const seq = useRef(0);
@@ -226,6 +228,22 @@ function ConsoleInput({ style, busy }: { style: React.CSSProperties; busy: boole
     pendingCaret.current = null;
     field.focus();
     field.setSelectionRange(at, at);
+  }, [text, field]);
+  // Keep the highlight layer at the textarea's content width (a scrollbar narrows it) and scroll offset;
+  // recalling a command or accepting a completion changes the text without a scroll event.
+  useLayoutEffect(() => {
+    const el = layer.current;
+    if (!field || !el) return;
+    const sync = () => {
+      const gutter = field.offsetWidth - field.clientWidth;
+      el.style.width = gutter ? `calc(100% - ${gutter}px)` : "100%";
+      el.scrollTop = field.scrollTop;
+      el.scrollLeft = field.scrollLeft;
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(field);
+    return () => observer.disconnect();
   }, [text, field]);
   useEffect(() => {
     if (!completions) return;
@@ -272,92 +290,103 @@ function ConsoleInput({ style, busy }: { style: React.CSSProperties; busy: boole
 
   return (
     <>
-      <textarea
-        ref={setField}
-        className={styles.input}
-        style={style}
-        rows={Math.min(8, text.split("\n").length)}
-        value={text}
-        spellCheck={false}
-        aria-label={t(busy ? "Input for the running code" : "Python Console input")}
-        placeholder={busy ? t("Input for the running code") : ">>>"}
-        onChange={(e) => {
-          browse.current = null;
-          seq.current++;
-          setCompletions(null);
-          setText(e.target.value);
-        }}
-        onKeyDown={(e) => {
-          const el = e.currentTarget;
-          const composing = e.nativeEvent.isComposing;
-          const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
-          if (!composing && !busy && e.key === " " && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
-            e.preventDefault();
-            requestCompletions(el);
-            return;
-          }
-          if (completions && !composing) {
-            if ((e.key === "ArrowDown" || e.key === "ArrowUp") && plain) {
-              e.preventDefault();
-              const step = e.key === "ArrowDown" ? 1 : -1;
-              setCompletions((current) =>
-                current
-                  ? { ...current, index: (current.index + step + current.items.length) % current.items.length }
-                  : null,
-              );
-              return;
-            }
-            if ((e.key === "Enter" || e.key === "Tab") && plain) {
-              e.preventDefault();
-              acceptCompletion(completions.index);
-              return;
-            }
-            if (e.key === "Tab") {
-              closeCompletions();
-              return;
-            }
-            if (e.key === "Enter" && e.shiftKey) {
-              closeCompletions();
-              return;
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              closeCompletions();
-              return;
-            }
-            if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
-              closeCompletions();
-            }
-          }
-          if (e.key === "Enter" && !e.shiftKey && !composing) {
-            e.preventDefault();
-            closeCompletions();
-            if (busy) sendInput(text);
-            else execute(text);
+      <div className={styles.inputWrap}>
+        <div ref={layer} className={styles.inputLayer} style={style} aria-hidden="true">
+          <PythonHighlight text={text} />
+        </div>
+        <textarea
+          ref={setField}
+          className={clsx(styles.input, text && styles.inputHighlighted)}
+          style={style}
+          rows={Math.min(8, text.split("\n").length)}
+          value={text}
+          spellCheck={false}
+          aria-label={t(busy ? "Input for the running code" : "Python Console input")}
+          placeholder={busy ? t("Input for the running code") : ">>>"}
+          onScroll={(e) => {
+            const el = layer.current;
+            if (!el) return;
+            el.scrollTop = e.currentTarget.scrollTop;
+            el.scrollLeft = e.currentTarget.scrollLeft;
+          }}
+          onChange={(e) => {
             browse.current = null;
-            setText("");
-            return;
-          }
-          if (e.key === "Tab" && plain && !busy && !composing) {
-            const caret = el.selectionStart ?? el.value.length;
-            if (el.value.slice(0, caret).trim()) {
+            seq.current++;
+            setCompletions(null);
+            setText(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            const el = e.currentTarget;
+            const composing = e.nativeEvent.isComposing;
+            const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+            if (!composing && !busy && e.key === " " && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
               e.preventDefault();
               requestCompletions(el);
               return;
             }
-          }
-          const { history } = useConsole.getState();
-          const up = e.key === "ArrowUp" && !el.value.slice(0, el.selectionStart).includes("\n");
-          const down = e.key === "ArrowDown" && !el.value.slice(el.selectionEnd).includes("\n");
-          if ((!up && !down) || !history.length || busy) return;
-          e.preventDefault();
-          const at = browse.current ?? history.length;
-          const next = Math.max(0, Math.min(history.length, at + (up ? -1 : 1)));
-          browse.current = next;
-          setText(history[next] ?? "");
-        }}
-      />
+            if (completions && !composing) {
+              if ((e.key === "ArrowDown" || e.key === "ArrowUp") && plain) {
+                e.preventDefault();
+                const step = e.key === "ArrowDown" ? 1 : -1;
+                setCompletions((current) =>
+                  current
+                    ? { ...current, index: (current.index + step + current.items.length) % current.items.length }
+                    : null,
+                );
+                return;
+              }
+              if ((e.key === "Enter" || e.key === "Tab") && plain) {
+                e.preventDefault();
+                acceptCompletion(completions.index);
+                return;
+              }
+              if (e.key === "Tab") {
+                closeCompletions();
+                return;
+              }
+              if (e.key === "Enter" && e.shiftKey) {
+                closeCompletions();
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeCompletions();
+                return;
+              }
+              if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+                closeCompletions();
+              }
+            }
+            if (e.key === "Enter" && !e.shiftKey && !composing) {
+              e.preventDefault();
+              closeCompletions();
+              if (busy) sendInput(text);
+              else execute(text);
+              browse.current = null;
+              setText("");
+              return;
+            }
+            if (e.key === "Tab" && plain && !busy && !composing) {
+              const caret = el.selectionStart ?? el.value.length;
+              if (el.value.slice(0, caret).trim()) {
+                e.preventDefault();
+                requestCompletions(el);
+                return;
+              }
+            }
+            const { history } = useConsole.getState();
+            const up = e.key === "ArrowUp" && !el.value.slice(0, el.selectionStart).includes("\n");
+            const down = e.key === "ArrowDown" && !el.value.slice(el.selectionEnd).includes("\n");
+            if ((!up && !down) || !history.length || busy) return;
+            e.preventDefault();
+            const at = browse.current ?? history.length;
+            const next = Math.max(0, Math.min(history.length, at + (up ? -1 : 1)));
+            browse.current = next;
+            setText(history[next] ?? "");
+          }}
+        />
+      </div>
       {completions && !busy && (
         <Popup
           open

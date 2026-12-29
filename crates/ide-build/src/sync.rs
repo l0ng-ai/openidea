@@ -343,8 +343,8 @@ pub fn save_maven_profiles(cache_dir: &Path, profiles: &[String]) -> IdeResult<b
     save_if_changed(cache_dir, MAVEN_PROFILES, &profiles.to_vec())
 }
 
-/// Whether the project was last synced offline (`-o`): the Java language server then
-/// resolves it offline too.
+/// Whether the project was last synced offline (`-o`): the Java language server and IDE-driven
+/// Maven builds then resolve it offline too.
 pub fn maven_offline(cache_dir: &Path) -> bool {
     read_cache(cache_dir, MAVEN_OFFLINE).unwrap_or(false)
 }
@@ -991,16 +991,30 @@ fn gradle_failure(text: &str) -> Option<String> {
 }
 
 /// "Gradle runs on Java 17, but this build needs JDK 25 or newer", when Gradle reports that the
-/// build, a plugin or Gradle itself needs a newer JVM than the Gradle JVM.
+/// build, a plugin or Gradle itself needs a newer JVM than the Gradle JVM, or that the Gradle JVM
+/// is too new for this Gradle.
 fn gradle_jvm_hint(text: &str) -> Option<String> {
+    const CLASS_VERSION: &str = "Unsupported class file major version ";
+    // Groovy compiling a script reads the classes of the JDK it runs on: `BUG! exception in phase
+    // 'semantic analysis' in source unit '_BuildScript_' Unsupported class file major version 65`,
+    // in older Gradle versions `General error during conversion: Unsupported class file major version 65`.
+    let too_new = text
+        .lines()
+        .filter(|l| l.contains("BUG! exception in phase ") || l.contains("General error during "))
+        .find_map(|l| number_after(l, CLASS_VERSION)?.checked_sub(44));
+    if let Some(java) = too_new {
+        return Some(format!(
+            "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version."
+        ));
+    }
     // `Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.` (a
     // plugin built for a newer Java, such as Fabric Loom), `Gradle requires JVM 17 or later to run.
     // Your build is currently configured to use JVM 11.`, `Run this build using a Java 25 or newer
-    // JVM.` (Gradle's own advice), `Unsupported class file major version 69` (Java 25 classes).
+    // JVM.` (Gradle's own advice), `Unsupported class file major version 69` (a plugin's Java 25 classes).
     let need = number_after(text, "requires at least JVM runtime version ")
         .or_else(|| number_after(text, "Gradle requires JVM "))
         .or_else(|| number_after(text, "Run this build using a Java "))
-        .or_else(|| number_after(text, "Unsupported class file major version ").and_then(|v| v.checked_sub(44)))?;
+        .or_else(|| number_after(text, CLASS_VERSION).and_then(|v| v.checked_sub(44)))?;
     let have = number_after(text, "This build uses a Java ")
         .or_else(|| number_after(text, "Your build is currently configured to use JVM "));
     Some(match have {
@@ -1660,6 +1674,23 @@ BUILD FAILED in 4s\n";
             gradle_jvm_hint("> Unsupported class file major version 69"),
             Some("Gradle runs on an older Java, but this build needs JDK 25 or newer.".into())
         );
+        for (line, java) in [
+            // Gradle 7.5, 7.2 and 6.9.4.
+            (
+                "> BUG! exception in phase 'semantic analysis' in source unit '_BuildScript_' Unsupported class file major version 65",
+                21,
+            ),
+            ("  General error during conversion: Unsupported class file major version 65", 21),
+            ("  General error during semantic analysis: Unsupported class file major version 61", 17),
+        ] {
+            assert_eq!(
+                gradle_jvm_hint(line),
+                Some(format!(
+                    "This Gradle version does not support Java {java}. \
+                     Choose an older Gradle JVM or use a newer Gradle version."
+                ))
+            );
+        }
         assert_eq!(gradle_jvm_hint("> Could not resolve com.example:lib:1.0."), None);
     }
 

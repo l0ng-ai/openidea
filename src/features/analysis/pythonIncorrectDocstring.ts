@@ -28,6 +28,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -621,12 +622,7 @@ export function incorrectDocstringFindings(state: EditorState, tree?: Tree): Inc
   const doc = state.doc;
   const lineBreak = state.lineBreak;
   const out: IncorrectDocstringFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "FunctionDefinition") return;
-      out.push(...functionFindings(ref.node, doc, lineBreak));
-    },
-  });
+  for (const node of nodesNamed(tree, "FunctionDefinition")) out.push(...functionFindings(node, doc, lineBreak));
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

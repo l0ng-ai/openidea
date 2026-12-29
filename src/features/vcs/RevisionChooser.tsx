@@ -1,6 +1,6 @@
 /** Chooser for revision actions, including a selection spanning multiple repositories. */
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { Dialog, HighlightedText, Icon, List, SearchField, listNavigate, wordMatch } from "@/ui";
+import { Dialog, HighlightedText, Icon, List, SearchField, firstSelectable, listNavigate, wordMatch } from "@/ui";
 import { sortLocal, sortRemote } from "./branches";
 import { openDialog } from "./dialogs";
 import { call, commands } from "@/platform/ipc";
@@ -176,7 +176,9 @@ function Chooser({
     () => revisionItems(repos, query, options.branchesOnly, options.commonOnly),
     [repos, query, options.branchesOnly, options.commonOnly],
   );
-  const idx = Math.min(active, items.length - 1);
+  const isSection = (i: Item) => !!i.section;
+  const clamped = Math.min(active, items.length - 1);
+  const idx = clamped >= 0 && !items[clamped]?.section ? clamped : firstSelectable(items, isSection);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -184,7 +186,7 @@ function Chooser({
       if (it && !it.section) onDone(it);
       return;
     }
-    const n = listNavigate(e.key, { items, active: idx, isSection: (i) => !!i.section, wrap: true });
+    const n = listNavigate(e.key, { items, active: idx, isSection, wrap: true });
     if (n !== null) {
       e.preventDefault();
       setActive(n);

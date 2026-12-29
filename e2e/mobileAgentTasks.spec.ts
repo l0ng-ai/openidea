@@ -325,6 +325,14 @@ test("switching tasks preserves the reader’s place and never sends or stops a 
   const detail = page.locator("[data-phone-detail]");
   await expect(detail.getByText("Response 29.")).toBeInViewport();
   const row = detail.locator('[data-turn-row="0"]');
+  // Reach the first turn through the phone's on-demand history before switching tasks.
+  await expect(row).toHaveCount(0);
+  await detail.locator('[data-turn-row="20"]').evaluate((node) => {
+    const scroll = node.parentElement!;
+    scroll.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
+    scroll.scrollTop = 0;
+  });
+  await expect(row).toHaveCount(1);
   const top = await row.evaluate((node) => {
     const scroll = node.parentElement!;
     scroll.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
@@ -657,7 +665,9 @@ for (const theme of ["light", "dark"] as const) {
 
     // The text itself focuses the box; Space there uses the suggestion, and is a space afterwards.
     await input.tap();
-    await input.fill("");
+    await input.press("Meta+a");
+    await input.press("Backspace");
+    await expect(use).toBeVisible();
     await next.tap();
     await expect(input).toBeFocused();
     await expect(next).toHaveText("1/2");

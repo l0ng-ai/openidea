@@ -54,7 +54,7 @@ import {
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { ensureMenuProjectType, menuProjectTypes } from "./projectTypes";
-import { isUnavailablePath, useProjectTree } from "./store";
+import { isReadOnlyPath, isUnavailablePath, useProjectTree } from "./store";
 import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
@@ -248,7 +248,7 @@ export function contextMenuItems(
     nodes = nodes.filter((n) => !n.virtualFolder);
     if (!nodes.length) return menuGroupItems("projectView", contributionContext);
   }
-  if (nodes.some((n) => n.readOnly))
+  if (nodes.some((n) => n.readOnly || (!isUnavailablePath(n.path) && isReadOnlyPath(n.path))))
     return libraryMenuItems(
       nodes.filter((n) => !n.group),
       at,

@@ -433,6 +433,24 @@ describe("Previous / Next Failed Test", () => {
     expect(go(-1)).toBeNull();
   });
 
+  it("computes the items when the menu opens and follows results while it stays open", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["MathTest", "adds()"], status: "passed" }]);
+    r.finish(0);
+    const view = (results: TestResults, version: number) => (
+      <TestTreeView results={results} version={version} cwd="/p" selected={null} onSelect={() => {}} running={false} />
+    );
+    const { rerender } = render(view(r, 1));
+    // While the menu is closed, renders with new results leave the failed-test flags uncomputed.
+    rerender(view(r, 2));
+    expect(prev()).toHaveAttribute("aria-disabled", "true");
+    expect(next()).toHaveAttribute("aria-disabled", "true");
+    // While it stays open, a version bump with failures updates the items.
+    rerender(view(nested(), 3));
+    expect(prev()).not.toHaveAttribute("aria-disabled", "true");
+    expect(next()).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it("runs Previous / Next Occurrence, so ⌘⌥↑ / ⌘⌥↓ do the same", () => {
     render(<Nested results={nested()} />);
     fireEvent.click(next());
