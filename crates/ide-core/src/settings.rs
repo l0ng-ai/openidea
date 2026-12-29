@@ -1971,6 +1971,10 @@ pub struct EditorSettings {
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
+    /// Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+    /// stub: write the signature's parameter and return annotations into the docstring stub.
+    /// Off by default: the annotation in the signature already says the type.
+    pub docstring_type_placeholders: bool,
     /// Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth.
     pub rainbow_brackets: bool,
     /// The bracket kinds rainbow brackets colour.
@@ -2038,6 +2042,7 @@ impl Default for EditorSettings {
             semantic_highlighting: false,
             dim_inactive_code: true,
             docstring_format: "rest".into(),
+            docstring_type_placeholders: false,
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
             rainbow_bracket_colors: 3,
@@ -3601,6 +3606,19 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.editor.docstring_format, format);
         }
+    }
+
+    #[test]
+    fn docstring_type_placeholders_default_off_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"editor":{"docstringFormat":"google"}}"#).unwrap();
+        assert!(!old.editor.docstring_type_placeholders);
+        assert!(!Settings::default().editor.docstring_type_placeholders);
+        let mut settings = Settings::default();
+        settings.editor.docstring_type_placeholders = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["docstringTypePlaceholders"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.editor.docstring_type_placeholders);
     }
 
     #[test]

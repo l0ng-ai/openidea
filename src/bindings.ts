@@ -12823,6 +12823,12 @@ export type EditorSettings_Deserialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat?: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders?: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets?: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -12898,6 +12904,12 @@ export type EditorSettings_Serialize = {
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
 	docstringFormat: string,
+	/**
+	 *  Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+	 *  stub: write the signature's parameter and return annotations into the docstring stub.
+	 *  Off by default: the annotation in the signature already says the type.
+	 */
+	docstringTypePlaceholders: boolean,
 	/**  Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth. */
 	rainbowBrackets: boolean,
 	/**  The bracket kinds rainbow brackets colour. */
@@ -14960,8 +14972,16 @@ export type HttpResponse_Deserialize = {
 	 *  for binary bodies.
 	 */
 	body: string | null,
-	/**  Size in bytes as received (after decompression). */
+	/**
+	 *  Size in bytes as received (after decompression). When [`Self::size_at_least`] is set, this
+	 *  is only how many bytes were read before stopping at [`MAX_RAW_HISTORY_BODY`].
+	 */
 	size: number | null,
+	/**
+	 *  True when reading stopped at the history size cap and the response had no usable
+	 *  `Content-Length`, so the full size is unknown.
+	 */
+	sizeAtLeast?: boolean,
 	truncated: boolean,
 	/**  File written by a `>>` / `>>!` response redirect directive, if any. */
 	savedTo?: IpcPath | null,
@@ -14971,8 +14991,8 @@ export type HttpResponse_Deserialize = {
 	 */
 	rawBodySaved?: boolean,
 	/**
-	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
-	 *  had been received before stopping.
+	 *  True when the user stopped the request after headers arrived; `body` holds what had been
+	 *  received before stopping.
 	 */
 	stopped?: boolean,
 	/**  Request start → response headers. */
@@ -14996,8 +15016,16 @@ export type HttpResponse_Serialize = {
 	 *  for binary bodies.
 	 */
 	body: string | null,
-	/**  Size in bytes as received (after decompression). */
+	/**
+	 *  Size in bytes as received (after decompression). When [`Self::size_at_least`] is set, this
+	 *  is only how many bytes were read before stopping at [`MAX_RAW_HISTORY_BODY`].
+	 */
 	size: number | null,
+	/**
+	 *  True when reading stopped at the history size cap and the response had no usable
+	 *  `Content-Length`, so the full size is unknown.
+	 */
+	sizeAtLeast?: boolean,
 	truncated: boolean,
 	/**  File written by a `>>` / `>>!` response redirect directive, if any. */
 	savedTo?: IpcPath | null,
@@ -15007,8 +15035,8 @@ export type HttpResponse_Serialize = {
 	 */
 	rawBodySaved?: boolean,
 	/**
-	 *  True when the user stopped a streaming response after headers arrived; `body` holds what
-	 *  had been received before stopping.
+	 *  True when the user stopped the request after headers arrived; `body` holds what had been
+	 *  received before stopping.
 	 */
 	stopped?: boolean,
 	/**  Request start → response headers. */

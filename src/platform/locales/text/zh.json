@@ -26,6 +26,7 @@
   "Stop Listening for PHP Debug Connections": "停止监听 PHP 调试连接",
   "Cannot listen for PHP debug connections": "无法监听 PHP 调试连接",
   "PHP Debug Connections": "PHP 调试连接",
+  "Insert type placeholders in the documentation comment stub": "在文档注释存根中插入类型占位符",
   "Reports calls of function aliases, such as 'sizeof()', 'join()', 'chop()', 'is_integer()', 'is_long()', 'is_double()', 'is_writeable()', 'key_exists()', 'fputs()', 'strchr()', 'pos()', 'ini_alter()', 'show_source()' and 'diskfreespace()', and replaces the name with the function's own: 'count()', 'implode()', 'rtrim()' and so on. Alt+Enter offers 'Replace with 'count()''. Only global calls are reported. The check reads only the syntax tree.": "报告函数别名的调用，例如 'sizeof()'、'join()'、'chop()'、'is_integer()'、'is_long()'、'is_double()'、'is_writeable()'、'key_exists()'、'fputs()'、'strchr()'、'pos()'、'ini_alter()'、'show_source()' 和 'diskfreespace()'，并将名称替换为函数本身的名称：'count()'、'implode()'、'rtrim()' 等。Alt+Enter 提供“替换为 'count()'”。只报告全局调用。此检查只读取语法树。",
   "Reports ternaries such as '$a ? $a : $b' whose condition and value are the same expression, which the short ternary spells as '$a ?: $b'. Alt+Enter offers 'Replace with '?:''. Conditions with calls, 'new', '++'/'--' or assignments, which the short form would run once instead of twice, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.3. The check reads only the syntax tree.": "报告条件和值是同一表达式的三元表达式，例如 '$a ? $a : $b'，短三元运算符可以写成 '$a ?: $b'。Alt+Enter 提供“替换为 '?:'”。条件中含有调用、'new'、'++'/'--' 或赋值（短形式只执行一次而不是两次）、内部有注释或代码不完整时不处理；项目的 PHP 语言级别低于 5.3 时不报告。此检查只读取语法树。",
   "Reports casts that change nothing: a cast of the same cast, such as '(int) (int) $x', and a cast of a literal that already has the type, such as '(int) 5', '(string) 'a'', '(bool) true' or '(array) []'. Alt+Enter offers 'Remove redundant cast'. The check reads only the syntax tree.": "报告不起作用的类型转换：对相同类型转换的再次转换，例如 '(int) (int) $x'，以及对已经是该类型的字面量的转换，例如 '(int) 5'、'(string) 'a''、'(bool) true' 或 '(array) []'。Alt+Enter 提供“移除多余的类型转换”。此检查只读取语法树。",
@@ -86,6 +87,7 @@
   "Do Not Ignore Whitespaces": "不忽略空白",
   "Highlight Differences by Lines": "按行高亮差异",
   "Highlight Differences by Words": "按单词高亮差异",
+  "Write the parameter and return annotations from the function signature into the docstring stub (reStructuredText :type and :rtype, Epytext @type and @rtype, Google and NumPy parameter and return types). Off by default: the annotation in the signature already says the type.": "将函数签名中的参数和返回值注解写入文档字符串存根（reStructuredText 的 :type 和 :rtype，Epytext 的 @type 和 @rtype，Google 和 NumPy 的参数与返回值类型）。默认关闭：签名中的注解已经标明了类型。",
   "{ordinary}, {conflicting}": "{ordinary}，{conflicting}",
   "Cargo": "Cargo",
   "Cargo command": "Cargo 命令",
@@ -12963,6 +12965,7 @@
   "The remote did not provide the full history": "远程仓库没有提供完整历史",
   "The remote has multiple push URLs.": "此远程有多个推送 URL。",
   "The remote host did not respond. Check your connection and try again.": "远程主机未响应。请检查连接后重试。",
+  "The remote host did not respond. Try again.": "远程主机未响应，请重试。",
   "The report covers no files": "报告未覆盖任何文件",
   "No modified files in the report": "报告中没有已修改的文件",
   "The report covers no files of this project.": "该报告不包含此项目的任何文件。",
@@ -16282,6 +16285,7 @@
   "Copy Response Body": "复制响应正文",
   "Copied the response body": "已复制响应正文",
   "Copied the response body (truncated)": "已复制响应正文（已截断）",
+  "more than 256 MB": "超过 256 MB",
   "Raises": "抛出",
   "Yields": "产出",
   "Note": "注意",
@@ -16871,5 +16875,6 @@
   "Reports a bare 'except:' clause, or an 'except' clause catching a plain 'Exception' or 'BaseException' name that is not bound or imported elsewhere in the file. A clause with an 'as' target is reported only when the target name is not referenced in the clause body, and a clause whose body directly re-raises with 'raise' is not reported. Qualified names such as 'builtins.Exception', tuples such as 'except (Exception, ValueError):', aliases and 'except*' clauses are skipped. The check reads only the syntax tree. This is a syntax-only check with no quick fix; '# noinspection PyBroadException' suppresses it.": "报告裸 'except:' 子句，以及捕获未在文件其他位置绑定或导入的普通 'Exception' 或 'BaseException' 名称的 'except' 子句。带有 'as' 目标的子句仅在子句主体未引用该目标名称时才会报告，而主体中直接使用 'raise' 重新抛出异常的子句不作报告。诸如 'builtins.Exception' 的限定名称、'except (Exception, ValueError):' 这样的元组、别名以及 'except*' 子句均会跳过。该检查只读取语法树。这是仅基于语法的检查，不提供快速修复；可使用 '# noinspection PyBroadException' 抑制。",
   "Function call can be replaced with set literal": "函数调用可以替换为集合字面量",
   "Replace function call with set literal": "将函数调用替换为集合字面量",
-  "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.": "报告以单个非空列表、元组或集合字面量为参数的内置 set() 调用，例如 set([1, 2]) 或 set((1, 2))，它们可以写成 {1, 2} 这样的集合字面量。无参数调用、空字面量、字符串参数、set({1: 2}) 这样的字典字面量、生成器和推导式参数、带括号的非元组、带多个参数或关键字参数或 * 和 ** 解包的调用、内部含注释的调用、含语法错误的调用，以及文件中绑定或导入了名称 set 的调用都不作提示。Alt+Enter 会把该调用替换为集合字面量；多行调用会被报告但不提供该修复。与 PyCharm 不同，字典字面量不作报告，因为把 set({1: 2}) 改写成 {1: 2} 会把结果从集合变成字典。'# noinspection PySetFunctionToLiteral' 可抑制该检查。该检查只读取语法树。"
+  "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.": "报告以单个非空列表、元组或集合字面量为参数的内置 set() 调用，例如 set([1, 2]) 或 set((1, 2))，它们可以写成 {1, 2} 这样的集合字面量。无参数调用、空字面量、字符串参数、set({1: 2}) 这样的字典字面量、生成器和推导式参数、带括号的非元组、带多个参数或关键字参数或 * 和 ** 解包的调用、内部含注释的调用、含语法错误的调用，以及文件中绑定或导入了名称 set 的调用都不作提示。Alt+Enter 会把该调用替换为集合字面量；多行调用会被报告但不提供该修复。与 PyCharm 不同，字典字面量不作报告，因为把 set({1: 2}) 改写成 {1: 2} 会把结果从集合变成字典。'# noinspection PySetFunctionToLiteral' 可抑制该检查。该检查只读取语法树。",
+  "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version.": "此 Gradle 版本不支持 Java {java}。请选择较旧的 Gradle JVM，或使用较新的 Gradle 版本。"
 }

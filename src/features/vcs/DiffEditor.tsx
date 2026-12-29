@@ -171,7 +171,7 @@ import {
   type FileInclusion,
 } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
-import { unifiedLineNumbers } from "./unifiedLineNumbers";
+import { boundaryLine, unifiedLineNumbers } from "./unifiedLineNumbers";
 import { hunksOverlapping } from "./hunks";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -235,7 +235,7 @@ interface StaticSides {
 /** The 0-based line of `to` matching `line` of `from`, given the chunks between them. */
 export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: Text): number {
   const span = (start: number, end: number, doc: Text) => {
-    const first = doc.lineAt(Math.min(start, doc.length)).number - 1;
+    const first = boundaryLine(doc, start) - 1;
     return [first, end > start ? doc.lineAt(Math.min(end - 1, doc.length)).number : first] as const;
   };
   let shift = 0;
@@ -243,7 +243,7 @@ export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: 
     const [fromA, toA] = span(c.fromA, c.toA, from);
     if (line < fromA) break;
     const [fromB, toB] = span(c.fromB, c.toB, to);
-    if (line < toA) return Math.min(fromB + (line - fromA), Math.max(fromB, toB - 1));
+    if (line < toA) return Math.min(fromB + (line - fromA), Math.max(fromB, toB - 1), to.lines - 1);
     shift = toB - toA;
   }
   return Math.max(0, Math.min(line + shift, to.lines - 1));
@@ -2050,7 +2050,7 @@ function TwoPaneDiff({
     void (known ? Promise.resolve(known.toString()) : readWorkingText(file)).then((text) => {
       if (text === null) return open(at.number - 1, head - at.from);
       const to = Text.of(text.split(/\r?\n/));
-      const line = mapLine(Chunk.build(from, to), at.number - 1, from, to);
+      const line = mapLine(Chunk.build(from, to, LINES), at.number - 1, from, to);
       open(line, to.line(line + 1).text === at.text ? head - at.from : 0);
     });
   }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading, isDir]);

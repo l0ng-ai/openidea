@@ -3,7 +3,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
-import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { chooseGradleJvmAction, gradleJvmUnsuitable, translateGradleJvmHint } from "@/platform/buildToolRecovery";
 import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
@@ -330,7 +330,7 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
   if (info.syncError) {
     const [jdkFix] = downloadJdkActions(info.syncError);
     const fixes = [
-      ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(tool === "gradle" && gradleJvmUnsuitable(info.syncError) ? [chooseGradleJvmAction()] : []),
       ...(jdkFix ? [jdkFix] : []),
       ...(tool === "gradle" && hasSync
         ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) }]
@@ -339,10 +339,10 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     return (
       <div
         className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
-        title={info.syncError}
+        title={translateGradleJvmHint(info.syncError)}
       >
         <Icon name="warning" size={16} />
-        <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
+        <span className={styles.bannerText}>{translateGradleJvmHint(info.syncError).split("\n")[0]}</span>
         {fixes.map((fix) => (
           <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
             {fix.label}
