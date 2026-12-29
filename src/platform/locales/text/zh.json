@@ -12962,6 +12962,7 @@
   "The remote did not provide the full history": "远程仓库没有提供完整历史",
   "The remote has multiple push URLs.": "此远程有多个推送 URL。",
   "The remote host did not respond. Check your connection and try again.": "远程主机未响应。请检查连接后重试。",
+  "The remote host did not respond. Try again.": "远程主机未响应，请重试。",
   "The report covers no files": "报告未覆盖任何文件",
   "No modified files in the report": "报告中没有已修改的文件",
   "The report covers no files of this project.": "该报告不包含此项目的任何文件。",

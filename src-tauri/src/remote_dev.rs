@@ -3054,7 +3054,36 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
+// Read-only editor requests the user is waiting on. Saves, edits, VCS, run and
+// long searches stay unbounded: a timeout would not prove the server stopped.
+const INTERACTIVE_READ_COMMANDS: &[&str] = &[
+    "lsp_completion",
+    "lsp_document_highlights",
+    "lsp_goto",
+    "lsp_goto_implementation",
+    "lsp_gotos",
+    "lsp_hover",
+    "lsp_hover_append",
+    "lsp_implementation_locations",
+    "lsp_implementations",
+    "lsp_inline_completion",
+    "lsp_mouse_hover",
+    "lsp_resolve_completion",
+    "lsp_signature_help",
+    "lsp_signature_info",
+    "lsp_snapshot_completion",
+    "lsp_source_definition",
+    "web_goto",
+];
+
+const INTERACTIVE_TIMEOUT_MESSAGE: &str = "The remote host did not respond. Try again.";
+
+fn interactive_read_timeout(cmd: &str) -> bool {
+    INTERACTIVE_READ_COMMANDS.contains(&cmd)
+}
+
+// Snapshot reads and interactive editor requests are one-shot; a silent host
+// must not leave them pending forever.
 async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
     let timeout = match call.cmd.as_str() {
         // The desktop still needs these replies after remote_connect publishes the session.
@@ -3066,6 +3095,12 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
         _ => None,
     };
     let reply = peer.request("invoke", &call, None);
+    if interactive_read_timeout(&call.cmd) {
+        return tokio::time::timeout(snapshot_timeout, reply)
+            .await
+            .map_err(|_| IdeError::new(ide_core::error::ErrorKind::TimedOut, INTERACTIVE_TIMEOUT_MESSAGE))?
+            .map_err(ide_host::rpc::error_from_reply);
+    }
     match timeout {
         Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
@@ -3342,6 +3377,40 @@ mod tests {
         let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
         assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         assert_eq!(error.message, "Loading agents timed out. Try again.");
+        peer.kill();
+    }
+
+    #[tokio::test]
+    async fn interactive_reads_time_out_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for cmd in INTERACTIVE_READ_COMMANDS {
+            let call = Invoke { window: "main".into(), cmd: (*cmd).into(), args: serde_json::json!({}) };
+            let error = invoke_reply(&peer, call, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut, "{cmd}");
+            assert_eq!(error.message, INTERACTIVE_TIMEOUT_MESSAGE, "{cmd}");
+        }
+        peer.kill();
+    }
+
+    #[tokio::test]
+    async fn writes_vcs_and_run_commands_wait_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for cmd in ["doc_save", "doc_edit", "doc_autosave", "vcs_commit", "run_start", "lsp_references"] {
+            assert!(!interactive_read_timeout(cmd), "{cmd}");
+            let call = Invoke { window: "main".into(), cmd: cmd.into(), args: serde_json::json!({}) };
+            let reply = invoke_reply(&peer, call, timeout);
+            tokio::pin!(reply);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), &mut reply).await.is_err(),
+                "{cmd} must keep waiting"
+            );
+        }
         peer.kill();
     }
 
