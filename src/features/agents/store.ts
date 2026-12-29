@@ -2271,12 +2271,8 @@ function buildTargetRequest(
 ): NewAgentBatchTarget | null {
   const providers = useAgents.getState().providers;
   const provider = providers.find((p) => p.id === providerId);
-  const slotDraft: Draft = {
-    ...draft,
-    provider: providerId,
-    config: slotConfig,
-  };
-  const options = draftConfig(provider, slotDraft);
+  const slotChoices: AgentConfigChoice[] = Object.entries(slotConfig).map(([id, value]) => ({ id, value }));
+  const options = draftConfig(provider, slotChoices);
   if (
     options.some(
       (o) =>
@@ -2285,7 +2281,7 @@ function buildTargetRequest(
   ) {
     return null;
   }
-  const config = sessionChoices(options, providerDefaults(providerId).service_tier);
+  const config = sessionChoices(options, slotConfig.service_tier ?? providerDefaults(providerId).service_tier);
   return {
     provider: providerId,
     config,
