@@ -104,6 +104,10 @@ export interface TitleItemContribution {
   title?: string;
   /** Icon beside the name in Customize Main Toolbar. */
   icon?: string;
+  /** `false`: not in the default toolbar; the Customize Main Toolbar dialog lists it to add. */
+  defaultVisible?: boolean;
+  /** The action the widget runs: the dialog lists the widget in its place. */
+  action?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */

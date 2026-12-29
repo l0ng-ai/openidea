@@ -444,9 +444,12 @@ describe("remote client settings", () => {
     expect(useRemote.getState().session).toBeNull();
     expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect").length).toBeGreaterThanOrEqual(1);
   });
-  it("runs the New Project window's commands in the distribution and the others here", async () => {
+  it.each([
+    { kind: "wsl", distro: "Debian" },
+    { kind: "ssh", config: "dev" },
+  ] as const)("runs only New Project commands on the selected $kind host", async (target) => {
     invoke.mockImplementation(async (cmd: string) => (cmd === "remote_new_project_invoke" ? "[]" : null));
-    routeNewProject("Debian");
+    routeNewProject(target);
     try {
       await commands.scaffoldCatalog();
       await commands.wslResolve("C:/work");
@@ -460,7 +463,7 @@ describe("remote client settings", () => {
       "wsl_resolve",
       "scaffold_catalog",
     ]);
-    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ distro: "Debian", cmd: "scaffold_catalog" });
+    expect(invoke.mock.calls[0]?.[1]).toMatchObject({ target, cmd: "scaffold_catalog" });
   });
   it("overlays the project snapshot used by the settings window", async () => {
     invoke.mockImplementation(async (cmd: string) =>

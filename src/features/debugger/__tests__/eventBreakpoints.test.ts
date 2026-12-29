@@ -35,6 +35,7 @@ const {
 } = await import("../js/eventBreakpoints");
 const { filterHint } = await import("../breakpoints/exceptions");
 const { refusedIn } = await import("../js/refusals");
+const { setMuted, useBreakpoints } = await import("../breakpoints/store");
 
 type Sessions = ReturnType<typeof useDebug.getState>["sessions"];
 function sessions(list: Array<{ id: number; page: boolean; status?: string }>) {
@@ -47,6 +48,7 @@ function sessions(list: Array<{ id: number; page: boolean; status?: string }>) {
 beforeEach(async () => {
   localStorage.clear();
   sessions([]);
+  useBreakpoints.setState({ muted: false });
   loadJsBreakpoints(null);
   await Promise.resolve();
   sent.length = 0;
@@ -145,6 +147,31 @@ describe("JavaScript event and request breakpoints", () => {
     sessions([{ id: 7, page: true }]);
     await Promise.resolve();
     expect(sent).toEqual([[7, ["listener:click"], []]]);
+    stop();
+  });
+
+  it("has none while breakpoints are muted, also on a page that starts then, and restores them", async () => {
+    loadJsBreakpoints("/a");
+    setEventBreakpoint("listener:click", true);
+    addRequestBreakpoint("api/");
+    const stop = watchPageSessions();
+    sessions([{ id: 1, page: true }]);
+    sent.length = 0;
+    setMuted(true);
+    toggleRequestBreakpoint("api/", false);
+    sessions([
+      { id: 1, page: true },
+      { id: 2, page: true },
+    ]);
+    await Promise.resolve();
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.every(([, ids, xhr]) => !ids.length && !xhr.length)).toBe(true);
+    sent.length = 0;
+    setMuted(false);
+    expect(sent).toEqual([
+      [1, ["listener:click"], []],
+      [2, ["listener:click"], []],
+    ]);
     stop();
   });
 

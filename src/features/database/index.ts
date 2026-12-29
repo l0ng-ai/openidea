@@ -9,7 +9,7 @@ import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@
 import { useTabs } from "@/editor/core/controller";
 import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
-import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent, type DataSource } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
@@ -197,7 +197,7 @@ function runningStatements(arg: unknown): (() => void) | null {
 }
 
 /** The Database window, on the stripe by default only while the project has data sources. */
-function registerDatabaseWindow(): () => void {
+function registerDatabaseWindow(onProbedSources: (sources: DataSource[]) => void): () => void {
   let withSources: boolean | null = null;
   let dispose = () => {};
   const sync = (next: boolean) => {
@@ -221,11 +221,16 @@ function registerDatabaseWindow(): () => void {
   const check = () => {
     const seq = ++probe;
     sync(false);
+    onProbedSources([]);
     if (!useProject.getState().project) return;
     Promise.resolve()
       .then(() => call(commands.dbSources()))
       .then(
-        (sources) => seq === probe && !useDatabase.getState().loaded && sync(sources.length > 0),
+        (sources) => {
+          if (seq !== probe || useDatabase.getState().loaded) return;
+          onProbedSources(sources);
+          sync(sources.length > 0);
+        },
         () => {},
       );
   };
@@ -249,23 +254,47 @@ export function activate(): () => void {
   let unregisterConsolesRoot = () => {};
   let consolesDir: string | null = null;
   let consolesRootGeneration = 0;
+  let consolesRootKey: string | null = null;
+  let probedSources: DataSource[] = [];
+  const activeSources = () => {
+    const db = useDatabase.getState();
+    return db.loaded || db.sources.length > 0 ? db.sources : probedSources;
+  };
+  const syncConsolesDecorations = () => {
+    const db = useDatabase.getState();
+    setFileDecorations("database", consoleDecorations({ ...db, sources: activeSources() }, consolesDir));
+  };
+  const syncConsolesRoot = () => {
+    if (disposed || !consolesDir) return;
+    const ids = activeSources()
+      .map((s) => s.id)
+      .filter((id): id is string => !!id);
+    const key = `${consolesDir}\0${ids.join("\0")}`;
+    if (key === consolesRootKey) return;
+    consolesRootKey = key;
+    unregisterConsolesRoot = registerProjectViewRoot({
+      id: DB_CONSOLES_ROOT,
+      label: tx("Database Consoles"),
+      icon: "db-consoles",
+      path: consolesDir,
+      order: 20,
+      scope: "scratches",
+      includeNames: ids,
+      includePrefixes: ids.map((id) => `${id}.`),
+    });
+  };
   const registerConsolesRoot = () => {
     const current = ++consolesRootGeneration;
     unregisterConsolesRoot();
     unregisterConsolesRoot = () => {};
     consolesDir = null;
+    consolesRootKey = null;
     void call(commands.dbConsolesDir())
       .then((path) => {
         if (disposed || current !== consolesRootGeneration) return;
         consolesDir = path;
-        unregisterConsolesRoot = registerProjectViewRoot({
-          id: DB_CONSOLES_ROOT,
-          label: tx("Database Consoles"),
-          icon: "db-consoles",
-          path,
-          order: 20,
-          scope: "scratches",
-        });
+        syncConsolesRoot();
+        syncConsolesDecorations();
       })
       .catch((e: unknown) => console.warn("database consoles: no consoles folder", e));
   };
@@ -285,7 +314,11 @@ export function activate(): () => void {
       void loadSources();
       void loadSourceFolders();
     }),
-    registerDatabaseWindow(),
+    registerDatabaseWindow((sources) => {
+      probedSources = sources;
+      syncConsolesRoot();
+      syncConsolesDecorations();
+    }),
     registerResultsDestination(),
     offerProjectDataSources(),
     // Dropping column rows on an editor inserts their names at the drop position, one per caret.
@@ -433,8 +466,14 @@ export function activate(): () => void {
       });
     }),
     useDatabase.subscribe((s, prev) => {
-      if (s.consoles !== prev.consoles || s.sources !== prev.sources) {
-        setFileDecorations("database", consoleDecorations(s));
+      if (
+        s.consoles !== prev.consoles ||
+        s.sources !== prev.sources ||
+        s.databases !== prev.databases ||
+        s.loaded !== prev.loaded
+      ) {
+        if (s.sources !== prev.sources || s.loaded !== prev.loaded) syncConsolesRoot();
+        syncConsolesDecorations();
         // A table's tab tint is read from its data source, so editing that colour has to
         // reach the tab row even though no tab state changed.
         if (s.sources !== prev.sources) notifyTabTintsChanged();
