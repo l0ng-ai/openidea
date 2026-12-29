@@ -92,11 +92,6 @@ pub(super) fn supported(_: &Path) -> bool {
     cfg!(unix)
 }
 
-#[cfg(not(windows))]
-fn supported_file(_: &fs::File) -> bool {
-    cfg!(unix)
-}
-
 fn key(file: &fs::File, meta: &fs::Metadata) -> Option<Key> {
     Some(Key { len: meta.len(), modified: meta.modified().ok()?, identity: identity(file, meta)? })
 }
