@@ -948,12 +948,14 @@ function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExe
         ? tx`Executing ${count} statements in ${name}…`
         : tx`Executing statement ${index} of ${count} in ${name}…`;
   return (
-    <div className={styles.executing} role="status">
-      <Spinner size={12} label={tx("Executing")} />
-      <span className={styles.executingText} title={path}>
+    <div className={styles.executing}>
+      <Spinner size={12} decorative />
+      <span className={styles.executingText} title={path} role="status">
         {label}
       </span>
-      <span className={styles.executingTime}>{formatElapsed(Math.max(0, now - startedAt))}</span>
+      <span className={styles.executingTime} aria-hidden="true">
+        {formatElapsed(Math.max(0, now - startedAt))}
+      </span>
       {canStop && <IconButton icon="stop" title="Stop" tone="danger" onClick={() => cancelConsole(path)} />}
     </div>
   );
