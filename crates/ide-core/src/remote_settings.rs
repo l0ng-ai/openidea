@@ -125,6 +125,8 @@ pub struct DeploymentSettings {
     /// Server used by Upload / Download / Sync and automatic upload; empty = none.
     pub default_server: String,
     pub auto_upload: AutoUpload,
+    /// Stop uploads when the deployed content changed since the last transfer.
+    pub warn_on_overwrite: bool,
     /// Delete remote files when their local file is deleted (automatic upload).
     pub delete_remote: bool,
     /// Keep local modification times on uploaded files.
@@ -140,6 +142,7 @@ impl Default for DeploymentSettings {
             groups: Vec::new(),
             default_server: String::new(),
             auto_upload: AutoUpload::Never,
+            warn_on_overwrite: false,
             delete_remote: false,
             preserve_timestamps: true,
             exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"]

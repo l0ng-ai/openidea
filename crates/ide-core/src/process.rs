@@ -242,6 +242,30 @@ pub fn exceeds_windows_cmd_limit(path: &OsStr) -> bool {
     path_width(path) > CMD_ENV_LIMIT
 }
 
+#[cfg(windows)]
+static MANAGED_BINS: std::sync::OnceLock<std::collections::HashSet<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Record the local tool directories added at startup, including future installs.
+#[cfg(windows)]
+pub fn register_managed_bins(dirs: Vec<std::path::PathBuf>) {
+    let _ = MANAGED_BINS.set(
+        dirs.into_iter()
+            .filter(|dir| dir.is_absolute() && !dir.as_os_str().to_string_lossy().starts_with(r"\\"))
+            .collect(),
+    );
+}
+
+/// Keep placeholders on the IDE's PATH for discovery, but check them at each launch.
+/// Even below cmd's limit, npm may push PATH over it by prepending local bin directories.
+#[cfg(any(windows, test))]
+fn child_search_path(path: &OsStr) -> OsString {
+    #[cfg(windows)]
+    if let Some(bins) = MANAGED_BINS.get() {
+        return filter_path(path, |dir| !bins.contains(dir) || dir.is_dir());
+    }
+    deduplicate_path(path)
+}
+
 fn path_width(path: &OsStr) -> usize {
     path.to_string_lossy().encode_utf16().count()
 }
@@ -293,7 +317,7 @@ fn windows_run_path_with(
     shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
     exists: impl Fn(&Path) -> bool,
 ) -> Option<OsString> {
-    let deduped = deduplicate_path(path);
+    let deduped = child_search_path(path);
     if !exceeds_windows_cmd_limit(&deduped) {
         return (deduped != path).then_some(deduped);
     }
@@ -329,7 +353,7 @@ fn windows_child_path_with(
         .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd"));
     let is_batch =
         program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-    let deduped = deduplicate_path(path);
+    let deduped = child_search_path(path);
     let compact = if is_cmd || is_batch {
         let compact = compact_path_list(&deduped, CMD_ENV_LIMIT, shorten).unwrap_or(deduped);
         if exceeds_windows_cmd_limit(&compact) {
@@ -1361,16 +1385,20 @@ fn normalized_path_entry(dir: &Path, fold_case: bool) -> OsString {
 /// Retains the first spelling of each directory in search order. Case variants are kept
 /// because even on Windows a directory can contain distinct names that differ only in case.
 pub fn deduplicate_path(path: &OsStr) -> OsString {
+    filter_path(path, |_| true)
+}
+
+fn filter_path(path: &OsStr, keep: impl Fn(&Path) -> bool) -> OsString {
     let mut seen = std::collections::HashSet::new();
-    let mut duplicate = false;
+    let mut changed = false;
     let dirs: Vec<_> = std::env::split_paths(path)
         .filter(|dir| {
-            let first = seen.insert(normalized_path_entry(dir, false));
-            duplicate |= !first;
-            first
+            let retain = seen.insert(normalized_path_entry(dir, false)) && keep(dir);
+            changed |= !retain;
+            retain
         })
         .collect();
-    if duplicate { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
+    if changed { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
 }
 
 /// `old` → `fresh` applied to this process's `PATH`-like list `process`: entries that
