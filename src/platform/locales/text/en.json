@@ -9654,6 +9654,8 @@
   "Partial '{name}' not found": "Partial '{name}' not found",
   "Create partial '{name}'": "Create partial '{name}'",
   "Convert list comprehension to for loop": "Convert list comprehension to for loop",
+  "Convert set comprehension to for loop": "Convert set comprehension to for loop",
+  "Convert dictionary comprehension to for loop": "Convert dictionary comprehension to for loop",
   "Convert to list comprehension": "Convert to list comprehension",
   "Convert to set comprehension": "Convert to set comprehension",
   "Convert to dict comprehension": "Convert to dict comprehension",

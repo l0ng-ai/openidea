@@ -16385,6 +16385,8 @@
   "Partial '{name}' not found": "未找到局部模板 '{name}'",
   "Create partial '{name}'": "创建局部模板 '{name}'",
   "Convert list comprehension to for loop": "将列表推导式转换为 for 循环",
+  "Convert set comprehension to for loop": "将集合推导式转换为 for 循环",
+  "Convert dictionary comprehension to for loop": "将字典推导式转换为 for 循环",
   "Convert to list comprehension": "转换为列表推导式",
   "Convert to set comprehension": "转换为集合推导式",
   "Convert to dict comprehension": "转换为字典推导式",
