@@ -50,6 +50,7 @@ import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 import { featuresReady, featuresReadyNow } from "./startupReadiness";
+import { restoreSimulatedAltGr } from "./simulatedAltGr";
 
 export type Keymap = Record<string, string[]>;
 
@@ -968,7 +969,7 @@ function typesCharacter(
 }
 
 /**
- * AltGr (reported as Ctrl+Alt on Windows) typing a character into a text field
+ * AltGr (not Ctrl+Alt, see `simulatedAltGr`) typing a character into a text field
  * or editor, e.g. `}` on a German or `ł` on a Polish layout: the character wins
  * over a Ctrl+Alt shortcut on the same key, as in IDEA.
  */
@@ -1210,6 +1211,7 @@ export function installKeyboardDispatcher(
   target: Window = window,
   now: () => number = () => performance.now(),
 ): () => void {
+  restoreSimulatedAltGr(target);
   dispatchers++;
   let pending: string[] = [];
   let pendingMenu: MenuShortcutScope | undefined;
