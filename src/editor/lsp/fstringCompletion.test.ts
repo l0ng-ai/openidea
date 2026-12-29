@@ -350,6 +350,70 @@ describe("Python f-string virtual request", () => {
     expect(unicode.text).toBe(`s = f"hello {na}"\n`);
     expect(unicode.info).toEqual({ prefixFrom: 4, prefixTo: 5, insertPrefix: "f", closeAt: 15 });
   });
+
+  it("maps a multi-line triple-quoted literal with and without an inserted closing brace", () => {
+    const openDoc = `x = 1\ns = """hello\n{na"""\ny = 2\n`;
+    const openCaret = openDoc.indexOf("na") + 2;
+    const open = buildFStringVirtualRequest(openDoc, pythonFStringOccurrence(openDoc, openCaret)!);
+    expect(open.text).toBe(`x = 1\ns = f"""hello\n{na}"""\ny = 2\n`);
+    expect(open.pos).toEqual({ line: 2, col: 3 });
+    expect(open.info).toEqual({ prefixFrom: 10, prefixTo: 10, insertPrefix: "f", closeAt: 22 });
+
+    const closedDoc = `x = 1\ns = """hello\n{na}"""\ny = 2\n`;
+    const closedCaret = closedDoc.indexOf("}");
+    const closed = buildFStringVirtualRequest(closedDoc, pythonFStringOccurrence(closedDoc, closedCaret)!);
+    expect(closed.text).toBe(`x = 1\ns = f"""hello\n{na}"""\ny = 2\n`);
+    expect(closed.pos).toEqual({ line: 2, col: 3 });
+    expect(closed.info).toEqual({ prefixFrom: 10, prefixTo: 10, insertPrefix: "f", closeAt: null });
+  });
+
+  it("maps multi-line raw and unicode prefixed literals", () => {
+    const rawDoc = `x = 1\ns = r"""hello\n{na"""\ny = 2\n`;
+    const rawCaret = rawDoc.indexOf("na") + 2;
+    const raw = buildFStringVirtualRequest(rawDoc, pythonFStringOccurrence(rawDoc, rawCaret)!);
+    expect(raw.text).toBe(`x = 1\ns = fr"""hello\n{na}"""\ny = 2\n`);
+    expect(raw.pos).toEqual({ line: 2, col: 3 });
+    expect(raw.info).toEqual({ prefixFrom: 10, prefixTo: 11, insertPrefix: "fr", closeAt: 23 });
+
+    const unicodeDoc = `x = 1\ns = u"""hello\n{na"""\ny = 2\n`;
+    const unicodeCaret = unicodeDoc.indexOf("na") + 2;
+    const unicode = buildFStringVirtualRequest(unicodeDoc, pythonFStringOccurrence(unicodeDoc, unicodeCaret)!);
+    expect(unicode.text).toBe(`x = 1\ns = f"""hello\n{na}"""\ny = 2\n`);
+    expect(unicode.pos).toEqual({ line: 2, col: 3 });
+    expect(unicode.info).toEqual({ prefixFrom: 10, prefixTo: 11, insertPrefix: "f", closeAt: 23 });
+  });
+
+  it("maps an unterminated single-quoted literal whose body ends at the newline", () => {
+    const doc = `s = "hello {na\nx = 1\n`;
+    const caret = doc.indexOf("na") + 2;
+    const request = buildFStringVirtualRequest(doc, pythonFStringOccurrence(doc, caret)!);
+    expect(request.text).toBe(`s = f"hello {na}\nx = 1\n`);
+    expect(request.pos).toEqual({ line: 0, col: 15 });
+    expect(request.info).toEqual({ prefixFrom: 4, prefixTo: 4, insertPrefix: "f", closeAt: 14 });
+  });
+
+  it("maps item ranges before, inside and after a multi-line literal", () => {
+    const doc = `x = 1\ns = """hello\n{na"""\ny = 2\n`;
+    const caret = doc.indexOf("na") + 2;
+    const request = buildFStringVirtualRequest(doc, pythonFStringOccurrence(doc, caret)!);
+    expect(request.pos).toEqual({ line: 2, col: 3 });
+    const mapped = request.mapItem(
+      item({
+        replaceRange: { start: { line: 2, col: 0 }, end: { line: 2, col: 4 } },
+        replaceRangeTab: { start: { line: 1, col: 4 }, end: { line: 1, col: 9 } },
+        additionalEdits: [
+          { range: { start: { line: 0, col: 0 }, end: { line: 0, col: 5 } }, new_text: "import x\n" },
+          { range: { start: { line: 3, col: 2 }, end: { line: 3, col: 5 } }, new_text: "y = 3" },
+        ],
+      }),
+    );
+    expect(mapped.replaceRange).toEqual({ start: { line: 2, col: 0 }, end: { line: 2, col: 3 } });
+    expect(mapped.replaceRangeTab).toEqual({ start: { line: 1, col: 4 }, end: { line: 1, col: 8 } });
+    expect(mapped.additionalEdits.map((edit) => edit.range)).toEqual([
+      { start: { line: 0, col: 0 }, end: { line: 0, col: 5 } },
+      { start: { line: 3, col: 2 }, end: { line: 3, col: 5 } },
+    ]);
+  });
 });
 
 describe("Python f-string completion in the editor", () => {

@@ -607,6 +607,17 @@ describe("Composer links", () => {
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
 
+  it("formats simple Markdown around the chips of a sent message", () => {
+    const { container } = render(
+      <ReferencedText text={"## Goal\n- **see @src/a.ts now** and `pnpm test`\n- keep __init__"} cwd="/w" />,
+    );
+    // What a selection copies: the text as typed, but for the chip.
+    expect(container.textContent).toBe("## Goal\n- **see a.ts now** and `pnpm test`\n- keep __init__");
+    expect(container.querySelector("strong")).toHaveTextContent("Goal");
+    expect(container.querySelector("strong [data-ref-rel='src/a.ts']")).not.toBeNull();
+    expect(container.querySelector("code")?.textContent).toBe("pnpm test");
+  });
+
   it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
     const { container } = render(
       <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
