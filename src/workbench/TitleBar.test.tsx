@@ -14,6 +14,8 @@ import { commands, type ProjectInfo, type RemoteTarget, type Settings } from "@/
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
 import { useRemote } from "@/platform/remote";
+import { ContextMenuHost, hideContextMenu } from "@/ui";
+import { provideProjectMenu } from "./contributions";
 import { useThemeOverride } from "./theme";
 import { customizeToolbarItems, gearMenuItems, TitleBar } from "./TitleBar";
 
@@ -216,6 +218,32 @@ describe("project widget remote badge", () => {
       useProject.setState(savedProject);
       useRemote.setState(savedRemote);
     }
+  });
+});
+
+describe("project widget context menu", () => {
+  it("shows the project's menu on the widget and the toolbar's elsewhere", () => {
+    const saved = useProject.getState();
+    const root = "/Users/me/git/acme";
+    useProject.setState({ project: { root, name: "acme", displayName: "acme" } as ProjectInfo, openingPath: null });
+    disposers.push(
+      hideContextMenu,
+      () => useProject.setState(saved),
+      provideProjectMenu(({ path, name }) => [{ label: `${name} at ${path}`, run: () => {} }]),
+    );
+    const { container } = render(
+      <>
+        <TitleBar />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "acme" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([`acme at ${root}`]);
+
+    act(() => hideContextMenu());
+    fireEvent.contextMenu(container.querySelector("header")!);
+    expect(screen.queryByText(`acme at ${root}`)).toBeNull();
+    expect(screen.getByText("Restore Default Toolbar")).toBeInTheDocument();
   });
 });
 
