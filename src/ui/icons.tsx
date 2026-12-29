@@ -1577,7 +1577,7 @@ const EXT_ICONS = table({
   "file-scala": "scala sc sbt mill",
   "file-php": "php phtml php3 php4 php5 phps phpt",
   "file-perl": "pl pm pod psgi cgi t",
-  "file-c": "c",
+  "file-c": "c c3 c3i c3t",
   "file-h": "h hpp hh hxx h++ cuh",
   "file-cpp": "cpp cc cxx c++ ipp tpp inl ixx cppm cu ino",
   "file-objc": "m",

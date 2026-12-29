@@ -317,6 +317,16 @@ pub(crate) static SPECS: &[Spec] = &[
         constructors: NONE,
     },
     Spec {
+        name: "c3",
+        language: tree_sitter_c3::LANGUAGE,
+        outline: outline!("c3"),
+        highlights: Some(Highlights { query: tree_sitter_c3::HIGHLIGHTS_QUERY, first_wins: false }),
+        fold_nodes: NONE,
+        fold_bodies: NONE,
+        imports: &["import_declaration"],
+        constructors: NONE,
+    },
+    Spec {
         name: "gleam",
         language: tree_sitter_gleam::LANGUAGE,
         outline: outline!("gleam"),

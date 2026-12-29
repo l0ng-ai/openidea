@@ -1227,6 +1227,62 @@ fn outline_more_languages() {
         Function add
         ",
     );
+    check_outline(
+        "c3",
+        concat!(
+            "module demo;\n\n",
+            "const int MAX = 10;\n",
+            "int counter = 0;\n",
+            "int first, second;\n\n",
+            "struct Point {\n",
+            "    int x, y;\n",
+            "    float weight;\n",
+            "}\n\n",
+            "fn int Point.length(Point* self) {\n",
+            "    return self.x;\n",
+            "}\n\n",
+            "fn int area(Point p) {\n",
+            "    int local_only = 1;\n",
+            "    return p.x * p.y;\n",
+            "}\n\n",
+            "extern fn int c_area(int n);\n\n",
+            "interface Shape {\n",
+            "    fn float area();\n",
+            "}\n\n",
+            "enum Color {\n",
+            "    RED,\n",
+            "    GREEN,\n",
+            "    BLUE,\n",
+            "}\n\n",
+            "typedef Meters = int;\n",
+            "alias Length = Meters;\n\n",
+            "macro int @twice(int x) {\n",
+            "    return x * 2;\n",
+            "}\n",
+        ),
+        "
+        Constant MAX
+        Variable counter
+        Variable first
+        Variable second
+        Struct Point
+          Field x
+          Field y
+          Field weight
+        Method length
+        Function area
+        Function c_area
+        Interface Shape
+          Method area
+        Enum Color
+          EnumMember RED
+          EnumMember GREEN
+          EnumMember BLUE
+        TypeAlias Meters
+        TypeAlias Length
+        Macro @twice
+        ",
+    );
     let gleam = concat!(
         "import gleam/io\n",
         "pub type Shape {\n  Circle(radius: Float)\n  Square\n}\n",

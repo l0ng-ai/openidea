@@ -18,6 +18,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("bat", include_str!("../../../languages/bat.toml")),
     ("blade", include_str!("../../../languages/blade.toml")),
     ("c", include_str!("../../../languages/c.toml")),
+    ("c3", include_str!("../../../languages/c3.toml")),
     ("cfml", include_str!("../../../languages/cfml.toml")),
     ("cfscript", include_str!("../../../languages/cfscript.toml")),
     ("clojure", include_str!("../../../languages/clojure.toml")),
@@ -1823,6 +1824,20 @@ mod tests {
     }
 
     #[test]
+    fn c3_wires_c3ls_and_codelldb() {
+        let reg = reg();
+        let c3 = reg.get(&LanguageId::new("c3")).unwrap();
+        assert_eq!(c3.extensions, ["c3", "c3i", "c3t"]);
+        assert_eq!(c3.tree_sitter.as_deref(), Some("c3"));
+        let ls = c3.language_servers.first().unwrap();
+        assert_eq!(ls.name, "c3ls");
+        assert_eq!(ls.command, "c3ls");
+        assert_eq!(ls.args, ["--stdio"]);
+        assert_eq!(ls.root_markers, ["project.json", "project.json5"]);
+        assert_eq!(c3.debugger.unwrap().adapter, "codelldb");
+    }
+
+    #[test]
     fn tree_sitter_names_are_bundled() {
         let grammars: HashSet<&str> = crate::Syntax::grammar_names().collect();
         for (name, src) in BUILTIN {
@@ -1854,6 +1869,9 @@ mod tests {
             ("App.scala", "scala"),
             ("build.sbt", "scala"),
             ("x.c", "c"),
+            ("main.c3", "c3"),
+            ("types.c3i", "c3"),
+            ("tests.c3t", "c3"),
             ("x.h", "c"),
             ("x.hpp", "cpp"),
             ("x.cc", "cpp"),

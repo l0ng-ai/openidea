@@ -253,6 +253,18 @@ const CASES: Record<string, Case> = {
     variable: "sum",
     evaluate: ["sum", /13497/],
   },
+  // C3 has no file-level debug gutter: Debug launches the detected `c3:app` binary, building it
+  // through Before launch (`c3c build app`) and running it once for `runOutput` first.
+  c3: {
+    fixture: "c3-app",
+    tools: ["codelldb"],
+    adapter: "codelldb",
+    configId: "c3:app",
+    runOutput: "C3 fixture sum: 45",
+    file: "src/main.c3",
+    variable: "sum",
+    evaluate: ["sum", /45/],
+  },
   csharp: {
     fixture: "csharp-app",
     // Restores Newtonsoft.Json and builds what Debug launches (the IDE's Before launch build runs from the Run UI).

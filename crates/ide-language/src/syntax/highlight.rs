@@ -914,6 +914,20 @@ mod tests {
                 ],
             ),
             (
+                "c3",
+                "module demo;\nimport std::io;\n// hi\nfn int twice(int n) {\n    return n * 42;\n}\nString s = \"hello\";\n",
+                &[
+                    ("module", K::Keyword),
+                    ("import", K::Keyword),
+                    ("fn", K::Keyword),
+                    ("return", K::Keyword),
+                    ("int", K::Builtin),
+                    ("// hi", K::Comment),
+                    ("42", K::Number),
+                    ("\"hello\"", K::String),
+                ],
+            ),
+            (
                 "gleam",
                 "import gleam/io\n// hi\n@external(erlang, \"m\", \"f\")\npub fn ext() -> Int\n\npub fn main() {\n  let x: Int = 42\n  x |> io.debug\n  io.println(\"hi\")\n}\n",
                 &[

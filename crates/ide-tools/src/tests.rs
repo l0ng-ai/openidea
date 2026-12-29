@@ -296,6 +296,20 @@ fn detects_tools_on_path_with_versions() {
 
 #[cfg(unix)]
 #[test]
+fn c3ls_on_path_reports_version_and_path() {
+    let env = Env::new();
+    env.script(&env.sys, "c3ls", "echo 'c3ls 1.4.20'");
+    env.script(&env.sys, "curl", "exit 1");
+    let list = env.tools().list(&langs());
+    let c3ls = find(&list, "c3ls");
+    assert_eq!(c3ls.status, ToolStatus::OnPath);
+    assert_eq!(c3ls.version.as_deref(), Some("1.4.20"));
+    assert_eq!(c3ls.path.as_deref(), Some(env.sys.join("c3ls").as_path()));
+    assert!(c3ls.can_install);
+}
+
+#[cfg(unix)]
+#[test]
 fn rustup_proxy_without_component_is_missing() {
     let env = Env::new();
     env.script(&env.sys, "rust-analyzer", "echo \"error: Unknown binary 'rust-analyzer'\" >&2; exit 1");

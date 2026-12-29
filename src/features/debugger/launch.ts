@@ -427,8 +427,13 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
       ...(rc.params?.debugger ? { __adapterCommand: rc.params.debugger } : {}),
       ...(from && to && from !== to ? { sourceMap: [[from, to]] } : {}),
     });
-  } else if (rc.kind === "zig-application" || rc.params?.language === "zig") {
-    // Zig under CodeLLDB: without a source language, evaluation stays LLDB's own
+  } else if (
+    rc.kind === "zig-application" ||
+    rc.kind === "c3-application" ||
+    rc.params?.language === "zig" ||
+    rc.params?.language === "c3"
+  ) {
+    // Zig and C3 under CodeLLDB: without a source language, evaluation stays LLDB's own
     // (the default Rust mode would shape `Evaluate Expression` as Rust).
     out.extraJson = JSON.stringify({ sourceLanguages: [] });
   }

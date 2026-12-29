@@ -677,6 +677,24 @@ describe("run config → launch config", () => {
     expect(rust.extraJson).toBeNull();
   });
 
+  it("C3 under CodeLLDB: no source-language mode, program resolved against cwd", () => {
+    const exe = launchConfigFor(
+      rc({ kind: "c3-application", command: "./build/app", debugAdapter: "codelldb" }),
+      "/p",
+    )!;
+    expect(exe.adapter).toBe("codelldb");
+    expect(exe.program).toBe("/p/build/app");
+    expect(exe.cwd).toBe("/p");
+    expect(extra(exe)).toEqual({ sourceLanguages: [] });
+    const custom = launchConfigFor(
+      rc({ kind: "c3-application", command: "out/custom.bin", cwd: "sub", debugAdapter: "codelldb" }),
+      "/p",
+    )!;
+    expect(custom.program).toBe("/p/sub/out/custom.bin");
+    expect(custom.cwd).toBe("/p/sub");
+    expect(extra(custom)).toEqual({ sourceLanguages: [] });
+  });
+
   it("Godot: the editor's adapter plays the main scene or the chosen one of the project", () => {
     const project = rc({
       kind: "godot",

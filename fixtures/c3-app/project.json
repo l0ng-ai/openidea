@@ -1,0 +1,19 @@
+{
+  // Language version of C3.
+  "langrev": "1",
+  "version": "0.1.0",
+  "sources": [ "src/**" ], /* all shared sources */
+  "output": "build",
+  "targets": {
+    "app": {
+      "type": "executable",
+    },
+    "cli": {
+      "type": "executable",
+      "sources-override": [ "src_cli/**" ],
+    },
+    "support-lib": {
+      "type": "static-lib",
+    },
+  },
+}

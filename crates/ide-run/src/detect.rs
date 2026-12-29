@@ -3,6 +3,7 @@
 //!
 //! Detection never fails: unreadable or malformed files simply contribute nothing.
 
+mod c3;
 pub(crate) mod cmake;
 mod dotnet;
 mod swiftpm;
@@ -165,6 +166,7 @@ fn detect_with_cmake_settings(
     );
     detect_cmake_projects(root, profiles, cmake_settings, search, &mut out);
     detect_projects(root, &["build.zig"], zig::detect, search, &mut out);
+    detect_projects(root, &["project.json", "project.json5"], c3::detect, search, &mut out);
     detect_projects(root, &["Package.swift"], swiftpm::detect, search, &mut out);
     if !search.linked_only {
         xcode_test::detect(root, &mut out);

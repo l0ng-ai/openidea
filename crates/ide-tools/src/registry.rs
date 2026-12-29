@@ -990,6 +990,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "c3ls",
+        display: "c3ls (C3)",
+        kind: LanguageServer,
+        commands: &["c3ls"],
+        method: Method::Release {
+            source: ReleaseSource::GitHubTag { repo: "c3lang/c3ls", tag: "v1.4.20" },
+            assets: &[
+                rule(Mac, Arm64, "c3ls-macos-aarch64.tar.gz"),
+                rule(Mac, X64, "c3ls-macos-x86_64.tar.gz"),
+                rule(Linux, X64, "c3ls-linux-x86_64.tar.gz"),
+                rule(Linux, Arm64, "c3ls-linux-aarch64.tar.gz"),
+                rule(Windows, X64, "c3ls-windows-x86_64.zip"),
+                rule(Windows, Arm64, "c3ls-windows-aarch64.zip"),
+            ],
+            locate: &["c3ls"],
+        },
+        fallback: None,
+        version: ver("c3ls"),
+        homepage: "https://github.com/c3lang/c3ls",
+        needs: &[],
+    },
+    ToolSpec {
         name: "terraform-ls",
         display: "Terraform Language Server",
         kind: LanguageServer,
@@ -1735,6 +1757,45 @@ mod tests {
         let names: Vec<_> = checksums.iter().map(String::as_str).chain(releases.map(|(_, _, name)| name)).collect();
         for (os, arch, name) in releases {
             assert_eq!(select_asset(&names, spec.asset_rules(), Platform { os, arch }), Some(name));
+        }
+    }
+
+    #[test]
+    fn c3ls_picks_the_v1_4_20_release_archives() {
+        use crate::platform::{Platform, select_asset};
+        let spec = find("c3ls").unwrap();
+        assert!(matches!(
+            spec.method,
+            Method::Release { source: ReleaseSource::GitHubTag { repo: "c3lang/c3ls", tag: "v1.4.20" }, .. }
+        ));
+        assert!(spec.fallback.is_none());
+        let assets = [
+            (Mac, Arm64, "c3ls-macos-aarch64.tar.gz"),
+            (Mac, X64, "c3ls-macos-x86_64.tar.gz"),
+            (Linux, X64, "c3ls-linux-x86_64.tar.gz"),
+            (Linux, Arm64, "c3ls-linux-aarch64.tar.gz"),
+            (Windows, X64, "c3ls-windows-x86_64.zip"),
+            (Windows, Arm64, "c3ls-windows-aarch64.zip"),
+        ];
+        let checksums: Vec<String> = assets.iter().map(|(_, _, name)| format!("{name}.sha256")).collect();
+        let legacy = [
+            "c3_ls-linux-x86_64.tar.gz",
+            "c3_ls-linux-aarch64.tar.gz",
+            "c3_ls-macos-x86_64.tar.gz",
+            "c3_ls-macos-aarch64.tar.gz",
+            "c3_ls-windows-x86_64.zip",
+            "c3_ls-windows-aarch64.zip",
+        ];
+        let mut names: Vec<&str> = checksums.iter().map(String::as_str).collect();
+        names.extend(assets.iter().map(|(_, _, name)| *name));
+        names.extend(legacy);
+        for (os, arch, name) in assets {
+            assert_eq!(select_asset(&names, spec.asset_rules(), Platform { os, arch }), Some(name));
+        }
+        assert_eq!(select_asset(&legacy, spec.asset_rules(), Platform { os: Linux, arch: X64 }), None);
+        match spec.method {
+            Method::Release { locate, .. } => assert_eq!(locate, &["c3ls"]),
+            _ => unreachable!(),
         }
     }
 

@@ -34,7 +34,7 @@ interface Case {
   setup?: (root: string) => void;
   /** A configuration that runs to completion printing this, or a server stopped once it prints it. */
   run?: { config: string; prints: string; stop?: boolean };
-  tests: {
+  tests?: {
     config: string;
     /** The configuration with the fixture's intentionally failing test switched on. */
     failing: (config: RunConfig) => RunConfig;
@@ -229,6 +229,13 @@ class PassingOrderBookTest {
       file: "src/failing.zig",
     },
   },
+  // No unit-test target in the fixture. Run smokes don't install the Before launch runner, so
+  // `c3c build app` prebuilds what the detected `c3:app` configuration runs (UI launches run Before launch).
+  c3: {
+    fixture: "c3-app",
+    setup: (root) => execFileSync("c3c", ["build", "app"], { cwd: root, stdio: "ignore" }),
+    run: { config: "c3:app", prints: "C3 fixture sum: 45" },
+  },
 };
 
 let server: Server | null = null;
@@ -312,36 +319,38 @@ async function smoke(c: Case) {
     if (!c.run.stop) expect(ended.exitCode, output.join("\n")).toBe(0);
   }
 
-  // Tests, with the intentionally failing one switched on: one failure, located, the rest passed.
-  // Switched on in the saved configuration, as reruns launch the configuration as it is saved now.
-  const failing = c.tests.failing(config(c.tests.config));
-  useRun.setState((s) => ({ configs: s.configs.map((x) => (x.id === failing.id ? failing : x)) }));
-  const { id, output } = await runToEnd(failing);
-  const tests = runtime(id)!.tests!;
-  const log = `\n--- output ---\n${output.slice(-80).join("\n")}`;
-  expect(tests.counts(), log).toMatchObject({ passed: c.tests.passed, failed: 1 });
-  const failure = tests.firstFailure()!;
-  expect(failure.name, log).toBe(c.tests.failed);
-  expect(failure.location?.path ?? "", `${JSON.stringify(failure.location)}${log}`).toMatch(
-    new RegExp(`${c.tests.file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
-  );
-  expect(failure.output.join("\n"), "the failure's message is kept").not.toBe("");
-  expect(failedTests(id)).toHaveLength(1);
+  if (c.tests) {
+    // Tests, with the intentionally failing one switched on: one failure, located, the rest passed.
+    // Switched on in the saved configuration, as reruns launch the configuration as it is saved now.
+    const failing = c.tests.failing(config(c.tests.config));
+    useRun.setState((s) => ({ configs: s.configs.map((x) => (x.id === failing.id ? failing : x)) }));
+    const { id, output } = await runToEnd(failing);
+    const tests = runtime(id)!.tests!;
+    const log = `\n--- output ---\n${output.slice(-80).join("\n")}`;
+    expect(tests.counts(), log).toMatchObject({ passed: c.tests.passed, failed: 1 });
+    const failure = tests.firstFailure()!;
+    expect(failure.name, log).toBe(c.tests.failed);
+    expect(failure.location?.path ?? "", `${JSON.stringify(failure.location)}${log}`).toMatch(
+      new RegExp(`${c.tests.file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`),
+    );
+    expect(failure.output.join("\n"), "the failure's message is kept").not.toBe("");
+    expect(failedTests(id)).toHaveLength(1);
 
-  // Rerun Failed Tests runs that one test only.
-  const before = useRun.getState().sessions.find((s) => s.id === id)!.startedAt;
-  expect(await rerunFailed(id), "Rerun Failed Tests is offered").toBe(true);
-  const ended = () => {
-    const s = useRun.getState().sessions.find((s) => s.id === id)!;
-    return s.startedAt > before && s.endedAt !== null && s.endedAt >= s.startedAt;
-  };
-  await expect.poll(ended, { timeout: 8 * 60_000 }).toBe(true);
-  const rerun = runtime(id)!;
-  const again = rerun.tests!;
-  const rerunOutput = again.roots.map((r) => `${r.name}: ${nodeStatus(r)}`);
-  rerunOutput.push("--- output ---", ...rerun.console.text().split("\n").slice(-80));
-  expect(again.counts(), rerunOutput.join("\n")).toMatchObject({ passed: 0, failed: 1 });
-  expect(again.firstFailure()?.name).toBe(c.tests.failed);
+    // Rerun Failed Tests runs that one test only.
+    const before = useRun.getState().sessions.find((s) => s.id === id)!.startedAt;
+    expect(await rerunFailed(id), "Rerun Failed Tests is offered").toBe(true);
+    const ended = () => {
+      const s = useRun.getState().sessions.find((s) => s.id === id)!;
+      return s.startedAt > before && s.endedAt !== null && s.endedAt >= s.startedAt;
+    };
+    await expect.poll(ended, { timeout: 8 * 60_000 }).toBe(true);
+    const rerun = runtime(id)!;
+    const again = rerun.tests!;
+    const rerunOutput = again.roots.map((r) => `${r.name}: ${nodeStatus(r)}`);
+    rerunOutput.push("--- output ---", ...rerun.console.text().split("\n").slice(-80));
+    expect(again.counts(), rerunOutput.join("\n")).toMatchObject({ passed: 0, failed: 1 });
+    expect(again.firstFailure()?.name).toBe(c.tests.failed);
+  }
 }
 
 for (const [language, cases] of Object.entries(CASES)) {

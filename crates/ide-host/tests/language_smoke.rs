@@ -1667,6 +1667,78 @@ async fn fish() {
     smoke.shutdown().await;
 }
 
+/// c3ls 1.4.20 completes and gives parameter info on existing call expressions, but answers a
+/// generic global list for newly inserted lines, so those two run on `sum_up_to(9)` in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs c3ls and c3c"]
+async fn c3() {
+    let smoke = Smoke::open("c3", "c3-app", &[], Duration::from_secs(60)).await;
+    smoke
+        .definition(
+            at("src/main.c3", "math::sum_up_to(9)", "sum_up_to"),
+            at("src/math/math.c3", "fn int sum_up_to(int n)", "sum_up_to"),
+        )
+        .await;
+    smoke
+        .references(
+            at("src/math/math.c3", "fn int sum_up_to(int n)", "sum_up_to"),
+            &["src/math/math.c3", "src/main.c3"],
+        )
+        .await;
+    smoke.hover(at("src/main.c3", "math::sum_up_to(9)", "sum_up_to"), "Sums the integers from 1 to n inclusive.").await;
+    let (comp_doc, comp_pos) = smoke.locate(at("src/main.c3", "math::sum_up_to(9)", "sum_up_to")).await;
+    smoke
+        .retry("completion", smoke.warm_up, || async {
+            let list = ops::lsp::lsp_completion(
+                &smoke.host,
+                WINDOW,
+                RequestId(3),
+                comp_doc,
+                comp_pos,
+                None,
+                ops::Channel::new(|_| {}),
+            )
+            .await;
+            match &list {
+                Ok(l)
+                    if l.items
+                        .iter()
+                        .any(|i| i.label == "sum_up_to" || i.filter_text.as_deref() == Some("sum_up_to")) =>
+                {
+                    Ok(())
+                }
+                _ => Err(list.map(|l| l.items.into_iter().map(|i| i.label).collect::<Vec<_>>())),
+            }
+        })
+        .await;
+    let (sig_doc, sig_pos) = smoke.locate(at("src/main.c3", "math::sum_up_to(9)", "9")).await;
+    smoke
+        .retry("parameter info", smoke.warm_up, || async {
+            let found = ops::lsp::lsp_signature_help(&smoke.host, WINDOW, sig_doc, sig_pos).await;
+            match &found {
+                Ok(Some(h)) if h.signatures.iter().any(|s| s.label.contains("int n")) => Ok(()),
+                _ => Err(found.map(|h| h.map(|h| h.signatures.into_iter().map(|s| s.label).collect::<Vec<_>>()))),
+            }
+        })
+        .await;
+    smoke
+        .format(
+            typed("src/main.c3", "// Set a breakpoint here", "    int extra=sum;"),
+            Indent::Spaces(4),
+            "    int extra   = sum;",
+        )
+        .await;
+    smoke.outline("src/math/math.c3", &["app::math", "sum_up_to"]).await;
+    smoke
+        .rename(
+            at("src/math/math.c3", "fn int sum_up_to(int n)", "sum_up_to"),
+            "sum_to",
+            &["src/math/math.c3", "src/main.c3"],
+        )
+        .await;
+    smoke.shutdown().await;
+}
+
 // ---- Restart, external changes and multi-module projects (the required `Real servers` legs) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

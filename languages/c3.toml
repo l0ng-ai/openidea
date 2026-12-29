@@ -1,0 +1,21 @@
+id = "c3"
+name = "C3"
+extensions = ["c3", "c3i", "c3t"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+tree-sitter = "c3"
+
+[[language-servers]]
+name = "c3ls"
+command = "c3ls"
+args = ["--stdio"]
+root-markers = ["project.json", "project.json5"]
+install-hint = "Install c3ls (https://github.com/c3lang/c3ls/releases) and keep the C3 compiler c3c (https://github.com/c3lang/c3c/releases) on PATH"
+
+[debugger]
+adapter = "codelldb"
+command = "codelldb"
+args = ["--port", "${port}"]
+transport = "tcp"
+install-hint = "Install CodeLLDB in Settings › Languages & Frameworks › Language Servers"
