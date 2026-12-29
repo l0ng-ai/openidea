@@ -31,6 +31,7 @@ import {
 } from "@/ui";
 import { SettingsFormContext, useSettingsForm } from "@/workbench/contributions";
 import { call, commands, isTauri, nextRequestId, type FileEntry } from "@/platform/ipc";
+import { useBuildModel } from "@/platform/buildModel";
 import { mergeLibraryGroups } from "@/platform/libraries";
 import type { BuildModel, LibraryGroup, WebArtifact } from "@/bindings";
 import { relativePath, useProject } from "@/platform/project";
@@ -241,12 +242,19 @@ function useBuildModelData(root: string | null): BuildModel | null {
   const [model, setModel] = useState<BuildModel | null>(null);
   useEffect(() => {
     if (!root || !isTauri()) return;
-    let live = true;
+    let acceptInitial = true;
+    // Import Module publishes a new model while the dialog stays open. A slower initial read must not replace it.
+    const unsubscribe = useBuildModel.subscribe((s, prev) => {
+      if (s.root !== root || !s.model || s.model === prev.model) return;
+      acceptInitial = false;
+      setModel(s.model);
+    });
     call(commands.buildModel())
-      .then((m) => live && setModel(m))
+      .then((m) => acceptInitial && setModel(m))
       .catch(() => {});
     return () => {
-      live = false;
+      acceptInitial = false;
+      unsubscribe();
     };
   }, [root]);
   return root && isTauri() ? model : null;

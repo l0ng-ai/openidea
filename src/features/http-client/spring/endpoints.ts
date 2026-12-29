@@ -22,6 +22,7 @@ export interface QueryParam {
 }
 
 export interface Endpoint {
+  framework: "Spring" | "JAX-RS" | "Micronaut";
   className: string;
   methodName: string;
   /** Offset of the method name (gutter line). */
@@ -327,6 +328,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;
   return {
+    framework: "Spring",
     className: cls.name,
     methodName: method.name,
     offset: method.nameStart,

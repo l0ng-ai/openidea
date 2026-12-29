@@ -243,7 +243,10 @@ pub fn extend_process_path(app_data: &Path) {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let extended = path_with_tools(app_data, &ide_core::process::with_user_path(&current));
     #[cfg(windows)]
-    let extended = ide_core::process::deduplicate_path(&extended);
+    let extended = {
+        ide_core::process::register_managed_bins(tools_bin_dirs(app_data));
+        ide_core::process::deduplicate_path(&extended)
+    };
     if extended != current {
         // SAFETY: documented to run at startup before any other thread reads the environment.
         unsafe { std::env::set_var("PATH", extended) };

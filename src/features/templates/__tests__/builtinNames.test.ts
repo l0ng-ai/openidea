@@ -14,7 +14,7 @@ describe("built-in template names", () => {
     expect(names.filter((name) => !AS_WRITTEN.has(name) && !texts[name])).toEqual([]);
   });
 
-  it.each(["Django", "HTTP Request"])("are translated for the %s live template group", (group) => {
+  it.each(["Django", "Flask", "HTTP Request"])("are translated for the %s live template group", (group) => {
     const texts = zh as Record<string, string>;
     const sources = en as Record<string, string>;
     const live = BUILTIN_TEMPLATES.filter((t) => t.group === group);

@@ -20,6 +20,7 @@ use crate::ops::Channel;
 use crate::{Host, Project};
 use ide_command::command;
 
+use crate::sync_output::SyncOutput;
 use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
 use ide_build::maven::completion::{
@@ -1185,6 +1186,7 @@ pub async fn build_sync(
     let config = host.config_dir.clone();
     let runtime = host.runtime.clone();
     let result = blocking(move || {
+        let output = SyncOutput::new(on_progress, runtime.clone());
         // AGP needs the SDK to configure the build: one that changed since the project opened
         // (a build just linked, a new `local.properties`) counts for this sync already.
         // The language servers follow at once, however the sync ends.
@@ -1198,6 +1200,7 @@ pub async fn build_sync(
         if selected.is_empty() {
             return Err(IdeError::not_found("Build project is no longer linked"));
         }
+        let roots: Vec<PathBuf> = selected.iter().map(|scope| scope.root.clone()).collect();
         for scope in selected {
             if token.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -1217,9 +1220,7 @@ pub async fn build_sync(
                 }
             }
             let options = SyncOptions { changed_only, ..sync_options(&scope, &current, offline, &profiles) };
-            let progress = |p: SyncProgress| {
-                let _ = on_progress.send(p);
-            };
+            let progress = |p: SyncProgress| output.send(p);
             match tool {
                 BuildTool::Maven if current.maven.is_some() => ide_build::sync_maven_skipping(
                     root,
@@ -1255,6 +1256,9 @@ pub async fn build_sync(
                 }
             }
         }
+        // The last build may have used other dependencies (another branch's): what it reported on
+        // unchanged files can no longer hold.
+        p.reported_files.clear_under(&roots, compile::DIAGNOSTICS_SOURCE, &p.sink);
         let load = p.maven_dirs.write().begin();
         let scopes = workspace::scopes(&p, &config)?;
         let model = published_model(&p.root, &scopes, tool, build_dir.as_deref(), offline, skip_model);
@@ -1361,8 +1365,10 @@ pub async fn sbt_sync(
     let project = host.project(window)?;
     let token = host.begin_project_request(window, request);
     let config = host.config_dir.clone();
+    let runtime = host.runtime.clone();
     let p = project.clone();
     let result = blocking(move || {
+        let output = SyncOutput::new(on_progress, runtime);
         let mut synced = false;
         let mut errors: Vec<String> = Vec::new();
         for scope in workspace::scopes(&p, &config)? {
@@ -1377,9 +1383,7 @@ pub async fn sbt_sync(
                     build,
                     &SyncOptions::default(),
                     &token,
-                    &|progress| {
-                        let _ = on_progress.send(progress);
-                    },
+                    &|progress| output.send(progress),
                 )?;
                 errors.extend(error);
                 synced = true;
@@ -1699,6 +1703,57 @@ pub async fn maven_goto_declaration(host: &Host, window: &str, pom: String, pos:
     .await
 }
 
+/// Usages of the Maven property at `pos` (a `${property}` reference or a `<properties>` entry):
+/// every declaration and reference in the project's POMs and the parent chain.
+#[command(trust = trusted)]
+pub async fn maven_property_usages(
+    host: &Host,
+    window: &str,
+    pom: String,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Option<Vec<Location>>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let text = project.text_of(&path)?;
+        let Some(name) = ide_build::maven::property_name_at(&text, pos) else {
+            return Ok(None);
+        };
+        let scope = workspace::pom_scope(&project, &path);
+        let options = pom_navigation_options(&scope, &workspace::maven_dir(&project, &scope, &path));
+        let model = load(&scope);
+        let mut files = ide_build::maven::build_files(&project.root, &model.maven.unwrap_or_default());
+        files.extend(ide_build::maven::parent_pom_files(&path, &text, options.local_repo.clone()));
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for file in files {
+            let canonical = ide_core::canonicalize(&file).unwrap_or(file.clone());
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let Some(content) = project.text_of(&file).ok().or_else(|| std::fs::read_to_string(&file).ok()) else {
+                continue;
+            };
+            for range in ide_build::maven::property_usages_in(&content, &name) {
+                out.push(Location::file(canonical.clone(), range));
+            }
+        }
+        Ok(Some(out))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Gutter targets of the unversioned dependencies and plugins in a Maven POM:
 /// the management declarations that actually supply their versions, including
 /// parent POMs and imported BOMs. Cancel with `cancel_request(request)`.
@@ -1935,6 +1990,104 @@ pub(crate) async fn effective_pom_virtual_document(
         })
     })
     .await
+}
+
+/// The project of the POM at `path`, however its folder is spelled.
+fn maven_project_at<'a>(
+    projects: &'a [ide_build::MavenProject],
+    root: &Path,
+    path: &Path,
+) -> Option<&'a ide_build::MavenProject> {
+    let real = |path: PathBuf| ide_core::canonicalize(&path).unwrap_or(path);
+    let wanted = real(path.to_path_buf());
+    projects.iter().find(|p| real(root.join(&p.pom)) == wanted)
+}
+
+/// Downloads the `sources` or `javadoc` attachment of one Maven dependency into the local
+/// repository using the project's Maven launcher and repositories.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn maven_download_artifact(
+    host: &Host,
+    window: &str,
+    pom: String,
+    group_id: String,
+    artifact_id: String,
+    version: String,
+    classifier: String,
+    request: RequestId,
+) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        let settings = project.settings.effective();
+        let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+            .or_else(ide_build::maven::default_local_repo)
+            .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
+        let given = Path::new(&pom);
+        let path = if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) };
+        let scope = workspace::pom_scope(&project, &path);
+        let model = load(&scope);
+        let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let owns = |p: &&ide_build::maven::MavenProject| {
+            p.dependencies.iter().any(|d| d.group_id == group_id && d.artifact_id == artifact_id)
+        };
+        let mut owner = maven_project_at(&maven.projects, &project.root, &path)
+            .or_else(|| maven.projects.iter().find(owns))
+            .or_else(|| maven.projects.first())
+            .cloned()
+            .ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let profiles = settings.languages.java.maven.profiles(&ide_build::maven_profiles(&project.build_cache_dir()));
+        if !profiles.is_empty() {
+            owner.options.push(format!("-P{}", profiles.join(",")));
+        }
+        let downloaded = ide_build::maven::sources::download_attachment(
+            &project.root,
+            &owner,
+            &group_id,
+            &artifact_id,
+            &version,
+            &classifier,
+            &repository,
+            &cancel,
+        )?;
+        Ok(downloaded.map(|p| p.to_string_lossy().into_owned()))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Generates the Maven Wrapper (`mvnw`, `mvnw.cmd`, `.mvn/wrapper/…`) for the Maven
+/// project of `pom` by running the `wrapper:wrapper` goal. An empty `pom` targets the first top-level project.
+#[command(trust = trusted)]
+pub async fn maven_generate_wrapper(host: &Host, window: &str, pom: String, request: RequestId) -> IdeResult<()> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        let settings = project.settings.effective();
+        let repository = ide_sdk::apply::maven_local_repository(&project.root, &settings)
+            .or_else(ide_build::maven::default_local_repo);
+        let path = if pom.is_empty() {
+            project.root.join("pom.xml")
+        } else {
+            let given = Path::new(&pom);
+            if given.is_absolute() { given.to_path_buf() } else { project.root.join(given) }
+        };
+        let scope = workspace::pom_scope(&project, &path);
+        let model = load(&scope);
+        let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
+        let owner = if pom.is_empty() {
+            maven.projects.iter().find(|p| !p.aggregated).or_else(|| maven.projects.first()).cloned()
+        } else {
+            maven_project_at(&maven.projects, &project.root, &path).cloned()
+        }
+        .ok_or_else(|| IdeError::not_found("Maven project not found"))?;
+        ide_build::maven::wrapper::generate_wrapper(&project.root, &owner, repository.as_deref(), &cancel)
+    })
+    .await;
+    host.end_request(request);
+    result
 }
 
 fn gradle_modules_cache(root: &Path, settings: &Settings) -> Option<PathBuf> {
@@ -4557,12 +4710,15 @@ ide_command::domain!(
     maven_dependency_completion,
     maven_dependency_declaration,
     maven_duplicate_dependencies,
+    maven_download_artifact,
     maven_edit_starters,
     maven_exclude_dependency,
+    maven_generate_wrapper,
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
     maven_pom_model_problems,
+    maven_property_usages,
     maven_spring_starters,
     maven_undefined_properties,
     maven_user_settings_file,
@@ -4864,5 +5020,192 @@ mod effective_pom_refresh_tests {
         assert_eq!(effective_pom_open_documents(&documents), vec![(pom, uri)]);
         documents.close(pom);
         assert!(effective_pom_open_documents(&documents).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod maven_download_artifact_tests {
+    use super::*;
+    use crate::HostConfig;
+    use crate::ops::project::set_settings;
+    use ide_workspace::settings::SettingsScope;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn returns_cached_javadoc_without_running_maven() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("repo");
+        let repo = base.join("m2");
+        let attachment = repo.join("org/example/demo/1.2.3/demo-1.2.3-javadoc.jar");
+        std::fs::create_dir_all(attachment.parent().unwrap()).unwrap();
+        std::fs::write(&attachment, b"javadoc").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId><artifactId>app</artifactId><version>1.0</version>
+  <dependencies>
+    <dependency><groupId>org.example</groupId><artifactId>demo</artifactId><version>1.2.3</version></dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        set_settings(
+            &host,
+            "main",
+            SettingsScope::Project,
+            "languages.java.maven.localRepository",
+            &serde_json::to_string(&repo.to_string_lossy()).unwrap(),
+        )
+        .unwrap();
+        let path = maven_download_artifact(
+            &host,
+            "main",
+            "pom.xml".into(),
+            "org.example".into(),
+            "demo".into(),
+            "1.2.3".into(),
+            "javadoc".into(),
+            RequestId(7),
+        )
+        .await
+        .unwrap();
+        assert_eq!(path, Some(ide_core::canonicalize(&attachment).unwrap().to_string_lossy().into_owned()));
+        assert!(
+            maven_download_artifact(
+                &host,
+                "main",
+                "pom.xml".into(),
+                "org.example".into(),
+                "demo".into(),
+                "1.2.3".into(),
+                "../evil".into(),
+                RequestId(8),
+            )
+            .await
+            .is_err()
+        );
+        host.close_project("main");
+    }
+}
+
+#[cfg(test)]
+mod maven_generate_wrapper_tests {
+    use super::*;
+    use crate::HostConfig;
+    use crate::ops::project::set_settings;
+    use ide_workspace::settings::SettingsScope;
+    use std::fs;
+
+    /// A launcher that writes the wrapper files into its working directory, like the plugin.
+    fn fake_maven(dir: &std::path::Path) -> std::path::PathBuf {
+        let name = if cfg!(windows) { "fake-mvn.cmd" } else { "fake-mvn" };
+        let path = dir.join(name);
+        let script = if cfg!(windows) {
+            "@echo off\r\n> mvnw echo generated\r\n> mvnw.cmd echo generated\r\n".to_owned()
+        } else {
+            "#!/bin/sh\nprintf generated > mvnw\nprintf generated > mvnw.cmd\n".to_owned()
+        };
+        fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writes_the_wrapper_with_the_configured_maven() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("repo");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId><artifactId>app</artifactId><version>1.0</version>
+</project>"#,
+        )
+        .unwrap();
+        let maven = fake_maven(&base);
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        set_settings(
+            &host,
+            "main",
+            SettingsScope::Project,
+            "languages.java.maven.home",
+            &serde_json::to_string(&maven.to_string_lossy()).unwrap(),
+        )
+        .unwrap();
+        maven_generate_wrapper(&host, "main", "pom.xml".into(), RequestId(9)).await.unwrap();
+        assert!(root.join("mvnw").is_file(), "the wrapper scripts land in the project");
+        assert!(root.join("mvnw.cmd").is_file());
+        assert!(
+            maven_generate_wrapper(&host, "main", "missing/pom.xml".into(), RequestId(10)).await.is_err(),
+            "a pom outside the model is refused"
+        );
+        host.close_project("main");
+    }
+}
+
+#[cfg(test)]
+mod maven_property_usages_tests {
+    use super::*;
+    use crate::HostConfig;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finds_definition_and_references_across_poms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let parent = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version><packaging>pom</packaging>
+  <properties><shared.version>3.14.0</shared.version></properties>
+  <modules><module>app</module><module>lib</module></modules>
+</project>"#;
+        std::fs::write(root.join("pom.xml"), parent).unwrap();
+        let app = r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+  <artifactId>app</artifactId>
+  <dependencies>
+    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>${shared.version}</version></dependency>
+  </dependencies>
+</project>"#;
+        std::fs::write(root.join("app/pom.xml"), app).unwrap();
+        std::fs::write(
+            root.join("lib/pom.xml"),
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent><groupId>com.acme</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+  <artifactId>lib</artifactId>
+  <dependencies>
+    <dependency><groupId>g</groupId><artifactId>a</artifactId><version>${shared.version}</version></dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let at = app.find("${shared.version}").unwrap();
+        let pos = Pos::new(
+            app[..at].matches('\n').count() as u32,
+            app[..at].rsplit('\n').next().unwrap().encode_utf16().count() as u32 + 3,
+        );
+        let locations =
+            maven_property_usages(&host, "main", "app/pom.xml".into(), pos, RequestId(1)).await.unwrap().unwrap();
+        assert_eq!(locations.len(), 3);
+        let expected = |p: PathBuf| Location::file(p, Range::default()).path;
+        assert!(locations.iter().any(|l| l.path == expected(root.join("pom.xml"))));
+        assert!(locations.iter().any(|l| l.path == expected(root.join("app/pom.xml"))));
+        assert!(locations.iter().any(|l| l.path == expected(root.join("lib/pom.xml"))));
+        host.close_project("main");
     }
 }

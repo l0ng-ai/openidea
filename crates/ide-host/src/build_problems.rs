@@ -108,6 +108,17 @@ impl ReportedFiles {
         self.0.lock().keys().cloned().collect()
     }
 
+    /// Clears the problems of the files under `roots`.
+    pub(crate) fn clear_under(&self, roots: &[PathBuf], source: &str, sink: &SharedSink) {
+        self.0.lock().retain(|path, _| {
+            let clears = roots.iter().any(|root| path.starts_with(root));
+            if clears {
+                emit(sink, source, path, Vec::new());
+            }
+            !clears
+        });
+    }
+
     /// Clears the problems of every file except those in `unchanged` that still hold, and returns
     /// these.
     pub(crate) fn clear_except(&self, unchanged: &HashSet<PathBuf>, source: &str, sink: &SharedSink) -> Vec<PathBuf> {
@@ -150,8 +161,14 @@ mod tests {
         };
         assert_eq!(cleared(&[&a, &b, &c]), [b, c]);
         assert_eq!(cleared(&[&a]), Vec::<PathBuf>::new());
-        assert_eq!(cleared(&[]), [a]);
+        assert_eq!(cleared(&[]), std::slice::from_ref(&a));
         assert_eq!(cleared(&[]), Vec::<PathBuf>::new());
+
+        files.insert(a.clone(), true);
+        files.insert("/q/D.java".into(), true);
+        files.clear_under(&["/p".into()], "build", &sink);
+        assert_eq!(*events.lock(), [a]);
+        assert_eq!(files.paths(), [PathBuf::from("/q/D.java")]);
     }
 
     #[test]

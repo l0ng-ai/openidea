@@ -11,6 +11,7 @@ import { whenSynced, type ContributedIntention } from "@/editor/api";
 import { PYTHON_KEYWORDS } from "@/editor/refactor/identifiers";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { docOf } from "../../lsp";
 
 const MODULE =
@@ -18,6 +19,34 @@ const MODULE =
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MODULE_TOKENS = new Set([".", "Ellipsis", "VariableName"]);
 const INIT_FILE = /^__init__\.pyi?$/;
+
+const CACHE_MS = 30_000;
+const cache = new Map<string, { at: number; value: Promise<string | null> }>();
+
+/** Forgets cached module-name lookups (project change, tests). */
+export function clearRelativeImportCache(): void {
+  cache.clear();
+}
+
+useProject.subscribe(() => clearRelativeImportCache());
+
+/** The file's Python module name, cached per path for 30 s; failed lookups are not cached. */
+function moduleName(path: string): Promise<string | null> {
+  const now = Date.now();
+  const hit = cache.get(path);
+  if (hit && now - hit.at < CACHE_MS) return hit.value;
+  if (hit) cache.delete(path);
+  if (cache.size > 512) {
+    for (const [key, entry] of cache) if (now - entry.at >= CACHE_MS) cache.delete(key);
+  }
+  const entry = { at: now, value: call(commands.navPythonModule(path)) };
+  entry.value = entry.value.catch(() => {
+    if (cache.get(path) === entry) cache.delete(path);
+    return null;
+  });
+  cache.set(path, entry);
+  return entry.value;
+}
 
 /** The module path of a `from … import` statement. */
 interface ModuleRef {
@@ -131,7 +160,7 @@ export async function pythonImportStyleIntentions(
   };
   await whenSynced(view);
   if (!usable()) return [];
-  const module = await call(commands.navPythonModule(doc.path)).catch(() => null);
+  const module = await moduleName(doc.path);
   if (!usable() || !module) return [];
   const isInit = INIT_FILE.test(doc.path.split(/[\\/]/).pop() ?? "");
   const rewrite = conversion(module, isInit, ref);

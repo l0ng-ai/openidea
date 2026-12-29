@@ -76,6 +76,13 @@ impl commands::Guest for Misbehave {
                 let project = ctx.project().ok_or_else(|| failed("no project is open"))?;
                 project.read_file(&arg.unwrap_or_default()).map(Some)
             }
+            // The `project.read-files` results as Rust Debug, one line.
+            "read-files" => {
+                let project = ctx.project().ok_or_else(|| failed("no project is open"))?;
+                let arg = arg.unwrap_or_default();
+                let paths: Vec<String> = arg.split('\n').map(str::to_owned).collect();
+                project.read_files(&paths).map(|texts| Some(format!("{texts:?}")))
+            }
             // The bytes `project.read-bytes` returns, as "len hex hex …" so binary survives.
             "read-bytes" => {
                 let project = ctx.project().ok_or_else(|| failed("no project is open"))?;

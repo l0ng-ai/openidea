@@ -3,11 +3,13 @@
  * window or the File Structure popup is mounted). Reloads when the active
  * editor changes and after 500 ms of idle following edits.
  */
+import type { Text } from "@codemirror/state";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { editorsFor, onEditorEvent, useEditorRegistry } from "@/editor/api";
-import { onLspRefresh } from "@/editor/lsp/availability";
+import { onLspRefresh, onServerSettled } from "@/editor/lsp/availability";
+import { lspRequest } from "@/editor/lsp/lsp";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
 import { call, commands, IpcError, nextRequestId, onIdeEvent, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -71,6 +73,80 @@ let flutterSeq = 0;
 let reloadOutline: (() => void) | null = null;
 let inheritedRequest: { doc: number; path: string } | null = null;
 
+interface ActiveOutlineCache {
+  doc: number;
+  path: string;
+  language: string;
+  generation: number;
+  pathGeneration: number;
+  items: OutlineItem[];
+}
+
+/**
+ * Outlines reused across Structure reloads: the active document's by its `Text` snapshot
+ * (edits produce a new Text) and ancestors' by path, tied to the open editor (if any) they
+ * were read from. Invalidated when a file changes on disk or in an editor, or a server
+ * refreshes/settles.
+ */
+const activeOutlineCache = new WeakMap<Text, ActiveOutlineCache>();
+const ancestorOutlineCache = new Map<string, { editor: number | null; outline: Promise<OutlineItem[]> }>();
+const MAX_ANCESTOR_OUTLINES = 256;
+let outlineGeneration = 0;
+const outlinePathGenerations = new Map<string, number>();
+const cachedOutlinePaths = new Set<string>();
+
+const pathOutlineGeneration = (path: string) => outlinePathGenerations.get(path) ?? 0;
+
+function invalidateOutlines() {
+  outlineGeneration++;
+  cachedOutlinePaths.clear();
+  outlinePathGenerations.clear();
+  ancestorOutlineCache.clear();
+}
+
+function invalidateOutlinePath(path: string) {
+  if (cachedOutlinePaths.has(path) || useOutline.getState().path === path) {
+    cachedOutlinePaths.add(path);
+    outlinePathGenerations.set(path, pathOutlineGeneration(path) + 1);
+  }
+  ancestorOutlineCache.delete(path);
+}
+
+/** Reads an ancestor's outline once per cache generation, sharing in-flight reads. */
+function cachedAncestorOutline(path: string, read: () => Promise<OutlineItem[]>): Promise<OutlineItem[]> {
+  const editor = editorsFor(path)[0]?.ctx.doc ?? null;
+  const cached = ancestorOutlineCache.get(path);
+  if (cached && cached.editor === editor) return cached.outline;
+  const outline = read();
+  const entry = { editor, outline };
+  ancestorOutlineCache.set(path, entry);
+  if (ancestorOutlineCache.size > MAX_ANCESTOR_OUTLINES)
+    ancestorOutlineCache.delete(ancestorOutlineCache.keys().next().value!);
+  // A failure must not stick: the next reload retries the read.
+  void outline.catch(() => {
+    if (ancestorOutlineCache.get(path) === entry) ancestorOutlineCache.delete(path);
+  });
+  return outline;
+}
+
+onIdeEvent("fsChanged", (e) => {
+  for (const path of [...e.created, ...e.modified, ...e.removed]) invalidateOutlinePath(path);
+});
+onEditorEvent((e) => {
+  if (e.type === "docChanged" || e.type === "docClosed" || e.type === "docOpened") invalidateOutlinePath(e.path);
+});
+onIdeEvent("docPatched", (e) => {
+  const { active, editors } = useEditorRegistry.getState();
+  const path =
+    active?.ctx.doc === e.doc ? active.ctx.path : [...editors].find((editor) => editor.ctx.doc === e.doc)?.ctx.path;
+  if (path) invalidateOutlinePath(path);
+});
+// Any refresh kind may announce that an outline changed; `onLspRefresh` also fires when a
+// server (re)starts or file trust changes.
+onIdeEvent("lspRefresh", invalidateOutlines);
+onLspRefresh("inheritance", invalidateOutlines);
+onServerSettled(invalidateOutlines);
+
 /** A backend document id for `path` while `fn` runs (open editors are reused). */
 async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promise<T> {
   const open = editorsFor(path)[0];
@@ -95,8 +171,16 @@ export const inheritedDeps = (path: string, doc: number, python = false): Inheri
   supertypes: python
     ? (p, pos) => pythonSupertypesOf(p, pos)
     : (p, pos) => (p === path ? supertypesOf(doc, pos) : withDoc(p, (d) => supertypesOf(d, pos))),
-  // Python too asks its server: the syntax tree lists no attributes assigned to `self`.
-  outline: (p) => (p === path ? call(commands.docOutline(doc)) : withDoc(p, (d) => call(commands.docOutline(d)))),
+  // For Python a closed ancestor's outline comes from the syntax tree (stamp-cached in the
+  // backend) instead of opening the file in the server; ancestor outlines are cached across reloads.
+  outline: (p) =>
+    p === path
+      ? call(commands.docOutline(doc))
+      : cachedAncestorOutline(p, () =>
+          python && !editorsFor(p).length
+            ? lspRequest(() => commands.docPythonOutlineAt(p))
+            : withDoc(p, (d) => call(commands.docOutline(d))),
+        ),
 });
 
 /** Whether a type hierarchy request for the first type reaches a server (none supporting it answers `unavailable`). */
@@ -115,6 +199,19 @@ async function probeHierarchy(doc: number, types: readonly OutlineItem[]): Promi
 function wantsInherited(language: OutlineState["language"], options = useStructureOptions.getState()) {
   return (consumers.docked > 0 && options[inheritedOption(language)]) || (consumers.popup > 0 && options.showInherited);
 }
+
+/** A reload for indexing or options can find the same members: the map is kept then. */
+const sameInherited = (
+  current: ReadonlyMap<string, readonly InheritedMember[]> | null,
+  next: ReadonlyMap<string, readonly InheritedMember[]>,
+) => {
+  if (!current || current.size !== next.size) return false;
+  for (const [key, members] of next) {
+    const previous = current.get(key);
+    if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(members)) return false;
+  }
+  return true;
+};
 
 async function loadInherited(doc: number, path: string, items: readonly OutlineItem[], my: number, language: string) {
   const types = typesIn(items);
@@ -135,7 +232,17 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
     return;
   }
   useOutline.setState({ inheritedSupported: true });
-  const deps = inheritedDeps(path, doc, language === "python");
+  const base = inheritedDeps(path, doc, language === "python");
+  // Types in the same file often share a base: read each ancestor's outline once per pass.
+  const outlines = new Map<string, Promise<OutlineItem[]>>();
+  const deps: InheritedDeps = {
+    ...base,
+    outline: (p) => {
+      let o = outlines.get(p);
+      if (!o) outlines.set(p, (o = base.outline(p).catch(() => [] as OutlineItem[])));
+      return o;
+    },
+  };
   const active = useEditorRegistry.getState().active;
   if (language === "java" && active?.ctx.doc === doc) {
     deps.recordComponents = javaRecordComponents(active.view.state.doc);
@@ -145,7 +252,10 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
       async (t) => [typeKey(t), await inheritedMembers(path, t, deps, language === "java").catch(() => [])] as const,
     ),
   );
-  if (my === seq) useOutline.setState({ inherited: new Map(entries.filter(([, m]) => m.length)) });
+  if (my !== seq) return;
+  const next = new Map(entries.filter(([, m]) => m.length));
+  if (sameInherited(useOutline.getState().inherited, next)) return;
+  useOutline.setState({ inherited: next });
 }
 
 /** Loads inherited members for a temporary popup filter without changing persisted options. */
@@ -185,9 +295,40 @@ async function load(doc: number, path: string, language: string) {
         },
   );
   void loadFlutter(doc, language);
+  const active = useEditorRegistry.getState().active;
+  const text = active?.ctx.doc === doc && active.ctx.path === path ? active.view?.state.doc : undefined;
+  const cached = text ? activeOutlineCache.get(text) : undefined;
+  if (
+    cached &&
+    cached.doc === doc &&
+    cached.path === path &&
+    cached.language === language &&
+    cached.generation === outlineGeneration &&
+    cached.pathGeneration === pathOutlineGeneration(path)
+  ) {
+    // The outline is unchanged, but inherited members may have changed (e.g. the graph after indexing).
+    useOutline.setState({ path, doc, items: cached.items, loading: false, error: null });
+    void loadInherited(doc, path, cached.items, my, language);
+    return;
+  }
+  const generation = outlineGeneration;
+  const pathGeneration = pathOutlineGeneration(path);
   try {
     const items = await call(commands.docOutline(doc));
     if (my !== seq) return;
+    const live = useEditorRegistry.getState().active;
+    if (
+      text &&
+      live?.ctx.doc === doc &&
+      live.ctx.path === path &&
+      live.view?.state.doc === text &&
+      generation === outlineGeneration &&
+      pathGeneration === pathOutlineGeneration(path)
+    ) {
+      cachedOutlinePaths.add(path);
+      if (!outlinePathGenerations.has(path)) outlinePathGenerations.set(path, 0);
+      activeOutlineCache.set(text, { doc, path, language, generation, pathGeneration, items });
+    }
     useOutline.setState({ path, doc, items, loading: false, error: null });
     void loadInherited(doc, path, items, my, language);
   } catch (e) {

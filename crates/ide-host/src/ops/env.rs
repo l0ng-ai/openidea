@@ -23,6 +23,8 @@ pub async fn env_reload(host: &Arc<Host>, window: &str) -> IdeResult<EnvReloaded
                 crate::android_env::apply(&project);
             }
         })?;
+        // Toolchain discovery reads `PATH`, `VIRTUAL_ENV` and the other variables: detect again.
+        crate::ops::sdk::invalidate_sdk_detect_cache();
         // The SDK Settings › Android shows may come from the login shell or an `.envrc` even where
         // `apply` stored nothing new: an open page asks again (no file is read for the others).
         for project in h.projects().into_iter().filter(|p| !p.light) {

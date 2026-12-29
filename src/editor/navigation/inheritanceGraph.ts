@@ -140,6 +140,24 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
   return cache.promise;
 }
 
+/**
+ * Paths of the Python files the loaded inheritance graph depends on: those declaring its classes
+ * and those whose imports resolved a base. Null when no graph is loaded (never fetched,
+ * forgotten, or its request failed). A change to one of these files can change another open
+ * document's inheritance checks; callers refresh everything when this is null because they
+ * cannot tell which documents the change affects.
+ */
+export function inheritanceGraphPaths(): Promise<ReadonlySet<string> | null> | null {
+  const loaded = cache;
+  if (!loaded) return null;
+  const indexed = indexCache?.source === loaded.promise ? indexCache.pending : null;
+  return Promise.all([loaded.promise, indexed]).then(
+    ([graph, project]) =>
+      cache === loaded ? new Set([...graph.map((cls) => cls.path), ...(project?.index.importSources ?? [])]) : null,
+    () => null,
+  );
+}
+
 /** Where a name written in a file comes from: the module of a `from` import and the name it is declared under there. */
 export interface ImportBinding {
   module: string;
@@ -191,6 +209,8 @@ export interface InheritanceIndex {
   byPath: ReadonlyMap<string, ClassInheritance[]>;
   /** Direct subclasses across the project, resolved and cached on first use. */
   subclasses(): Promise<Map<string, ClassInheritance[]>>;
+  /** Files whose imports were read to resolve a base, a package's re-exports among them. */
+  importSources: ReadonlySet<string>;
   /** Gutter lookups only consider bases named by declarations in this file. */
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
@@ -236,6 +256,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   let projectSubclasses: Promise<Map<string, ClassInheritance[]>> | undefined;
   const subclasses = new Map<string, Promise<ReadonlyMap<string, ClassInheritance[]>>>();
   const imports = new Map<string, Promise<Map<string, ImportBinding> | null>>();
+  const importSources = new Set<string>();
   const moduleFiles = new Map<string, Promise<string | null>>();
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
   const exact = (name: string, from: string): ClassInheritance[] => {
@@ -247,6 +268,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const bindingsOf = (from: string): Promise<Map<string, ImportBinding> | null> => {
     let pending = imports.get(from);
     if (!pending) {
+      importSources.add(from);
       pending = deps
         .readFiles([from])
         .then((files) => {
@@ -308,6 +330,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const index: InheritanceIndex = {
     byName,
     byPath,
+    importSources,
     subclasses: () => (projectSubclasses ??= subclassMap(index)),
     subclassesIn: (path) => {
       let pending = subclasses.get(path);
@@ -357,6 +380,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       if (!unread.length) return;
       const files = deps.readFiles(unread).catch(() => new Map<string, string[] | null>());
       for (const p of unread) {
+        importSources.add(p);
         imports.set(
           p,
           files.then((f) => {

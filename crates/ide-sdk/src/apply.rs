@@ -330,11 +330,19 @@ pub fn maven_jdk(root: &Path, s: &Settings, release: Option<u32>) -> Option<crat
     }
 }
 
-/// Default environment shared by Maven sync, builds and run configurations.
+/// Default environment shared by Maven sync, builds and run configurations: the runner
+/// JRE as `JAVA_HOME`, and the settings' VM options as `MAVEN_OPTS` (or `MVND_OPTS` under
+/// the Maven Daemon, which reads no `MAVEN_OPTS`; a plain `mvn` ignores the extra variable).
 pub fn maven_build_env(root: &Path, s: &Settings, release: Option<u32>) -> std::collections::BTreeMap<String, String> {
-    maven_jdk(root, s, release)
+    let mut env = maven_jdk(root, s, release)
         .map(|jdk| std::collections::BTreeMap::from([("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned())]))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let vm = s.languages.java.maven.vm_options.trim();
+    if !vm.is_empty() {
+        env.insert("MAVEN_OPTS".into(), vm.to_owned());
+        env.insert("MVND_OPTS".into(), vm.to_owned());
+    }
+    env
 }
 
 /// `mvn` of the configured Maven home (`languages.java.maven.home`): the
@@ -1329,9 +1337,12 @@ pub(crate) fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
     }
 }
 
-/// The settings section a Python type checker reads its analysis settings from:
-/// basedpyright uses its own section, Pyright the `python` one. `None` for servers
-/// that have no `analysis.extraPaths` (ty, pyrefly, Ruff, pylsp, …).
+/// The settings section basedpyright and Pyright read `analysis.extraPaths` from:
+/// basedpyright uses its own section, Pyright the `python` one. `None` for the other
+/// Python servers: ty and Pyrefly take extra roots on `PYTHONPATH` instead (see
+/// [`configure_python_extra_paths`]), Ruff does not use `PYTHONPATH` for import
+/// classification, and the Python-implemented servers (pylsp, jedi-language-server,
+/// djlsp) must not have project roots on their own `sys.path`.
 fn python_analysis_section(name: &str) -> Option<&'static str> {
     match name {
         "basedpyright" => Some("basedpyright"),
@@ -1340,19 +1351,65 @@ fn python_analysis_section(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Adds attached dependency roots to basedpyright/Pyright's `analysis.extraPaths`, so
-/// imports into projects configured in Project Structure › Dependencies resolve in the
-/// editor too — not just in the IDE's own index/navigation.
+/// `PYTHONPATH` for ty/Pyrefly: the usable `roots` first, in order, then `existing`
+/// (the server's configured or inherited `PYTHONPATH`), de-duplicated keeping the first
+/// occurrence. A root holding the platform path-list separator is skipped (on Windows
+/// `join_paths` quotes it instead of failing, and each consumer would have to strip the
+/// quotes), as is one that cannot be joined; one bad entry does not lose the rest.
+/// `None` when there are no usable roots, leaving the environment as it was.
+pub(crate) fn python_path_with_roots(roots: &[PathBuf], existing: Option<OsString>) -> Option<String> {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let holds_separator = root.as_os_str().to_string_lossy().contains(separator);
+        if !holds_separator && std::env::join_paths([root]).is_ok() && !paths.contains(root) {
+            paths.push(root.clone());
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    if let Some(existing) = existing {
+        for path in std::env::split_paths(&existing) {
+            if !path.as_os_str().is_empty() && !paths.contains(&path) && std::env::join_paths([&path]).is_ok() {
+                paths.push(path);
+            }
+        }
+    }
+    let joined = std::env::join_paths(&paths).ok()?;
+    Some(joined.to_string_lossy().into_owned())
+}
+
+/// Gives attached dependency roots (Project Structure › Dependencies) and the folders
+/// added to the interpreter's paths to the Python type checkers, so imports into those
+/// projects resolve in the editor too — not just in the IDE's own index/navigation.
 ///
-/// Existing paths (from the user's `pyrightconfig.json` / `[tool.basedpyright]`, or a
-/// container run target) are kept first and de-duplicated: `merge` replaces arrays
-/// wholesale, so it cannot be used here. Paths are IPC-style (`/`-separated) to match
-/// the container snapshot's `extraPaths`.
+/// basedpyright and Pyright read `analysis.extraPaths`: existing paths (from the user's
+/// `pyrightconfig.json` / `[tool.basedpyright]`, or a container run target) are kept
+/// first and de-duplicated: `merge` replaces arrays wholesale, so it cannot be used
+/// here. Paths are IPC-style (`/`-separated) to match the container snapshot's
+/// `extraPaths`.
+///
+/// ty and Pyrefly read `PYTHONPATH` from their process environment instead: the roots
+/// go in front of the server's own `PYTHONPATH` in `cfg.env`, or the inherited one,
+/// de-duplicated. User-configured server environment is applied later by
+/// [`server_protocol_overrides`] and still wins. Ruff does not use `PYTHONPATH` for its
+/// import classification, and the Python-implemented servers (pylsp,
+/// jedi-language-server, djlsp) must not have project roots on their own `sys.path`,
+/// where they could shadow stdlib modules inside the server process; both are left
+/// untouched.
 pub fn configure_python_extra_paths(cfg: &mut LanguageServerConfig, roots: &[PathBuf]) {
-    let Some(section) = python_analysis_section(&cfg.name) else { return };
     if roots.is_empty() {
         return;
     }
+    if matches!(cfg.name.as_str(), "ty" | "pyrefly") {
+        let existing = cfg.env.get("PYTHONPATH").map(OsString::from).or_else(|| std::env::var_os("PYTHONPATH"));
+        if let Some(value) = python_path_with_roots(roots, existing) {
+            cfg.env.insert("PYTHONPATH".into(), value);
+        }
+        return;
+    }
+    let Some(section) = python_analysis_section(&cfg.name) else { return };
     let mut current =
         cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
     let mut node = &mut current;
@@ -1664,6 +1721,12 @@ pub fn configure_server_with_trust(
             if let Some(venv) = venv_of(&python) {
                 cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
                 path_dirs.push(venv.join(bin_dir()));
+            } else if let Some(prefix) = conda_env_prefix(&python) {
+                // Conda and Pixi environments have no `pyvenv.cfg`: give the server what
+                // `conda activate` sets for Run/Debug, with the environment's folders first on PATH.
+                cfg.env.insert("CONDA_PREFIX".into(), prefix.to_string_lossy().into_owned());
+                cfg.env.insert("CONDA_DEFAULT_ENV".into(), ide_run::python_path::conda_env_name(&prefix));
+                path_dirs.splice(0..0, ide_run::python_path::conda_dirs(&prefix, cfg!(windows)));
             }
         }
     }
@@ -1880,18 +1943,19 @@ pub fn configure_server_with_trust(
             _ => {}
         }
     }
-    let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
-    let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
-    let vue_pkg = vue::server_package(&vue_command, &search_path());
     // Walks the project, so only for the server whose Vue support it decides.
-    let is_vue = name == "vtsls" && vue_pkg.is_some() && vue::used(server_root, ts_root);
+    let vue_pkg = if name == "vtsls" {
+        vue_plugin_package(root, server_root, s, trusted).filter(|_| vue::used(server_root, ts_root))
+    } else {
+        None
+    };
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
     // support; elsewhere the native server still wins. Svelte's `typescript-svelte-plugin`
     // doesn't: `.svelte` files work without it, so the TypeScript 7 the user chose stays.
     if matches!(name, "vtsls" | "typescript-language-server")
-        && !is_vue
+        && vue_pkg.is_none()
         && let Some(native) = native_tsdk_in(root, ts_root, server_root, s, trusted)
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1905,7 +1969,7 @@ pub fn configure_server_with_trust(
         cfg.tsserver_project = false;
         return;
     }
-    if is_vue && let Some(vue) = vue_pkg {
+    if let Some(vue) = vue_pkg {
         let plugin = vue::tsserver_plugin(&vue);
         merge_init_options(cfg, json!({ "vtsls": { "tsserver": { "globalPlugins": [plugin] } } }));
         cfg.tsserver_project_extras.extensions = vec![vue::EXTENSION.into()];
@@ -2323,6 +2387,26 @@ pub fn server_protocol_overrides(cfg: &mut LanguageServerConfig, s: &Settings) {
     }
 }
 
+/// Look up the server as the launcher does, with the selected or pinned Node first.
+fn vue_server_package(root: &Path, server_root: &Path, s: &Settings, command: &str) -> Option<PathBuf> {
+    let search = node_dir(root, s).map_or_else(search_path, |bin| path_with(&[&bin]).into());
+    let bin = ide_core::tool_path::find_command(command, &search, server_root)?;
+    vue::server_package(&bin.to_string_lossy(), &search)
+}
+
+/// vtsls needs the plugin from the same install. Keep the Tools / PATH lookup
+/// for wrappers outside the package and never load a plugin from an untrusted pin.
+fn vue_plugin_package(root: &Path, server_root: &Path, s: &Settings, trusted: bool) -> Option<PathBuf> {
+    let server = s.language_servers.get(vue::SERVER);
+    let command = |name: &str| tool_command(root, s, name).unwrap_or_else(|| name.into());
+    let fallback = || vue::server_package(&command(vue::SERVER).to_string_lossy(), &search_path());
+    if !trusted || server.is_some_and(|ls| !ls.enabled) {
+        return fallback();
+    }
+    let name = server.and_then(|ls| non_empty(&ls.command)).unwrap_or(vue::SERVER);
+    vue_server_package(root, server_root, s, &command(name).to_string_lossy()).or_else(fallback)
+}
+
 /// vue-language-server loads TypeScript as a library (`--tsdk`, else its own
 /// `require('typescript')`): the selected version, else its own, else the
 /// project's — whichever still has the language-service API.
@@ -2335,7 +2419,8 @@ fn configure_vue_typescript(
     trusted: bool,
 ) {
     let selected = tsdk_in(root, ts_root, server_root, s, trusted).filter(|l| has_ts_api(l));
-    let package = vue::server_package(&cfg.command, &search_path());
+    let package = vue_server_package(root, server_root, s, &cfg.command)
+        .or_else(|| vue::server_package(&cfg.command, &search_path()));
     let own = package.as_deref().and_then(own_typescript);
     let workspace = || trusted.then(|| workspace_tsdk_in(ts_root, server_root)).flatten().filter(|l| has_ts_api(l));
     let lib = match selected {
@@ -3360,6 +3445,63 @@ mod maven_linkage_tests {
         assert!(!configure_tsconfig_plugins(&mut native, &root, &data));
     }
 
+    fn vue_install(prefix: &Path) -> (PathBuf, PathBuf) {
+        let bin = crate::tests::npm_shim(&prefix.join("bin"), vue::SERVER);
+        let package = prefix.join("lib").join("node_modules").join("@vue/language-server");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("package.json"), "{}").unwrap();
+        (bin, package)
+    }
+
+    #[test]
+    fn vtsls_finds_vue_beside_the_selected_node() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let node = root.join("node");
+        let (_, package) = vue_install(&node);
+        let mut s = Settings::default();
+        s.languages.node.interpreter = node.join("bin").join(exe("node")).to_string_lossy().into_owned();
+        let native = workspace_typescript_7(root, &mut s);
+        let mut plain = crate::tests::server("vtsls");
+        configure_server(&mut plain, root, root, &s);
+        assert_eq!(Path::new(&plain.command), native);
+
+        std::fs::write(root.join("Panel.vue"), "<template/>").unwrap();
+        let mut cfg = crate::tests::server("vtsls");
+        configure_server(&mut cfg, root, root, &s);
+        assert_eq!(cfg.command, "vtsls");
+        assert_eq!(global_plugins(&cfg).unwrap()[0], vue::tsserver_plugin(&package));
+    }
+
+    #[test]
+    fn vtsls_finds_vue_at_the_language_server_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("Panel.vue"), "<template/>").unwrap();
+        let mut s = Settings::default();
+        let (tool, tools_package) = vue_install(&root.join("tools"));
+        s.tools
+            .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: tool.to_string_lossy().into_owned() });
+        let (command, package) = vue_install(&root.join("other"));
+        let plugin = |s: &Settings| {
+            let mut cfg = crate::tests::server("vtsls");
+            configure_server(&mut cfg, root, root, s);
+            global_plugins(&cfg).unwrap()[0].clone()
+        };
+        s.language_servers.entry(vue::SERVER.into()).or_default().command = command.to_string_lossy().into_owned();
+        assert_eq!(plugin(&s), vue::tsserver_plugin(&package));
+        let default = vue::tsserver_plugin(&tools_package);
+        s.language_servers.get_mut(vue::SERVER).unwrap().enabled = false;
+        assert_eq!(plugin(&s), default);
+        let entry = s.language_servers.get_mut(vue::SERVER).unwrap();
+        entry.enabled = true;
+        entry.command = "  ".into();
+        assert_eq!(plugin(&s), default);
+        let wrapper = crate::tests::npm_shim(root, "wrapper");
+        s.language_servers.get_mut(vue::SERVER).unwrap().command = wrapper.to_string_lossy().into_owned();
+        assert_eq!(plugin(&s), default);
+    }
+
     #[test]
     fn typescript_7_keeps_vtsls_when_the_vue_server_is_installed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3615,6 +3757,37 @@ mod maven_linkage_tests {
         let mut other = custom_server("kotlin", &LanguageServerSettings::default());
         configure_maven_sources(&mut other, &settings);
         assert_eq!(other.settings, None);
+    }
+
+    #[test]
+    fn maven_vm_options_reach_both_maven_and_the_daemon() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, mut s) = (tmp.path(), Settings::default());
+        // Empty keeps the environment's own MAVEN_OPTS: the variables stay unset.
+        assert!(maven_build_env(root, &s, None).keys().all(|k| k != "MAVEN_OPTS" && k != "MVND_OPTS"));
+        s.languages.java.maven.vm_options = "  -Xmx2g -Dfile.encoding=UTF-8  ".into();
+        let env = maven_build_env(root, &s, None);
+        // mvnd reads MVND_OPTS instead of MAVEN_OPTS; a plain mvn ignores the extra variable.
+        assert_eq!(env["MAVEN_OPTS"], "-Xmx2g -Dfile.encoding=UTF-8");
+        assert_eq!(env["MVND_OPTS"], "-Xmx2g -Dfile.encoding=UTF-8");
+        // A run configuration's own MAVEN_OPTS wins over the settings default.
+        let mut config = RunConfig {
+            id: "maven:goal:x".into(),
+            name: "x".into(),
+            kind: "maven".into(),
+            command: "mvn".into(),
+            args: vec!["compile".into()],
+            cwd: None,
+            env: std::collections::BTreeMap::from([("MAVEN_OPTS".into(), "-Xmx512m".into())]),
+            detected: true,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        apply_maven_env(&mut config, root, &s);
+        assert_eq!(config.env["MAVEN_OPTS"], "-Xmx512m");
+        assert_eq!(config.env["MVND_OPTS"], "-Xmx2g -Dfile.encoding=UTF-8");
     }
 
     #[test]

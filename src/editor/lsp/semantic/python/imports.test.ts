@@ -1,6 +1,14 @@
 import { Text } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { importChanges, importLine, importedFrom, neededImports, placeImports, topLevelBindings } from "./imports";
+import {
+  importChanges,
+  importContext,
+  importLine,
+  importedFrom,
+  neededImports,
+  placeImports,
+  topLevelBindings,
+} from "./imports";
 
 const models = `from __future__ import annotations
 
@@ -176,5 +184,84 @@ describe("override imports", () => {
     expect(b.get("d")).toEqual({ import: "from m import d" });
     const line = topLevelBindings(["import os; from re import sub; x = 1", "def f(): a = 1; y = 2"]);
     expect([...line.keys()]).toEqual(["os", "sub", "x", "f"]);
+  });
+});
+
+describe("importContext", () => {
+  /** Plans `statements` for `source`, checks parity with `importChanges`, and returns the edited text. */
+  const planned = (source: string, statements: readonly string[]) => {
+    const doc = Text.of(source.split("\n"));
+    const context = importContext(doc);
+    expect(context.lines).toEqual(doc.toJSON());
+    const changes = context.changes(statements);
+    expect(changes).toEqual(importChanges(doc, statements));
+    let text = source;
+    for (const { from, insert } of [...changes].reverse()) text = text.slice(0, from) + insert + text.slice(from);
+    return { changes, text };
+  };
+
+  it("inserts a new module line after existing imports like importChanges", () => {
+    const { changes, text } = planned("import os\nfrom typing import Any\n\nx = 1\n", [
+      "from shop.models import Order",
+    ]);
+    expect(changes).toEqual([{ from: 33, insert: "from shop.models import Order\n" }]);
+    expect(text).toBe("import os\nfrom typing import Any\nfrom shop.models import Order\n\nx = 1\n");
+  });
+
+  it("appends a name to an existing one-line import like importChanges", () => {
+    const { changes, text } = planned("from shop.models import Order\n\nx = 1\n", [
+      "from shop.models import OrderLine",
+    ]);
+    expect(changes).toEqual([{ from: 29, insert: ", OrderLine" }]);
+    expect(text).toBe("from shop.models import Order, OrderLine\n\nx = 1\n");
+  });
+
+  it("matches importChanges on empty and import-free documents", () => {
+    expect(planned("", ["from shop.models import Order"])).toEqual({
+      changes: [{ from: 0, insert: "\nfrom shop.models import Order" }],
+      text: "\nfrom shop.models import Order",
+    });
+    expect(planned("x = 1\ny = 2\n", ["from shop.models import Order"])).toEqual({
+      changes: [{ from: 0, insert: "from shop.models import Order\n" }],
+      text: "from shop.models import Order\nx = 1\ny = 2\n",
+    });
+  });
+
+  it("places imports after a lone module docstring like importChanges", () => {
+    expect(planned('"""Doc."""\n', ["from shop.models import Order"])).toEqual({
+      changes: [{ from: 11, insert: "\nfrom shop.models import Order" }],
+      text: '"""Doc."""\n\nfrom shop.models import Order',
+    });
+  });
+
+  it("groups statements passed together like importChanges", () => {
+    const { changes, text } = planned("import os\nfrom shop.models import Order\n\nx = 1\n", [
+      "from shop.models import OrderLine",
+      "from shop.models import OrderItem",
+      "from billing import Invoice",
+      "from billing import Payment",
+      "import json",
+      "from shop.types import Color",
+    ]);
+    expect(changes).toEqual([
+      { from: 39, insert: ", OrderLine, OrderItem" },
+      { from: 40, insert: "import json\nfrom billing import Invoice, Payment\nfrom shop.types import Color\n" },
+    ]);
+    expect(text).toBe(
+      "import os\nfrom shop.models import Order, OrderLine, OrderItem\n" +
+        "import json\nfrom billing import Invoice, Payment\nfrom shop.types import Color\n\nx = 1\n",
+    );
+  });
+
+  it("keeps matching importChanges across repeated calls", () => {
+    const doc = Text.of("from shop.models import Order\n\nx = 1\n".split("\n"));
+    const context = importContext(doc);
+    for (const statements of [
+      ["from shop.models import OrderLine"],
+      ["from billing import Invoice"],
+      ["from shop.models import OrderItem"],
+      ["from billing import Payment", "import json"],
+    ])
+      expect(context.changes(statements)).toEqual(importChanges(doc, statements));
   });
 });

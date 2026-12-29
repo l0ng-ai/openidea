@@ -1,0 +1,122 @@
+id = "maven-archetype"
+name = "Maven Archetype"
+group = "Java"
+icon = "maven-project"
+order = 4
+description = "A Maven project from a Maven archetype."
+# `mvn archetype:generate` creates the artifactId folder itself, in the staging parent; the
+# step renames it when the project folder is named differently.
+# The fixed `archetype` options below are the fallback: while the archetype catalogs are read,
+# the provider replaces them with every archetype they list and the "Custom…" escape hatch.
+[service]
+provider = "maven-archetype"
+
+[[requires]]
+program = "mvn"
+min = "3.6.3"
+hint = "Install Apache Maven 3.6.3 or later: https://maven.apache.org"
+
+[[fields]]
+id = "archetype"
+label = "Archetype:"
+type = "choice"
+remember = true
+options = [
+    { value = "org.apache.maven.archetypes:maven-archetype-quickstart:1.5", label = "maven-archetype-quickstart 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven project." },
+    { value = "org.apache.maven.archetypes:maven-archetype-webapp:1.5", label = "maven-archetype-webapp 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven WAR project." },
+    { value = "org.apache.maven.archetypes:maven-archetype-j2ee-simple:1.5", label = "maven-archetype-j2ee-simple 1.5 (org.apache.maven.archetypes) — An archetype that contains a simple J2EE application." },
+    { value = "org.apache.maven.archetypes:maven-archetype-simple:1.5", label = "maven-archetype-simple 1.5 (org.apache.maven.archetypes) — An archetype that contains a simple Maven project." },
+    { value = "org.apache.maven.archetypes:maven-archetype-site:1.5", label = "maven-archetype-site 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven site." },
+    { value = "org.apache.maven.archetypes:maven-archetype-site-simple:1.5", label = "maven-archetype-site-simple 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven site." },
+    { value = "org.apache.maven.archetypes:maven-archetype-plugin:1.5", label = "maven-archetype-plugin 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample Maven plugin." },
+    { value = "org.apache.maven.archetypes:maven-archetype-portlet:1.5", label = "maven-archetype-portlet 1.5 (org.apache.maven.archetypes) — An archetype that contains a sample JSR-268 Portlet." },
+    { value = "", label = "Custom…" },
+]
+default = "org.apache.maven.archetypes:maven-archetype-quickstart:1.5"
+
+[[fields]]
+id = "archetype-group"
+label = "Archetype groupId:"
+type = "text"
+pattern = '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'
+visible = { archetype = [""] }
+
+[[fields]]
+id = "archetype-artifact"
+label = "Archetype artifactId:"
+type = "text"
+pattern = '^[A-Za-z0-9_.-]+$'
+visible = { archetype = [""] }
+
+[[fields]]
+id = "archetype-version"
+label = "Archetype version:"
+type = "text"
+pattern = '^[A-Za-z0-9_.+-]+$'
+visible = { archetype = [""] }
+
+[[fields]]
+id = "group"
+label = "Group:"
+type = "text"
+pattern = '^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
+default = "com.example"
+
+[[fields]]
+id = "artifact"
+label = "Artifact:"
+type = "text"
+pattern = '^[A-Za-z0-9_.-]+$'
+default = "{{name|kebab}}"
+
+[[fields]]
+id = "version"
+label = "Version:"
+type = "text"
+pattern = '^[A-Za-z0-9_.+-]+$'
+default = "1.0-SNAPSHOT"
+
+[[fields]]
+id = "package"
+label = "Package:"
+type = "text"
+pattern = '^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
+default = "{{group}}.{{artifact|ident}}"
+
+[[fields]]
+id = "jdk"
+label = "JDK:"
+type = "sdk"
+sdk = "jdk"
+
+# The preset coordinates split into three properties (`part:0`/`part:1`/`part:2`); the Custom
+# fields take over when the preset value is empty. An argument group whose `if-set` field is
+# empty is left out entirely.
+[[steps]]
+label = "Running mvn archetype:generate"
+program = "mvn"
+cwd = "parent"
+creates = "{{artifact}}"
+args = [
+    "archetype:generate",
+    "-B",
+    "-DinteractiveMode=false",
+    {
+        if-set = "archetype",
+        args = [
+            "-DarchetypeGroupId={{archetype|part:0}}",
+            "-DarchetypeArtifactId={{archetype|part:1}}",
+            "-DarchetypeVersion={{archetype|part:2}}",
+        ],
+    },
+    { when = { archetype = [""] }, if-set = "archetype-group", args = ["-DarchetypeGroupId={{archetype-group}}"] },
+    { when = { archetype = [""] }, if-set = "archetype-artifact", args = ["-DarchetypeArtifactId={{archetype-artifact}}"] },
+    { when = { archetype = [""] }, if-set = "archetype-version", args = ["-DarchetypeVersion={{archetype-version}}"] },
+    "-DgroupId={{group}}",
+    "-DartifactId={{artifact}}",
+    "-Dversion={{version}}",
+    "-Dpackage={{package}}",
+]
+
+[settings.java]
+jdk = "{{jdk}}"

@@ -801,7 +801,7 @@ fn own_java_version(module_dir: &Path) -> Option<u32> {
                 let rest = text[i + key.len()..].trim_start_matches([' ', '=', '\t']);
                 let token: String = rest
                     .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != '\n')
+                    .take_while(|&c| !c.is_whitespace() && !matches!(c, ';' | '}'))
                     .collect::<String>()
                     .trim_matches(['\'', '"'])
                     .replace("JavaVersion.VERSION_", "");
@@ -1893,6 +1893,19 @@ echo 'openjdk version 1.8'
         ] {
             std::fs::write(dir.join("build.gradle.kts"), script).unwrap();
             assert_eq!(project_java_version(dir), version);
+        }
+    }
+
+    #[test]
+    fn project_java_version_stops_at_gradle_statement_boundaries() {
+        for (file, script, version) in [
+            ("build.gradle", "java { sourceCompatibility = JavaVersion.VERSION_11; }", 11),
+            ("build.gradle", "java { targetCompatibility = '1.8'}", 8),
+            ("build.gradle.kts", "java { sourceCompatibility = JavaVersion.VERSION_17}", 17),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), script).unwrap();
+            assert_eq!(project_java_version(dir.path()), Some(version), "{script}");
         }
     }
 }
