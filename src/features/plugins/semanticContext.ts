@@ -68,6 +68,9 @@ export function trackSemanticContext(
   return {
     requeue(navigation) {
       if (!active) return;
+      // Supersede the previous host admission in the same batch. Otherwise
+      // the host deduplicates the unchanged sample and drops the retry.
+      invalidate = true;
       pending = active;
       pendingNavigation = navigation;
       flush();

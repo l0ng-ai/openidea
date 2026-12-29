@@ -228,7 +228,7 @@ describe("private input navigation association", () => {
       sendArrow();
       updateFocusedContext(sample);
       await tick();
-      expect(bridge.post).toHaveBeenLastCalledWith(events, "2");
+      expect(bridge.post).toHaveBeenLastCalledWith([{ kind: "editorContextChanged", value: null }, ...events], "2");
       expect(bridge.complete).not.toHaveBeenCalled();
       ordering.finished("1", "subscriber");
       resolveRecipients(["subscriber"]);
