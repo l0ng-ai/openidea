@@ -14,6 +14,7 @@ import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
 import { notifyFocusElement } from "../focus";
+import { detachedFeatures, rememberDetachedBounds } from "./detachedBounds";
 import { hideToolWindow, setToolWindowViewMode, useToolWindowLayout } from "./store";
 import styles from "./ToolWindows.module.css";
 
@@ -88,7 +89,7 @@ export function ToolWindowSurface({
     const child = window.open(
       new URL(`tool-window.html#${mode}-${serial}`, document.baseURI),
       "_blank",
-      "popup,width=560,height=420",
+      detachedFeatures(id),
     );
     const failed = () => {
       setToolWindowViewMode(id, "dockPinned");
@@ -188,6 +189,11 @@ export function ToolWindowSurface({
       root.className = styles.detached!;
       root.append(surface);
       setDoc(docRoot);
+      const remember = () =>
+        rememberDetachedBounds(id, child, clampZoom(useProject.getState().settings?.appearance?.zoom));
+      child.addEventListener("resize", remember);
+      // Nothing reports a move, so the place is read when the window is left.
+      child.addEventListener("blur", remember);
       child.addEventListener("focus", focus);
       docRoot.addEventListener("focusin", focus);
       child.addEventListener("pagehide", close);
@@ -195,6 +201,9 @@ export function ToolWindowSurface({
       focus();
       dispose = () => {
         child.removeEventListener("pagehide", close);
+        if (!child.closed) remember();
+        child.removeEventListener("resize", remember);
+        child.removeEventListener("blur", remember);
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
