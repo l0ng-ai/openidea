@@ -53,11 +53,19 @@ function otherReviewRoot(s: VcsState): string | null {
  */
 function connectedBranch(
   s: VcsState,
-): { head: string | null; headCommit: string | null; upstream: string | null } | null {
+): { head: string | null; headCommit: string | null; upstream: string | null; trackedTip: string | null } | null {
   const root = otherReviewRoot(s);
-  if (!root) return s.branch;
+  if (!root)
+    return s.branch
+      ? {
+          head: s.branch.head,
+          headCommit: s.branch.headCommit,
+          upstream: s.branch.upstream,
+          trackedTip: s.branch.trackedTip?.commit ?? null,
+        }
+      : null;
   const head = s.heads[root];
-  return head ? { head: head.head, headCommit: head.headCommit, upstream: null } : null;
+  return head ? { head: head.head, headCommit: head.headCommit, upstream: null, trackedTip: null } : null;
 }
 
 /** The open pull request for the current branch of the review repository, or null. */
@@ -126,6 +134,8 @@ export async function refreshCurrentBranchPullRequest(): Promise<void> {
 }
 
 let syncSeq = 0;
+/** The cached head that was already reloaded once; avoids reloading in a loop for a genuinely out-of-sync PR. */
+let reloadedHead: string | null = null;
 
 /** Checks again whether the pull request's head is in the local history. */
 export async function refreshSyncState(): Promise<void> {
@@ -135,8 +145,19 @@ export async function refreshSyncState(): Promise<void> {
   let updateRequired = false;
   try {
     const pr = await loadPullRequestData(n, "details");
-    const base = await call(commands.vcsMergeBase(reviewRoot(), pr.headRefOid, "HEAD")).catch(() => null);
-    updateRequired = isUpdateRequired(pr.headRefOid, base);
+    let head = pr.headRefOid;
+    let base = await call(commands.vcsMergeBase(reviewRoot(), head, "HEAD")).catch(() => null);
+    if (isUpdateRequired(head, base) && reloadedHead !== head) {
+      // An amend rewrites HEAD, so cached details can hold a commit no longer in local history.
+      // Reload once before warning; ordinary local commits still cost no extra request.
+      reloadedHead = head;
+      const fresh = await reloadPullRequestData(n, "details").catch(() => null);
+      if (fresh && fresh.headRefOid !== head) {
+        head = fresh.headRefOid;
+        base = await call(commands.vcsMergeBase(reviewRoot(), head, "HEAD")).catch(() => null);
+      }
+    }
+    updateRequired = isUpdateRequired(head, base);
   } catch {
     // Details not loaded: nothing to compare with (IntelliJ keeps `false`).
   }
@@ -193,16 +214,22 @@ export function trackCurrentBranchPullRequest(): () => void {
       const b = connectedBranch(prev);
       if (a?.head !== b?.head || a?.upstream !== b?.upstream) void refreshCurrentBranchPullRequest();
       else {
-        if (a?.headCommit !== b?.headCommit) void refreshSyncState();
+        if (a?.headCommit !== b?.headCommit || a?.trackedTip !== b?.trackedTip) void refreshSyncState();
         if (a?.head && otherReviewRoot(s) && s.heads !== prev.heads) void refreshIfTrackingChanged(a.head);
       }
     }),
     useGhRepository.subscribe((s, prev) => {
-      if (s.connection !== prev.connection) void refreshCurrentBranchPullRequest();
+      if (s.connection !== prev.connection) {
+        reloadedHead = null;
+        void refreshCurrentBranchPullRequest();
+      }
     }),
     onBackgroundRequestsChange(() => void refreshCurrentBranchPullRequest()),
     useReviewBranch.subscribe((s, prev) => {
-      if (s.number !== prev.number) followData(s.number);
+      if (s.number !== prev.number) {
+        reloadedHead = null;
+        followData(s.number);
+      }
     }),
     () => followData(null),
   ];
