@@ -16759,5 +16759,10 @@
   "Passed to sphinx-build after the directories": "在目录参数之后传给 sphinx-build",
   "docs": "docs",
   "docs/_build": "docs/_build",
+  "Warn before overwriting a modified remote file": "覆盖已修改的远程文件前发出警告",
+  "After the first upload or download, check the remote contents before each upload, including automatic uploads.": "首次上传或下载后，每次上传前都会检查远程文件内容，包括自动上传。",
+  "Upload paused because the remote file changed": "远程文件已更改，上传已暂停",
+  "Overwrite Remote": "覆盖远程文件",
+  "Deployment settings changed. Upload the file again.": "部署设置已更改。请重新上传文件。",
   "html": "html"
 }

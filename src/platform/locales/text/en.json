@@ -10030,5 +10030,10 @@
   "Passed to sphinx-build after the directories": "Passed to sphinx-build after the directories",
   "docs": "docs",
   "docs/_build": "docs/_build",
+  "Warn before overwriting a modified remote file": "Warn before overwriting a modified remote file",
+  "After the first upload or download, check the remote contents before each upload, including automatic uploads.": "After the first upload or download, check the remote contents before each upload, including automatic uploads.",
+  "Upload paused because the remote file changed": "Upload paused because the remote file changed",
+  "Overwrite Remote": "Overwrite Remote",
+  "Deployment settings changed. Upload the file again.": "Deployment settings changed. Upload the file again.",
   "html": "html"
 }
