@@ -2895,6 +2895,7 @@
   "Files need to be resolved": "Files need to be resolved",
   "Files of the initial commit:": "Files of the initial commit:",
   "Files opened in associated applications": "Files opened in associated applications",
+  "Files saved in the IDE were kept during rollback": "Files saved in the IDE were kept during rollback",
   "Files to commit": "Files to commit",
   "Files to create": "Files to create",
   "For example: en, de, pt_BR": "For example: en, de, pt_BR",
