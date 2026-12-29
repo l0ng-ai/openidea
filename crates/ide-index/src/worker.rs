@@ -108,6 +108,16 @@ enum Folder {
     Gone,
 }
 
+/// What listing one reported folder found for [`Shared::reconcile`]'s scan.
+#[derive(Default)]
+struct Listing {
+    found: Vec<Found>,
+    /// Folders whose indexed files the listing covers at every depth.
+    trees: Vec<PathBuf>,
+    /// The folder itself, when only its direct files were listed.
+    shallow: Option<PathBuf>,
+}
+
 pub(crate) enum Job {
     Changed(Vec<PathBuf>),
     Removed(Vec<PathBuf>),
@@ -1382,42 +1392,63 @@ impl Shared {
                 }
             }
         }
+        // Listed on several threads: one after another, a few hundred folders take longer than
+        // walking the whole project does.
+        let listings: Vec<Listing> = INDEX_POOL.install(|| {
+            dirs.par_iter()
+                .zip(&known)
+                .map(|(dir, (indexed, files))| self.list_reported(&filter, dir, indexed, *files))
+                .collect()
+        });
+        if self.is_cancelled() {
+            return;
+        }
         let mut found = Vec::new();
         let mut trees = Vec::new();
         let mut shallow = Vec::new();
-        for (dir, (indexed, files)) in dirs.iter().zip(&known) {
-            if self.is_cancelled() {
-                return;
-            }
-            // A branch switch touches thousands of folders with a few files each. One replaced by a
-            // file is left to the walker, which finds that file.
-            let few = *files < BUSY_DIR && dir.is_dir();
-            if indexed.is_empty() {
-                // Whether it has subfolders is checked up to the first one: it may have thousands.
-                let listed = (few && *files > 0).then(|| filter.list_files([dir.as_path()], |_| true)).filter(|_| {
-                    !std::fs::read_dir(dir)
-                        .is_ok_and(|entries| entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir())))
-                });
-                found.extend(listed.unwrap_or_else(|| filter.walk(dir, &self.cancelled)));
-                trees.push(dir.clone());
-                continue;
-            }
-            found.extend(if few { filter.list_files([dir.as_path()], |_| true) } else { filter.list_dir(dir) });
-            shallow.push(dir.clone());
-            for sub in filter.child_dirs(dir) {
-                if !indexed.contains(&sub) {
-                    found.extend(filter.walk(&sub, &self.cancelled));
-                    trees.push(sub);
-                }
-            }
-            // Gone from disk; a subfolder only hidden from the listing (an extra content root
-            // or a newly excluded folder) is handled by its own root or the rule-change rescan.
-            trees.extend(indexed.iter().filter(|sub| std::fs::symlink_metadata(sub).is_err()).cloned());
+        for listing in listings {
+            found.extend(listing.found);
+            trees.extend(listing.trees);
+            shallow.extend(listing.shallow);
         }
         // Reported folders may nest; parse each file once.
         let mut unique = HashSet::new();
         found.retain(|f| unique.insert(f.path.clone()));
         self.scan(Some(&trees), &shallow, Some(found), guard);
+    }
+
+    /// [`Self::reconcile`]'s listing of one folder, of which the index has `files` files directly
+    /// and the subfolders `indexed`.
+    fn list_reported(&self, filter: &PathFilter, dir: &Path, indexed: &HashSet<PathBuf>, files: usize) -> Listing {
+        let mut listing = Listing::default();
+        if self.is_cancelled() {
+            return listing;
+        }
+        // A branch switch touches thousands of folders with a few files each. One replaced by a
+        // file is left to the walker, which finds that file.
+        let few = files < BUSY_DIR && dir.is_dir();
+        if indexed.is_empty() {
+            // Whether it has subfolders is checked up to the first one: it may have thousands.
+            let listed = (few && files > 0).then(|| filter.list_files([dir], |_| true)).filter(|_| {
+                !std::fs::read_dir(dir)
+                    .is_ok_and(|entries| entries.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_dir())))
+            });
+            listing.found = listed.unwrap_or_else(|| filter.walk(dir, &self.cancelled));
+            listing.trees.push(dir.to_owned());
+            return listing;
+        }
+        listing.found = if few { filter.list_files([dir], |_| true) } else { filter.list_dir(dir) };
+        listing.shallow = Some(dir.to_owned());
+        for sub in filter.child_dirs(dir) {
+            if !indexed.contains(&sub) {
+                listing.found.extend(filter.walk(&sub, &self.cancelled));
+                listing.trees.push(sub);
+            }
+        }
+        // Gone from disk; a subfolder only hidden from the listing (an extra content root
+        // or a newly excluded folder) is handled by its own root or the rule-change rescan.
+        listing.trees.extend(indexed.iter().filter(|sub| std::fs::symlink_metadata(sub).is_err()).cloned());
+        listing
     }
 
     fn save_snapshot_now(&self) {
