@@ -3195,6 +3195,13 @@ fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper()
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
 }
 
+/// Hibernate before 5.4 names no element for `A_`, whose name tells it comes from `A` (#11263).
+#[test]
+fn hibernates_metamodel_follows_its_entity() {
+    let recorded = (".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n");
+    follows_its_origin("org.hibernate.jpamodelgen.JPAMetaModelEntityProcessor", "_", "", &[recorded]);
+}
+
 /// The server's own listing of the class path (javac 8 on Windows) finds what javac's does, in the
 /// same order: folders, archives, and a class that two folders have.
 #[test]
@@ -3294,18 +3301,34 @@ fn the_servers_processor_wrapper_leaves_lombok_unwrapped() {
 }
 
 fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
+    // Like MapStruct: one generated source per annotated class, naming it as the originating element.
+    follows_its_origin("proc.P", "Impl", ", e", extra);
+}
+
+/// With `processor` generating a source named with `suffix` for each annotated class; `element` is the
+/// originating element it passes.
+fn follows_its_origin(processor: &str, suffix: &str, element: &str, extra: &[(&str, &str)]) {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
         return;
     }
-    // Like MapStruct: one generated source per annotated class, naming it as the originating element.
     let dir = processor_dir(
         tmp.path(),
         &format!(
-            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String name = e.getSimpleName() + \"Impl\";\n      try (Writer w = processingEnv.getFiler().createSourceFile(\"p.\" + name, e).openWriter()) {{\n        w.write(\"package p;\\npublic class \" + name + \" {{ \" + e.getSimpleName() + \" of; }}\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String name = e.getSimpleName() + \"{suffix}\";\n      try (Writer w = processingEnv.getFiler().createSourceFile(\"p.\" + name{element}).openWriter()) {{\n        w.write(\"package p;\\npublic class \" + name + \" {{ \" + e.getSimpleName() + \" of; }}\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
         ),
     );
-    let pom = app_pom_with_processor(&dir);
+    if let Some((package, class)) = processor.rsplit_once('.').filter(|_| processor != "proc.P") {
+        let source = format!(
+            "package {package};\n@javax.annotation.processing.SupportedAnnotationTypes(\"p.Svc\")\npublic class {class} extends proc.P {{}}\n"
+        );
+        write(tmp.path(), &format!("{class}.java"), &source);
+        let javac = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
+        let mut compile = std::process::Command::new(javac);
+        compile.arg("-proc:none").arg("-cp").arg(&dir).arg("-d").arg(&dir);
+        assert!(compile.arg(tmp.path().join(format!("{class}.java"))).status().unwrap().success());
+    }
+    let pom = app_pom_with_processor(&dir).replace("<arg>proc.P</arg>", &format!("<arg>{processor}</arg>"));
     let files: Vec<(&str, &str)> = [
         ("app/pom.xml", pom.as_str()),
         ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
@@ -3319,8 +3342,8 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
         return;
     };
     f.steps_of_launch();
-    let a_impl = f.out("t.app/classes/p/AImpl.class");
-    assert!(a_impl.is_file() && f.out("t.app/classes/p/BImpl.class").is_file());
+    let [a_impl, b_impl] = ["A", "B"].map(|name| f.out(&format!("t.app/classes/p/{name}{suffix}.class")));
+    assert!(a_impl.is_file() && b_impl.is_file());
 
     // A change to A compiles A alone, and regenerates AImpl with it.
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
@@ -3333,7 +3356,7 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     f.steps_of_launch();
     assert!(!a_impl.exists());
     assert!(!f.out("t.app/classes/p/A.class").exists());
-    assert!(f.out("t.app/classes/p/BImpl.class").is_file());
+    assert!(b_impl.is_file());
 }
 
 #[test]
