@@ -34,6 +34,7 @@ const backend = vi.hoisted(() => ({
   releaseCursor: vi.fn(),
   cancel: vi.fn(),
   applyEdits: vi.fn(),
+  editStatements: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
   loadSources: vi.fn(async () => {}),
@@ -51,6 +52,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
       dbApplyEdits: backend.applyEdits,
+      dbEditStatements: backend.editStatements,
     },
   };
 });
@@ -684,6 +686,31 @@ describe("pasting Copy as INSERT into a new row", () => {
         ],
       },
     ]);
+  });
+
+  it("previews the statements the backend writes for the changes, or says why it has none", async () => {
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    await open();
+    const preview = screen.getByRole("button", { name: "Preview Pending Changes" });
+    expect(preview).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const message = "Oracle needs at least one column value to insert";
+    backend.editStatements.mockResolvedValue({ status: "error", error: { kind: "invalid", message } });
+    await act(async () => fireEvent.click(preview));
+    expect(backend.editStatements).toHaveBeenLastCalledWith("source", "public", "users", [
+      { kind: "insert", values: [] },
+    ]);
+    expect(useDatabase.getState().dialog).toBeNull();
+    expect(notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([["Cannot preview the changes", message]]);
+    provideNotificationService(previousNotifications);
+
+    const statements = [`INSERT INTO "public"."users" DEFAULT VALUES`];
+    backend.editStatements.mockResolvedValue({ status: "ok", data: statements });
+    await act(async () => fireEvent.click(preview));
+    expect(useDatabase.getState().dialog).toEqual({ kind: "pendingChanges", statements });
+    expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
   it("keeps omitted columns out of Submit and preserves empty strings apart from NULL", async () => {

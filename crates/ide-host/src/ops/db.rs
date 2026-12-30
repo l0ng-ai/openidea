@@ -1023,6 +1023,20 @@ pub async fn db_apply_edits(
     Ok(db.apply_edits(&id, &schema, &table, &edits).await? as f64)
 }
 
+#[command(trust = trusted)]
+pub async fn db_edit_statements(
+    host: &Host,
+    window: &str,
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<DbRowEdit>,
+) -> IdeResult<Vec<String>> {
+    // The statements `db_apply_edits` runs for `edits`, to show them; runs none.
+    let db = host.project(window)?.db.clone();
+    db.edit_statements(&id, &schema, &table, &edits).await
+}
+
 #[command(trust = always)]
 pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
@@ -1357,6 +1371,7 @@ pub async fn server_version(host: &Host, window: &str, id: &str) -> IdeResult<u3
 ide_command::domain!(
     db:
     db_apply_edits,
+    db_edit_statements,
     db_workspace_join,
     db_completion,
     db_connect,
