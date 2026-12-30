@@ -102,3 +102,39 @@ async fn oracle_table_properties_are_read_and_changed() {
     assert_eq!(run(format!("select count(*) from {name}.orders")).await.rows[0][0].as_deref(), Some("1"));
     run(format!("drop user {name} cascade")).await;
 }
+
+#[tokio::test]
+async fn oracle_lists_the_users_roles_and_tablespaces() {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("OI_OBJECTS_{}", std::process::id());
+    for statement in [format!("create user {name} identified by oi"), format!("grant create session to {name}")] {
+        db.execute("o", &statement, 1, &c).await.unwrap();
+    }
+    let all = db.server_objects("o").await.unwrap();
+    assert_eq!((kinds(&all.server).as_str(), all.database.len()), ("User Role Tablespace", 0));
+    assert!(objects(&all.server, Kind::User).contains(&name));
+    assert!(objects(&all.server, Kind::Role).contains(&"DBA".to_owned()));
+    assert!(objects(&all.server, Kind::Tablespace).contains(&"USERS".to_owned()));
+
+    // Only an administrator may read the roles.
+    let mut reader = db.source("o").unwrap();
+    (reader.id, reader.name, reader.user) = ("r".into(), "reader".into(), name.clone());
+    db.save_sources(vec![db.source("o").unwrap(), reader]).await.unwrap();
+    db.set_password("r", Some("oi".into()), false).await.unwrap();
+    assert_eq!(kinds(&db.server_objects("r").await.unwrap().server), "User Tablespace");
+    db.disconnect("r").await;
+    // The server ends the reader's session a moment later, and refuses to drop its user until then.
+    let mut dropped = db.execute("o", &format!("drop user {name} cascade"), 1, &c).await;
+    for _ in 0..50 {
+        if dropped.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        dropped = db.execute("o", &format!("drop user {name} cascade"), 1, &c).await;
+    }
+    dropped.unwrap();
+}

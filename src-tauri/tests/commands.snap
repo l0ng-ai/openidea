@@ -293,6 +293,7 @@ db_save_sources                              trusted            project_host bin
 db_saved_catalog                             trusted            project_host bindings async
 db_schema_objects                            trusted            project_host bindings async
 db_schemas                                   trusted            project_host bindings async
+db_server_objects                            trusted            project_host bindings async
 db_server_version                            trusted            desktop      bindings async
 db_session_context                           trusted            project_host bindings async
 db_set_console_manual_commit                 trusted            project_host bindings async

@@ -910,3 +910,28 @@ async fn table_details_read_the_storage_properties() -> IdeResult<()> {
     db.execute("m", "DROP DATABASE oi_table_props", 10, &c).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn lists_the_users_and_collations_the_login_may_read() -> IdeResult<()> {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in ["DROP USER IF EXISTS oi_reader", "CREATE USER oi_reader IDENTIFIED BY 'oi'"] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    let all = db.server_objects("m").await?;
+    assert_eq!((kinds(&all.server).as_str(), all.database.len()), ("User Collation", 0));
+    let users = objects(&all.server, Kind::User);
+    assert!(users.contains(&"root@%".to_owned()) && users.contains(&"oi_reader@%".to_owned()), "{users:?}");
+    assert!(objects(&all.server, Kind::Collation).contains(&"utf8mb4_bin".to_owned()));
+
+    let mut reader = db.source("m")?;
+    (reader.id, reader.name, reader.user) = ("r".into(), "reader".into(), "oi_reader".into());
+    db.save_sources(vec![db.source("m")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    assert_eq!(objects(&db.server_objects("r").await?.server, Kind::User), ["oi_reader@%"]);
+    db.execute("m", "DROP USER oi_reader", 1, &c).await?;
+    Ok(())
+}

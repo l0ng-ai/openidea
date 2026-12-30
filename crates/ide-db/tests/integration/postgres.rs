@@ -1457,3 +1457,57 @@ async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
     db.execute("p", "DROP SCHEMA oi_check CASCADE", 10, &c).await?;
     Ok(())
 }
+
+/// In a database of its own, because `REVOKE` on a catalog and an event trigger concern all of it.
+#[tokio::test]
+async fn lists_server_and_database_objects_the_login_may_read() -> IdeResult<()> {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let name = format!("oi_objects_{}", uuid::Uuid::new_v4().simple());
+    let target = format!("p:{name}");
+    db.execute("p", &format!("CREATE DATABASE {name}"), 1, &c).await?;
+    for stmt in [
+        format!("CREATE ROLE {name} LOGIN PASSWORD 'oi'"),
+        "CREATE FOREIGN DATA WRAPPER oi_files".to_owned(),
+        "CREATE SERVER reporting FOREIGN DATA WRAPPER oi_files OPTIONS (password 'hidden')".to_owned(),
+        "CREATE PUBLICATION orders_changes".to_owned(),
+        "CREATE FUNCTION oi_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$".to_owned(),
+        "CREATE EVENT TRIGGER oi_on_ddl ON ddl_command_end EXECUTE FUNCTION oi_ddl()".to_owned(),
+        "REVOKE SELECT ON pg_publication FROM PUBLIC".to_owned(),
+    ] {
+        db.execute(&target, &stmt, 1, &c).await?;
+    }
+    let all = db.server_objects(&target).await?;
+    assert_eq!(kinds(&all.server), "Role Tablespace");
+    assert!(objects(&all.server, Kind::Role).contains(&name));
+    assert_eq!(objects(&all.server, Kind::Tablespace), ["pg_default", "pg_global"]);
+    assert_eq!(
+        kinds(&all.database),
+        "AccessMethod Cast Extension ForeignDataWrapper ForeignServer Language EventTrigger Publication"
+    );
+    assert!(objects(&all.database, Kind::AccessMethod).contains(&"btree".to_owned()));
+    assert!(objects(&all.database, Kind::Cast).contains(&"bigint as integer".to_owned()));
+    assert_eq!(objects(&all.database, Kind::Extension), ["plpgsql [1.0]"]);
+    assert_eq!(objects(&all.database, Kind::ForeignDataWrapper), ["oi_files"]);
+    assert_eq!(objects(&all.database, Kind::ForeignServer), ["reporting [oi_files]"]);
+    assert_eq!(objects(&all.database, Kind::Language), ["c", "internal", "plpgsql", "sql"]);
+    assert_eq!(objects(&all.database, Kind::EventTrigger), ["oi_on_ddl [ddl_command_end]"]);
+    assert_eq!(objects(&all.database, Kind::Publication), ["orders_changes"]);
+
+    let mut reader = db.source("p")?;
+    (reader.id, reader.name, reader.user, reader.database) = ("r".into(), "reader".into(), name.clone(), name.clone());
+    db.save_sources(vec![db.source("p")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    let readable = db.server_objects("r").await?;
+    assert_eq!(
+        kinds(&readable.database),
+        "AccessMethod Cast Extension ForeignDataWrapper ForeignServer Language EventTrigger"
+    );
+    db.disconnect("r").await;
+    db.drop_database("p", &name, &format!("DROP DATABASE {name} WITH (FORCE)")).await?;
+    db.execute("p", &format!("DROP ROLE {name}"), 1, &c).await?;
+    Ok(())
+}
