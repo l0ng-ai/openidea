@@ -181,6 +181,53 @@ static int helper(int);
     expect(d.add!.templated).toBe(false);
   });
 
+  const definition = (src: string) => definitionText(src, functionPrototypes(src)[0]!);
+
+  it("keeps the parameters after a line comment", () => {
+    expect(
+      definition(
+        "void resize(int w, // the width, in px\n            int h = 0, // the height\n            bool a = true);",
+      ),
+    ).toBe("void resize(int w, int h, bool a) {\n}\n");
+    expect(definition("int area(int w, int h // in px\n);")).toBe("int area(int w, int h) {\n}\n");
+    expect(definition("struct S {\n    int // px\n    area() // cached\n        const;\n};")).toBe(
+      "int S::area() const {\n}\n",
+    );
+    expect(definition("void idle(\n    // nothing yet\n);")).toBe("void idle() {\n}\n");
+  });
+
+  it("keeps block comments, also one with // in it", () => {
+    expect(definition("void open(int /* unused */, char *url /* http://… */, int n);")).toBe(
+      "void open(int /* unused */, char *url /* http://… */, int n) {\n}\n",
+    );
+  });
+
+  it("reads // in a string as text", () => {
+    expect(definition('int f(int a, int b) API_DOC("https://example.com");')).toBe(
+      'int f(int a, int b) API_DOC("https://example.com") {\n}\n',
+    );
+    expect(definition('int f([[deprecated("https://example.com")]] int a, int b);')).toBe(
+      'int f([[deprecated("https://example.com")]] int a, int b) {\n}\n',
+    );
+  });
+
+  it("qualifies with a class whose name is in capitals", () => {
+    for (const header of [
+      "class URL : public Base",
+      "class URL final : Base",
+      "class URL final",
+      "class API URL : Base",
+    ])
+      expect(definition(`${header} {\n    int port() const;\n};`)).toBe("int URL::port() const {\n}\n");
+  });
+
+  it('leaves out extern "C" and Qt\'s override macros', () => {
+    expect(definition('extern "C" int c_api(const char *name);')).toBe("int c_api(const char *name) {\n}\n");
+    expect(definition("extern int plain(int a);")).toBe("int plain(int a) {\n}\n");
+    expect(definition("struct S {\n    void run() const Q_DECL_OVERRIDE;\n};")).toBe("void S::run() const {\n}\n");
+    expect(definition("struct S {\n    void run() Q_DECL_NOEXCEPT;\n};")).toBe("void S::run() Q_DECL_NOEXCEPT {\n}\n");
+  });
+
   const inline = (path: string, src: string, name: string) => {
     const ctx = { doc: 1, path, language: "cpp", uiMode: "C++", readOnly: false } as unknown as EditorDocContext;
     const view = new EditorView({
@@ -199,6 +246,12 @@ static int helper(int);
     expect(member.text.slice(0, member.caret)).toBe("struct S {\n    void run() const {\n        ");
     expect(inline("/p/a.h", "int add(int a);\n", "add").text).toBe("inline int add(int a) {\n    \n}\n");
     expect(inline("/p/a.cpp", "int add(int a);\n", "add").text).toBe("int add(int a) {\n    \n}\n");
+    const attribute = inline("/p/a.h", "[[nodiscard]] int add(int a);\n", "add");
+    expect(attribute.text).toBe("[[nodiscard]] inline int add(int a) {\n    \n}\n");
+    expect(attribute.text.slice(0, attribute.caret)).toBe("[[nodiscard]] inline int add(int a) {\n    ");
+    expect(inline("/p/a.h", 'extern "C" [[nodiscard]] int add(int a);\n', "add").text).toBe(
+      'extern "C" [[nodiscard]] inline int add(int a) {\n    \n}\n',
+    );
     expect(inline("/p/a.h", "constexpr int one();\n", "one").text).toBe("constexpr int one() {\n    \n}\n");
   });
 });
