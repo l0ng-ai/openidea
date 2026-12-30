@@ -28,6 +28,7 @@ import {
   canDrop,
   canModifyTable,
   canRename,
+  hasComparableSchemas,
   quoteIdent,
   reference,
   runsSql,
@@ -80,6 +81,7 @@ import {
   withConnection,
   removeSources,
   type DbViewOption,
+  type SchemaSide,
 } from "./store";
 import { revealColumnWhenOpen, tableInput, type TableRef } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
@@ -194,6 +196,32 @@ function sourcesFrom(arg: unknown): Extract<DbNode, { kind: "source" }>[] {
     seen.add(id);
     return [node];
   });
+}
+
+/** Where a comparison starts for `n`: the schema stays empty on a data source, which can have several. */
+function schemaSide(n: DbNode): SchemaSide | null {
+  const id = nodeTarget(n);
+  return id ? { id, schema: nodeSchema(n) ?? (driverOf(id) === "sqlite" ? "main" : "") } : null;
+}
+
+/** The schemas Compare Structure starts with: of two selected rows, the one selected last is the target. */
+function comparedSides(arg: unknown): { source: SchemaSide | null; target: SchemaSide | null } {
+  const nodes = nodesFrom(arg);
+  const { selectedNode } = useDatabase.getState();
+  // A row that was just deselected is still the tree's lead node, but not one of `nodes`.
+  const lead =
+    nodes.length > 2 && isNode(arg) ? arg : (nodes.find((n) => n.key === selectedNode?.key) ?? nodes.at(-1) ?? null);
+  const last = lead && schemaSide(lead);
+  const other = nodes.length === 2 ? nodes.find((n) => n.key !== lead?.key) : undefined;
+  const first = other ? schemaSide(other) : null;
+  if (!first || !last || (first.id === last.id && first.schema === last.schema)) return { source: last, target: null };
+  return { source: first, target: last };
+}
+
+/** Whether Compare Structure can read the data sources it would start with. */
+export function canCompareStructure(arg?: unknown): boolean {
+  const { source, target } = comparedSides(arg);
+  return [source, target].every((side) => !side || hasComparableSchemas(driverOf(side.id)));
 }
 
 /** A node a SQL script may run on: a data source, database, schema or table folder. */
@@ -550,7 +578,6 @@ const SQL_ACTIONS = new Set([
   "db.quickDoc",
   "db.truncate",
   "db.newTable",
-  "db.compareSchemas",
   "db.importData",
   "db.ddlToClipboard",
   "db.ddlToConsole",
@@ -891,16 +918,8 @@ export function registerDatabaseTreeActions(): () => void {
       description: "Compare the tables of two schemas and write the migration SQL from one to the other",
       icon: "diff-side-by-side",
       keywords: ["schema compare", "diff", "migration", "compare schemas", "structure"],
-      run: ({ arg }) => {
-        const n = nodeFrom(arg);
-        const id = n && nodeTarget(n);
-        const schema = n && "schema" in n && typeof n.schema === "string" ? n.schema : null;
-        if (id && driverOf(id) === "jdbc") return;
-        openDialog({
-          kind: "compareSchemas",
-          source: id ? { id, schema: schema ?? (driverOf(id) === "sqlite" ? "main" : "") } : null,
-        });
-      },
+      enabled: ({ arg }) => canCompareStructure(arg),
+      run: ({ arg }) => openDialog({ kind: "compareSchemas", ...comparedSides(arg) }),
     }),
     tree({
       id: "db.newColumn",
@@ -1022,6 +1041,9 @@ export function registerDatabaseTreeActions(): () => void {
       title: "Duplicate",
       icon: "copy",
       keywords: ["copy data source"],
+      // Its shortcut is also Compare Structure's, which has it unless one data source is selected.
+      enabled: ({ arg }) =>
+        isNode(arg) || !canCompareStructure() || (nodesFrom(arg).length === 1 && nodeFrom(arg)?.kind === "source"),
       run: ({ arg }) => {
         const src = sourceOf(nodeFrom(arg));
         if (src?.id) void duplicateSource(src.id);
