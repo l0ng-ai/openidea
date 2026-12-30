@@ -238,6 +238,7 @@ function runSnapshotImports(view: EditorView, step: "cleanUp" | "organize"): boo
 /** Languages Rearrange Code arranges (backend `doc_rearrange`). */
 export const REARRANGE_LANGUAGES: readonly string[] = [
   "python",
+  "java",
   "typescript",
   "typescriptreact",
   "javascript",
@@ -245,7 +246,7 @@ export const REARRANGE_LANGUAGES: readonly string[] = [
 ];
 
 /**
- * Rearrange Code: class members in arrangement order (Python, TypeScript, JavaScript), as one
+ * Rearrange Code: class members in arrangement order (Python, Java, TypeScript, JavaScript), as one
  * undo step. `quiet` (Reformat File, Actions on Save) leaves out the hints.
  */
 async function rearrange(view: EditorView, quiet = false) {

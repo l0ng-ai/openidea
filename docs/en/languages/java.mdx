@@ -119,6 +119,10 @@ Other JVM options for that server go in **Java build process VM options** on the
 
 In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the background after you save. It uses the project's own Maven configuration and writes to a private output folder. The compiled Kotlin classes are then added to jdtls as libraries, so Java code can call Kotlin code from the same or another module. Errors from this build appear in **Problems** under `kotlin-bridge`. The last good build stays in use until the next build succeeds. The bridge covers compiled Kotlin APIs only. Navigating from Java into Kotlin sources, analysis of unsaved Kotlin edits and cross-language refactoring are not part of it.
 
+## Rearrange Code
+
+**Rearrange Code** (Find Action, or the Code menu) orders each Java class's constructors, static methods, instance methods, then nested types, keeping the original order within each group. Fields and initializer blocks stay where they are and form boundaries, so members only move within the runs between them. A declaration moves with its annotations, Javadoc and directly attached comments. Standalone comments also stay in place and form boundaries. Running the action again makes no further changes. **Reformat File** offers **Rearrange entries** for a whole-file run, and the **Actions on Save › Rearrange code** setting applies it when enabled.
+
 ## Markdown documentation comments
 
 Enter after `///` above a method, constructor, record or generic type starts a Markdown documentation comment (Java 23): the caret stays on the summary line, and `@param`, `@return` and `@throws` lines follow as the declaration calls for. Turn this off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. Inside the comment, Enter continues it with `///`. Tags, `[links]` and HTML are highlighted as in Javadoc.
