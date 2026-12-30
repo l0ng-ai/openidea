@@ -438,6 +438,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "debug.viewBreakpoints": [],
   "debug.removeAllBreakpoints": [],
   "debug.removeAllBreakpointsInFile": [],
+  "debug.unmuteOnFinish": [],
   "debug.resume": ["F5"],
   "debug.stepOver": ["F10"],
   "debug.stepInto": ["F11"],

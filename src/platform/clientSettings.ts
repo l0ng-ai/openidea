@@ -100,6 +100,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "debugger.showOnBreakpoint",
   "debugger.focusAppOnBreakpoint",
   "debugger.hideOnTermination",
+  "debugger.unmuteOnFinish",
   "debugger.variablesOnBreakpoint",
   "debugger.runToCursorInlay",
   "debugger.flutterHotReloadOnSave",

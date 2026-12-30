@@ -13702,6 +13702,8 @@
   "Unlocking…": "正在解锁…",
   "Unlogged": "不记录日志",
   "Unmark Object": "取消标记对象",
+  "Unmute Breakpoints on Session Finish": "会话结束时取消断点静音",
+  "Unmute breakpoints on session finish": "会话结束时取消断点静音",
   "Unmark as {role}": "取消标记为{role}",
   "Unmark {folder}": "取消标记 {folder}",
   "Unmatched": "未匹配",

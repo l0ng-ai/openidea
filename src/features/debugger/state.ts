@@ -43,7 +43,14 @@ import {
 } from "@/workbench/contributions";
 import { springBootStartupEvent, startedServer, type StartedServer, type StartupState } from "@/platform/serverPort";
 import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
-import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
+import {
+  breakpointsOf,
+  consumeTemporary,
+  flushBreakpoints,
+  refreshStates,
+  resetStatuses,
+  setMuted,
+} from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
 import {
   flushSpecialBreakpoints,
@@ -480,11 +487,14 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
  */
 function settleStart(id: DebugSessionId | null, discard = false) {
   pendingStarts = Math.max(0, pendingStarts - 1);
-  if (id != null) provisional.delete(id);
+  // A short program can end before its start returns.
+  if (id != null && provisional.delete(id) && useDebug.getState().sessions[id]?.status === "terminated")
+    unmuteDue = true;
+  unmuteWhenFinished();
   if (pendingStarts > 0) return;
   const leftovers = [...provisional];
-  provisional.clear();
   if (discard) {
+    provisional.clear();
     useDebug.setState((st) => {
       const sessions = { ...st.sessions };
       const console = { ...st.console };
@@ -495,10 +505,12 @@ function settleStart(id: DebugSessionId | null, discard = false) {
       }
       return { sessions, console, active: st.active != null && sessions[st.active] ? st.active : null };
     });
+    unmuteWhenFinished();
     publishContext();
     return;
   }
   for (const s of leftovers) if (isLive(useDebug.getState().sessions[s])) markTerminated(s);
+  provisional.clear();
 }
 
 /** The session being rerun: its tab is the one the new session takes, pinned or not. */
@@ -1223,8 +1235,10 @@ export async function startSession(
     if (afterDetach && !options.preparation) replaced = replaceFinished(launch.name, options.runConfig?.id);
     if (options.preparation?.signal.aborted) {
       await call(commands.debugStop(id)).catch(() => undefined);
-      settleStart(id);
+      // Cancelled before it was debugged: it ends while still provisional.
       if (useDebug.getState().sessions[id]) markTerminated(id);
+      provisional.delete(id);
+      settleStart(id);
       return null;
     }
     flushConsoleOutput();
@@ -1443,6 +1457,9 @@ export function removeSession(id: DebugSessionId) {
     active: st.active != null && sessions[st.active] ? st.active : neighbour,
     console,
   });
+  // Closed before its terminated event came.
+  unmuteDue ||= [...gone].some((goneId) => hasBegun(st.sessions[goneId]));
+  unmuteWhenFinished();
   for (const goneId of gone) {
     owned.delete(goneId);
     ansiStreams.delete(goneId);
@@ -1531,7 +1548,26 @@ export function markInstructionStep(id: DebugSessionId, on: boolean) {
   else instructionSteps.delete(id);
 }
 
+/** A session that got to debug something, unlike one being prepared, waiting for its program or not yet confirmed. */
+function hasBegun(s: DebugSession | undefined): boolean {
+  return isLive(s) && s!.status !== "starting" && !provisional.has(s!.id);
+}
+
+/** A session has ended since breakpoints were last unmuted for that. */
+let unmuteDue = false;
+/** Python Debug Servers starting to listen for their next program. */
+let relistening = 0;
+
+/** "Unmute breakpoints on session finish": once no program is being debugged. */
+function unmuteWhenFinished() {
+  if (!unmuteDue || relistening) return;
+  if (Object.values(useDebug.getState().sessions).some((s) => isLive(s) && s.status !== "starting")) return;
+  unmuteDue = false;
+  if (workflowSettings().debugger.unmuteOnFinish) setMuted(false);
+}
+
 function markTerminated(id: DebugSessionId) {
+  unmuteDue ||= hasBegun(useDebug.getState().sessions[id]);
   stopTaskbarFlash();
   instructionSteps.delete(id);
   forgetImports(id);
@@ -1540,6 +1576,7 @@ function markTerminated(id: DebugSessionId) {
   const page = serverPages.get(id)?.page;
   if (serverPages.delete(id) && page != null) void stopSession(page);
   patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
+  unmuteWhenFinished();
   const st = useDebug.getState();
   if (st.active === id && !rerunning.has(id)) {
     // A finished child hands selection back to its live parent. A stopped root
@@ -2138,8 +2175,13 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       // a Python Debug Server waits for the next one.
       const connected = s.status === "running" || s.status === "paused";
       const again = s.parent == null && connected && listensAgain(s.runConfig) && !rerunning.has(id);
+      if (again) relistening++;
       markTerminated(id);
-      if (again) void rerunSession(id);
+      if (again)
+        void rerunSession(id).finally(() => {
+          relistening--;
+          unmuteWhenFinished();
+        });
       break;
     }
     case "capabilities":
@@ -2174,9 +2216,13 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
   }
 }
 
-/** The window switched projects: stops its sessions and forgets them (late events stay ignored via `owned`). */
-export function resetSessions() {
+/**
+ * The window switched projects: stops its sessions and forgets them (late events stay ignored via
+ * `owned`). `settings` are those of the project it leaves.
+ */
+export function resetSessions(settings = workflowSettings()) {
   const { sessions } = useDebug.getState();
+  unmuteDue ||= Object.values(sessions).some(hasBegun);
   for (const s of Object.values(sessions)) if (s.parent == null && isLive(s)) void stopSession(s.id);
   for (const id of [...processOutput.keys()]) unfollowProcessOutput(id);
   pendingOutput.length = 0;
@@ -2188,6 +2234,9 @@ export function resetSessions() {
   pendingDropped.clear();
   clearObjectMarks();
   useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });
+  // Not later: a server still starting to listen would unmute the next project.
+  if (unmuteDue && settings.debugger.unmuteOnFinish) setMuted(false);
+  unmuteDue = false;
   useExecutionPoint.setState({ sessionId: null, path: null, line: 0, top: true, values: {}, variables: {} });
   publishContext();
 }

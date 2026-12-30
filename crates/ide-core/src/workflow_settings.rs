@@ -697,6 +697,8 @@ pub struct DebuggerSettings {
     pub show_on_breakpoint: bool,
     pub focus_app_on_breakpoint: bool,
     pub hide_on_termination: bool,
+    /// Mute Breakpoints goes off once the last debug session ends.
+    pub unmute_on_finish: bool,
     /// A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front.
     pub variables_on_breakpoint: bool,
     pub breakpoints_any_file: bool,
@@ -731,6 +733,7 @@ impl Default for DebuggerSettings {
             show_on_breakpoint: true,
             focus_app_on_breakpoint: false,
             hide_on_termination: false,
+            unmute_on_finish: false,
             variables_on_breakpoint: true,
             breakpoints_any_file: false,
             run_to_cursor_inlay: true,
