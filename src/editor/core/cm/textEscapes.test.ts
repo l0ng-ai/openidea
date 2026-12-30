@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import { toggleCase } from "./editing";
+import { cycleCase, toggleCase } from "./editing";
 import { languageDescriptionFor, loadSupport } from "./languages";
 import { documentLanguage } from "./renderedDocs";
 import { sqlBackslashEscapes } from "./stringClipboard";
@@ -13,20 +13,37 @@ afterEach(() => {
   view = null;
 });
 
-/** Toggle Case of `selected` (all of `code` by default) in a file of the language. */
-async function toggled(file: string, language: string, code: string, selected = code, dialect = false) {
+async function open(file: string, language: string, code: string, from: number, to: number, dialect = false) {
   const support = await loadSupport((await languageDescriptionFor(file))!);
-  const from = code.indexOf(selected);
   const state = EditorState.create({
     doc: code,
-    selection: { anchor: from, head: from + selected.length },
+    selection: { anchor: from, head: to },
     extensions: [support!, documentLanguage.of(language), sqlBackslashEscapes.of(() => dialect)],
   });
   ensureSyntaxTree(state, code.length, 5000);
   view?.destroy();
   view = new EditorView({ state });
-  toggleCase(view);
-  return view.state.doc.toString();
+  return view;
+}
+
+/** Toggle Case of `selected` (all of `code` by default) in a file of the language. */
+async function toggled(file: string, language: string, code: string, selected = code, dialect = false) {
+  const from = code.indexOf(selected);
+  const v = await open(file, language, code, from, from + selected.length, dialect);
+  toggleCase(v);
+  return v.state.doc.toString();
+}
+
+/** Cycle Identifier Case at the caret `|` or of the selection `‹…›` in `marked`, marked the same way. */
+async function cycled(file: string, language: string, marked: string) {
+  const from = marked.search(/[|‹]/);
+  const to = marked.includes("›") ? marked.indexOf("›") - 1 : from;
+  const v = await open(file, language, marked.replace(/[|‹›]/g, ""), from, to);
+  const changed = cycleCase(v);
+  const { main } = v.state.selection;
+  const text = v.state.doc.toString();
+  const selected = main.empty ? "|" : `‹${text.slice(main.from, main.to)}›`;
+  return { changed, text: text.slice(0, main.from) + selected + text.slice(main.to) };
 }
 
 const raw = String.raw;
@@ -139,5 +156,67 @@ describe("Toggle Case and escape sequences", () => {
 
   it("picks the direction without the letters of escapes", async () => {
     expect(await toggled("A.java", "java", raw`"abc\u00AF"`)).toBe(raw`"ABC\u00AF"`);
+  });
+});
+
+describe("Cycle Identifier Case and escape sequences", () => {
+  it.each([
+    ["a.ts", "typescript", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["a.ts", "typescript", "s = `a\\tfooB|ar`;", "s = `a\\t‹FooBar›`;"],
+    ["a.py", "python", raw`s = "a\nfoo_b|ar"`, raw`s = "a\n‹FOO_BAR›"`],
+    ["a.cpp", "cpp", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["A.java", "java", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["A.java", "java", raw`s = "\u00e9foo_b|ar";`, raw`s = "\u00e9‹FOO_BAR›";`],
+    ["a.kt", "kotlin", raw`s = "a\nfoo_b|ar"`, raw`s = "a\n‹FOO_BAR›"`],
+    ["a.go", "go", raw`s = "a\x1bfoo_b|ar"`, raw`s = "a\x1b‹FOO_BAR›"`],
+    ["a.rs", "rust", raw`s = "a\nfoo_b|ar";`, raw`s = "a\n‹FOO_BAR›";`],
+    ["a.json", "json", raw`{"a": "\tfoo_b|ar"}`, raw`{"a": "\t‹FOO_BAR›"}`],
+    ["a.ps1", "powershell", '$s = "a`nfoo_b|ar"', '$s = "a`n‹FOO_BAR›"'],
+  ])("leaves the escape in front of the name in %s (%s): %s", async (file, language, code, expected) => {
+    expect((await cycled(file, language, code)).text).toBe(expected);
+  });
+
+  it("takes the name on the side of the escape where the caret is", async () => {
+    expect((await cycled("A.java", "java", raw`"a\n|foo_bar"`)).text).toBe(raw`"a\n‹FOO_BAR›"`);
+    expect((await cycled("A.java", "java", raw`"foo_bar|\nb"`)).text).toBe(raw`"‹FOO_BAR›\nb"`);
+  });
+
+  it.each([raw`"foo_bar\n|"`, raw`"a\|nfoo_bar"`, raw`"\u00|e9foo_bar"`])(
+    "does nothing at a caret in or after an escape: %s",
+    async (code) => {
+      expect(await cycled("A.java", "java", code)).toEqual({ changed: false, text: code });
+    },
+  );
+
+  it("takes the letter after a backslash that is no escape", async () => {
+    expect((await cycled("a.go", "go", "s = `c:\\new_f|ile`")).text).toBe("s = `c:\\‹NEW_FILE›`");
+    expect((await cycled("A.java", "java", raw`s = "\\new_f|ile";`)).text).toBe(raw`s = "\\‹NEW_FILE›";`);
+  });
+
+  it("converts the names of a selection around its escapes", async () => {
+    expect((await cycled("A.java", "java", raw`"‹foo_bar\nbaz_qux\t›"`)).text).toBe(raw`"‹FOO_BAR\nBAZ_QUX\t›"`);
+    expect((await cycled("A.java", "java", raw`"\‹nfoo_bar›"`)).text).toBe(raw`"\‹nFOO_BAR›"`);
+    expect((await cycled("a.ts", "typescript", raw`"‹foo_bar\nbaz_qux›"`)).text).toBe(raw`"‹FOO_BAR\nBAZ_QUX›"`);
+    expect(await cycled("A.java", "java", raw`"a‹\n›b"`)).toEqual({ changed: false, text: raw`"a‹\n›b"` });
+  });
+
+  it("keeps the names of a selection in one style", async () => {
+    expect((await cycled("A.java", "java", raw`"‹foo_bar\nid›"`)).text).toBe(raw`"‹FOO_BAR\nID›"`);
+    expect((await cycled("A.java", "java", raw`"‹FOO_BAR\nID›"`)).text).toBe(raw`"‹foo-bar\nid›"`);
+    expect((await cycled("A.java", "java", raw`"‹1\nid\nfooBar›"`)).text).toBe(raw`"‹1\nId\nFooBar›"`);
+  });
+
+  it("takes a name with an escape without letters whole", async () => {
+    expect((await cycled("a.md", "markdown", raw`the ‹user\_name›`)).text).toBe("the ‹USER_NAME›");
+  });
+
+  it.each([
+    ["a.html.j2", "jinja", "{% autoescape true %}{{ ", " }}{% endautoescape %}"],
+    ["a.tsx", "typescriptreact", "x = <b title={a}>{", "}</b>;"],
+    ["a.less", "less", '.a { width: ~"', '"; }'],
+  ])("converts names inside nodes named after escaping in %s (%s)", async (file, language, before, after) => {
+    const code = (name: string) => before + name + after;
+    expect((await cycled(file, language, code("user_n|ame"))).text).toBe(code("‹USER_NAME›"));
+    expect(await toggled(file, language, code("user"), "user")).toBe(code("USER"));
   });
 });

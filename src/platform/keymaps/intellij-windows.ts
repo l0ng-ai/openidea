@@ -274,6 +274,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],
   "file.newScratchBuffer": [],
+  "file.showScratchFiles": [],
   "editor.closeTab": ["Ctrl+F4"],
   "toolwindow.closeContent": ["Ctrl+F4", "Ctrl+Shift+F4"],
   "editor.reopenClosedTab": [],

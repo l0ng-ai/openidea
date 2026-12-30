@@ -5,7 +5,7 @@ import { languages } from "@codemirror/language-data";
 import { EditorView } from "@codemirror/view";
 import { parsedState } from "@/test/parsedState";
 import { findLanguageDescription, loadSupport } from "./languages";
-import { moveElementLeft, moveElementRight } from "./moveElement";
+import { elementSwap, moveElementLeft, moveElementRight } from "./moveElement";
 
 /** `|` marks the caret; returns the text (with caret) after running `cmd`. */
 function run(text: string, cmd: typeof moveElementLeft, extensions: Extension = []): string {
@@ -256,6 +256,164 @@ describe("Move Element Left / Right", () => {
     it("reads an apostrophe inside a word as text", async () => {
       expect(await left("YAML", "x: [it's, |b, c]")).toBe("x: [|b, it's, c]");
       expect(await left("Haskell", "f(x', |b, c)")).toBe("f(|b, x', c)");
+    });
+
+    /** With the parser the editor uses. */
+    const move = async (language: string, text: string, cmd: typeof moveElementLeft) =>
+      run(text, cmd, (await loadSupport(findLanguageDescription(language, "")!))!);
+
+    it.each([
+      ["Java", "class A { void f() {\n  int i, |e;\n  int[] buf = {}, p;\n} }"],
+      ["Java", "class A { int a, |b; int c, d; }"],
+      ["JavaScript", "function f() {\n  let a = 1, |b = 2;\n  let c, d;\n}"],
+      ["JavaScript", "if (x) {\n  let a = 1, |b = 2\n  let c, d\n}"],
+      ["C++", "void f() {\n  int i, |e;\n  char buf[1024], *p;\n}"],
+      ["C++", "struct A { int a, |b; int c, d; };"],
+      ["Go", "package a\nfunc f() {\n  a, |b := g()\n  c, d = d, c\n}"],
+      ["Go", "package a\ntype T struct {\n  a, |b int\n  c, d string\n}"],
+      ["Go", "package a\nvar (\n  a, |b int\n  c, d string\n)"],
+      ["PHP", "<?php class A { use B, |C; const D = 1, E = 2; }"],
+      ["CSS", "a { transition: b 1s; |font: d, e }"],
+      ["Rust", "fn f() { let a = b::<c, |d>(); let (e, g) = h; }"],
+      ["C#", "void F() {\n  int i, |e;\n  int c, d;\n}"],
+      ["C#", "namespace N {\n  class A : B, C {\n    int |x;\n  }\n}"],
+      ["C#", "namespace N\n{\n  class A : B, C\n  {\n    int |x;\n  }\n  class D : E, F { }\n}"],
+      ["C#", "[X]\npublic class A :\n  B,\n  |C\n{\n}"],
+      ["C#", "namespace N {\n  /// <summary>a, b</summary>\n  [X] class A : B, C {\n    int |x;\n  }\n}"],
+      ["C++", "void f() { int i, |*p = &a; }"],
+      ["Groovy", "def f = { a, |b -> c }"],
+      ["Dart", "void f() {\n  int i, |e;\n  int c, d;\n}"],
+      ["Kotlin", "class M {\n  class A : B, C {\n    val |x = 1\n  }\n  class D : E, F\n}"],
+      ["Kotlin", "val f = { a, |b -> a + b }"],
+      ["Kotlin", "when (x) {\n  1, |2 -> a()\n  3, 4 -> b()\n}"],
+      ["Swift", "switch x {\ncase .a, |.b:\n  f()\n}"],
+      ["Swift", "enum A { case b, |c }"],
+      ["Ruby", "x.each { puts a, |b }"],
+      ["Ruby", "b.each {\n  p c, |d\n}"],
+      ["Perl", "if ($x) { print $a, |$b }"],
+      ["PowerShell", "if ($x) { $a = 1, |2 }"],
+      ["R", "f <- function(x) {\n  a, |b\n}"],
+      ["Shell", "f() {\n  echo a, |b\n}"],
+      ["Groovy", "x.each { a, |b -> c }"],
+      ["Scala", "x match {\n  case A =>\n    val a, |b = 1\n}"],
+    ])("leaves the statements of a block alone in %s: %s", async (language, text) => {
+      expect(await move(language, text, moveElementLeft)).toBe(text);
+      expect(await move(language, text, moveElementRight)).toBe(text);
+    });
+
+    it("leaves block parameters alone in Ruby", async () => {
+      const ruby = (await loadSupport(findLanguageDescription("Ruby", "")!))!;
+      const state = parsedState({ doc: "x.each { |a, b| puts a }", extensions: ruby });
+      expect(elementSwap(state, 13, -1)).toBeNull();
+      expect(elementSwap(state, 10, 1)).toBeNull();
+    });
+
+    it.each([
+      ["JavaScript", "f(a, () => { let b, |c; let d, e; })", "f(() => { let b, |c; let d, e; }, a)"],
+      ["Kotlin", "f(a, { b, |c -> b })", "f({ b, |c -> b }, a)"],
+      ["C#", "f(a, () => { int b, |c; int d, e; })", "f(() => { int b, |c; int d, e; }, a)"],
+    ])("moves the argument a block is in from inside the block in %s", async (language, before, after) => {
+      expect(await move(language, before, moveElementLeft)).toBe(after);
+    });
+
+    it.each([
+      ["JavaScript", "x = { a: 1, |b() { c; } }", "x = { |b() { c; }, a: 1 }"],
+      ["JavaScript", "import { a, |b } from 'c'", "import { |b, a } from 'c'"],
+      ["TypeScript", "enum A { B, |C }", "enum A { |C, B }"],
+      ["Java", "enum A { B, |C; void f() {} }", "enum A { |C, B; void f() {} }"],
+      ["Java", "class A { int[] a = { 1, |2 }; }", "class A { int[] a = { |2, 1 }; }"],
+      ["C++", "int a[] = { 1, |2 };", "int a[] = { |2, 1 };"],
+      ["Rust", "struct A { b: C, |d: E }", "struct A { |d: E, b: C }"],
+      ["Rust", "fn f() { match x { A => 1, |B => 2 } }", "fn f() { match x { |B => 2, A => 1 } }"],
+      ["Rust", "use a::{b, |c};", "use a::{|c, b};"],
+      ["Go", "package a\nvar x = T{a: 1, |b: 2}", "package a\nvar x = T{|b: 2, a: 1}"],
+      ["Python", "x = {a: 1, |b: 2}", "x = {|b: 2, a: 1}"],
+      ["C#", "var x = new A(1) { B = 1, |C = 2 };", "var x = new A(1) { |C = 2, B = 1 };"],
+      ["C#", "x = y switch { int a => 1, |_ => 2 };", "x = y switch { |_ => 2, int a => 1 };"],
+      ["C#", "enum A\n{\n  [B]\n  C,\n  [D]\n  |E\n}", "enum A\n{\n  [D]\n  |E,\n  [B]\n  C\n}"],
+      ["Kotlin", "enum class A {\n  B, |C;\n  fun f() = 1\n}", "enum class A {\n  |C, B;\n  fun f() = 1\n}"],
+      ["Dart", "void f({int a, int |b}) {}", "void f({int |b, int a}) {}"],
+      ["Ruby", "x = { a: 1, |b: 2 }", "x = { |b: 2, a: 1 }"],
+      ["Scala", "import a.{b, |c}", "import a.{|c, b}"],
+      [
+        "Lua",
+        "x = {\n  a = function()\n    b()\n    c()\n  end,\n  |d = 1,\n}",
+        "x = {\n  |d = 1,\n  a = function()\n    b()\n    c()\n  end,\n}",
+      ],
+      ["C#", "x = new List<A>() { new A(1), |new A(2) };", "x = new List<A>() { |new A(2), new A(1) };"],
+      [
+        "C#",
+        "x = new A\n{\n  B = from a in c\n    where a.d\n    select a,\n  |E = 1\n};",
+        "x = new A\n{\n  |E = 1,\n  B = from a in c\n    where a.d\n    select a\n};",
+      ],
+      ["C#", 'f("class", new[] { a, |b });', 'f("class", new[] { |b, a });'],
+      [
+        "Haskell",
+        "data M = M { run :: Int -> String, |name :: String }",
+        "data M = M { |name :: String, run :: Int -> String }",
+      ],
+      ["Dart", "x = {\n  if (a)\n    'b': 1,\n  |'c': 2\n};", "x = {\n  |'c': 2,\n  if (a)\n    'b': 1\n};"],
+      ["Dart", "x = switch (s) { A q => 1, |B c => 2 };", "x = switch (s) { |B c => 2, A q => 1 };"],
+      [
+        "Ruby",
+        "x = {\n  a: lambda do\n    b\n    c\n  end,\n  |d: 1\n}",
+        "x = {\n  |d: 1,\n  a: lambda do\n    b\n    c\n  end\n}",
+      ],
+      ["Ruby", 'return { "a" => 1, |"b" => 2 }', 'return { |"b" => 2, "a" => 1 }'],
+      ["Lua", 'return {\n  require "a",\n  |require "b"\n}', 'return {\n  |require "b",\n  require "a"\n}'],
+      ["Julia", "g(k, plot(x, |y; label=1))", "g(k, plot(|y, x; label=1))"],
+      [
+        "Kotlin",
+        "enum class A(\n  val x: Int,\n) {\n  B(1), |C(2);\n  fun f() = 1\n}",
+        "enum class A(\n  val x: Int,\n) {\n  |C(2), B(1);\n  fun f() = 1\n}",
+      ],
+      ["Kotlin", 'f("{a, |b}")', 'f("{|b, a}")'],
+      ["Groovy", "enum A { B, |C }", "enum A { |C, B }"],
+      ["HTML", "<p>(x, a&nbsp;b, |c)</p>", "<p>(x, |c, a&nbsp;b)</p>"],
+      ["Octave", "x = {1, |2, 3; 4, 5, 6};", "x = {|2, 1, 3; 4, 5, 6};"],
+      ["Clojure", "(foo {a b, |c d})", "(foo {|c d, a b})"],
+      ["LaTeX", "\\cite {a b, |c}", "\\cite {|c, a b}"],
+      ["JavaScript", '{ "a": 1, |"b": 2 }', '{ |"b": 2, "a": 1 }'],
+      ["Astro", "<Foo style={{ a: 'b', |c: 'd' }} />", "<Foo style={{ |c: 'd', a: 'b' }} />"],
+      ["Astro", "<a define:vars={{ c, |d }}/>", "<a define:vars={{ |d, c }}/>"],
+      ["TypeScript", "interface A { a: B, |c: D, e: F; }", "interface A { |c: D, a: B, e: F; }"],
+      ["TSX", "x = <p>{t} (R&amp;D, |Sales)</p>;", "x = <p>{t} (|Sales, R&amp;D)</p>;"],
+      ["YAML", "x: [a;b, |c]", "x: [|c, a;b]"],
+      ["YAML", "x: {a: b;c=d, |e: f}", "x: {|e: f, a: b;c=d}"],
+      ["Julia", "format(a, |b, c; k=1)", "format(|b, a, c; k=1)"],
+      ["C#", "class A { enum B { C, |D } }", "class A { enum B { |D, C } }"],
+      ["C#", 'class A { string[] B => new[] { "c", |"d" }; }', 'class A { string[] B => new[] { |"d", "c" }; }'],
+      ["C#", "x = record with { B = 1, |C = 2 };", "x = record with { |C = 2, B = 1 };"],
+      [
+        "Kotlin",
+        "enum class A(val a: Int,\n  val b: Int) :\n  D {\n  B(1, 2), |C(3, 4)\n}",
+        "enum class A(val a: Int,\n  val b: Int) :\n  D {\n  |C(3, 4), B(1, 2)\n}",
+      ],
+      [
+        "Dart",
+        "enum A\n    implements D {\n  b, |c;\n  final int x = 1;\n}",
+        "enum A\n    implements D {\n  |c, b;\n  final int x = 1;\n}",
+      ],
+      ["Groovy", "int[] a = { 1, |2 }", "int[] a = { |2, 1 }"],
+      ["Groovy", "@A({ b, |c })", "@A({ |c, b })"],
+      ["Perl", "sub f { a => 1, |b => 2 }", "sub f { |b => 2, a => 1 }"],
+      ["Shell", "ls a{b,|c}", "ls a{|c,b}"],
+      ["JavaScript", "for (let i = 0, j = 1; i < j; i++, |j--) {}", "for (let i = 0, j = 1; i < j; |j--, i++) {}"],
+      ["C#", "for (int i = 0, j = 1; i < j; i++, |j--) {}", "for (int i = 0, j = 1; i < j; |j--, i++) {}"],
+      ["C++", "void f() { std::string s(128, |'\\0'); }", "void f() { std::string s(|'\\0', 128); }"],
+      ["C++", 'void f() { const A p{"a", |B::c}; }', 'void f() { const A p{|B::c, "a"}; }'],
+      ["CSS", "a { transition: b 1s, |c 2s; font: d, e }", "a { transition: |c 2s, b 1s; font: d, e }"],
+      ["CSS", "a { b: c; font: d,\n  |e !important }", "a { b: c; font: |e,\n  d !important }"],
+      ["SCSS", "a { b { font: d, |e; } }", "a { b { font: |e, d; } }"],
+      ["Less", "a { b { font: d, |e; } }", "a { b { font: |e, d; } }"],
+      ["Julia", "[1, 2; 3, |4]", "[1, 2; |4, 3]"],
+    ])("still moves the elements of a list in %s: %s", async (language, before, after) => {
+      expect(await move(language, before, moveElementLeft)).toBe(after);
+    });
+
+    it.each(["JavaScript", "C#"])("leaves the declaration of a for loop alone in %s", async (language) => {
+      const text = "for (let i = 0, |j = 1; i < j; i++) {}";
+      expect(await move(language, text, moveElementLeft)).toBe(text);
     });
   });
 });

@@ -1160,6 +1160,9 @@ const claimedTabs = new Set<string>();
 /** A run is on its way to the tab: its before launch tasks may still be running. */
 export const isTabLaunching = (id: string) => claimedTabs.has(id);
 
+/** Whether the run started with `onExit` is still the one in the tab: closing or rerunning the tab drops it. */
+export const ownsRunTab = (id: string, onExit: StartRunOptions["onExit"]) => runtimes.get(id)?.onExit === onExit;
+
 /** Pins or unpins a session's tab. */
 export function pinSession(id: string, pinned: boolean) {
   patchSession(id, { pinned });

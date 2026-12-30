@@ -4753,7 +4753,6 @@
   "Fetch successful": "Fetch riuscito",
   "Fetch tags": "Esegui il fetch dei tag",
   "Fetch the remote commits before force pushing.": "Esegui il fetch dei commit remoti prima del push forzato.",
-  "Fetch the remote commits before pushing.": "Esegui il fetch dei commit remoti prima del push.",
   "Fetched 1 page": "Recuperata 1 pagina",
   "Fetched from {destination}": "Fetch da {destination} eseguito",
   "Fetched {count} pages": "Recuperate {count} pagine",

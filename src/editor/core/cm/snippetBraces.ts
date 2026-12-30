@@ -18,3 +18,6 @@ export const escapeSnippetText = (text: string) =>
 /** `text` as it is inserted. The length stays, so positions in it hold. */
 export const restorePlaceholders = (text: string) =>
   text.replaceAll(OPEN, "{").replaceAll(CLOSE, "}").replaceAll(VERBATIM_BREAK, "\n");
+
+/** The same for `\{` and `\}`: CodeMirror misplaces a field that has several of them before it on its line. */
+export const escapedToFieldBraces = (snippet: string) => snippet.replace(/\\([{}])/g, (_, b) => escapeFieldBraces(b));
