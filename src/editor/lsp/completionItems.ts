@@ -255,11 +255,19 @@ export function identifierEnd(text: string, pos: number): number {
 }
 
 /** Completion trigger character for the text just before the caret, if any. */
-export function triggerCharacter(before: string, language?: string): string | null {
+export function triggerCharacter(
+  before: string,
+  language?: string,
+  serverTriggers: readonly string[] = [],
+): string | null {
   const last = before.slice(-1);
   if (last === ".") return before.slice(-2) === ".." ? null : ".";
   if (last === ":")
-    return before.slice(-2) === "::" || (language === "xml" && /(?:^|\s)android:$/.test(before)) ? ":" : null;
+    return before.slice(-2) === "::" ||
+      (language === "xml" && /(?:^|\s)android:$/.test(before)) ||
+      serverTriggers.includes(":")
+      ? ":"
+      : null;
   // Android resource XML: the enum, flag and boolean values of an `android:` attribute.
   if (last === '"' || last === "|")
     return language === "xml" && /(?:^|\s)android:\w+="(?:\w+\|)*$/.test(before) ? last : null;
@@ -272,5 +280,8 @@ export function triggerCharacter(before: string, language?: string): string | nu
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
   // IDEA opens the class lookup when `new ` is typed in Java.
   if (last === " ") return language === "java" && /(?:^|[^\w$.])new $/.test(before) ? " " : null;
+  // A character the language server declares for completion (Lua's `:` and the like), when it is
+  // not part of an identifier.
+  if (last && !WORD_CHAR.test(last) && serverTriggers.includes(last)) return last;
   return null;
 }
