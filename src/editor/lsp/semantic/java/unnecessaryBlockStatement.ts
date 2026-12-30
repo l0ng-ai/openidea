@@ -104,10 +104,14 @@ function isSwitchBranch(block: SyntaxNode): boolean {
  * `int r = switch (x) { … }` the rules are read as statements, each ending in a stray arrow.
  */
 function isRuleBody(block: SyntaxNode, doc: Text): boolean {
-  const previous = previousStatement(block);
-  if (!previous) return false;
-  const before = doc.sliceString(previous.from, block.from).replace(/\/\*[^]*?\*\/|\/\/.*/g, "");
-  return before.trimEnd().endsWith("->");
+  let end = block.from;
+  for (;;) {
+    while (end > 0 && /\s/.test(doc.sliceString(end - 1, end))) end--;
+    const last = block.parent?.resolveInner(end, -1);
+    if (!last || !isComment(last)) break;
+    end = last.from;
+  }
+  return doc.sliceString(end - 2, end) === "->";
 }
 
 /** Whether `test` holds for a node in `node`, leaving out class and lambda bodies. */
@@ -162,7 +166,8 @@ function parentDeclarations(parent: SyntaxNode, child: SyntaxNode, doc: Text): S
     // Fields and methods of a local or anonymous class are not in the enclosing block's scope.
     if (node !== parent && CLASS_BODIES.has(node.name)) return;
     if (node.name === "Definition" && SCOPED_DEFINITIONS.has(node.parent?.name ?? "")) {
-      names.add(doc.sliceString(node.from, node.to));
+      // The label of `case String x ->` is read as a lambda whose parameter is `String x`.
+      names.add(doc.sliceString(node.from, node.to).split(/\s+/).at(-1)!);
       return;
     }
     for (let next = node.firstChild; next; next = next.nextSibling) visit(next);

@@ -191,6 +191,14 @@ describe("unnecessaryBlockStatements", () => {
       inMethod("foo(switch (x) { case A, B -> { int y = 1; yield y; } default -> 2; });"),
     ],
     ["a rule block after a comment", inMethod("int r = switch (x) { case 1 -> /* c */ { yield c; } default -> 2; };")],
+    [
+      "a rule block after a string with slashes",
+      inMethod('int r = switch (x) { case "http://a" -> { a(); yield c; } default -> 2; };'),
+    ],
+    [
+      "a rule block after a line comment",
+      inMethod("int r = switch (x) { case 1 -> // c\n { yield c; } default -> 2; };"),
+    ],
     ["a labeled block", inMethod("label: { foo(); }")],
     ["a static initializer", "class A { static { foo(); } }"],
     ["an instance initializer", "class A { { foo(); } }"],
@@ -225,6 +233,10 @@ describe("unnecessaryBlockStatements", () => {
     ["a variable that hides a later qualifier", "{ B x = null; } x.y.foo();"],
     ["the second variable of a declaration", "{ int a = 1, x = 2; } x++;"],
     ["a variable named as a later varargs lambda parameter", "{ int x = 1; } F f = (int... x) -> 1;"],
+    [
+      "a variable that a later type pattern declares",
+      "{ int x = 1; } switch (o) { case String x -> foo(); default -> {} }",
+    ],
     ["a local class that is declared again", "{ class B {} } class B {}"],
     ["a local class whose name is used later", "{ class B {} } new B();"],
     ["a local record whose name is a later qualifier", "{ record B(int a) {} } B.foo();"],
@@ -263,6 +275,7 @@ describe("unnecessaryBlockStatements", () => {
   });
 
   it.each([
+    ["an arrow in a string before it", 'foo("a->//b");', "{ foo(); }", ""],
     ["uses of the name before the block", "x = 2;", "{ int x = 1; }", ""],
     ["a field reached through this", "", "{ int x = 1; }", "this.x = 2;"],
     ["a method of the same name", "", "{ int x = 1; }", "x(); a.x();"],
