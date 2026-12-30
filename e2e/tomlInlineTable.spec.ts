@@ -21,8 +21,14 @@ test("expands an inline table from the context actions", async ({ workbench: pag
   const editor = page.locator(".cm-content");
   await expect(editor).toBeFocused();
 
-  await page.keyboard.press("Alt+Enter");
-  await page.getByRole("option", { name: "Expand into separate table" }).click();
+  // The language's actions load after the editor opens.
+  const expand = page.getByRole("option", { name: "Expand into separate table" });
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Alt+Enter");
+    await expect(expand).toBeVisible({ timeout: 2000 });
+  }).toPass();
+  await expand.click();
   await expect(editor.locator(".cm-line")).toHaveText([
     "[project]",
     'name = "acme"',
