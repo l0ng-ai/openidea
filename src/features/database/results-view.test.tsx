@@ -754,7 +754,7 @@ describe("pasting Copy as INSERT into result rows", () => {
       [["1", "Ann", "Ann"]],
     );
     await act(async () => render(<ResultsView />));
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
     const cells = screen.getAllByRole("gridcell");
     fireEvent.mouseDown(cells[0]!, { button: 0 });
     fireEvent.mouseUp(window);
@@ -789,7 +789,7 @@ describe("pasting Copy as INSERT into result rows", () => {
       [["1", "Ann"]],
     );
     await act(async () => render(<ResultsView />));
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
     const cell = await screen.findByRole("gridcell", { name: "Ann" });
     fireEvent.mouseDown(cell, { button: 0 });
     fireEvent.mouseUp(window);
@@ -1103,7 +1103,7 @@ describe("read-only results with a reason", () => {
     fireEvent.doubleClick(screen.getByRole("gridcell", { name: String(rows[0]![0]) }));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).readOnly).toBe(true);
     expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
     expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
@@ -1121,7 +1121,7 @@ describe("read-only results with a reason", () => {
     expect(await screen.findByRole("note")).toHaveTextContent(
       "Read-only: the result has no primary key of public.users.",
     );
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
   });
 
   it.each(["clickhouse", "jdbc"] as const)("keeps %s read-only", async (driver) => {
@@ -1133,7 +1133,7 @@ describe("read-only results with a reason", () => {
         ? "Use the query console to change JDBC data."
         : "Use the query console to change ClickHouse data.",
     );
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
   });
 
   it("keeps a read-only data source read-only", async () => {
@@ -1141,7 +1141,7 @@ describe("read-only results with a reason", () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
     expect(await screen.findByRole("note")).toHaveTextContent("Read-only data source.");
-    expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
   });
 
   it("keeps a table without a primary key read-only", async () => {

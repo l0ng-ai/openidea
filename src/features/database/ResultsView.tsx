@@ -87,6 +87,7 @@ import {
   type OutputLine,
   type ResultTab,
 } from "./store";
+import { EditButtons } from "./EditButtons";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
@@ -619,7 +620,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           previousPage: { enabled: () => pager.canPrevious, run: () => pager.go(pager.page - 1) },
           nextPage: { enabled: () => pager.canNext, run: () => pager.go(pager.page + 1) },
           lastPage: { enabled: () => pager.canLast, run: () => void pager.goLast() },
-          addRow: { enabled: () => editable && !busy, run: addRow },
+          addRow: { enabled: () => rowsEditable, run: addRow },
           duplicateRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: duplicateSelected },
           exportData: {
             enabled: () => true,
@@ -681,6 +682,15 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onClick={rerun}
         />
         {!onClose && <PinButton tab={tab} />}
+        <EditButtons
+          canAdd={rowsEditable}
+          canDelete={rowsEditable && canDeleteSelected}
+          canSubmit={canSubmit}
+          onAdd={addRow}
+          onDelete={() => deleteRows(selectedRows.current)}
+          onRevert={() => setEdits(() => emptyEdits())}
+          onSubmit={() => void submit()}
+        />
         {view === "table" && (
           <IconButton
             icon="search"
@@ -689,39 +699,6 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
             aria-pressed={searchOpen}
             onClick={() => setSearchOpen(!searchOpen)}
           />
-        )}
-        {editable && (
-          <>
-            <IconButton
-              icon="plus"
-              title="Add Row"
-              shortcut={shortcutLabel("db.addRow")}
-              disabled={busy}
-              onClick={addRow}
-            />
-            {/* After Add Row, as in IDEA's data editor toolbar. */}
-            <IconButton
-              icon="minus"
-              title="Delete Rows"
-              shortcut={shortcutLabel("db.deleteRows")}
-              disabled={!canDeleteSelected}
-              onClick={() => deleteRows(selectedRows.current)}
-            />
-            <IconButton
-              icon="revert"
-              title="Revert"
-              shortcut={shortcutLabel("db.revertChanges")}
-              disabled={!dirty || busy}
-              onClick={() => setEdits(() => emptyEdits())}
-            />
-            <IconButton
-              icon="arrow-up"
-              title="Submit"
-              shortcut={shortcutLabel("db.submitChanges")}
-              disabled={!dirty || busy}
-              onClick={() => void submit()}
-            />
-          </>
         )}
         {tab.busy && <Spinner size={12} />}
         {tab.busy && tab.pageSize === ALL_ROWS && (
