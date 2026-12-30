@@ -46,6 +46,22 @@ pub fn command_program(command: &str) -> &str {
     }
 }
 
+/// Writes `bytes` to `path` only when its contents differ; `Ok(true)` when it changed.
+pub fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    match std::fs::read(path) {
+        Ok(old) if old == bytes => Ok(false),
+        Ok(_) => {
+            std::fs::write(path, bytes)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::write(path, bytes)?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(windows)]
 pub use native::update;
 
@@ -58,9 +74,8 @@ mod native {
         CoUninitialize, IPersistFile, STGM_READWRITE,
     };
     use windows::Win32::UI::Shell::{
-        FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData,
-        IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify,
-        SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
+        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
+        SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
     };
     use windows::core::{GUID, HSTRING, Interface};
 
@@ -86,20 +101,22 @@ mod native {
 
     fn apply(ico_file: &Path, pngs: Option<&[(u32, Vec<u8>)]>) -> std::io::Result<()> {
         let exe = std::env::current_exe()?;
-        let icon = match pngs {
+        let (icon, picture_changed) = match pngs {
             Some(pngs) => {
                 let images: Vec<(u32, &[u8])> = pngs.iter().map(|(size, png)| (*size, png.as_slice())).collect();
-                std::fs::write(ico_file, ico(&images))?;
-                ico_file.to_path_buf()
+                // The `.ico` keeps its path, so a changed picture still needs Explorer told even
+                // when every shortcut already names the file.
+                let changed = super::write_if_changed(ico_file, &ico(&images))?;
+                (ico_file.to_path_buf(), changed)
             }
-            None => exe.clone(),
+            None => (exe.clone(), false),
         };
         let (mut changed, mut failed) = (false, false);
         let mut changed_links = Vec::new();
         {
             let _com = Com::new();
             for link in shortcuts() {
-                match set_shortcut_icon(&link, &exe, &icon, ico_file) {
+                match set_shortcut_icon(&link, &exe, &icon, ico_file, picture_changed) {
                     Ok(true) => changed_links.push(link),
                     Ok(false) => {}
                     Err(error) => {
@@ -135,15 +152,13 @@ mod native {
         Ok(())
     }
 
-    /// The `.lnk` files on the desktop, in the Start menu (all levels) of this user and all users,
-    /// and pinned to the taskbar. Per-machine shortcuts fail to save without elevation and are
-    /// skipped with a debug log.
+    /// The `.lnk` files on this user's desktop, in this user's Start menu (all levels) and pinned
+    /// to the taskbar. All-users shortcuts are left alone: when OpenIDEA runs elevated an edit
+    /// would make every account point at this user's `.ico`.
     fn shortcuts() -> Vec<PathBuf> {
         let mut folders = Vec::new();
         folders.extend(known_folder(&FOLDERID_Desktop));
-        folders.extend(known_folder(&FOLDERID_PublicDesktop));
         folders.extend(known_folder(&FOLDERID_Programs));
-        folders.extend(known_folder(&FOLDERID_CommonPrograms));
         if let Some(roaming) = known_folder(&FOLDERID_RoamingAppData) {
             folders.push(roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
         }
@@ -181,9 +196,16 @@ mod native {
         }
     }
 
-    /// Sets the icon of `link` when it starts `exe`; `Ok(true)` when the shortcut changed. Going back to
-    /// the exe's icon changes only a shortcut showing `ico_file`, so an icon the user chose stays.
-    fn set_shortcut_icon(link: &Path, exe: &Path, icon: &Path, ico_file: &Path) -> windows::core::Result<bool> {
+    /// Sets the icon of `link` when it starts `exe`; `Ok(true)` when the shortcut changed or the
+    /// picture at its icon path changed. Going back to the exe's icon changes only a shortcut
+    /// showing `ico_file`, so an icon the user chose stays.
+    fn set_shortcut_icon(
+        link: &Path,
+        exe: &Path,
+        icon: &Path,
+        ico_file: &Path,
+        picture_changed: bool,
+    ) -> windows::core::Result<bool> {
         unsafe {
             let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = shell_link.cast()?;
@@ -200,7 +222,10 @@ mod native {
             let current = wide(&current);
             // An empty location shows the target's icon, which is the exe's.
             let showing = if current.is_empty() { exe.to_string_lossy().into_owned() } else { current };
-            if (is_exe(&showing, icon) && index == 0) || (icon == exe && !is_exe(&showing, ico_file)) {
+            if is_exe(&showing, icon) && index == 0 {
+                return Ok(picture_changed);
+            }
+            if icon == exe && !is_exe(&showing, ico_file) {
                 return Ok(false);
             }
             shell_link.SetIconLocation(&HSTRING::from(icon), 0)?;
@@ -286,6 +311,16 @@ mod tests {
         assert_eq!(&file[22..24], &[0, 0]);
         assert_eq!(u32::from_le_bytes(file[34..38].try_into().unwrap()), 41);
         assert_eq!(&file[38..], &[1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn an_icon_file_is_only_rewritten_when_its_bytes_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app-icon.ico");
+        assert!(write_if_changed(&path, &[1, 2, 3]).unwrap());
+        assert!(!write_if_changed(&path, &[1, 2, 3]).unwrap());
+        assert!(write_if_changed(&path, &[1, 2, 4]).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 4]);
     }
 
     #[test]
