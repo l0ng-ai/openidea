@@ -9,15 +9,18 @@ function closeSide(layout: WindowButtonLayout): Side {
   return layout.left.length > 0 ? "left" : "right";
 }
 
-/** The caption buttons on one side of a frameless title bar, left to right. Dialogs only have close. */
+/** The caption buttons on one side of a frameless title bar, left to right. Dialogs default to close. */
 export function captionButtons(
   layout: WindowButtonLayout,
   side: Side,
   dialog = false,
   maximize = false,
+  minimize = false,
 ): WindowButton[] {
   if (!dialog) return layout[side];
   if (closeSide(layout) !== side) return [];
-  // A maximizable dialog (the diff window) keeps maximize beside its close button.
-  return maximize ? (side === "right" ? ["maximize", "close"] : ["close", "maximize"]) : ["close"];
+  const buttons: WindowButton[] = ["close"];
+  if (maximize) buttons.unshift("maximize");
+  if (minimize) buttons.unshift("minimize");
+  return side === "right" ? buttons : buttons.reverse();
 }

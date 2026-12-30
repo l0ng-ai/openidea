@@ -101,13 +101,15 @@ export function WindowControls({
   side,
   dialog = false,
   maximize = false,
+  minimize = false,
 }: {
   side: Side;
   dialog?: boolean;
   maximize?: boolean;
+  minimize?: boolean;
 }) {
   const layout = usePlatform((s) => s.windowButtons);
-  const buttons = captionButtons(layout, side, dialog, maximize);
+  const buttons = captionButtons(layout, side, dialog, maximize, minimize);
   if (buttons.length === 0) return null;
   return (
     <div className={clsx(styles.captions, side === "left" && styles.captionsLeft)}>

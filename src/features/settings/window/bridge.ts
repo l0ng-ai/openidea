@@ -2,9 +2,9 @@
  * Settings window ↔ its project window.
  *
  * Settings live in a separate window `settings-<parent>` (see
- * src-tauri/src/windows.rs) that only runs the settings pages (a native
- * child of the parent on macOS/Linux; top-level on Windows so DWM paints
- * its shadow). The action
+ * src-tauri/src/windows.rs) that only runs the settings pages. It can float
+ * above its native owner or become an independent frame without remounting.
+ * The action
  * registry stays in the project window: it sends the settings window a
  * description of every action (Keymap page, links that run actions) and runs
  * the actions the settings window forwards.

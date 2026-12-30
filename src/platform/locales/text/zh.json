@@ -1,4 +1,7 @@
 {
+  "Pin Settings above IDE window": "将设置窗口固定在 IDE 窗口上方",
+  "Unpin Settings": "取消固定设置窗口",
+  "Cannot change Settings window pin": "无法更改设置窗口固定状态",
   "Overwrite Existing Files": "覆盖现有文件",
   "Existing files": "现有文件",
   "The following files should be created by patch, but they already exist. Do you want to overwrite them?": "以下文件应由补丁创建，但它们已经存在。是否覆盖它们？",
