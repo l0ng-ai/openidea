@@ -2244,6 +2244,40 @@ fn reads_the_compile_time_constants_of_a_class_file() {
 }
 
 #[test]
+fn reads_an_annotation_declaration_and_its_alias_defaults() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p/OpenApi.java",
+        "package p;\nimport java.lang.annotation.*;\n@RequestMapping\n@Target(ElementType.METHOD)\npublic @interface OpenApi {\n  @AliasFor(annotation = RequestMapping.class, attribute = \"value\")\n  String[] value() default {};\n  @AliasFor(annotation = RequestMapping.class, attribute = \"path\")\n  String[] path() default {};\n  @AliasFor(annotation = RequestMapping.class)\n  RequestMethod[] method() default RequestMethod.POST;\n}\n@interface RequestMapping {}\n@interface AliasFor { Class<?> annotation(); String attribute() default \"\"; }\nenum RequestMethod { GET, POST }\n",
+    );
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-d", "out", "p/OpenApi.java"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let decl = classfile::annotation_decl(&fs::read(tmp.path().join("out/p/OpenApi.class")).unwrap()).unwrap();
+    use classfile::{AnnotationUse, ElementValue as V};
+    assert_eq!(decl.name, "p.OpenApi");
+    assert!(decl.annotations.iter().any(|a| a.ty == "p.RequestMapping"));
+    let method = decl.members.iter().find(|m| m.name == "method").unwrap();
+    assert_eq!(method.ty, "p.RequestMethod[]");
+    assert_eq!(method.default, Some(V::Array(vec![V::Enum { ty: "p.RequestMethod".into(), name: "POST".into() }])));
+    assert_eq!(
+        method.annotations,
+        vec![AnnotationUse {
+            ty: "p.AliasFor".into(),
+            values: vec![("annotation".into(), V::Class("p.RequestMapping".into()))]
+        }]
+    );
+    let value = decl.members.iter().find(|m| m.name == "value").unwrap();
+    assert_eq!(value.default, Some(V::Array(vec![])));
+    assert!(classfile::annotation_decl(b"not a class").is_none());
+}
+
+#[test]
 fn reads_what_a_class_file_declares() {
     let Some((home, _)) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();

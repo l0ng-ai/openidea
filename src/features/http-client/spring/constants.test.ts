@@ -19,7 +19,7 @@ async function paths(text: string, files: ConstantFiles) {
   const file = parseSource(text);
   const pool = new ConstantPool(files);
   await pool.load([file]);
-  return controllersOf(file, pool.resolverFor(file)).flatMap((c) =>
+  return controllersOf(file, pool.resolverFor(file), new Map(), pool.metaResolver()).flatMap((c) =>
     c.endpoints.map((e) => `${e.httpMethod} ${e.paths}`),
   );
 }
@@ -78,6 +78,36 @@ public class FactorController {
     expect(library).toHaveBeenCalledWith("com.example.api.ApiConstant", expect.any(Number));
     // A class it doesn't import is never looked up in the libraries.
     expect(library.mock.calls.every(([fqn]) => fqn.startsWith("com.example.api."))).toBe(true);
+  });
+
+  it("reads a custom route annotation's declaration from a dependency jar (#15257)", async () => {
+    const annotationSource = `package com.example.annotation;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.core.annotation.AliasFor;
+@RequestMapping
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+    const library = vi.fn(async (fqn: string) => (fqn === "com.example.annotation.OpenApi" ? annotationSource : null));
+    const files = { ...project({}), libraryClass: library };
+    const text = `package com.acme.web;
+import com.example.annotation.OpenApi;
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult") public void fetchSignResult() {}
+    @OpenApi(value = "/other", method = RequestMethod.GET) public void other() {}
+}`;
+    expect(await paths(text, files)).toEqual(["POST /api/open/v2/seal/fetchSignResult", "GET /api/open/v2/other"]);
+    expect(library).toHaveBeenCalledWith("com.example.annotation.OpenApi", expect.any(Number));
   });
 
   it("looks up a load's library classes as one resolution, apart from a load that overlaps it", async () => {

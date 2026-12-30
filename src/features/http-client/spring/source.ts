@@ -47,6 +47,8 @@ export interface Method {
   hasBody: boolean;
   annotations: Annotation[];
   params: Param[];
+  /** Java annotation element default (`String value() default "";`). */
+  defaultValue?: Expr;
   /** Return type as written (Java header type, Kotlin `: Type` or `= Type(...)`), when present. */
   returnType?: string;
   /** Offset of the name. */
@@ -313,6 +315,21 @@ class Reader {
     ];
   }
 
+  /** Java annotation element `default <expr>` at `i`, ending at `;` or the next member. */
+  defaultValue(i: number, to: number): { expr: Expr; end: number } | null {
+    if (!this.is(i, "default") || this.toks[i]?.kind !== "id") return null;
+    const start = i + 1;
+    let j = start;
+    for (; j < to; j++) {
+      const t = this.toks[j]!;
+      if (t.kind === "p" && t.text === ";") break;
+      if (t.kind === "p" && OPEN[t.text]) j = Math.min(this.match[j]!, to - 1);
+      else if (j > start && this.startsMember(j)) break;
+    }
+    const expr = this.toks.slice(start, j);
+    return expr.length ? { expr, end: j } : null;
+  }
+
   /** Splits `[from, to)` at top-level commas (brackets and generics nest). */
   split(from: number, to: number): Tok[][] {
     const parts: Tok[][] = [];
@@ -550,6 +567,8 @@ class Reader {
           }
         }
         let hasBody = false;
+        const defaultValue = this.defaultValue(j, to);
+        if (defaultValue) j = defaultValue.end;
         for (; j < to; j++) {
           if (this.is(j, "{")) {
             hasBody = true;
@@ -574,6 +593,7 @@ class Reader {
           annotations,
           params,
           ...(returnType ? { returnType } : {}),
+          ...(defaultValue ? { defaultValue: defaultValue.expr } : {}),
           nameStart: t.start,
           start: declStart,
           end,

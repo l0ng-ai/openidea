@@ -743,6 +743,66 @@ public class OwnerRestController implements OwnersApi, java.io.Serializable {
   });
 });
 
+describe("custom route annotations composed from @RequestMapping", () => {
+  const OPEN_API = `
+@RequestMapping
+@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+
+    String desc() default "";
+
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+  const CONTROLLER = `
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult")
+    public void fetchSignResult() {}
+}`;
+
+  it("uses the annotation declaration's @AliasFor path and default POST method", () => {
+    const [controller] = springControllers(CONTROLLER + OPEN_API);
+    expect(controller!.endpoints.map((e) => `${e.httpMethod} ${e.paths.join(",")} ${e.methodName}`)).toEqual([
+      "POST /api/open/v2/seal/fetchSignResult fetchSignResult",
+    ]);
+  });
+
+  it("honours explicit path and method arguments over the defaults", () => {
+    const controller = `
+@RestController
+@RequestMapping("/api")
+class Items {
+    @OpenApi(path = "/items/{id}", method = RequestMethod.GET)
+    public void item() {}
+}`;
+    const [ctrl] = springControllers(controller + OPEN_API);
+    expect(ctrl!.endpoints.map((e) => `${e.httpMethod} ${e.paths[0]}`)).toEqual(["GET /api/items/{id}"]);
+  });
+
+  it("ignores annotations that are not composed from @RequestMapping", () => {
+    const [ctrl] = springControllers(`
+public @interface Marker {}
+@RestController
+@RequestMapping("/api")
+class MarkerController {
+    @Marker
+    public void notRouted() {}
+}`);
+    expect(ctrl!.endpoints).toEqual([]);
+  });
+});
+
 describe("generic return types", () => {
   it("marks mappings whose return types have comma-separated type arguments", () => {
     const [controller] = springControllers(`package demo;
