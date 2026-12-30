@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { Settings } from "@/bindings";
+import type { Diagnostic, Settings } from "@/bindings";
 import { javaWithInjections } from "@/editor/core/cm/javaInjections";
 import { JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION, type InspectionOverride } from "@/platform/inspections";
 import { useProject } from "@/platform/project";
 import { completedSyntaxState } from "@/test/syntax";
 import { diagnosticsFor } from "../../diagnostics";
+import { intentionsExtension, quickFixesAt } from "../../intentions";
 import { lspDoc } from "../../lsp";
 import { offsetsToRange } from "../../positions";
 import { ensureLanguageSemantics, languageSemantics } from "../languages";
@@ -133,6 +134,27 @@ describe("Alt+Enter", () => {
     expect(labels(languageSemantics("java")?.intentions?.(view))).toContain(LABEL);
     expect(labels(languageSemantics("java")?.quickFixes?.(view, at - 2, at))).toEqual([LABEL]);
     expect(javaLongLiteralLowercaseLFixes(view, 0, view.state.doc.length)).toHaveLength(2);
+  });
+});
+
+describe("quick fixes of a problem", () => {
+  const problem = (code: string): Diagnostic => ({
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 0 } },
+    severity: "error",
+    message: "",
+    source: "Java",
+    code,
+  });
+
+  it("are offered for this inspection only", async () => {
+    const view = mount(inMethod("int a = 1l¦;"), { extensions: [intentionsExtension()] });
+    const at = view.state.selection.main.head;
+    const titles = async (code: string) =>
+      (await quickFixesAt(view, at - 2, at, problem(code)).catch(() => [])).map((fix) =>
+        "title" in fix ? fix.title : "",
+      );
+    expect(await titles(JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION)).toEqual([LABEL]);
+    expect(await titles("incompatible-types")).toEqual([]);
   });
 });
 

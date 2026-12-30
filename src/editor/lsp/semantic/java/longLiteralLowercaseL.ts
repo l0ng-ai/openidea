@@ -56,9 +56,16 @@ export function lowercaseLongLiterals(
   return out;
 }
 
-/** The fix for each `long` literal with a lowercase suffix that touches `from..to`. */
-export function javaLongLiteralLowercaseLFixes(view: EditorView, from: number, to: number): ContributedIntention[] {
+/** The fix for each `long` literal with a lowercase suffix that touches `from..to`, unless `problem` is another one. */
+export function javaLongLiteralLowercaseLFixes(
+  view: EditorView,
+  from: number,
+  to: number,
+  problem?: Diagnostic,
+): ContributedIntention[] {
   const { state } = view;
+  // A type error covers the same literal, and Apply Quick Fix runs the first fix it gets.
+  if (problem && problem.code !== JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION) return [];
   if (state.readOnly || docOf(view)?.readOnly || !isOn()) return [];
   return lowercaseLongLiterals(state, syntaxTree(state), from, to).map((literal) => ({
     id: INTENTION_ID,

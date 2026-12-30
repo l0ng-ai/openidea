@@ -155,10 +155,10 @@ const javaSemantics: LanguageSemantics = {
     ...javaDefaultNotLastCaseInSwitchIntentions(view),
     ...javaMissortedModifiersIntentions(view),
   ],
-  quickFixes: (view, from, to) => [
+  quickFixes: (view, from, to, problem) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
-    ...javaLongLiteralLowercaseLFixes(view, from, to),
+    ...javaLongLiteralLowercaseLFixes(view, from, to, problem),
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
     // Before the split of the same declaration: Apply Quick Fix on the brackets takes the first.
     ...javaCStyleArrayDeclarationFixes(view, from, to),
