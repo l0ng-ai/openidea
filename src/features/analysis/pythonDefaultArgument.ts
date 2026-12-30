@@ -293,10 +293,11 @@ function guardChange(
   name: string,
   defaultValue: string,
   state: EditorState,
+  bodyHasError: boolean,
 ): DefaultArgumentChange | null {
   const doc = state.doc;
   const br = state.lineBreak;
-  if (hasError(body)) return null;
+  if (bodyHasError) return null;
   const colon = bodyColon(body);
   if (!colon) return null;
   const entries = bodyEntries(body);
@@ -386,13 +387,17 @@ interface ParameterDefault {
   defaultNode: SyntaxNode;
 }
 
-/** The default value of one comma-separated parameter segment, or null when the segment is unusable. */
-function parameterDefault(segment: readonly SyntaxNode[], doc: Text): ParameterDefault | null {
+/** The mutable default value of one comma-separated parameter segment, or null when the segment is unusable. */
+function parameterDefault(
+  segment: readonly SyntaxNode[],
+  doc: Text,
+  shadowed: ReadonlySet<string>,
+): ParameterDefault | null {
   if (!segment.length) return null;
   let assignAt = -1;
   for (let i = 0; i < segment.length; i++) {
     const child = segment[i]!;
-    if (child.name === "Comment" || hasError(child) || hasComment(child)) return null;
+    if (child.name === "Comment") return null;
     if (child.name === "*" || child.name === "**" || child.name === "/") return null;
     if (child.name === "AssignOp") {
       if (assignAt >= 0 || doc.sliceString(child.from, child.to) !== "=") return null;
@@ -418,6 +423,8 @@ function parameterDefault(segment: readonly SyntaxNode[], doc: Text): ParameterD
   const after = segment.slice(assignAt + 1);
   if (after.length !== 1) return null;
   const defaultNode = after[0]!;
+  if (!isMutableDefault(defaultNode, doc, shadowed)) return null;
+  for (const child of segment) if (hasError(child) || hasComment(child)) return null;
   return {
     name: doc.sliceString(nameNode.from, nameNode.to),
     nameFrom: nameNode.from,
@@ -427,13 +434,13 @@ function parameterDefault(segment: readonly SyntaxNode[], doc: Text): ParameterD
   };
 }
 
-function parameterDefaults(fn: SyntaxNode, doc: Text): ParameterDefault[] {
+function parameterDefaults(fn: SyntaxNode, doc: Text, shadowed: ReadonlySet<string>): ParameterDefault[] {
   const paramList = fn.getChild("ParamList");
   if (!paramList) return [];
   const out: ParameterDefault[] = [];
   let segment: SyntaxNode[] = [];
   const flush = () => {
-    const param = parameterDefault(segment, doc);
+    const param = parameterDefault(segment, doc, shadowed);
     if (param) out.push(param);
     segment = [];
   };
@@ -487,12 +494,15 @@ export function defaultArgumentFindings(state: EditorState, tree?: Tree): Defaul
   const out: DefaultArgumentFinding[] = [];
   for (const node of nodesNamed(tree, "FunctionDefinition")) {
     const body = node.getChild("Body");
-    for (const param of parameterDefaults(node, doc)) {
-      if (!isMutableDefault(param.defaultNode, doc, shadowed)) continue;
-      const bodyFix =
-        body && movesIntoBody(node, param.defaultNode, state, tree)
-          ? guardChange(node, body, param.name, param.defaultValue, state)
-          : null;
+    let bodyHasError: boolean | undefined;
+    for (const param of parameterDefaults(node, doc, shadowed)) {
+      let bodyFix: DefaultArgumentChange | null = null;
+      if (body) {
+        if (bodyHasError === undefined) bodyHasError = hasError(body);
+        if (!bodyHasError && movesIntoBody(node, param.defaultNode, state, tree)) {
+          bodyFix = guardChange(node, body, param.name, param.defaultValue, state, bodyHasError);
+        }
+      }
       const changes: DefaultArgumentChange[] | null = bodyFix
         ? [{ from: param.nameFrom, to: param.defaultNode.to, insert: `${param.name}=None` }, bodyFix]
         : null;

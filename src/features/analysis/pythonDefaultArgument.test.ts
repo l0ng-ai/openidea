@@ -2,13 +2,14 @@ import { indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { PYTHON_DEFAULT_ARGUMENT_INSPECTION as ID, PYTHON_DEFAULT_ARGUMENT_PRODUCER } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { completedSyntaxState } from "@/test/syntax";
+import { completedSyntaxState, completedSyntaxTree } from "@/test/syntax";
 import {
   defaultArgumentFindings,
   pythonDefaultArgumentExtension,
@@ -290,6 +291,31 @@ describe("default argument", () => {
     expect(applyChanges(source, findings[1]!.changes!)).toBe(
       "def f(a={}, b=None):\n    if b is None:\n        b = []\n    return a, b\n",
     );
+  });
+
+  it("does not walk parameter subtrees that are not mutable defaults", () => {
+    const state = stateOf("def f(a=1, b=None):\n    pass\n");
+    const tree = completedSyntaxTree(state);
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(defaultArgumentFindings(state, tree)).toEqual([]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
+  });
+
+  it("walks a function body once for several mutable parameters", () => {
+    const state = stateOf("def f(a=[], b={}):\n    return a, b\n");
+    const tree = completedSyntaxTree(state);
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(defaultArgumentFindings(state, tree).map((finding) => finding.name)).toEqual(["a", "b"]);
+      const bodyWalks = iterate.mock.contexts.filter((cursor) => (cursor as TreeCursor).name === "Body");
+      expect(bodyWalks).toHaveLength(1);
+    } finally {
+      iterate.mockRestore();
+    }
   });
 });
 
