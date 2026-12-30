@@ -35,8 +35,16 @@ export interface RecursiveAliasFinding {
 /** The name an anchor or alias node names, without the `&` or `*`. */
 function nodeName(node: SyntaxNode, doc: Text): string {
   const text = doc.sliceString(node.from, node.to);
-  // An alias used as a mapping key (`{*a: 1}`) has the `:` folded into its node.
-  return (node.name === "Alias" ? text.replace(/:$/, "") : text).slice(1);
+  // In `{*a: 1}` the parser folds the separator into the key and reports a missing colon.
+  // Otherwise a trailing colon belongs to the name, as in `&a: [*a:]`.
+  if (
+    node.name === "Alias" &&
+    text.endsWith(":") &&
+    node.parent?.name === "Key" &&
+    node.parent.nextSibling?.type.isError
+  )
+    return text.slice(1, -1);
+  return text.slice(1);
 }
 
 /** The value an anchor marks: the child after the anchor in its enclosing `Anchored` node. */
