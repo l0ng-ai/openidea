@@ -391,7 +391,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { kind: "separator" },
       {
         label: "Jump to Source",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
@@ -421,7 +421,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
         ? [
             {
               label: "Jump to Source",
-              icon: "autoscroll-to-source",
+              icon: "edit-source",
               shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
@@ -453,7 +453,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Show Log", icon: "file-log", run: () => showDetail("log") },
       {
         label: "Open Log in Editor",
-        icon: "external-link",
+        icon: "edit-source",
         run: () => openContainerLogInEditor(conn, n.container),
       },
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },

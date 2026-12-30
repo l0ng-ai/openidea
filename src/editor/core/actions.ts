@@ -10,6 +10,8 @@ import {
   cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineStart,
+  cursorPageDown,
+  cursorPageUp,
   indentSelection,
   moveLineDown,
   moveLineUp,
@@ -20,6 +22,8 @@ import {
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
+  selectPageDown,
+  selectPageUp,
 } from "@codemirror/commands";
 import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
@@ -194,7 +198,7 @@ import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
 import { showContextMenu } from "@/ui";
-import { openNavBarPopup } from "./view/NavBarPopup";
+import { openNavBarPopup } from "./view/navBarState";
 import {
   cachedStructureQueries,
   completeStatementStructural,
@@ -1599,6 +1603,35 @@ export function registerEditorActions(): () => void {
     ),
     caret("editor.scrollToTop", "Scroll to Top", (v) => scrollToTop(v), { category: "Editor Actions" }),
     caret("editor.scrollToBottom", "Scroll to Bottom", (v) => scrollToBottom(v), { category: "Editor Actions" }),
+    // As Page Up / Down do: by a page of the completion popup when it is open.
+    caret(
+      "editor.pageUp",
+      "Page Up",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(false, "page")
+          : isStickySelection(v.state)
+            ? selectPageUp
+            : cursorPageUp)(v),
+      { category: "Editor Actions" },
+    ),
+    caret(
+      "editor.pageDown",
+      "Page Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true, "page")
+          : isStickySelection(v.state)
+            ? selectPageDown
+            : cursorPageDown)(v),
+      { category: "Editor Actions" },
+    ),
+    caret("editor.pageUpWithSelection", "Page Up with Selection", (v) => selectPageUp(v), {
+      category: "Editor Actions",
+    }),
+    caret("editor.pageDownWithSelection", "Page Down with Selection", (v) => selectPageDown(v), {
+      category: "Editor Actions",
+    }),
     caret("editor.moveToPageTop", "Move Caret to Page Top", (v) => cursorPageTop(v), { category: "Editor Actions" }),
     caret("editor.moveToPageBottom", "Move Caret to Page Bottom", (v) => cursorPageBottom(v), {
       category: "Editor Actions",
@@ -2465,7 +2498,6 @@ export function registerEditorActions(): () => void {
       id: "editor.copyPathReference",
       title: "Copy Path/Reference…",
       category: "Edit",
-      icon: "copy",
       when: "textEditorActive",
       keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: ({ arg }) => withView((view, slot) => copyPathReferencePopup(view, slot, arg))(),
@@ -2502,6 +2534,7 @@ export function registerEditorActions(): () => void {
     {
       id: "file.save",
       title: "Save All",
+      icon: "save",
       category: "File",
       keywords: ["save"],
       // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.

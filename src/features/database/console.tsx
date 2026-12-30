@@ -22,7 +22,7 @@ import { PLSQL, PostgreSQL } from "@codemirror/lang-sql";
 import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
+import { sqlBackslashEscapes, sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
 import {
   call,
   commands,
@@ -1099,6 +1099,9 @@ function dialectColours(path: string): Extension {
   };
   const initial = dialect();
   return [
+    sqlBackslashEscapes.of(() =>
+      ["mysql", "clickhouse", "snowflake"].includes(configuredSqlFileDialect(path) ?? editorDriverOf(path)),
+    ),
     slot.of(colours(initial)),
     ViewPlugin.define((view) => {
       let shown = initial;

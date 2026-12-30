@@ -76,6 +76,7 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 export const HEAVY_LIMIT = 8_000_000;
 
 export { sqlEditorLanguage } from "./sqlEditorLanguage";
+export { sqlBackslashEscapes } from "./core/cm/stringClipboard";
 
 export interface EditorDocContext {
   doc: number;

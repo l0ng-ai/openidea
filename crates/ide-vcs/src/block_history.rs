@@ -125,7 +125,7 @@ fn log_args<'a>(options: &[&'a str], ranges: &'a [String], commit: &'a str) -> V
     args.push("-M");
     args.extend_from_slice(options);
     args.extend(ranges.iter().map(String::as_str));
-    args.push(commit);
+    args.extend([commit, "--"]);
     args
 }
 

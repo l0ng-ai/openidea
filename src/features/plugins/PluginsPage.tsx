@@ -55,6 +55,8 @@ import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
 import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
+import { resolveReportTarget } from "./reportIssue";
+import { openPluginIssueReport } from "./reportIssueStore";
 import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
 import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginText";
@@ -951,6 +953,8 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const update = useMarketUpdate(plugin);
   const download = useDownload(plugin.id);
   const homepage = useHomepage(plugin);
+  const market = usePlugins((s) => s.market);
+  const reportTarget = useMemo(() => resolveReportTarget(plugin, market), [plugin, market]);
   const listed = usePlugins((s) => plugin.source === "installed" && !!s.market?.some((m) => m.id === plugin.id));
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -991,7 +995,24 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
     <>
       {plugin.error && (
         <div className={styles.error} role="alert">
-          {plugin.error}
+          <div className={styles.errorText}>{plugin.error}</div>
+          {reportTarget && plugin.lastFailure?.reportable && (
+            <div className={styles.errorActions}>
+              <Button
+                size="small"
+                onClick={() =>
+                  openPluginIssueReport({
+                    pluginId: plugin.id,
+                    pluginName: plugin.name,
+                    failure: plugin.lastFailure!,
+                    target: reportTarget,
+                  })
+                }
+              >
+                <T>Report to Author…</T>
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {!!plugin.screenshots && (

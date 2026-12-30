@@ -69,13 +69,61 @@ interface WrappedLink {
 
 interface WrappedLine {
   first: number;
-  rows: { row: number; line: IBufferLine; offset: number; length: number }[];
+  /** `offset`: where the row's text starts in `text`; `skip`: characters before it left out of `text`. */
+  rows: { row: number; line: IBufferLine; offset: number; skip: number; length: number }[];
   text: string;
+}
+
+const URL_START_RE = /^https?:\/\//;
+const URL_ROW_RE = /^( *)([\w\-.~:/?#[\]@!$&'()*+,;=%]+)$/;
+
+interface UrlRow {
+  row: number;
+  line: IBufferLine;
+  indent: number;
+  part: string;
+  full: boolean;
+}
+
+/** The part of a URL that buffer row `row` consists of, and whether it fills the row up to its margin. */
+function urlRow(buf: IBuffer, row: number): UrlRow | null {
+  const line = buf.getLine(row);
+  if (!line || line.isWrapped || buf.getLine(row + 1)?.isWrapped) return null;
+  const match = URL_ROW_RE.exec(line.translateToString(true));
+  if (!match) return null;
+  const [, { length: indent }, part] = match as unknown as [string, string, string];
+  // The margin on the right is as wide as the one on the left.
+  return { row, line, indent, part, full: indent * 2 + part.length >= line.length };
+}
+
+/**
+ * The URL holding buffer row `y` when the program broke it into rows itself, as terminal UIs do with a
+ * long sign-in link: rows of nothing but the URL, all but the last one filled.
+ */
+function brokenUrl(buf: IBuffer, y: number): WrappedLine | null {
+  let start = urlRow(buf, y);
+  for (let i = 0; start && !URL_START_RE.test(start.part); i++) {
+    const above = i < MAX_WRAPPED_ROWS ? urlRow(buf, start.row - 1) : null;
+    start = above?.full && above.indent === start.indent ? above : null;
+  }
+  if (!start) return null;
+  const rows: WrappedLine["rows"] = [];
+  let text = "";
+  for (let next: UrlRow | null = start; next && rows.length < MAX_WRAPPED_ROWS;) {
+    const { row, line, indent, part, full }: UrlRow = next;
+    rows.push({ row, line, offset: text.length, skip: indent, length: part.length });
+    text += part;
+    next = full ? urlRow(buf, row + 1) : null;
+    if (next && (next.indent !== indent || URL_START_RE.test(next.part))) next = null;
+  }
+  return rows.length > 1 ? { first: start.row, rows, text } : null;
 }
 
 /** The soft-wrapped line holding buffer row `y`: its rows joined, as the program printed them. */
 function wrappedLine(buf: IBuffer, y: number): WrappedLine | null {
   if (!buf.getLine(y)) return null;
+  const url = brokenUrl(buf, y);
+  if (url) return url;
   let first = y;
   while (first > 0 && y - first < MAX_WRAPPED_ROWS && buf.getLine(first)?.isWrapped) first--;
   const rows: WrappedLine["rows"] = [];
@@ -85,7 +133,7 @@ function wrappedLine(buf: IBuffer, y: number): WrappedLine | null {
     if (!line || (row > first && !line.isWrapped)) break;
     // A row that continues on the next keeps its trailing cells: they are part of the text.
     const part = line.translateToString(!buf.getLine(row + 1)?.isWrapped);
-    rows.push({ row, line, offset: text.length, length: part.length });
+    rows.push({ row, line, offset: text.length, skip: 0, length: part.length });
     text += part;
   }
   return { first, rows, text };
@@ -95,11 +143,11 @@ function linksOf(wrapped: WrappedLine, links: readonly TerminalLink[]): WrappedL
   return links
     .map((link) => ({
       link,
-      segments: wrapped.rows.flatMap(({ row, line, offset, length }): LinkSegment[] => {
+      segments: wrapped.rows.flatMap(({ row, line, offset, skip, length }): LinkSegment[] => {
         const from = Math.max(link.start, offset);
         const to = Math.min(link.end, offset + length);
         if (from >= to) return [];
-        const cells = linkCells(line, { start: from - offset, end: to - offset });
+        const cells = linkCells(line, { start: from - offset + skip, end: to - offset + skip });
         return cells.end > cells.start ? [{ row, ...cells }] : [];
       }),
     }))

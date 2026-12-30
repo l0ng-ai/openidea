@@ -52,6 +52,20 @@ describe("stringText (#4747)", () => {
     expect(stringText('"caf\\u00e9 \\x41 \\u{1F600}"')).toBe("café A 😀");
   });
 
+  it("resolves the bell, escape and eight-digit Unicode escapes of Delve, debugpy, LLDB and rdbg", () => {
+    // The flag of England ends in tag characters, which Delve and debugpy escape.
+    const tags = "\\U000e0067\\U000e0062\\U000e0065\\U000e006e\\U000e0067\\U000e007f";
+    const flag = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+    expect(stringText(`"\\a\u{1f3f4}${tags}"`)).toBe(`\x07${flag}`);
+    expect(stringText(`'\u{1f3f4}${tags}'`)).toBe(flag);
+    expect(stringText('"\\e[31mred\\e[0m"')).toBe("\x1b[31mred\x1b[0m");
+    expect(stringText('"C:\\\\apps\\\\etc\\\\U0001F600"')).toBe("C:\\apps\\etc\\U0001F600");
+  });
+
+  it("keeps an escape past the last code point as it is written", () => {
+    for (const text of ["\\U00110000", "\\u{110000}", "\\U0001"]) expect(stringText(`"${text}"`)).toBe(text);
+  });
+
   it("leaves anything that isn't one quoted literal alone", () => {
     for (const value of ["42", "[]string len: 2", '"a" + "b', "Foo@12"]) expect(stringText(value)).toBe(value);
   });

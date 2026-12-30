@@ -1241,7 +1241,6 @@ export function ProjectView() {
       const jump: MenuItem = {
         id: "jumpToSource",
         label: "Jump to Source",
-        icon: "edit",
         shortcut: shortcutLabel("project.open", "F4"),
         run: () => void openFile(menuPath),
       };

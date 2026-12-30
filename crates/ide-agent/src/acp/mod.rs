@@ -255,7 +255,12 @@ impl Negotiated {
     }
 
     /// First authentication method the agent can run over ACP (`type` absent or `"agent"`).
+    /// None for CodeBuddy: its methods are account sites only the user can choose from, the first
+    /// one (`iOA`) for Tencent's own staff.
     pub fn agent_auth_method(&self) -> Option<&str> {
+        if self.auth_methods.iter().any(|m| m.get("id").and_then(Value::as_str) == Some("iOA")) {
+            return None;
+        }
         self.auth_methods.iter().find_map(|m| {
             let kind = m.get("type").and_then(Value::as_str).unwrap_or("agent");
             (kind == "agent" && m.pointer("/_meta/terminal-auth").is_none())

@@ -447,6 +447,10 @@ export function activate(): () => void {
       scheduleRecheck();
     }),
     onIdeEvent("projectRootsChanged", scheduleRecheck),
+    // The Java server may just have downloaded an artifact that is published without a POM.
+    onIdeEvent("lspRefresh", (e) => {
+      if (e.kind === "javaClasspath" && useBuild.getState().model?.maven?.missingPoms?.length) scheduleRecheck();
+    }),
     // Launch settings affect the model's commands and file exclusions affect Maven discovery.
     onIdeEvent("settingsChanged", (e) => {
       if (e.key === "languages.java.maven.autoDiscover") {

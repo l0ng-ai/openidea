@@ -105,6 +105,16 @@ export const DB_TOOL_WINDOW = "database";
 const BINDINGS_KEY = "openidea.database.consoles";
 const CONSOLE_SCHEMAS_KEY = "openidea.database.consoleSchemas";
 const VIEW_OPTIONS_KEY = "openidea.database.viewOptions";
+/** The Database tree's view options (IntelliJ's View Options) with their defaults. */
+const VIEW_OPTIONS = {
+  groupByPrefix: false,
+  separateProceduresAndFunctions: false,
+  naturalOrder: true,
+  showTableComments: true,
+  showTableSizes: false,
+};
+export type DbViewOption = keyof typeof VIEW_OPTIONS;
+type ViewOptions = Record<DbViewOption, boolean>;
 const MAX_TABS = 12;
 const RESULT_DELIVERY_TIMEOUT_MS = 15_000;
 /**
@@ -334,7 +344,7 @@ export interface ConsoleExecution {
 
 export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
 
-interface DatabaseState {
+interface DatabaseState extends ViewOptions {
   sources: DataSource[];
   folders: DbSourceFolder[];
   loaded: boolean;
@@ -368,9 +378,6 @@ interface DatabaseState {
   ddlFiles: Record<string, { id: string; schema: string; table: string; catalog?: string }>;
   /** Console path → its active schema (unqualified names resolve there; see `consoleSchema`). */
   consoleSchemas: Record<string, string>;
-  separateProceduresAndFunctions: boolean;
-  showTableComments: boolean;
-  showTableSizes: boolean;
   completion: Record<string, DbCompletion>;
   results: ResultTab[];
   /** Results shown in the editor under their statements (In-Editor Results), oldest first. */
@@ -393,6 +400,8 @@ interface DatabaseState {
   selectedNodes: DbNode[];
   /** The toolbar's New popup is open. */
   newMenuOpen: boolean;
+  /** The toolbar's View Options popup is open. */
+  viewMenuOpen: boolean;
   workspaceSettingsRequest: string | null;
   /** Expanded nodes of the Database tree. */
   treeExpanded: Set<string>;
@@ -438,20 +447,22 @@ function consoleTargetFromPath(path: string, sources: readonly DataSource[]): st
   return database ? `${source.id}:${database}` : source.id;
 }
 
-function readViewOptions(): Pick<
-  DatabaseState,
-  "separateProceduresAndFunctions" | "showTableComments" | "showTableSizes"
-> {
+/** The view options in `value`; one it lacks, as in a value an older version stored, has its default. */
+function viewOptionsFrom(value: Partial<Record<DbViewOption, unknown>>): ViewOptions {
+  const options: ViewOptions = { ...VIEW_OPTIONS };
+  for (const option of Object.keys(VIEW_OPTIONS) as DbViewOption[]) {
+    const stored = value[option];
+    if (typeof stored === "boolean") options[option] = stored;
+  }
+  return options;
+}
+
+function readViewOptions(): ViewOptions {
   try {
     const raw = localStorage.getItem(VIEW_OPTIONS_KEY);
-    const value = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    return {
-      separateProceduresAndFunctions: value.separateProceduresAndFunctions === true,
-      showTableComments: value.showTableComments !== false,
-      showTableSizes: value.showTableSizes === true,
-    };
+    return viewOptionsFrom(raw ? (JSON.parse(raw) as Partial<Record<DbViewOption, unknown>>) : {});
   } catch {
-    return { separateProceduresAndFunctions: false, showTableComments: true, showTableSizes: false };
+    return viewOptionsFrom({});
   }
 }
 
@@ -490,6 +501,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   selectedNode: null,
   selectedNodes: [],
   newMenuOpen: false,
+  viewMenuOpen: false,
   workspaceSettingsRequest: null,
   treeExpanded: new Set(),
   treeReveal: null,
@@ -525,30 +537,15 @@ useDatabase.subscribe((state, previous) => {
   }
 });
 
-export function toggleSeparateProceduresAndFunctions() {
-  const separateProceduresAndFunctions = !useDatabase.getState().separateProceduresAndFunctions;
-  useDatabase.setState({ separateProceduresAndFunctions });
-  saveViewOptions();
+export function toggleViewOption(option: DbViewOption) {
+  setViewOptions({ [option]: !useDatabase.getState()[option] });
 }
 
-export function toggleShowTableComments() {
-  const showTableComments = !useDatabase.getState().showTableComments;
-  useDatabase.setState({ showTableComments });
-  saveViewOptions();
-}
-
-export function toggleShowTableSizes() {
-  useDatabase.setState((state) => ({ showTableSizes: !state.showTableSizes }));
-  saveViewOptions();
-}
-
-function saveViewOptions() {
-  const { separateProceduresAndFunctions, showTableComments, showTableSizes } = useDatabase.getState();
+function setViewOptions(options: Partial<ViewOptions>) {
+  useDatabase.setState(options);
   try {
-    localStorage.setItem(
-      VIEW_OPTIONS_KEY,
-      JSON.stringify({ separateProceduresAndFunctions, showTableComments, showTableSizes }),
-    );
+    // Another window can have changed other options since this one read them.
+    localStorage.setItem(VIEW_OPTIONS_KEY, JSON.stringify({ ...readViewOptions(), ...options }));
   } catch {
     // Per-viewer convenience only.
   }

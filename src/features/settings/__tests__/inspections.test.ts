@@ -158,6 +158,7 @@ describe("inspections tree", () => {
       "Proofreading",
       "Properties files",
       "Python",
+      "RegExp",
       "SQL",
       "Thymeleaf",
       "TypeScript",
@@ -223,6 +224,9 @@ describe("inspections tree", () => {
       "builtin:js-operator-assignment",
       "builtin:js-arrow-function-braces",
       "builtin:js-string-concatenation-template",
+    ]);
+    expect(find(tree, "group:RegExp")!.children.map((n) => n.id)).toEqual([
+      "builtin:regexp-duplicate-alternation-branch",
     ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
       "builtin:html-required-alt-attribute",
