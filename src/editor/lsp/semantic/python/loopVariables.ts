@@ -57,6 +57,18 @@ function isLabel(node: SyntaxNode): boolean {
   return parent === "ImportStatement";
 }
 
+/** Whether evaluating the expression `node` reads `name` from outside it. */
+export function readsName(state: EditorState, node: SyntaxNode, name: string): boolean {
+  const reads: SyntaxNode[] = [];
+  const owners: SyntaxNode[] = [];
+  node.cursor().iterate((ref) => {
+    if (ref.name !== "VariableName" || state.sliceDoc(ref.from, ref.to) !== name) return;
+    if (isBinding(state, ref.node)) owners.push(scopeAround(ref.node));
+    else if (!isLabel(ref.node)) reads.push(scopeAround(ref.node));
+  });
+  return reads.some((scope) => !owners.some((owner) => within(scope, owner)));
+}
+
 /** Whether code after `from` always gives the variable a new value on the way to `read`. */
 function isRebound(read: SyntaxNode, from: number, bindings: SyntaxNode[], scope: SyntaxNode): boolean {
   const binds = (node: SyntaxNode) => bindings.some((b) => b.parent!.name !== "NamedExpression" && within(b, node));
@@ -107,7 +119,9 @@ export function loopVariablesClash(
     const node = ref.node;
     if (within(node, comprehension) && within(scopeAround(node), comprehension)) return;
     const binding = isBinding(state, node);
-    if (node.parent!.name === "ScopeStatement") declared = true;
+    // A `nonlocal` name is never the module's.
+    if (node.parent!.name === "ScopeStatement" && (scope.name !== "Script" || node.parent!.getChild("global")))
+      declared = true;
     if (binding) bindings.push(node);
     if (binding ? node.parent!.name === "UpdateStatement" : !isLabel(node)) reads.push(node);
   });

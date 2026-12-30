@@ -35,6 +35,7 @@ import {
   registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
+  toolWindowService,
   onBuildCompleted,
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
@@ -602,12 +603,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
-      label: configLabel(s.config, useRun.getState().configs),
-      verbatim: true,
-      icon: "run",
-      run: () => void stopSession(s.id),
-    })),
+    ...runningItems((id) => void stopSession(id)),
     ...menuGroupItems("stopProcess", { paths: [] }),
     // The build running in the Build window (Build Project, a CMake build configuration).
     ...(ctx["build.running"] && getAction("build.stop")
@@ -640,6 +636,35 @@ function stopAction(arg?: unknown) {
     { kind: "separator" },
     { label: "Stop All", icon: "stop", danger: true, run: () => items.forEach((i) => i.run()) },
   ]);
+}
+
+/** Live runs not already listed through their debugger, by the name their tab shows. */
+function runningItems(run: (sessionId: string) => void): MenuItem[] {
+  const { configs } = useRun.getState();
+  return withoutAttachedDebug(runningSessions(), useDebugRunSessions.getState().serviceSessions).map((s) => ({
+    label: configLabel(s.config, configs),
+    verbatim: true,
+    icon: "run",
+    run: () => run(s.id),
+  }));
+}
+
+/** IDEA's Show Running List: the live Run and Debug sessions; a chosen one comes to the front. */
+function showRunningList() {
+  const items = [
+    ...runningItems((id) => {
+      if (!useRun.getState().sessions.some((s) => s.id === id)) return;
+      useRun.setState({ activeSession: id });
+      toolWindowService().show("run", true);
+    }),
+    ...useDebugRunSessions.getState().sessions.map((s): MenuItem => ({
+      label: s.config ? configLabel(s.config, useRun.getState().configs) : s.name,
+      verbatim: true,
+      icon: "debug",
+      run: () => s.show(),
+    })),
+  ];
+  if (items.length) showContextMenu(stopMenuAt(false), [{ kind: "header", label: "Running" }, ...items]);
 }
 
 /** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
@@ -985,6 +1010,14 @@ export function activate(): () => void {
         icon: "stop",
         when: "projectOpen",
         run: ({ arg }) => stopAction(arg),
+      },
+      {
+        id: "run.showRunningList",
+        title: "Show Running List",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => runningSessions().length > 0 || useDebugRunSessions.getState().sessions.length > 0,
+        run: showRunningList,
       },
       {
         id: "run.stopProcess",

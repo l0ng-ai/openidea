@@ -148,6 +148,8 @@ Text such as `##Title`, which Markdown does not show as a heading, gets a warnin
 
 So does a code span with an unescaped `|` in a table, such as `` `a|b` ``: Markdown starts a new cell at the `|` even there, and in the header this keeps the table from showing. This is the **Unescaped pipe in code span** inspection, and `⌥↵` / `Alt+Enter` › **Escape '|'** writes `\|` instead.
 
+So does a link or an image whose address is a file path with spaces, such as `[Notes](some file.md)`, which Markdown shows as text (**Links should not contain spaces**); **Replace spaces with %20** makes it a link.
+
 In a shell script, **Generate…** offers **For Loop**, **While Loop** and **Until Loop**. The loop goes on the blank line at the caret, or below the command there. In a script that starts with `#!/bin/sh`, **For Loop** writes `for i in "$@"`, as `for ((…))` does not work in every `sh`. `Tab` moves from the loop variable, the limits or the condition to the body.
 
 ## Semantic highlighting

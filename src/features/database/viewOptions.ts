@@ -1,6 +1,25 @@
 /** What the tree's view options list: the folders and groups a database can have, and its levels. */
-import type { DbDriver, DbTableKind } from "@/platform/ipc";
-import { OTHER_FOLDERS, type DbNode, type Folder, type Group, type NamespaceNode } from "./nodes";
+import type { DbDriver, DbServerObjectKind, DbTableKind } from "@/platform/ipc";
+import { OTHER_FOLDERS, type DbNode, type Folder, type Group, type NamespaceNode, type ObjectScope } from "./nodes";
+
+/** The kinds of objects that belong to no schema: the label of their folder, and the icon of each. */
+export const SERVER_OBJECT_KINDS: Record<DbServerObjectKind, { label: string; icon: string }> = {
+  accessMethod: { label: "access methods", icon: "db-index" },
+  cast: { label: "casts", icon: "db-routine" },
+  collation: { label: "collations", icon: "db-sort" },
+  eventTrigger: { label: "event triggers", icon: "db-trigger" },
+  extension: { label: "extensions", icon: "plugin" },
+  foreignDataWrapper: { label: "foreign data wrappers", icon: "plugin" },
+  foreignServer: { label: "foreign servers", icon: "db-database" },
+  language: { label: "languages", icon: "db-routine" },
+  linkedServer: { label: "linked servers", icon: "db-database" },
+  login: { label: "logins", icon: "review-default-avatar" },
+  publication: { label: "publications", icon: "db-table" },
+  role: { label: "roles", icon: "review-default-avatar" },
+  serverRole: { label: "server roles", icon: "review-default-avatar" },
+  tablespace: { label: "tablespaces", icon: "db-folder" },
+  user: { label: "users", icon: "review-default-avatar" },
+};
 
 const ROUTINES: readonly Folder[] = ["routines", "procedures", "functions"];
 
@@ -45,6 +64,30 @@ export const canHaveFolder = (driver: DbDriver, folder: Folder): boolean =>
 /** Whether a table or view of `driver` can have members in `group`. */
 export const canHaveGroup = (driver: DbDriver, kind: DbTableKind, group: Group): boolean =>
   !!POSSIBLE[driver][kind]?.includes(group);
+
+/** The kinds of objects without a schema that `sql::server_objects` in `ide-db` reads per driver, in its order. */
+const SERVER_OBJECTS: Partial<Record<DbDriver, Partial<Record<ObjectScope, readonly DbServerObjectKind[]>>>> = {
+  postgres: {
+    server: ["role", "tablespace"],
+    database: [
+      "accessMethod",
+      "cast",
+      "extension",
+      "foreignDataWrapper",
+      "foreignServer",
+      "language",
+      "eventTrigger",
+      "publication",
+    ],
+  },
+  mysql: { server: ["user", "collation"] },
+  sqlServer: { server: ["login", "serverRole", "linkedServer"], database: ["user", "role"] },
+  oracle: { server: ["user", "role", "tablespace"] },
+};
+export const serverObjectKinds = (driver: DbDriver, scope: ObjectScope): readonly DbServerObjectKind[] =>
+  SERVER_OBJECTS[driver]?.[scope] ?? [];
+export const objectScopes = (driver: DbDriver): readonly ObjectScope[] =>
+  (["database", "server"] as const).filter((scope) => serverObjectKinds(driver, scope).length);
 
 /**
  * Whether the members of `group` are listed right under their table while *Object Elements* is off.

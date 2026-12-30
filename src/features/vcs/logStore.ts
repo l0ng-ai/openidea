@@ -137,6 +137,8 @@ export interface LogTab {
   kind: "history" | "folders" | "branch" | "log" | "external" | "update";
   /** What it shows (the file path, the folders' names or the branch); opening the same again selects the tab. */
   target: string;
+  /** The commit a "history" tab ends at (History Up to Here), while its Branch filter is that commit. */
+  revision?: string;
   repo?: string | null;
   repositories?: string[];
   /**
@@ -339,12 +341,12 @@ export function setLogBranches(branches: readonly string[]) {
   rememberRecentFilters(s.filters);
   const repo = s.shownLog === "log" ? currentRepoRoot() : null;
   useGitLog.setState({
-    filters: {
+    ...filterPatch(s, {
       ...s.filters,
       branches: branches.filter((b) => !b.includes("..")),
       branchTargets: undefined,
       range: ranges.length ? ranges.join("\n") : null,
-    },
+    }),
     ...(repo ? { branchScope: repo } : {}),
   });
   if (repo) rememberLogBranches(repo, branches);
@@ -588,9 +590,11 @@ function historyTab(tab: LogTab, filters: LogFilters): LogTab {
     const target = names.map(baseName).join(", ");
     return shown.length && target === tab.target ? tab : { ...tab, kind: shown.length ? "folders" : "log", target };
   }
-  return tab.kind !== "history" || filters.path || filters.paths?.length
-    ? tab
-    : { ...tab, kind: "log", target: baseName(tab.repo ?? tab.target) };
+  if (tab.kind !== "history") return tab;
+  if (!filters.path && !filters.paths?.length)
+    return { ...tab, kind: "log", target: baseName(tab.repo ?? tab.target), revision: undefined };
+  const upTo = filters.branches.length === 1 && !filters.range && !filters.repoRanges && filters.branches[0];
+  return !tab.revision || upTo === tab.revision ? tab : { ...tab, revision: undefined };
 }
 
 /** New filters for the shown log, with its tab following them. */
@@ -619,7 +623,8 @@ function historyRepo(target: string): string | null {
 
 /**
  * Opens (or selects) a log tab of its own, leaving the main Log and its filters as
- * they are: Show History for a file, Show Git Log for a branch.
+ * they are: Show History for a file, Show Git Log for a branch. With `revision` a file's
+ * history starts at that commit instead of covering every branch.
  */
 export function openLogTab(
   kind: LogTab["kind"],
@@ -627,6 +632,7 @@ export function openLogTab(
   location: LogTab["location"] = "toolWindow",
   repositories?: string[],
   initialFilters?: Partial<LogFilters>,
+  revision?: string,
 ): string {
   const active = useGitLog.getState().logTabs.find((t) => t.id === useGitLog.getState().shownLog);
   repositories ??=
@@ -670,7 +676,7 @@ export function openLogTab(
         (t) =>
           t.kind === kind &&
           (t.location ?? "toolWindow") === location &&
-          (kind !== "history" || showsTarget(t.id)) &&
+          (kind !== "history" || (showsTarget(t.id) && t.revision === revision)) &&
           (kind === "folders"
             ? foldersKey(logState(t.id).filters) === foldersKey(initialFilters ?? {})
             : kind === "external" && repositories?.length
@@ -689,7 +695,7 @@ export function openLogTab(
       : {
           ...emptyFilters(),
           ...(kind === "history"
-            ? { path: target }
+            ? { path: target, branches: revision ? [revision] : [] }
             : kind === "branch"
               ? { branches: [target], ...(branchRepo ? { repositories: [branchRepo] } : {}) }
               : {}),
@@ -705,6 +711,7 @@ export function openLogTab(
         id,
         kind,
         target,
+        ...(revision ? { revision } : {}),
         repo: repositories?.length || branchRepo ? null : repo,
         repositories,
         ...(branchRepo ? { branchRepo } : {}),
@@ -950,6 +957,7 @@ function restoreLogSession(root: string | null) {
             typeof tab.target === "string" &&
             ["history", "folders", "branch", "log", "external", "update"].includes(tab.kind) &&
             (tab.repo == null || typeof tab.repo === "string") &&
+            (tab.revision == null || typeof tab.revision === "string") &&
             (tab.comparison == null ||
               (typeof tab.comparison.from === "string" && typeof tab.comparison.to === "string")),
         )
@@ -1275,7 +1283,7 @@ export async function goToLogTop(id = useGitLog.getState().shownLog): Promise<vo
 }
 
 /** A filter name that is a commit hash: git resolves (or rejects) it; the ref lists cannot tell. */
-const isRevisionLike = (ref: string) => /^[0-9a-f]{7,40}$/i.test(ref);
+const isRevisionLike = (ref: string) => /^[0-9a-f]{7,64}$/i.test(ref);
 
 /**
  * A filter entry naming one concrete branch. Everything else — HEAD, exclusions, ranges, hashes,
