@@ -90,7 +90,7 @@ import { partitionsOf } from "./partitions";
 import { openQueryFiles, useQueryFiles } from "./queryFiles";
 import { elementNodes, elementRows, routineKey, schemaRows } from "./schemaRows";
 import { MANAGED_CONSOLE_PATH } from "./sqlLanguage";
-import { DB_VIEW_FOCUS, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
+import { DB_VIEW_FOCUS, canCompareStructure, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
 import {
   SERVER_OBJECT_KINDS,
@@ -1324,7 +1324,7 @@ export function DatabaseView() {
 /**
  * The toolbar row of IDEA's Database tool window, always shown under the
  * title: New ▸, Properties | Refresh, Deactivate | Jump to Query Console,
- * Edit Data, DDL | View Options.
+ * Edit Data, DDL, Compare Structure | View Options.
  */
 function DatabaseToolbar() {
   const node = useDatabase((s) => s.selectedNode);
@@ -1398,6 +1398,12 @@ function DatabaseToolbar() {
       >
         <T>DDL</T>
       </button>
+      <IconButton
+        {...button}
+        icon="diff"
+        action="db.compareSchemas"
+        disabled={!sources.length || !canCompareStructure()}
+      />
       <span className={styles.dbToolbarSep} />
       <IconButton
         ref={eye}
