@@ -46,6 +46,22 @@ pub fn command_program(command: &str) -> &str {
     }
 }
 
+/// Writes `bytes` to `path` only when its contents differ; `Ok(true)` when it changed.
+pub fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    match std::fs::read(path) {
+        Ok(old) if old == bytes => Ok(false),
+        Ok(_) => {
+            std::fs::write(path, bytes)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::write(path, bytes)?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(windows)]
 pub use native::update;
 
@@ -55,11 +71,11 @@ mod native {
     use std::path::{Path, PathBuf};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize, IPersistFile, STGM_READWRITE,
+        CoUninitialize, IPersistFile, STGM_READ,
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
-        SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
+        SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
     };
     use windows::core::{GUID, HSTRING, Interface};
 
@@ -85,20 +101,23 @@ mod native {
 
     fn apply(ico_file: &Path, pngs: Option<&[(u32, Vec<u8>)]>) -> std::io::Result<()> {
         let exe = std::env::current_exe()?;
-        let icon = match pngs {
+        let (icon, picture_changed) = match pngs {
             Some(pngs) => {
                 let images: Vec<(u32, &[u8])> = pngs.iter().map(|(size, png)| (*size, png.as_slice())).collect();
-                std::fs::write(ico_file, ico(&images))?;
-                ico_file.to_path_buf()
+                // The `.ico` keeps its path, so a changed picture still needs Explorer told even
+                // when every shortcut already names the file.
+                let changed = super::write_if_changed(ico_file, &ico(&images))?;
+                (ico_file.to_path_buf(), changed)
             }
-            None => exe.clone(),
+            None => (exe.clone(), false),
         };
         let (mut changed, mut failed) = (false, false);
+        let mut changed_links = Vec::new();
         {
             let _com = Com::new();
             for link in shortcuts() {
-                match set_shortcut_icon(&link, &exe, &icon, ico_file) {
-                    Ok(true) => changed = true,
+                match set_shortcut_icon(&link, &exe, &icon, ico_file, picture_changed) {
+                    Ok(true) => changed_links.push(link),
                     Ok(false) => {}
                     Err(error) => {
                         failed = true;
@@ -107,12 +126,20 @@ mod native {
                 }
             }
         }
+        changed |= !changed_links.is_empty();
         let (menu_changed, menu_failed) = set_menu_icons(&exe, &icon, ico_file);
         changed |= menu_changed;
         failed |= menu_failed;
         if changed {
-            // Explorer and the taskbar keep icons cached until told.
+            // Explorer and the taskbar keep icons cached until told; the per-item update also
+            // reaches Start menu pins and taskbar buttons already on screen.
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+            for link in &changed_links {
+                let path = HSTRING::from(link.as_path());
+                unsafe {
+                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(path.as_ptr() as *const _), None);
+                }
+            }
         }
         // Kept while anything may still name it; the next start retries.
         if pngs.is_none()
@@ -125,25 +152,39 @@ mod native {
         Ok(())
     }
 
-    /// The `.lnk` files on the desktop, in the Start menu (one folder deep) and pinned to the taskbar.
+    /// The `.lnk` files on this user's desktop, in this user's Start menu (all levels) and pinned
+    /// to the taskbar. All-users shortcuts are left alone: when OpenIDEA runs elevated an edit
+    /// would make every account point at this user's `.ico`.
     fn shortcuts() -> Vec<PathBuf> {
         let mut folders = Vec::new();
         folders.extend(known_folder(&FOLDERID_Desktop));
-        if let Some(programs) = known_folder(&FOLDERID_Programs) {
-            if let Ok(entries) = std::fs::read_dir(&programs) {
-                folders.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-            }
-            folders.push(programs);
-        }
+        folders.extend(known_folder(&FOLDERID_Programs));
         if let Some(roaming) = known_folder(&FOLDERID_RoamingAppData) {
             folders.push(roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
         }
-        folders
-            .iter()
-            .filter_map(|folder| std::fs::read_dir(folder).ok())
-            .flat_map(|entries| entries.flatten().map(|e| e.path()))
-            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")))
-            .collect()
+        let mut links = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for folder in folders {
+            lnk_files(&folder, 0, &mut links);
+        }
+        links.retain(|link| seen.insert(link.to_string_lossy().to_lowercase()));
+        links
+    }
+
+    fn lnk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                lnk_files(&path, depth + 1, out);
+            } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+                out.push(path);
+            }
+        }
     }
 
     fn known_folder(id: &GUID) -> Option<PathBuf> {
@@ -155,14 +196,22 @@ mod native {
         }
     }
 
-    /// Sets the icon of `link` when it starts `exe`; `Ok(true)` when the shortcut changed. Going back to
-    /// the exe's icon changes only a shortcut showing `ico_file`, so an icon the user chose stays.
-    fn set_shortcut_icon(link: &Path, exe: &Path, icon: &Path, ico_file: &Path) -> windows::core::Result<bool> {
+    /// Sets the icon of `link` when it starts `exe`; `Ok(true)` when the shortcut changed or the
+    /// picture at its icon path changed. Going back to the exe's icon changes only a shortcut
+    /// showing `ico_file`, so an icon the user chose stays.
+    fn set_shortcut_icon(
+        link: &Path,
+        exe: &Path,
+        icon: &Path,
+        ico_file: &Path,
+        picture_changed: bool,
+    ) -> windows::core::Result<bool> {
         unsafe {
             let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = shell_link.cast()?;
             let path = HSTRING::from(link);
-            file.Load(&path, STGM_READWRITE)?;
+            // Read-only: other programs' all-users shortcuts can't be opened for writing.
+            file.Load(&path, STGM_READ)?;
             let mut target = [0u16; 1024];
             shell_link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
             if !is_exe(&wide(&target), exe) {
@@ -174,7 +223,10 @@ mod native {
             let current = wide(&current);
             // An empty location shows the target's icon, which is the exe's.
             let showing = if current.is_empty() { exe.to_string_lossy().into_owned() } else { current };
-            if (is_exe(&showing, icon) && index == 0) || (icon == exe && !is_exe(&showing, ico_file)) {
+            if is_exe(&showing, icon) && index == 0 {
+                return Ok(picture_changed);
+            }
+            if icon == exe && !is_exe(&showing, ico_file) {
                 return Ok(false);
             }
             shell_link.SetIconLocation(&HSTRING::from(icon), 0)?;
@@ -260,6 +312,16 @@ mod tests {
         assert_eq!(&file[22..24], &[0, 0]);
         assert_eq!(u32::from_le_bytes(file[34..38].try_into().unwrap()), 41);
         assert_eq!(&file[38..], &[1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn an_icon_file_is_only_rewritten_when_its_bytes_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app-icon.ico");
+        assert!(write_if_changed(&path, &[1, 2, 3]).unwrap());
+        assert!(!write_if_changed(&path, &[1, 2, 3]).unwrap());
+        assert!(write_if_changed(&path, &[1, 2, 4]).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 4]);
     }
 
     #[test]
