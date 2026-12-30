@@ -82,7 +82,7 @@ async fn debug_start_with_password(
         Some(Err(note)) => agents.notes.push(note),
         None => {}
     }
-    let config = add_java_agents(config, &agents.options);
+    let config = add_vm_options(config, &agents.options);
     let config = start_java_attach_listener(config, cfg!(windows));
     let mut config = keep_vm_argfiles_on_command_line(config);
     if config.adapter == "debugpy"
@@ -512,10 +512,10 @@ fn take_executor(config: &mut LaunchConfig) -> Option<String> {
     executor.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// Plugins' Java agents ([`ide_run::java_agent`]) after the configuration's VM options:
-/// java-debug's and java-analyzer's `vmArgs` (one line, or a list) or the Kotlin debugger's
-/// `vmArguments` (a list).
-fn add_java_agents(mut config: LaunchConfig, options: &[String]) -> LaunchConfig {
+/// `options` (plugins' Java agents, see [`ide_run::java_agent`], or a file encoding) after the
+/// configuration's VM options: java-debug's and java-analyzer's `vmArgs` (one line, or a list) or
+/// the Kotlin debugger's `vmArguments` (a list).
+fn add_vm_options(mut config: LaunchConfig, options: &[String]) -> LaunchConfig {
     if options.is_empty() || !is_jvm_launch(&config) {
         return config;
     }
@@ -696,7 +696,7 @@ fn echo_with(extra: &mut serde_json::Map<String, serde_json::Value>, options: &s
 /// A JVM launched by java-debug writes what java-debug decodes its output as
 /// (see [`ide_core::output_encoding::java_debug_vm_args`]). Settings › Console › Default
 /// encoding (`console`) applies as it does to Run, unless the launch has its own `encoding`.
-/// java-analyzer reads its debuggee as UTF-8 and adds the matching options itself; only the
+/// java-analyzer reads its debuggee as UTF-8 and adds the matching stream options itself; only the
 /// echoed command line learns of them (a program in a Windows pseudo-console is switched to
 /// UTF-8 when it starts, see `ide_dap`'s `runInTerminal`).
 fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool, console: &str) -> LaunchConfig {
@@ -716,12 +716,16 @@ fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool, console: &
             Some(serde_json::Value::String(text)) => text.clone(),
             _ => String::new(),
         };
-        let added = ide_core::output_encoding::java_analyzer_options(&own);
-        if !added.is_empty() {
-            echo_with(&mut extra, &added);
+        let streams = ide_core::output_encoding::java_analyzer_options(&own);
+        let inherited = |key: &str| std::env::var(key).ok();
+        let file = ide_core::output_encoding::java_analyzer_file_encoding(&own, &config.env, inherited, windows);
+        let added: Vec<&str> = [Some(streams.as_str()), file.as_deref()].into_iter().flatten().collect();
+        let added = added.join(" ");
+        if !added.trim().is_empty() {
+            echo_with(&mut extra, added.trim());
             config.extra_json = Some(serde_json::Value::Object(extra).to_string());
         }
-        return config;
+        return add_vm_options(config, file.as_slice());
     }
     let inherited = |key: &str| std::env::var(key).ok();
     let own_vm_args = extra.get("vmArgs").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
@@ -1553,30 +1557,29 @@ mod tests {
         let field = |config: &LaunchConfig, key: &str| {
             serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()[key].clone()
         };
-        let debugged =
-            add_java_agents(launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"})), options);
+        let debugged = add_vm_options(launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"})), options);
         assert_eq!(vm_args(&debugged), "-Xmx1g \"-javaagent:/my plugins/agent.jar=port=0\"");
-        assert_eq!(add_java_agents(debugged.clone(), options).extra_json, debugged.extra_json, "not added twice");
-        let none = add_java_agents(launch("java-debug", "launch", serde_json::json!({"vmArgs": null})), options);
+        assert_eq!(add_vm_options(debugged.clone(), options).extra_json, debugged.extra_json, "not added twice");
+        let none = add_vm_options(launch("java-debug", "launch", serde_json::json!({"vmArgs": null})), options);
         assert_eq!(vm_args(&none), "\"-javaagent:/my plugins/agent.jar=port=0\"");
-        let list = add_java_agents(launch("java-debug", "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]})), options);
+        let list = add_vm_options(launch("java-debug", "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]})), options);
         assert_eq!(vm_args(&list), serde_json::json!(["-Xmx1g", agent]));
         let kotlin = launch(ide_dap::kotlin::ADAPTER, "launch", serde_json::json!({"vmArguments": ["-Xmx1g"]}));
-        assert_eq!(field(&add_java_agents(kotlin, options), "vmArguments"), serde_json::json!(["-Xmx1g", agent]));
+        assert_eq!(field(&add_vm_options(kotlin, options), "vmArguments"), serde_json::json!(["-Xmx1g", agent]));
         let kotlin = launch(ide_dap::kotlin::ADAPTER, "launch", serde_json::json!({}));
-        assert_eq!(field(&add_java_agents(kotlin, options), "vmArguments"), serde_json::json!([agent]));
+        assert_eq!(field(&add_vm_options(kotlin, options), "vmArguments"), serde_json::json!([agent]));
         let java_analyzer =
             launch(ide_dap::adapter::JAVA_ANALYZER, "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]}));
-        assert_eq!(vm_args(&add_java_agents(java_analyzer, options)), serde_json::json!(["-Xmx1g", agent]));
+        assert_eq!(vm_args(&add_vm_options(java_analyzer, options)), serde_json::json!(["-Xmx1g", agent]));
         // Attaching (remote debug included), other adapters, and no granted agent: unchanged.
         for config in [
             launch("java-debug", "attach", serde_json::json!({"vmArgs": "-Xmx1g"})),
             launch("debugpy", "launch", serde_json::json!({"vmArgs": "-Xmx1g"})),
         ] {
-            assert_eq!(add_java_agents(config.clone(), options).extra_json, config.extra_json);
+            assert_eq!(add_vm_options(config.clone(), options).extra_json, config.extra_json);
         }
         let config = launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"}));
-        assert_eq!(add_java_agents(config.clone(), &[]).extra_json, config.extra_json);
+        assert_eq!(add_vm_options(config.clone(), &[]).extra_json, config.extra_json);
     }
 
     #[test]
@@ -1686,6 +1689,27 @@ mod tests {
     }
 
     #[test]
+    fn java_analyzer_launches_on_windows_write_logs_in_utf8() {
+        let vm_args = |vm: serde_json::Value, windows: bool| {
+            let extra = serde_json::json!({"mainClass": "a.Main", "vmArgs": vm});
+            extra_of(&match_java_debug_encoding(launch("java-analyzer", "launch", extra), windows, ""))["vmArgs"]
+                .clone()
+        };
+        assert_eq!(
+            vm_args(serde_json::json!(["-Xmx1g"]), true),
+            serde_json::json!(["-Xmx1g", "-Dfile.encoding=UTF-8"])
+        );
+        assert_eq!(vm_args(serde_json::json!("-Xmx1g"), true), "-Xmx1g -Dfile.encoding=UTF-8");
+        // The user's own choice stays, and nothing is added off Windows.
+        for (own, windows) in [("-Dfile.encoding=GBK", true), ("-Xmx1g", false)] {
+            assert_eq!(vm_args(serde_json::json!([own]), windows), serde_json::json!([own]));
+        }
+        let mut config = launch("java-analyzer", "launch", serde_json::json!({"vmArgs": []}));
+        config.env.insert("JAVA_TOOL_OPTIONS".into(), "-Dfile.encoding=GBK".into());
+        assert_eq!(extra_of(&match_java_debug_encoding(config, true, ""))["vmArgs"], serde_json::json!([]));
+    }
+
+    #[test]
     fn debug_console_echoes_the_options_the_host_adds() {
         let echo = |adapter: &str, extra: serde_json::Value, windows: bool| {
             let config = match_java_debug_encoding(launch(adapter, "launch", extra), windows, "");
@@ -1710,7 +1734,14 @@ mod tests {
         assert_eq!(fixed["__launchEcho"], line);
         // java-analyzer writes UTF-8 itself; the echo shows it.
         let analyzer = serde_json::json!({"vmArgs": ["-Xmx1g"], "__launchEcho": line});
-        assert_eq!(echo("java-analyzer", analyzer, false), format!("/jdk/bin/java {utf8} -Xmx1g -cp a.jar a.Main"));
+        assert_eq!(
+            echo("java-analyzer", analyzer.clone(), false),
+            format!("/jdk/bin/java {utf8} -Xmx1g -cp a.jar a.Main")
+        );
+        assert_eq!(
+            echo("java-analyzer", analyzer, true),
+            format!("/jdk/bin/java {utf8} -Dfile.encoding=UTF-8 -Xmx1g -cp a.jar a.Main")
+        );
     }
 }
 

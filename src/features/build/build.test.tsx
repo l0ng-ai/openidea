@@ -819,6 +819,7 @@ describe("build feature", () => {
     });
     expect(show).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ key: "build-finished", suppressGroupAction: false });
     notes
       .at(-1)
       ?.actions?.find((a) => a.label === "Show Build")
@@ -845,6 +846,7 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await run;
     });
+    expect(notes.at(-1)).toMatchObject({ key: "build-finished", suppressGroupAction: true });
     expect(show).not.toHaveBeenCalled();
 
     const failed = executeAction("build.buildProject", { activate: false });
