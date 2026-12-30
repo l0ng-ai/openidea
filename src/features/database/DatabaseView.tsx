@@ -23,6 +23,7 @@ import {
   IconButton,
   Menu,
   registerDropTarget,
+  Spinner,
   Toolbar,
   Tree,
   showContextMenu,
@@ -69,6 +70,7 @@ import {
   loadServerObjects,
   loadSources,
   loadSourceFolders,
+  loadTableElements,
   loadTableSizes,
   loadTables,
   moveSourcesToFolder,
@@ -85,7 +87,7 @@ import {
 import { DB_COLUMNS_DRAG } from "./columnDrop";
 import { partitionsOf } from "./partitions";
 import { openQueryFiles, useQueryFiles } from "./queryFiles";
-import { routineKey, schemaRows } from "./schemaRows";
+import { elementNodes, elementRows, routineKey, schemaRows } from "./schemaRows";
 import { MANAGED_CONSOLE_PATH } from "./sqlLanguage";
 import { DB_VIEW_FOCUS, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
@@ -98,6 +100,7 @@ import {
   listedWithoutGroups,
   objectScopes,
   onlyNamespace,
+  readsTableElements,
   serverObjectKinds,
 } from "./viewOptions";
 import { declaredKeys, virtualKeysOf } from "./virtualKeys";
@@ -147,6 +150,7 @@ const COUNTED = new Set<Node["kind"]>([
   "folder",
   "prefixGroup",
   "group",
+  "elementFolder",
   "serverFolder",
   "queryFiles",
 ]);
@@ -182,6 +186,12 @@ function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[])
   if (l.status === "error") return [{ kind: "message", key: `${key}/err`, text: l.message, error: true }];
   const nodes = map(l.value);
   return nodes.length ? nodes : [{ kind: "message", key: `${key}/empty`, text: "Empty" }];
+}
+
+/** Rows listed beside others: while they load a row of their own says so, as the others can be there already. */
+function extraRows<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[]): Node[] {
+  if (l?.status === "loading") return [{ kind: "message", key: `${key}/loading`, text: tx("Loading…"), loading: true }];
+  return l?.status === "ok" ? map(l.value) : (status(key, l, map) ?? []);
 }
 
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
@@ -228,6 +238,7 @@ export function DatabaseView() {
       schemas: s.schemas,
       tables: s.tables,
       tableSizes: s.tableSizes,
+      elements: s.elements,
       serverObjects: s.serverObjects,
       details: s.details,
       objects: s.objects,
@@ -238,6 +249,7 @@ export function DatabaseView() {
       groupObjectElements: s.groupObjectElements,
       groupByPrefix: s.groupByPrefix,
       separateProceduresAndFunctions: s.separateProceduresAndFunctions,
+      elementsUnderSchema: s.elementsUnderSchema,
       naturalOrder: s.naturalOrder,
       sortSources: s.sortSources,
       showAllNamespaces: s.showAllNamespaces,
@@ -429,6 +441,22 @@ export function DatabaseView() {
     return scopes.flatMap((scope) => serverFolders(id, scope));
   };
 
+  /** *Place Table Elements Under Schema*: the elements of the tables that schema `n` lists. */
+  const elementFolders = (n: Extract<Node, { kind: "schema" }>): Node[] => {
+    const { id, schema } = n;
+    const driver = driverOf(id);
+    if (!st.elementsUnderSchema || !readsTableElements(driver)) return [];
+    return extraRows(`${n.key}/:elements`, st.elements[tablesKey(id, schema)], (elements) =>
+      [...elementRows(n, elements, rowsOf(n)?.tables ?? [], st.hiddenKinds, st.naturalOrder)].flatMap(
+        ([group, members]): Node[] => {
+          const empty = !members.length;
+          if (empty && !(st.showEmptyGroups && canHaveGroup(driver, "table", group))) return [];
+          return [{ kind: "elementFolder", key: `${n.key}/:${group}`, group, members, empty, id, schema }];
+        },
+      ),
+    );
+  };
+
   const queryFileRows = (id: string): Node[] => {
     const files = (st.showQueryFiles && queryFiles[id]) || [];
     return files.length ? [{ kind: "queryFiles", key: `${id}/:files`, id, files }] : [];
@@ -481,6 +509,7 @@ export function DatabaseView() {
         }));
       case "namespaces":
       case "prefixGroup":
+      case "elementFolder":
         return n.members;
       case "schema":
         return status(n.key, st.tables[tablesKey(n.id, n.schema, n.catalog)], () => {
@@ -494,7 +523,10 @@ export function DatabaseView() {
             const at = { id: n.id, schema: n.schema, catalog: n.catalog };
             return [{ kind: "folder", key: `${n.key}/${folder}`, folder, empty, ...at }];
           });
-          const shown = st.groupSchemaObjects ? nodes : nodes.flatMap((folder) => children(folder) ?? []);
+          nodes.push(...elementFolders(n));
+          const shown = st.groupSchemaObjects
+            ? nodes
+            : nodes.flatMap((folder) => (folder.kind === "message" ? folder : (children(folder) ?? [])));
           if (!shown.length && listed?.size)
             return [{ kind: "message", key: `${n.key}/filtered`, text: t("Hidden by the filter") }];
           return shown;
@@ -538,10 +570,6 @@ export function DatabaseView() {
               foreignKey: fkCols.has(column.name),
               ...at,
             }));
-          case "keys":
-            return [{ kind: "key", key: `${n.key}/pk`, columns: primaryKey(d), ...at }];
-          case "foreignKeys":
-            return d.foreignKeys.map((fk, i) => ({ kind: "foreignKey", key: `${n.key}/${i}`, fk, ...at }));
           case "virtualForeignKeys":
             return virtualKeys(n, n.table, d).map((fk, i) => ({
               kind: "foreignKey",
@@ -550,14 +578,9 @@ export function DatabaseView() {
               virtual: true,
               ...at,
             }));
-          case "indexes":
-            return d.indexes.map((index) => ({ kind: "index", key: `${n.key}/${index.name}`, index, ...at }));
-          case "checks":
-            return (d.checks ?? []).map((check) => ({ kind: "check", key: `${n.key}/${check.name}`, check, ...at }));
-          case "triggers":
-            return d.triggers.map((trigger) => ({ kind: "trigger", key: `${n.key}/${trigger.name}`, trigger, ...at }));
+          default:
+            return elementNodes(n.group, n.key, at, { ...d, primaryKey: primaryKey(d), checks: d.checks ?? [] });
         }
-        return undefined;
       }
       default:
         return undefined;
@@ -712,7 +735,8 @@ export function DatabaseView() {
     isAddedGroup(n) ||
     n.kind === "queryFiles" ||
     n.kind === "table" ||
-    ((n.kind === "folder" || n.kind === "group" || n.kind === "serverFolder") && !n.empty);
+    ((n.kind === "folder" || n.kind === "group" || n.kind === "elementFolder" || n.kind === "serverFolder") &&
+      !n.empty);
 
   /** The shown nodes with keys in `keys`, in tree order. */
   const shownNodes = (keys: ReadonlySet<string>): Node[] => {
@@ -849,6 +873,7 @@ export function DatabaseView() {
     st.groupObjectElements,
     st.groupByPrefix,
     st.separateProceduresAndFunctions,
+    st.elementsUnderSchema,
     st.showAllNamespaces,
     st.showEmptyGroups,
     st.showSingleLevels,
@@ -879,7 +904,7 @@ export function DatabaseView() {
     // What was open or selected may be in a new group or folder now. Once that is open, this runs again.
     const isNew = (n: Node) =>
       isAddedGroup(n) ||
-      (!last.groupSchemaObjects && n.kind === "folder") ||
+      (!last.groupSchemaObjects && (n.kind === "folder" || n.kind === "elementFolder")) ||
       (!last.groupObjectElements && n.kind === "group");
     const groups = groupsHolding(new Set([...treeExpanded, ...keys, key]), isNew);
     if (groups.length) return expand(groups);
@@ -902,13 +927,17 @@ export function DatabaseView() {
   // What only a view option shows of an open row. A refresh forgets it, and this reads it again.
   useEffect(() => {
     for (const { level } of openLevels()) {
-      const { connected, serverObjects } = useDatabase.getState();
+      const { connected, elements, serverObjects } = useDatabase.getState();
       const id = nodeTarget(level) ?? "";
       if (loadedOf(level)?.status !== "ok" || !connected.has(id)) continue;
       if (level.kind !== "schema") {
         if (!serverObjects[id] && serverObjectRows(level).some((row) => st.treeExpanded.has(row.key)))
           void loadServerObjects(id);
-      } else if (level.catalog === undefined && st.showTableSizes) void loadTableSizes(id, level.schema);
+      } else if (level.catalog === undefined) {
+        if (st.showTableSizes) void loadTableSizes(id, level.schema);
+        if (st.elementsUnderSchema && readsTableElements(driverOf(id)) && !elements[tablesKey(id, level.schema)])
+          void loadTableElements(id, level.schema);
+      }
     }
   });
 
@@ -987,6 +1016,8 @@ export function DatabaseView() {
         return n.trigger.name;
       case "group":
         return n.group === "columns" && isMongo(n.id) ? t("fields") : t(GROUP_LABELS[n.group]);
+      case "elementFolder":
+        return t(GROUP_LABELS[n.group]);
       case "serverObjects":
         return n.scope === "server" ? t("Server Objects") : t("Database Objects");
       case "serverFolder":
@@ -1015,9 +1046,12 @@ export function DatabaseView() {
 
   /** Grey text after the label. */
   const detail = (n: Node): string | undefined => {
-    if (!st.commentsInsteadOfDetails || !hasDetails(n)) return detailsOfNode(n);
-    const comment = commentOf(n);
-    return comment && n.kind === "column" ? clipComment(comment, 40) : comment;
+    const about = () => {
+      if (!st.commentsInsteadOfDetails || !hasDetails(n)) return detailsOfNode(n);
+      const comment = commentOf(n);
+      return comment && n.kind === "column" ? clipComment(comment, 40) : comment;
+    };
+    return "underSchema" in n && n.underSchema ? [n.table, about()].filter(Boolean).join(" · ") : about();
   };
   /** Counts, column types, key columns. */
   const detailsOfNode = (n: Node): string | undefined => {
@@ -1035,6 +1069,8 @@ export function DatabaseView() {
       case "namespaces":
       case "prefixGroup":
         return String(n.members.length);
+      case "elementFolder":
+        return n.empty ? undefined : String(n.members.length);
       case "serverFolder":
         return n.objects?.length ? String(n.objects.length) : undefined;
       case "serverObject":
@@ -1100,6 +1136,7 @@ export function DatabaseView() {
         return "db-schema";
       case "namespaces":
       case "folder":
+      case "elementFolder":
       case "serverFolder":
       case "queryFiles":
         return "db-folder";
@@ -1195,6 +1232,7 @@ export function DatabaseView() {
             const live = n.kind === "source" && [...st.connected].some((t) => splitTarget(t).id === n.source.id);
             return (
               <span className={styles.nodeRow} title={tooltip(n)}>
+                {n.kind === "message" && n.loading && <Spinner size={12} />}
                 {i && (
                   <span className={styles.nodeIcon}>
                     <Icon name={i} size={16} />

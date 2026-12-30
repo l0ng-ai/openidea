@@ -914,6 +914,49 @@ async fn table_details_read_the_storage_properties() -> IdeResult<()> {
 }
 
 #[tokio::test]
+async fn lists_the_elements_of_every_table_of_a_schema() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_elements",
+        "CREATE DATABASE oi_elements",
+        "CREATE TABLE oi_elements.customers (id INT PRIMARY KEY, email VARCHAR(40), UNIQUE customers_email (email))",
+        "CREATE TABLE oi_elements.order_items (line INT, order_id INT, customer INT, \
+         PRIMARY KEY (order_id, line), CONSTRAINT items_line CHECK (line > 0), \
+         CONSTRAINT items_customer FOREIGN KEY (customer) REFERENCES oi_elements.customers (id) ON DELETE CASCADE)",
+        "CREATE TRIGGER oi_elements.items_touch BEFORE INSERT ON oi_elements.order_items FOR EACH ROW SET @oi = 1",
+        // Its only index has the name of the one listed before it.
+        "CREATE TABLE oi_elements.suppliers (code INT PRIMARY KEY)",
+    ] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    // MariaDB prints the condition without the parentheses.
+    let lines: Vec<_> = crate::common::element_lines(&db.table_elements("m", "oi_elements").await?)
+        .into_iter()
+        .map(|line| line.replace("(`line` > 0)", "`line` > 0"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "customers key (id)",
+            "customers index customers_email (email) unique true Some(Unique)",
+            "customers index PRIMARY (id) unique true Some(Primary)",
+            "order_items key (order_id, line)",
+            "order_items index items_customer (customer) unique false None",
+            "order_items index PRIMARY (order_id, line) unique true Some(Primary)",
+            "order_items foreign key items_customer (customer) to customers (id) Some(Cascade)",
+            "order_items check items_line `line` > 0",
+            "order_items trigger items_touch before insert",
+            "suppliers key (code)",
+            "suppliers index PRIMARY (code) unique true Some(Primary)",
+        ]
+    );
+    db.execute("m", "DROP DATABASE oi_elements", 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn lists_the_users_and_collations_the_login_may_read() -> IdeResult<()> {
     use crate::common::{kinds, objects};
     use ide_db::DbServerObjectKind as Kind;

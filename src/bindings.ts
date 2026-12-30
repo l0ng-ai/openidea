@@ -916,6 +916,7 @@ export const commands = {
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
+	dbTableElements: (id: string, schema: string) => typedError<DbTableElements[], IdeError>(__TAURI_INVOKE("db_table_elements", { id, schema })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number, cursor: string | null) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit, cursor })),
 	dbTableSizes: (id: string, schema: string) => typedError<DbTableSize[], IdeError>(__TAURI_INVOKE("db_table_sizes", { id, schema })),
@@ -11203,6 +11204,17 @@ export type DbTableDetails = {
 	partitioning?: string | null,
 	/**  Whether the table is logged, unlogged or temporary (PostgreSQL). */
 	persistence?: DbPersistence | null,
+};
+
+/**  The keys, indexes, checks and triggers of one table or view, as in its [`TableDetails`]. */
+export type DbTableElements = {
+	table: string,
+	/**  The primary key's columns, in key order; empty when there is none. */
+	primaryKey: string[],
+	indexes: DbIndexInfo[],
+	foreignKeys: DbForeignKey[],
+	triggers: DbTriggerInfo[],
+	checks: DbCheckInfo[],
 };
 
 /**

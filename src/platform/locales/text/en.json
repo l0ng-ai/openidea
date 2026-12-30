@@ -10420,6 +10420,7 @@
   "server roles": "server roles",
   "tablespaces": "tablespaces",
   "users": "users",
+  "Place Table Elements Under Schema": "Place Table Elements Under Schema",
   "Execute Before Build": "Execute Before Build",
   "Execute After Build": "Execute After Build",
   "Execute Before Rebuild": "Execute Before Rebuild",

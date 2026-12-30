@@ -87,6 +87,7 @@ import {
   dropDatabases,
   dropObjects,
   renameDatabase,
+  forgetTableElements,
   loadDetails,
   loadGrants,
   loadSchemas,
@@ -1136,6 +1137,8 @@ function ModifyTableForm({
               // The tree and the next Modify Table show the table as it now is.
               const final = name.trim();
               void loadDetails(id, schema, final);
+              // The tree is not read again after SQL Server's `sp_rename`, as it is after other statements.
+              forgetTableElements(id, schema);
               if (final !== table) void loadTables(id, schema);
             }),
         },

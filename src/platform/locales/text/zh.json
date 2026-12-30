@@ -17141,6 +17141,7 @@
   "server roles": "服务器角色",
   "tablespaces": "表空间",
   "users": "用户",
+  "Place Table Elements Under Schema": "将表元素放在架构下",
   "Execute Before Build": "构建前执行",
   "Execute After Build": "构建后执行",
   "Execute Before Rebuild": "重新构建前执行",
