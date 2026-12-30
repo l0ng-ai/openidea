@@ -1363,6 +1363,7 @@ window_take_launch                           always             desktop      bin
 window_take_settings_init                    always             desktop      bindings sync
 window_toggle_fullscreen                     always             desktop      bindings sync
 window_toggle_zoom                           always             desktop      bindings sync
+window_tool_window_behind                    always             desktop      bindings sync
 workspace_attach                             always             project_host bindings async
 workspace_create                             always             project_host bindings async
 workspace_discover_projects                  always             project_host bindings async

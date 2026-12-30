@@ -14,6 +14,7 @@ import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
 import { notifyFocusElement } from "../focus";
+import { keepBehindDialogs } from "./behindDialogs";
 import { detachedFeatures, trackDetachedBounds } from "./detachedBounds";
 import { hideToolWindow, setToolWindowViewMode, useToolWindowLayout } from "./store";
 import styles from "./ToolWindows.module.css";
@@ -190,8 +191,11 @@ export function ToolWindowSurface({
       root.append(surface);
       setDoc(docRoot);
       let stopBounds = () => {};
+      let stopBehind = () => {};
       void native.then((w) => {
-        if (live && w) stopBounds = trackDetachedBounds(id, w);
+        if (!live || !w) return;
+        stopBounds = trackDetachedBounds(id, w);
+        stopBehind = keepBehindDialogs(w, mode === "float", child);
       });
       child.addEventListener("focus", focus);
       docRoot.addEventListener("focusin", focus);
@@ -201,6 +205,7 @@ export function ToolWindowSurface({
       dispose = () => {
         child.removeEventListener("pagehide", close);
         stopBounds();
+        stopBehind();
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
