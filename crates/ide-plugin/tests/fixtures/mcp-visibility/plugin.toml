@@ -11,6 +11,11 @@ required = ["project.read"]
 [contributes.settings]
 schema = "settings.json"
 
+[[contributes.settings.actions]]
+title = "Toggle MCP tools"
+command = "toggle"
+key = "mode"
+
 [[contributes.commands]]
 id = "toggle"
 title = "Toggle MCP tools"
