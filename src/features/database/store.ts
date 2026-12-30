@@ -34,6 +34,7 @@ import {
   type DbQueryResult,
   type DbStatementOutcome,
   type DbTableDetails,
+  type DbTableElements,
   type DbTableInfo,
   type DbTableKind,
   type DbTableSize,
@@ -122,6 +123,7 @@ const VIEW_OPTIONS = {
   groupObjectElements: true,
   groupByPrefix: false,
   separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
   naturalOrder: true,
   sortSources: true,
   showAllNamespaces: false,
@@ -387,6 +389,8 @@ interface DatabaseState extends ViewOptions {
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
   tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
+  /** `${id}\u0000${schema}` → the keys, indexes and so on of all its tables. */
+  elements: Record<string, Loaded<DbTableElements[]>>;
   /** Target → the objects that belong to no schema. */
   serverObjects: Record<string, Loaded<DbServerObjects>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
@@ -511,6 +515,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   schemas: {},
   tables: {},
   tableSizes: {},
+  elements: {},
   serverObjects: {},
   details: {},
   ddl: {},
@@ -890,6 +895,7 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       tableSizes: dropKeys(s.tableSizes),
+      elements: dropKeys(s.elements),
       serverObjects: dropKeys(s.serverObjects),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
@@ -1431,7 +1437,7 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "serverObjects";
+type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "elements" | "serverObjects";
 
 function metadataRequest(id: string, cache: MetadataCache, key = id) {
   const current = databaseRequest(id);
@@ -1488,6 +1494,7 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   if (catalog !== undefined) return loadSchemas(id, catalog);
   const key = tablesKey(id, schema);
   const current = metadataRequest(id, "tables", key);
+  forgetTableElements(id, schema);
   try {
     const value = await withConnection(id, () => call(commands.dbTables(id, schema)));
     if (!current()) return;
@@ -1524,15 +1531,34 @@ export async function loadTableSizes(id: string, schema: string): Promise<void> 
   }
 }
 
-export async function loadServerObjects(id: string): Promise<void> {
-  const current = metadataRequest(id, "serverObjects");
-  let loaded: Loaded<DbServerObjects>;
+async function loadExtras<T>(
+  id: string,
+  cache: "elements" | "serverObjects",
+  key: string,
+  read: () => Promise<T>,
+): Promise<void> {
+  const current = metadataRequest(id, cache, key);
+  let loaded: Loaded<T>;
   try {
-    loaded = { status: "ok", value: await withConnection(id, () => call(commands.dbServerObjects(id))) };
+    loaded = { status: "ok", value: await withConnection(id, read) };
   } catch (e) {
     loaded = { status: "error", message: message(e) };
   }
-  if (current()) useDatabase.setState((s) => ({ serverObjects: { ...s.serverObjects, [id]: loaded } }));
+  if (current()) useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loaded } }));
+}
+
+export const loadServerObjects = (id: string): Promise<void> =>
+  loadExtras(id, "serverObjects", id, () => call(commands.dbServerObjects(id)));
+
+export const loadTableElements = (id: string, schema: string): Promise<void> =>
+  loadExtras(id, "elements", tablesKey(id, schema), () => call(commands.dbTableElements(id, schema)));
+
+/** After a change to a table of `schema`. The tree reads the elements again while it lists them. */
+export function forgetTableElements(id: string, schema: string): void {
+  useDatabase.setState((s) => {
+    const { [tablesKey(id, schema)]: _, ...elements } = s.elements;
+    return { elements };
+  });
 }
 
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */

@@ -283,6 +283,48 @@ describe("the Spring index after a change", () => {
     expect(scanSources).toHaveBeenCalledTimes(1);
   });
 
+  it("indexes a custom route annotation declared in a dependency jar (#15257)", async () => {
+    const annotation = `package com.example.annotation;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.core.annotation.AliasFor;
+@RequestMapping
+public @interface OpenApi {
+    @AliasFor(annotation = RequestMapping.class)
+    String name() default "";
+    @AliasFor(annotation = RequestMapping.class, attribute = "value")
+    String[] value() default {};
+    @AliasFor(annotation = RequestMapping.class, attribute = "path")
+    String[] path() default {};
+    @AliasFor(annotation = RequestMapping.class)
+    RequestMethod[] method() default RequestMethod.POST;
+}`;
+    const source = {
+      path: "/p/src/ExampleController.java",
+      text: `package com.acme;
+import com.example.annotation.OpenApi;
+@RestController
+@RequestMapping({"/api/open/v2"})
+class ExampleController {
+    @OpenApi("/seal/fetchSignResult") public void fetchSignResult() {}
+}`,
+    };
+    scanSources.mockResolvedValue({ status: "ok", data: [source] });
+    onDisk({});
+    libraryConstants.mockResolvedValue({ status: "ok", data: annotation });
+    dispose = registerSpringEndpointProvider();
+    expect(await routeIndex("/p")).toMatchObject([
+      {
+        method: "POST",
+        url: "/api/open/v2/seal/fetchSignResult",
+        controller: "ExampleController",
+        methodName: "fetchSignResult",
+        path: source.path,
+      },
+    ]);
+    expect(libraryConstants).toHaveBeenCalledWith("com.example.annotation.OpenApi", expect.any(Number));
+  });
+
   it("retries a missing library constant after a Java classpath refresh", async () => {
     scanSources.mockResolvedValue({ status: "ok", data: [imported] });
     onDisk({});

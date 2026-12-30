@@ -49,9 +49,11 @@ describe("Database tool window", () => {
 
   it("forgets what it read of the data sources when another project opens", () => {
     dispose = activate();
-    useDatabase.setState({ serverObjects: { pg: { status: "loading" } } });
+    const loading = { status: "loading" as const };
+    useDatabase.setState({ serverObjects: { pg: loading }, elements: { pg: loading } });
     useProject.setState({ project: { root: "/app" } as never });
     expect(useDatabase.getState().serverObjects).toEqual({});
+    expect(useDatabase.getState().elements).toEqual({});
   });
 
   it("asks for the sources quietly when a project opens, before the window loads them", async () => {

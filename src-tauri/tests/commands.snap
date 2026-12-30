@@ -226,6 +226,7 @@ cancel_request                               always             project_host bin
 cancel_task                                  always             project_host bindings sync
 cargo_dependency_features                    trusted            project_host bindings async
 clear_caches                                 always             desktop      bindings async
+clipboard_change_count                       always             desktop      bindings async
 clipboard_file_list                          always             desktop      bindings async
 clipboard_has_files                          always             desktop      bindings sync
 clipboard_has_image                          always             desktop      bindings sync
@@ -307,6 +308,7 @@ db_source_folders                            trusted            project_host bin
 db_sources                                   trusted            project_host bindings sync
 db_statements                                trusted            project_host bindings async
 db_table_details                             trusted            project_host bindings async
+db_table_elements                            trusted            project_host bindings async
 db_table_grants                              trusted            project_host bindings async
 db_table_page                                trusted            project_host bindings async
 db_table_sizes                               trusted            project_host bindings async

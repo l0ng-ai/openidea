@@ -104,6 +104,44 @@ async fn oracle_table_properties_are_read_and_changed() {
 }
 
 #[tokio::test]
+async fn oracle_lists_the_elements_of_every_table_of_a_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("OI_ELEMENTS_{}", std::process::id());
+    for statement in [
+        format!("create user {name} no authentication default tablespace users quota unlimited on users"),
+        format!("grant create table to {name}"),
+        format!("create table {name}.customers (id number constraint customers_key primary key, email varchar2(40))"),
+        format!(
+            "create table {name}.order_items (line number, order_id number, customer number not null, \
+             constraint items_key primary key (order_id, line), constraint items_line check (line > 0), \
+             constraint items_customer foreign key (customer) references {name}.customers (id) on delete cascade)"
+        ),
+        format!("create index {name}.items_by_line on {name}.order_items (line, customer)"),
+        format!(
+            "create trigger {name}.items_touch before insert or update on {name}.order_items for each row begin null; end;"
+        ),
+    ] {
+        db.execute("o", &statement, 1, &c).await.unwrap_or_else(|e| panic!("{statement}: {}", e.message));
+    }
+    assert_eq!(
+        crate::common::element_lines(&db.table_elements("o", &name).await.unwrap()),
+        [
+            "CUSTOMERS key (ID)",
+            "CUSTOMERS index CUSTOMERS_KEY (ID) unique true Some(Primary)",
+            "ORDER_ITEMS key (ORDER_ID, LINE)",
+            "ORDER_ITEMS index ITEMS_BY_LINE (LINE, CUSTOMER) unique false None",
+            "ORDER_ITEMS index ITEMS_KEY (ORDER_ID, LINE) unique true Some(Primary)",
+            "ORDER_ITEMS foreign key ITEMS_CUSTOMER (CUSTOMER) to CUSTOMERS (ID) Some(Cascade)",
+            "ORDER_ITEMS check ITEMS_LINE line > 0",
+            "ORDER_ITEMS trigger ITEMS_TOUCH before insert,update",
+        ]
+    );
+    db.execute("o", &format!("drop user {name} cascade"), 1, &c).await.unwrap();
+}
+
+#[tokio::test]
 async fn oracle_lists_the_users_roles_and_tablespaces() {
     use crate::common::{kinds, objects};
     use ide_db::DbServerObjectKind as Kind;

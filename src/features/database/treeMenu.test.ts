@@ -48,7 +48,8 @@ describe("a foreign table's menu", () => {
 });
 
 describe("the menu of a row with nothing in the database behind it", () => {
-  const schema = { kind: "schema" as const, key: "pg/public", id: "pg", schema: "public" };
+  const inSchema = { id: "pg", schema: "public" };
+  const schema = { kind: "schema" as const, key: "pg/public", ...inSchema };
   const table = {
     kind: "table" as const,
     key: "pg/public/tables/order_items",
@@ -77,6 +78,10 @@ describe("the menu of a row with nothing in the database behind it", () => {
     [
       "one kind of server objects",
       { kind: "serverFolder", key: "pg/:server/role", id: "pg", objectKind: "role", objects: [], empty: true },
+    ],
+    [
+      "one kind of table elements",
+      { kind: "elementFolder", key: "pg/public/:keys", group: "keys", members: [], empty: true, ...inSchema },
     ],
   ];
 

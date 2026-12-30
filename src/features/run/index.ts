@@ -151,6 +151,7 @@ import { previewBlockCommands } from "@/platform/markdownCommands";
 import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
+import { watchCopiedTraces } from "./clipboardTraces";
 import { activateTestImport } from "./importedTests";
 import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
@@ -882,6 +883,7 @@ export function activate(): () => void {
     onWorkflowSettingsChange((w) => w.console, applyConsoleSettings),
     registerExternalTools(),
     activateStackTrace(),
+    watchCopiedTraces(),
     activateTestImport(),
     activateThreadDumps(),
     activateDotnetDiagnostics(),

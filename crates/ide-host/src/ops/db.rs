@@ -10,8 +10,8 @@ use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
     CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
-    HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails, TableGrant, TableInfo,
-    TablePage, TableSize,
+    HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails, TableElements,
+    TableGrant, TableInfo, TablePage, TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -405,6 +405,13 @@ pub async fn db_table_details(
     // Columns, keys and indexes of `table`.
     let db = host.project(window)?.db.clone();
     db.table_details(&id, &schema, &table).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_table_elements(host: &Host, window: &str, id: String, schema: String) -> IdeResult<Vec<TableElements>> {
+    // The keys, indexes, checks and triggers of every table of `schema`.
+    let db = host.project(window)?.db.clone();
+    db.table_elements(&id, &schema).await
 }
 
 #[command(trust = trusted)]
@@ -1404,6 +1411,7 @@ ide_command::domain!(
     db_sources,
     db_statements,
     db_table_details,
+    db_table_elements,
     db_table_grants,
     db_table_page,
     db_table_sizes,
