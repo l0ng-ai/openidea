@@ -171,6 +171,20 @@ class Users {
     });
   });
 
+  it("renders named Map request parameters but skips maps that collect all values", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam("filter") Map<String, String> filters,
+                  @RequestParam(name = "sort", defaultValue = "id:asc") java.util.Map<String, String> order,
+                  @RequestParam Map<String, String> all,
+                  @RequestHeader Map<String, String> headers) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}&sort=id%3Aasc\n",
+    );
+  });
+
   it("encodes literal query parameters without escaping request variables", () => {
     const [controller] = springControllers(`@RestController
 class SearchController {
