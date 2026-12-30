@@ -17,7 +17,6 @@ import { downloadJdkActions } from "@/platform/jdk";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
-import { workflowSettings } from "@/platform/workflowSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { setUnmuteOnFinish, workflowSettings } from "@/platform/workflowSettings";
 import { openExternalUrl } from "@/platform/openUrl";
