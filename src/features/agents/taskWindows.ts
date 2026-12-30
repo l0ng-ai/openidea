@@ -20,7 +20,7 @@ import {
 } from "@/workbench/contributions";
 import { emptyDraft, type ComposerDraft } from "./composerModel";
 import { SESSION_KIND, sessionKey } from "./model";
-import { composerDraft, loadEntries, openHome, openTask, updateComposer, useAgents } from "./store";
+import { composerDraft, loadEntries, openHome, openTask, setTasksUnread, updateComposer, useAgents } from "./store";
 import { installTaskWindowRouting } from "./taskWindowRouting";
 
 export const TASK_WINDOW = "openidea://agents/window";
@@ -117,11 +117,6 @@ async function focusWindow(label: string): Promise<void> {
   await window.setFocus();
 }
 
-function markRead(task: string) {
-  const unread = new Set(useAgents.getState().unread);
-  if (unread.delete(task)) useAgents.setState({ unread });
-}
-
 async function hide(task: string) {
   if (useAgents.getState().docked === task) useAgents.setState({ docked: null });
   await editorService().closeInput?.(sessionKey(task));
@@ -152,7 +147,7 @@ async function watch(task: string, entry: Detached) {
   const focus = (focused: boolean) => {
     entry.focused = focused;
     if (focused) {
-      markRead(task);
+      setTasksUnread([task], false);
       useAgents.setState({ lastComposer: task });
     }
   };

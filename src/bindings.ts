@@ -4425,6 +4425,12 @@ export const commands = {
 	windowToggleFullscreen: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_toggle_fullscreen")),
 	/**  Fills the work area without the platform zoom animation. Returns whether it is filled now. */
 	windowToggleZoom: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_toggle_zoom")),
+	/**
+	 *  Puts the detached tool window `label` of `window` behind it while a dialog is shown there, or
+	 *  back in front. The system keeps a `floating` one, which `window` owns, above its owner, so it is
+	 *  not owned while it is behind.
+	 */
+	windowToolWindowBehind: (label: string, floating: boolean, behind: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("window_tool_window_behind", { label, floating, behind })),
 	/**  Attaches the trusted folder `path` to the window's project as a workspace member. */
 	workspaceAttach: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_attach", { path })),
 	/**

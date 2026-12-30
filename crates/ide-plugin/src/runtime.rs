@@ -1013,6 +1013,9 @@ pub trait HostApi: Send + Sync {
     fn plugin_dir(&self) -> Result<PathBuf, HostError>;
     /// The plugin's install / package directory (read-only for the guest).
     fn install_dir(&self) -> Result<PathBuf, HostError>;
+    /// Checks dirty buffers, project trust and path substitution. Returns true
+    /// for the plugin's private directory, where output must stay owner-only.
+    fn check_file_write(&self, real: &Path) -> Result<bool, HostError>;
     /// Replaces the text of a file whose real path the caller already checked:
     /// in one step, keeping its encoding and BOM (a new file is UTF-8). Refused
     /// while an editor holds unsaved changes for it.
@@ -1225,6 +1228,8 @@ fn store_precompiled(component: &Component, file: &Path) {
 pub struct CallCancel {
     flag: AtomicBool,
     token: Mutex<CancellationToken>,
+    /// Unlike call cancellation, shutdown applies to queued calls and `deactivate` too.
+    writes_stopped: AtomicBool,
 }
 
 impl CallCancel {
@@ -1237,6 +1242,14 @@ impl CallCancel {
     /// return `cancelled` and tasks report it; the guest keeps its instance.
     pub fn cancel_soft(&self) {
         self.token.lock().cancel();
+    }
+
+    pub(crate) fn stop_writes(&self) {
+        self.writes_stopped.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn writes_stopped(&self) -> bool {
+        self.writes_stopped.load(Ordering::Acquire)
     }
 
     pub(crate) fn token(&self) -> CancellationToken {
@@ -1402,6 +1415,7 @@ pub struct StoreData {
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
     pub(crate) picker: Option<Box<dyn crate::PickerSession>>,
+    pub(crate) save_choice: Option<crate::write_session::SaveChoice>,
     pub(crate) lookup_cancel: Option<CancellationToken>,
     /// Non-modal UI presentation is permitted (commands, events, or MCP tool calls with an open window).
     pub(crate) can_present: bool,
@@ -1784,6 +1798,7 @@ impl Runtime {
             invocation: Invocation::default(),
             interactive: false,
             picker: None,
+            save_choice: None,
             lookup_cancel: None,
             can_present: false,
             in_mcp_call: false,
@@ -3321,6 +3336,9 @@ impl Runtime {
 
     /// Best effort; errors are logged.
     pub fn deactivate(&mut self) {
+        let data = self.store.data_mut();
+        data.cancel.stop_writes();
+        data.discard_write_sessions();
         if let Err(e) = self.call("deactivate", Invocation::default(), self.limits.timeout, |e, store| {
             e.plugin.openidea_plugin_lifecycle().call_deactivate(store)
         }) {
@@ -3417,6 +3435,9 @@ impl Runtime {
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
         data.interactive = false;
+        if result.is_err() || data.cancel.token().is_cancelled() {
+            data.discard_write_sessions();
+        }
         // A guest can trap or return without answering the last lookup.
         data.picker = None;
         data.lookup_cancel = None;
@@ -4513,6 +4534,22 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_writes_survives_call_reset_without_cancelling_other_work() {
+        let cancel = CallCancel::default();
+        cancel.cancel();
+        cancel.reset();
+        assert!(!cancel.writes_stopped(), "ordinary call cancellation must not stop future writes");
+
+        let running = cancel.token();
+        cancel.stop_writes();
+        assert!(cancel.writes_stopped());
+        assert!(!running.is_cancelled());
+        cancel.reset();
+        assert!(cancel.writes_stopped(), "queued calls and deactivate must not restore writes");
+        assert!(!cancel.is_set() && !cancel.token().is_cancelled());
+    }
 
     #[test]
     fn describe_trap_reports_plugin_limits() {
