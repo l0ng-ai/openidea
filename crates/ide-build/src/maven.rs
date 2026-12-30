@@ -62,6 +62,11 @@ pub struct MavenModel {
     /// Build files changed since that sync.
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// Dependencies whose POM the last sync didn't find. The sync worked: only their own
+    /// dependencies are unknown.
+    #[serde(default)]
+    #[specta(optional)]
+    pub missing_poms: Vec<crate::sync::MissingPom>,
     /// By project POM, the parent POMs Maven reads through `relativePath` above it, each with
     /// the project POM it is, if it is one.
     #[serde(skip)]

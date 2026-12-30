@@ -40,6 +40,7 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  missingPomLines,
   nextProfileChoice,
   nodeIcon,
   nodeLabel,
@@ -327,10 +328,11 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
         </Button>
       </div>
     );
-  if (info.syncError) {
-    const [jdkFix] = downloadJdkActions(info.syncError);
+  const problem = [info.syncError, ...("dir" in info ? [] : missingPomLines(info))].filter(Boolean).join("\n");
+  if (problem) {
+    const [jdkFix] = downloadJdkActions(problem);
     const fixes = [
-      ...(tool === "gradle" && gradleJvmUnsuitable(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(tool === "gradle" && gradleJvmUnsuitable(problem) ? [chooseGradleJvmAction()] : []),
       ...(jdkFix ? [jdkFix] : []),
       ...(tool === "gradle" && hasSync
         ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) }]
@@ -339,10 +341,10 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
     return (
       <div
         className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
-        title={translateGradleJvmHint(info.syncError)}
+        title={translateGradleJvmHint(problem)}
       >
         <Icon name="warning" size={16} />
-        <span className={styles.bannerText}>{translateGradleJvmHint(info.syncError).split("\n")[0]}</span>
+        <span className={styles.bannerText}>{translateGradleJvmHint(problem).split("\n")[0]}</span>
         {fixes.map((fix) => (
           <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
             {fix.label}

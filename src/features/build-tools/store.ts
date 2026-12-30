@@ -39,6 +39,7 @@ import {
   mavenGoalConfig,
   mavenPomAtPath,
   mavenProjectKey,
+  missingPomLines,
   profileKey,
   profilesList,
   type GradleRunOptions,
@@ -368,6 +369,9 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
       error: null,
       pendingBuildSaves: prunePendingSaves(s.pendingBuildSaves, checkedSaveSeq),
     }));
+    // An artifact in the balloon is there now; the banner keeps the others.
+    if ((model.maven?.missingPoms?.length ?? 0) < (previous?.maven?.missingPoms?.length ?? 0))
+      notifications().expire?.("build-missing-poms");
     if (external || followUp) {
       // Changes after this read began belong to the next debounced load.
       if (external === externalChange) externalChange = 0;
@@ -1115,17 +1119,28 @@ async function runSyncTool(
     if (buildSaveSeq > syncedSaveSeq) void readModel(true);
     const failures = tool === "gradle" ? next.gradle?.filter((g) => g.syncError) : undefined;
     const error = tool === "maven" ? next.maven?.syncError : failures?.map((g) => g.syncError).join("\n");
+    const missing = tool === "maven" && next.maven ? missingPomLines(next.maven) : [];
     failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
         level: "warning",
         title: tool === "maven" ? "Maven sync finished with errors" : "Gradle sync failed",
-        ...withShowInBuild(tool, buildToolRecovery(error), failures?.[0]?.dir),
+        ...withShowInBuild(tool, buildToolRecovery([error, ...missing].join("\n")), failures?.[0]?.dir),
         key: `build-sync-${tool}`,
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
     else notifications().expire?.(`build-sync-${tool}`);
+    // Its own key: "Don't Show Again" for it must not hide a failed sync.
+    if (missing.length && !error)
+      notifications().notify({
+        group: "run",
+        level: "warning",
+        title: "Maven sync finished with warnings",
+        body: missing.join("\n"),
+        key: "build-missing-poms",
+      });
+    else if (tool === "maven") notifications().expire?.("build-missing-poms");
     if (tool === "maven" && !error) invalidateEffectivePomDocuments();
     notifyBuildSynced(tool, !error);
   } catch (e) {
