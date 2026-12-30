@@ -127,6 +127,12 @@ There is no quick fix, because the IDE can't tell which group you meant. Pattern
 
 An alternation of single characters in a regular expression literal, such as `/(?:a|b|c)+/`, is reported by the **RegExp › Single character alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Replace with '[abc]'**, which gives `/[abc]+/`. A `(?:…)` that only held the alternation together goes away; capturing groups and lookarounds stay (`(a|b)` becomes `([ab])`). Escapes and `\d`, `\s` and `\w` count as single characters. Alternations with `.`, `\p{…}`, `\0`, a character class or an empty branch, and patterns passed to `new RegExp(…)` as strings, are not reported.
 
+### Begin or end anchor in unexpected position
+
+A `^` or `$` that can never match where it is, such as the `^` in `/a^b/` or the `$` in `/(a$|b)c/`, is reported by the **RegExp › Begin or end anchor in unexpected position** inspection in regular expression literals. The IDE looks at everything that can come before a `^` or after a `$`, so `/(,|^)a/` and `/a?^b/` are not reported. With the `m` flag, anchors also match at line terminators: `/a\n^b/m` and `/\s^b/m` are fine, `/a^b/m` is not.
+
+There is no quick fix. If you meant the character, add a backslash: `\^` or `\$`. A lookaround next to an anchor, as in `/a$(?=b)/`, is not taken into account, and patterns passed to `new RegExp(…)` as strings are not checked.
+
 ### Flip 'if-else'
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.
