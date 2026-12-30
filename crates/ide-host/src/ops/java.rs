@@ -2736,6 +2736,9 @@ pub async fn java_library_constants(
                     None => std::fs::read(path.join(&entry)).ok(),
                 };
                 let Some(bytes) = bytes else { continue };
+                if let Some(decl) = ide_build::jbuild::annotation_decl(&bytes) {
+                    return Ok(Some(annotation_source(&decl)));
+                }
                 let Some(constants) = ide_build::jbuild::constant_fields(&bytes) else { continue };
                 return Ok(Some(constants_source(&class, &constants)));
             }
@@ -2857,6 +2860,55 @@ fn constants_source(class: &str, constants: &[(String, ide_build::jbuild::Consta
     }
     out.push_str("}\n");
     out
+}
+
+/// `decl` as Java source of the annotation declaration (`@RequestMapping @interface OpenApi { … }`).
+fn annotation_source(decl: &ide_build::jbuild::AnnotationDecl) -> String {
+    let (package, name) = decl.name.rsplit_once('.').unwrap_or(("", &decl.name));
+    let mut out = if package.is_empty() { String::new() } else { format!("package {package};\n") };
+    for meta in &decl.annotations {
+        out.push_str(&format!("@{}\n", annotation_use_source(meta)));
+    }
+    out.push_str(&format!("public @interface {name} {{\n"));
+    for member in &decl.members {
+        for ann in &member.annotations {
+            out.push_str(&format!("  @{}\n", annotation_use_source(ann)));
+        }
+        out.push_str(&format!("  {} {}()", member.ty, member.name));
+        if let Some(default) = &member.default {
+            out.push_str(&format!(" default {}", element_value_source(default)));
+        }
+        out.push_str(";\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn annotation_use_source(ann: &ide_build::jbuild::AnnotationUse) -> String {
+    if ann.values.is_empty() {
+        return ann.ty.clone();
+    }
+    let values: Vec<String> =
+        ann.values.iter().map(|(name, value)| format!("{name} = {}", element_value_source(value))).collect();
+    format!("{}({})", ann.ty, values.join(", "))
+}
+
+fn element_value_source(value: &ide_build::jbuild::ElementValue) -> String {
+    use ide_build::jbuild::ElementValue as V;
+    match value {
+        V::String(s) => java_string_literal(s),
+        V::Integer(n) => n.to_string(),
+        V::Float(f) => format!("{f:?}"),
+        V::Boolean(b) => b.to_string(),
+        V::Char(c) => format!("'{}'", c.escape_default()),
+        V::Enum { ty, name } => format!("{ty}.{name}"),
+        V::Class(ty) => format!("{ty}.class"),
+        V::Annotation(a) => annotation_use_source(a),
+        V::Array(items) => {
+            let items: Vec<String> = items.iter().map(element_value_source).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
 }
 
 fn java_string_literal(s: &str) -> String {
