@@ -508,6 +508,19 @@ describe("server address", () => {
     }
   });
 
+  it("uses HTTPS for a server SSL bundle or PEM certificate unless explicitly disabled", () => {
+    const bundle = parseProperties("server.port=8443\nserver.ssl.bundle=web");
+    const pem = parseYaml(
+      "server:\n  port: 8443\n  ssl:\n    certificate: classpath:server.crt\n    certificate-private-key: classpath:server.key",
+    );
+    for (const config of [bundle, pem]) {
+      expect(hostFromConfig([config])).toBe("https://localhost:8443");
+      expect(hostFromConfig([parseProperties("server.ssl.enabled=off"), config])).toBe("http://localhost:8443");
+    }
+    const unused = parseProperties("spring.ssl.bundle.pem.web.keystore.certificate=classpath:server.crt");
+    expect(hostFromConfig([unused])).toBe("http://localhost:8080");
+  });
+
   it("uses https for a key store unless server.ssl.enabled is false", () => {
     const keyStore = "server.port=8443\nserver.ssl.key-store=classpath:keystore.p12\n";
     expect(hostFromConfig([parseProperties(keyStore)])).toBe("https://localhost:8443");
