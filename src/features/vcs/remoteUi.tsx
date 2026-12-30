@@ -835,7 +835,6 @@ function MultiPushDialog({
       : undefined;
   const push = async () => {
     if (!canPush || inspection.fetching || useProject.getState().project !== project) return;
-    if (inspection.needsFetch) return inspection.fetch();
     // Like the single-repository dialog: each forced target is confirmed first (once, when several
     // repositories push to the same one), and declining one pushes nothing.
     const forced = new Map<string, [remote: string, target: string]>();
@@ -922,7 +921,13 @@ function MultiPushDialog({
         <div className={styles.pushOptions}>
           <span
             className={styles.pushOptionWrap}
-            title={protectedRepo && protectedForceTitle(targetNameOf(protectedRepo))}
+            title={
+              protectedRepo
+                ? protectedForceTitle(targetNameOf(protectedRepo))
+                : inspection.missing.length
+                  ? tx("Fetch the remote commits before force pushing.")
+                  : undefined
+            }
           >
             <Checkbox
               checked={force && forceAvailable}
@@ -937,7 +942,7 @@ function MultiPushDialog({
       }
       buttons={[
         {
-          label: inspection.needsFetch ? "Fetch" : force && forceAvailable ? "Force Push" : "Push",
+          label: force && forceAvailable ? "Force Push" : "Push",
           role: "default",
           autoFocus: true,
           disabled: !canPush || inspection.fetching,
@@ -1422,7 +1427,6 @@ function PushDialog({
     (!reviewed || hasReviewedRemoteTip(checked));
   const push = async () => {
     if (!selection || inspection.fetching || useProject.getState().project !== project) return;
-    if (inspection.needsFetch) return inspection.fetch();
     if (force && forceAvailable && !(await confirmForcePush(remote ?? "", target ?? ""))) return;
     if (useProject.getState().project !== project) return;
     const options = {
@@ -1479,7 +1483,16 @@ function PushDialog({
       onResized={(size) => savePushDialogSize(false, size)}
       footerStart={
         <div className={styles.pushOptions}>
-          <span className={styles.pushOptionWrap} title={protectedTarget ? protectedForceTitle(target) : undefined}>
+          <span
+            className={styles.pushOptionWrap}
+            title={
+              protectedTarget
+                ? protectedForceTitle(target)
+                : inspection.missing.length
+                  ? tx("Fetch the remote commits before force pushing.")
+                  : undefined
+            }
+          >
             <Checkbox
               checked={force && forceAvailable}
               disabled={!forceAvailable || inspection.fetching}
@@ -1501,7 +1514,7 @@ function PushDialog({
       }
       buttons={[
         {
-          label: inspection.needsFetch ? "Fetch" : force && forceAvailable ? "Force Push" : "Push",
+          label: force && forceAvailable ? "Force Push" : "Push",
           role: "default",
           autoFocus: true,
           disabled: !selection || inspection.fetching,
