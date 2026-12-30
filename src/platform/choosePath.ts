@@ -15,6 +15,8 @@ interface SinglePathOptions extends ChoosePathOptions {
   ssh?: string;
   /** The native dialog can select files or directories, but not both at once. */
   allowDirectory?: boolean;
+  /** Answer with a chosen symbolic link itself, not its target: a virtual environment's `python` is one. */
+  keepLinks?: boolean;
 }
 
 export interface HostPathOptions extends SinglePathOptions {
