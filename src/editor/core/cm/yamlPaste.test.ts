@@ -89,6 +89,8 @@ describe("pasting a key sequence into YAML", () => {
 
   it.each([
     ["server:\n  port: 1\nb: 2\n|", "server:\n  port: 1\n  ssl:\n    enabled:|\nb: 2\n"],
+    ["server: &defaults\n  port: 1\n|", "server: &defaults\n  port: 1\n  ssl:\n    enabled:|\n"],
+    ["server: !!map\n  port: 1\n|", "server: !!map\n  port: 1\n  ssl:\n    enabled:|\n"],
     ["server:\n  ssl:\n    key: x # k\n\nb: 2\n|", "server:\n  ssl:\n    key: x # k\n    enabled:|\n\nb: 2\n"],
     ["server:\n    port: 1\n|", "server:\n    port: 1\n    ssl:\n      enabled:|\n"],
     ["server:\n|", "server:\n  ssl:\n    enabled:|\n"],
@@ -109,6 +111,11 @@ describe("pasting a key sequence into YAML", () => {
   it("moves to the last key when every key exists", async () => {
     const doc = "server:\n  ssl:\n    enabled: true\nb: 2\n";
     expect(await pasted(`${doc}|`, "server.ssl.enabled")).toBe("server:\n  ssl:\n    enabled:| true\nb: 2\n");
+  });
+
+  it("finds existing keys through both an anchor and a tag", async () => {
+    const doc = "server: &defaults !!map\n  port: 80\ncopy: *defaults\n";
+    expect(await pasted(doc + "|", "server.port")).toBe(doc.replace("port:", "port:|"));
   });
 
   it.each(["server.port:", "server.port\n", "server.port: "])("accepts %j", async (text) => {
@@ -146,6 +153,8 @@ describe("pastes left as they are in YAML", () => {
     ["an empty file", "|", "x.y", "x.y|"],
     ["a column without a mapping", "a: 1\n    |", "x.y", "a: 1\n    x.y|"],
     ["a parent that has a value", "x: 1\n|", "x.y", "x: 1\nx.y|"],
+    ["an anchored scalar", "x: &n 1\n|", "x.y", "x: &n 1\nx.y|"],
+    ["an alias", "a: &base\n  b: 1\nx: *base\n|", "x.y", "a: &base\n  b: 1\nx: *base\nx.y|"],
     ["a parent that is a list", "x:\n- 1\n|", "x.y", "x:\n- 1\nx.y|"],
     ["one key", "a: 1\n|", "server", "a: 1\nserver|"],
     ["a key with a value", "a: 1\n|", "x.y: 2", "a: 1\nx.y: 2|"],
