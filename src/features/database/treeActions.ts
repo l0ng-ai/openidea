@@ -12,7 +12,18 @@ import type { MenuItem } from "@/ui";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
-import { isTable, nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
+import {
+  isTable,
+  nodeSchema,
+  nodeTarget,
+  objectOf,
+  OBJECT_KINDS,
+  schemaObjectOf,
+  tableFolder,
+  tableOf,
+  type DbNode,
+  type ObjectKind,
+} from "./nodes";
 import {
   canDrop,
   canModifyTable,
@@ -55,6 +66,7 @@ import {
   revealInTree,
   revealOpened,
   runScriptFileOn,
+  setViewOptions,
   sourceById,
   tableDropTarget,
   tablesKey,
@@ -541,19 +553,67 @@ const SQL_ACTIONS = new Set([
 
 const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
 
+const KIND_LABELS: Record<ObjectKind, string> = {
+  tables: "Tables",
+  foreignTables: "Foreign Tables",
+  views: "Views",
+  materializedViews: "Materialized Views",
+  routines: "Routines",
+  packages: "Packages",
+  sequences: "Sequences",
+  stages: "Stages",
+  streams: "Streams",
+  tasks: "Tasks",
+  pipes: "Pipes",
+  fileFormats: "File Formats",
+};
+
+/** The kinds of schema objects the tree lists. The menu stays open while they are picked. */
+function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
+  return [
+    ...OBJECT_KINDS.map((kind): MenuItem => {
+      const checked = !hidden.includes(kind);
+      return {
+        label: KIND_LABELS[kind],
+        checked,
+        keepOpen: true,
+        run: () => setViewOptions({ hiddenKinds: checked ? [...hidden, kind] : hidden.filter((k) => k !== kind) }),
+      };
+    }),
+    { kind: "separator" },
+    { label: "Show All", disabled: !hidden.length, run: () => setViewOptions({ hiddenKinds: [] }) },
+  ];
+}
+
 /** IDEA's View Options of the Database view: the menu of the toolbar's eye button. */
 export function useViewOptionsMenu(): MenuItem[] {
+  const hidden = useDatabase((s) => s.hiddenKinds);
   const option = (id: DbViewOption, label?: string): MenuItem => ({ kind: "action", action: `db.${id}`, label });
   return [
+    // The check mark says that something is filtered out.
+    { label: "Filter", icon: "filter", checked: hidden.length > 0 || undefined, submenu: filterMenu(hidden) },
+    { kind: "separator" },
     { kind: "header", label: "View in Groups" },
+    option("groupNamespaces", "Databases and Schemas"),
+    option("groupSchemaObjects", "Schema Objects"),
+    option("groupObjectElements", "Object Elements"),
     option("groupByPrefix", "Schema Objects by Prefix"),
     { kind: "separator" },
     option("separateProceduresAndFunctions"),
     option("naturalOrder", "Use Natural Order When Sorting"),
+    option("sortSources", "Sort Folders and Data Sources"),
+    { kind: "separator" },
+    { kind: "header", label: "Show Elements" },
+    option("showAllNamespaces", "All Namespaces"),
+    option("showEmptyGroups", "Empty Groups"),
+    option("showSingleLevels", "Single-Object Levels"),
     { kind: "separator" },
     { kind: "header", label: "Node Details" },
     option("showTableComments", "Table Comments"),
     option("showTableSizes", "Table Sizes"),
+    option("commentsInsteadOfDetails", "Comments Instead of Details"),
+    option("showRefreshTime", "Schema Refresh Time"),
+    option("boldSources", "Bold Folders and Data Sources"),
   ];
 }
 
@@ -1080,11 +1140,31 @@ export function registerDatabaseTreeActions(): () => void {
         if (node?.kind === "sourceFolder") void removeSourceFolder(node.folder);
       },
     }),
+    tree({
+      id: "db.filterObjects",
+      title: "Filter Database Objects…",
+      icon: "filter",
+      keywords: ["view options", "hide tables", "object kinds"],
+      run: () => {
+        toolWindowService().show(DB_TOOL_WINDOW, false);
+        useDatabase.setState({ viewMenuOpen: true });
+      },
+    }),
+    viewOption("groupNamespaces", "Group Databases and Schemas"),
+    viewOption("groupSchemaObjects", "Group Schema Objects"),
+    viewOption("groupObjectElements", "Group Object Elements"),
     viewOption("groupByPrefix", "Group Schema Objects by Prefix"),
     viewOption("separateProceduresAndFunctions", "Separate Procedures and Functions"),
     viewOption("naturalOrder", "Sort Database Objects in Natural Order"),
+    viewOption("sortSources", "Sort Data Source Folders and Data Sources"),
+    viewOption("showAllNamespaces", "Show All Databases and Schemas"),
+    viewOption("showEmptyGroups", "Show Empty Database Groups"),
+    viewOption("showSingleLevels", "Show Single-Object Database Levels"),
     viewOption("showTableComments", "Show Table Comments"),
     viewOption("showTableSizes", "Show Table Sizes"),
+    viewOption("commentsInsteadOfDetails", "Show Database Comments Instead of Details"),
+    viewOption("showRefreshTime", "Show Schema Refresh Time"),
+    viewOption("boldSources", "Show Data Source Folders and Data Sources in Bold"),
     tree({
       id: "db.selectOpened",
       title: "Select Opened File",
