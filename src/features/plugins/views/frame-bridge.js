@@ -30,6 +30,7 @@
   const outlineNavigateListeners = [];
   const runConfigListeners = [];
   const tabListeners = [];
+  const viewListeners = [];
   const progressListeners = [];
   const fileDropListeners = [];
   const fileDragStateListeners = [];
@@ -253,6 +254,8 @@
       for (const l of runConfigListeners) safely(l, m.runConfig);
     } else if (webTabFrame && m.webTab && typeof m.webTab === "object") {
       for (const l of tabListeners) safely(l, m.webTab);
+    } else if (m.viewGeometry && typeof m.viewGeometry === "object") {
+      for (const l of viewListeners) safely(l, m.viewGeometry);
     } else if (progressFrame && typeof m.progressDocument === "number") {
       progressDocument = m.progressDocument;
       progressPort = e.ports[0];
@@ -459,6 +462,14 @@
     },
   });
 
+  /** The view's rectangle in the IDE window and the IDE window's screen rectangle. */
+  const viewApi = Object.freeze({
+    /** `{ view: { x, y, width, height }, window: { x, y, width, height }, devicePixelRatio }` in CSS pixels. */
+    geometry: () => call("view.geometry"),
+    /** Called with `geometry()` when the view moves or resizes, at most once a frame. */
+    onGeometry: listen(viewListeners),
+  });
+
   window.openidea = Object.freeze({
     /** To the plugin's code (`ViewEvent::Message`, or `ViewEvent::TabMessage` inside a web tab). */
     postMessage: (text) => window.parent.postMessage({ tag: TAG, text: String(text) }, "*"),
@@ -512,6 +523,7 @@
         if (i !== -1) fileDragStateListeners.splice(i, 1);
       };
     },
+    view: viewApi,
     ...(editorPanel ? { editor: editorApi } : {}),
     ...(overlayFrame ? { overlay: overlayApi } : {}),
     ...(dialogFrame

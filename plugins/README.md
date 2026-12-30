@@ -3875,6 +3875,17 @@ values (the body already uses the text colour, UI font and size):
 | `--openidea-change-added`, `--openidea-change-modified`, `--openidea-change-deleted`                              | API 1.10: the editor's VCS change markers                        |
 | `--openidea-font-ui`, `--openidea-font-mono`, `--openidea-font-size`                                              | Fonts (web fonts the IDE bundles are not available in the frame) |
 
+Every page of a web view, custom editor, web tab, overlay or dialog also gets
+`openidea.view`:
+
+| `openidea.view`  | What it does                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
+| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+
+The values are read-only and need no capability. Check `if (openidea.view)`
+when the page also runs in older hosts.
+
 Scripts get the same as `openidea.theme` (`{ dark, vars }`) and
 `openidea.onThemeChange(fn)`, for drawing on a canvas, say. Variables are only
 ever added.
