@@ -45,26 +45,12 @@ fn placeholder_at(text: &str, pos: Pos) -> Option<(String, ide_core::Range)> {
     let line = text.split_inclusive('\n').nth(pos.line as usize)?;
     let line = line.trim_end_matches(['\n', '\r']);
     let cursor = utf16_to_byte(line, pos.col)?;
-    let mut opener: Option<usize> = None;
-    for (i, b) in line.as_bytes().iter().enumerate() {
-        if *b != b'@' {
-            continue;
-        }
-        if let Some(start) = opener.replace(i) {
-            let token = &line[start + 1..i];
-            let valid =
-                !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-            if valid && start <= cursor && cursor <= i {
-                let col = |byte: usize| line[..byte].encode_utf16().count() as u32;
-                return Some((
-                    token.to_owned(),
-                    ide_core::Range::new(Pos::new(pos.line, col(start)), Pos::new(pos.line, col(i + 1))),
-                ));
-            }
-            opener = None;
-        }
-    }
-    None
+    let found = ide_language::maven_placeholders(line).find(|p| p.contains(&cursor))?;
+    let col = |byte: usize| line[..byte].encode_utf16().count() as u32;
+    Some((
+        line[found.start + 1..found.end - 1].to_owned(),
+        ide_core::Range::new(Pos::new(pos.line, col(found.start)), Pos::new(pos.line, col(found.end))),
+    ))
 }
 
 /// The nearest `pom.xml` above `from` (up to and including `root`) defining `name`, each one read
@@ -134,6 +120,8 @@ mod tests {
         assert!(placeholder_at(multi, at(0, 9)).is_some(), "the opening @ of the next pair");
         assert!(placeholder_at(multi, at(0, 14)).is_none(), "just past the last pair");
         assert!(placeholder_at("value: plain\n", at(0, 7)).is_none());
+        // An `@` of something else on the line takes no part.
+        assert_eq!(placeholder_at("to: [ops@example.org, @team@]\n", at(0, 24)).unwrap().0, "team");
     }
 
     #[test]

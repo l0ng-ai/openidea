@@ -73,7 +73,7 @@ import { workflowSettings, type CompletionPopupMode, type TerminalSettingsValid 
 import { editorPrefs } from "@/platform/editorSettings";
 import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
-import { osc52Text } from "./osc52";
+import { installOsc52 } from "./osc52";
 import {
   readLinkColor,
   readSearchDecorations,
@@ -591,15 +591,7 @@ export class TerminalSession {
         return true;
       }),
       // OSC 52: a program sets the clipboard (writes only; see osc52.ts).
-      this.term.parser.registerOscHandler(52, (data) => {
-        if (!workflowSettings().terminal.osc52Clipboard) return true;
-        const text = osc52Text(data);
-        if (text !== null) {
-          noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
-          void writeClipboardText(text).catch(() => undefined);
-        }
-        return true;
-      }),
+      installOsc52(this.term, () => this.snapshot.appTitle ?? this.snapshot.title),
       // OSC 9;4 (ConEmu-style progress): agent CLIs (Claude Code, Gemini CLI, …)
       // and long jobs report their own working state — state 0 removes it, 1–4
       // report work in flight. A program that reports progress decides the tab's

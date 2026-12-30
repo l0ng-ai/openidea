@@ -1,7 +1,12 @@
 import { registerNavigationProvider } from "../navigationProviders";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { syntaxHighlighting } from "@codemirror/language";
+import { java } from "@codemirror/lang-java";
+import { classHighlighter } from "@lezer/highlight";
+import { completedSyntaxState } from "@/test/syntax";
+import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import type { commands } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { resetNavigationModifier } from "@/platform/navigationModifier";
@@ -468,4 +473,62 @@ describe("force click (macOS trackpad)", () => {
       expect(lspGoto).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("missing declaration hint on keywords", () => {
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const hintText = () => document.querySelector(".cm-lsp-hint")?.textContent ?? "";
+
+  function setup(doc: string, at: number, opts: { lezer?: boolean; backendHighlight?: boolean } = {}) {
+    const extensions: Extension[] = [
+      lspDoc.of({ doc: 1, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+      syntaxHighlighting(classHighlighter),
+      syntaxHighlightField,
+      navigationExtension(),
+    ];
+    if (opts.lezer !== false) extensions.push(java());
+    view.setState(completedSyntaxState(EditorState.create({ doc, selection: { anchor: at }, extensions })));
+    if (opts.backendHighlight)
+      view.dispatch({ effects: setSyntaxHighlights.of({ kinds: ["keyword"], data: [0, 2, 0] }) });
+    vi.mocked(view.posAtCoords).mockReturnValue(at);
+    lspGoto.mockResolvedValue({ status: "ok", data: [] });
+  }
+
+  it("stays quiet on a keyword with no target, while still asking the server", async () => {
+    setup("if (x) return 1;", 1); // `if`
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 1 }, "definition", true));
+    await settled();
+    expect(hintText()).not.toContain("Cannot find declaration");
+  });
+
+  it("stays quiet for the Go to Declaration shortcut on a keyword", async () => {
+    setup("if (x) return 1;", 10); // `return`
+    await gotoTargets(view, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 10 }, "definition", true);
+    await settled();
+    expect(hintText()).not.toContain("Cannot find declaration");
+  });
+
+  it("stays quiet when only the backend tree-sitter highlights mark the word as a keyword", async () => {
+    setup("if (x) return 1;", 1, { lezer: false, backendHighlight: true });
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 1 }, "definition", true));
+    await settled();
+    expect(hintText()).not.toContain("Cannot find declaration");
+  });
+
+  it("still reports a missing declaration on a non-keyword word", async () => {
+    setup("service.run()", 3); // `service`
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(hintText()).toBe("Cannot find declaration to go to"));
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 3 }, "definition", true);
+  });
+
+  it("still reports a missing declaration on an operator, which some servers resolve", async () => {
+    setup("a + b", 2); // `+`
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(hintText()).toBe("Cannot find declaration to go to"));
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 2 }, "definition", true);
+  });
 });

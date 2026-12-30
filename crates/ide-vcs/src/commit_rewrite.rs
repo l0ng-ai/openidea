@@ -259,6 +259,7 @@ pub(crate) fn reword(repo: &Repo, id: &str, message: &str) -> IdeResult<HeadChan
 
 /// Builds the selected commit in a detached Git directory, using the real
 /// repository's config, hooks and objects. Only a successful replay changes HEAD.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn amend(
     repo: &Repo,
     target: &AmendTarget,
@@ -267,6 +268,7 @@ pub(crate) fn amend(
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     cancel: &CancellationToken,
+    output: &dyn Fn(String),
 ) -> IdeResult<String> {
     let history = History::load(repo, &target.commit, Some(&target.head))?;
     if history.commits.len() < 2 {
@@ -307,7 +309,8 @@ pub(crate) fn amend(
         encoded = crate::write::commit_message_bytes(repo, message)?;
         &encoded
     };
-    crate::cli::run_env_cancellable(repo.root(), commit_args, Some(message), &env, cancel)?;
+    let out = crate::cli::run_env_cancellable(repo.root(), commit_args, Some(message), &env, cancel)?;
+    crate::write::report_output(&out, output);
     let selected = fs::read_to_string(scratch.path().join("HEAD"))?;
     let selected = selected.trim();
     let addition = Commit::read(repo, selected)?;

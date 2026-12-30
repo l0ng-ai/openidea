@@ -4,6 +4,7 @@
  * changelists and sends edits to it, and a commit submits. Runs against a throwaway
  * server (`p4d` through `rsh:`); skipped without `p4` and `p4d` (`$P4D`, else on PATH).
  */
+import { Channel } from "@tauri-apps/api/core";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,6 +146,7 @@ test.skipIf(!available)("changelists and submit in a Perforce workspace", async 
         exclude: [],
       },
       nextRequestId(),
+      new Channel<string>(),
     ),
   );
   await refreshNow();

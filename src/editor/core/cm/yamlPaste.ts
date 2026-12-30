@@ -118,10 +118,11 @@ function expandKeys(state: EditorState, keys: string[], caret: number): Transact
       if (after) return insertAfter(keys.slice(i), mappingColumn(state, mapping), after);
       break;
     }
-    const value = pair.lastChild!;
     if (next === keys.length) return { selection: { anchor: pair.getChild(":")?.to ?? pair.to } };
-    if (value.name === ":") return insertAfter(keys.slice(next), column(state, pair.from) + unit, pair);
-    if (value.name !== "BlockMapping") return null;
+    let value = pair.lastChild;
+    if (value?.name === ":") return insertAfter(keys.slice(next), column(state, pair.from) + unit, pair);
+    while (value?.name === "Anchored" || value?.name === "Tagged") value = value.lastChild;
+    if (value?.name !== "BlockMapping") return null;
     mapping = value;
     i = next;
   }

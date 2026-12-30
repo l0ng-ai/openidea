@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { history, redo, undo } from "@codemirror/commands";
@@ -8,7 +8,7 @@ import { copiedText } from "../clipboardHistory";
 import { dispatchPaste } from "./clipboard";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { prefsExtension } from "./prefs";
-import { stringClipboard } from "./stringClipboard";
+import { sqlBackslashEscapes, stringClipboard } from "./stringClipboard";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((view) => view.destroy()));
@@ -676,5 +676,50 @@ describe("string clipboard", () => {
       expect(data.has("text/html")).toBe(false);
     }
     expect(view.state.doc.toString()).toBe('value = ""');
+  });
+
+  describe("SQL", () => {
+    const sql = async (marked: string, backslashes?: boolean) => {
+      const view = await make("SQL", "sql", marked);
+      if (backslashes)
+        view.dispatch({ effects: StateEffect.appendConfig.of(sqlBackslashEscapes.of(() => backslashes)) });
+      ensureSyntaxTree(view.state, view.state.doc.length, 1000);
+      return view;
+    };
+    const pasted = async (marked: string, text: string, backslashes?: boolean) => {
+      const view = await sql(marked, backslashes);
+      dispatchPaste(view, text);
+      return view.state.doc.toString();
+    };
+
+    it("doubles the quotes of a paste into a string", async () => {
+      expect(await pasted("insert into t (id, content) values (1, '|');", "select 1 where x = '111'")).toBe(
+        "insert into t (id, content) values (1, 'select 1 where x = ''111''');",
+      );
+      expect(await pasted("select 'it''s |', 'b'", "'a'")).toBe("select 'it''s ''a''', 'b'");
+      expect(await pasted("select N'«old»'", "'a'")).toBe("select N'''a'''");
+      expect(await pasted("select '|'", "a\\b\n  'c'")).toBe("select 'a\\b\n  ''c'''");
+    });
+
+    it("doubles backslashes only in a dialect that reads them", async () => {
+      expect(await pasted("select '|'", "\\'")).toBe("select '\\'''");
+      expect(await pasted("select '|'", "\\'", true)).toBe("select '\\\\'''");
+    });
+
+    it("leaves other places alone", async () => {
+      expect(await pasted("select |", "'a'")).toBe("select 'a'");
+      expect(await pasted('select "|"', "'a'")).toBe(`select "'a'"`);
+      expect(await pasted("select 'a'|'b'", "'c'")).toBe("select 'a''c''b'");
+      expect(await pasted("select E'|'", "'c'")).toBe("select E''c''");
+      expect(await pasted("-- it's |", "'c'")).toBe("-- it's 'c'");
+    });
+
+    it("copies the value of a selected part", async () => {
+      const copied = async (marked: string, backslashes?: boolean) =>
+        copiedText((await sql(marked, backslashes)).state);
+      expect(await copied("select '«it''s \\n»'")).toBe("it's \\n");
+      expect(await copied("select '«it''s \\n\\\\»'", true)).toBe("it's \n\\");
+      expect(await copied("select «'it''s'»")).toBe("'it''s'");
+    });
   });
 });
