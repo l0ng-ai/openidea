@@ -216,11 +216,14 @@ export function tabFullTitle(tab: TerminalTab, sessions?: Record<string, Session
 
 /** Settings › Terminal › Start directory, resolved against the project root. */
 export function startDirectory(root: string): string {
-  const dir = workflowSettings().terminal.startDirectory.replace(/\/+$/, "");
-  if (!dir) return root;
+  const raw = workflowSettings().terminal.startDirectory.trim();
+  if (!raw) return root;
+  if (/^[\\/]+$/.test(raw)) return raw[0]!;
+  if (/^[A-Za-z]:[\\/]+$/.test(raw)) return raw.slice(0, 3);
+  const dir = raw.replace(/[\\/]+$/, "");
   if (dir.startsWith("/") || /^[A-Za-z]:[\\/]/.test(dir)) return dir;
   if (dir.startsWith("~/")) return dir;
-  return `${root.replace(/\/+$/, "")}/${dir.replace(/^\.\//, "")}`;
+  return `${root.replace(/[\\/]+$/, "")}/${dir.replace(/^\.[\\/]/, "")}`;
 }
 
 /** The tabs of `group`, in strip order. */
