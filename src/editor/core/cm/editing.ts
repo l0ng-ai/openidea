@@ -46,6 +46,7 @@ import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/ide
 import { restartSticky } from "./stickySelection";
 import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
+import { textEscapes } from "./textEscapes";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -1897,15 +1898,19 @@ export const joinLines: Command = (view) => {
 function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
   const text = state.sliceDoc(from, to);
   const conv = (t: string) => (lower ? t.toLowerCase() : t.toUpperCase());
-  const keep: Array<[number, number]> = [];
+  const keep = textEscapes(state, from, to).map((e): [number, number] => [
+    Math.max(e.from, from) - from,
+    Math.min(e.to, to) - from,
+  ]);
   syntaxTree(state).iterate({
     from,
     to,
     enter: (n) => {
-      if (/Escape/.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
+      if (/escape/i.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
     },
   });
   if (!keep.length) return conv(text);
+  keep.sort(([a], [b]) => a - b);
   let out = "";
   let pos = 0;
   for (const [a, b] of keep) {

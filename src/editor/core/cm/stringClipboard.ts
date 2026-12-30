@@ -43,7 +43,8 @@ interface PlainString {
 /** Whether the dialect of the SQL file reads backslash escapes in `'…'`, asked at each copy and paste. */
 export const sqlBackslashEscapes = Facet.define<() => boolean>();
 
-const readsBackslashes = (state: EditorState) => state.facet(sqlBackslashEscapes).some((escapes) => escapes());
+export const sqlReadsBackslashes = (state: EditorState) =>
+  state.facet(sqlBackslashEscapes).some((escapes) => escapes());
 
 const SQL_ESCAPES: Record<string, string> = {
   n: "\n",
@@ -243,7 +244,7 @@ function sqlStringAt(state: EditorState, node: SyntaxNode, from: number, to: num
   // `E'…'` and BigQuery's `r'…'` have escapes of their own.
   if (/(^|[^\w$])[a-mo-z]$/i.test(state.sliceDoc(Math.max(0, first.from - 2), first.from))) return null;
   if (text.length < 2 || text.at(-1) !== "'" || from <= first.from || to >= last.to) return null;
-  const backslashes = readsBackslashes(state);
+  const backslashes = sqlReadsBackslashes(state);
   for (let i = 1; i < text.length - 1; i++) {
     if (text[i] !== "'" && !(backslashes && text[i] === "\\")) continue;
     if (i + 1 >= text.length - 1 || (text[i] === "'" && text[i + 1] !== "'")) return null;
