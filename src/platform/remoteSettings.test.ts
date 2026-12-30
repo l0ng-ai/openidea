@@ -173,6 +173,12 @@ describe("remote client settings", () => {
     expect(remoteRouting("settings_set", { scope: "project", key }, served)).toBe("remote");
     expect(remoteRouting("settings_set", { scope: "global", key }, served)).toBe("both");
   });
+  it.each(["deployment.servers", "deployment.groups", "deployment.defaultServer", "deployment.defaultScope"])(
+    "keeps the remote host's %s off the client",
+    (key) => {
+      expect(remoteRouting("settings_set", { scope: "global", key }, served)).toBe("remote");
+    },
+  );
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
     await call(commands.settingsSet("global", args.key, args.value));

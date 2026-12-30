@@ -583,7 +583,7 @@ pub async fn nav_inheritance(host: &Host, window: &str) -> IdeResult<Vec<ClassIn
             matches!(path.extension().and_then(std::ffi::OsStr::to_str), Some("py" | "pyi"))
         });
         // Open buffers may be unsaved, so their classes are parsed live (and cached per
-        // text/stamp) and replace the index's view of that file. This keeps #3359's
+        // document version) and replace the index's view of that file. This keeps #3359's
         // "open buffer by its text" behaviour while the disk path is index-backed.
         // Index paths are canonical, so match them against the open documents' spellings
         // instead of resolving every indexed path through the document registry.
@@ -662,33 +662,43 @@ fn indexed_classes(project: &Project, keep: impl Fn(&Path) -> bool) -> Vec<Class
         .collect()
 }
 
-/// The classes of an open Python buffer, parsed from its live text (cached per text); `None` when
-/// no editor holds `path`.
+/// The classes of an open Python buffer, parsed from its live text and cached by document
+/// version; `None` when no editor holds `path`.
 fn live_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -> Option<Vec<ClassInheritance>> {
-    let text = project.documents.text_of(path)?;
+    let doc = project.documents.by_path(path)?;
     let python = LanguageId::new("python");
-    let stamp = Stamp(text_hash(&text));
-    let mut cache = CLASS_BASES.lock();
-    let classes = match cache.get(path) {
-        Some((cached, classes)) if *cached == stamp => classes,
-        _ => &cache.entry(path.to_path_buf()).insert_entry((stamp, syntax.class_bases(&python, &text))).into_mut().1,
+    let current = project.documents.version(doc).ok()?;
+    let lookup = |key: (DocId, u32)| CLASS_BASES.lock().get(&key).cloned();
+    if let Some(classes) = lookup((doc, current)) {
+        return Some(classes.iter().map(|class| inheritance(path, class.clone())).collect());
+    }
+    // One lock gives the version that matches the text; never key by an earlier version.
+    let snap = project.documents.text_snapshot(doc).ok()?;
+    let parsed = project.syntax.with_parsed(doc, &python, snap.version, &snap.text, &|| false, |p| {
+        // Match the old full parse exactly on broken text (`spelling_regions` does the same).
+        (!p.tree.root_node().has_error()).then(|| p.python_class_bases())
+    });
+    let classes = match parsed {
+        Ok(Some(classes)) => classes,
+        Ok(None) => syntax.class_bases(&python, &snap.text),
+        // Preserve `class_bases`'s `unwrap_or_default`: an open-but-unparseable buffer still
+        // answers `Some(vec![])` so it keeps overriding the index/disk.
+        Err(_) => Vec::new(),
     };
+    let classes = std::sync::Arc::new(classes);
+    let mut cache = CLASS_BASES.lock();
+    if cache.len() >= MAX_CACHED_CLASS_BASES && !cache.contains_key(&(doc, snap.version)) {
+        cache.clear();
+    }
+    cache.insert((doc, snap.version), std::sync::Arc::clone(&classes));
+    drop(cache);
     Some(classes.iter().map(|class| inheritance(path, class.clone())).collect())
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Stamp(u64);
+const MAX_CACHED_CLASS_BASES: usize = 32;
+type ClassBasesCache = std::collections::HashMap<(DocId, u32), std::sync::Arc<Vec<ide_language::ClassBases>>>;
 
-fn text_hash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
-}
-
-type ClassBasesCache = std::collections::HashMap<PathBuf, (Stamp, Vec<ide_language::ClassBases>)>;
-
-/// Class bases per Python file, reused while the file is unchanged.
+/// Class bases per open Python document and version, reused while the document is unchanged.
 static CLASS_BASES: std::sync::LazyLock<parking_lot::Mutex<ClassBasesCache>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -814,7 +824,7 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
         let module = module_name(&path, &search);
         let candidates = counterpart_candidates(&path, &stub_path(&project.root), module.as_deref(), &search);
         let watched = candidates.iter().cloned().map(IpcPath::from).collect();
-        let Some(counterpart) = candidates.into_iter().find(|p| project.documents.text_of(p).is_some() || p.is_file())
+        let Some(counterpart) = candidates.into_iter().find(|p| project.documents.by_path(p).is_some() || p.is_file())
         else {
             return Ok(PythonStubLinks { candidates: watched, ..Default::default() });
         };
@@ -889,8 +899,12 @@ pub async fn nav_python_library_imports(
     let result = blocking(move || {
         // A notebook cell is a document of the language servers only: `documents` holds what the
         // editor opened, so ⌥↵ on a cell's unresolved name used to answer nothing.
-        let (language, path) = match project.documents.snapshot(doc) {
-            Ok(snap) => (snap.language, snap.path.0),
+        let current = project
+            .documents
+            .identity(doc)
+            .and_then(|(path, _)| project.documents.language(doc).map(|language| (language, path)));
+        let (language, path) = match current {
+            Ok((language, path)) => (language, path),
             Err(e) => match project.lsp.cell_text(doc) {
                 Some(cell) => (cell.language, cell.path),
                 None => return Err(e),

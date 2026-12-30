@@ -2,7 +2,7 @@
 
 use crate::{LoadedText, mtime_ms};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, replace::lock_target};
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -106,6 +106,7 @@ pub fn encode_properties_ascii(text: &str) -> String {
 /// Preserve an ASCII file's exact escape spelling when edits were undone or
 /// replaced with identical displayed text. Otherwise serialize the new buffer.
 pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)> {
+    let _guard = lock_target(path);
     if let Ok(bytes) = fs::read(path)
         && bytes.is_ascii()
         && decode_properties_escapes(std::str::from_utf8(&bytes).expect("ASCII")) == text
@@ -113,7 +114,7 @@ pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)
         return Ok((mtime_ms(&fs::metadata(path)?), bytes));
     }
     let bytes = encode_properties_ascii(text).into_bytes();
-    Ok((save_file(path, &bytes)?, bytes))
+    Ok((save_file_locked(path, &bytes, false)?, bytes))
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.
@@ -417,14 +418,16 @@ fn sync_error_is_tolerable(e: &std::io::Error) -> bool {
 /// writes through symlinks. Falls back to an in-place write when the directory
 /// does not allow creating files. Returns the new mtime in ms.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, true, false, true)
 }
 
 /// [`write_atomic`] without the fsync: the rename still makes the write atomic, but a
 /// crash can lose the new content or leave it short. For writes the caller remembers as
 /// unsynced and flushes before they become the only copy of something.
 pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false, false)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, true, false, false)
 }
 
 /// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
@@ -439,17 +442,19 @@ pub fn sync_file(path: &Path) -> IdeResult<()> {
 /// Preserves existing permissions and writes through symlinks; if a sibling
 /// temporary file cannot be created, leaves the existing file untouched.
 pub fn write_atomic_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, false, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, false, false, true)
 }
 
 /// Atomically creates/replaces a private file, owner-only from creation.
 /// The parent must be a private directory (including an inheritable owner ACL
 /// on Windows). Existing Unix permissions are restricted to the owner.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, true, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, false, true, true)
 }
 
-fn write_atomic_impl(
+fn write_atomic_locked(
     path: &Path,
     bytes: &[u8],
     allow_in_place: bool,
@@ -536,22 +541,24 @@ pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
 /// crash during the write can leave that copy, `.<name>.openidea-tmp-…`, beside a partly written
 /// file. A new file is written atomically. Returns the new mtime in ms.
 pub fn save_file(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, false)
+    let _guard = lock_target(path);
+    save_file_locked(path, bytes, false)
 }
 
 /// [`save_file`] that never writes an existing file without that copy: in a folder that allows
 /// no new file, it fails and leaves the file as it was.
 pub fn save_file_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, true)
+    let _guard = lock_target(path);
+    save_file_locked(path, bytes, true)
 }
 
-fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
+fn save_file_locked(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
     let target = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
     let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
-        return write_atomic_impl(path, bytes, !strict, false, true);
+        return write_atomic_locked(path, bytes, !strict, false, true);
     };
     if meta.permissions().readonly() {
         let message = format!("{} is read-only", target.display());

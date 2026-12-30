@@ -44,6 +44,26 @@ afterEach(() => {
   _resetI18nForTests();
 });
 
+it("offers the missing runtime for a formatter that is already installed", async () => {
+  const prompt = vi.fn();
+  const dispose = registerAction({
+    id: "tools.promptInstall",
+    title: "Install Missing Tool",
+    run: ({ arg }) => prompt(arg),
+  });
+  try {
+    failWith({
+      kind: "notFound",
+      message: "runtime unavailable",
+      data: { type: "tool", tool: "node-runtime", missing: true },
+    });
+    await formatDocument(viewFor());
+    expect(prompt).toHaveBeenCalledWith({ name: "node-runtime", sticky: true, formatter: true });
+  } finally {
+    dispose();
+  }
+});
+
 describe.each(["prettier", "oxfmt", "biome", "dprint", "ruff", "csharpier"])("%s formatter errors", (name) => {
   const tool = { type: "tool", tool: name, missing: false } as const;
   const display =

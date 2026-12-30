@@ -121,6 +121,36 @@ export async function askDevContainerRebuild(
 export async function openDevContainer(folder: string, config: string): Promise<boolean> {
   await confirmProjectTrust(folder, "local", true);
   if (!(await confirmHostRequirements(folder, config))) return false;
+  if (isTauri() && !isRemoteWindow()) {
+    const cli = async () => (await call(commands.toolsList(["devcontainer"])))[0];
+    // Listing tools needs trust in this window's own project. Opening the container reports what is missing.
+    const tool = await cli().catch(() => undefined);
+    const runtimeOnly = tool?.status === "installed" && tool.nodeDownload?.reason === "missing";
+    if (tool?.status === "missing" || runtimeOnly) {
+      if (!tool.canInstall) throw new Error(tx(tool.unavailableReason ?? tool.displayName));
+      if (
+        !tool.nodeDownload &&
+        !(await confirm({
+          title: tx("Install Dev Containers CLI"),
+          message: tx("OpenIDEA needs the Dev Containers CLI to open this project in a container."),
+          ok: tx("Install"),
+        }))
+      )
+        return false;
+      if (
+        runtimeOnly &&
+        !(await confirm({
+          title: tx("Download Node.js (30–60 MB)"),
+          message: tx("Only IDE tools on this computer will use this copy."),
+          ok: tx("Download and Install"),
+        }))
+      )
+        return false;
+      await executeAction("tools.install", runtimeOnly ? "node-runtime" : tool.name);
+      const installed = await cli();
+      if (!installed?.path || installed.nodeDownload?.reason === "missing") return false;
+    }
+  }
   return openRemoteProject({ kind: "devContainer", folder, config }, folder);
 }
 

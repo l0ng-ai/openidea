@@ -46,6 +46,8 @@ The plugin API has one version number: the version of the WIT package in [`wit/`
 
 The unreleased 1.28.0 also adds `ui.read-key` (`host::read_key`) under `events.input`, which waits for one key press in the focused editor, shows a status-bar hint while waiting, and returns its DOM `KeyboardEvent.key`.
 
+`fs.source-version-of` and `fs.begin-write` support [streaming replacements and Save As](/en/plugins/guides/file-actions#rewriting-large-files-api-128) without sending the whole file through the plugin.
+
 The full list of what each version added is in [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md).
 
 ## Declaring what you need

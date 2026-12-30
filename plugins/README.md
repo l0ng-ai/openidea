@@ -565,6 +565,10 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+Use `engines.openidea = "^1.28"` for `host::fs::begin_write`. A write session
+can copy unchanged byte ranges from the source and append replacement bytes
+without sending the whole file through the plugin.
+
 Plugins can implement [MCP tool visibility](../docs/en/plugins/guides/mcp.mdx) with
 `McpToolVisibility` and register `mcp, mcp_visibility`. The host refreshes the cached
 list on settings changes. Call `host::mcp_tools_changed()` for other runtime changes.
@@ -953,7 +957,8 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   so `completion` returns items with an opaque `data` token and `resolve`
   fills `detail`, `documentation`, or `additional_edits` lazily when focused;
   the label and what the item inserts stay as listed, as with LSP
-  `completionItem/resolve`.
+  `completionItem/resolve`. More than 100 edits from `resolve` are ignored:
+  the item keeps its listed ones.
 - **Database menus and opening.** Plugins can add items to the context menus
   of data sources (`database.source.context`), schemas and databases
   (`database.schema.context`) and columns (`database.column.context`), next to
@@ -1672,6 +1677,16 @@ same grants as `fs::read_bytes`. Each result includes the byte offset, the
 bytes read and the size of the opened file before reading. At or past EOF,
 the result has no bytes and its offset equals that size.
 
+For a large replacement (API 1.28), capture `host::fs::source_version_of(source)`
+before scanning and recheck its revision before showing the preview. Start
+`host::fs::begin_write(source, &version.revision, target)` only after confirmation.
+The source needs read access and the target needs write access. Pass the source
+path again to replace it or a path from `pick_file` for Save As. The session's
+`copy_range(offset, length)` copies original bytes on the host and `append(bytes)`
+adds up to 16 MiB at a time. `host::fs::commit(session)` publishes exactly that
+sequence. On `Error::Stale`, rescan before retrying. See the
+[private-dir fixture](../crates/ide-plugin/tests/fixtures/private-dir/src/lib.rs).
+
 ### Requests to a language server (API 1.9)
 
 A plugin can ask a language server the IDE already runs for the server's own
@@ -2365,9 +2380,10 @@ register_plugin!(MyPlugin, run_configuration_completion);
   other options, quoted values and the arguments after `--` stay as they are.
 - **Limits.** The IDE asks while the user types (and on Ctrl+Space). Answer from what the plugin
   already knows, without starting a process per keystroke. It keeps the first 200 items, drops
-  items whose range is outside the text, and drops an answer slower than 300 ms or one for text
-  that has changed since. A configuration the plugin no longer provides for the project (its
-  program revoked, the plugin stopped) is not completed. A failure leaves the field as it is.
+  items whose range is outside the text or that insert more than 4 KiB, and drops an answer
+  slower than 300 ms or one for text that has changed since. A configuration the plugin no longer
+  provides for the project (its program revoked, the plugin stopped) is not completed. A failure
+  leaves the field as it is.
 
 ### Watching paths outside the project
 
@@ -2698,9 +2714,11 @@ anywhere else, or to git's own files, disables it). A completion item's
 `kind` (`CompletionKind` in the SDK, a string in the WIT) picks its icon; it
 can be a `snippet` (`$1`, `${1:name}`, `$0`), match on `filter_text` instead
 of its label, and bring `additional_edits` elsewhere in the document (an
-import). A code action can leave `edits` empty and set `data`: its edits are
-then computed by `resolve_code_action` when the user picks it, under the
-command budget instead of the 50 ms. During resolution, `pick`, `pick_many`,
+import). An item whose `insert_text` is over 64 KiB or that brings more than 100 edits is
+left out, as is an inline suggestion over 64 KiB. A code action can leave
+`edits` empty and set `data`: its edits are then computed by
+`resolve_code_action` when the user picks it, under the command budget instead
+of the 50 ms. During resolution, `pick`, `pick_many`,
 `input` and `confirm` ask in the editor's window; waiting for an answer does
 not consume that budget. Dismissal returns `None` (or `false` for `confirm`):
 return `Error::Cancelled` or no edits to abandon the fix. Lazy plugin actions

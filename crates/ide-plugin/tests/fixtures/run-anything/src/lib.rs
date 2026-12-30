@@ -74,6 +74,18 @@ impl RunConfigurationCompletion for Fixture {
         if typed.starts_with('-') {
             return Vec::new();
         }
+        // Texts at the host's limit and just over it.
+        if typed == "long" {
+            return [4096, 4097]
+                .map(|len| RunConfigurationCompletionItem {
+                    label: len.to_string(),
+                    detail: None,
+                    insert: Some("x".repeat(len)),
+                    replace_start: start as u32,
+                    replace_end: end as u32,
+                })
+                .into();
+        }
         TASKS
             .iter()
             .filter(|t| t.starts_with(typed.as_str()))

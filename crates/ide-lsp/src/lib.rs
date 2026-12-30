@@ -7,6 +7,7 @@
 //! never `lsp-types`, so the IPC surface stays stable.
 
 mod angular;
+mod angular_rename;
 mod arduino;
 mod blade;
 mod caps;
@@ -91,6 +92,7 @@ pub use server::NotificationHold;
 pub use server_log::set_server_log_dir;
 pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
+use angular_rename::Templates;
 use caps::{ServerCaps, SyncKind};
 use convert::{Conv, lsp_range};
 use futures::future::join_all;
@@ -3258,8 +3260,10 @@ impl LspManager {
     /// the working copy back would both re-parse the file and invalidate the
     /// mapping.
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
+        let mut asked_at = None;
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
+            asked_at = Some(snap.version);
             let excludes = self.excludes_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
             if let Some(found) = unity::guid_navigation(
                 self.project_root.clone(),
@@ -3297,7 +3301,8 @@ impl LspManager {
         }
         let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets_impl(doc, feature, |c| c.has(cap), restore).await?;
-        let result = self.goto_in(&snap, &targets, method, pos, None, None).await;
+        let mut found_none = Vec::new();
+        let result = self.goto_noting(&snap, &targets, method, pos, None, None, &mut found_none).await;
         // JDT's selection-based definition can name the functional interface method for an
         // inherited method reference. Ask the Java binding command when that is what came back,
         // when the caret is on a method reference, or when the server found no target at all.
@@ -3320,6 +3325,12 @@ impl LspManager {
             && !found.is_empty()
         {
             return Ok(found);
+        }
+        if let Some(version) = asked_at
+            && result.as_ref().is_ok_and(Vec::is_empty)
+            && let Some(readers) = self.open_configuration_readers(doc, version, &snap, &found_none, pos).await
+        {
+            return Ok(readers);
         }
         result
     }
@@ -3797,6 +3808,22 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
         partial: Partial<'_>,
     ) -> IdeResult<Vec<Location>> {
+        self.goto_noting(snap, targets, method, pos, cancel, partial, &mut Vec::new()).await
+    }
+
+    /// [`Self::goto_in`]; `found_none` receives the servers that answered with no location, unlike
+    /// those that failed.
+    #[allow(clippy::too_many_arguments)]
+    async fn goto_noting<'t>(
+        &self,
+        snap: &DocSnap,
+        targets: &'t [Target],
+        method: &str,
+        pos: Pos,
+        cancel: Option<&CancellationToken>,
+        partial: Partial<'_>,
+        found_none: &mut Vec<&'t Target>,
+    ) -> IdeResult<Vec<Location>> {
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
             // Found in the sources before the standard request searches the dependencies too.
@@ -3844,10 +3871,14 @@ impl LspManager {
                     if !locs.is_empty() {
                         return Ok(locs);
                     }
+                    found_none.push(t);
                     out.value = Some(Vec::new());
                 }
                 Ok(None) if !first.is_empty() => return Ok(first),
-                Ok(None) => out.value = Some(Vec::new()),
+                Ok(None) => {
+                    found_none.push(t);
+                    out.value = Some(Vec::new());
+                }
                 // Those shown stay valid when the rest can't be found.
                 Err(e) if !first.is_empty() && e.kind != ErrorKind::Cancelled => {
                     tracing::debug!("go to implementation in the dependencies: {}", e.message);
@@ -5179,6 +5210,7 @@ impl LspManager {
     /// server's analysis scope that mention the name are opened for the request.
     /// Every server that can rename there does: the Angular server adds the
     /// templates to vtsls's edit, whose own edits win where both change the same text.
+    /// Where it can't, see [`angular_rename`].
     pub async fn rename(
         &self,
         doc: DocId,
@@ -5187,11 +5219,21 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<Renamed> {
         let (snap, targets) = self.doc_targets(doc, "rename", |c| c.has("renameProvider")).await?;
-        let renaming = self.rename_targets(&snap, &targets, pos).await;
-        let edits = join_all(renaming.into_iter().map(|t| self.rename_on(&snap, t, pos, &new_name, &cancel))).await;
+        // What the servers are asked about; any of it that changes until their answers are in voids them.
+        let texts = angular_rename::beside_typescript(&snap, &targets, pos).then(|| Arc::new(self.open_texts()));
+        let (renaming, mut templates) = self.rename_targets(&snap, &targets, pos).await;
+        let edits = join_all(renaming.iter().map(|t| self.rename_on(&snap, t, pos, &new_name, &cancel))).await;
         let mut out = Outcome::new();
         let mut incomplete = None;
-        for edit in edits {
+        for (t, edit) in renaming.iter().zip(edits) {
+            // The Angular server may refuse only now, with an empty edit.
+            if texts.is_some() && t.server.name == angular::SERVER {
+                match &edit {
+                    Ok(renamed) if renamed.edit.files.is_empty() => templates = Templates::Refused(t),
+                    Ok(_) => {}
+                    Err(_) => templates = Templates::Unchecked,
+                }
+            }
             match edit {
                 Ok(renamed) => {
                     incomplete = incomplete.or(renamed.incomplete);
@@ -5200,32 +5242,70 @@ impl LspManager {
                         None => out.value = Some(renamed.edit),
                     }
                 }
+                // The Angular server's edit alone would leave the TypeScript usages behind.
+                Err(e) if texts.is_some() && t.server.name != angular::SERVER => return Err(e),
                 Err(e) => out.fail(e),
             }
         }
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        Ok(Renamed { preview: false, edit: out.finish(WorkspaceEdit::default())?, incomplete })
+        let mut edit = out.finish(WorkspaceEdit::default())?;
+        let left_out = !matches!(templates, Templates::Covered) && !edit.files.is_empty();
+        let checked = if left_out && self.may_be_in_templates(&snap, &targets, pos, &cancel).await {
+            match (templates, &texts) {
+                (Templates::Refused(t), Some(texts)) => {
+                    self.rename_in_templates(&snap, t, pos, &new_name, &mut edit, texts.clone(), &cancel).await?
+                }
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if texts.is_some_and(|texts| self.changed_since(&texts, &edit)) {
+            return Err(IdeError::new(ErrorKind::OutOfSync, "a file changed while computing rename; request it again"));
+        }
+        if !checked {
+            incomplete = incomplete.or(Some(ReferencesIncomplete::ServerFailed));
+        }
+        Ok(Renamed { preview: false, edit, incomplete })
     }
 
     /// The servers that can rename at `pos`, the first one when none can (a
-    /// single one is asked without `prepareRename`).
-    async fn rename_targets<'t>(&self, snap: &DocSnap, targets: &'t [Target], pos: Pos) -> Vec<&'t Target> {
+    /// single one is asked without `prepareRename`), and who renames the templates.
+    async fn rename_targets<'t>(
+        &self,
+        snap: &DocSnap,
+        targets: &'t [Target],
+        pos: Pos,
+    ) -> (Vec<&'t Target>, Templates<'t>) {
+        let mut templates = Templates::Covered;
         if targets.len() > 1 {
             let prepared = join_all(targets.iter().map(|t| self.prepare_rename_on(snap, t, pos))).await;
+            if angular_rename::beside_typescript(snap, targets, pos)
+                && let Some((t, r)) = targets.iter().zip(&prepared).find(|(t, _)| t.server.name == angular::SERVER)
+            {
+                templates = match r {
+                    Ok(Some(_)) => Templates::Covered,
+                    Ok(None) => Templates::Refused(t),
+                    Err(_) => Templates::Unchecked,
+                };
+            }
             let able: Vec<&Target> =
                 targets.iter().zip(prepared).filter(|(_, r)| matches!(r, Ok(Some(_)))).map(|(t, _)| t).collect();
             // CSS Modules Kit (vtsls) renames a class in the stylesheet and its scripts; the CSS
             // server's own edit replaces the whole selector (`.button`) and would drop the dot.
             if able.iter().any(|t| t.server.name == "vtsls") {
-                return able.into_iter().filter(|t| t.server.name != CSS_SERVER).collect();
+                return (able.into_iter().filter(|t| t.server.name != CSS_SERVER).collect(), templates);
             }
             if !able.is_empty() {
-                return able;
+                return (able, templates);
             }
         }
-        vec![&targets[0]]
+        (vec![&targets[0]], templates)
     }
 
     async fn rename_on(

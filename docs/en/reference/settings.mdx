@@ -18,6 +18,10 @@ Settings are combined from three layers, each overriding the one before:
 
 A file holds only the values that differ from the layer below. Tables merge key by key; a value or array in a higher layer replaces the lower one entirely (for example, setting `files.exclude` in a project replaces the global list).
 
+Deployment servers are an exception. OpenIDEA shows `deployment.servers` from both files. A project server takes precedence over a global server with the same name or ID. In **Settings › Deployment**, clear **Visible only for this project** to move a server to your global file. If you share the project file through Git, teammates lose that entry when they pull the change.
+
+When you add the first project server, OpenIDEA records an existing global default in the project file as `deployment.defaultServer` and `deployment.defaultScope = "global"`. A default chosen in the project can also point to a project server. Files without `defaultScope` keep the previous automatic upload destinations. Older versions ignore this key and show only the project list when present.
+
 Some settings are ignored in the project file: `mcpServer`, imported color schemes (`editor.customSchemes`) and `agents.newTaskApprovals` are global only. Project trust is never read from settings.
 
 A project file can't loosen what coding agents may do: `agentSecurity.allowedCommands`, `agents.defaults` and `agents.customModels` are global only, and `agentSecurity.blockedCommands` in a project adds to the global list rather than replacing it. An MCP server in the project's `agents.mcpServers` stays off until you turn it on in **Settings › Agents › MCP › External Servers**, and again after its definition changes.

@@ -1,6 +1,7 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
@@ -147,6 +148,27 @@ with b() as y:
     expect(namesOf("for x in a:\n    for x in b\n        pass\n")).toEqual([]);
     expect(namesOf("with a() as x:\n    with b() as x\n        pass\n")).toEqual([]);
     expect(namesOf("with (a as x, b as y):\n    pass\n")).toEqual([]);
+  });
+
+  it("reports a clean inner statement inside an erroring outer body", () => {
+    expect(namesOf("for x in a:\n    bad(\n    for x in b:\n        pass\n")).toEqual(["x"]);
+  });
+
+  it("does not walk loop bodies with no enclosing loop", () => {
+    const body = Array.from({ length: 200 }, (_, i) => `    x${i} = ${i}`).join("\n");
+    const state = stateOf(`for i in xs:\n${body}\nwith ctx() as y:\n    pass\n`);
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(loopTargetFindings(state)).toEqual([]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
+  });
+
+  it("reports nested targets in large loop bodies", () => {
+    const body = Array.from({ length: 200 }, (_, i) => `    x${i} = ${i}`).join("\n");
+    expect(namesOf(`for i in xs:\n${body}\n    for i in ys:\n        pass\n`)).toEqual(["i"]);
   });
 });
 

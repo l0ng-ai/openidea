@@ -51,7 +51,6 @@ fn cached_import_roots(project: &Project, now: Instant) -> Vec<PathBuf> {
 /// A project's Python interpreter and the `site-packages` folders it sees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PythonEnvironment {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) interpreter: PathBuf,
     pub(super) site_packages: Vec<PathBuf>,
 }

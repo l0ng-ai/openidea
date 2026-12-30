@@ -4540,6 +4540,76 @@ describe("import sessions dialog", () => {
     expect(useAgents.getState().importOpen).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  const stubExternalScans = () => {
+    type ScanResult = Awaited<ReturnType<typeof commands.agentExternalSessions>>;
+    const pending: Array<{ scope: string; gate: ReturnType<typeof deferred<ScanResult>> }> = [];
+    vi.spyOn(commands, "agentExternalSessions").mockImplementation((scope) => {
+      const gate = deferred<ScanResult>();
+      pending.push({ scope, gate });
+      return gate.promise;
+    });
+    return pending;
+  };
+  const projectRow = { ...third, sessionId: "p1", title: "Project only", cwd: "/work/app" };
+  const allRow = { ...third, sessionId: "a1", title: "Other repo session", cwd: "/work/other" };
+
+  it.each(["resolve", "reject"] as const)(
+    "keeps project sessions and settles the spinner when an older all scan %ss late",
+    async (outcome) => {
+      const scans = stubExternalScans();
+      act(() => useSessionListOptions.setState({ scope: "all" }));
+      open();
+      fireEvent.click(screen.getByRole("radio", { name: "This project" }));
+      expect(scans.map((s) => s.scope)).toEqual(["all", "project"]);
+      await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [projectRow] }));
+      await listed("Project only");
+      await act(async () => {
+        if (outcome === "resolve") scans[0]!.gate.resolve({ status: "ok", data: [allRow] });
+        else scans[0]!.gate.reject(new Error("stale scan failed"));
+      });
+      expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+      expect(screen.getByText("Project only")).toBeInTheDocument();
+      expect(screen.queryByText("Other repo session")).toBeNull();
+      expect(useAgents.getState().externalScope).toBe("project");
+      expect(useAgents.getState().externalError).toBeNull();
+    },
+  );
+
+  it("keeps AgentsView project sessions when a slow dialog scan finishes after close", async () => {
+    const scans = stubExternalScans();
+    act(() => useAgents.setState({ docked: "A" }));
+    act(() => useSessionListOptions.setState({ scope: "all" }));
+    open();
+    act(() => hideImportSessions());
+    render(<AgentsView />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    expect(scans.map((s) => s.scope)).toEqual(["all", "project"]);
+    await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [projectRow] }));
+    await listed("Project only");
+    await act(async () => scans[0]!.gate.resolve({ status: "ok", data: [allRow] }));
+    expect(useAgents.getState().external).toEqual([projectRow]);
+    expect(useAgents.getState().externalScope).toBe("project");
+    expect(screen.queryByText("Other repo session")).toBeNull();
+  });
+
+  it("ignores a late all scan across a rapid project -> all -> project round trip", async () => {
+    const scans = stubExternalScans();
+    const freshRow = { ...third, sessionId: "p2", title: "Fresh project session", cwd: "/work/app" };
+    open();
+    await act(async () => scans[0]!.gate.resolve({ status: "ok", data: [projectRow] }));
+    await listed("Project only");
+    fireEvent.click(screen.getByRole("radio", { name: "All projects" }));
+    fireEvent.click(screen.getByRole("radio", { name: "This project" }));
+    expect(scans.map((s) => s.scope)).toEqual(["project", "all", "project"]);
+    await act(async () => scans[2]!.gate.resolve({ status: "ok", data: [freshRow] }));
+    await listed("Fresh project session");
+    await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [allRow] }));
+    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+    expect(screen.getByText("Fresh project session")).toBeInTheDocument();
+    expect(screen.queryByText("Other repo session")).toBeNull();
+    expect(useAgents.getState().externalScope).toBe("project");
+  });
 });
 
 describe("changes refresh", () => {

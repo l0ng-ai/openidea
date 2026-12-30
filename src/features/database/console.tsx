@@ -47,6 +47,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
+import { isTable } from "./nodes";
 import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
@@ -940,11 +941,11 @@ function catalogOf(id: string): SqlCatalog | undefined {
     schemas,
     tables: (database, schema) => {
       const known = read[database]?.find((s) => same(s.name, schema));
-      if (known) return known.tables.map((t) => ({ name: t.name, view: t.kind !== "table" }));
+      if (known) return known.tables.map((t) => ({ name: t.name, view: !isTable(t.kind) }));
       const exact = schemas(database)?.find((s) => same(s, schema));
       const at = target(database);
       const list = exact && at ? st.tables[tablesKey(at, exact)] : undefined;
-      return list?.status === "ok" ? list.value.map((t) => ({ name: t.name, view: t.kind !== "table" })) : null;
+      return list?.status === "ok" ? list.value.map((t) => ({ name: t.name, view: !isTable(t.kind) })) : null;
     },
     search: (prefix, limit) => {
       const wanted = prefix.toLowerCase();
@@ -955,7 +956,7 @@ function catalogOf(id: string): SqlCatalog | undefined {
         for (const schema of list)
           for (const t of schema.tables) {
             if (!t.name.toLowerCase().startsWith(wanted)) continue;
-            found.push({ database, schema: schema.name, name: t.name, view: t.kind !== "table" });
+            found.push({ database, schema: schema.name, name: t.name, view: !isTable(t.kind) });
             if (found.length >= limit) return found;
           }
       }

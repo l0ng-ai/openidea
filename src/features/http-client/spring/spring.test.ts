@@ -446,6 +446,18 @@ describe("server address", () => {
     expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
   });
 
+  it("lets a profile clear the base context path without losing the inherited port", () => {
+    const base = parseProperties("server.port=9090\nserver.servlet.context-path=/api");
+    for (const profile of [
+      parseProperties("server.servlet.context-path="),
+      parseProperties("server.servlet.context-path=${CONTEXT_PATH:}"),
+      parseYaml('server:\n  servlet:\n    contextPath: ""'),
+    ]) {
+      expect(hostFromConfig([profile, base])).toBe("http://localhost:9090");
+    }
+    expect(hostFromConfig([parseProperties("server.port=9191"), base])).toBe("http://localhost:9191/api");
+  });
+
   it("reads relaxed Spring Boot names before falling back to a lower-priority file", () => {
     const base = parseProperties("server.port=8443\nserver.servlet.context-path=/base\n");
     const profile = parseYaml(
@@ -455,6 +467,18 @@ describe("server address", () => {
     expect(hostFromConfig([parseProperties("server.servlet.context_path=/api")])).toBe("http://localhost:8080/api");
     expect(hostFromConfig([parseProperties("spring.webflux.basepath=/rx")])).toBe("http://localhost:8080/rx");
     expect(hostFromConfig([parseProperties("server.servlet.context.path=/extra")])).toBe("http://localhost:8080");
+  });
+
+  it("binds Spring boolean values for server.ssl.enabled before inferring TLS from a key store", () => {
+    const keyStore = parseProperties("server.port=8443\nserver.ssl.key-store=classpath:server.p12");
+    for (const value of ["off", "No", "0"]) {
+      const profile = parseProperties(`server.ssl.enabled=${value}`);
+      expect(hostFromConfig([profile, keyStore])).toBe("http://localhost:8443");
+    }
+    for (const value of ["ON", "yes", "1"]) {
+      const config = parseYaml(`server:\n  ssl:\n    enabled: "${value}"`);
+      expect(hostFromConfig([config])).toBe("https://localhost:8080");
+    }
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {

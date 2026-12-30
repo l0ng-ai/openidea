@@ -145,6 +145,8 @@ describe("Yield from in Python", () => {
     "for x in items:\n    if a:\n        yield ¦x\n",
     "for x in items:\n    yield x\n    yield ¦x\n",
     "for x in items:\n    yield ¦x\n    x(\n",
+    "for x in items + :\n    yield ¦x\n",
+    "for x in (items:\n    yield ¦x\n",
   ])("is not offered on %j", (code) => {
     expect(transformed(code)).toBeNull();
   });
