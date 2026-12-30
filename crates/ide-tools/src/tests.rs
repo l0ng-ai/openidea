@@ -292,7 +292,7 @@ fn interchangeable_servers_list_their_alternatives() {
     for name in python {
         assert_eq!(find(&list, name).alternatives, python);
     }
-    assert_eq!(find(&list, "vtsls").alternatives, ["vtsls", "typescript-language-server"]);
+    assert_eq!(find(&list, "vtsls").alternatives, ["vtsls", "web-ls", "typescript-language-server"]);
     let java = ["java-analyzer", "jdtls", "kmp-lsp"];
     for name in java {
         assert_eq!(find(&list, name).alternatives, java);
@@ -324,7 +324,8 @@ fn a_languages_main_server_is_replaced_by_its_fallbacks_only() {
     let env = Env::new();
     env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs);
-    for name in ["angular-language-server", "vue-language-server", "yaml-language-server", "gopls", "clangd"] {
+    assert_eq!(find(&list, "vue-language-server").alternatives, ["vue-language-server", "web-ls"]);
+    for name in ["angular-language-server", "yaml-language-server", "gopls", "clangd"] {
         assert_eq!(find(&list, name).alternatives, [name]);
     }
     for l in &langs {

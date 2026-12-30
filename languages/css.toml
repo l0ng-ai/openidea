@@ -19,6 +19,7 @@ name = "web-ls"
 fallback = true
 command = "web-ls"
 args = ["--stdio"]
+install-hint = "Install web-ls in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/web-ls)"
 replaces = ["vtsls"]
 settings = { "js/ts" = { preferences = { useAliasesForRenames = false } } }
 
