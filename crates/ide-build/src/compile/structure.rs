@@ -2920,6 +2920,11 @@ mod tests {
 
         let java = jdk.home.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" });
         let out = std::process::Command::new(&java).args(["-jar", standalone.to_str().unwrap()]).output().unwrap();
+        let jar_file = fs::File::open(&standalone).unwrap();
+        let mut jar_file = zip::ZipArchive::new(jar_file).unwrap();
+        let packed: Vec<_> =
+            (0..jar_file.len()).map(|i| jar_file.by_index(i).unwrap().name().unwrap().into_owned()).collect();
+        assert!(packed.iter().any(|name| name == "Main.class"), "{packed:?}, build: {:?}", res.messages);
         assert!(
             out.status.success(),
             "java -jar failed: stdout={} stderr={}",
