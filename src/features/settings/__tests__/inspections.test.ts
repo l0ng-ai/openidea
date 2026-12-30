@@ -262,6 +262,7 @@ describe("inspections tree", () => {
       "builtin:java-default-not-last-case-in-switch",
       "builtin:java-missorted-modifiers",
       "builtin:java-text-label-in-switch-statement",
+      "builtin:java-c-style-array-declaration",
     ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");

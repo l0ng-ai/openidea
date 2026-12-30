@@ -274,6 +274,10 @@ export const JAVA_MISSORTED_MODIFIERS_INSPECTION = "builtin:java-missorted-modif
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_PRODUCER = "java-text-label-in-switch-statement";
 export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text-label-in-switch-statement";
 
+/** Producer key of the C-style array declaration inspection's diagnostics. */
+export const JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER = "java-c-style-array-declaration";
+export const JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION = "builtin:java-c-style-array-declaration";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -1918,6 +1922,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports a statement label written directly inside a 'switch' statement, such as 'case 1: loop: for (...)' or 'case 1: case2: break;', since it is often a typo for a 'case' label or an accidental jump target. Labels nested inside a block or another statement ('case 1: { inner: ... }') are not reported. Only classic 'switch' statements are checked; arrow rules, switch expressions, guard clauses, incomplete switches and switches with syntax errors are left alone. A label that a nested 'break label' uses is reported too, as in JetBrains. There is no quick fix. The inspection reads only the syntax tree.",
     defaultLevel: "warning",
+  },
+  {
+    id: JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION,
+    suppressId: "CStyleArrayDeclaration",
+    producer: JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER,
+    name: "C-style array declaration",
+    group: "Java",
+    description:
+      "Reports array brackets written after a variable name or a method's parameter list, such as 'String args[]' or 'int sizes()[]'. Alt+Enter offers 'Replace with Java-style array declaration' to write them after the type: 'String[] args', 'int[] sizes()'. Variables declared together with different brackets, such as 'int a[], b;', are split into separate declarations. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [{ key: "ignoreVariables", label: "Ignore C-style declarations in variables", default: false }],
   },
   {
     id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
