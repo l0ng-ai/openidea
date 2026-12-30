@@ -1420,4 +1420,56 @@ describe("Agents conversation history search (Layer 2)", () => {
     expect(treeRows().some((text) => text.includes("Deployment checklist"))).toBe(true);
     await waitFor(() => expect(screen.getByText("Indexing…")).toBeInTheDocument());
   });
+
+  it("renders In Conversations in PhoneTaskList and records conversation jump on tap", async () => {
+    vi.spyOn(commands, "agentSearchHistory").mockResolvedValue({
+      status: "ok",
+      data: {
+        indexing: false,
+        plainQuery: "backoff",
+        results: [
+          {
+            taskId: "two",
+            archived: true,
+            matchCount: 3,
+            topHits: [
+              {
+                subagentId: "sub-phone",
+                entryIndex: 7,
+                kind: "agent",
+                snippet: "Updated retry_backoff_ms for mobile retries",
+                highlights: [{ start: 8, end: 24 }],
+                timestampMs: 1000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    vi.spyOn(commands, "cancelRequest").mockResolvedValue(undefined);
+
+    const { AgentsPhone } = await import("./AgentsPhone");
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map<string, AgentTask>([
+        ["one", { ...task("one"), title: "Normal task" }],
+        ["two", { ...task("two", "archived"), title: "Retry audit" }],
+      ]),
+      unread: new Set(),
+      organize: { groups: [], groupOf: {}, pinned: [] },
+    });
+    render(<AgentsPhone />);
+
+    fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "backoff" } });
+    await waitFor(() => expect(screen.getByText("In Conversations")).toBeInTheDocument());
+    const hitButton = screen.getByRole("button", { name: /Updated retry_backoff_ms for mobile retries/ });
+    fireEvent.click(hitButton);
+
+    expect(useConversationJump.getState().jump).toMatchObject({
+      task: "two",
+      subagent: "sub-phone",
+      entryIndex: 7,
+      findQuery: "backoff",
+    });
+  });
 });

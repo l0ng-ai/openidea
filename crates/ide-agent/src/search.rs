@@ -532,9 +532,7 @@ struct SearchFields {
     branch: Field,
     project_name: Field,
     file_paths: Field,
-    user_text: Field,
-    agent_text: Field,
-    meta_text: Field,
+    body_text: Field,
     noise_text: Field,
     cjk_primary: Field,
     cjk_noise: Field,
@@ -567,9 +565,9 @@ fn build_schema() -> (Schema, SearchFields) {
     let branch = builder.add_text_field("branch", code_indexed.clone());
     let project_name = builder.add_text_field("project_name", code_indexed.clone());
     let file_paths = builder.add_text_field("file_paths", code_indexed.clone());
-    let user_text = builder.add_text_field("user_text", code_indexed.clone());
-    let agent_text = builder.add_text_field("agent_text", code_indexed.clone());
-    let meta_text = builder.add_text_field("meta_text", code_indexed.clone());
+    // Single shared body field prevents BM25 sparse-field avgdl distortion across entry kinds;
+    // kind priority (`User > Agent > Tool > Thought`) is applied deterministically at scoring time.
+    let body_text = builder.add_text_field("body_text", code_indexed.clone());
     let noise_text = builder.add_text_field("noise_text", code_indexed);
     let cjk_primary = builder.add_text_field("cjk_primary", cjk_indexed.clone());
     let cjk_noise = builder.add_text_field("cjk_noise", cjk_indexed);
@@ -587,9 +585,7 @@ fn build_schema() -> (Schema, SearchFields) {
         branch,
         project_name,
         file_paths,
-        user_text,
-        agent_text,
-        meta_text,
+        body_text,
         noise_text,
         cjk_primary,
         cjk_noise,
@@ -966,15 +962,15 @@ fn build_documents(input: &TaskSearchInput, fields: SearchFields) -> Vec<Tantivy
                 doc.add_text(fields.file_paths, &ext.file_paths);
             }
             if !ext.user_text.is_empty() {
-                doc.add_text(fields.user_text, &ext.user_text);
+                doc.add_text(fields.body_text, &ext.user_text);
                 doc.add_text(fields.cjk_primary, &ext.user_text);
             }
             if !ext.agent_text.is_empty() {
-                doc.add_text(fields.agent_text, &ext.agent_text);
+                doc.add_text(fields.body_text, &ext.agent_text);
                 doc.add_text(fields.cjk_primary, &ext.agent_text);
             }
             if !ext.meta_text.is_empty() {
-                doc.add_text(fields.meta_text, &ext.meta_text);
+                doc.add_text(fields.body_text, &ext.meta_text);
                 doc.add_text(fields.cjk_primary, &ext.meta_text);
             }
             if !ext.noise_text.is_empty() {
@@ -1238,8 +1234,7 @@ fn build_phrase_query(
 }
 
 fn build_tantivy_query(parsed: &ParsedQuery, fields: SearchFields) -> Box<dyn Query> {
-    let mut code_fields: Vec<(Field, f32)> =
-        vec![(fields.user_text, 2.5), (fields.agent_text, 1.5), (fields.meta_text, 1.2), (fields.file_paths, 1.2)];
+    let mut code_fields: Vec<(Field, f32)> = vec![(fields.body_text, 2.0), (fields.file_paths, 1.2)];
     let mut cjk_fields: Vec<(Field, f32)> = vec![(fields.cjk_primary, 2.0)];
     if parsed.include_tools {
         code_fields.push((fields.noise_text, 0.4));
@@ -1458,12 +1453,12 @@ fn find_match_byte_ranges(text: &str, parsed: &ParsedQuery) -> Vec<(usize, usize
         }
     }
 
-    // Merge overlapping/adjacent ranges.
+    // Merge overlapping/adjacent ranges (including underscore-joined identifier sub-parts).
     spans.sort_by_key(|&(s, e)| (s, e));
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (s, e) in spans {
         if let Some(last) = merged.last_mut()
-            && s <= last.1
+            && (s <= last.1 || (s == last.1 + 1 && text.as_bytes().get(last.1) == Some(&b'_')))
         {
             last.1 = last.1.max(e);
             continue;
@@ -2059,14 +2054,22 @@ impl TantivySearchIndex {
             let ts_u64 = doc.get_first(self.fields.timestamp_ms).and_then(|v| v.as_u64()).unwrap_or(0);
             let timestamp_ms = (ts_u64 > 0).then_some(ts_u64 as f64);
 
-            // Mild recency + active-over-archived tie-breaker.
+            // Entry-kind priority (`User > Agent > Tool > Thought`) + mild recency & active bias.
+            let kind_weight = match kind {
+                AgentSearchHitKind::User => 1.6,
+                AgentSearchHitKind::Question => 1.4,
+                AgentSearchHitKind::Agent | AgentSearchHitKind::Plan => 1.0,
+                AgentSearchHitKind::Subagent => 0.95,
+                AgentSearchHitKind::Tool => 0.85,
+                AgentSearchHitKind::Thought => 0.45,
+            };
             let recency_bonus = if let Some(ts) = timestamp_ms {
                 let age_days = ((now_ms - ts).max(0.0)) / 86_400_000.0;
                 0.05 / (1.0 + (age_days as f32) / 30.0)
             } else {
                 0.0
             };
-            let adjusted = score * (if archived { 0.90 } else { 1.0 }) * (1.0 + recency_bonus);
+            let adjusted = score * kind_weight * (if archived { 0.90 } else { 1.0 }) * (1.0 + recency_bonus);
 
             let primary_src = doc.get_first(self.fields.snippet_source).and_then(|v| v.as_str()).unwrap_or("");
             let noise_src = doc.get_first(self.fields.noise_snippet_source).and_then(|v| v.as_str()).unwrap_or("");
@@ -2467,5 +2470,199 @@ mod tests {
         assert!(!tmp.path().join(INDEX_DIR_NAME).exists());
         assert!(idx.search_history("anything", false, 10).unwrap().results.is_empty());
         assert!(!tmp.path().join(INDEX_DIR_NAME).exists());
+    }
+
+    #[tokio::test]
+    async fn centers_long_snippets_with_utf16_highlights_and_strips_base64_blobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idx = TantivySearchIndex::new(tmp.path(), tokio::runtime::Handle::current(), true);
+
+        let prefix = "alpha ".repeat(40); // > 200 chars before the match
+        let suffix = " omega".repeat(40);
+        let blob = format!("data:image/png;base64,{}", "A".repeat(300));
+        let multibyte_tail = "🚀".repeat(5000); // forces UTF-8 boundary truncation cleanly
+        let long_msg = format!("{prefix}🚀 target_token_xyz {blob} {suffix} {multibyte_tail}");
+
+        idx.enqueue_upsert(make_task(
+            "t-long",
+            None,
+            false,
+            vec![user_entry(&long_msg, 1_700_000_000_000.0)],
+            Vec::new(),
+        ));
+        idx.flush_now();
+
+        // Base64 payload must not be indexed.
+        assert!(idx.search_history(&"A".repeat(40), false, 10).unwrap().results.is_empty());
+
+        // Centered snippet carries leading and trailing ellipses with exact UTF-16 highlight span.
+        let res = idx.search_history("target_token_xyz", false, 10).unwrap();
+        assert_eq!(res.results.len(), 1);
+        let hit = &res.results[0].top_hits[0];
+        assert!(hit.snippet.starts_with('…'), "expected leading ellipsis: {}", hit.snippet);
+        assert!(hit.snippet.ends_with('…'), "expected trailing ellipsis: {}", hit.snippet);
+        let utf16: Vec<u16> = hit.snippet.encode_utf16().collect();
+        assert!(!hit.highlights.is_empty());
+        let hi = hit.highlights[0];
+        let highlighted = String::from_utf16(&utf16[hi.start as usize..hi.end as usize]).unwrap();
+        assert_eq!(highlighted, "target_token_xyz");
+    }
+
+    #[tokio::test]
+    async fn ranks_exact_above_typo_and_user_above_agent_and_caps_top_hits_per_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idx = TantivySearchIndex::new(tmp.path(), tokio::runtime::Handle::current(), true);
+
+        let ts = 1_700_000_000_000.0;
+        idx.enqueue_upsert(make_task(
+            "t-typo",
+            None,
+            false,
+            vec![user_entry("check deployemnt status", ts)],
+            Vec::new(),
+        ));
+        idx.enqueue_upsert(make_task(
+            "t-agent",
+            None,
+            false,
+            vec![agent_entry("check deployment status", ts)],
+            Vec::new(),
+        ));
+        idx.enqueue_upsert(make_task(
+            "t-user",
+            None,
+            false,
+            vec![user_entry("check deployment status", ts)],
+            Vec::new(),
+        ));
+        idx.enqueue_upsert(make_task(
+            "t-many",
+            None,
+            false,
+            (0..5).map(|i| agent_entry(&format!("batch_marker_item entry {i}"), ts + i as f64)).collect(),
+            Vec::new(),
+        ));
+        idx.flush_now();
+
+        let ranked = idx.search_history("deployment", false, 10).unwrap();
+        let ids: Vec<&str> = ranked.results.iter().map(|r| r.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["t-user", "t-agent", "t-typo"]);
+
+        let many = idx.search_history("batch_marker_item", false, 10).unwrap();
+        assert_eq!(many.results.len(), 1);
+        assert_eq!(many.results[0].match_count, 5);
+        assert_eq!(many.results[0].top_hits.len(), MAX_HITS_PER_TASK);
+    }
+
+    #[tokio::test]
+    async fn defers_pending_updates_when_writer_lock_is_busy_and_flushes_after_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let idx = TantivySearchIndex::new(tmp.path(), tokio::runtime::Handle::current(), true);
+
+        // Seed the index on disk, then drop its internal writer so META_LOCK is free.
+        idx.enqueue_upsert(make_task("t-init", None, false, vec![user_entry("initial seed", 1.0)], Vec::new()));
+        idx.flush_now();
+        idx.shutdown();
+
+        // Simulate a separate process holding Tantivy's META_LOCK.
+        let external_index = Index::open_in_dir(tmp.path().join(INDEX_DIR_NAME)).unwrap();
+        let external_writer = external_index.writer_with_num_threads::<TantivyDocument>(1, WRITER_ARENA_BYTES).unwrap();
+
+        idx.enqueue_upsert(make_task(
+            "t-deferred",
+            None,
+            false,
+            vec![user_entry("deferred_lock_test", 2.0)],
+            Vec::new(),
+        ));
+        idx.flush_now();
+        // Deferred rather than dropped or panicking; not yet committed while lock is held.
+        assert!(idx.search_history("deferred_lock_test", false, 10).unwrap().results.is_empty());
+
+        drop(external_writer);
+        idx.flush_now();
+        let res = idx.search_history("deferred_lock_test", false, 10).unwrap();
+        assert_eq!(res.results.len(), 1);
+        assert_eq!(res.results[0].task_id, "t-deferred");
+    }
+
+    #[tokio::test]
+    async fn reconciles_multi_chunk_batches_and_extracts_plan_question_permission_notice_and_error() {
+        use crate::model::{AgentPlanItem, AgentQuestion, AgentQuestionOption};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path();
+
+        // 30 files (> RECONCILE_BATCH_SIZE = 25) to exercise multi-chunk incremental commits.
+        for i in 0..30 {
+            std::fs::write(store.join(format!("chunk-{i:02}.json")), format!("chunk_payload_{i:02}")).unwrap();
+        }
+        let loader = |path: &Path| -> Option<TaskSearchInput> {
+            let content = std::fs::read_to_string(path).ok()?;
+            let stem = path.file_stem()?.to_str()?.to_owned();
+            Some(make_task(&stem, Some("main"), false, vec![user_entry(&content, 1_700_000_000_000.0)], Vec::new()))
+        };
+
+        let idx = TantivySearchIndex::new(store, tokio::runtime::Handle::current(), true);
+        idx.reconcile_blocking(store, &loader);
+        assert_eq!(idx.search_history("chunk_payload_00", false, 10).unwrap().results.len(), 1);
+        assert_eq!(idx.search_history("chunk_payload_29", false, 10).unwrap().results.len(), 1);
+
+        // Verify extraction of Plan, Question, Permission, Notice, and Error entries.
+        idx.enqueue_upsert(make_task(
+            "t-kinds",
+            None,
+            false,
+            vec![
+                AgentEntry::Plan {
+                    explanation: Some("Migration roadmap".into()),
+                    items: vec![AgentPlanItem { content: "plan_unique_step".into(), status: "pending".into() }],
+                },
+                AgentEntry::Question {
+                    id: "q1".into(),
+                    title: "Pick storage".into(),
+                    questions: vec![AgentQuestion {
+                        answer_key: None,
+                        header: "Backend".into(),
+                        question: "question_unique_prompt".into(),
+                        multi_select: false,
+                        options: vec![AgentQuestionOption {
+                            label: "SQLite".into(),
+                            description: String::new(),
+                            preview: None,
+                        }],
+                    }],
+                    chosen: Some("SQLite".into()),
+                },
+                AgentEntry::Permission {
+                    id: 1,
+                    title: "Approve command".into(),
+                    command: Some("perm_unique_cmd".into()),
+                    reason: None,
+                    options: Vec::new(),
+                    questions: Vec::new(),
+                    form: None,
+                    url_elicitation: None,
+                    chosen: Some("Allow".into()),
+                },
+                AgentEntry::Notice {
+                    title: "Cache notice".into(),
+                    description: "notice_unique_body".into(),
+                    severity: "info".into(),
+                    meta: None,
+                },
+                AgentEntry::Error { message: "error_unique_code".into(), warning: false },
+            ],
+            Vec::new(),
+        ));
+        idx.flush_now();
+
+        let plan = idx.search_history("from:plan plan_unique_step", false, 10).unwrap();
+        assert_eq!(plan.results[0].top_hits[0].kind, AgentSearchHitKind::Plan);
+        let q = idx.search_history("from:question question_unique_prompt", false, 10).unwrap();
+        assert_eq!(q.results[0].top_hits[0].kind, AgentSearchHitKind::Question);
+        assert_eq!(idx.search_history("perm_unique_cmd", false, 10).unwrap().results.len(), 1);
+        assert_eq!(idx.search_history("notice_unique_body", false, 10).unwrap().results.len(), 1);
+        assert_eq!(idx.search_history("error_unique_code", false, 10).unwrap().results.len(), 1);
     }
 }

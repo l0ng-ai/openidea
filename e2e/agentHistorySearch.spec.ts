@@ -48,6 +48,25 @@ for (const theme of ["light", "dark"] as const) {
           diffs: [],
           command: "cargo test pool",
         },
+        {
+          type: "subagent",
+          id: "sub-audit",
+          title: "Pool auditor",
+          description: "Check retry policy",
+          status: "done",
+          error: null,
+          prompt: "Audit pool timeout config",
+          reply: "Verified backoff limits",
+          tools: 1,
+          activity: null,
+          startedMs: now - 86_400_000,
+          endedMs: now - 86_390_000,
+          cancellable: false,
+        },
+      ],
+      "task-pool:sub-audit": [
+        { type: "message", incoming: true, text: "Audit pool timeout config" },
+        { type: "agent", text: "Subagent verified retry_backoff_ms upper bound." },
       ],
     };
 
@@ -57,7 +76,8 @@ for (const theme of ["light", "dark"] as const) {
         await (await import(/* @vite-ignore */ themePath)).setTheme(activeTheme);
 
         const h = window.__ipc.handlers;
-        h.agent_entries = ({ task }) => seedEntries[String(task)] ?? [];
+        h.agent_entries = ({ task, subagent }) =>
+          seedEntries[subagent ? `${String(task)}:${String(subagent)}` : String(task)] ?? [];
         h.agent_changes = () => [];
         h.agent_grouped_changes = () => ({ uncommitted: [], commits: [] });
         h.agent_recorded_changes = () => [];
@@ -67,9 +87,10 @@ for (const theme of ["light", "dark"] as const) {
         h.agent_search_history = ({ query, includeTools }): AgentHistorySearchResult => {
           const q = String(query);
           const withTools = Boolean(includeTools);
+          const plain = q.replace(/\bfrom:\S+/gi, "").trim();
           return {
             indexing: false,
-            plainQuery: q,
+            plainQuery: plain,
             results: [
               {
                 taskId: "task-pool",
@@ -82,6 +103,14 @@ for (const theme of ["light", "dark"] as const) {
                     kind: "agent",
                     snippet: "Increased retry_backoff_ms to 500ms for transient pool resets.",
                     highlights: [{ start: 10, end: 26 }],
+                    timestampMs: Date.now() - 86_400_000,
+                  },
+                  {
+                    subagentId: "sub-audit",
+                    entryIndex: 1,
+                    kind: "subagent",
+                    snippet: "Subagent verified retry_backoff_ms upper bound.",
+                    highlights: [{ start: 18, end: 34 }],
                     timestampMs: Date.now() - 86_400_000,
                   },
                   ...(withTools
@@ -130,7 +159,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(tree.locator('[data-tree-key="task-deploy"]')).toBeVisible();
     await expect(tree.locator('[data-tree-key="ht:task-pool"]')).toContainText("Connection pool cleanup");
     await expect(tree.locator('[data-tree-key="ht:task-pool"]')).toContainText("Archived");
-    await expect(tree.locator('[data-tree-key="ht:task-pool"]')).toContainText("+2 more");
+    await expect(tree.locator('[data-tree-key="ht:task-pool"]')).toContainText("+1 more");
 
     const agentHit = tree.locator('[data-tree-key="hh:task-pool::1"]');
     await expect(agentHit).toBeVisible();
@@ -139,12 +168,27 @@ for (const theme of ["light", "dark"] as const) {
     // Opt-in tool output toggle reveals tool-output snippet row.
     const toolToggle = agents.getByRole("button", { name: "Include tool output and thinking" });
     await toolToggle.click();
-    await expect(tree.locator('[data-tree-key="hh:task-pool::2"]')).toBeVisible();
-    await expect(tree.locator('[data-tree-key="hh:task-pool::2"]')).toContainText("Tool");
+    const toolHit = tree.locator('[data-tree-key="hh:task-pool::2"]');
+    await expect(toolHit).toBeVisible();
+    await expect(toolHit).toContainText("Tool");
 
-    // Clicking the conversation hit opens the task and highlights the target entry in the stream.
+    // Clicking the main-conversation hit opens the task and shows the matched entry.
     await agentHit.click();
     const editor = page.getByRole("region", { name: "Editor" });
     await expect(editor.getByText("Increased retry_backoff_ms to 500ms for transient pool resets.")).toBeVisible();
+
+    // Clicking the tool hit expands the collapsed <details> fold to reveal tool output.
+    await toolHit.click();
+    await expect(editor.getByText("stdout: retry_backoff_ms=500 verified")).toBeVisible();
+
+    // Clicking the subagent hit switches into the subagent view and shows its matched entry.
+    const subagentHit = tree.locator('[data-tree-key="hh:task-pool:sub-audit:1"]');
+    await subagentHit.click();
+    await expect(editor.getByText("Subagent verified retry_backoff_ms upper bound.")).toBeVisible();
+
+    // Opening Find in Conversation inside the jumped session pre-seeds the plain query.
+    await editor.getByText("Subagent verified retry_backoff_ms upper bound.").click();
+    await page.keyboard.press("Meta+f");
+    await expect(editor.getByRole("textbox", { name: "Find in Conversation" })).toHaveValue("backof");
   });
 }
