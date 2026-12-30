@@ -1259,6 +1259,8 @@ async fn check_typescript_import_style(language: &'static str) {
             ("src/app/third.ts", "export const third = true;\n"),
             ("src/app/fourth.ts", "export const fourth = true;\n"),
             ("src/app/fifth.ts", "export const fifth = true;\n"),
+            ("src/app/sixth.ts", "export const sixth = true;\n"),
+            ("src/app/seventh.ts", "export const seventh = true;\n"),
         ],
         ..TYPESCRIPT
     };
@@ -1302,6 +1304,13 @@ async fn check_typescript_import_style(language: &'static str) {
     set("autoImportSpecifierExcludeRegexes", "[]").await;
     let alpha = typed("src/app/fifth.ts", "export const fifth", "alphaH");
     smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
+
+    // A pattern without a leading wildcard matches at any depth, one with `./` from the project.
+    for (pattern, file) in [("components/index.ts", "sixth"), ("./src/app/components/index.ts", "seventh")] {
+        set("autoImportFileExcludePatterns", &format!("[{pattern:?}]")).await;
+        let (file, line) = (format!("src/app/{file}.ts"), format!("export const {file}"));
+        smoke.not_offered(typed(file.leak(), line.leak(), "betaW"), "betaWidget", "betaWord").await;
+    }
 }
 
 /// Rename changes only the renamed side of an object shorthand (#14874), and still renames an

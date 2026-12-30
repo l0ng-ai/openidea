@@ -138,12 +138,8 @@ fn section(
     let none = Vec::new();
     let patterns = style.map_or(&none, |s| &s.auto_import_file_exclude_patterns);
     let regexes = style.map_or(&none, |s| &s.auto_import_specifier_exclude_regexes);
-    // web-ls matches globs against absolute paths with no base directory.
     let patterns = match web_root {
-        Some(root) => {
-            let absolute: Vec<_> = patterns.iter().map(|p| root.join(p).to_string_lossy().replace('\\', "/")).collect();
-            json!(absolute)
-        }
+        Some(root) => json!(patterns.iter().map(|p| absolute_glob(root, p)).collect::<Vec<_>>()),
         None => json!(patterns),
     };
     preferences.insert("autoImportFileExcludePatterns".into(), patterns);
@@ -152,12 +148,41 @@ fn section(
     section
 }
 
+/// web-ls matches globs against absolute paths with no base directory. Expands `pattern` as
+/// vtsls does: `./` and `../` start at the project, anything else matches at any depth.
+fn absolute_glob(root: &Path, pattern: &str) -> String {
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let pattern = pattern.replace('\\', "/");
+    if Path::new(&pattern).is_absolute() {
+        return pattern;
+    }
+    if pattern.split('/').next().is_some_and(|first| matches!(first, "." | "..")) {
+        return slashed(&root.join(pattern));
+    }
+    let top = root.ancestors().last().map(slashed).unwrap_or_default();
+    let any_depth = if pattern.starts_with('*') { "" } else { "**/" };
+    format!("{top}{any_depth}{pattern}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn server(name: &str) -> LanguageServerConfig {
         serde_json::from_value(json!({ "name": name, "command": name })).unwrap()
+    }
+
+    #[test]
+    fn web_ls_gets_the_exclusions_vtsls_would_apply() {
+        let (top, root) = if cfg!(windows) { ("C:/", "C:\\work\\app") } else { ("/", "/work/app") };
+        let glob = |pattern: &str| absolute_glob(Path::new(root), pattern);
+        assert_eq!(glob("**/index.ts"), format!("{top}**/index.ts"));
+        assert_eq!(glob("components/index.ts"), format!("{top}**/components/index.ts"));
+        assert_eq!(glob("node_modules\\lodash"), format!("{top}**/node_modules/lodash"));
+        assert_eq!(glob("./src/index.ts"), format!("{top}work/app/./src/index.ts"));
+        assert_eq!(glob("../lib/**"), format!("{top}work/app/../lib/**"));
+        assert_eq!(glob(".cache/**"), format!("{top}**/.cache/**"));
+        assert_eq!(glob(&format!("{top}opt/lib/**")), format!("{top}opt/lib/**"));
     }
 
     #[test]
