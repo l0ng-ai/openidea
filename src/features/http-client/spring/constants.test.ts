@@ -75,9 +75,26 @@ public class FactorController {
       "POST /manage/api/ruleFactor/1/insert",
       "GET /manage/api/ruleFactor/1/queryById",
     ]);
-    expect(library).toHaveBeenCalledWith("com.example.api.ApiConstant");
+    expect(library).toHaveBeenCalledWith("com.example.api.ApiConstant", expect.any(Number));
     // A class it doesn't import is never looked up in the libraries.
     expect(library.mock.calls.every(([fqn]) => fqn.startsWith("com.example.api."))).toBe(true);
+  });
+
+  it("looks up a load's library classes as one resolution, apart from a load that overlaps it", async () => {
+    const library = vi.fn(async (_fqn: string, _resolution: number) => null);
+    const pool = new ConstantPool({ ...project({}), libraryClass: library });
+    const using = (...names: string[]) =>
+      parseSource(`package a;
+${names.map((n) => `import lib.${n};`).join("\n")}
+@RestController
+@RequestMapping(${names.map((n) => `${n}.X`).join(" + ")})
+public class C {}`);
+    await Promise.all([pool.load([using("One", "Two")]), pool.load([using("Three")])]);
+    await pool.load([using("Four")]);
+    const ids = new Map(library.mock.calls);
+    expect([...ids.keys()].sort()).toEqual(["lib.Four", "lib.One", "lib.Three", "lib.Two"]);
+    expect(ids.get("lib.Two")).toBe(ids.get("lib.One"));
+    expect(new Set(["lib.One", "lib.Three", "lib.Four"].map((c) => ids.get(c))).size).toBe(3);
   });
 
   it("reads a dependency's class imported with its package's wildcard, asking each wildcard package until one has it", async () => {

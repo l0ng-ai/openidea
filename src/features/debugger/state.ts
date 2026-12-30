@@ -747,12 +747,13 @@ export function appendConsole(session: DebugSessionId, category: string, raw: st
   useDebug.setState((s) => {
     const prev = s.console[session] ?? [];
     const next = [...prev];
-    appendConsoleLines(next, category, spans);
-    const trimmed = trimConsole(next);
+    const weight = consoleWeight(prev) + appendConsoleLines(next, category, spans);
+    const { dropped, total } = trimConsole(next, weight);
+    consoleChars.set(next, total);
     return {
       console: { ...s.console, [session]: next },
-      ...(trimmed
-        ? { consoleDropped: { ...s.consoleDropped, [session]: (s.consoleDropped[session] ?? 0) + trimmed } }
+      ...(dropped
+        ? { consoleDropped: { ...s.consoleDropped, [session]: (s.consoleDropped[session] ?? 0) + dropped } }
         : {}),
     };
   });
@@ -819,6 +820,8 @@ function flushConsoleOutput() {
   useDebug.setState((s) => {
     const consoleBySession = { ...s.console };
     const droppedBySession = { ...s.consoleDropped };
+    // Copy each session's buffer once per frame; chunks of the same session keep trimming per chunk.
+    const working = new Map<DebugSessionId, { lines: ConsoleLine[]; total: number }>();
     for (const [session, count] of dropped)
       if (s.sessions[session]) droppedBySession[session] = (droppedBySession[session] ?? 0) + count;
     for (const { session, category, raw } of chunks) {
@@ -827,12 +830,18 @@ function flushConsoleOutput() {
       const text = spans.map((sp) => sp.text).join("");
       if (!text) continue;
       printed.push([session, text]);
-      const prev = consoleBySession[session] ?? [];
-      const next = [...prev];
-      appendConsoleLines(next, category, spans);
-      const trimmed = trimConsole(next);
+      let buf = working.get(session);
+      if (!buf) {
+        const prev = consoleBySession[session] ?? [];
+        buf = { lines: [...prev], total: consoleWeight(prev) };
+        working.set(session, buf);
+      }
+      buf.total += appendConsoleLines(buf.lines, category, spans);
+      const { dropped: trimmed, total } = trimConsole(buf.lines, buf.total);
+      buf.total = total;
       if (trimmed) droppedBySession[session] = (droppedBySession[session] ?? 0) + trimmed;
-      consoleBySession[session] = next;
+      consoleBySession[session] = buf.lines;
+      consoleChars.set(buf.lines, total);
     }
     return { console: consoleBySession, consoleDropped: droppedBySession };
   });
@@ -961,15 +970,29 @@ async function openServerPage(server: DebugSession, known: ServerPage, url: stri
   else void stopSession(page);
 }
 
+/** Buffer weight (Σ(line.text.length + 1)) for arrays produced here; other arrays are scanned once. */
+const consoleChars = new WeakMap<ConsoleLine[], number>();
+
+function consoleWeight(lines: ConsoleLine[]): number {
+  const known = consoleChars.get(lines);
+  if (known !== undefined) return known;
+  let chars = 0;
+  for (const line of lines) chars += line.text.length + 1;
+  consoleChars.set(lines, chars);
+  return chars;
+}
+
 /**
  * Split styled output at real line breaks, retaining partial lines across events. As in the
  * Run console, a carriage return makes the next text replace the line (progress bars).
+ * Returns the change in buffer weight.
  */
-function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[]) {
+function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[]): number {
   const last = lines.at(-1);
   let line =
     last && last.category === category && !last.text.endsWith("\n") ? { ...last, spans: [...last.spans] } : undefined;
   if (line) lines[lines.length - 1] = line;
+  let delta = 0;
   for (const span of spans) {
     for (const piece of span.text.split(/(\r|\n)/)) {
       if (piece === "\r") {
@@ -980,10 +1003,12 @@ function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[
       if (!line) {
         line = { id: ++lineSeq, category, text: "", spans: [] };
         lines.push(line);
+        delta += 1;
       }
       if (line.cr) {
         line.cr = undefined;
         if (piece !== "\n") {
+          delta -= line.text.length;
           line.text = "";
           line.spans = [];
         }
@@ -993,6 +1018,7 @@ function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[
         if (!line) {
           line = { id: ++lineSeq, category, text: "", spans: [] };
           lines.push(line);
+          delta += 1;
         }
         const room = piece === "\n" ? 1 : MAX_LINE_LENGTH - line.text.length;
         const part = rest.slice(0, Math.max(room, 0));
@@ -1000,34 +1026,41 @@ function appendConsoleLines(lines: ConsoleLine[], category: string, spans: Span[
         if (part) {
           line.text += part;
           line.spans = appendSpans(line.spans, [{ ...span, text: part }]);
+          delta += part.length;
         }
         // A full line continues on the next one.
         if (rest || piece === "\n") line = undefined;
       }
     }
   }
+  return delta;
 }
 
-/** Drops the oldest lines once past the line or configured character cap; returns how many. */
-function trimConsole(lines: ConsoleLine[]): number {
-  let drop = 0;
+/**
+ * Drops the oldest lines once past the line or configured character cap. `total` is the current
+ * buffer weight; returns how many lines were dropped and the weight left.
+ */
+function trimConsole(lines: ConsoleLine[], total: number): { dropped: number; total: number } {
+  let dropped = 0;
   if (lines.length > MAX_CONSOLE_LINES) {
-    drop = lines.length - MAX_CONSOLE_LINES + Math.ceil(MAX_CONSOLE_LINES / 10);
+    dropped = lines.length - MAX_CONSOLE_LINES + Math.ceil(MAX_CONSOLE_LINES / 10);
   }
   const c = workflowSettings().console;
   if (c.overrideBuffer) {
     const limit = c.bufferKb * 1024;
-    let chars = 0;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      chars += lines[i]!.text.length + 1;
-      if (chars > limit) {
-        drop = Math.max(drop, i + 1);
-        break;
-      }
+    let rest = total;
+    let cut = 0;
+    while (rest > limit && cut < lines.length) {
+      rest -= lines[cut]!.text.length + 1;
+      cut++;
     }
+    if (cut > dropped) dropped = cut;
   }
-  if (drop > 0) lines.splice(0, drop);
-  return drop;
+  if (dropped === 0) return { dropped: 0, total };
+  let removed = 0;
+  for (let i = 0; i < dropped; i++) removed += lines[i]!.text.length + 1;
+  lines.splice(0, dropped);
+  return { dropped, total: total - removed };
 }
 
 export function clearConsole(session: DebugSessionId) {

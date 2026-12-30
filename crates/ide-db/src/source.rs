@@ -287,6 +287,21 @@ pub struct DbProperty {
     pub value: String,
 }
 
+/// A foreign key the user declared: the database has none, so only the IDE follows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DbVirtualForeignKey {
+    /// Database of the server both tables are in; empty: the one the data source connects to.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub database: String,
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub ref_schema: String,
+    pub ref_table: String,
+    pub ref_columns: Vec<String>,
+}
+
 /// How a Snowflake data source signs in. The data source's one saved secret is what the
 /// method needs: the private key's passphrase, the password, or the token.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -413,6 +428,9 @@ pub struct DataSource {
     pub snowflake: Option<DbSnowflake>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duck_lake: Option<DbDuckLake>,
+    /// Kept as declared, even when a table or column they name is not there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub virtual_foreign_keys: Vec<DbVirtualForeignKey>,
     /// Stored app-wide and listed in every project. Implied by the file it is read from,
     /// so not written to it.
     pub global: bool,
@@ -456,6 +474,7 @@ impl Default for DataSource {
             properties: Vec::new(),
             snowflake: None,
             duck_lake: None,
+            virtual_foreign_keys: Vec::new(),
             global: false,
             plugin_owner: None,
             plugin_source_id: None,
@@ -657,12 +676,15 @@ impl DataSource {
         }
     }
 
-    pub(crate) fn same_except_visibility(&self, other: &Self) -> bool {
+    /// Whether connections opened with `self` can stay open with `other`: only visibility rules
+    /// and virtual foreign keys differ.
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
         if self == other {
             return true;
         }
         let introspection = other.introspection.clone().with_visibility_from(&self.introspection);
-        *self == Self { introspection, ..other.clone() }
+        let virtual_foreign_keys = self.virtual_foreign_keys.clone();
+        *self == Self { introspection, virtual_foreign_keys, ..other.clone() }
     }
 
     /// The settings to connect with: with [`DataSource::url_only`], host, port,
@@ -1259,9 +1281,38 @@ mod tests {
         assert_eq!(load(tmp.path()).unwrap(), vec![old.clone()]);
 
         let chosen = DataSource { jdk_home: "/opt/jdk-21".into(), ..old.clone() };
-        assert!(!old.same_except_visibility(&chosen));
+        assert!(!old.same_connection(&chosen));
         save(tmp.path(), std::slice::from_ref(&chosen)).unwrap();
         assert_eq!(load(tmp.path()).unwrap(), vec![chosen]);
+    }
+
+    #[test]
+    fn virtual_foreign_keys_are_optional_and_keep_the_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = DataSource { id: "a".into(), name: "a".into(), driver: DbDriver::Postgres, ..Default::default() };
+        save(tmp.path(), std::slice::from_ref(&old)).unwrap();
+        let file = project_dir::path(tmp.path(), FILE);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("virtualForeignKeys"));
+
+        let key = DbVirtualForeignKey {
+            schema: "shop".into(),
+            table: "audit".into(),
+            columns: vec!["actor".into()],
+            ref_schema: "shop".into(),
+            ref_table: "users".into(),
+            ref_columns: vec!["id".into()],
+            ..Default::default()
+        };
+        let elsewhere = DbVirtualForeignKey { database: "archive".into(), ..key.clone() };
+        let declared = DataSource { virtual_foreign_keys: vec![key, elsewhere], ..old.clone() };
+        save(tmp.path(), std::slice::from_ref(&declared)).unwrap();
+        assert_eq!(load(tmp.path()).unwrap(), vec![declared.clone()]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("[[data-source.virtualForeignKeys]]").count(), 2, "{text}");
+        assert_eq!(text.matches("database = \"archive\"").count(), 1, "{text}");
+
+        assert!(old.same_connection(&declared) && declared.same_connection(&old));
+        assert!(!old.same_connection(&DataSource { read_only: true, ..declared }));
     }
 
     #[test]

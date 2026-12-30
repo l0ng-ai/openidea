@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import DOMPurify from "dompurify";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { tx } from "@/platform/i18n";
 import { useExternalDocsSettings } from "@/platform/externalDocsSettings";
 import { markdownToSafeHtml } from "./markdownParser";
@@ -14,6 +15,7 @@ const headings = (root: HTMLElement): (string | null)[] =>
   [...root.querySelectorAll("h4")].map((heading) => heading.textContent);
 
 afterEach(() => {
+  vi.restoreAllMocks();
   useExternalDocsSettings.setState({ mappings: [] }, true);
 });
 
@@ -422,5 +424,91 @@ describe("Python docstrings", () => {
     const java = render(source, "Java");
     expect(java.querySelector("code.cm-lsp-doc-role")).toBeNull();
     expect(java.textContent).toContain(":func:");
+  });
+
+  it("caches identical markdown renders", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize");
+    const markdown = "Cache hit **docstring** with a [link](https://example.com).";
+    const first = markdownToSafeHtml(markdown, true, "python");
+    const second = markdownToSafeHtml(markdown, true, "python");
+    expect(second).toBe(first);
+    expect(sanitize).toHaveBeenCalledTimes(1);
+  });
+
+  it("keys cached HTML by passive mode and language", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize");
+    const markdown = 'Cache key **docstring** with <img src="https://example.com/a.png"> and $x^2$.';
+    const active = markdownToSafeHtml(markdown, false, "python");
+    const passive = markdownToSafeHtml(markdown, true, "python");
+    const otherLanguage = markdownToSafeHtml(markdown, true, null);
+    const emptyLanguage = markdownToSafeHtml(markdown, true, "");
+    expect(sanitize).toHaveBeenCalledTimes(4);
+    expect(passive).not.toBe(active);
+    expect(markdownToSafeHtml(markdown, false, "python")).toBe(active);
+    expect(markdownToSafeHtml(markdown, true, "python")).toBe(passive);
+    expect(markdownToSafeHtml(markdown, true, null)).toBe(otherLanguage);
+    expect(markdownToSafeHtml(markdown, true, "")).toBe(emptyLanguage);
+    expect(sanitize).toHaveBeenCalledTimes(4);
+  });
+
+  it("evicts the oldest cached render after the limit", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize");
+    const prefix = "Eviction cache check";
+    for (let i = 0; i < 129; i++) markdownToSafeHtml(`${prefix} doc ${i}`);
+    expect(sanitize).toHaveBeenCalledTimes(129);
+    markdownToSafeHtml(`${prefix} doc 128`);
+    expect(sanitize).toHaveBeenCalledTimes(129);
+    markdownToSafeHtml(`${prefix} doc 0`);
+    expect(sanitize).toHaveBeenCalledTimes(130);
+  });
+
+  it("refreshes recency on a cache hit", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize");
+    const prefix = "Recency cache check";
+    for (let i = 0; i < 128; i++) markdownToSafeHtml(`${prefix} doc ${i}`);
+    expect(sanitize).toHaveBeenCalledTimes(128);
+    markdownToSafeHtml(`${prefix} doc 0`);
+    expect(sanitize).toHaveBeenCalledTimes(128);
+    markdownToSafeHtml(`${prefix} doc 128`);
+    expect(sanitize).toHaveBeenCalledTimes(129);
+    markdownToSafeHtml(`${prefix} doc 0`);
+    expect(sanitize).toHaveBeenCalledTimes(129);
+    markdownToSafeHtml(`${prefix} doc 1`);
+    expect(sanitize).toHaveBeenCalledTimes(130);
+  });
+
+  it("returns the same Python docstring HTML when rendered fresh after eviction", () => {
+    const markdown = [
+      "Cache parity docstring",
+      "",
+      "Args:",
+      "    path (str): file to read",
+      "",
+      "Example::",
+      "",
+      '    load("a")',
+    ].join("\n");
+    const cached = markdownToSafeHtml(markdown, true, "Python");
+    expect(cached).toContain("<pre>");
+    const sanitize = vi.spyOn(DOMPurify, "sanitize");
+    for (let i = 0; i < 129; i++) markdownToSafeHtml(`Cache parity filler ${i}`);
+    const fresh = markdownToSafeHtml(markdown, true, "Python");
+    expect(sanitize).toHaveBeenCalledTimes(130);
+    expect(fresh).toBe(cached);
+  });
+
+  it("drops cached HTML when the external doc mappings change", () => {
+    const markdown = "See :class:`Cart <shop.Cart>`.";
+    const sanitize = vi.spyOn(DOMPurify, "sanitize");
+    useExternalDocsSettings.setState(
+      { mappings: [{ prefix: "shop", url: "https://example.com/docs/{name}.html" }] },
+      true,
+    );
+    const mapped = markdownToSafeHtml(markdown, true, "python");
+    expect(mapped).toContain("https://example.com/docs/Cart.html");
+    useExternalDocsSettings.setState({ mappings: [] }, true);
+    const unmapped = markdownToSafeHtml(markdown, true, "python");
+    expect(sanitize).toHaveBeenCalledTimes(2);
+    expect(unmapped).not.toContain("https://example.com/docs/Cart.html");
   });
 });

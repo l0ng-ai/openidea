@@ -63,16 +63,16 @@ convertibleType[@isGroup=Type] {
   InterfaceType { kw<"interface"> InterfaceBody { "{" ((MethodElem | typeElem) semi)* "}" } } |
   ChannelType { kw<"chan"> "<-"? type !channel } |
   ParenthesizedType { ~paren "(" type ~paren ")" } |
-  literalType
+  literalType |
+  typeName |
+  ParameterizedType
 }
 
 literalType {
   StructType { kw<"struct"> StructBody { "{" (FieldDecl semi)* "}" } } |
   ArrayType { "[" expr "]" type } |
   SliceType { "[" "..."? "]" type } |
-  MapType { kw<"map"> "[" type "]" type } |
-  typeName |
-  ParameterizedType
+  MapType { kw<"map"> "[" type "]" type }
 }
 
 FieldDecl {
@@ -128,7 +128,7 @@ expr[@isGroup=Expr] {
   Nil[@dynamicPrecedence=1] { @extend[@export=nilToken]<identifier, "nil"> } |
   Rune |
   VariableName |
-  TypedLiteral[@dynamicPrecedence=-3] { literalType LiteralValue } |
+  TypedLiteral { (literalType | namedLiteralType) LiteralValue } |
   ParenthesizedExpr { "(" expr ")" } |
   FunctionLiteral { kw<"func"> signature Block } |
   Conversion[@dynamicPrecedence=-1] { convertibleType !convert ~paren "(" expr ","? ")" } |
@@ -148,6 +148,15 @@ expr[@isGroup=Expr] {
     expr !or LogicOp<"||"> expr
   }
 }
+
+// Both rules count before the `{` or the next statement. Lezer drops one of two readings of a long
+// text early, so a precedence of the whole literal comes too late.
+
+// Read `for range m[k] {` as a loop with a body, not as a literal.
+namedLiteralType[@dynamicPrecedence=-3] { typeName | ParameterizedType }
+
+// Read `if ok {}` above `T{}.M()` as its own statement, not as the first part of `if ok{}; T {}`.
+headerStatement[@dynamicPrecedence=-8] { simpleStatement }
 
 SelectorExpr { expr !dot ~dot "." FieldName }
 
@@ -178,10 +187,10 @@ statement[@isGroup=Statement] {
   LabeledStatement { LabelName ":" (!label statement)? } |
   IfStatement |
   SwitchStatement {
-    kw<"switch"> (simpleStatement semi)? expr? SwitchBlock
+    kw<"switch"> (headerStatement semi)? expr? SwitchBlock
   } |
   TypeSwitchStatement {
-    kw<"switch"> (simpleStatement semi)? (DefName ~shortvar ":=")? expr "." "(" kw<"type"> ")" typeSwitchBlock
+    kw<"switch"> (headerStatement semi)? (DefName ~shortvar ":=")? expr "." "(" kw<"type"> ")" typeSwitchBlock
   } |
   ForStatement {
     kw<"for"> (expr | ForClause | RangeClause)? Block
@@ -207,7 +216,7 @@ statement[@isGroup=Statement] {
   }
 }
 
-IfStatement { kw<"if"> (simpleStatement semi)? expr Block (!else kw<"else"> (IfStatement | Block))? }
+IfStatement { kw<"if"> (headerStatement semi)? expr Block (!else kw<"else"> (IfStatement | Block))? }
 
 Case<expr> { (kw<"case"> expr | kw<"default">) ":" }
 
@@ -215,7 +224,7 @@ SwitchBlock {
   "{" (Case<exprList> semiSep<statement>)* "}"
 }
 
-ForClause { simpleStatement? ";" expr? ";" simpleStatement? }
+ForClause { headerStatement? ";" expr? ";" simpleStatement? }
 
 RangeClause { (exprList "=" | idList ":=")? kw<"range"> expr }
 

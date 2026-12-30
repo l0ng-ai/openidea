@@ -26,6 +26,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -154,12 +155,9 @@ export function simplifyBooleanCheckFindings(
 ): SimplifyBooleanCheckFinding[] {
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const out: SimplifyBooleanCheckFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "IfStatement" || ref.name === "WhileStatement")
-        scanStatement(state, ref.node, ignoreComparisonToZero, out);
-    },
-  });
+  for (const name of ["IfStatement", "WhileStatement"]) {
+    for (const node of nodesNamed(tree, name)) scanStatement(state, node, ignoreComparisonToZero, out);
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

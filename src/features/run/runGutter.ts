@@ -33,7 +33,7 @@ import { onServerSettled } from "@/editor/lsp/availability";
 import { resolveCandidates, retryNegativeInheritedMain, unresolvedCandidates } from "./inheritedMain";
 import { fileTargets, OPTIMISTIC, produceContextChoices, type ContextInput } from "./producers";
 import { loadConfigs, snapshotFailuresAt, updateSnapshots, useRun } from "./store";
-import { targetLanguage, type RunTarget } from "./targets";
+import { MAX_SCAN, targetLanguage, type RunTarget } from "./targets";
 import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
@@ -57,13 +57,24 @@ const targetsField = StateField.define<PlacedTarget[]>({
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setTargets)) return e.value;
     if (!tr.docChanged || !value.length) return value;
+    const seen = new Set<number>();
     const out: PlacedTarget[] = [];
+    let same = true;
     for (const t of value) {
       const line = tr.state.doc.lineAt(mapLineStart(tr, t.pos));
-      if (out.some((o) => o.pos === line.from)) continue;
-      out.push({ ...t, pos: line.from, line: line.number - 1 });
+      if (seen.has(line.from)) {
+        same = false;
+        continue;
+      }
+      seen.add(line.from);
+      if (line.from === t.pos && line.number - 1 === t.line) {
+        out.push(t);
+      } else {
+        same = false;
+        out.push({ ...t, pos: line.from, line: line.number - 1 });
+      }
     }
-    return out;
+    return same ? value : out;
   },
 });
 
@@ -302,7 +313,10 @@ export function runGutter(ctx: EditorDocContext): Extension {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
           const view = this.view;
-          const found = place(view.state, detect(view.state.doc.toString()));
+          // Python files over MAX_SCAN yield no targets: skip building their full text for detection.
+          const largePython = path.endsWith(".py") && view.state.doc.length > MAX_SCAN;
+          const text = largePython ? "" : view.state.doc.toString();
+          const found = place(view.state, largePython ? [] : detect(text));
           const cur = view.state.field(targetsField);
           const same =
             cur.length === found.length &&
@@ -316,7 +330,7 @@ export function runGutter(ctx: EditorDocContext): Extension {
                 t.rubyTest === found[i]!.rubyTest,
             );
           if (!same) view.dispatch({ effects: setTargets.of(found) });
-          this.resolveInherited(view.state.doc.toString());
+          if (path.endsWith(".java")) this.resolveInherited(text);
         }, delay);
       }
       /** Classes that may inherit a `main`: ask the language server, then redraw if one does. */

@@ -902,8 +902,9 @@ export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
   useFileIconRevision();
-  // Decoration aliases (data source names for console folders) also decide sibling order.
-  const decorationProviders = useFileDecorations((s) => s.providers);
+  // Decoration labels (data source names for console folders) also decide sibling order.
+  const labelRevision = useFileDecorations((s) => s.labelRevision);
+  const hasLabelDecorations = useFileDecorations((s) => s.labels.size > 0);
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
   // Flatten Packages reads the build modules to tell source roots.
@@ -1148,7 +1149,7 @@ export function ProjectView() {
       const merged = extra ? [...children, ...extra] : children;
       if (
         model.projectedDirectories?.has(n.key) ||
-        !decorationProviders.size ||
+        !hasLabelDecorations ||
         options.sortBy !== "name" ||
         !children.some((child) => decoratedLabel(child) !== child.label)
       )
@@ -1162,8 +1163,10 @@ export function ProjectView() {
       });
       return extra ? [...sorted, ...extra] : sorted;
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- labelRevision re-sorts siblings when a label changes
     [
-      decorationProviders,
+      labelRevision,
+      hasLabelDecorations,
       model,
       options.foldersFirst,
       options.sortBy,

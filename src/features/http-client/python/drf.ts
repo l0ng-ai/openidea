@@ -12,6 +12,7 @@ import {
   normalizePath,
   position,
   statementEnd,
+  type FindModule,
   type PythonFile,
   type PythonRoute,
   type Span,
@@ -285,8 +286,13 @@ function trailingSlashOf(file: PythonFile, name: string): boolean {
  * the routes `router.urls` contributes under a URLconf prefix, or null when the receiver is
  * not a DRF router. With `only`, only routes attributed to that file are returned.
  */
-export function createDrf(files: readonly PythonFile[], valueOf: StringOf, valuesOf: ValuesOf, only?: string) {
-  const finder = moduleFinder(files);
+export function createDrf(
+  files: readonly PythonFile[],
+  valueOf: StringOf,
+  valuesOf: ValuesOf,
+  only?: string,
+  finder: FindModule = moduleFinder(files),
+) {
   const classesByFile = new Map<PythonFile, Map<string, ClassInfo>>();
   const actionCache = new Map<string, CollectedActions>();
   const lineCache = new Map<PythonFile, number[]>();

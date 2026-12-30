@@ -68,6 +68,42 @@ function extendsLabel(item: CompletionItem): boolean {
   return item.filterText!.startsWith(item.label) && /^[^\p{L}\p{N}_$]/u.test(rest);
 }
 
+type SeenEntry = { item: CompletionItem; key?: string };
+
+function fullDuplicateKey(it: CompletionItem): string {
+  return JSON.stringify([
+    it.server,
+    it.label,
+    it.labelDetail,
+    it.labelDescription,
+    it.detail,
+    it.kind,
+    it.insertText,
+    it.additionalEdits,
+  ]);
+}
+
+/**
+ * Cheap bucket key for `fullDuplicateKey`: scalars joined by a separator, and
+ * `additionalEdits` bucketed by length. Null and undefined share a token, as
+ * they both serialize to `null` in the full key. Collisions are fine — only a
+ * matching full key within the bucket counts as a duplicate.
+ */
+function cheapDuplicateKey(it: CompletionItem): string {
+  const edits = it.additionalEdits;
+  const editsBucket = edits == null ? "n" : String(edits.length);
+  return [
+    it.server ?? "n",
+    it.label ?? "n",
+    it.labelDetail ?? "n",
+    it.labelDescription ?? "n",
+    it.detail ?? "n",
+    it.kind ?? "n",
+    it.insertText ?? "n",
+    editsBucket,
+  ].join("\u0000");
+}
+
 /**
  * Items that look and insert the same, listed once. kotlin-language-server
  * repeats a class once per classpath entry declaring it (`String()` ×3);
@@ -75,22 +111,30 @@ function extendsLabel(item: CompletionItem): boolean {
  * wouldn't merge them.
  */
 export function withoutDuplicates(items: readonly CompletionItem[]): CompletionItem[] {
-  const seen = new Set<string>();
-  return items.filter((it) => {
-    const key = JSON.stringify([
-      it.server,
-      it.label,
-      it.labelDetail,
-      it.labelDescription,
-      it.detail,
-      it.kind,
-      it.insertText,
-      it.additionalEdits,
-    ]);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const seen = new Map<string, SeenEntry[]>();
+  const kept: CompletionItem[] = [];
+  for (const it of items) {
+    const bucketKey = cheapDuplicateKey(it);
+    const bucket = seen.get(bucketKey);
+    if (!bucket) {
+      seen.set(bucketKey, [{ item: it }]);
+      kept.push(it);
+      continue;
+    }
+    const key = fullDuplicateKey(it);
+    let duplicate = false;
+    for (const entry of bucket) {
+      if (entry.key === undefined) entry.key = fullDuplicateKey(entry.item);
+      if (entry.key === key) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
+    bucket.push({ item: it, key });
+    kept.push(it);
+  }
+  return kept;
 }
 
 const IMPORT_SOURCE = [

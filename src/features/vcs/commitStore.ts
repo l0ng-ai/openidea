@@ -719,12 +719,48 @@ function includesFiles(dialogList: string | null): boolean {
 /** The list of the checked files when the draft was last matched to its changelist. */
 let checkedList = DEFAULT_LIST_ID;
 
+/** What a commit over several repositories still has to commit, while it runs and after it stopped at one. */
+let unfinished: { root: string | null; dialogList: string | null; files: ReadonlySet<string> } | null = null;
+
+/** Keeps the message, author and Amend in the field for `files`; null ends that. Returns what was kept before. */
+export function holdCommitDraft(files: ReadonlySet<string> | null): ReadonlySet<string> | null {
+  const before = unfinished?.files ?? null;
+  unfinished = files && { root: useVcs.getState().root, dialogList: useCommit.getState().dialogList, files };
+  return before;
+}
+
+/** Whether some of those files are still to be committed: the draft is theirs, whichever list they are in. */
+function draftHeld(): boolean {
+  if (!unfinished) return false;
+  const { root, dialogList, files } = unfinished;
+  const { messageChangelist } = useCommit.getState();
+  if (
+    root === useVcs.getState().root &&
+    dialogList === useCommit.getState().dialogList &&
+    useChangelists.getState().state.lists.some(({ id }) => id === messageChangelist) &&
+    currentPlan().included.some(({ path }) => files.has(path))
+  )
+    return true;
+  unfinished = null;
+  return false;
+}
+
+/** A commit stopped after some repositories: Amend goes on with `remaining` only. */
+export function keepAmendFor(remaining: readonly string[]) {
+  const { root } = useVcs.getState();
+  const left = amendSources?.filter((repo) => remaining.includes(repo ?? root ?? "")) ?? [];
+  amendSources = left.length ? left : null;
+  // Only Git amends. The others are committed with the message as it is.
+  if (useCommit.getState().amend && !remaining.some((repo) => vcsKindOf(repo) === "git"))
+    displayCommitDraft(resetAmendDraft());
+}
+
 /** Shows the draft of the list the commit takes: the one chosen in the Commit dialog, else the checked files'. */
 function syncChangelist(previousList = useCommit.getState().dialogList) {
   if (useCommit.getState().committingHunk) return;
   const { root, roots } = useVcs.getState();
   const { amend, dialogList, messageChangelist } = useCommit.getState();
-  if (!root) return;
+  if (!root || draftHeld()) return;
   // Amend checked with nothing included has no message of the repositories a list chosen now commits.
   const newlyIncluded =
     amend &&

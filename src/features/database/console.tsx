@@ -47,6 +47,7 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
+import { isTable } from "./nodes";
 import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
@@ -112,6 +113,7 @@ import {
 import { exceedsSqlCodeInsightLimit } from "./sqlSupport";
 import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
+import { relationModel } from "./virtualKeys";
 export { SQL_LANGUAGE, previewRanges };
 const ROW_LIMITS = ["100", "500", "1000", "5000", "50000", String(ALL_ROWS)];
 
@@ -939,11 +941,11 @@ function catalogOf(id: string): SqlCatalog | undefined {
     schemas,
     tables: (database, schema) => {
       const known = read[database]?.find((s) => same(s.name, schema));
-      if (known) return known.tables.map((t) => ({ name: t.name, view: t.kind !== "table" }));
+      if (known) return known.tables.map((t) => ({ name: t.name, view: !isTable(t.kind) }));
       const exact = schemas(database)?.find((s) => same(s, schema));
       const at = target(database);
       const list = exact && at ? st.tables[tablesKey(at, exact)] : undefined;
-      return list?.status === "ok" ? list.value.map((t) => ({ name: t.name, view: t.kind !== "table" })) : null;
+      return list?.status === "ok" ? list.value.map((t) => ({ name: t.name, view: !isTable(t.kind) })) : null;
     },
     search: (prefix, limit) => {
       const wanted = prefix.toLowerCase();
@@ -954,7 +956,7 @@ function catalogOf(id: string): SqlCatalog | undefined {
         for (const schema of list)
           for (const t of schema.tables) {
             if (!t.name.toLowerCase().startsWith(wanted)) continue;
-            found.push({ database, schema: schema.name, name: t.name, view: t.kind !== "table" });
+            found.push({ database, schema: schema.name, name: t.name, view: !isTable(t.kind) });
             if (found.length >= limit) return found;
           }
       }
@@ -1017,7 +1019,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
     // A custom JDBC source (`driver: "jdbc"`) says nothing about how its server folds
     // identifiers; its URL does (`jdbc:oracle:thin:@…`). Quoting follows that dialect.
     const dialect = driver === "jdbc" ? jdbcDialect(source?.url) : null;
-    const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
+    const model = id ? relationModel(id) : null;
     if (id && !model && allowsPassiveConsoleMetadata(id)) void loadCompletion(id);
     // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
     const schema = consoleSchema(path);
@@ -1052,6 +1054,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
       catalog,
     });
     if (!candidates.length) return null;
+    // The editor's relevance sort reads sortText instead of CodeMirror's boost.
+    const hasJoins = candidates.some((c) => c.kind === "join");
     return {
       from: analysis.prefix.from,
       options: candidates.map((c) => ({
@@ -1061,6 +1065,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
         icon: iconOf(c),
         type: c.kind === "keyword" ? "keyword" : c.kind,
         boost: Math.max(-99, Math.min(99, c.boost)),
+        sortText: hasJoins ? String(c.kind === "join" ? 100 - c.boost : 100).padStart(3, "0") + c.label : undefined,
         info: c.doc ? () => docNode(c.doc!) : undefined,
         apply: applyCandidate(c, driver, sql),
       })),

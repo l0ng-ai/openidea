@@ -104,6 +104,10 @@ export interface TitleItemContribution {
   title?: string;
   /** Icon beside the name in Customize Main Toolbar. */
   icon?: string;
+  /** `false`: not in the default toolbar; the Customize Main Toolbar dialog lists it to add. */
+  defaultVisible?: boolean;
+  /** The action the widget runs: the dialog lists the widget in its place. */
+  action?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -204,6 +208,8 @@ interface WorkbenchSlots {
   welcome?: ComponentType;
   /** The title bar project widget's popup (open / recent projects). */
   projectPopup?: ComponentType<ProjectPopupProps>;
+  /** The title bar project widget's context menu. */
+  projectMenu?: (project: { path: string; name: string }) => MenuItem[];
 }
 
 export interface MarkdownDraftEditorProps {
@@ -233,6 +239,8 @@ export const provideMarkdownDraftEditor = (component: ComponentType<MarkdownDraf
 export const provideWelcomeView = (component: ComponentType) => provideSlot("welcome", component);
 export const provideProjectPopup = (component: ComponentType<ProjectPopupProps>) =>
   provideSlot("projectPopup", component);
+export const provideProjectMenu = (menu: NonNullable<WorkbenchSlots["projectMenu"]>) =>
+  provideSlot("projectMenu", menu);
 
 // ---------------------------------------------------------------------------
 // Status bar info text (IDEA's status bar message, e.g. "3 of 12" after Next
@@ -242,11 +250,28 @@ export const useStatusInfo = create<{ text: string | null; seq: number }>(() => 
 
 let statusInfoTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function showStatusInfo(text: string, ms = 8000) {
+function showStatusInfoUntil(text: string, ms: number | null): () => void {
   clearTimeout(statusInfoTimer);
   const seq = useStatusInfo.getState().seq + 1;
   useStatusInfo.setState({ text, seq });
-  statusInfoTimer = setTimeout(() => {
-    if (useStatusInfo.getState().seq === seq) useStatusInfo.setState({ text: null });
-  }, ms);
+  statusInfoTimer =
+    ms === null
+      ? undefined
+      : setTimeout(() => {
+          if (useStatusInfo.getState().seq === seq) useStatusInfo.setState({ text: null });
+        }, ms);
+  return () => {
+    if (useStatusInfo.getState().seq !== seq) return;
+    clearTimeout(statusInfoTimer);
+    useStatusInfo.setState({ text: null, seq: seq + 1 });
+  };
+}
+
+export function showStatusInfo(text: string, ms = 8000): void {
+  showStatusInfoUntil(text, ms);
+}
+
+/** Shows a status message until its dismiss function runs or a newer message replaces it. */
+export function holdStatusInfo(text: string): () => void {
+  return showStatusInfoUntil(text, null);
 }

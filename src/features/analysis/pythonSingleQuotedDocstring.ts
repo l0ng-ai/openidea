@@ -26,6 +26,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { indexedNodes } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -33,6 +34,9 @@ import {
   pythonSyntaxInspection,
   pythonSyntaxExtensions,
 } from "./pythonSyntaxRunner";
+
+/** Larger documents are not scanned after each edit. */
+const MAX_LENGTH = 200_000;
 
 export interface SingleQuotedDocstringFinding {
   literalFrom: number;
@@ -173,22 +177,51 @@ function hasError(node: SyntaxNode): boolean {
   return false;
 }
 
-/** Every non-triple-double-quoted docstring of `state`, in source order. */
-export function singleQuotedDocstringFindings(state: EditorState, tree?: Tree): SingleQuotedDocstringFinding[] {
-  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
-  const out: SingleQuotedDocstringFinding[] = [];
+/**
+ * The `String` and `ContinuedString` nodes of `tree`. Reuses the shared node index when an earlier
+ * inspection already built it; otherwise walks the tree once without building the full index.
+ */
+function stringCandidates(tree: Tree): { continued: readonly SyntaxNode[]; strings: readonly SyntaxNode[] } {
+  const continued = indexedNodes(tree, "ContinuedString");
+  const strings = indexedNodes(tree, "String");
+  if (continued && strings) return { continued, strings };
+  const continuedList: SyntaxNode[] = [];
+  const stringList: SyntaxNode[] = [];
   tree.iterate({
     enter: (ref) => {
-      if (ref.name !== "String" && ref.name !== "ContinuedString") return true;
-      const node = ref.node;
-      const continued = ref.name === "ContinuedString";
-      if (!hasError(node) && isDocstring(state, node)) {
-        const finding = continued ? continuedFinding(state, node) : stringFinding(state, node);
-        if (finding) out.push(finding);
+      if (ref.name === "ContinuedString") {
+        continuedList.push(ref.node);
+        return false;
       }
-      return !continued;
+      if (ref.name === "String") stringList.push(ref.node);
+      return true;
     },
   });
+  return { continued: continuedList, strings: stringList };
+}
+
+/** Every non-triple-double-quoted docstring of `state`, in source order. */
+export function singleQuotedDocstringFindings(state: EditorState, tree?: Tree): SingleQuotedDocstringFinding[] {
+  if (state.doc.length > MAX_LENGTH) return [];
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const out: SingleQuotedDocstringFinding[] = [];
+  const hasContinuedAncestor = (node: SyntaxNode): boolean => {
+    for (let parent = node.parent; parent; parent = parent.parent) if (parent.name === "ContinuedString") return true;
+    return false;
+  };
+  const consider = (node: SyntaxNode, continued: boolean) => {
+    // isDocstring only accepts a literal whose parent chain (through parentheses) is an
+    // ExpressionStatement, so reject everything else before hasError/isDocstring.
+    let statement = node.parent;
+    while (statement?.name === "ParenthesizedExpression") statement = statement.parent;
+    if (statement?.name !== "ExpressionStatement") return;
+    if (hasError(node) || !isDocstring(state, node)) return;
+    const finding = continued ? continuedFinding(state, node) : stringFinding(state, node);
+    if (finding) out.push(finding);
+  };
+  const { continued, strings } = stringCandidates(tree);
+  for (const node of continued) if (!hasContinuedAncestor(node)) consider(node, true);
+  for (const node of strings) if (!hasContinuedAncestor(node)) consider(node, false);
   return out.sort((a, b) => a.literalFrom - b.literalFrom);
 }
 
@@ -207,6 +240,7 @@ export const pythonSingleQuotedDocstringInspection = pythonSyntaxInspection<Sing
   producer: PYTHON_SINGLE_QUOTED_DOCSTRING_PRODUCER,
   debugName: "pythonSingleQuotedDocstring",
   isOn,
+  maxLength: MAX_LENGTH,
   find: (state, tree) => singleQuotedDocstringFindings(state, tree),
   report: (doc: Text, findings: readonly SingleQuotedDocstringFinding[], facts: PythonFacts) => {
     const diagnostics: Diagnostic[] = [];

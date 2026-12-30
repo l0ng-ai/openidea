@@ -8,7 +8,7 @@ import {
   type EditorNavigationSegment,
 } from "@/workbench/contributions";
 import { databaseKey, passesObjectFilter, schemaNodeKey, splitTarget, treeIdentifier } from "./model";
-import { tableFolder } from "./nodes";
+import { FOLDER_LABELS, isTable, tableFolder, tableIcon } from "./nodes";
 import { partitionAncestors } from "./partitions";
 import { nameMatcher } from "./sql/dialect";
 import {
@@ -57,7 +57,7 @@ function describePath(ref: TableRef, known: KnownPaths) {
   const foundKind = entries?.status === "ok" ? entries.value.find((t) => t.name === table)?.kind : undefined;
   const foundAncestors =
     entries?.status === "ok"
-      ? (foundKind ?? "table") === "table"
+      ? isTable(foundKind ?? "table")
         ? partitionAncestors(
             schema,
             table,
@@ -85,19 +85,22 @@ function describePath(ref: TableRef, known: KnownPaths) {
   };
 }
 
+/** The folder at the top of a table's path: a partition is listed under its table, whatever its own kind. */
+const listedIn = ({ kind, ancestors }: { kind?: DbTableKind; ancestors: string[] }) =>
+  tableFolder(ancestors.length ? "table" : (kind ?? "table"));
+
 /** Mirror the Database tree without connecting or loading metadata. */
 function tablePath(ref: TableRef, known: KnownPaths): EditorNavigationSegment[] {
   const info = describePath(ref, known);
   const { source, kind, database, ancestors } = info;
-  const folder = kind === "view" ? "views" : kind === "materializedView" ? "materialized views" : "tables";
-  const icon = kind === "view" ? "db-view" : kind === "materializedView" ? "db-matview" : "db-table";
+  const icon = tableIcon(kind);
   const segments: EditorNavigationSegment[] = [
     { label: tx("Database"), run: () => toolWindowService().show(DB_TOOL_WINDOW, true) },
   ];
   if (source?.name) segments.push({ label: source.name, run: () => selectTableNode(ref, "source", known) });
   if (database) segments.push({ label: database, run: () => selectTableNode(ref, "database", known) });
   if (ref.schema) segments.push({ label: ref.schema, run: () => selectTableNode(ref, "schema", known) });
-  segments.push({ label: tx(folder), run: () => selectTableNode(ref, "folder", known) });
+  segments.push({ label: tx(FOLDER_LABELS[listedIn(info)]), run: () => selectTableNode(ref, "folder", known) });
   for (let depth = 0; depth < ancestors.length; depth += 1) {
     const ancestor = ancestors[depth]!;
     segments.push({
@@ -130,7 +133,7 @@ function selectTableNode(ref: TableRef, level: Level, known: KnownPaths) {
   const schemaNode = schemaNodeKey(ref.id, ref.schema, ref.catalog);
   if (level === "schema") return selectInTree(open, schemaNode);
   open.push(schemaNode);
-  const folder = `${schemaNode}/${tableFolder(info.kind ?? "table")}`;
+  const folder = `${schemaNode}/${listedIn(info)}`;
   if (level === "folder") return selectInTree(open, folder);
   open.push(folder);
   const targetAncestors = typeof level === "object" ? info.ancestors.slice(0, level.depth) : info.ancestors;

@@ -468,7 +468,15 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
     .poll(() =>
       page.evaluate(() => {
         const set = CSS.highlights.get("markdown-selection-match");
-        return set ? [...set].map((r) => (r as Range).toString()) : [];
+        return set
+          ? [...set].map((r) => {
+              if (r instanceof Range) return r.toString();
+              const live = document.createRange();
+              live.setStart(r.startContainer, r.startOffset);
+              live.setEnd(r.endContainer, r.endOffset);
+              return live.toString();
+            })
+          : [];
       }),
     )
     .toEqual(["Order", "Order"]);
@@ -481,10 +489,19 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
   await expect(find).toHaveValue("Order");
   await expect
     .poll(() =>
-      page.evaluate(() => ({
-        current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
-        other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
-      })),
+      page.evaluate(() => {
+        const textOf = (r: AbstractRange) => {
+          if (r instanceof Range) return r.toString();
+          const live = document.createRange();
+          live.setStart(r.startContainer, r.startOffset);
+          live.setEnd(r.endContainer, r.endOffset);
+          return live.toString();
+        };
+        return {
+          current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map(textOf),
+          other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map(textOf),
+        };
+      }),
     )
     .toEqual({ current: ["Order"], other: ["Order", "Order"] });
 
@@ -637,12 +654,15 @@ test("Markdown preview keeps following find and edits after scrolling the source
   await find.fill("needle");
   const visibleMatch = () =>
     preview.evaluate((el) => {
-      const match = (CSS.highlights.get("markdown-find-current") as unknown as Set<Range> | undefined)
+      const match = (CSS.highlights.get("markdown-find-current") as unknown as Set<AbstractRange> | undefined)
         ?.values()
         .next().value;
       if (!match) return null;
       const box = el.getBoundingClientRect();
-      const range = match.getBoundingClientRect();
+      const live = document.createRange();
+      live.setStart(match.startContainer, match.startOffset);
+      live.setEnd(match.endContainer, match.endOffset);
+      const range = live.getBoundingClientRect();
       return range.top >= box.top && range.bottom <= box.bottom ? match.startContainer.textContent : null;
     });
   await expect.poll(visibleMatch).toBe("First needle");

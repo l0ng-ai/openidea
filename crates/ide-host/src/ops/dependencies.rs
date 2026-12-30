@@ -857,9 +857,11 @@ pub async fn python_requirements(
             }
             // Running the interpreter runs project code (sitecustomize, .pth files).
             project.require_trust()?;
-            let Some(python) = crate::ops::sdk::effective_python(&config_dir, &project, snap.path.parent()) else {
+            let near = snap.path.parent().unwrap_or(std::path::Path::new(""));
+            let Some(environment) = super::python::recent_effective_python(&config_dir, &project, near) else {
                 return Ok(None);
             };
+            let python = environment.interpreter;
             let requirements: Vec<&str> =
                 manifest.requirements.iter().map(|r| r.dependency.requirement.as_str()).collect();
             let states = ide_sdk::python::unsatisfied_requirements(&python, &requirements, &cancel)?;
@@ -1026,6 +1028,17 @@ mod tests {
         assert_eq!(found.unsatisfied[0].installed, None);
         assert_eq!(found.unsatisfied[0].install.as_deref(), Some("openidea-missing-xyz>=1"));
         assert!(found.options.is_empty());
+        // A repeated check answers from the Python environment cache.
+        let again = python_requirements(&host, "main", info.id, RequestId(432)).await.unwrap().unwrap();
+        assert_eq!(again.python, found.python);
+        assert_eq!(again.unsatisfied.len(), 1);
+        // Another manifest in the same directory shares that cached interpreter.
+        let pyproject = root.join("pyproject.toml");
+        std::fs::write(&pyproject, "[project]\ndependencies = [\"openidea-missing-xyz>=1\"]\n").unwrap();
+        let info = project.documents.open(&pyproject).unwrap();
+        let shared = python_requirements(&host, "main", info.id, RequestId(433)).await.unwrap().unwrap();
+        assert_eq!(shared.python, found.python);
+        assert_eq!(shared.unsatisfied.len(), 1);
         let other = root.join("notes.txt");
         std::fs::write(&other, text).unwrap();
         let info = project.documents.open(&other).unwrap();
@@ -1336,6 +1349,54 @@ localRepository = "{}"
         assert_eq!(at_cursor.len(), 1);
         assert_eq!(at_cursor[0].dependency.package, "Django");
         assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(492)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn poetry_pyproject_inspects_packages_and_completes_the_specifier() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        let text = "[tool.poetry.dependencies]\n\
+            requests = \"^2.31\"\ndjango = \"~4.2\"\n\n\
+            [tool.poetry.group.dev.dependencies]\npytest = \"^8.0\"\n";
+        let path = root.join("pyproject.toml");
+        std::fs::write(&path, text).unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        for package in ["requests", "django", "pytest"] {
+            host.dependency_versions.versions(&CachedPypi, package, &CancellationToken::new()).unwrap();
+        }
+        let all = dependency_versions(&host, "main", info.id, None, RequestId(495)).await.unwrap();
+        assert_eq!(all.len(), 3);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let span = |from: u32, to: u32| String::from_utf16(&units[from as usize..to as usize]).unwrap();
+        let requests = &all[0];
+        assert_eq!(requests.dependency.package, "requests");
+        assert_eq!(requests.dependency.requirement, "requests>=2.31,<3.0");
+        assert_eq!(span(requests.dependency.from, requests.dependency.to), "^2.31");
+        assert_eq!(requests.update.as_ref().unwrap().latest, "2.32.3");
+        assert_eq!(requests.update.as_ref().unwrap().replacement, "^2.32.3");
+        let django = &all[1];
+        assert_eq!(django.dependency.package, "django");
+        assert_eq!(django.dependency.requirement, "django>=4.2,<4.3");
+        assert_eq!(span(django.dependency.from, django.dependency.to), "~4.2");
+        assert_eq!(django.update.as_ref().unwrap().latest, "4.2.10");
+        assert_eq!(django.update.as_ref().unwrap().replacement, "~4.2.10");
+        let pytest = &all[2];
+        assert_eq!(pytest.dependency.package, "pytest");
+        assert_eq!(pytest.dependency.requirement, "pytest>=8.0,<9.0");
+        assert_eq!(span(pytest.dependency.from, pytest.dependency.to), "^8.0");
+        assert_eq!(pytest.update.as_ref().unwrap().latest, "8.3.0");
+        assert_eq!(pytest.update.as_ref().unwrap().replacement, "^8.3.0");
+        let at_cursor = dependency_versions(&host, "main", info.id, Some(django.dependency.from + 2), RequestId(496))
+            .await
+            .unwrap();
+        assert_eq!(at_cursor.len(), 1);
+        assert_eq!(at_cursor[0].dependency.package, "django");
+        assert!(dependency_versions(&host, "main", info.id, Some(0), RequestId(497)).await.unwrap().is_empty());
         host.close_project("main");
     }
 

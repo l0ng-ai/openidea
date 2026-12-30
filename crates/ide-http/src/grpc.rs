@@ -496,6 +496,7 @@ pub async fn execute(
         // A call that failed has no message; its status says why.
         body: Some(body.map(|b| serde_json::to_string_pretty(&b).unwrap_or_default()).unwrap_or_default()),
         size: answer.size as f64,
+        size_at_least: false,
         truncated: answer.truncated,
         saved_to: None,
         raw_body_saved: false,

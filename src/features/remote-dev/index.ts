@@ -31,7 +31,7 @@ import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
-import { installConnectHandoff, showConnect } from "./connectWindow";
+import { installConnectHandoff, showConnect } from "./connectHandoff";
 import {
   askDevContainerRebuild,
   installDevContainerNotifications,

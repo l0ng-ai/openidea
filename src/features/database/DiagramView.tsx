@@ -33,8 +33,9 @@ import {
   type View,
 } from "@/features/viewers/imageZoom";
 import { saveDiagram } from "@/features/viewers/markdown/mermaidTools";
-import { closeDialog, revealInTree } from "./store";
-import { diagramKey, diagramModel, type DiagramData, type DiagramNode } from "./erDiagram";
+import { closeDialog, revealInTree, useDatabase } from "./store";
+import { withDiagramKeys } from "./virtualKeys";
+import { diagramKey, diagramModel, type DiagramData, type DiagramNode, type DiagramTable } from "./erDiagram";
 import {
   BADGE,
   GAP,
@@ -107,7 +108,15 @@ const bounds = (boxes: readonly Box[]): Box | null => {
 
 export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () => void }) {
   const key = useMemo(() => diagramKey(data.tables), [data.tables]);
-  const { nodes, edges } = useMemo(() => diagramModel(data.tables), [data.tables]);
+  const sources = useDatabase((s) => s.sources);
+  const databases = useDatabase((s) => s.databases);
+  const { nodes, edges } = useMemo(
+    () => diagramModel(withDiagramKeys(data.tables)),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- withDiagramKeys reads both from the store
+    [data.tables, sources, databases],
+  );
+  /** The tables `arrangement` was made for: a changed virtual key leaves them where they are. */
+  const arranged = useRef<readonly DiagramTable[] | null>(null);
   const [arrangement, setArrangement] = useState<Arrangement | null>(null);
   const [view, setView] = useState<View>({ z: 1, x: MARGIN, y: MARGIN });
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -172,6 +181,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
 
   // A saved arrangement when it places every table, else a fresh layout.
   useEffect(() => {
+    if (arranged.current === data.tables) return;
     let live = true;
     const saved = loadLayout(key);
     const known = new Set(nodes.map((n) => n.key));
@@ -179,6 +189,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     const collapsed = new Set(saved?.collapsed.filter((k) => known.has(k)));
     const ready = (a: Arrangement) => {
       if (!live) return;
+      arranged.current = data.tables;
       setArrangement(a);
       requestAnimationFrame(() => live && fit(a));
     };
@@ -188,7 +199,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     return () => {
       live = false;
     };
-  }, [key, nodes, relayout, fit]);
+  }, [key, data.tables, nodes, relayout, fit]);
 
   const update = (next: Arrangement) => {
     setArrangement(next);
@@ -456,7 +467,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
                 return (
                   <path
                     key={`${from.key}:${e.fromColumns.join(",")}→${to.key}:${e.toColumns.join(",")}`}
-                    className={clsx(styles.link, e.optional && styles.optional)}
+                    className={clsx(styles.link, e.optional && styles.optional, e.virtual && styles.virtual)}
                     d={linkPath(a, fromY, b, toY)}
                     markerEnd={`url(#${markerId})`}
                   >

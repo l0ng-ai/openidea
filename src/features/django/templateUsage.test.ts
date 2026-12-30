@@ -1,4 +1,6 @@
+import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
+import { templateTree } from "./templateSnapshot";
 import {
   DJANGO_BUILTIN_FILTERS,
   DJANGO_BUILTIN_TAGS,
@@ -106,5 +108,11 @@ describe("parseTemplateUsage", () => {
       expect(DJANGO_BUILTIN_TAGS.has(tag)).toBe(false);
     for (const tag of ["partial", "partialdef", "querystring", "csp_nonce_attr"])
       expect(DJANGO_BUILTIN_TAGS.has(tag)).toBe(true);
+  });
+
+  it("gives the same usage with a pre-parsed tree", () => {
+    const text = `{% load shop_tags %}\n{% extends "base.html" %}\n{% my_tag %}\n{{ value|my_filter }}`;
+    const doc = EditorState.create({ doc: text }).doc;
+    expect(parseTemplateUsage(text, templateTree(doc))).toEqual(parseTemplateUsage(text));
   });
 });

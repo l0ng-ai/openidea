@@ -14,11 +14,12 @@ import {
   transientChange,
   registerEditorContribution,
 } from "@/editor/api";
-import type { DocId } from "@/platform/ipc";
+import type { DocId, OutlineItem } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
 import { _resetLanguages, findLanguageDescription } from "../cm/languages";
+import { backendFolds } from "../cm/folding";
 import { heavyExtension } from "../cm/setup";
 import {
   DocModel,
@@ -29,6 +30,7 @@ import {
   useDocMeta,
 } from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
+import { utf8Length } from "../sync/DocSync";
 import { formatOptionsOf } from "@/editor/lsp/format";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
 
@@ -235,6 +237,67 @@ describe("DocumentManager + slots", () => {
         });
         expect(lines).toEqual(expected);
       });
+      slot.dispose();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it.each([
+    ["off", {}, 0, []],
+    ["on", { methodBodies: true }, 0, [4, 9]],
+    ["on, with the caret in a method", { methodBodies: true }, 6, [9]],
+  ])("folds method bodies by default when %s", async (_state, folding, caret, expected) => {
+    const path = "/p/A.java";
+    const { backend, manager } = setup(
+      {
+        [path]: [
+          "class A {",
+          "  @Override",
+          "  public void a(int x,",
+          "      int y) {",
+          "    if (x > y) {",
+          "      run();",
+          "    }",
+          "  }",
+          "  void b() {",
+          "    run();",
+          "  }",
+          "  void c() {}",
+          "}",
+        ].join("\n"),
+      },
+      { editor: { folding } },
+    );
+    vi.spyOn(backend, "folding").mockResolvedValue([
+      { start_line: 0, end_line: 12, kind: "region" },
+      { start_line: 3, end_line: 7, kind: "region" },
+      { start_line: 4, end_line: 6, kind: "region" },
+      { start_line: 8, end_line: 10, kind: "region" },
+    ]);
+    const item = (
+      name: string,
+      kind: OutlineItem["kind"],
+      start: number,
+      end: number,
+      children: OutlineItem[] = [],
+    ): OutlineItem => {
+      const range = { start: { line: start, col: 2 }, end: { line: end, col: 3 } };
+      return { name, detail: null, kind, range, selection_range: range, children };
+    };
+    vi.spyOn(backend, "outline").mockResolvedValue([
+      item("A", "class", 0, 12, [item("a", "method", 1, 7), item("b", "method", 8, 10), item("c", "method", 11, 11)]),
+    ]);
+    try {
+      const model = await manager.acquire(path);
+      const slot = new EditorSlot(model, "java", host);
+      if (caret) slot.dispatchLocal({ selection: { anchor: slot.state.doc.line(caret).from } });
+      await vi.waitFor(() => expect(slot.state.field(backendFolds)).toHaveLength(4));
+      const lines: number[] = [];
+      foldedRanges(slot.state).between(0, slot.state.doc.length, (from) => {
+        lines.push(slot.state.doc.lineAt(from).number);
+      });
+      expect(lines).toEqual(expected);
       slot.dispose();
     } finally {
       manager.stop();
@@ -2113,6 +2176,54 @@ describe("dynamic large-file transitions", () => {
       expect(model.ctx().large).toBeUndefined();
       expect(model.getMeta().banner).toBeNull();
       expect(model.language).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("toggles large at the exact UTF-8 byte limit for multi-byte text", async () => {
+    const path = "/p/multibyte.txt";
+    const limit = 1024 * 1024;
+    const base = "é".repeat(500_000); // 1,000,000 UTF-8 bytes: inside the byte-scan band (limit / 3, limit]
+    const { manager, frame } = setup({ [path]: base }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(utf8Length(base));
+      expect(model.sync.utf8Bytes).toBeLessThanOrEqual(limit);
+      expect(model.ctx().large).toBeUndefined();
+
+      const room = limit - utf8Length(base);
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "é".repeat(room / 2) },
+        userEvent: "input.type",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit);
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "é" },
+        userEvent: "input.paste",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit + 2);
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+
+      view.dispatch({
+        changes: { from: view.state.doc.length - 1, to: view.state.doc.length },
+        userEvent: "delete",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit);
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
     } finally {
       slot.dispose();
       manager.releaseProjectDocuments();

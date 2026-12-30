@@ -37,7 +37,7 @@ pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
     DbProperty, DbSchemaSelection, DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode,
-    DbVisibilityChange,
+    DbVirtualForeignKey, DbVisibilityChange,
 };
 pub use sql::{CellValue, DbRowEdit, SortKey};
 
@@ -57,6 +57,7 @@ use std::time::Duration;
 #[serde(rename_all = "camelCase")]
 pub enum DbTableKind {
     Table,
+    ForeignTable,
     View,
     MaterializedView,
 }
@@ -64,6 +65,7 @@ pub enum DbTableKind {
 impl DbTableKind {
     fn from_catalog(kind: Option<&str>) -> Self {
         match kind {
+            Some("foreign table") => Self::ForeignTable,
             Some("view") => Self::View,
             Some("materialized view") => Self::MaterializedView,
             _ => Self::Table,
@@ -266,6 +268,10 @@ impl DbKeyKind {
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbTableDetails")]
 pub struct TableDetails {
+    /// Whether it is a [`DbTableKind::ForeignTable`], for a caller that has no table list.
+    #[serde(default)]
+    #[specta(optional)]
+    pub foreign_table: bool,
     /// The table's comment; `None` when it has none, or the engine keeps no comments.
     #[serde(default)]
     #[specta(optional)]
@@ -636,6 +642,11 @@ fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
             details.comment = Some(comment);
         }
     }
+    // The rows of a foreign table are stored elsewhere, so PostgreSQL refuses to set these.
+    details.foreign_table = next().is_some();
+    if details.foreign_table {
+        (details.tablespace, details.storage_options, details.persistence) = (None, None, None);
+    }
 }
 
 fn flag(v: &Option<String>) -> bool {
@@ -930,7 +941,7 @@ impl DbManager {
         Ok(source)
     }
 
-    /// Saves the data source list, preserving connections when only visibility rules change.
+    /// Saves the data source list, preserving connections when only visibility rules or virtual foreign keys change.
     /// Global ones (`global`) go to the app-wide list, the others to the project's.
     pub async fn save_sources(&self, mut sources: Vec<DataSource>) -> IdeResult<()> {
         for source in &sources {
@@ -983,7 +994,7 @@ impl DbManager {
         };
         for o in old {
             match sources.iter().find(|s| s.id == o.id) {
-                Some(n) if o.same_except_visibility(n) => {}
+                Some(n) if o.same_connection(n) => {}
                 gone_or_changed => {
                     let keys =
                         [o.id.clone(), secrets::jdbc_key(&o.id), secrets::ssh_key(&o.id), Self::sso_credential(&o.id)];
@@ -1067,7 +1078,7 @@ impl DbManager {
             return false;
         }
         for o in &before {
-            if now.iter().find(|s| s.id == o.id).is_none_or(|n| !o.same_except_visibility(n)) {
+            if now.iter().find(|s| s.id == o.id).is_none_or(|n| !o.same_connection(n)) {
                 self.disconnect_source(&o.id).await;
             }
         }
@@ -2109,8 +2120,8 @@ impl DbManager {
             }
             DbDriver::Postgres => {
                 // Everything the script needs depends on the relation oid, so read that first and
-                // then the rest at once — five queries in flight against a pool of four, so one
-                // waits, but that is still two round trips instead of six.
+                // then the rest at once — five queries in flight (a foreign table adds one) against a
+                // pool of four, so one waits, but that is still two round trips instead of six.
                 let rel = catalog_rows(&pool, &sql::postgres_relation(schema, name)).await?.into_iter().next();
                 let Some([Some(oid), Some(kind), owner, comment, persistence, partition_key, parent @ ..]) =
                     rel.as_deref()
@@ -2134,6 +2145,7 @@ impl DbManager {
                     _ => None,
                 };
                 let is_partition = partition.is_some();
+                let foreign_q = (kind == "f").then(|| sql::postgres_foreign_options(oid));
                 let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
                     sql::postgres_ddl_columns(oid, is_partition),
                     sql::postgres_ddl_constraints(oid, is_partition),
@@ -2141,12 +2153,18 @@ impl DbManager {
                     sql::postgres_ddl_indexes(oid, is_partition),
                     sql::postgres_ddl_triggers(oid, is_partition),
                 );
-                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows, foreign_rows) = futures::join!(
                     catalog_rows(&pool, &cols_q),
                     pool.rows(&keys_q, MAX_META_ROWS),
                     pool.rows(&grants_q, MAX_META_ROWS),
                     pool.rows(&index_q, MAX_META_ROWS),
                     catalog_rows(&pool, &trigger_q),
+                    async {
+                        match &foreign_q {
+                            Some(q) => pool.rows(q, MAX_META_ROWS).await,
+                            None => Ok(Vec::new()),
+                        }
+                    },
                 );
                 let columns = col_rows?
                     .into_iter()
@@ -2182,10 +2200,24 @@ impl DbManager {
                     .collect::<Vec<_>>();
                 let triggers =
                     trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let foreign_rows = foreign_rows?;
+                let foreign = foreign_q.map(|_| {
+                    let mut foreign = sql::DdlForeign::default();
+                    for row in foreign_rows {
+                        let mut it = row.into_iter();
+                        match (it.next().flatten(), it.next().flatten(), it.next().flatten()) {
+                            (Some(column), _, Some(options)) => foreign.columns.push((column, options)),
+                            (None, Some(server), options) => (foreign.server, foreign.options) = (server, options),
+                            _ => {}
+                        }
+                    }
+                    foreign
+                });
                 let options = sql::DdlTableOptions {
                     unlogged: persistence.as_deref() == Some("u"),
                     partition_key: partition_key.clone(),
                     partition,
+                    foreign,
                 };
                 let extras = sql::DdlExtras { comment: comment.clone(), owner: owner.clone(), grants, triggers };
                 Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &options, &extras))

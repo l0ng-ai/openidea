@@ -109,13 +109,13 @@ A project that has a JetBrains `.idea/dataSources.xml` offers its data sources w
 
 ## Browse the database
 
-The tree shows data source › database (PostgreSQL) › schema › `tables`, `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. Turn on **Separate Procedures and Functions** in the tool window's options menu to split `routines`; **Show Table Comments** shows a table's comment in grey after its name.
+The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. Turn on **Separate Procedures and Functions** in the tool window's options menu to split `routines`; **Show Table Comments** shows a table's comment in grey after its name.
 
 Select several data sources with `Shift` or `⌘`/`Ctrl` to refresh, deactivate or remove them together; the context menu shows the number of affected sources.
 
 **New › Folder…** creates a data source folder. Drag selected sources onto it, or use **Move to Folder**. Deleting a folder only moves its sources back to the root.
 
-Double-click a table to edit its data, a data source to open its console, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
+Double-click a table to edit its data, a data source that could not connect to try again, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
 
 Drag one or more column rows into a text editor: their names are inserted at the drop position, separated by the file's line break. When the editor has several carets, each name takes a caret and the excess goes to the drop position.
 
@@ -143,7 +143,7 @@ These keys work while the Database tree has focus. The context menu also has **T
 
 **Diagrams › Show Diagram** opens an ER diagram of the selected tables, or of every table of a selected schema (up to 50), in an editor tab; **Show Diagram Popup** shows it over the window. Columns carry key icons and `UK` (unique key) / `IX` (index) markers, and the foreign keys between the shown tables are drawn as links (dashed when the column is nullable). Drag tables to arrange them (`⌘`/`Ctrl`/`Shift`-click selects several), drag the background or scroll to pan, and zoom with `⌘`/`Ctrl`+wheel or the toolbar. A table's chevron collapses it to its header; its context menu hides it or jumps to it in the Database tree (also double-click, `Enter` or `F4`). The arrangement, hidden and collapsed tables are remembered for that set of tables; **Apply Layout** lays them out again, and **Export to Image…** saves a PNG or SVG.
 
-**Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. ClickHouse tables can't be modified this way.
+**Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. A PostgreSQL foreign table has no keys or indexes to add. ClickHouse tables can't be modified this way.
 
 ## Query console
 

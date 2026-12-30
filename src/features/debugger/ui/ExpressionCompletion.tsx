@@ -43,6 +43,8 @@ export type CompletionSource = (before: string) => Promise<ExpressionCompletionI
 const WORD = /[\p{L}\p{N}_$]+$/u;
 const DELAY = 120;
 const MAX_ITEMS = 200;
+/** A debugger may cut a long list without saying so: only a shorter one is taken as whole. */
+const MAX_WHOLE = 50;
 
 /** The identifier being typed before `caret`. */
 export function completionPrefix(text: string, caret: number): string {
@@ -104,6 +106,8 @@ export function useExpressionCompletion(
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const list = useRef<HTMLDivElement | null>(null);
+  /** The query whose result is in `items`; a longer prefix with the same head narrows it locally. */
+  const query = useRef<{ head: string; prefix: string } | null>(null);
   const caret = field.current ? caretOf(field.current) : value.length;
   const shown = items ? matchingCompletions(items, completionPrefix(value, caret)) : [];
   const open = shown.length > 0;
@@ -111,6 +115,7 @@ export function useExpressionCompletion(
   const close = () => {
     seq.current++;
     clearTimeout(timer.current);
+    query.current = null;
     setItems(null);
   };
   // What the former source, stop or frame offers, or is still about to, isn't for the next one.
@@ -132,20 +137,42 @@ export function useExpressionCompletion(
       close();
       return;
     }
+    const head = text.slice(0, at - prefix.length);
+    const last = query.current;
+    if (
+      !explicit &&
+      items &&
+      items.length > 0 &&
+      last &&
+      last.head === head &&
+      prefix.startsWith(last.prefix) &&
+      matchingCompletions(items, prefix).length > 0
+    ) {
+      // The current items are a superset of what this prefix needs; the render filters them locally.
+      // Any response still on its way was for another query.
+      seq.current++;
+      return;
+    }
     const mine = ++seq.current;
     const done = (result: ExpressionCompletionItem[]) => {
       if (mine !== seq.current) return;
+      // A language server's answer (`source`) may be partial, and without a prefix some leave out types.
+      const whole = !source && result.length < MAX_WHOLE && (!!prefix || head.endsWith("."));
+      query.current = result.length && whole ? { head, prefix } : null;
       setItems(result.length ? result : null);
       setIndex(0);
     };
-    const failed = () => mine === seq.current && setItems(null);
+    const failed = () => {
+      if (mine !== seq.current) return;
+      query.current = null;
+      setItems(null);
+    };
     if (source || !session) {
       source?.(text.slice(0, at)).then(done, failed);
       return;
     }
     // The adapter resolves names against the frame's file: imported classes before the word
     // being typed go qualified (the word itself is what it completes).
-    const head = text.slice(0, at - prefix.length);
     const before = (session.adapter === JAVA_ADAPTER ? qualifyIn(session.id, head) : head) + prefix;
     const { line, column } = position(before, before.length);
     call(commands.debugCompletions(session.id, session.selectedFrame, before + text.slice(at), line, column)).then(
