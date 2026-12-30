@@ -401,9 +401,15 @@ public final class Server {
                 listed.add(packageName);
                 if (recurse) opaque = true;
                 PackageFolders folders = folders();
-                if (folders != null) return folders.list(packageName, kinds, recurse);
+                if (folders != null && !recurse) return folders.list(packageName, kinds);
             }
             return super.list(location, packageName, kinds, recurse);
+        }
+
+        @Override
+        public String inferBinaryName(Location location, JavaFileObject file) {
+            if (file instanceof PackageFolders.ClassFile) return ((PackageFolders.ClassFile) file).binaryName;
+            return super.inferBinaryName(location, file);
         }
 
         private synchronized PackageFolders folders() throws IOException {
@@ -493,6 +499,7 @@ public final class Server {
 
         @Override
         public boolean isSameFile(FileObject a, FileObject b) {
+            if (a instanceof PackageFolders.ClassFile || b instanceof PackageFolders.ClassFile) return a.equals(b);
             return super.isSameFile(delegate(a), delegate(b));
         }
 
@@ -512,9 +519,11 @@ public final class Server {
         }
 
         private void report(Location location, FileObject file, FileObject source, boolean generatedSource) {
+            String written = path(file.toUri());
+            if (folders != null) folders.written(new File(written));
             StringBuilder json = new StringBuilder("{\"id\":").append(id).append(",\"kind\":")
                 .append(Json.quote(generatedSource ? "generated" : "output"))
-                .append(",\"path\":").append(Json.quote(path(file.toUri())));
+                .append(",\"path\":").append(Json.quote(written));
             if (source != null && source.toUri().getScheme() != null)
                 json.append(",\"source\":").append(Json.quote(path(source.toUri())));
             json.append(",\"location\":").append(Json.quote(location.getName()));
