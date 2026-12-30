@@ -171,6 +171,8 @@ const DATABASE_TABLE_MENU: &str = "database.table.context";
 const DATABASE_SOURCE_MENU: &str = "database.source.context";
 const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
 const DATABASE_COLUMN_MENU: &str = "database.column.context";
+/// Toolbar of the Database tool window: the command gets the selected nodes (API 1.26).
+const DATABASE_TOOLBAR_MENU: &str = "database.toolbar";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 /// Toolbar above the text editor of a split/preview custom editor (API 1.21).
@@ -186,7 +188,7 @@ const RENDERED_DOC_MENU: &str = "renderedDoc.context";
 /// The Maven and Gradle tool windows' context menus and toolbars: the command gets the selected
 /// nodes and their projects (API 1.26).
 const BUILD_TOOL_MENUS: [&str; 4] = ["maven.context", "maven.toolbar", "gradle.context", "gradle.toolbar"];
-const MENU_IDS: [&str; 29] = [
+const MENU_IDS: [&str; 30] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -204,6 +206,7 @@ const MENU_IDS: [&str; 29] = [
     DATABASE_SOURCE_MENU,
     DATABASE_SCHEMA_MENU,
     DATABASE_COLUMN_MENU,
+    DATABASE_TOOLBAR_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
@@ -369,7 +372,7 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     if d.menu == GIT_LOG_CONTEXT_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {GIT_LOG_CONTEXT_MENU}"), 26)?;
     }
-    if [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU].contains(&d.menu.as_str())
+    if [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU, DATABASE_TOOLBAR_MENU].contains(&d.menu.as_str())
         || BUILD_TOOL_MENUS.contains(&d.menu.as_str())
     {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 26)?;
@@ -2715,8 +2718,8 @@ command='picker'"#;
     }
 
     #[test]
-    fn build_tool_menus_require_api26_and_group_only_context_entries() {
-        for location in BUILD_TOOL_MENUS {
+    fn tool_window_menus_require_api26_and_group_only_context_entries() {
+        for location in BUILD_TOOL_MENUS.into_iter().chain([DATABASE_TOOLBAR_MENU]) {
             for (api, valid) in [("^1.25", false), ("^1.26", true)] {
                 let source = format!(
                     "id='checks'\nname='Checks'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='check'\ntitle='Check'"
