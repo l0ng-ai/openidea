@@ -10333,5 +10333,11 @@
   "Sort Data Source Folders and Data Sources": "Sort Data Source Folders and Data Sources",
   "Show All Databases and Schemas": "Show All Databases and Schemas",
   "Show Single-Object Database Levels": "Show Single-Object Database Levels",
-  "Show Empty Database Groups": "Show Empty Database Groups"
+  "Show Empty Database Groups": "Show Empty Database Groups",
+  "Virtual Objects": "Virtual Objects",
+  "Query Files": "Query Files",
+  "virtual foreign keys": "virtual foreign keys",
+  "query files": "query files",
+  "Show Virtual Foreign Keys": "Show Virtual Foreign Keys",
+  "Show Query Files": "Show Query Files"
 }

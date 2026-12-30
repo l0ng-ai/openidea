@@ -17053,5 +17053,11 @@
   "Sort Data Source Folders and Data Sources": "对数据源文件夹和数据源排序",
   "Show All Databases and Schemas": "显示所有数据库和架构",
   "Show Single-Object Database Levels": "显示只有一个对象的数据库层级",
-  "Show Empty Database Groups": "显示空的数据库分组"
+  "Show Empty Database Groups": "显示空的数据库分组",
+  "Virtual Objects": "虚拟对象",
+  "Query Files": "查询文件",
+  "virtual foreign keys": "虚拟外键",
+  "query files": "查询文件",
+  "Show Virtual Foreign Keys": "显示虚拟外键",
+  "Show Query Files": "显示查询文件"
 }
