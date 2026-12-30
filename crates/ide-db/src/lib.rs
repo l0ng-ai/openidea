@@ -2094,7 +2094,7 @@ impl DbManager {
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::SqlServer => {
-                // 1.1 表从系统目录构造 CREATE TABLE；视图、存储过程等仍读 OBJECT_DEFINITION。
+                // A table has no OBJECT_DEFINITION: build its CREATE TABLE from the catalog.
                 if let Some(object_id) = pool
                     .rows(&sql::sqlserver_table_object(schema, name), 1)
                     .await?
@@ -2136,7 +2136,7 @@ impl DbManager {
                         })
                         .collect::<Vec<_>>();
                     let mut constraints: Vec<(String, String)> = Vec::new();
-                    // 1.2 主键与唯一约束按名称合并列。
+                    // One row per key column; gather them by constraint.
                     let mut keys: Vec<(String, String, Vec<String>)> = Vec::new();
                     for row in key_rows? {
                         let mut it = row.into_iter();
@@ -2152,7 +2152,7 @@ impl DbManager {
                             key_columns.iter().map(|c| sql::quote_ident(driver, c)).collect::<Vec<_>>().join(", ");
                         constraints.push((key_name, format!("{kind} ({list})")));
                     }
-                    // 1.3 外键按约束合并列、引用列与 ON DELETE / ON UPDATE 动作。
+                    // One row per foreign key column.
                     struct ForeignKeyDdl {
                         name: String,
                         columns: Vec<String>,
@@ -2219,7 +2219,6 @@ impl DbManager {
                         }
                         constraints.push((fk.name, definition));
                     }
-                    // 1.4 CHECK 约束。
                     for row in check_rows? {
                         let mut it = row.into_iter();
                         let mut next = || it.next().flatten();
@@ -2227,7 +2226,7 @@ impl DbManager {
                             constraints.push((check_name, format!("CHECK {definition}")));
                         }
                     }
-                    // 1.5 普通索引按名称合并键列、INCLUDE 列与过滤条件。
+                    // One row per index column, the included ones last.
                     struct IndexDdl {
                         name: String,
                         unique: bool,
