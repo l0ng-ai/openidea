@@ -96,12 +96,37 @@ describe("sections with the same pattern", () => {
   it.each([
     ["case", "[*.ts]\n[*.TS]"],
     ["fewer alternatives", "[*.{js,ts}]\n[*.{js}]"],
-    ["a space in the pattern", "[*.{js,ts}]\n[*.{js, ts}]"],
+    ["a space in a name", "[a b.ts]\n[ab.ts]"],
     ["escaped braces", "[\\{b,a}]\n[\\{a,b}]"],
     ["a character class", "[[{b,-a}]]\n[[{-a,b}]]"],
     ["headers the IDE can't read", "[*.ts\n[*.ts\n[*.py] # a\n[*.py] # a\n[\n["],
     ["a commented-out header", "[*.ts]\n# [*.ts]"],
   ])("tells apart patterns that differ: %s", (_, text) => {
+    expect(problems(text)).toEqual([]);
+  });
+});
+
+describe("spaces in a pattern", () => {
+  const SPACES = "The spaces between the alternatives are read as part of the file names";
+
+  it.each(["[*.{js, ts}]", "[{ *.go,go.mod }]", "[{a,{b ,c}}/*.md]", "[{a,\tb}]", "[[ab]\\{{a\\ , b}]"])(
+    "around the alternatives of %s",
+    (header) => {
+      expect(problems(`[*]\n  ${header}  \nindent_size = 2`)).toEqual([`2: ${header} — ${SPACES}`]);
+    },
+  );
+
+  it.each([
+    ["inside a name", "[My File.txt]\n[{My File.txt,b}]"],
+    ["that are escaped", "[{a,\\ b}]"],
+    ["in a character class", "[{a,[, ]}]\n[{a,[!], ]b}]"],
+    ["in braces that are not a list", "[{ a }]\n[\\{a, b\\}]\n[a, b]"],
+    ["where an alternative is still being typed", "[*.{js, }]\n[{ ,js}]\n[{js, ,ts}]"],
+    ["in a pattern the IDE can't read", "[*.{js, ts]\n[{a, b}[c]\n[{a, b}\\]\n[{a, b}] # c\n[{a, b}\n[{a, b}}]"],
+    ["in a pattern with an empty character class", "[{a, b}[]]\n[{a,[!], b}]\n[{a, b}[^]]"],
+    ["around the pattern", "[ *.ts ]"],
+    ["in a comment or a value", "# [{a, b}]\n[*]\nx = [{a, b}]"],
+  ])("are fine %s", (_, text) => {
     expect(problems(text)).toEqual([]);
   });
 });
@@ -249,6 +274,20 @@ describe("in the editor", () => {
     const view = mount(text);
     expect(messages()).toHaveLength(2);
     expect(contributedIntentions(view)).toEqual([]);
+  });
+
+  it("removes the spaces between alternatives, and only those", () => {
+    expect(fix("root = true\n  |[{ My File.txt,\tb , {c, d}}/*.{js,  ts}]\na = 1", "Remove spaces")).toBe(
+      "root = true\n  [{My File.txt,b,{c,d}}/*.{js,ts}]\na = 1",
+    );
+  });
+
+  it("removes the spaces first when another section has the same pattern", () => {
+    const view = mount("[{a, b}]\nc = 1\n[{a, b}]\nd = 1");
+    expect(contributedQuickFixes(view, 0, 8).map((f) => f.label)).toEqual([
+      "Remove spaces",
+      "Merge duplicate sections",
+    ]);
   });
 
   it("offers the fix on the problem's range, not in a read-only file", () => {

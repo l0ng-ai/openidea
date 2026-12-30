@@ -337,6 +337,7 @@ export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
 export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
+export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -1050,6 +1051,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "EditorConfig",
     description:
       "Reports sections of .editorconfig with the same file pattern. Alt+Enter merges two of them when no file gets another value from it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-space-in-pattern",
+    producer: EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+    name: "Space in file pattern",
+    group: "EditorConfig",
+    description:
+      "Reports spaces around the alternatives in a file pattern of .editorconfig: [*.{js, ts}] does not match .ts files. Alt+Enter removes them.",
     defaultLevel: "warning",
   },
   {
