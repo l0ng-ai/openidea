@@ -9285,5 +9285,12 @@
   "Create template '{name}'": "Create template '{name}'",
   "Cannot create template '{name}'": "Cannot create template '{name}'",
   "Unresolved Django template reference": "Unresolved Django template reference",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder."
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.",
+  "… {omittedText} characters hidden": "… {omittedText} characters hidden",
+  "Show more characters on this line": "Show more characters on this line",
+  "Skipped tab after repeated crashes": "Skipped tab after repeated crashes",
+  "Closed {skippedPath} while restoring the session so the editor could recover.": "Closed {skippedPath} while restoring the session so the editor could recover.",
+  "Open file with very long lines?": "Open file with very long lines?",
+  "{name} ({sizeText}) contains very long single lines, which may slow down the editor. Very long lines will be collapsed automatically if you open it.": "{name} ({sizeText}) contains very long single lines, which may slow down the editor. Very long lines will be collapsed automatically if you open it.",
+  "Open Anyway": "Open Anyway"
 }

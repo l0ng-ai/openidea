@@ -16044,5 +16044,12 @@
   "Create template '{name}'": "创建模板 '{name}'",
   "Cannot create template '{name}'": "无法创建模板 '{name}'",
   "Unresolved Django template reference": "未解析的 Django 模板引用",
-  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。"
+  "Reports template names in {% extends %} and {% include %} tags that do not name a template in the project's or an app's templates folder. Alt+Enter offers to create the template in the project's templates folder.": "报告 {% extends %} 和 {% include %} 标签中未指向项目或应用 templates 文件夹中模板的模板名。按 Alt+Enter 可以在项目的 templates 文件夹中创建该模板。",
+  "… {omittedText} characters hidden": "… 已隐藏 {omittedText} 个字符",
+  "Show more characters on this line": "显示此行的更多字符",
+  "Skipped tab after repeated crashes": "因重复崩溃已跳过标签页",
+  "Closed {skippedPath} while restoring the session so the editor could recover.": "恢复会话时已关闭 {skippedPath}，以便编辑器正常恢复。",
+  "Open file with very long lines?": "打开包含超长单行的文件？",
+  "{name} ({sizeText}) contains very long single lines, which may slow down the editor. Very long lines will be collapsed automatically if you open it.": "{name}（{sizeText}）包含超长单行，可能会影响编辑器性能。如果继续打开，超长行会自动折叠显示。",
+  "Open Anyway": "仍然打开"
 }

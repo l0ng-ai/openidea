@@ -125,6 +125,8 @@ import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
 import {
+  beginSessionRestoreGuard,
+  clearSessionRestoreGuard,
   loadSession,
   restoreTabsState,
   serializeSession,
@@ -132,6 +134,7 @@ import {
   storeSession,
   type FileViewState,
 } from "./model/session";
+import { confirmOpenLongLineFile } from "./longLinePrompt";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile, isLibraryJavaSource } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
@@ -420,6 +423,10 @@ export class EditorController implements SlotHost {
   private restoring = false;
   private closeRequests = 0;
   private projectTransition: Promise<void> = Promise.resolve();
+  /** Pending crash-loop guard for the active file restored on startup, cleared once mounted stably. */
+  private restoreGuard: { root: string; path: string; timer?: ReturnType<typeof setTimeout> } | null = null;
+  /** Files with extremely long lines the user already approved opening in this session. */
+  private longLineApproved = new Set<string>();
 
   constructor(backend: DocBackend = docBackend(), scheduler?: Scheduler) {
     this.manager = new DocumentManager(
@@ -667,6 +674,11 @@ export class EditorController implements SlotHost {
     this.sessionRoot = null;
     ++this.projectGeneration;
     clearTimeout(this.sessionTimer);
+    if (this.restoreGuard) {
+      clearTimeout(this.restoreGuard.timer);
+      clearSessionRestoreGuard(this.restoreGuard.root);
+      this.restoreGuard = null;
+    }
     const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
     this.disposers.splice(0).forEach((d) => d());
     this.closeSession = null;
@@ -679,6 +691,7 @@ export class EditorController implements SlotHost {
     clearBreadcrumbOverrides();
     clearTextEditorWrapperOverrides();
     this.selectionRequests.clear();
+    this.longLineApproved.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
     useStandaloneEditor.setState({ title: null });
@@ -818,12 +831,22 @@ export class EditorController implements SlotHost {
   private scheduleSessionSave() {
     if (!this.sessionRoot) return;
     clearTimeout(this.sessionTimer);
+    if (this.restoreGuard) {
+      clearTimeout(this.restoreGuard.timer);
+      clearSessionRestoreGuard(this.restoreGuard.root);
+      this.restoreGuard = null;
+    }
     this.sessionTimer = setTimeout(() => this.saveSession(), 400);
   }
 
   /** Writes the editor session of the tracked project now. */
   saveSession() {
     clearTimeout(this.sessionTimer);
+    if (this.restoreGuard) {
+      clearTimeout(this.restoreGuard.timer);
+      clearSessionRestoreGuard(this.restoreGuard.root);
+      this.restoreGuard = null;
+    }
     const root = this.sessionRoot;
     if (!root) return;
     // Editor kinds register with their features; a save before they are all in would drop their tabs.
@@ -895,8 +918,23 @@ export class EditorController implements SlotHost {
     this.sessionRoot = root;
     // A window close dropped this session: the next open starts from the tabs opened now.
     if (this.forgottenSessions.delete(root)) return;
-    const session = loadSession(root);
+    const loaded = loadSession(root);
+    if (!loaded) return;
+    const guarded = beginSessionRestoreGuard(root, loaded);
+    if (guarded.skippedPath) {
+      const skippedPath = guarded.skippedPath;
+      storeSession(root, guarded.session);
+      notifications().notify({
+        level: "warning",
+        title: "Skipped tab after repeated crashes",
+        body: tx`Closed ${skippedPath} while restoring the session so the editor could recover.`,
+        group: "system",
+      });
+    }
+    const session = guarded.session;
     if (!session) return;
+    if (this.restoreGuard) clearTimeout(this.restoreGuard.timer);
+    this.restoreGuard = guarded.guardedPath ? { root, path: guarded.guardedPath } : null;
     // Before the documents open: a library source opens read-only.
     for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
@@ -1039,6 +1077,19 @@ export class EditorController implements SlotHost {
   onMounted(slot: EditorSlot) {
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
+    if (this.restoreGuard && this.restoreGuard.path === slot.model.path && !this.restoreGuard.timer) {
+      const guard = this.restoreGuard;
+      // Wait for an animation frame plus a short settle window before disarming so a WebView
+      // OOM during initial layout still trips the circuit breaker on reload.
+      requestAnimationFrame(() => {
+        if (this.restoreGuard !== guard) return;
+        guard.timer = setTimeout(() => {
+          if (this.restoreGuard !== guard) return;
+          clearSessionRestoreGuard(guard.root);
+          this.restoreGuard = null;
+        }, 1500);
+      });
+    }
     if (slot.wantsFocus) {
       slot.wantsFocus = false;
       requestAnimationFrame(() => {
@@ -1501,6 +1552,14 @@ export class EditorController implements SlotHost {
       } catch (e) {
         if (loading) this.settleLoadingTab(path, null);
         throw e;
+      }
+      if (!viewer && !kept && !this.manager.get(path)) {
+        const choice = await confirmOpenLongLineFile(path, this.longLineApproved);
+        this.checkOpening(generation);
+        if (choice !== "open") {
+          if (loading) this.settleLoadingTab(path, null);
+          return;
+        }
       }
       if (loading) {
         // Superseded by another open: a text tab still takes the loading tab's place; a viewer,

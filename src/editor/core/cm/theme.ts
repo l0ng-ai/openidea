@@ -396,6 +396,21 @@ export const openideaTheme = EditorView.theme({
   },
   ".cm-foldPlaceholder.cm-foldCompact": { color: "var(--fg-editor)", padding: "0", margin: "0" },
   ".cm-foldPlaceholder:hover": { backgroundColor: "color-mix(in srgb, var(--fg-muted) 24%, transparent)" },
+  ".cm-longLinePlaceholder": {
+    backgroundColor: "var(--editor-fold-chip)",
+    border: "none",
+    color: "var(--fg-muted)",
+    borderRadius: "var(--radius-small)",
+    font: "inherit",
+    fontSize: "0.9em",
+    padding: "0 6px",
+    margin: "0 4px",
+    cursor: "pointer",
+  },
+  ".cm-longLinePlaceholder:hover": {
+    backgroundColor: "color-mix(in srgb, var(--fg-muted) 24%, transparent)",
+    color: "var(--fg)",
+  },
 
   // Indent guides (cm/indentGuides.ts): one 1px strip per guide, positioned per guide.
   // Above the text so a selection, or a mark's background, never covers part of a guide.
