@@ -207,7 +207,7 @@ Python 的实时模板包括 `main`、`def`、`class`、`ifmain`、`with`、`try
 
 ### 从文档字符串添加类型提示
 
-将光标放在函数名上，如果函数的第一个语句是给出了类型的文档字符串，`⌥⏎` / `Alt+Enter` 会提供**从文档字符串添加类型提示**，把文档字符串中的参数类型和返回类型复制到函数签名的注解中。可读取 reStructuredText（`:type x: int`、`:param int x:`、`:rtype: int`）、Epytext（`@type x: int`、`@param int x:`、`@rtype: int`）、Google（`Args:` 中的 `x (int): …` 和 `Returns:` 中的 `int: …`）以及 NumPy（`Parameters` 和 `Returns` 中的 `x : int` 和 `int`）。已有注解的参数、`*args` 和 `**kwargs` 以及第一个 `self` 或 `cls` 参数保持不变，只补充缺少的注解，并在 `=` 两侧加空格，如 `x: int = 1`。该操作只读取语法树，无需语言服务器即可使用；函数头有语法错误或文档字符串没有可添加的类型时不提供。
+将光标放在函数名上，如果函数的第一个语句是给出了类型的文档字符串，`⌥⏎` / `Alt+Enter` 会提供**从文档字符串添加类型提示**，把文档字符串中的参数类型和返回类型复制到函数签名的注解中。可读取 reStructuredText（`:type x: int`、`:param int x:`、`:rtype: int`）、Epytext（`@type x: int`、`@param int x:`、`@rtype: int`）、Google（`Args:` 中的 `x (int): …` 和 `Returns:` 中的 `int: …`）以及 NumPy（`Parameters` 和 `Returns` 中的 `x : int` 和 `int`）。已有注解的参数、`*args` 和 `**kwargs` 以及第一个 `self` 或 `cls` 参数保持不变，只补充缺少的注解，并在 `=` 两侧加空格，如 `x: int = 1`。与上文的**转换为变量注解**一样，Python 执行 `def` 时可能出错的类型会加上引号：方法所在的类、在后面才定义或仅在 `if TYPE_CHECKING:` 下导入的名称，或比 `requires-python` 允许的版本更新的语法。无法确定项目的最低 Python 版本时，按 3.10 处理。该操作无需语言服务器即可使用；函数头有语法错误或文档字符串没有可添加的类型时不提供。不能用作注解的类型（如 `(int) -> str`）会被略过。
 
 ### 三引号字符串
 
