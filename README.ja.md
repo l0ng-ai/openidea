@@ -47,13 +47,6 @@ Search Everywhere に `POST /api/users` と入力すると、それを処理す�
 
 データベースクライアントはスキーマをもとに SQL を補完し、結果をその場で編集できます。1 つの `SELECT` で PostgreSQL、ClickHouse、SQLite のテーブルを結合できます。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="3 つのデータベースを結合するクエリとその結果" width="100%">
-  </picture>
-</p>
-
 <table>
   <tr>
     <th align="left">フロントエンド</th>
@@ -101,23 +94,9 @@ Search Everywhere に `POST /api/users` と入力すると、それを処理す�
 
 目標をコーディネーターに伝えると、作業を分割し、最大 8 つのエージェントに同時に割り当て、各ブランチをレビューしてから統合します。メンバーごとに異なるエージェントやモデルを選べ、SSH で別のマシンでも実行できます。[Swarm ガイド](https://openidea.sh/en/guide/agents#swarms)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="Swarm の作業中タスク、担当、レビュー状況" width="100%">
-  </picture>
-</p>
-
 ### 同じタスクでモデルを比べる
 
 1 つのプロンプトを最大 8 つのモデルに送り、それぞれ専用の Git worktree で実装させます。評価エージェントがテスト、ビルド、lint を含めて結果を比較します。気に入ったものを採用し、あとから取り消すこともできます。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="1 つのタスクに対する 3 案の評価" width="100%">
-  </picture>
-</p>
 
 ### 変更を決めるのはあなた
 
@@ -134,13 +113,6 @@ Search Everywhere に `POST /api/users` と入力すると、それを処理す�
 ## スマートフォン
 
 コードをスキャンして [iOS / Android アプリ](https://openidea.sh/en/guide/remote/mobile)をコンピューターに接続します。同じプロジェクト、ターミナル、エージェントが表示され、未保存の変更も見られます。コマンドの承認、質問への回答、新しいタスクの開始ができます。コンピューターの電源が切れていても、リモートサーバーに直接接続できます。アプリはプレビュー版です。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="タスク一覧、コマンドの承認、エージェントからの質問を表示したスマートフォンアプリ" width="88%">
-  </picture>
-</p>
 
 ## パフォーマンス
 

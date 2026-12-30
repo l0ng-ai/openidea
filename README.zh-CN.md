@@ -45,14 +45,7 @@ Windows、Linux 安装包和 macOS 磁盘映像可在[最新版本](https://gith
 
 在随处搜索中输入 `POST /api/users`，就能打开处理它的方法，支持 Spring、FastAPI、Django、Laravel、ASP.NET Core、Express、NestJS 和 Go。从路由生成一个请求，停在断点上，再去看它写入的那行数据。
 
-数据库客户端会根据表结构补全 SQL，查询结果可以直接修改。一条 `SELECT` 就能联结 PostgreSQL、ClickHouse 和 SQLite 里的表：
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="一条联结三个数据库的查询及其结果" width="100%">
-  </picture>
-</p>
+数据库客户端会根据表结构补全 SQL，查询结果可以直接修改。一条 `SELECT` 就能联结 PostgreSQL、ClickHouse 和 SQLite 里的表。
 
 <table>
   <tr>
@@ -101,23 +94,9 @@ Windows、Linux 安装包和 macOS 磁盘映像可在[最新版本](https://gith
 
 把目标告诉协调者，由它拆分任务、给成员派活，最多 8 个 Agent 同时工作；各成员的分支经过评审后再合并。成员可以是不同的 Agent 和模型，也可以通过 SSH 运行在其他机器上。[Swarm 指南](https://openidea.sh/zh/guide/agents#swarm)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="Swarm 中进行中的任务、负责人和评审状态" width="100%">
-  </picture>
-</p>
-
 ### 让多个模型做同一道题
 
 把同一条提示词发给最多 8 个模型，每个模型在独立的 Git worktree 中实现。评审 Agent 会比较各个方案，包括测试、构建和代码检查的结果。选中满意的方案采纳，改主意了还能撤销。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="同一任务三个方案的评分卡" width="100%">
-  </picture>
-</p>
 
 ### 改动由你决定
 
@@ -134,13 +113,6 @@ Windows、Linux 安装包和 macOS 磁盘映像可在[最新版本](https://gith
 ## 手机端
 
 用 [iOS 或 Android 应用](https://openidea.sh/zh/guide/remote/mobile)扫码连接电脑，看到的是同一个项目、同一批终端和 Agent，连没保存的修改都在。你可以批准命令、回答问题，或者派一个新任务。电脑关机时，手机也能直连远程服务器。手机端目前为预览版。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="手机端的任务列表、命令审批和 Agent 提问" width="88%">
-  </picture>
-</p>
 
 ## 性能
 

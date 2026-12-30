@@ -45,14 +45,7 @@ brew install --cask l0ng-ai/tap/openidea
 
 Введіть `POST /api/users` у Search Everywhere, і відкриється метод, який обробляє цей запит. Підтримуються Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS і Go. Створіть запит із маршруту, зупиніться на точці зупину та погляньте на записаний рядок.
 
-Клієнт баз даних доповнює SQL за вашою схемою та дає змогу редагувати результати на місці. Один `SELECT` може з’єднати таблиці з PostgreSQL, ClickHouse і SQLite:
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="Запит, що з’єднує таблиці трьох баз даних, і його результат" width="100%">
-  </picture>
-</p>
+Клієнт баз даних доповнює SQL за вашою схемою та дає змогу редагувати результати на місці. Один `SELECT` може з’єднати таблиці з PostgreSQL, ClickHouse і SQLite.
 
 <table>
   <tr>
@@ -101,23 +94,9 @@ brew install --cask l0ng-ai/tap/openidea
 
 Опишіть мету координатору. Він розділить роботу, поставить завдання агентам (одночасно до восьми) й об’єднає їхні гілки після рев’ю. Учасниками можуть бути різні агенти та моделі, зокрема на інших машинах через SSH. [Посібник зі Swarm](https://openidea.sh/en/guide/agents#swarms)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="Swarm: відкриті завдання, виконавці та стан рев’ю" width="100%">
-  </picture>
-</p>
-
 ### Порівняйте моделі на одному завданні
 
 Надішліть один запит кільком моделям, до восьми, кожній у власному Git worktree. Агент-суддя порівняє результати, зокрема тести, збирання та лінтер. Прийміть найкращий варіант; якщо передумаєте, його можна скасувати.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="Порівняння трьох розв’язків одного завдання" width="100%">
-  </picture>
-</p>
 
 ### Рішення залишається за вами
 
@@ -134,13 +113,6 @@ brew install --cask l0ng-ai/tap/openidea
 ## На телефоні
 
 Відскануйте код, щоб підключити [застосунок для iOS або Android](https://openidea.sh/en/guide/remote/mobile) до комп’ютера. Ви побачите той самий проєкт, термінали й агентів, зокрема незбережені зміни. Дозвольте команду, дайте відповідь на запитання або почніть нове завдання. Телефон може підключатися й безпосередньо до віддаленого сервера, коли комп’ютер вимкнено. Застосунки доступні в попередній версії.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="Застосунок на телефоні: список завдань, дозвіл команди та запитання агента" width="88%">
-  </picture>
-</p>
 
 ## Продуктивність
 

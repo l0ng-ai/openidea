@@ -45,14 +45,7 @@ Windows, Linux və macOS quraşdırma paketlərini [son buraxılışdan](https:/
 
 Search Everywhere-ə `POST /api/users` yazın və sorğunu emal edən metod açılsın. Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS və Go dəstəklənir. Marşrutdan sorğu yaradın, dayanma nöqtəsində durun, sonra yazılan sətrə baxın.
 
-Verilənlər bazası klienti SQL-i sxeminizə görə tamamlayır və nəticələri yerində redaktə etməyə imkan verir. Bir `SELECT` PostgreSQL, ClickHouse və SQLite cədvəllərini birləşdirə bilər:
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="Üç verilənlər bazasının cədvəllərini birləşdirən sorğu və nəticələri" width="100%">
-  </picture>
-</p>
+Verilənlər bazası klienti SQL-i sxeminizə görə tamamlayır və nəticələri yerində redaktə etməyə imkan verir. Bir `SELECT` PostgreSQL, ClickHouse və SQLite cədvəllərini birləşdirə bilər.
 
 <table>
   <tr>
@@ -101,23 +94,9 @@ Artıq abunə olduğunuz agentlərdən istifadə edin. Claude Code, Codex, Gemin
 
 Məqsədi koordinatora izah edin. O, işi bölür, eyni anda ən çox səkkiz agentə tapşırıq verir və budaqlarını yoxlamadan sonra birləşdirir. Üzvlər müxtəlif agentlər və modellər ola bilər, SSH ilə başqa maşınlarda da işləyə bilər. [Swarm bələdçisi](https://openidea.sh/en/guide/agents#swarms)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="Açıq tapşırıqlar, icraçılar və yoxlama vəziyyəti ilə Swarm" width="100%">
-  </picture>
-</p>
-
 ### Modelləri eyni tapşırıqda müqayisə edin
 
 Bir sorğunu ən çox səkkiz modelə göndərin; hər biri öz Git worktree-sində işləyir. Hakim agent testlər, yığma və lint daxil olmaqla nəticələri müqayisə edir. Bəyəndiyinizi qəbul edin, fikrinizi dəyişsəniz geri qaytarın.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="Bir tapşırığın üç həllini müqayisə edən qiymət kartı" width="100%">
-  </picture>
-</p>
 
 ### Qərar sizindir
 
@@ -134,13 +113,6 @@ Layihəni [SSH](https://openidea.sh/en/guide/remote/ssh) ilə, WSL-də, [dev kon
 ## Telefonunuzda
 
 [iOS və ya Android tətbiqini](https://openidea.sh/en/guide/remote/mobile) kompüterinizə qoşmaq üçün kodu skan edin. Saxlanmamış dəyişikliklər daxil olmaqla eyni layihəni, terminalları və agentləri görürsünüz. Əmri təsdiqləyin, suala cavab verin və ya yeni tapşırıq başladın. Kompüter söndürüləndə telefon birbaşa uzaq serverə də qoşula bilər. Tətbiqlər ilkin baxış mərhələsindədir.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="Tapşırıq siyahısını, əmr təsdiqini və agentin sualını göstərən telefon tətbiqi" width="88%">
-  </picture>
-</p>
 
 ## Performans
 

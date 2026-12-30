@@ -47,14 +47,7 @@ brew install --cask l0ng-ai/tap/openidea
 
 اكتب `POST /api/users` في Search Everywhere لفتح الدالة التي تعالج الطلب، في Spring وFastAPI وDjango وLaravel وASP.NET Core وExpress وNestJS وGo. أنشئ طلبًا من المسار، وتوقّف عند نقطة توقف، ثم اطّلع على الصف الذي كُتب.
 
-يكمل عميل قواعد البيانات استعلامات SQL وفق مخططك، ويتيح تعديل النتائج في مكانها. ويمكن لجملة `SELECT` واحدة أن تربط جداول من PostgreSQL وClickHouse وSQLite:
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="استعلام يربط جداول من ثلاث قواعد بيانات مع نتائجه" width="100%">
-  </picture>
-</p>
+يكمل عميل قواعد البيانات استعلامات SQL وفق مخططك، ويتيح تعديل النتائج في مكانها. ويمكن لجملة `SELECT` واحدة أن تربط جداول من PostgreSQL وClickHouse وSQLite.
 
 <table>
   <tr>
@@ -103,23 +96,9 @@ brew install --cask l0ng-ai/tap/openidea
 
 اشرح الهدف للمنسّق، فيقسّم العمل ويكلّف ما يصل إلى ثمانية وكلاء في الوقت نفسه، ثم تُراجع فروعهم قبل دمجها. يمكن أن يستخدم الأعضاء وكلاء ونماذج مختلفة، وأن يعملوا على أجهزة أخرى عبر SSH. [دليل Swarm](https://openidea.sh/en/guide/agents#swarms)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="مهام Swarm المفتوحة ومن يتولاها وحالة المراجعة" width="100%">
-  </picture>
-</p>
-
 ### قارن النماذج في المهمة نفسها
 
 أرسل طلبًا واحدًا إلى ما يصل إلى ثمانية نماذج، يعمل كل منها في Git worktree مستقل. يقارن وكيل محكّم النتائج، بما فيها الاختبارات والبناء وفحص الشيفرة. اقبل ما يعجبك، وتراجع عنه إن غيّرت رأيك.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="بطاقة تقييم تقارن ثلاثة حلول لمهمة واحدة" width="100%">
-  </picture>
-</p>
 
 ### القرار لك
 
@@ -136,13 +115,6 @@ brew install --cask l0ng-ai/tap/openidea
 ## على هاتفك
 
 امسح الرمز لربط [تطبيق iOS أو Android](https://openidea.sh/en/guide/remote/mobile) بحاسوبك. سترى المشروع نفسه والطرفيات والوكلاء، بما في ذلك التعديلات غير المحفوظة. وافق على أمر، أو أجب عن سؤال، أو ابدأ مهمة جديدة. ويمكن للهاتف الاتصال مباشرة بخادم بعيد وحاسوبك مغلق. التطبيقات في مرحلة المعاينة.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="تطبيق الهاتف يعرض قائمة المهام والموافقة على أمر وسؤالًا من وكيل" width="88%">
-  </picture>
-</p>
 
 ## الأداء
 

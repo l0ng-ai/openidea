@@ -45,14 +45,7 @@ For Windows, Linux or a macOS disk image, download the [latest release](https://
 
 Type `POST /api/users` into Search Everywhere to open the method that handles it, in Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS or Go. Generate a request from the route, stop at a breakpoint, then look at the row it wrote.
 
-The database client completes SQL from your schema and lets you edit results in place. One `SELECT` can join tables in PostgreSQL, ClickHouse and SQLite:
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="A query joining tables from three databases, with its results" width="100%">
-  </picture>
-</p>
+The database client completes SQL from your schema and lets you edit results in place. One `SELECT` can join tables in PostgreSQL, ClickHouse and SQLite.
 
 <table>
   <tr>
@@ -101,23 +94,9 @@ Use the agents you already pay for. Claude Code, Codex, Gemini CLI, GitHub Copil
 
 Describe the goal to a coordinator. It splits the work, briefs up to eight agents at a time and has their branches reviewed before combining them. Members can be different agents and models, and can run on other machines over SSH. [Swarm guide](https://openidea.sh/en/guide/agents#swarms)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="A swarm with open tasks, their owners and review states" width="100%">
-  </picture>
-</p>
-
 ### Compare models on the same task
 
 Send one prompt to as many as eight models, each in its own Git worktree. A judge agent compares the results, including tests, build and lint. Accept the one you like, and revert it if you change your mind.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="A scorecard comparing three attempts at one task" width="100%">
-  </picture>
-</p>
 
 ### Stay in control
 
@@ -134,13 +113,6 @@ Open a project over [SSH](https://openidea.sh/en/guide/remote/ssh), in WSL, in a
 ## On your phone
 
 Scan a code to connect the [iOS or Android app](https://openidea.sh/en/guide/remote/mobile) to your computer. You see the same project, terminals and agents, including unsaved edits. Approve a command, answer a question or start a new task. The phone can also connect straight to a remote server while your computer is off. The apps are in preview.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="The phone app showing the task list, a command approval and a question from an agent" width="88%">
-  </picture>
-</p>
 
 ## Performance
 

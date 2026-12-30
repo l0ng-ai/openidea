@@ -45,14 +45,7 @@ Windows, Linux ve macOS kurulum paketlerini [son sürümden](https://github.com/
 
 Search Everywhere’e `POST /api/users` yazın, isteği işleyen metot açılsın. Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS ve Go desteklenir. Rotadan bir istek oluşturun, kesme noktasında durun, sonra yazılan satıra bakın.
 
-Veritabanı istemcisi SQL’i şemanıza göre tamamlar ve sonuçları yerinde düzenlemenizi sağlar. Tek bir `SELECT`, PostgreSQL, ClickHouse ve SQLite’taki tabloları birleştirebilir:
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
-    <img src=".github/assets/readme/db-light.webp" alt="Üç veritabanındaki tabloları birleştiren bir sorgu ve sonuçları" width="100%">
-  </picture>
-</p>
+Veritabanı istemcisi SQL’i şemanıza göre tamamlar ve sonuçları yerinde düzenlemenizi sağlar. Tek bir `SELECT`, PostgreSQL, ClickHouse ve SQLite’taki tabloları birleştirebilir.
 
 <table>
   <tr>
@@ -101,23 +94,9 @@ Zaten abone olduğunuz ajanları kullanın. Claude Code, Codex, Gemini CLI, GitH
 
 Hedefi koordinatöre anlatın. İşi böler, aynı anda en fazla sekiz ajanı görevlendirir ve dallarını incelemeden sonra birleştirir. Üyeler farklı ajanlar ve modeller olabilir, SSH ile başka makinelerde de çalışabilir. [Swarm kılavuzu](https://openidea.sh/en/guide/agents#swarms)
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
-    <img src=".github/assets/readme/swarm-light.webp" alt="Açık görevleri, sorumluları ve inceleme durumlarıyla bir Swarm" width="100%">
-  </picture>
-</p>
-
 ### Modelleri aynı görevde karşılaştırın
 
 Bir istemi en fazla sekiz modele gönderin; her biri kendi Git worktree’sinde çalışır. Hakem ajan testler, derleme ve lint dahil sonuçları karşılaştırır. Beğendiğinizi kabul edin, fikriniz değişirse geri alın.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
-    <img src=".github/assets/readme/compare-light.webp" alt="Bir görev için üç çözümü karşılaştıran puan kartı" width="100%">
-  </picture>
-</p>
 
 ### Karar sizde kalır
 
@@ -134,13 +113,6 @@ Projeyi [SSH](https://openidea.sh/en/guide/remote/ssh) üzerinden, WSL’de, bir
 ## Telefonunuzda
 
 [iOS veya Android uygulamasını](https://openidea.sh/en/guide/remote/mobile) bilgisayarınıza bağlamak için kodu tarayın. Kaydedilmemiş değişiklikler dahil aynı projeyi, terminalleri ve ajanları görürsünüz. Bir komutu onaylayın, bir soruyu yanıtlayın veya yeni görev başlatın. Bilgisayarınız kapalıyken telefon doğrudan uzak sunucuya da bağlanabilir. Uygulamalar önizleme aşamasındadır.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
-    <img src=".github/assets/readme/mobile-light.webp" alt="Görev listesini, komut onayını ve ajanın sorusunu gösteren telefon uygulaması" width="88%">
-  </picture>
-</p>
 
 ## Performans
 
