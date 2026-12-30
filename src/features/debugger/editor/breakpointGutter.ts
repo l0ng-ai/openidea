@@ -12,7 +12,13 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, ViewPlugin, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
-import { GUTTER_DRAGGABLE, lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
+import {
+  GUTTER_DRAGGABLE,
+  intentionsChanged,
+  lineMarks,
+  type EditorDocContext,
+  type LineMarkStore,
+} from "@/editor/api";
 import { followClosedFiles } from "@/editor/core/markedFiles";
 import { sameLineMark, type LineMark } from "@/platform/lineMark";
 import {
@@ -306,7 +312,8 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
           if (this.destroyed) return;
           const next = buildMarkers(this.view.state, path);
           const cur = this.view.state.field(field);
-          if (!RangeSet.eq([cur], [next])) this.view.dispatch({ effects: setMarkers.of(next) });
+          if (!RangeSet.eq([cur], [next]))
+            this.view.dispatch({ effects: [setMarkers.of(next), intentionsChanged.of(null)] });
         });
       }
 

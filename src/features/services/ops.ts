@@ -49,6 +49,7 @@ const openServiceDevContainerLimitsDialog = lazyFunction(
   "openServiceDevContainerLimitsDialog",
 );
 const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
+const openCreateObjectDialog = lazyFunction(() => import("./createObject"), "openCreateObjectDialog");
 
 /**
  * The operation in progress on `t`: a start / stop / … of its containers, or for a
@@ -493,6 +494,10 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
   }
   if (n.kind === "group" && n.group === "images")
     items.push({ label: "Pull Image…", icon: "docker-pull", run: () => void pullPrompt(conn) });
+  if (n.kind === "group" && n.group === "networks")
+    items.push({ label: "Create Network…", icon: "plus", run: () => openCreateObjectDialog(conn, "network") });
+  if (n.kind === "group" && n.group === "volumes")
+    items.push({ label: "Create Volume…", icon: "plus", run: () => openCreateObjectDialog(conn, "volume") });
   if (n.kind === "group") {
     if (n.group === "containers" || n.group === "devContainers") {
       const { filters } = useServices.getState();

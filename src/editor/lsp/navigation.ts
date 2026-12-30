@@ -141,6 +141,7 @@ import {
   isNavigationHoverGesture,
   onNavigationModifier,
   navigationModifierHeld,
+  pointerTarget,
 } from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
@@ -1720,8 +1721,14 @@ const linkPlugin = ViewPlugin.fromClass(
     constructor(readonly view: EditorView) {
       // Window-wide, so ⌘/Ctrl over an unfocused editor underlines too; released anywhere clears it.
       const offModifier = onNavigationModifier((held) => {
+        if (held && this.last && !view.dom.contains(pointerTarget())) this.last = null;
         if (!held || this.last) this.show(held);
       });
+      // Switching apps can skip mouseleave, even when no modifier was held.
+      const onBlur = () => {
+        this.last = null;
+      };
+      window.addEventListener("blur", onBlur);
       this.offProviders = onNavigationProvidersChanged(() => {
         if (this.disposed) return;
         this.probeVersion++;
@@ -1741,6 +1748,7 @@ const linkPlugin = ViewPlugin.fromClass(
       view.contentDOM.addEventListener("webkitmouseforcedown", onForceDown);
       this.off = () => {
         offModifier();
+        window.removeEventListener("blur", onBlur);
         view.contentDOM.removeEventListener("webkitmouseforcedown", onForceDown);
       };
     }

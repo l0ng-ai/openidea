@@ -52,7 +52,7 @@ import {
 import { restartSticky } from "./stickySelection";
 import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
-import { textEscapes } from "./textEscapes";
+import { regExpEscapes, textEscapes } from "./textEscapes";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -1902,7 +1902,7 @@ export const joinLines: Command = (view) => {
 
 /** The parts of `from..to` between its escape sequences; one without letters (`\_`) does not divide it. */
 function besidesEscapes(state: EditorState, from: number, to: number): Array<{ from: number; to: number }> {
-  const escapes = textEscapes(state, from, to);
+  const escapes = [...textEscapes(state, from, to), ...regExpEscapes(state, from, to)];
   syntaxTree(state).iterate({
     from,
     to,

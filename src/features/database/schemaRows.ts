@@ -27,6 +27,8 @@ export interface SchemaRowOptions {
   naturalOrder: boolean;
   separateRoutines: boolean;
   byPrefix: boolean;
+  /** *Generated Objects*: also the tables that Oracle made itself. */
+  generated: boolean;
 }
 
 export interface SchemaRows {
@@ -73,7 +75,7 @@ function build(
   at: Schema,
   tables: readonly DbTableInfo[],
   objects: DbSchemaObjects | undefined,
-  { objectFilter, naturalOrder, separateRoutines, byPrefix }: SchemaRowOptions,
+  { objectFilter, naturalOrder, separateRoutines, byPrefix, generated }: SchemaRowOptions,
 ): SchemaRows {
   const schemaKey = schemaNodeKey(at.id, at.schema, at.catalog);
   const listed = <T extends { name: string }>(list: readonly T[] = []) =>
@@ -84,7 +86,7 @@ function build(
     lists.set(folder, nodes);
     nodes.push(node(`${schemaKey}/${folder}`));
   };
-  const listedTables = listed(tables);
+  const listedTables = listed(tables).filter((table) => generated || !table.generated);
   // A partition whose parent is listed is under that parent, not here.
   for (const table of topLevelTables(at.schema, listedTables))
     add(tableFolder(table.kind), (folder) => ({
@@ -142,8 +144,18 @@ export function schemaRows(
   objects: DbSchemaObjects | undefined,
   options: SchemaRowOptions,
 ): SchemaRows {
-  const { objectFilter, naturalOrder, separateRoutines, byPrefix } = options;
-  const from = [at.id, at.schema, at.catalog, objects, objectFilter, naturalOrder, separateRoutines, byPrefix];
+  const { objectFilter, naturalOrder, separateRoutines, byPrefix, generated } = options;
+  const from = [
+    at.id,
+    at.schema,
+    at.catalog,
+    objects,
+    objectFilter,
+    naturalOrder,
+    separateRoutines,
+    byPrefix,
+    generated,
+  ];
   return once(builtRows, tables, from, () => build(at, tables, objects, options));
 }
 

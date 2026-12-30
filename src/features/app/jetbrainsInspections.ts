@@ -13,6 +13,7 @@ import {
   JAVA_MISSORTED_MODIFIERS_INSPECTION,
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+  CSS_REDUNDANT_UNIT_INSPECTION,
   HTML_DUPLICATE_ID_INSPECTION,
   HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
@@ -39,6 +40,7 @@ import {
   REGEXP_DUPLICATE_BRANCH_INSPECTION,
   REGEXP_DUPLICATE_CHARACTER_INSPECTION,
   REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION,
+  REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
   SPELLING_INSPECTION,
   YAML_RECURSIVE_ALIAS_INSPECTION,
   YAML_INCOMPATIBLE_TYPES_INSPECTION,
@@ -70,6 +72,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["RegExpDuplicateAlternationBranch", REGEXP_DUPLICATE_BRANCH_INSPECTION],
   ["RegExpDuplicateCharacterInClass", REGEXP_DUPLICATE_CHARACTER_INSPECTION],
   ["RegExpSuspiciousBackref", REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION],
+  ["RegExpSingleCharAlternation", REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION],
   ["TomlUnresolvedReference", GRADLE_CATALOG_REFERENCE_INSPECTION],
   ["CucumberUndefinedStep", CUCUMBER_UNDEFINED_STEP_INSPECTION],
   ["MavenDuplicateDependenciesInspection", MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION],
@@ -91,6 +94,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   // This short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
   ["CheckEmptyScriptTag", HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION],
   ["XmlDuplicatedId", HTML_DUPLICATE_ID_INSPECTION],
+  ["CssRedundantUnit", CSS_REDUNDANT_UNIT_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
   ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
   // Its short name already ends in "Inspection", which the `${suppressId}Inspection` mapping below would double.

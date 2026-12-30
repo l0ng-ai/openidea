@@ -1227,6 +1227,8 @@ export const commands = {
 	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
+	/**  Creates a network or volume. */
+	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
@@ -11243,6 +11245,8 @@ export type DbTableInfo = {
 	 *  `None` for plain tables and views; the parent may live in another schema.
 	 */
 	parent?: string | null,
+	/**  Made by the database itself (Oracle): a materialized view's log or a table of a domain index. */
+	generated?: boolean,
 };
 
 export type DbTableKind = "table" | "foreignTable" | "view" | "materializedView";
@@ -13440,6 +13444,8 @@ export type ExternalTool = {
 	workingDirectory?: string,
 	synchronizeAfter?: boolean,
 	openConsole?: boolean,
+	/**  Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file. */
+	outputFilters?: string[],
 };
 
 /**  The files of an external an update fetched: another repository, at its own revision. */
@@ -19026,7 +19032,12 @@ export type NotebookCellDoc = {
 	uri: string,
 };
 
-export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
+export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | 
+/**
+ *  Adds a copy of a cell, of this notebook or another one, with its outputs. It gets an
+ *  identity of its own: `copy.id` is not used.
+ */
+{ type: "pasteCell"; after: string | null; copy: NotebookCell } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
 /**
  *  Moves the start of a cell, `above`, into a new cell above it. The cell keeps `below`, its
  *  identity and its outputs: a code cell shows the result of its last lines.

@@ -84,6 +84,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EditorCutLineBackward: "code.cutLineBackward",
   EditorKillToWordStart: "code.killToWordStart",
   EditorKillToWordEnd: "code.killToWordEnd",
+  EditorKillRegion: "code.killSelectedRegion",
+  EditorKillRingSave: "code.saveToKillRing",
   EditorHungryBackSpace: "code.hungryBackspace",
   EditorSwapSelectionBoundaries: "editor.swapSelectionBoundaries",
   EditorToggleStickySelection: "editor.toggleStickySelection",

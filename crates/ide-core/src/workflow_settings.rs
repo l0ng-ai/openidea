@@ -932,6 +932,8 @@ pub struct ExternalTool {
     pub working_directory: String,
     pub synchronize_after: bool,
     pub open_console: bool,
+    /// Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file.
+    pub output_filters: Vec<String>,
 }
 
 impl Default for ExternalTool {
@@ -947,6 +949,7 @@ impl Default for ExternalTool {
             working_directory: "$ProjectFileDir$".into(),
             synchronize_after: true,
             open_console: true,
+            output_filters: Vec::new(),
         }
     }
 }

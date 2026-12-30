@@ -44,6 +44,8 @@ import {
   detailsKey,
   disconnect,
   duplicateSource,
+  inGeneratedTable,
+  isGenerated,
   loadDetails,
   loadSchemas,
   loadServerObjects,
@@ -597,6 +599,8 @@ function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
 /** IDEA's View Options of the Database view: the menu of the toolbar's eye button. */
 export function useViewOptionsMenu(): MenuItem[] {
   const hidden = useDatabase((s) => s.hiddenKinds);
+  // Only Oracle says which tables it made itself.
+  const oracle = useDatabase((s) => s.sources.some((source) => source.driver === "oracle"));
   const option = (id: DbViewOption, label?: string): MenuItem => ({ kind: "action", action: `db.${id}`, label });
   return [
     // The check mark says that something is filtered out.
@@ -618,6 +622,7 @@ export function useViewOptionsMenu(): MenuItem[] {
     option("showAllNamespaces", "All Namespaces"),
     option("showEmptyGroups", "Empty Groups"),
     option("showSingleLevels", "Single-Object Levels"),
+    ...(oracle ? [option("showGenerated", "Generated Objects")] : []),
     option("showVirtualObjects", "Virtual Objects"),
     option("showQueryFiles", "Query Files"),
     { kind: "separator" },
@@ -776,7 +781,8 @@ export function registerDatabaseTreeActions(): () => void {
         if (n.kind === "database" && !n.current && !source?.readOnly && createsDatabases(source))
           return openDialog({ kind: "renameDatabase", id: splitTarget(n.id).id, database: n.name });
         const o = objectOf(n);
-        if (id && o && canRename(driverOf(id), o, source?.user)) openDialog({ kind: "rename", id, object: o });
+        if (id && o && !isGenerated(n) && canRename(driverOf(id), o, source?.user))
+          openDialog({ kind: "rename", id, object: o });
       },
     }),
     tree({
@@ -809,6 +815,7 @@ export function registerDatabaseTreeActions(): () => void {
         const id = nodeTarget(n);
         if (n.kind === "source") return void removeSources([n.source]);
         if (n.kind === "database" || n.kind === "table") return; // A deselected lead is not a drop target.
+        if (isGenerated(n)) return;
         const o = objectOf(n);
         if (id && o && canDrop(driverOf(id), o) && !sourceById(id)?.readOnly)
           openDialog({ kind: "drop", id, objects: [o] });
@@ -832,7 +839,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
-        if (!t || t.view || !canModifyTable(driverOf(t.id))) return;
+        if (!t || t.view || !canModifyTable(driverOf(t.id)) || inGeneratedTable(n)) return;
         openDialog({
           kind: "modifyTable",
           id: t.id,
@@ -903,7 +910,7 @@ export function registerDatabaseTreeActions(): () => void {
       run: ({ arg }) => {
         const n = nodeFrom(arg);
         const t = n && tableOf(n);
-        if (t && !t.view && canModifyTable(driverOf(t.id)))
+        if (t && !t.view && canModifyTable(driverOf(t.id)) && !inGeneratedTable(n))
           openDialog({ kind: "modifyTable", id: t.id, schema: t.schema, table: t.table, addColumn: true });
       },
     }),
@@ -1176,6 +1183,7 @@ export function registerDatabaseTreeActions(): () => void {
     viewOption("showAllNamespaces", "Show All Databases and Schemas"),
     viewOption("showEmptyGroups", "Show Empty Database Groups"),
     viewOption("showSingleLevels", "Show Single-Object Database Levels"),
+    viewOption("showGenerated", "Show Generated Oracle Tables"),
     viewOption("showVirtualObjects", "Show Virtual Foreign Keys"),
     viewOption("showQueryFiles", "Show Query Files"),
     viewOption("showTableComments", "Show Table Comments"),

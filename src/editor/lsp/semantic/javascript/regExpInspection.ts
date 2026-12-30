@@ -27,9 +27,11 @@ interface RegExpInspection<P extends RegExpProblem> {
   message: (text: string, found: P) => string;
   fix?: {
     id: string;
-    label: (text: string) => string;
+    label: (text: string, found: P) => string;
     /** What the fix deletes. */
     removed: (found: P) => RegExpProblem;
+    /** What it puts there instead. */
+    inserted?: (found: P) => string;
   };
 }
 
@@ -107,13 +109,13 @@ export function regExpInspection<P extends RegExpProblem>(options: RegExpInspect
 
   function fixOf(
     view: EditorView,
-    { id, label, removed }: NonNullable<typeof fix>,
+    { id, label, removed, inserted }: NonNullable<typeof fix>,
     found: P,
     doc: Text,
   ): ContributedIntention {
     return {
       id,
-      label: label(doc.sliceString(found.from, found.to)),
+      label: label(doc.sliceString(found.from, found.to), found),
       icon: "bulb",
       quickFix: true,
       emphasis: true,
@@ -122,9 +124,9 @@ export function regExpInspection<P extends RegExpProblem>(options: RegExpInspect
         if (view.state.doc !== doc || view.state.readOnly || docOf(view)?.readOnly) return;
         const { from, to } = removed(found);
         view.dispatch({
-          changes: { from, to },
+          changes: { from, to, insert: inserted?.(found) },
           selection: { anchor: from },
-          userEvent: "delete",
+          userEvent: inserted ? "input" : "delete",
           scrollIntoView: true,
         });
       },

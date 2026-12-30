@@ -420,6 +420,123 @@ describe("Introduce Variable fallback", () => {
     expect(await refusal("check().var", false, "assert_statement")).toMatch(/evaluated conditionally/);
   });
 
+  describe("names the statement declares or writes", () => {
+    /** Runs Introduce Variable on the last `target` of `stmt`; the hint, or the new text of the statement. */
+    const run = async (language: string, stmt: string, target: string, definition?: string) => {
+      const src = `f {\n  ${stmt}\n}\n`;
+      const from = src.lastIndexOf(target);
+      const v = editor(src, language, "/p/src/A", { anchor: from, head: from + target.length });
+      files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+      nodes = [];
+      const add = (kind: string, at: number, to: number, parent: FakeNode | null) => {
+        const node: FakeNode = { kind, from: at, to, field: null, parent };
+        nodes.push(node);
+        return node;
+      };
+      const block = add("block", 2, src.length - 1, add("program", 0, src.length, null));
+      const statement = add("statement", 6, 6 + stmt.length, block);
+      const expr = toSyntax(add("binary_expression", from, from + target.length, statement));
+      expressionAt = () => ({
+        expression: expr,
+        exact: true,
+        candidates: [expr],
+        statement: toSyntax(statement),
+        block: toSyntax(block),
+        functionBoundary: null,
+        hasError: false,
+      });
+      if (definition) {
+        const at = src.indexOf(definition);
+        structureMock.support.mockResolvedValue({ tree: true, locals: true });
+        structureMock.locals.mockResolvedValue({
+          status: "local",
+          symbol: { definition: rangeOf(at, at + definition.length) },
+        } as never);
+      }
+      try {
+        await introduceFallback(v, "variable", "notReady");
+      } finally {
+        structureMock.support.mockResolvedValue({ tree: true, locals: false });
+        structureMock.locals.mockResolvedValue({ status: "noIdentifier" });
+      }
+      const after = v.state.doc.toString();
+      return after === src ? String(showHint.mock.calls.at(-1)?.[1]) : after;
+    };
+
+    it.each([
+      ["java", "sink(i++, a[i]);", "a[i]"],
+      ["java", "sink(--i, i * 2);", "i * 2"],
+      ["java", "a[i++] = i * 2;", "i * 2"],
+      ["java", "sink(i, i++);", "i++"],
+      ["typescript", "log(`${s}`, n++, `twice = ${n * 2}`);", "n * 2"],
+      ["java", "sink(p.n++, p.n * 2);", "p.n * 2"],
+      ["cpp", "sink(p->n++, p->n * 2);", "p->n * 2"],
+      ["cpp", "sink(a[0] += 1, a[0] * 2);", "a[0] * 2"],
+      ["typescript", "sink((n = next()), n * 2);", "n * 2"],
+      ["typescriptreact", "sink((n = next()), n * 2);", "n * 2"],
+      ["php", "$x = ['a' => $i++, 'b' => $i * 2];", "$i * 2"],
+      ["php", '$x = sink($s .= "a", $s * 2);', "$s * 2"],
+      ["java", "sink(a[b[0]]++, a[1] * 2);", "a[1] * 2"],
+      ["java", "int a = 1, b = a * 2;", "a * 2"],
+      ["python", "sink(n := 10, n * 2)", "n * 2"],
+    ])("refuses in %s: %s", async (language, stmt, target) => {
+      expect(await run(language, stmt, target)).toMatch(/its statement changes a variable the expression uses/);
+    });
+
+    it.each([
+      ["go", "if v, err := f(); v > 0 {}", "v > 0", "v"],
+      ["typescript", "const a: number = 1, b = a * 2;", "a * 2", "a"],
+    ])("refuses in %s an expression over a new name: %s", async (language, stmt, target, definition) => {
+      expect(await run(language, stmt, target, definition)).toMatch(/uses a variable its own statement declares/);
+    });
+
+    it.each([
+      ["java", "x = x * 2;", "x * 2"],
+      ["java", "x = sink(1, x * 2);", "x * 2"],
+      ["java", "m = new HashMap<K, V>(m.size() * 2);", "m.size() * 2"],
+      ["java", "sink(j++, a[i]);", "a[i]"],
+      ["java", 'sink("i++", a[i]);', "a[i]"],
+      ["java", "sink(next(i), a[i]);", "a[i]"],
+      ["java", "sink(i == 1, i * 2);", "i * 2"],
+      ["java", "sink(() -> i++, i * 2);", "i * 2"],
+      ["typescript", "on(i, () => { i++; });", "() => { i++; }"],
+      ["csharp", "sink(new P { X = 1, Y = X * 2 });", "X * 2"],
+      ["cpp", "sink((struct P){ .x = 1, .y = p.x * 2 });", "p.x * 2"],
+      ["kotlin", "sink(n = 1, m = n * 2)", "n * 2"],
+      ["python", "sink(n=1, m=n * 2)", "n * 2"],
+      ["python", "sink(1 - --n, n * 2)", "n * 2"],
+      ["javascript", "sink(<A n={1} />, n * 2);", "n * 2"],
+      ["typescript", "sink(n, `?n = ${n}`, n * 2);", "n * 2"],
+      ["typescript", "log(`n = ${n}, twice = ${n * 2}`);", "n * 2"],
+      ["csharp", 'Log($"n={n}, twice={n * 2}");', "n * 2"],
+      ["dart", "print('n = ${n}, twice = ${n * 2}');", "n * 2"],
+      ["java", "sink(a.n++, b.n * 2);", "b.n * 2"],
+      ["java", "sink(i++, p.i * 2);", "p.i * 2"],
+      ["java", "sink(n, new R() { void run() { n++; } });", "new R() { void run() { n++; } }"],
+      ["kotlin", "Counter(onClick = { n++ }, label = n * 2)", "n * 2"],
+      ["dart", "Row(onTap: () { n++; }, label: n * 2);", "n * 2"],
+      ["cpp", "std::thread t([&] { n++; }, n * 2);", "n * 2"],
+      ["cpp", "m = std::map<std::string, int>(m.size() * 2);", "m.size() * 2"],
+      ["typescript", "m = await get<Record<string, A | null>>(m.size * 2);", "m.size * 2"],
+      ["ruby", "n = cut n, n * 2", "n * 2"],
+    ])("still extracts in %s: %s", async (language, stmt, target) => {
+      expect(await run(language, stmt, target)).toContain(` = ${target}`);
+    });
+
+    // The service answers with the new declaration for a name in its own initializer.
+    it.each([
+      ["python", "n = sink(1, n * 2)", "n * 2", "n"],
+      ["go", "path, err := abs(clean(path))", "clean(path)", "path"],
+      ["go", "a, b := trim(a), trim(b)", "trim(b)", "b"],
+      ["go", "if v, ok := m[v.Key()]; ok {}", "v.Key()", "v"],
+      ["rust", "if let Some(node) = node.next() {}", "node.next()", "node"],
+      ["kotlin", "for ((k, v) in sink(v * 2)) {}", "v * 2", "v"],
+      ["typescript", "const { data, refetch } = useQuery(() => refetch());", "() => refetch()", "refetch"],
+    ])("still extracts in %s from the initializer of the same name: %s", async (language, stmt, target, definition) => {
+      expect(await run(language, stmt, target, definition)).toContain(`= ${target}`);
+    });
+  });
+
   it("tells postfix .var there is no statement in a field initializer", async () => {
     const src = "class A {\n  boolean x = ready && check();\n}\n";
     const v = editor(src, "java", "/p/A.java", { anchor: 0 });

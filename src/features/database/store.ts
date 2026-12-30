@@ -86,6 +86,7 @@ import {
   OBJECT_KINDS,
   TABLE_KIND_SQL,
   tableFolder,
+  tableOf,
   type DbNode,
   type ObjectKind,
 } from "./nodes";
@@ -129,6 +130,7 @@ const VIEW_OPTIONS = {
   showAllNamespaces: false,
   showEmptyGroups: false,
   showSingleLevels: true,
+  showGenerated: true,
   showVirtualObjects: true,
   showQueryFiles: true,
   showTableComments: true,
@@ -1341,6 +1343,7 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
       node.id !== first.id ||
       node.schema !== first.schema ||
       (node.table.kind === "materializedView") !== materialized ||
+      node.table.generated ||
       !node.table.name
     )
       return null;
@@ -1560,6 +1563,18 @@ export function forgetTableElements(id: string, schema: string): void {
     return { elements };
   });
 }
+
+/** Whether `n` is, or belongs to, a table that Oracle made itself: Oracle refuses to modify those. */
+export function inGeneratedTable(n: DbNode): boolean {
+  if (n.kind === "table") return !!n.table.generated;
+  const t = tableOf(n);
+  const tables = t && useDatabase.getState().tables[tablesKey(t.id, t.schema, t.catalog)];
+  return tables?.status === "ok" && tables.value.some((table) => table.name === t!.table && !!table.generated);
+}
+
+/** Whether `n` is such a table or its columns, which cannot be renamed or dropped. An index added to it can. */
+export const isGenerated = (n: DbNode): boolean =>
+  (n.kind === "table" || n.kind === "column" || n.kind === "group") && inGeneratedTable(n);
 
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */
 export async function schemaSnapshot(id: string, schema: string, signal?: AbortSignal): Promise<TableSnapshot[]> {

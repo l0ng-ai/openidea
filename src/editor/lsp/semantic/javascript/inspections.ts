@@ -7,6 +7,7 @@ import { stringConcatenationExtension } from "./stringConcatenation";
 import { duplicateAlternationBranchExtension } from "./duplicateAlternationBranch";
 import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
 import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
+import { singleCharAlternationExtension } from "./singleCharAlternation";
 
 export const javascriptInspections = (): Extension => [
   arrowFunctionBracesExtension(),
@@ -16,4 +17,5 @@ export const javascriptInspections = (): Extension => [
   duplicateAlternationBranchExtension(),
   duplicateClassCharacterExtension(),
   suspiciousBackReferenceExtension(),
+  singleCharAlternationExtension(),
 ];

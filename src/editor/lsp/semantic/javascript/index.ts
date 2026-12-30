@@ -24,6 +24,7 @@ import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { singleCharAlternationFixes, singleCharAlternationIntentions } from "./singleCharAlternation";
 import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
 import { stringQuotesIntentions } from "./stringQuotes";
 import { switchIfIntentions } from "./switchIf";
@@ -277,6 +278,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...arrowFunctionBracesIntentions(view),
     ...duplicateAlternationBranchIntentions(view),
     ...duplicateClassCharacterIntentions(view),
+    ...singleCharAlternationIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
@@ -285,6 +287,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...stringConcatenationFixes(view, from, to),
     ...duplicateAlternationBranchFixes(view, from, to),
     ...duplicateClassCharacterFixes(view, from, to),
+    ...singleCharAlternationFixes(view, from, to),
   ],
 };
 
