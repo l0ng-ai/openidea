@@ -5,6 +5,42 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use toml_edit::{Document, Item, TableLike};
 
+/// The only registry endpoints equivalent to Cargo's built-in crates.io source.
+pub fn public_registry_index(index: &str) -> bool {
+    matches!(index, "https://github.com/rust-lang/crates.io-index" | "sparse+https://index.crates.io/")
+}
+
+/// Never resolve a replaced crates.io source or an unknown index by asking the
+/// public sparse index directly. Explicit alternate dependency registries are
+/// already excluded by dependencies().
+pub fn allows_public_registry(text: &str) -> bool {
+    let Ok(doc) = text.parse::<Document<String>>() else { return false };
+    // Cargo config includes can add sources whose routing we have not inspected.
+    if doc.get("include").is_some() {
+        return false;
+    }
+    let public = |index: &Item| index.as_str().is_some_and(public_registry_index);
+    if let Some(sources) = doc.get("source") {
+        let Some(sources) = sources.as_table_like() else { return false };
+        if let Some(source) = sources.get("crates-io") {
+            let Some(source) = source.as_table_like() else { return false };
+            if source.iter().any(|(key, value)| key != "registry" || !public(value)) {
+                return false;
+            }
+        }
+    }
+    if let Some(registries) = doc.get("registries") {
+        let Some(registries) = registries.as_table_like() else { return false };
+        if let Some(registry) = registries.get("crates-io") {
+            let Some(registry) = registry.as_table_like() else { return false };
+            if registry.get("index").is_some_and(|index| !public(index)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Cargo's sparse-index path, including the special cases for short names.
 pub fn index_path(name: &str) -> Option<String> {
     if name.is_empty()

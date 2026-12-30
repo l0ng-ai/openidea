@@ -13,6 +13,26 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Cargo discovers its config from the invocation directory up through its
+/// ancestors, then CARGO_HOME. Suppress the public lookup for any applicable
+/// replacement/unknown source instead of translating Cargo's configuration.
+fn cargo_public_lookup_allowed(manifest: &Path, cargo_home: Option<&Path>) -> bool {
+    let public = |dir: &Path| {
+        ["config", "config.toml"].into_iter().all(|name| match std::fs::read_to_string(dir.join(name)) {
+            Ok(text) => cargo::allows_public_registry(&text),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        })
+    };
+    manifest.ancestors().skip(1).all(|dir| public(&dir.join(".cargo"))) && cargo_home.is_none_or(public)
+}
+
+fn cargo_public_environment_allowed(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("CARGO_REGISTRIES_CRATES_IO_INDEX").is_none_or(|value| value.to_str().is_some_and(cargo::public_registry_index))
+        && var("CARGO_SOURCE_CRATES_IO_REPLACE_WITH").is_none()
+        && var("CARGO_SOURCE_CRATES_IO_REGISTRY")
+            .is_none_or(|value| value.to_str().is_some_and(cargo::public_registry_index))
+}
+
 struct CratesIo;
 impl DependencyVersionSource for CratesIo {
     fn id(&self) -> &'static str {
@@ -710,6 +730,16 @@ pub async fn dependency_versions(
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
             }
             if snap.path.file_name().is_some_and(|name| name == "Cargo.toml") {
+                // Do not launch Cargo or a login shell to discover configuration.
+                let var = |name: &str| std::env::var_os(name);
+                let cargo_home = var("CARGO_HOME")
+                    .map(|home| project.root.join(home))
+                    .or_else(|| dirs::home_dir().map(|home| home.join(".cargo")));
+                if !cargo_public_environment_allowed(var)
+                    || !cargo_public_lookup_allowed(snap.path.as_ref(), cargo_home.as_deref())
+                {
+                    return Ok(Vec::new());
+                }
                 let mut out = Vec::new();
                 for dependency in cargo::dependencies(&snap.text) {
                     if offset.is_some_and(|pos| pos < dependency.from || pos > dependency.to) {
@@ -1168,6 +1198,53 @@ localRepository = "{}"
         // A TOML file with no catalog tables is not inspected.
         assert!(dependency_versions(&host, "main", info.id, None, RequestId(433)).await.unwrap().is_empty());
         host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cargo_config_source_replacement_suppresses_public_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let member = root.join("member");
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(&member).unwrap();
+        let path = member.join("Cargo.toml");
+        let text = "[dependencies]\nsynthetic-private = '1'\n";
+        std::fs::write(&path, text).unwrap();
+        let config = root.join(".cargo/config.toml");
+        std::fs::write(
+            &config,
+            "[source.crates-io]\nreplace-with='corp'\n[source.corp]\nregistry='sparse+https://example.invalid/'",
+        )
+        .unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        host.dependency_versions.versions(&Source, "synthetic-private", &CancellationToken::new()).unwrap();
+        assert_eq!(dependency_versions(&host, "main", info.id, None, RequestId(450)).await.unwrap().len(), 0);
+        host.close_project("main");
+    }
+
+    #[test]
+    fn cargo_project_and_global_config_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let member = root.join("member");
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let path = member.join("Cargo.toml");
+        assert!(cargo_public_lookup_allowed(&path, Some(&home)));
+        std::fs::write(root.join(".cargo/config"), "[source.crates-io]\nreplace-with='corp'").unwrap();
+        assert!(!cargo_public_lookup_allowed(&path, Some(&home)));
+        std::fs::remove_file(root.join(".cargo/config")).unwrap();
+        std::fs::write(home.join("config.toml"), "[registries.crates-io]\nindex='https://example.invalid/'").unwrap();
+        assert!(!cargo_public_lookup_allowed(&path, Some(&home)));
+        assert!(!cargo_public_environment_allowed(
+            |key| (key == "CARGO_REGISTRIES_CRATES_IO_INDEX").then(|| "https://example.invalid/".into())
+        ));
+        assert!(cargo_public_environment_allowed(|_| None));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
