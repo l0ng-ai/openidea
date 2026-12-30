@@ -47,6 +47,10 @@ import {
   breakpointsOf,
   consumeTemporary,
   flushBreakpoints,
+  breakpointsSent,
+  forgetReached,
+  hasDependents,
+  reachBreakpoint,
   refreshStates,
   resetStatuses,
   setMuted,
@@ -1215,6 +1219,7 @@ export async function startSession(
   const startedAt = Date.now();
   pendingStarts++;
   try {
+    forgetReachedWhenFinished();
     await Promise.all([flushBreakpoints(), flushSpecialBreakpoints()]);
     options.preparation?.signal.throwIfAborted();
     const adapterStarted = performance.now();
@@ -1460,6 +1465,7 @@ export function removeSession(id: DebugSessionId) {
   // Closed before its terminated event came.
   unmuteDue ||= [...gone].some((goneId) => hasBegun(st.sessions[goneId]));
   unmuteWhenFinished();
+  forgetReachedWhenFinished();
   for (const goneId of gone) {
     owned.delete(goneId);
     ansiStreams.delete(goneId);
@@ -1558,6 +1564,11 @@ let unmuteDue = false;
 /** Python Debug Servers starting to listen for their next program. */
 let relistening = 0;
 
+/** Dependent breakpoints wait again once no program is being debugged. */
+function forgetReachedWhenFinished() {
+  if (!Object.values(useDebug.getState().sessions).some((s) => isLive(s) && s.status !== "starting")) forgetReached();
+}
+
 /** "Unmute breakpoints on session finish": once no program is being debugged. */
 function unmuteWhenFinished() {
   if (!unmuteDue || relistening) return;
@@ -1570,6 +1581,8 @@ function markTerminated(id: DebugSessionId) {
   unmuteDue ||= hasBegun(useDebug.getState().sessions[id]);
   stopTaskbarFlash();
   instructionSteps.delete(id);
+  hitsHandled.delete(id);
+  missedHits.delete(id);
   forgetImports(id);
   clearObjectMarks(id);
   if (aspireDashboards.delete(id)) expireAspireDashboard(`aspire:debug:${id}`);
@@ -1577,6 +1590,7 @@ function markTerminated(id: DebugSessionId) {
   if (serverPages.delete(id) && page != null) void stopSession(page);
   patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
   unmuteWhenFinished();
+  forgetReachedWhenFinished();
   const st = useDebug.getState();
   if (st.active === id && !rerunning.has(id)) {
     // A finished child hands selection back to its live parent. A stopped root
@@ -1636,7 +1650,7 @@ function showSession({ id, startedAt, tabOrder }: DebugSession) {
 export async function selectThread(id: DebugSessionId, threadId: number) {
   patch(id, { selectedThread: threadId, frames: [], selectedFrame: null });
   updateExecutionPoint();
-  await loadFrames(id, threadId, true);
+  await loadFrames(id, threadId, true, false);
 }
 
 export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) {
@@ -1694,6 +1708,13 @@ async function openFrameSource(
   await openCodeLocation(path, selection, { focus, scroll });
 }
 
+/** Settled once the breakpoints that depend on the one a session stopped at are enabled in the debugger. */
+const hitsHandled = new Map<DebugSessionId, Promise<void>>();
+/** Sessions whose current stop's frames didn't load or weren't shown, so its breakpoint hit is still to be handled. */
+const missedHits = new Set<DebugSessionId>();
+
+const isBreakpointStop = (s: DebugSession) => s.stopReason === "breakpoint" || s.stopReason === "function breakpoint";
+
 /**
  * `newStop`: false when returning to an earlier stop, whose breakpoint hit was handled when it happened.
  * `exact`: select the innermost frame even without source (after an instruction step into a library).
@@ -1701,19 +1722,33 @@ async function openFrameSource(
 async function loadFrames(id: DebugSessionId, threadId: number, reveal: boolean, newStop = true, exact = false) {
   if (useDebug.getState().sessions[id]?.framesError) patch(id, { framesError: null });
   const before = useDebug.getState().sessions[id];
-  let frames: StackFrame[] = [];
-  let framesError: string | null = null;
-  try {
-    frames = await call(commands.debugStackTrace(id, threadId));
-  } catch (e) {
-    logError("Debugger stack trace", e);
-    framesError = e instanceof Error ? e.message : String(e);
-  }
+  // Retry after a failed load, or coming back to the thread, handles what the stop itself couldn't.
+  const unhandled = newStop || (missedHits.has(id) && before?.stoppedThread === threadId);
+  const breakpointHit = unhandled && before != null && isBreakpointStop(before);
+  if (unhandled) missedHits.delete(id);
+  const load = async () => {
+    let frames: StackFrame[] = [];
+    let framesError: string | null = null;
+    try {
+      frames = await call(commands.debugStackTrace(id, threadId));
+    } catch (e) {
+      logError("Debugger stack trace", e);
+      framesError = e instanceof Error ? e.message : String(e);
+    }
+    // Also when the program has been resumed or another thread has stopped meanwhile.
+    const at = breakpointHit ? stopFrame({ ...before, frames }) : null;
+    return { frames, framesError, counted: !at?.path || reachBreakpoint(at.path, at.line) };
+  };
+  const loaded = load();
+  if (breakpointHit && hasDependents()) hitsHandled.set(id, loaded.then(breakpointsSent));
+  const { frames, framesError, counted } = await loaded;
   const s = useDebug.getState().sessions[id];
-  if (!s || s.status !== "paused" || s.selectedThread !== threadId || s.frames !== before?.frames) return;
+  const stale = !s || s.status !== "paused" || s.selectedThread !== threadId || s.frames !== before?.frames;
+  if (breakpointHit && (framesError != null || stale) && s?.stops === before.stops) missedHits.add(id);
+  if (stale) return;
   patch(id, { frames, framesError });
   const top = exact ? (frames[0] ?? null) : stopFrame({ ...s, frames });
-  if (newStop && top?.path && (s.stopReason === "breakpoint" || s.stopReason === "function breakpoint")) {
+  if (unhandled && counted && top?.path && isBreakpointStop(s)) {
     void logSuspendingHit(id, top);
     consumeTemporary(top.path, top.line);
   }
@@ -1836,7 +1871,7 @@ export async function showExecutionPoint(id: DebugSessionId) {
   if (s.selectedThread !== s.stoppedThread) {
     patch(id, { selectedThread: s.stoppedThread, frames: [], selectedFrame: null });
     updateExecutionPoint();
-    await loadFrames(id, s.stoppedThread, false);
+    await loadFrames(id, s.stoppedThread, false, false);
   }
   const cur = useDebug.getState().sessions[id];
   const top = cur && stopFrame(cur);
@@ -1872,6 +1907,14 @@ export async function resumeExecution(id: DebugSessionId, request: () => Promise
   const frames: StackFrame[] = [];
   patch(id, { status: "running", frames, selectedFrame: null, stoppedThread: null });
   updateExecutionPoint();
+  // Resumed earlier, the program could pass a breakpoint that this stop enables.
+  const handled = hitsHandled.get(id);
+  if (handled) {
+    hitsHandled.delete(id);
+    await handled;
+    // Stopped or closed meanwhile.
+    if (useDebug.getState().sessions[id]?.frames !== frames) return;
+  }
   try {
     await request();
   } catch (e) {

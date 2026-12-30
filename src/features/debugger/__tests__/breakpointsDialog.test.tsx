@@ -20,7 +20,14 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 }));
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { ContextMenuHost } from "@/ui";
-import { addBreakpoint, breakpointsOf, loadBreakpoints, setAllBreakpoints, useBreakpoints } from "../breakpoints/store";
+import {
+  addBreakpoint,
+  breakpointsOf,
+  loadBreakpoints,
+  setAllBreakpoints,
+  updateBreakpoint,
+  useBreakpoints,
+} from "../breakpoints/store";
 import {
   addMethodBreakpoint,
   loadSpecialBreakpoints,
@@ -76,6 +83,45 @@ describe("the Breakpoints dialog", () => {
     expect(condition().value).toBe("");
     clickRow("main.py:3", 2);
     expect(openFile).toHaveBeenCalledWith(path, { selection: { line: 2, col: 0 } });
+  });
+
+  it("disables a breakpoint until another one is hit", () => {
+    const cart = "/p/cart.py";
+    addBreakpoint(cart, 1, { description: "checkout" });
+    addBreakpoint(cart, 4, { suspend: false, logHit: true });
+    // Waits for the shown one: choosing it would leave both off for good.
+    addBreakpoint(cart, 8, { dependsOn: breakpointAt(2).id });
+    render(<DebuggerOverlays />);
+    const choice = () => within(dialog()).getByRole("button", { name: /^Disable until hitting/ });
+    expect(within(dialog()).queryByRole("radiogroup", { name: "After hit:" })).toBeNull();
+    expect(row("cart.py:9")).toHaveTextContent("waits");
+    expect(row("main.py:3")).not.toHaveTextContent("waits");
+
+    fireEvent.click(choice());
+    const options = screen.getAllByRole("option").filter((o) => !dialog().contains(o));
+    expect(options.map((o) => o.textContent)).toEqual([
+      expect.stringContaining("None"),
+      expect.stringContaining("main.py:7"),
+      expect.stringMatching(/cart\.py:2.*checkout/),
+    ]);
+    fireEvent.click(options[2]!);
+    expect(choice()).toHaveTextContent("cart.py:2");
+    expect(row("main.py:3")).toHaveTextContent("waits");
+    const afterHit = within(dialog()).getByRole("radiogroup", { name: "After hit:" });
+    expect(within(afterHit).getByRole("radio", { name: "Disable again" })).toBeChecked();
+    fireEvent.click(within(afterHit).getByRole("radio", { name: "Leave enabled" }));
+    const master = breakpointsOf(cart)[0]!;
+    expect(breakpointAt(2)).toMatchObject({ dependsOn: master.id, leaveEnabled: true });
+    act(() => updateBreakpoint(path, breakpointAt(2).id, { leaveEnabled: undefined, suspend: false }));
+    expect(within(afterHit).getByRole("radio", { name: "Leave enabled" })).toBeChecked();
+    expect(within(afterHit).getByRole("radio", { name: "Disable again" })).toBeDisabled();
+
+    expect(dialog()).not.toHaveTextContent("doesn't report hits");
+    act(() => setAllBreakpoints(cart, [{ ...master, suspend: false }]));
+    expect(dialog()).toHaveTextContent("doesn't report hits");
+    act(() => setAllBreakpoints(cart, []));
+    expect(choice()).toHaveTextContent("None");
+    expect(row("main.py:3")).not.toHaveTextContent("waits");
   });
 
   it("greys out a breakpoint whose line is gone and opens its file without moving the caret", () => {

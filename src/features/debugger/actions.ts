@@ -30,6 +30,7 @@ import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages
 import {
   breakpointsOf,
   flushBreakpoints,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   removeFileBreakpoints,
@@ -774,7 +775,8 @@ export function registerDebugActions(): () => void {
           sortByLine([
             ...list,
             makeBreakpoint(line, {
-              enabled: breakpoint.enabled !== false,
+              // The agent's edit starts from the backend's list, where a waiting breakpoint is disabled.
+              enabled: breakpoint.enabled !== false || (!!replaced?.enabled && isWaiting(replaced)),
               condition: breakpoint.condition ?? null,
               hitCondition: breakpoint.hitCondition ?? null,
               logMessage: breakpoint.logMessage ?? null,
@@ -783,6 +785,10 @@ export function registerDebugActions(): () => void {
               // The user's note about the line and its group aren't part of the agent's edit.
               description: replaced?.description,
               group: replaced?.group,
+              dependsOn: replaced?.dependsOn,
+              leaveEnabled: replaced?.leaveEnabled,
+              // Others may depend on it.
+              id: replaced?.id,
             }),
           ]),
         );
