@@ -107,7 +107,7 @@ import { openOnRemoteActions, registerOpenOnRemote } from "./openOnRemote";
 import { copyBranchNameActions } from "./copyBranchName";
 import { copyRepositoryPathActions, registerCopyRepositoryPath } from "./copyRepositoryPath";
 import { activateSettingsPages } from "./settingsPages";
-import { registerStagedEditor } from "./StagedEditor";
+import { registerStagedEditor } from "./stagedVersion";
 import { useSyncCommits } from "./syncCommitsState";
 
 const BranchesPopupHost = lazyWhen(

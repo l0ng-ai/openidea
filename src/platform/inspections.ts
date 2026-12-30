@@ -465,6 +465,9 @@ export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-
 /** IDEA's unnecessary non-capturing group inspection (`editor/lsp/semantic/javascript/unnecessaryNonCapturingGroup.ts`). */
 export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER = "regexp-unnecessary-non-capturing-group";
 export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp-unnecessary-non-capturing-group";
+/** IDEA's redundant character escape inspection (`editor/lsp/semantic/javascript/redundantEscape.ts`). */
+export const REGEXP_REDUNDANT_ESCAPE_PRODUCER = "regexp-redundant-escape";
+export const REGEXP_REDUNDANT_ESCAPE_INSPECTION = "builtin:regexp-redundant-escape";
 /** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
 export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
 export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
@@ -1420,6 +1423,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports a non-capturing group that changes nothing in a regular expression literal in JavaScript and TypeScript, such as the one in /abc (?:def) ghi/. Without it the expression matches the same and is easier to read. Alt+Enter removes its parentheses.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_REDUNDANT_ESCAPE_INSPECTION,
+    suppressId: "RegExpRedundantEscape",
+    producer: REGEXP_REDUNDANT_ESCAPE_PRODUCER,
+    name: "Redundant character escape",
+    group: "RegExp",
+    description:
+      "Reports an escaped character that means the same without its backslash in a regular expression literal in JavaScript and TypeScript, such as the ones in /\\-\\;[\\.]/, which is /-;[.]/. Escaped braces and square brackets are not reported: they are easier to read with the backslash. Alt+Enter removes the backslash.",
     defaultLevel: "warning",
   },
   {

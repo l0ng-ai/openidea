@@ -816,3 +816,55 @@ fn windows_junctions_list_like_folders() {
     assert_eq!((dangling.kind, dangling.target_kind), (EntryKind::Symlink, None));
     assert_ne!(dangling.size, 0, "a dangling junction must not look like a folder");
 }
+
+/// `body` after a declaration of `declared`, in the bytes of `actual`.
+fn xml(declared: &str, body: &str, actual: &str) -> Vec<u8> {
+    encode(&format!("<?xml version=\"1.0\" encoding=\"{declared}\"?>\n{body}\n"), actual, false).unwrap()
+}
+
+#[test]
+fn xml_is_decoded_as_its_declaration_says() {
+    let (_tmp, root) = root();
+    let path = root.join("a.xml");
+    // Too short to guess from: detection alone reads the first as EUC-KR.
+    for (label, body) in [("GBK", "<module>订单</module>"), ("windows-1251", "<a>да</a>"), ("Shift_JIS", "<a>注文</a>")]
+    {
+        let bytes = xml(label, body, label);
+        fs::write(&path, &bytes).unwrap();
+        for fallback in [None, configured("windows-1252"), configured("utf-8")] {
+            let loaded = load_text_with_fallback(&path, fallback).unwrap();
+            assert!(loaded.text.contains(body), "{label}: {}", loaded.text);
+            assert_eq!(loaded.encoding, label.to_ascii_lowercase());
+            let bounded = load_text_bounded(&path, fallback, 1024).unwrap();
+            assert_eq!((bounded.text, bounded.encoding), (loaded.text, loaded.encoding));
+            assert_eq!(detect_encoding(&bytes, fallback).name().to_ascii_lowercase(), label.to_ascii_lowercase());
+            assert!(decode_text(&bytes, fallback.map(|f| f.encoding)).unwrap().contains(body));
+        }
+    }
+}
+
+#[test]
+fn ascii_xml_takes_the_configured_encoding_only_if_it_declares_it_too() {
+    let label = |declared: &str, configured| configured_label("a.xml", &xml(declared, "<a/>", "utf-8"), configured);
+    assert_eq!(label("UTF-8", Some("gbk")), "utf-8");
+    // GBK text saved under this declaration would be read back as windows-1252.
+    assert_eq!(label("ISO-8859-1", Some("gbk")), "utf-8");
+    assert_eq!(label("GBK", Some("gbk")), "gbk");
+    assert_eq!(label("GBK", None), "utf-8");
+    assert_eq!(label("X-UNKNOWN", Some("gbk")), "gbk");
+    assert_eq!(label("UTF-16", Some("gbk")), "gbk");
+}
+
+#[test]
+fn a_wrong_xml_declaration_does_not_break_the_text() {
+    // Valid UTF-8 with other characters than ASCII is UTF-8 whatever it declares.
+    assert_eq!(configured_label("a.xml", &xml("GBK", "<a>订单</a>", "utf-8"), None), "utf-8");
+    // Bytes the declared encoding cannot read: configured, as before.
+    assert_eq!(configured_label("a.xml", &xml("UTF-8", "<a>订单</a>", "gbk"), Some("gbk")), "gbk");
+    assert_eq!(
+        configured_label("a.xml", &xml("GBK", "<a>café ÿ</a>", "windows-1252"), Some("windows-1252")),
+        "windows-1252"
+    );
+    let bom = [&b"\xef\xbb\xbf"[..], &xml("GBK", "<a/>", "utf-8")].concat();
+    assert_eq!(configured_label("a.xml", &bom, None), "utf-8");
+}

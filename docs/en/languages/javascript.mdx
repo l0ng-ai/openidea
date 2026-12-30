@@ -135,6 +135,10 @@ An alternation of single characters in a regular expression literal, such as `/(
 
 A non-capturing group that changes nothing in a regular expression literal, such as the one in `/abc (?:def) ghi/` or `/(?:b)+/`, is reported by the **RegExp › Unnecessary non-capturing group** inspection. `⌥⏎` / `Alt+Enter` on its `(?:` offers **Unwrap unnecessary non-capturing group**, which gives `/abc def ghi/` and `/b+/`. A group around an alternation is reported only when it is all there is in the expression or in the group around it, as in `/(?:a|b)/`. Groups that keep their neighbors apart, such as `/(a)\1(?:2)/`, empty groups, and patterns passed to `new RegExp(…)` as strings are not reported.
 
+### Redundant character escape
+
+A backslash that changes nothing in a regular expression literal, such as the ones in `/\-\;[\.]/`, is reported by the **RegExp › Redundant character escape** inspection. `⌥⏎` / `Alt+Enter` on it offers **Remove redundant escape**; without all three the expression is `/-;[.]/`. Some escapes are not reported although they could go, such as braces and square brackets, `\/`, `\^` and `\-` in a character class, and letters, where the backslash is more likely a typo. Neither are patterns passed to `new RegExp(…)` as strings.
+
 ### Begin or end anchor in unexpected position
 
 A `^` or `$` that can never match where it is, such as the `^` in `/a^b/` or the `$` in `/(a$|b)c/`, is reported by the **RegExp › Begin or end anchor in unexpected position** inspection in regular expression literals. The IDE looks at everything that can come before a `^` or after a `$`, so `/(,|^)a/` and `/a?^b/` are not reported. With the `m` flag, anchors also match at line terminators: `/a\n^b/m` and `/\s^b/m` are fine, `/a^b/m` is not.

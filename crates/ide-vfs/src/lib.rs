@@ -265,7 +265,7 @@ impl LoadedText {
     }
 }
 
-/// Loads a text file, detecting BOM / encoding (chardetng) and binary content.
+/// Loads a text file, detecting BOM / encoding (XML declaration, else chardetng) and binary content.
 ///
 /// Files over [`LARGE_FILE_THRESHOLD`] load with `large`, over
 /// [`READ_ONLY_THRESHOLD`] with `too_large`; files over [`MAX_OPEN_SIZE`] are
@@ -515,7 +515,7 @@ pub fn detect_encoding(bytes: &[u8], fallback: Option<Fallback<'_>>) -> &'static
 }
 
 /// Decodes file bytes with the same rules as files opened in the editor: BOM,
-/// UTF-8 and UTF-16 as detected, other text as `fallback` (else the detected
+/// UTF-8, UTF-16 and an XML declaration as detected, other text as `fallback` (else the detected
 /// encoding). `None` for binary content.
 pub fn decode_text(bytes: &[u8], fallback: Option<&str>) -> Option<String> {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
