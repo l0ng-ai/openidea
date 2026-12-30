@@ -113,12 +113,14 @@ The tree shows data source › database (PostgreSQL) › schema › `tables`, `f
 
 **View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
 
-- **Filter**: choose the kinds of objects to list, for example only tables and views. A partition is listed under its table, so it is hidden with it. While some kinds are hidden, the eye button is highlighted and **Filter** has a check mark; **Show All** brings them back.
+- **Filter**: choose the kinds of objects to list, for example only tables and views. A partition is listed under its table, so it is hidden with it. **Server Objects** and **Database Objects** are the objects that belong to no schema; with both unchecked, they are not read either. While some kinds are hidden, the eye button is highlighted and **Filter** has a check mark; **Show All** brings them back.
 - **Databases and Schemas**: lists the databases of a data source in a `databases` folder, and the schemas of a database in a `schemas` folder.
+- **Server and Database Objects**: the objects that belong to no schema, such as roles, tablespaces, extensions and logins, are in **Server Objects** after the databases and in **Database Objects** after the schemas (PostgreSQL, MySQL, SQL Server and Oracle). Turn it off to list their folders directly. The objects are read when you open one of the two nodes, or with the option off one of the folders. Folders that turn out to be empty, or that your login may not read, are then left out.
 - **Schema Objects**: turn it off to list tables, views, routines and the rest directly under the schema.
-- **Object Elements**: turn it off to list a table's columns directly under the table, followed by its partitions. Keys, foreign keys, indexes, checks and triggers are not shown then.
+- **Object Elements**: turn it off to list a table's columns directly under the table, followed by its partitions. Keys, foreign keys, indexes, checks and triggers are not shown under the table then.
 - **Schema Objects by Prefix**: groups the objects of a folder whose names start with the same text up to the first `_`, `-` or `$`. `account_roles` and `account_users` are listed as `roles` and `users` under `account_`. The tooltip, search, SQL and tabs keep the full name.
 - **Separate Procedures and Functions**: splits `routines`.
+- **Place Table Elements Under Schema**: also lists the keys, foreign keys, indexes, checks and triggers of all tables in folders under the schema, each with its table in grey (PostgreSQL, MySQL, SQL Server, Oracle and SQLite).
 - **Use Natural Order When Sorting**: sorts the objects of a schema by name, ignoring case and with `t2` before `t10`. Turn it off to keep the order the database returns. Columns always keep the table's order.
 - **Sort Folders and Data Sources**: sorts data source folders and data sources by name. Turn it off to keep the order in which they are stored.
 - **All Namespaces**: also lists the databases and schemas that the **Schemas** tab leaves out, in grey.

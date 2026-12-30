@@ -1,5 +1,7 @@
 import { call, commands, isTauri } from "./ipc";
+import { logError } from "./errorLog";
 import { guessOs } from "./osInfo";
+import { isPhoneApp } from "./phoneApp";
 import { isWebMode } from "./webBridge";
 
 const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
@@ -168,13 +170,23 @@ export async function openExternalUrl(url: string, options?: OpenExternalUrlOpti
     return;
   }
   const parsed = new URL(url);
-  if (guessOs() === "linux" && isWebLink(parsed)) {
-    // The Tauri opener would pass the AppImage's library paths to the system launcher.
-    await call(commands.webOpen(parsed.href, null));
-    return;
+  try {
+    if (isPhoneApp()) {
+      // The phone's backend only pairs and forwards: open in the phone's own browser.
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+      return;
+    }
+    if (guessOs() === "linux" && isWebLink(parsed)) {
+      // The Tauri opener would pass the AppImage's library paths to the system launcher.
+      await call(commands.webOpen(parsed.href, null));
+      return;
+    }
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } catch (error) {
+    logError("Could not open external URL", error);
   }
-  const { openUrl } = await import("@tauri-apps/plugin-opener");
-  await openUrl(url);
 }
 
 /** Link targets that load in this window: in the top-level page, `_parent` and `_top` are this window too. */

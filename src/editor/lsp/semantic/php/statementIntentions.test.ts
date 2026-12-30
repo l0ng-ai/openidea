@@ -136,6 +136,30 @@ describe("Remove braces", () => {
     expect(ids("i¦f ($a) { foreach ($b as $c) { if ($c) f(); } } else g();")).toContain("php.removeBraces");
   });
 
+  it.each([
+    "i¦f ($a) { if ($b) f(); } /* c */ else g();",
+    "i¦f ($a) { if ($b) f(); } // c\nelseif ($c) g();",
+    "if ($a) fore¦ach ($xs as $x) { if ($x) f(); } else g();",
+    "if ($a) if ($b) f(); el¦se { if ($c) g(); } else h();",
+    "if ($a): fore¦ach ($xs as $x) { if ($x) f(); } else: g(); endif;",
+    "if ($a): wh¦ile ($b) { if ($c) f(); } /* c */ elseif ($d): g(); endif;",
+  ])("keeps the braces that keep an else from an inner if: %s", (code) => {
+    expect(ids(code)).not.toContain("php.removeBraces");
+  });
+
+  it("removes the braces when no else can move", () => {
+    expect(applied("php.removeBraces", "i¦f ($a) { if ($b) f(); else g(); } /* c */ else h();")).toBe(
+      "if ($a)\n    if ($b) f(); else g(); /* c */ else h();",
+    );
+    expect(ids("i¦f ($a) { f(); } /* c */ else g();")).toContain("php.removeBraces");
+    expect(
+      applied("php.removeBraces", "if ($a): fore¦ach ($xs as $x) { if ($x) f(); } ?>\n<?php else: g(); endif;"),
+    ).toBe("if ($a): foreach ($xs as $x)\n    if ($x) f(); ?>\n<?php else: g(); endif;");
+    expect(ids("i¦f ($a) { do if ($b) f(); while ($c); } else g();")).toContain("php.removeBraces");
+    expect(ids("if ($a) { fore¦ach ($xs as $x) { if ($x) f(); } } else g();")).toContain("php.removeBraces");
+    expect(ids("if ($a): wh¦ile ($b) { if ($c) f(); } endif;")).toContain("php.removeBraces");
+  });
+
   it("keeps the braces around HTML that follows an inner if", () => {
     expect(ids("i¦f ($a) { if ($b) f() ?><b>t</b><?php }")).not.toContain("php.removeBraces");
     expect(ids("i¦f ($a) { foreach ($b as $c) if ($c) { f(); } ?><b>t</b><?php }")).not.toContain("php.removeBraces");

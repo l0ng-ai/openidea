@@ -106,6 +106,14 @@ describe("notebookToScript", () => {
     expect(converted(source)).toBe(source);
   });
 
+  it("escapes a commented line that would read as a cell marker", () => {
+    expect(notebookToScript([{ cellType: "markdown", source: "%% a\n  %% b\n\\%% c\nd %% e\n%f\n# %% g" }])).toBe(
+      "# %% [markdown]\n# \\%% a\n#   \\%% b\n# \\\\%% c\n# d %% e\n# %f\n# # %% g\n",
+    );
+    expect(converted("%%mermaid\ngraph TD\n%% the flow")).toBe("# %%mermaid\n# graph TD\n# \\%% the flow");
+    expect(converted("\n  %%bash\n  %% a")).toBe("#   %%bash\n#   \\%% a");
+  });
+
   it("keeps an empty notebook empty", () => {
     expect(notebookToScript([])).toBe("");
   });
@@ -128,6 +136,26 @@ describe("scriptToCells", () => {
       { cellType: "code", source: "x = 1" },
     ];
     expect(scriptToCells(notebookToScript(cells))).toEqual(cells);
+  });
+
+  it("reads back lines that start with %%", () => {
+    for (const source of [
+      "```mermaid\n%% the flow\ngraph TD\n  %% indented\n```",
+      "%%",
+      "%% a\n\\%% b\n\\\\%% c",
+      "%% a\n\n# %% [markdown]\n# b",
+    ]) {
+      const cells = [
+        { cellType: "markdown", source },
+        { cellType: "raw", source },
+        { cellType: "code", source: `%%mermaid\n${source}` },
+        { cellType: "code", source: "x = 1" },
+      ];
+      expect(scriptToCells(notebookToScript(cells)), source).toEqual(cells);
+    }
+    expect(scriptToCells(notebookToScript([{ cellType: "code", source: "\n%%bash\necho hi" }]))).toEqual([
+      { cellType: "code", source: "%%bash\necho hi" },
+    ]);
   });
 
   it("keeps a marker written without a space after an empty cell", () => {

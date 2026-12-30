@@ -760,6 +760,11 @@ export const commands = {
 	features: CargoPackageFeature[],
 } | null, IdeError>(__TAURI_INVOKE("cargo_dependency_features", { doc, offset, request })),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
+	/**
+	 *  A number that changes whenever the clipboard does, without requesting its contents: an owner
+	 *  that does not answer blocks a read on macOS (#10098). None on Linux, which has no such number.
+	 */
+	clipboardChangeCount: () => typedError<number | null, IdeError>(__TAURI_INVOKE("clipboard_change_count")),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
 	/**  Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
@@ -903,6 +908,7 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("db_saved_catalog", { id })),
 	dbSchemaObjects: (id: string, schema: string) => typedError<DbSchemaObjects, IdeError>(__TAURI_INVOKE("db_schema_objects", { id, schema })),
 	dbSchemas: (id: string) => typedError<string[], IdeError>(__TAURI_INVOKE("db_schemas", { id })),
+	dbServerObjects: (id: string) => typedError<DbServerObjects, IdeError>(__TAURI_INVOKE("db_server_objects", { id })),
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
@@ -915,6 +921,7 @@ export const commands = {
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
+	dbTableElements: (id: string, schema: string) => typedError<DbTableElements[], IdeError>(__TAURI_INVOKE("db_table_elements", { id, schema })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number, cursor: string | null) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit, cursor })),
 	dbTableSizes: (id: string, schema: string) => typedError<DbTableSize[], IdeError>(__TAURI_INVOKE("db_table_sizes", { id, schema })),
@@ -11025,6 +11032,32 @@ export type DbSequenceInfo = {
 	dataType: string,
 };
 
+export type DbServerObject = {
+	name: string,
+	/**  An extension's version, a foreign server's wrapper, an event trigger's event. */
+	detail?: string | null,
+};
+
+/**  The objects of one kind, by name; empty when there are none. */
+export type DbServerObjectGroup = {
+	kind: DbServerObjectKind,
+	objects: DbServerObject[],
+};
+
+/**  The kinds of objects that belong to no schema. */
+export type DbServerObjectKind = "accessMethod" | "cast" | "collation" | "eventTrigger" | "extension" | "foreignDataWrapper" | "foreignServer" | "language" | "linkedServer" | "login" | "publication" | "role" | "serverRole" | "tablespace" | "user";
+
+/**
+ *  The objects that belong to no schema. A kind the database doesn't have, or the login may not
+ *  read, is absent.
+ */
+export type DbServerObjects = {
+	/**  The server's: the same for each of its databases. */
+	server: DbServerObjectGroup[],
+	/**  Those of the database the target connects to. */
+	database: DbServerObjectGroup[],
+};
+
 /**  What a Snowflake session computes with and acts as, and what it may switch to. */
 export type DbSessionContext = {
 	/**  Empty: no warehouse is in use. */
@@ -11176,6 +11209,17 @@ export type DbTableDetails = {
 	partitioning?: string | null,
 	/**  Whether the table is logged, unlogged or temporary (PostgreSQL). */
 	persistence?: DbPersistence | null,
+};
+
+/**  The keys, indexes, checks and triggers of one table or view, as in its [`TableDetails`]. */
+export type DbTableElements = {
+	table: string,
+	/**  The primary key's columns, in key order; empty when there is none. */
+	primaryKey: string[],
+	indexes: DbIndexInfo[],
+	foreignKeys: DbForeignKey[],
+	triggers: DbTriggerInfo[],
+	checks: DbCheckInfo[],
 };
 
 /**

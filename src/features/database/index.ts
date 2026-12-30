@@ -442,6 +442,8 @@ export function activate(): () => void {
         tables: {},
         ddlFiles: {},
         tableSizes: {},
+        elements: {},
+        serverObjects: {},
         details: {},
         objects: {},
         completion: {},

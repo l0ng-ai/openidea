@@ -42,6 +42,8 @@ The tree shows **Profiles**, then each project with **Lifecycle**, **Plugins** (
 
 **Lifecycle** lists the nine basic phases (`clean` … `deploy`). Turn off **Show Basic Phases Only** in the tool window's **⋮** menu to list every phase, such as `generate-sources` or `integration-test`.
 
+To run a goal with the project's build, right-click it and choose **Execute Before Build**, **Execute After Build**, **Execute Before Rebuild** or **Execute After Rebuild**. The tree shows the choice next to the goal; choose the item again to remove it. Goals run one after another, each in its own **Run** tab, and a goal that fails or is stopped ends the build. The Build choices also apply to **Build Module** and **Build Artifacts**, and the After ones run only when the build succeeded. When Run or Debug compiles a Java program itself, these goals don't run: add **Run Maven Goal** to the configuration's **Before launch** list instead.
+
 Toolbar:
 
 - **Reload All Maven Projects** re-reads the POMs and dependency trees.

@@ -2,15 +2,20 @@ import { call, commands, isTauri } from "./ipc";
 import { ipcPath } from "./paths";
 import { toBase64 } from "./base64";
 import { usePlatform } from "./platformInfo";
+import { isPhoneApp } from "./phoneApp";
 import { hasMachineRoute } from "./tauriCore";
 import { isWebMode } from "./webBridge";
 
-export const hasDesktopClipboard = () => isTauri() && !isWebMode() && !hasMachineRoute();
+export const hasDesktopClipboard = () => isTauri() && !isWebMode() && !isPhoneApp();
 
 /** Native menu actions and async work can outlive WebKit's user activation. */
 export async function writeClipboardText(text: string): Promise<void> {
   if (hasDesktopClipboard()) await call(commands.clipboardWriteText(text));
-  else await navigator.clipboard.writeText(text);
+  else if (isTauri() && !isWebMode() && isPhoneApp()) {
+    // Dynamic import: the plugin only exists in the Tauri runtime, not in browser shells.
+    const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+    await writeText(text);
+  } else await navigator.clipboard.writeText(text);
 }
 
 /** Start the browser write before awaiting image conversion, preserving Safari user activation. */
@@ -37,6 +42,10 @@ export async function readClipboardPlainText(): Promise<string> {
     if (text != null) return text;
     // WebKit on macOS makes the user confirm the read with a "Paste" callout; the backend found no text.
     if (text === null && usePlatform.getState().os === "macos") return "";
+  }
+  if (isTauri() && !isWebMode() && isPhoneApp()) {
+    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+    return await readText();
   }
   return (await navigator.clipboard?.readText()) ?? "";
 }

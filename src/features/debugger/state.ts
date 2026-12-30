@@ -622,11 +622,7 @@ export function publishContext() {
           rerunInPlace:
             session.runConfig || session.launch ? () => void rerunSession(session.id, { show: false }) : null,
           stop: (options?: { stopProcess?: boolean }) => stopSession(session.id, options),
-          show: () => {
-            if (!useDebug.getState().sessions[session.id]) return;
-            selectSession(session.id);
-            toolWindowService().show("debug", true);
-          },
+          show: () => showSession(session),
         },
       ];
     }),
@@ -650,6 +646,7 @@ export function publishContext() {
             selectSession(paused?.id ?? session.id);
             void executeAction("debug.resume");
           },
+          show: () => showSession(session),
         };
       }),
   });
@@ -1619,6 +1616,21 @@ export function selectSession(id: DebugSessionId) {
   useDebug.setState({ active: id });
   publishContext();
   syncActiveExecutionPoint();
+}
+
+/**
+ * Brings a root session to the front in the Debug tool window: its paused child, else a browser
+ * launch's page, else itself. The caller may hold a preparing session whose tab a started one has
+ * taken over since, under another id.
+ */
+function showSession({ id, startedAt, tabOrder }: DebugSession) {
+  const all = useDebug.getState().sessions;
+  const list = Object.values(all);
+  const root = all[id] ?? list.find((s) => s.parent == null && s.startedAt === startedAt && s.tabOrder === tabOrder);
+  if (!root) return;
+  selectSession(list.find((s) => s.status === "paused" && rootOf(s).id === root.id)?.id ?? root.id);
+  selectBrowserPage(root.id);
+  toolWindowService().show("debug", true);
 }
 
 export async function selectThread(id: DebugSessionId, threadId: number) {

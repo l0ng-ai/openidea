@@ -333,7 +333,10 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
   // Nothing in the database stands behind these rows.
-  if (n.kind === "namespaces" || n.kind === "prefixGroup" || n.kind === "queryFiles") return [refresh];
+  if (n.kind === "namespaces" || n.kind === "prefixGroup" || n.kind === "elementFolder" || n.kind === "queryFiles")
+    return [refresh];
+  if (n.kind === "serverObjects" || n.kind === "serverFolder") return [refresh];
+  if (n.kind === "serverObject") return [act("db.copyReference", n, { label: "Copy Name" }), refresh];
   if (n.kind === "queryFile") {
     const paths = selection.flatMap((node) => (node.kind === "queryFile" ? [node.path] : []));
     return [

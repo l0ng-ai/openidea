@@ -21,6 +21,7 @@ import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
 import { linkedTags } from "@/editor/core/cm/linkedTags";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
+import { loadSupport, ownModes } from "@/editor/core/cm/languages";
 import {
   CompletionContext,
   autocompletion,
@@ -94,7 +95,7 @@ afterEach(() => {
 });
 
 async function editor(language: string, doc: string, cursor = doc.length, extra: Extension[] = []) {
-  const support = await languages.find((l) => l.name === MODES[language])!.load();
+  const support = await [...ownModes, ...languages].find((l) => l.name === MODES[language])!.load();
   const state = EditorState.create({
     doc,
     selection: EditorSelection.cursor(cursor),
@@ -417,6 +418,14 @@ describe("Tab expansion", () => {
     expect(expandPostfixAtCaret(v)).toBe(false);
   });
 
+  it("puts the caret after an expression with nested braces", async () => {
+    const v = await editor("typescript", "send({ to: { id: 1 }, meta: {} }).log");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("console.log(send({ to: { id: 1 }, meta: {} }));");
+    expect(v.state.selection.main.head).toBe(v.state.doc.length);
+  });
+
   it("wraps compound expressions for .not and offers a chooser", async () => {
     const v = await editor("java", "class A { void f() { boolean b = x > y.not");
     expect(expandPostfixAtCaret(v)).toBe(true);
@@ -434,6 +443,7 @@ describe("postfix templates that compare the expression", () => {
     go: "package a\nfunc f() {\n",
     kotlin: "fun f() {\n",
     csharp: "class A { void F() {\n",
+    rust: "fn f() {\n",
   };
   /** The first line of the template expanded on the widest expression. */
   const head = async (language: string, code: string) => {
@@ -472,6 +482,99 @@ describe("postfix templates that compare the expression", () => {
     ["csharp", "await F().null", "if (await F() == null)"],
   ])("%s: %s", async (language, code, expected) => {
     expect(await head(language, code)).toBe(expected);
+  });
+
+  // Without them the literal's `{` starts the block.
+  it.each([
+    ["go", "T{1}.ok().if", "if (T{1}.ok()) {"],
+    ["go", "T{1}.ok().else", "if !(T{1}.ok()) {"],
+    ["go", "&pkg.T{1}.p.nn", "if (&pkg.T{1}.p) != nil {"],
+    ["go", "f(x) == Box[int]{1}.if", "if (f(x) == Box[int]{1}) {"],
+    ["go", "T{1}.items.for", "for _, v := range (T{1}.items) {"],
+    ["go", "T{1}.n.fori", "for i := 0; i < (T{1}.n); i++ {"],
+    ["go", "[]int{1, 2}.for", "for _, v := range []int{1, 2} {"],
+    ["go", "map[string][]Box[int]{}.forr", "for i, v := range map[string][]Box[int]{} {"],
+    ["go", "struct{ X bool }{true}.X.if", "if struct{ X bool }{true}.X {"],
+    ["go", "func() bool { return true }().if", "if func() bool { return true }() {"],
+    ["go", "f(T{1}, '{').if", "if f(T{1}, '{') {"],
+    ["go", "xs[T{1}.i].if", "if xs[T{1}.i] {"],
+    ["go", "T{1}.ok().return", "return T{1}.ok()"],
+    ["go", "[]byte(s)[0] < T{1}.n.if", "if ([]byte(s)[0] < T{1}.n) {"],
+    ["go", "[]int(xs)[0]*T{1}.n.fori", "for i := 0; i < ([]int(xs)[0]*T{1}.n); i++ {"],
+    ["go", "func() []*T { return nil }().for", "for _, v := range func() []*T { return nil }() {"],
+    ["go", "[]<-chan int{}.for", "for _, v := range []<-chan int{} {"],
+    ["rust", "P { x: 1 }.is_ok().if", "if (P { x: 1 }.is_ok()) {"],
+    ["rust", "P { x: 1 }.is_ok().else", "if !(P { x: 1 }.is_ok()) {"],
+    ["rust", "a::P::<u8> { x: 1 }.kind().match", "match (a::P::<u8> { x: 1 }.kind()) {"],
+    ["rust", "a == P { x: 1 }.while", "while (a == P { x: 1 }) {"],
+    ["rust", "P { x: 1 }.get().iflet", "if let Some(item) = (P { x: 1 }.get()) {"],
+    ["rust", "P { x: 1 }.items.for", "for item in (P { x: 1 }.items) {"],
+    ["rust", "vec![P { x: 1 }].for", "for item in vec![P { x: 1 }] {"],
+    ["rust", "unsafe { ok() }.if", "if unsafe { ok() } {"],
+    ["rust", "match a { _ => b }.if", "if match a { _ => b } {"],
+    ["rust", "P { x: 1 }.let", "let x = P { x: 1 };"],
+  ])("a literal in a block's header, %s: %s", async (language, code, expected) => {
+    expect((await head(language, code))!.replace(/^let \w+/, "let x")).toBe(expected);
+  });
+
+  it.each([
+    ["go", "[]int{1, 2}.len", "len([]int{1, 2})"],
+    ["go", 'n := map[string]*T{"a": t}.len', 'n := len(map[string]*T{"a": t})'],
+    ["go", "[]byte(s).len", "len([]byte(s))"],
+    ["go", "call([]T{a}.len", "call(len([]T{a})"],
+    ["go", "func() []int { return nil }().len", "len(func() []int { return nil }())"],
+    ["rust", "P { x: 1 }.some", "Some(P { x: 1 })"],
+    ["rust", "let a = a::P { x: 1 }.build().ok", "let a = Ok(a::P { x: 1 }.build())"],
+    ["rust", "P { x: 1 }.ref", "&P { x: 1 }"],
+    ["rust", "let a = match b { _ => 1 }.some", "let a = Some(match b { _ => 1 })"],
+    ["rust", "let a = unsafe { f() }.dbg", "let a = dbg!(unsafe { f() })"],
+    ["rust", "let a = <T as D>::f().some", "let a = Some(<T as D>::f())"],
+    ["rust", "0..n.ref", "&(0..n)"],
+    ["rust", "f(|x| { x }).some", "Some(f(|x| { x }))"],
+    ["rust", "v.map(|x| { x }.b().some", "v.map(|x| Some({ x }.b())"],
+    ["rust", 'println!("{}", a::P { x: 1 }.some', 'println!("{}", Some(a::P { x: 1 })'],
+    ["rust", "vec![P { x: 1 }.build().ok", "vec![Ok(P { x: 1 }.build())"],
+    ["rust", "vec![$crate::a::_P { x: 1 }.some", "vec![Some($crate::a::_P { x: 1 })"],
+    ["rust", "vec![::a::P { x: 1 }.some", "vec![Some(::a::P { x: 1 })"],
+    ["rust", "vec![a > P { x: 1 }.some", "vec![a > Some(P { x: 1 })"],
+    ["rust", "vec![a > { b }.some", "vec![a > Some({ b })"],
+    ["rust", "vec![return { b }.some", "vec![return Some({ b })"],
+  ])("takes the whole expression, %s: %s", async (language, code, expected) => {
+    expect(await head(language, code)).toBe(expected);
+  });
+
+  // The tree has only tokens there.
+  it.each([
+    "match a { _ => 1 }",
+    "match f(a) { _ => 1 }",
+    "match A { _ => 1 }",
+    "unsafe { f() }",
+    "fooP { x: 1 }",
+    "<T as D>::P { x: 1 }",
+    "P::<u8>::A { x: 1 }",
+    "P::<u8> { x: 1 }",
+    "|x| -> P { x }",
+  ])("offers nothing in a macro for %s", async (code) => {
+    const v = await editor("rust", `fn f() {\n    vec![${code}.some`);
+    expect(expandPostfixAtCaret(v)).toBe(false);
+  });
+
+  it("puts a literal in the header of the user's own template in parentheses", async () => {
+    updatePostfixSettings({
+      custom: [{ id: "custom.go.a", group: "go", key: "ifr", description: "", body: "if $EXPR$ { return $END$ }" }],
+    });
+    try {
+      expect(await head("go", "T{1}.ok().ifr")).toBe("if (T{1}.ok()) { return  }");
+    } finally {
+      updatePostfixSettings({ custom: [] });
+    }
+  });
+
+  it("takes a struct literal of several lines", async () => {
+    const v = await editor("rust", "fn f() {\n    P {\n        x: 1,\n    }.some");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("fn f() {\n    Some(P {\n        x: 1,\n    })");
   });
 });
 
@@ -1304,6 +1407,173 @@ describe("surround with", () => {
     );
     await tick();
     expect(v.state.doc.toString()).toBe(`begin\n  ${code}\nend\nA\n`);
+  });
+
+  describe("around a multi-line string", () => {
+    async function wrap(language: string, marked: string, label: string) {
+      const from = marked.indexOf("«");
+      const doc = marked.replace(/[«»]/g, "");
+      const v = await editor(language, doc, 0);
+      v.dispatch({ selection: EditorSelection.range(from, marked.indexOf("»") - 1) });
+      surroundWith(v);
+      const req = useChooser.getState().request!;
+      req.onPick(
+        req.items.find((i) => i.label === label)!,
+        "",
+      );
+      await tick();
+      return v;
+    }
+
+    it.each([
+      [
+        "a Python string with text at the margin",
+        "python",
+        'def f():\n«    a = """x\n  y\n\n      z\n"""\n    b()»\n',
+        "def",
+        'def f():\n    def ():\n      a = """x\n  y\n\n      z\n"""\n      b()\n    \n',
+      ],
+      [
+        "a template literal, whose interpolated code moves",
+        "typescript",
+        "«  a = `x\n    y ${f(\n      1,\n    )}\n  z`;\n  b();»\n",
+        "try / finally",
+        "  try {\n    a = `x\n    y ${f(\n        1,\n      )}\n  z`;\n    b();\n  } finally {\n    \n  }\n",
+      ],
+      [
+        "braces, `$` and tabs in the string",
+        "go",
+        "func f() {\n«\ta := `\n\t\t{ ${1} #{x}\n`\n\tb()»\n}\n",
+        "{ }",
+        "func f() {\n\t{\n\t  a := `\n\t\t{ ${1} #{x}\n`\n\t  b()\n\t}\n}\n",
+      ],
+      [
+        "a PHP heredoc",
+        "php",
+        "<?php\n«$a = <<<A\n  x\nA;\nb();»\n",
+        "{ }",
+        "<?php\n{\n  $a = <<<A\n  x\nA;\n  b();\n}\n",
+      ],
+      [
+        "a Ruby heredoc that keeps its indentation",
+        "ruby",
+        "«a = <<SQL\n  x\nSQL\nb»\n",
+        "begin / end",
+        "begin\n  a = <<SQL\n  x\nSQL\n  b\nend\n",
+      ],
+      [
+        "Ruby heredocs of both kinds",
+        "ruby",
+        "«f(<<~A, <<-B)\n  x\nA\n  y\n  B\nb»\n",
+        "begin / end",
+        "begin\n  f(<<~A, <<-B)\n    x\n  A\n  y\n  B\n  b\nend\n",
+      ],
+      [
+        "a Ruby word array, which moves with the code",
+        "ruby",
+        "«a = %w[\n  x\n  y\n]\nb = 'c\n d'»\n",
+        "begin / end",
+        "begin\n  a = %w[\n    x\n    y\n  ]\n  b = 'c\n d'\nend\n",
+      ],
+      [
+        "Rust strings: only the space after a backslash moves",
+        "rust",
+        'fn f() {\n«    a("x \\\n       y\n  z");\n    b(r"x\\\n  y");»\n}\n',
+        "{ }",
+        'fn f() {\n    {\n      a("x \\\n         y\n  z");\n      b(r"x\\\n  y");\n    }\n}\n',
+      ],
+      [
+        "a Java text block, which moves with the code",
+        "java",
+        'class A {\n«  String a = """\n    x\n      y\n    """;\n  int b;»\n}\n',
+        "{ }",
+        'class A {\n  {\n    String a = """\n      x\n        y\n      """;\n    int b;\n  }\n}\n',
+      ],
+    ])("keeps the value of %s", async (_, language, marked, label, expected) => {
+      const v = await wrap(language, marked, label);
+      expect(v.state.doc.toString()).toBe(expected);
+    });
+
+    it("keeps the value of a template literal that holds markup", async () => {
+      await loadSupport(ownModes.find((l) => l.name === "HTML") ?? languages.find((l) => l.name === "HTML")!);
+      const literal = '`<p class="a\n    b">\n  x</p>`';
+      const v = await wrap("typescript", `«a = html${literal};\nb();»\n`, "{ }");
+      expect(v.state.doc.toString()).toBe(`{\n  a = html${literal};\n  b();\n}\n`);
+    });
+
+    it("puts the caret on the field after the string", async () => {
+      const v = await wrap("python", '«a = """x\n  y"""\nb()»\n', "try / except");
+      expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe("Exception");
+      tab(v);
+      v.dispatch(v.state.replaceSelection("pass"));
+      expect(v.state.doc.toString()).toBe('try:\n  a = """x\n  y"""\n  b()\nexcept Exception:\n  pass\n');
+    });
+
+    it("fills linked fields around the string", async () => {
+      const v = await wrap("php", "<?php\n«$a = 'x\n y';\nb();»\n", "for");
+      v.dispatch(v.state.replaceSelection("n"));
+      expect(v.state.doc.toString()).toBe("<?php\nfor ($n = 0; $n < ; $n++) {\n  $a = 'x\n y';\n  b();\n}\n");
+    });
+
+    it("moves lines selected inside the string", async () => {
+      const v = await wrap("python", 'a = """\n«  if x:\n    y»\n"""\n', "if");
+      expect(v.state.doc.toString()).toBe('a = """\n  if :\n    if x:\n      y\n  \n"""\n');
+    });
+
+    it("keeps it in the expression of a postfix template", async () => {
+      const doc = "if (x) {\n  f(`a\n b\n    c`).if\n}\n";
+      const v = await editor("typescript", doc, doc.indexOf(".if") + 3);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe("if (x) {\n  if (f(`a\n b\n    c`)) {\n    \n  }\n}\n");
+    });
+
+    it("puts the caret after an expression with several interpolations", async () => {
+      const doc = "`${a}\n ${b} ${c}\n${d} ${e}`.return";
+      const v = await editor("typescript", doc);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe("return `${a}\n ${b} ${c}\n${d} ${e}`;");
+      expect(v.state.selection.main.head).toBe(v.state.doc.length);
+    });
+
+    it("gives the expressions of a custom postfix template the text itself", async () => {
+      const id = "custom.ts.escaped";
+      saveCustomPostfixTemplate({
+        id,
+        group: "ts",
+        key: "escaped",
+        description: "",
+        body: "$TEXT$ + $EXPR$$END$",
+        variables: [{ name: "TEXT", expression: "escapeString(EXPR)", skipIfDefined: true }],
+      });
+      try {
+        const v = await editor("typescript", "`a\n b`.escaped");
+        expect(expandPostfixAtCaret(v)).toBe(true);
+        await tick();
+        expect(v.state.doc.toString()).toBe("`a\\n b` + `a\n b`");
+      } finally {
+        removeCustomPostfixTemplate(id);
+      }
+    });
+
+    it("keeps it when wrapped with an Emmet abbreviation", async () => {
+      await loadEmmet();
+      vi.mocked(promptAbbreviation).mockResolvedValueOnce("div");
+      const v = await wrap("typescriptreact", "const a = (\n«  <p>\n    {`x\n y`}\n  </p>»\n);\n", "Emmet");
+      await tick();
+      await tick();
+      expect(v.state.doc.toString()).toBe("const a = (\n  <div>\n    <p>\n      {`x\n y`}\n    </p>\n  </div>\n);\n");
+    });
+
+    it("moves the lines of a markup attribute", async () => {
+      await loadEmmet();
+      vi.mocked(promptAbbreviation).mockResolvedValueOnce("div");
+      const v = await wrap("html", '«<p class="a\n    b">\n</p>»\n', "Emmet");
+      await tick();
+      await tick();
+      expect(v.state.doc.toString()).toBe('<div>\n  <p class="a\n      b">\n  </p>\n</div>\n');
+    });
   });
 
   it("offers BEGIN only in unindented Ruby code", async () => {
