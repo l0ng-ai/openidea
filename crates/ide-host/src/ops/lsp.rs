@@ -67,6 +67,13 @@ async fn prepare_actions(
 /// How long the language server may take before the plugins' items are shown without its own.
 const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Trigger characters the language servers for `doc` support, so the completion popup follows
+/// what a server declares (for example Lua's `:`), not only the editor's fixed set.
+#[command(trust = trusted_file)]
+pub async fn lsp_completion_triggers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.completion_triggers(doc).await
+}
+
 /// `on_early` receives the plugins' items when the language server is slower than they are; the
 /// answer that follows holds them again, merged with the server's.
 #[command(trust = trusted_file)]
@@ -5209,6 +5216,7 @@ ide_command::domain!(
     lsp_code_lens,
     lsp_color_presentations,
     lsp_completion,
+    lsp_completion_triggers,
     lsp_document_colors,
     lsp_document_highlights,
     lsp_edit_argument,
