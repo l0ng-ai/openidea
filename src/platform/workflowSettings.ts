@@ -181,6 +181,7 @@ export interface DebuggerSettingsValid {
   showOnBreakpoint: boolean;
   focusAppOnBreakpoint: boolean;
   hideOnTermination: boolean;
+  unmuteOnFinish: boolean;
   variablesOnBreakpoint: boolean;
   breakpointsAnyFile: boolean;
   runToCursorInlay: boolean;
@@ -460,6 +461,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     showOnBreakpoint: true,
     focusAppOnBreakpoint: false,
     hideOnTermination: false,
+    unmuteOnFinish: false,
     variablesOnBreakpoint: true,
     breakpointsAnyFile: false,
     runToCursorInlay: true,
@@ -716,6 +718,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
     hideOnTermination: bool(v.hideOnTermination, d.hideOnTermination),
+    unmuteOnFinish: bool(v.unmuteOnFinish, d.unmuteOnFinish),
     variablesOnBreakpoint: bool(v.variablesOnBreakpoint, d.variablesOnBreakpoint),
     breakpointsAnyFile: bool(v.breakpointsAnyFile, d.breakpointsAnyFile),
     runToCursorInlay: bool(v.runToCursorInlay, d.runToCursorInlay),
@@ -909,16 +912,28 @@ export async function setConsoleSoftWrap(softWrap: boolean): Promise<void> {
 }
 
 /**
- * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
- * viewer's settings menu. Writes the global client layer and updates a conflicting project override
- * so the choice takes effect at once across the main and diff windows.
+ * Writes the global client layer and updates a conflicting project override so the choice takes
+ * effect at once.
  */
-export async function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
-  let settings = await call(commands.settingsSet("global", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
-  if (validateWorkflow(settings).vcs.diffAsEditorTab !== asEditorTab) {
-    settings = await call(commands.settingsSet("project", "vcs.diffAsEditorTab", JSON.stringify(asEditorTab)));
+async function writeToggle(key: string, value: boolean, read: (s: WorkflowSettings) => boolean): Promise<void> {
+  let settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
+  if (read(validateWorkflow(settings)) !== value) {
+    settings = await call(commands.settingsSet("project", key, JSON.stringify(value)));
   }
   useProject.setState({ settings });
+}
+
+/**
+ * Settings › Version Control › Confirmation › Open diff as editor tab, written by the diff
+ * viewer's settings menu for the main and diff windows.
+ */
+export function setDiffAsEditorTab(asEditorTab: boolean): Promise<void> {
+  return writeToggle("vcs.diffAsEditorTab", asEditorTab, (s) => s.vcs.diffAsEditorTab);
+}
+
+/** Settings › Debugger › Unmute breakpoints on session finish, written by the debugger's More menu. */
+export function setUnmuteOnFinish(unmute: boolean): Promise<void> {
+  return writeToggle("debugger.unmuteOnFinish", unmute, (s) => s.debugger.unmuteOnFinish);
 }
 
 /** React hook over one section, e.g. `useWorkflowSettings((s) => s.terminal)`. */

@@ -411,6 +411,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.viewBreakpoints": ["Meta+Shift+F8"],
   "debug.removeAllBreakpoints": [],
   "debug.removeAllBreakpointsInFile": [],
+  "debug.unmuteOnFinish": [],
   "debug.resume": ["Meta+Alt+R", "F9"],
   "debug.stepOver": ["F8"],
   "debug.stepInto": ["F7"],

@@ -18,6 +18,7 @@ import { followLaunchBuild } from "@/workbench/contributions";
 import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { setUnmuteOnFinish, workflowSettings } from "@/platform/workflowSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
@@ -1605,6 +1606,13 @@ export function registerDebugActions(): () => void {
       keywords: ["unmute", "disable all"],
       toggled: () => useBreakpoints.getState().muted,
       run: () => setMuted(!useBreakpoints.getState().muted),
+    },
+    {
+      id: "debug.unmuteOnFinish",
+      title: "Unmute Breakpoints on Session Finish",
+      category: "Debug",
+      toggled: () => workflowSettings().debugger.unmuteOnFinish,
+      run: () => report("Could not save settings", setUnmuteOnFinish(!workflowSettings().debugger.unmuteOnFinish)),
     },
     {
       id: "debug.removeAllBreakpoints",
