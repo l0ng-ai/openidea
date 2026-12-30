@@ -3074,7 +3074,6 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         assert_eq!(side.sync(), ["a"]);
     }
 
-    #[cfg(unix)]
     /// What a run does that finds no POM of a dependency, with the local repository `repo`.
     #[cfg(unix)]
     fn no_pom(repo: &Path, group: &str, artifact: &str, version: &str) -> String {
