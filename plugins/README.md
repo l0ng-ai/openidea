@@ -4199,10 +4199,15 @@ plugin was disabled meanwhile), the overlay shows nothing.
 The page gets `openidea.overlay` (only an overlay's page has it), besides
 `postMessage` / `onMessage` to the plugin's code and the theme:
 
-| `openidea.overlay`                    | What it does                                                                                                                                        |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get()`                               | `{ anchor, width, height }`: where the overlay is and its size, the declaration's until the page changes them                                       |
-| `place({ anchor?, width?, height? })` | Moves the overlay to another anchor and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+| `openidea.overlay`                            | What it does                                                                                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get()`                                       | `{ anchor, width, height }`, plus `x` and `y` for a `custom` anchor: where the overlay is and its size, the declaration's until the page changes them                              |
+| `place({ anchor?, x?, y?, width?, height? })` | Moves the overlay to another anchor or `custom` window coordinates and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+
+`anchor = "custom"` places the overlay with its top-left corner at `(x, y)` in
+window CSS pixels, so a page can open a panel beside a control instead of at
+one of the nine anchors. `place({ x, y })` also switches to a custom position;
+`place({ anchor })` with a named anchor clears `x` and `y`.
 
 The placement lasts while the overlay is shown; the next time `when` holds it
 starts again from the declaration. To fit a picture, the page measures it and
