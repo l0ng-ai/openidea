@@ -303,6 +303,10 @@ mod imp {
         wit::ui::input_multiline(prompt, value).map_err(error)
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        wit::ui::read_key().map_err(error)
+    }
+
     pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
         wit::ui::confirm(title, body).map_err(error)
     }
@@ -318,6 +322,10 @@ mod imp {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        wit::views::reveal_at(view, path, range_out(range)).map_err(error)
     }
 
     pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
@@ -1635,6 +1643,10 @@ mod imp {
         })
         .map_err(error)
     }
+    pub fn mcp_tools_changed() {
+        wit::mcp::tools_changed()
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -3167,6 +3179,16 @@ pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<Strin
     imp::input_multiline(prompt, value)
 }
 
+/// Reads the next key pressed in the calling window's focused editor (API 1.28)
+/// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
+/// or `None` when the editor loses focus, the prompt closes or the call is
+/// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
+/// the editor does not handle the returned key. Requires `events.input`. Same
+/// window rules as [`pick`], and waiting doesn't count against the call's budget.
+pub fn read_key() -> Result<Option<String>, Error> {
+    imp::read_key()
+}
+
 /// Asks for confirmation: `true` on OK, `false` on Cancel or Escape.
 /// Same rules as [`pick`].
 pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
@@ -3184,6 +3206,14 @@ pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), E
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
+}
+
+/// Opens a declared `popup = true` dialog anchored to `range` in `path` when
+/// that file's editor is visible in the invoking window, or moves it there if
+/// already open (API 1.28). Falls back to the default centred popup when no
+/// visible editor shows `path` or `range` is out of bounds.
+pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+    imp::reveal_view_at(view, path, range)
 }
 
 /// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
@@ -3808,6 +3838,11 @@ pub fn register_run_target_with_overrides(
 /// Withdraws a target owned by this plugin.
 pub fn unregister_run_target(project: &Project, id: &str) {
     imp::unregister_run_target(&project.inner, id);
+}
+
+/// Notify MCP clients after a runtime change to tool visibility. Settings invalidate automatically.
+pub fn mcp_tools_changed() {
+    imp::mcp_tools_changed()
 }
 
 /// Stdio bridge argv for the invoking project, none while the built-in MCP server is off.

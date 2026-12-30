@@ -74,7 +74,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
         pathListSeparator: ":",
       },
     })),
-    runTomcatSync: vi.fn(async () => ({ status: "ok", data: { synced: true, reload: false } })),
+    runTomcatSync: vi.fn(async () => ({
+      status: "ok",
+      data: { synced: true, reload: false, changedClasses: ["/p/web/target/classes/Changed.class"] },
+    })),
     runTomcatBuild: vi.fn(async () => ({ status: "ok", data: null })),
   },
 }));
@@ -410,7 +413,9 @@ describe("updating a running Tomcat deployment", () => {
   it("compiles the selected WAR module and copies its outputs instead of rebuilding the WAR", async () => {
     const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
     expect(await syncTomcatOutputs(c, false)).toEqual({
-      classFiles: ["/p/web/target/classes/A.class"],
+      // Only the class the sync wrote: the build reported `/p/web/target/classes/A.class` as
+      // written too, but that class did not change.
+      classFiles: ["/p/web/target/classes/Changed.class"],
       outputDirs: ["/p/web/target/classes"],
       reload: false,
     });
@@ -426,20 +431,33 @@ describe("updating a running Tomcat deployment", () => {
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);
   });
 
+  it("reports no class files when the sync wrote none, even if the build wrote classes", async () => {
+    const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: true, reload: false, changedClasses: [] },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: [],
+      outputDirs: ["/p/web/target/classes"],
+      reload: false,
+    });
+  });
+
   it("propagates the reload flag and falls back when an archive cannot be patched", async () => {
     const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
     vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
       status: "ok",
-      data: { synced: true, reload: true },
+      data: { synced: true, reload: true, changedClasses: [] },
     } as never);
     expect(await syncTomcatOutputs(c, false)).toEqual({
-      classFiles: ["/p/web/target/classes/A.class"],
+      classFiles: [],
       outputDirs: ["/p/web/target/classes"],
       reload: true,
     });
     vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
       status: "ok",
-      data: { synced: false, reload: false },
+      data: { synced: false, reload: false, changedClasses: [] },
     } as never);
     expect(await syncTomcatOutputs(c, false)).toBe(false);
   });
@@ -508,7 +526,7 @@ describe("several Tomcat deployments", () => {
     expect(second?.params?.extraDeployments).toBeUndefined();
     vi.mocked(commands.runTomcatSync).mockClear();
     expect(await syncTomcatOutputs(c, false)).toEqual({
-      classFiles: ["/p/web/target/classes/A.class"],
+      classFiles: ["/p/web/target/classes/Changed.class"],
       outputDirs: ["/p/web/target/classes"],
       reload: false,
     });

@@ -514,7 +514,15 @@
     },
     ...(editorPanel ? { editor: editorApi } : {}),
     ...(overlayFrame ? { overlay: overlayApi } : {}),
-    ...(dialogFrame ? { dialog: Object.freeze({ close: () => call("dialog.close") }) } : {}),
+    ...(dialogFrame
+      ? {
+          dialog: Object.freeze({
+            close: () => call("dialog.close"),
+            /** Resizes the dialog (any of `width`, `height`, clamped to allowed bounds); resolves with `{ width, height }`. */
+            resize: ({ width, height } = {}) => call("dialog.resize", { width, height }),
+          }),
+        }
+      : {}),
     ...(runConfigFrame ? { runConfig: runConfigApi } : {}),
     ...(webTabFrame ? { tab: tabApi } : {}),
     ...(progressFrame ? { progress: progressApi } : {}),

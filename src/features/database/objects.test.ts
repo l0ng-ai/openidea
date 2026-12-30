@@ -170,6 +170,12 @@ describe("database object SQL", () => {
     expect(dropSql("postgres", t, { ifExists: true, cascade: true })).toBe(
       "drop table if exists public.users cascade;",
     );
+    expect(dropSql("postgres", { ...t, kind: "foreignTable" }, { ifExists: false, cascade: false })).toBe(
+      "drop foreign table public.users;",
+    );
+    expect(dropSql("postgres", { ...t, kind: "foreignTable" }, { ifExists: true, cascade: true })).toBe(
+      "drop foreign table if exists public.users cascade;",
+    );
     expect(dropSql("sqlite", { ...t, schema: "main" }, { ifExists: false, cascade: true })).toBe("drop table users;");
     expect(
       dropSql(
@@ -332,6 +338,14 @@ describe("keys and indexes in Modify Table (DataGrip)", () => {
       oracle: { primaryKey: true, uniqueKey: true, index: true, foreignKey: true, check: true },
       snowflake: { primaryKey: true, uniqueKey: false, index: false, foreignKey: false, check: false },
       jdbc: { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: false },
+    });
+    // PostgreSQL refuses keys and indexes on a foreign table.
+    expect(keySupport("postgres", true)).toEqual({
+      primaryKey: false,
+      uniqueKey: false,
+      index: false,
+      foreignKey: false,
+      check: true,
     });
   });
 
@@ -779,6 +793,9 @@ describe("table and column comments", () => {
       "comment on table public.t is 'Orders';",
       "comment on column public.t.id is 'Order''s id';",
       "comment on column public.t.note is null;",
+    ]);
+    expect(alterTableSql("postgres", "public", "t", "t", [], { ...table, foreignTable: true })).toEqual([
+      "comment on foreign table public.t is 'Orders';",
     ]);
     expect(alterTableSql("oracle", "HR", "T", "T", p, { original: "Old", value: "" })).toEqual([
       "comment on table HR.T is '';",

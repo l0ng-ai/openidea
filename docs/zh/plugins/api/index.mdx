@@ -3,7 +3,7 @@ title: "API 参考"
 description: "openidea:plugin WIT 包中的每个 interface：一句话说明及源码链接。"
 ---
 
-插件 API 是 [`wit/`](https://github.com/l0ng-ai/openidea/tree/main/wit) 中的 WIT 包 `openidea:plugin@1.7.0`。WIT 文件就是参考文档：每个 interface、类型和函数都在注释中有说明。1.7.0 是 `main` 上的版本；最新已发布版本是 1.6.0，其 WIT 保存在 [`sdk/rust/openidea-plugin/tests/api/released/`](https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin/tests/api/released)。
+插件 API 是 [`wit/`](https://github.com/l0ng-ai/openidea/tree/main/wit) 中的 WIT 包 `openidea:plugin@1.28.0`。WIT 文件就是参考文档：每个 interface、类型和函数都在注释中有说明。1.28.0 是 `main` 上的版本；兼容性基线为 1.27.0，其 WIT 保存在 [`sdk/rust/openidea-plugin/tests/api/released/`](https://github.com/l0ng-ai/openidea/tree/main/sdk/rust/openidea-plugin/tests/api/released)。
 
 <Info>
   自动生成的 API 参考正在计划中。在此之前，请参考下面的 WIT 文件、Rust SDK 的 `cargo
@@ -52,7 +52,7 @@ description: "openidea:plugin WIT 包中的每个 interface：一句话说明及
 | `run`              | [run.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/run.wit)                 | 在 运行 工具窗口中启动插件的运行配置（API 1.4）                                                                                                                                         |
 | `run-targets`      | [run-targets.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/run-targets.wit) | 插件拥有的、包装命令的项目运行目标（API 1.4）                                                                                                                                           |
 | `database`         | [database.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/database.wit)       | 插件自己的项目数据源及其凭据（API 1.4）                                                                                                                                                 |
-| `mcp`              | [mcp.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/mcp.wit)                 | 内置 MCP 服务器 stdio 桥接的命令行，从不暴露其 URL 或 token（API 1.4）                                                                                                                  |
+| `mcp`              | [mcp.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/mcp.wit)                 | 内置 MCP 服务器 stdio 桥接命令，不含 URL 或令牌（API 1.4），以及工具列表变更通知 `tools-changed`（API 1.28）                                                                            |
 | `detail-types`     | [details.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/details.wit)         | Services 树旁边的面板为插件节点显示的内容                                                                                                                                               |
 
 ## 插件 interface（导出）
@@ -89,6 +89,7 @@ description: "openidea:plugin WIT 包中的每个 interface：一句话说明及
 | `run-configuration-completion` | [exports.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/exports.wit)                       | 补全插件自己运行配置的“实参”字段（API 1.18）                                      |
 | `test-results`                 | [run.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/run.wit)                               | 解析测试输出、选择要重新运行的测试（API 1.4）                                     |
 | `mcp-provider`                 | [mcp.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/mcp.wit)                               | 插件为内置 MCP 服务器提供的工具（API 1.4）                                        |
+| `mcp-tool-visibility`          | [mcp.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/mcp.wit)                               | 按项目窗口控制已声明工具的可见性和描述（API 1.28）                                |
 | `api-provider`                 | [plugin-apis.wit](https://github.com/l0ng-ai/openidea/blob/main/wit/plugin-apis.wit)               | 响应对插件在 `[[exports]]` 中声明的 API 的调用（API 1.27）                        |
 
 ## 其他语言

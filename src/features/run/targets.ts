@@ -763,13 +763,19 @@ export function detectRunTargets(
         ? jsTargets(text)
         : [];
     case "python": {
+      // pythonTargets only reports a declaration header or a `__main__` guard, and doctests need a `>>>` line.
+      const hasTargets = /^[^\S\n]*(?:(?:async\s+)?def\s|class\s)|__main__/m.test(text);
+      const hasDoctests = text.includes(">>>");
+      if (!hasTargets && !hasDoctests) return [];
       const strings = inTripleQuotes(lines);
-      const targets = pythonTargets(lines, strings);
+      const targets = hasTargets ? pythonTargets(lines, strings) : [];
       // Docstring examples in any module; a line that is a test already keeps its test.
       const module = (relPath.split("/").pop() ?? relPath).replace(/\.py$/, "");
-      const doctests = pythonDoctestTargets(lines, strings)
-        .filter((d) => !targets.some((t) => t.line === d.line))
-        .map((d) => (d.path.length ? d : { ...d, name: module }));
+      const doctests = hasDoctests
+        ? pythonDoctestTargets(lines, strings)
+            .filter((d) => !targets.some((t) => t.line === d.line))
+            .map((d) => (d.path.length ? d : { ...d, name: module }))
+        : [];
       return [...targets, ...doctests].sort((a, b) => a.line - b.line);
     }
     case "php": {

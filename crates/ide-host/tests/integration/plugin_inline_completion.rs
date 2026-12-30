@@ -143,3 +143,32 @@ async fn the_servers_and_plugins_variants_are_one_list() {
 
     set_editor_providers(None);
 }
+
+/// Cut short, ghost text would insert only part of what the plugin suggested.
+#[test]
+fn a_suggestion_over_the_limit_is_left_out_not_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    p.install_from_dir(&fixture(), &Consent::all()).unwrap();
+    let (fits, over) = ("a".repeat(64 << 10), "b".repeat((64 << 10) + 1));
+    // Nine suggestions: the one left out doesn't let the ninth in, past the eight that count.
+    let texts = [over, fits].into_iter().chain((1..=7).map(|n| n.to_string()));
+    let body = json!({"choices": texts.map(|t| json!({"text": t})).collect::<Vec<_>>()}).to_string();
+    let port = endpoint(body.leak(), Arc::default());
+    p.run_command(
+        "test.ai-completion",
+        "set-endpoint",
+        Some(&format!("http://localhost:{port}")),
+        Invocation::default(),
+    )
+    .unwrap();
+    let doc = ide_plugin::ProviderDocument {
+        path: tmp.path().join("a.txt"),
+        language: "text".into(),
+        version: 1,
+        text: "let x = ".into(),
+    };
+    let items = p.provide_inline_completion(&doc, Pos::new(0, 8), &ide_core::CancellationToken::new());
+    let texts: Vec<_> = items.iter().map(|(_, s)| (&s.insert_text[..1], s.insert_text.len())).collect();
+    assert_eq!(texts, [("a", 64 << 10), ("1", 1), ("2", 1), ("3", 1), ("4", 1), ("5", 1), ("6", 1)]);
+}

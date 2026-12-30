@@ -11,7 +11,7 @@ import { registerActions, type Action, type ActionContext } from "@/platform/act
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
-import { nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
+import { isTable, nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
 import {
   canDrop,
   canModifyTable,
@@ -238,11 +238,11 @@ async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
     if (n.kind === "table") add(n.id, n.schema, n.table.name);
     else if (
       n.kind === "schema" ||
-      (n.kind === "folder" && ["tables", "views", "materializedViews"].includes(n.folder))
+      (n.kind === "folder" && ["tables", "foreignTables", "views", "materializedViews"].includes(n.folder))
     )
       // oxlint-disable-next-line no-await-in-loop -- one schema at a time: its tables load over the same connection
       for (const t of await tablesIn(n.id, n.schema))
-        if (n.kind === "schema" ? t.kind === "table" : tableFolder(t.kind) === n.folder) add(n.id, n.schema, t.name);
+        if (n.kind === "schema" ? isTable(t.kind) : tableFolder(t.kind) === n.folder) add(n.id, n.schema, t.name);
   }
   const all = [...refs.values()];
   if (!all.length) return;
@@ -254,7 +254,8 @@ async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
   const { details } = useDatabase.getState();
   const tables = shown.flatMap((t): DiagramTable[] => {
     const d = details[detailsKey(t.id, t.schema, t.name)];
-    return d?.status === "ok" ? [{ ...t, details: d.value }] : [];
+    if (d?.status !== "ok") return [];
+    return [{ ...t, details: d.value }];
   });
   if (!tables.length) return;
   const [limit, total] = [tables.length, all.length];
@@ -317,8 +318,9 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
         (t) => n.kind !== "folder" || tableFolder(t.kind) === n.folder,
       );
       if (!current()) return null;
-      // Tables before views: views select from them.
-      tables.sort((a, b) => Number(a.kind !== "table") - Number(b.kind !== "table"));
+      // Tables, then foreign tables (one may be a partition of a table), then the views that select from them.
+      const rank = (t: DbTableInfo) => (t.kind === "table" ? 0 : isTable(t.kind) ? 1 : 2);
+      tables.sort((a, b) => rank(a) - rank(b));
       for (const t of tables) {
         // oxlint-disable-next-line no-await-in-loop -- DDL text is appended in table order (tables before views) and stops when the request is superseded
         parts.push(await one(schema, t.name));
@@ -613,7 +615,7 @@ export function registerDatabaseTreeActions(): () => void {
     tree({
       id: "db.editData",
       title: "Edit Data",
-      icon: "db-table",
+      icon: "db-table-outline",
       keywords: ["open table", "table editor"],
       keyWhen: `${DB_VIEW_FOCUS} || editorTextFocus`,
       enabled: ({ ctx, arg }) => {
@@ -715,7 +717,7 @@ export function registerDatabaseTreeActions(): () => void {
       keywords: ["delete all rows", "empty table"],
       run: ({ arg }) => {
         const n = nodeFrom(arg);
-        if (n?.kind === "table" && n.table.kind === "table" && driverOf(n.id) !== "jdbc")
+        if (n?.kind === "table" && isTable(n.table.kind) && driverOf(n.id) !== "jdbc")
           openDialog({ kind: "truncate", id: n.id, schema: n.schema, table: n.table.name });
       },
     }),
@@ -811,7 +813,7 @@ export function registerDatabaseTreeActions(): () => void {
         const n = nodeFrom(arg);
         if (
           n?.kind === "table" &&
-          n.table.kind === "table" &&
+          isTable(n.table.kind) &&
           driverOf(n.id) !== "clickhouse" &&
           driverOf(n.id) !== "jdbc"
         )
@@ -1089,9 +1091,11 @@ export function registerDatabaseTreeActions(): () => void {
 
 /** One console opens directly; with several, DataGrip's list of them plus New Query Console. */
 async function jumpToConsole(id: string): Promise<void> {
-  const files = await consoleFiles(id).catch(() => []);
-  if (files.length <= 1) return openConsole(id);
-  const names = files.map((f) => (f.split(/[\\/]/).pop() ?? f).replace(/\.sql$/, ""));
+  const ddl = useDatabase.getState().ddlFiles;
+  const files = (await consoleFiles(id).catch(() => [])).filter((f) => !(f in ddl));
+  if (files.length === 0) return openConsole(id);
+  if (files.length === 1) return openConsoleFile(id, files[0]!);
+  const names = files.map((f) => (f.split(/[\\/]/).pop() ?? f).replace(/\.sql$/i, ""));
   const create = tx("New Query Console");
   const picked = await chooseItem({ title: "Query Consoles", items: [...names, create] });
   if (picked === create) await newConsole(id);

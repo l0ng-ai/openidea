@@ -6,9 +6,11 @@
  */
 import { executeAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { expiredKey } from "./expired";
 import { VUE_LANGUAGE_SERVER } from "./serverChoice";
+import { isCustomServer } from "./serverConfig";
 import { jdkRequiredKey } from "./jdk";
 import { installTool, refreshTools, SETTINGS_PAGE_ID, toolByName, useTools } from "./store";
 import { tx, txTemplate } from "@/platform/i18n";
@@ -54,7 +56,11 @@ export async function promptInstall(
   const position = tool.alternatives.indexOf(name);
   if (position > 0 && tool.alternatives.slice(0, position).some((n) => offered.has(n))) return false;
   const formatter = purpose === "formatter" || tool.kind === "formatter";
-  // An installed alternative (typescript-language-server for vtsls) already serves these files.
+  // An installed alternative (typescript-language-server for vtsls) already serves these files, and
+  // so does a server the user added for them where the main server has no fallbacks.
+  const configured = useProject.getState().settings?.languageServers;
+  const addedByUser = (server: string) =>
+    isCustomServer(configured?.[server]) && configured?.[server]?.enabled !== false;
   const served = useTools
     .getState()
     .tools.some(
@@ -62,7 +68,9 @@ export async function promptInstall(
         t.name !== name &&
         t.kind === tool.kind &&
         t.status !== "missing" &&
-        (!tool.alternatives.length || tool.alternatives.includes(t.name)) &&
+        (!tool.alternatives.length ||
+          tool.alternatives.includes(t.name) ||
+          (tool.alternatives.length === 1 && addedByUser(t.name))) &&
         t.languages.some((l) => tool.languages.includes(l)),
     );
   // vtsls and linters also handle .vue files, but neither supplies the Vue plugin.

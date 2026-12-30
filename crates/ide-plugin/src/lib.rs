@@ -32,6 +32,7 @@ pub use sandbox::{
 };
 pub use types::*;
 pub use wasmtime::component::Component;
+pub use wit_host::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::ToolVisibility;
 pub use wit_host::{
     is_web_tab_svg_path, normalize_view_badge, validate_loopback_port, validate_web_tab, validate_web_tab_icon_data,
     validate_web_tab_key, validate_web_tab_patch,

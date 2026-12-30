@@ -6,7 +6,7 @@ import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
-import { configIcon } from "./configs";
+import { configIcon, moduleSuffixes } from "./configs";
 import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
 import { AndroidVariantChooser } from "./AndroidVariantChooser";
 import { currentFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
@@ -32,7 +32,7 @@ export function RunWidget() {
   const sessions = useRun((s) => s.sessions);
   const chooserOpen = useRun((s) => s.chooserOpen);
   const selected = configs.find((c) => c.id === selectedId);
-  const selectedName = selected ? cmakeConfigName(selected, tx) : "";
+  const selectedName = selected ? cmakeConfigName(selected, tx) + moduleSuffixes(configs)(selected) : "";
   const debugUnavailable = !!selected && cmakeDebugUnavailable(selected);
   const currentFile = selectedId === CURRENT_FILE;
   // Remote JVM Debug and the like: only Debug applies, as in IDEA.

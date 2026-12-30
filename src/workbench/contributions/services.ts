@@ -28,6 +28,8 @@ export interface ServiceTreeItem {
   key: string;
   label: string;
   icon: string;
+  /** Shows a loading spinner instead of `icon` (e.g. while a service is starting). */
+  loading?: boolean;
   /** Grey text after the label (status, counts…). */
   detail?: string;
   /** Greyed label (stopped, not running). */
@@ -446,6 +448,8 @@ export interface EndpointProvider {
   /** Stands in until the provider of the same id loads; taking its place changes no endpoints. */
   placeholder?: boolean;
   endpoints(root: string): Promise<EndpointEntry[]>;
+  /** Drops rebuildable indexes without changing the endpoints already shown. */
+  releaseCaches?(): void;
 }
 
 const endpointProviders = new Map<string, EndpointProvider>();
@@ -483,6 +487,10 @@ export function registerEndpointProvider(p: EndpointProvider): () => void {
       endpointsChanged(true);
     }
   };
+}
+
+export function releaseEndpointCaches() {
+  notifyEach(endpointProviders.values(), (provider) => provider.releaseCaches?.(), "release endpoint caches");
 }
 
 /** Endpoints of every provider, or of those `provider` accepts (by provider id). */

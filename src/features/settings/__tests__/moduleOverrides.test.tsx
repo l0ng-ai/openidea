@@ -22,6 +22,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 
 import { registerAction } from "@/platform/actions";
+import { useBuildModel } from "@/platform/buildModel";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { DEFAULT_SETTINGS } from "../model/schema";
@@ -63,6 +64,7 @@ beforeEach(() => {
 afterEach(() => {
   disposeAction();
   act(() => useSettingsDialog.setState({ projectStructureOpen: false }));
+  useBuildModel.setState({ root: null, model: null });
   useProject.setState({ project: null, settings: null });
   setContext("projectOpen", false);
 });
@@ -152,11 +154,38 @@ describe("Project Structure module overrides", () => {
   });
 
   it("imports an external Maven project from this page without the directory override picker", async () => {
+    imported.mockImplementationOnce(() => {
+      useBuildModel.setState({
+        root: "/project",
+        model: { maven: { projects: [{ dir: "/inventory", artifactId: "inventory" }] } } as never,
+      });
+    });
     await act(async () => {
       addMenuItem("Import Module from Existing Sources…");
     });
     expect(imported).toHaveBeenCalledOnce();
     expect(open).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "inventorymaven" })).toBeInTheDocument();
+  });
+
+  it("keeps the new build when the initial read finishes late or another project loads", async () => {
+    act(() => useSettingsDialog.setState({ projectStructureOpen: false }));
+    let finish!: () => void;
+    vi.mocked(commands.buildModel).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ status: "ok", data: { maven: null } });
+      }),
+    );
+    act(() => openProjectStructure("modules"));
+    act(() => {
+      useBuildModel.setState({
+        root: "/project",
+        model: { maven: null, gradle: [{ projects: [{ dir: "api", name: "api" }] }] } as never,
+      });
+    });
+    await act(async () => finish());
+    act(() => useBuildModel.setState({ root: "/other", model: { maven: null } }));
+    expect(screen.getByRole("button", { name: "apigradle" })).toBeInTheDocument();
   });
 
   it("selects the innermost module holding a path, like IDEA's Open Module Settings", () => {

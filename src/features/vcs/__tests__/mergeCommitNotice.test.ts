@@ -47,3 +47,34 @@ it.each([
   await new Promise((done) => setTimeout(done));
   expect(mocks.execute.mock.calls.filter(([id]) => id === "vcs.commit")).toHaveLength(opened);
 });
+
+it("concludes only this merge while other repositories have changes", () => {
+  mocks.notify.mockClear();
+  provideNotificationService({ notify: mocks.notify, expire: vi.fn() } as never);
+  dispose = activate();
+  useProject.setState({ project: { root: "/p", name: "p", isGit: false, trusted: true, settings: {} } as never });
+  const roots = ["/p/api", "/p/docs"];
+  useVcs.setState({
+    root: "/p",
+    repo: "/p/api",
+    roots,
+    kinds: { "/p/api": "git", "/p/docs": "git" },
+    operations: { "/p/api": "merge" },
+  });
+  const file = (path: string, unstaged: string) =>
+    ({ path, relPath: path, staged: null, unstaged, renamedFrom: null }) as unknown as FileStatus;
+  const labels = () =>
+    mocks.notify.mock.calls
+      .map(([n]) => n)
+      .findLast((n) => n.title === "All conflicts resolved")
+      .actions.map((a: { label: string }) => a.label);
+
+  applyStatus([file("/p/api/a.ts", "conflicted"), file("/p/docs/n.txt", "modified")], null);
+  applyStatus([file("/p/api/a.ts", "modified"), file("/p/docs/n.txt", "modified")], null);
+  expect(labels()).toContain("Continue Merge");
+  expect(labels()).not.toContain("Commit…");
+
+  applyStatus([file("/p/api/a.ts", "conflicted"), file("/p/docs/n.txt", "untracked")], null);
+  applyStatus([file("/p/api/a.ts", "modified"), file("/p/docs/n.txt", "untracked")], null);
+  expect(labels()).toContain("Commit…");
+});

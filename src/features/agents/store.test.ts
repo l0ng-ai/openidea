@@ -3,7 +3,19 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
-import { connect, disconnect, openHome, startTask, updateComposer, useAgents } from "./store";
+import {
+  connect,
+  disconnect,
+  markVisible,
+  openHome,
+  runQuietly,
+  setTaskMcpOverrides,
+  setTaskMemoryOverrides,
+  setTaskSkillOverrides,
+  startTask,
+  updateComposer,
+  useAgents,
+} from "./store";
 import { HOME } from "./storeState";
 
 const backend = vi.hoisted(() => ({
@@ -16,6 +28,7 @@ const backend = vi.hoisted(() => ({
   notify: vi.fn(),
   closeInput: vi.fn(async (_key: string) => {}),
   create: vi.fn(),
+  setOverride: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -27,6 +40,7 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
+  const ok = async <T>(p: Promise<T>) => ({ status: "ok" as const, data: await p });
   return {
     ...actual,
     isTauri: () => true,
@@ -54,6 +68,9 @@ vi.mock("@/platform/ipc", async (original) => {
         data: [true, 0, { groups: [], groupOf: {}, pinned: [], order: {} }],
       }),
       agentCreate: async () => ({ status: "ok" as const, data: await backend.create() }),
+      agentSetMcpOverrides: (_: string, o: unknown) => ok(backend.setOverride("mcp", o)),
+      agentSetSkillOverrides: (_: string, o: unknown) => ok(backend.setOverride("skill", o)),
+      agentSetMemoryOverrides: (_: string, o: unknown) => ok(backend.setOverride("memory", o)),
       agentReconcileInterrupted: async () => ({
         status: "ok" as const,
         data: { instanceId: "inst", firstReconcile: false, autoResumed: [], interrupted: [] },
@@ -303,4 +320,119 @@ it("forgets the group when the next New Task is an ordinary one, or the group is
   useAgents.setState({ organize: { groups: groups.slice(0, 1), groupOf: {}, pinned: [] } });
   await send("orphan")();
   expect(useAgents.getState().organize.groupOf).toEqual({});
+});
+
+async function seed(t: AgentTask, n = 1) {
+  backend.tasks = [t];
+  await connect();
+  backend.setOverride.mockReset();
+  return Array.from({ length: n }, () => {
+    let d!: { resolve: (t: AgentTask) => void; reject: (e?: unknown) => void };
+    backend.setOverride.mockReturnValueOnce(new Promise<AgentTask>((resolve, reject) => (d = { resolve, reject })));
+    return d;
+  });
+}
+const taskOf = (id = "one") => useAgents.getState().tasks.get(id);
+function fail(d: { reject: (e: unknown) => void }, p: Promise<void>, m: string) {
+  d.reject(new Error(m));
+  return expect(p).rejects.toThrow(m);
+}
+
+it("serializes rapid overrides, preserves concurrent updates, and rolls back to confirmed state", async () => {
+  const [d1, d2, d3, d4] = await seed(task("one", { status: "running", mcpOverrides: { a: true } }), 4);
+  const p1 = setTaskMcpOverrides("one", { a: false });
+  backend.channel!.onmessage({ type: "task", task: task("one", { status: "ready", mcpOverrides: { a: true } }) });
+  expect(taskOf()).toMatchObject({ status: "ready", mcpOverrides: { a: false } });
+  const p2 = setTaskMcpOverrides("one", { b: true });
+  await Promise.resolve();
+  expect(backend.setOverride).toHaveBeenCalledExactlyOnceWith("mcp", { a: false });
+  await fail(d1!, p1, "e1");
+  await fail(d2!, p2, "e2");
+  expect(taskOf()).toMatchObject({ status: "ready", mcpOverrides: { a: true } });
+  const [q1, q2] = [setTaskMcpOverrides("one", { a: false }), setTaskMcpOverrides("one", { c: true })];
+  d3!.resolve(task("one", { status: "ready", mcpOverrides: { a: false } }));
+  await q1;
+  backend.channel!.onmessage({ type: "task", task: task("one", { status: "ready", mcpOverrides: { a: true } }) });
+  await fail(d4!, q2, "e4");
+  expect(taskOf()?.mcpOverrides).toEqual({ a: false });
+});
+
+it("isolates concurrent overrides across MCP, skill, and memory fields", async () => {
+  const [mcp, skill, mem] = await seed(task("one", { memoryOverrides: null }), 3);
+  const ro = { autoMemory: "readOnly" } as const;
+  const pMcp = setTaskMcpOverrides("one", { g: false });
+  const [pSkill, pMem] = [setTaskSkillOverrides("one", { s: "off" }), setTaskMemoryOverrides("one", ro)];
+  await Promise.resolve();
+  expect(backend.setOverride.mock.calls.map(([k]) => k)).toEqual(["mcp", "skill", "memory"]);
+  const stale = task("one", { mcpOverrides: { g: false }, skillOverrides: {}, memoryOverrides: null });
+  backend.channel!.onmessage({ type: "task", task: stale });
+  mcp!.resolve(stale);
+  await pMcp;
+  expect(taskOf()).toMatchObject({ mcpOverrides: { g: false }, skillOverrides: { s: "off" }, memoryOverrides: ro });
+  skill!.resolve(task("one", { mcpOverrides: { g: false }, skillOverrides: { s: "off" }, memoryOverrides: null }));
+  await Promise.all([pSkill, fail(mem!, pMem, "mem fail")]);
+  expect(taskOf()).toMatchObject({ mcpOverrides: { g: false }, skillOverrides: { s: "off" }, memoryOverrides: null });
+});
+
+it("handles removal, disconnect, and reconnect snapshots around pending overrides", async () => {
+  const [d1, d2] = await seed(task("one", { mcpOverrides: { a: true } }), 2);
+  backend.tasks = [task("one", { mcpOverrides: { srv: true } })];
+  const [resuming, p0] = [connect(new AbortController().signal), setTaskMcpOverrides("one", { opt: true })];
+  await resuming;
+  expect(taskOf()?.mcpOverrides).toEqual({ opt: true });
+  await fail(d1!, p0, "snap");
+  expect(taskOf()?.mcpOverrides).toEqual({ srv: true });
+  const [p1, p2] = [setTaskMcpOverrides("one", { a: false }), setTaskMcpOverrides("one", { b: false })];
+  await Promise.resolve();
+  backend.channel!.onmessage({ type: "removed", id: "one" });
+  d2!.resolve(task("one", { mcpOverrides: { a: false } }));
+  await Promise.all([p1, p2]);
+  expect([backend.setOverride.mock.calls.length, taskOf("one")]).toEqual([2, undefined]);
+  const [d3] = await seed(task("two"));
+  const [q1, q2] = [setTaskMcpOverrides("two", { a: false }), setTaskMcpOverrides("two", { b: false })];
+  await Promise.resolve();
+  disconnect();
+  await Promise.all([fail(d3!, q1, "gone"), q2]);
+  expect([backend.setOverride.mock.calls.length, taskOf("two")]).toEqual([1, undefined]);
+});
+
+async function withViewed(tasks: AgentTask[], ids: readonly string[], run: () => void) {
+  backend.tasks = tasks;
+  await connect();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const hides = ids.map(markVisible);
+  try {
+    run();
+  } finally {
+    for (const hide of hides) hide();
+    focus.mockRestore();
+  }
+}
+
+it("marks a viewed task read on the host when attention arrives", () =>
+  withViewed([task("one", { status: "running" })], ["one"], () => {
+    backend.channel!.onmessage({ type: "task", task: task("one", { status: "ready", unread: true }) });
+    backend.channel!.onmessage({ type: "attention", task: "one", eventId: "one:finished:1", reason: "finished" });
+    expect(useAgents.getState().unread.has("one")).toBe(false);
+    expect(backend.markRead).toHaveBeenCalledExactlyOnceWith("one");
+  }));
+
+it("does not clear host unread on a task snapshot without attention", () =>
+  withViewed([task("one", { status: "ready" })], ["one"], () => {
+    backend.channel!.onmessage({ type: "task", task: task("one", { status: "ready", unread: true }) });
+    expect(backend.markRead).not.toHaveBeenCalled();
+  }));
+
+it("skips host mark-read for quiet, archived, or unknown tasks on attention", () => {
+  const ids = ["quiet", "archived", "missing"];
+  return withViewed([task("quiet", { status: "running" }), task("archived", { status: "archived" })], ids, () => {
+    const stopQuiet = runQuietly("quiet");
+    try {
+      for (const id of ids)
+        backend.channel!.onmessage({ type: "attention", task: id, eventId: `${id}:finished:1`, reason: "finished" });
+      expect(backend.markRead).not.toHaveBeenCalled();
+    } finally {
+      stopQuiet();
+    }
+  });
 });

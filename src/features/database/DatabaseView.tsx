@@ -1,7 +1,7 @@
 /**
  * Database tool window (IDEA's layout): data source → database (PostgreSQL) → schema → `tables` /
- * `views` / `materialized views` / `routines` (optionally `procedures` / `functions`) / `packages` /
- * `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `checks` /
+ * `foreign tables` / `views` / `materialized views` / `routines` (optionally `procedures` / `functions`) /
+ * `packages` / `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `checks` /
  * `triggers`, with counts and column types, loaded lazily. Double-click a table to open its data, a data
  * source to open its query console.
  */
@@ -38,12 +38,14 @@ import {
 import { runsSql } from "./objects";
 import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
+  FOLDER_LABELS,
   nodeTarget,
   isOtherFolder,
   otherFolder,
   routineFolder,
   schemaObjectOf,
   tableFolder,
+  tableIcon,
   type DbNode as Node,
   type Folder,
   type Group,
@@ -87,25 +89,10 @@ const GROUP_LABELS: Record<Group, string> = {
   triggers: "triggers",
 };
 
-const FOLDER_LABELS: Record<Folder, string> = {
-  tables: "tables",
-  views: "views",
-  materializedViews: "materialized views",
-  routines: "routines",
-  procedures: "procedures",
-  functions: "functions",
-  packages: "packages",
-  sequences: "sequences",
-  stages: "stages",
-  streams: "streams",
-  tasks: "tasks",
-  pipes: "pipes",
-  fileFormats: "file formats",
-};
-
 const OTHERS: readonly Folder[] = ["stages", "streams", "tasks", "pipes", "fileFormats"];
 const FOLDERS: readonly Folder[] = [
   "tables",
+  "foreignTables",
   "views",
   "materializedViews",
   "routines",
@@ -115,6 +102,7 @@ const FOLDERS: readonly Folder[] = [
 ];
 const SEPARATE_FOLDERS: readonly Folder[] = [
   "tables",
+  "foreignTables",
   "views",
   "materializedViews",
   "procedures",
@@ -217,6 +205,7 @@ export function DatabaseView() {
   const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
   const tree = useRef<TreeHandle>(null);
   const treeHost = useRef<HTMLDivElement>(null);
+  const retrying = useRef(new Set<string>());
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   useEffect(() => {
     if (!st.loaded) void loadSources();
@@ -305,9 +294,8 @@ export function DatabaseView() {
       ).length;
     if (folder === "packages") return packagesOf(id, schema).length;
     if (folder === "sequences") return sequencesOf(id, schema).length;
-    const tables = (tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder);
     // A partition whose parent is shown counts under that parent's partitions group, not here.
-    return folder === "tables" ? topLevelTables(schema, tables).length : tables.length;
+    return topLevelTables(schema, tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder).length;
   };
   const detailsOf = (id: string, schema: string, table: string, catalog?: string) => {
     const d = st.details[detailsKey(id, schema, table, catalog)];
@@ -422,13 +410,15 @@ export function DatabaseView() {
             sequence,
             ...at,
           }));
-        const tables = (tablesOf(n.id, n.schema, n.catalog) ?? []).filter((t) => tableFolder(t.kind) === n.folder);
-        return (n.folder === "tables" ? topLevelTables(n.schema, tables) : tables).map((table) => ({
-          kind: "table",
-          key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
-          table,
-          ...at,
-        }));
+        const tables = topLevelTables(n.schema, tablesOf(n.id, n.schema, n.catalog) ?? []);
+        return tables
+          .filter((t) => tableFolder(t.kind) === n.folder)
+          .map((table) => ({
+            kind: "table",
+            key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
+            table,
+            ...at,
+          }));
       }
       case "table": {
         const d = st.details[detailsKey(n.id, n.schema, n.table.name, n.catalog)];
@@ -514,6 +504,25 @@ export function DatabaseView() {
       await loadSchemas(n.id, n.catalog);
     } else if (n.kind === "schema") await loadTables(n.id, n.schema, n.catalog);
     else if (n.kind === "table") await loadDetails(n.id, n.schema, n.table.name, n.catalog);
+  };
+
+  const failed = (n: Node): boolean => {
+    if (n.kind === "source") {
+      const id = n.source.id ?? "";
+      return (listsTreeDatabases(n.source) ? st.databases[id] : st.schemas[id])?.status === "error";
+    }
+    return n.kind === "database" && st.schemas[schemasKey(n.id, n.catalog)]?.status === "error";
+  };
+  /** Connects a node whose last connection failed again, once at a time: a retry may be asking for a password. */
+  const retry = async (n: Node) => {
+    if (retrying.current.has(n.key)) return;
+    retrying.current.add(n.key);
+    useDatabase.setState((s) => ({ treeExpanded: new Set(s.treeExpanded).add(n.key) }));
+    try {
+      await load(n);
+    } finally {
+      retrying.current.delete(n.key);
+    }
   };
 
   const picker = (n: Node, lead: boolean) => {
@@ -802,7 +811,7 @@ export function DatabaseView() {
       case "group":
         return "db-folder";
       case "table":
-        return n.table.kind === "view" ? "db-view" : n.table.kind === "materializedView" ? "db-matview" : "db-table";
+        return tableIcon(n.table.kind);
       case "routine":
         return "db-routine";
       case "package":
@@ -923,6 +932,7 @@ export function DatabaseView() {
           }
           onActivate={(n) => {
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
+            else if (failed(n)) void retry(n);
             else if (isMongo(nodeTarget(n) ?? "")) return;
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
             else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
@@ -933,7 +943,7 @@ export function DatabaseView() {
               if (o) void openObjectDdl(o.id, o.schema, o.kind, o.name);
             }
           }}
-          activateExpandable={(n) => n.kind === "table" && !isMongo(n.id)}
+          activateExpandable={(n) => (n.kind === "table" && !isMongo(n.id)) || failed(n)}
           onContextMenu={(n, selection, e) => {
             const items = nodeMenu(n, shownNodes(selection));
             if (items.length) showContextMenu(e, items);
@@ -1015,7 +1025,7 @@ function DatabaseToolbar() {
       />
       <span className={styles.dbToolbarSep} />
       <IconButton {...button} icon="db-console" action="db.jumpToConsole" disabled={!target || !sql} />
-      <IconButton {...button} icon="db-table" action="db.editData" disabled={!table || !sql} />
+      <IconButton {...button} icon="db-table-outline" action="db.editData" disabled={!table || !sql} />
       {/* IDEA labels this one with text. */}
       <button
         type="button"

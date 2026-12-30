@@ -2121,7 +2121,10 @@ export async function goToRef(rev: string, repository?: string | null): Promise<
     await reload();
   }
   if (!valid()) return false;
-  if (!find() && logTab?.comparison) return false;
+  if (!find() && logTab?.comparison) {
+    useGitLog.setState({ seek: null });
+    return false;
+  }
   if (!find() && hasFilters(useGitLog.getState().filters)) {
     useGitLog.setState((s) => ({ ...filterPatch(s, emptyFilters()), seek: { repo, id } }));
     await reload();
@@ -2129,12 +2132,125 @@ export async function goToRef(rev: string, repository?: string | null): Promise<
   }
   if (!valid()) return false;
   if (!find() && !useGitLog.getState().error) {
-    useGitLog.setState({ filters: { ...emptyFilters(), branches: [id], ...(repo ? { repositories: [repo] } : {}) } });
+    useGitLog.setState((s) => ({
+      ...filterPatch(s, { ...emptyFilters(), branches: [id], ...(repo ? { repositories: [repo] } : {}) }),
+      seek: null,
+    }));
     await reload();
   }
-  if (!valid() || !find()) return false;
+  if (!valid()) return false;
+  if (!find()) {
+    useGitLog.setState({ seek: null });
+    return false;
+  }
   const hit = useGitLog.getState().commits.find((c) => c.id === id && (!commitRepo(c) || commitRepo(c) === repo));
-  if (!hit) return false;
+  if (!hit) {
+    useGitLog.setState({ seek: null });
+    return false;
+  }
   selectCommit(commitKey(hit), true);
+  return true;
+}
+
+/**
+ * Speed search beyond the loaded window: searches within the active log view's
+ * filters and seeks to the first matching commit without clearing those filters.
+ */
+export async function speedSearchLog(
+  query: string,
+  searchFields: string[],
+  id = useGitLog.getState().shownLog,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+  const s = logState(id);
+  const f = s.filters;
+  const o = id === useGitLog.getState().shownLog ? logOptions() : (parked.get(id)?.options ?? logOptions());
+  const tab = s.logTabs.find((t) => t.id === id);
+  const { repositories: roots, ownerRoots } = logRepositoryScope(s);
+  if (!roots.length) return false;
+  let generation = s.generation;
+  const valid = () => isCurrent() && logState(id).generation === generation && useGitLog.getState().shownLog === id;
+  const results = await Promise.allSettled(
+    roots.map(async (repo) => {
+      const branches: string[] = f.branchTargets?.length
+        ? [
+            ...new Set(
+              f.branchTargets
+                .filter((target) => !target.repo || target.repo === repo)
+                .map((target) => target.fullRef ?? target.ref),
+            ),
+          ]
+        : [...f.branches];
+      if (f.branches.length && !branches.length) return null;
+      const ownAuthors = f.authors.length
+        ? await (async () => {
+            const config = (key: string) => call(commands.vcsConfigGet(repo, key)).catch(() => null);
+            const [userEmail, userName] = await Promise.all([config("user.email"), config("user.name")]);
+            const user = userEmail || userName;
+            const identities = [
+              ...s.commits.filter((c) => commitRepo(c) === repo).map((c) => authorLabel(c.author, c.email)),
+              ...(await fetchLogUsers(repo)),
+            ];
+            return expandLogAuthors(
+              [
+                ...new Set([
+                  ...resolveAuthors(f.authors, user),
+                  ...(f.authors.includes(ME) && userName ? [userName] : []),
+                ]),
+              ],
+              identities,
+            );
+          })()
+        : [];
+      if (f.authors.length && !ownAuthors.length) return null;
+      const [hit] = await call(
+        commands.vcsLog(repo, {
+          skip: 0,
+          limit: 1,
+          summaryOnly: true,
+          speedSearch: query,
+          searchFields,
+          branch: null,
+          branches,
+          authors: ownAuthors,
+          authorsExact: true,
+          path: f.path,
+          paths: f.paths?.filter((path) => logPathRepository(path, ownerRoots) === repo),
+          follow: tab?.kind === "history",
+          author: null,
+          text: f.text.trim() || null,
+          textRegex: f.regex,
+          textMatchCase: f.matchCase,
+          range: null,
+          ranges: ((repo && f.repoRanges?.[repo]) || f.range)?.split(/\s+/).filter(Boolean) ?? [],
+          order: o.sort,
+          firstParent: o.firstParent,
+          noMerges: o.noMerges,
+          sinceMs: f.date?.after ?? null,
+          untilMs: f.date?.before ?? null,
+        }),
+      );
+      return hit ? { ...hit, repo } : null;
+    }),
+  );
+  if (!valid()) return false;
+  const hit = results.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : []))[0];
+  if (!hit) return false;
+  const repo = commitRepo(hit) ?? null;
+  const find = () => logState(id).commits.find((c) => c.id === hit.id && (!commitRepo(c) || commitRepo(c) === repo));
+  let found = find();
+  if (!found) {
+    setViewState(id, { seek: { repo, id: hit.id } });
+    const load = reloadLog({}, id);
+    generation = logState(id).generation;
+    await load;
+    if (!valid()) return false;
+    found = find();
+    if (!found) {
+      setViewState(id, { seek: null });
+      return false;
+    }
+  }
+  selectCommit(commitKey(found), true);
   return true;
 }

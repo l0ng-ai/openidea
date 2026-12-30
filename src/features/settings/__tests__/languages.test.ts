@@ -116,6 +116,9 @@ describe("languages settings", () => {
       hideOtherProjectInterpreters: false,
       showInterpreterPaths: true,
     });
+    expect(validateLanguages({}).python.useIpython).toBe(true);
+    expect(validateLanguages({ python: { useIpython: false } }).python.useIpython).toBe(false);
+    expect(validateLanguages({ python: { useIpython: "yes" } }).python.useIpython).toBe(true);
     const v = validateLanguages({
       python: {
         interpreters: [" /envs/a/bin/python ", "", "/envs/a/bin/python", 3],
@@ -402,6 +405,15 @@ describe("languages settings", () => {
           mainClass: " com.example.Main ",
           includeLibraries: [" servlet-api ", "servlet-api", ""],
         },
+        {
+          name: " app:jar ",
+          kind: "jar",
+          module: ".",
+          outputDirectory: " out/artifacts/app_jar ",
+          mainClass: " Main ",
+          includeLibraries: ["deps"],
+          extractLibraries: true,
+        },
       ],
     });
     expect(ps.compilerOutput).toBe("out/production");
@@ -439,6 +451,15 @@ describe("languages settings", () => {
         outputDirectory: "target/app-exploded",
         mainClass: "com.example.Main",
         includeLibraries: ["servlet-api"],
+      },
+      {
+        name: "app:jar",
+        kind: "jar",
+        module: ".",
+        outputDirectory: "out/artifacts/app_jar",
+        mainClass: "Main",
+        includeLibraries: ["deps"],
+        extractLibraries: true,
       },
     ]);
   });

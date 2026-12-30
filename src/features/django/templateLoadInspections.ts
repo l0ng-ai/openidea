@@ -26,6 +26,7 @@ import {
 } from "@/platform/inspections";
 import { onIdeEvent } from "@/platform/ipc";
 import { isSettings } from "./settings";
+import { templateText, templateTree } from "./templateSnapshot";
 import {
   DJANGO_BUNDLED_LIBRARIES,
   forgetTemplateLibraries,
@@ -111,9 +112,9 @@ export function unresolvedTemplateUses(
 
 /** Where and what to insert for `{% load <library> %}`: after `{% extends %}` or at the top. */
 export function loadInsertion(doc: Text, eol: string, library: string): { from: number; insert: string } {
-  const text = doc.toString();
+  const text = templateText(doc);
   const insert = `{% load ${library} %}${eol}`;
-  const { extendsTag } = parseTemplateUsage(text);
+  const { extendsTag } = parseTemplateUsage(text, templateTree(doc));
   if (extendsTag) {
     const line = doc.lineAt(extendsTag.to);
     const after = doc.sliceString(extendsTag.to, line.to);
@@ -177,7 +178,7 @@ export function templateLoadInspectionExtension(ctx: EditorDocContext): Extensio
       };
       let found: UnloadedUse[] = [];
       if ((enabled.tag || enabled.filter) && doc.length <= MAX_LENGTH) {
-        const usage = parseTemplateUsage(doc.toString());
+        const usage = parseTemplateUsage(templateText(doc), templateTree(doc));
         const hasUse = usage.events.some((event) => {
           if (event.kind === "load") return false;
           if (event.kind === "tag") return enabled.tag && !DJANGO_BUILTIN_TAGS.has(event.name);

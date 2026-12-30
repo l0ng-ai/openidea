@@ -45,6 +45,7 @@ import type {
   PluginViewBadge,
   ServiceTab,
   UiContribution,
+  UpdateProgress,
   View,
   ViewEvent,
   Viewport,
@@ -144,7 +145,7 @@ export interface PluginsBackend {
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   pickerAction(promptId: string, action: PickerAction): Promise<PickerPage | null>;
-  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
+  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, `[key]`, anything for OK, `null` when dismissed. */
   answerPrompt(promptId: string, answer: string[] | null): Promise<void>;
   /** This window's answer to a plugin's `commitRequested`. */
   answerCommand(requestId: string, answer: CommandAnswer): Promise<void>;
@@ -171,10 +172,20 @@ export interface PluginsBackend {
   commitChecks(selection: CommitSelection, checks: PluginCommitCheckRef[]): Promise<PluginCommitCheckResult[]>;
   /** Marketplace plugins: the index read again (`refresh`) or the last one read. */
   market(refresh: boolean): Promise<MarketPlugin[]>;
+  /** When the index was read (Unix ms). */
+  marketReadAt(): Promise<number | null>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
-  /** Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from. */
-  marketDownload(id: string, version?: string): Promise<string>;
+  /**
+   * Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from.
+   * Aborting `signal` stops the download, which then rejects as cancelled.
+   */
+  marketDownload(
+    id: string,
+    version: string | undefined,
+    onProgress: (p: UpdateProgress) => void,
+    signal: AbortSignal,
+  ): Promise<string>;
   /** What installing a marketplace plugin brings along, with these optional dependencies. */
   marketInstallSet(id: string, optional: string[]): Promise<InstallSet>;
   /** Downloads and checks the marketplace's update of the installed `id`, kept for the next start; null when none is offered. */
@@ -422,11 +433,23 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   commitChecks: (selection, checks) => call(commands.pluginCommitChecks(selection, checks, nextRequestId())),
   market: (refresh) => call(commands.pluginMarket(refresh)),
+  marketReadAt: () => commands.pluginMarketReadAt(),
   marketUrl: () => commands.pluginMarketUrl(),
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
   },
-  marketDownload: (id, version) => call(commands.pluginMarketDownload(id, version ?? null)),
+  marketDownload: async (id, version, onProgress, signal) => {
+    const request = nextRequestId();
+    const progress = new Channel<UpdateProgress>();
+    progress.onmessage = onProgress;
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginMarketDownload(id, version ?? null, request, progress));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   marketInstallSet: (id, optional) => call(commands.pluginMarketInstallSet(id, optional)),
   downloadUpdate: (id) => call(commands.pluginDownloadUpdate(id)),
   takeDownloadedUpdates: () => call(commands.pluginTakeDownloadedUpdates()),
@@ -926,6 +949,7 @@ export function createMemoryPluginsBackend(
     pickerAction: async () => null,
     answerPrompt: async () => {},
     market: async () => [],
+    marketReadAt: async () => null,
     marketUrl: async () => marketUrl,
     setMarketUrl: async (url) => {
       marketUrl = url;

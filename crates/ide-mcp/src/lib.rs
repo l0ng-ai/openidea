@@ -3,8 +3,8 @@
 //!
 //! - **Transport:** MCP Streamable HTTP (2025-06-18; 2025-03-26 and 2024-11-05
 //!   clients too) on `127.0.0.1:<random port>` (or another address of
-//!   [`ServerOptions`]), endpoint `/mcp`. Responses are
-//!   plain JSON (no SSE streams: `GET` is 405). Every request carries
+//!   [`ServerOptions`]), endpoint `/mcp`. A registry with dynamic tools offers
+//!   list-change notifications over a GET event stream. Every request carries
 //!   `Authorization: Bearer <token>` (random, per run); requests from another
 //!   `Origin` or `Host` are refused (DNS rebinding).
 //! - **Projects:** the `X-OpenIDEA-Project` header or the `?project=` query
@@ -96,6 +96,11 @@ pub const SWARM_TOKEN_ENV: &str = "OPENIDEA_SWARM_MCP_TOKEN";
 /// Where the tools come from (the IDE host). Calls block; the server runs
 /// them off its async threads.
 pub trait ToolRegistry: Send + Sync + 'static {
+    /// Subscribe to tool-list invalidations. Static registries need no event stream.
+    fn tool_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
+
     /// Roots of the projects open in a window of the IDE that the server serves.
     fn projects(&self) -> Vec<PathBuf>;
     /// The root of the project the IDE serves `path` from without a window (a background

@@ -6,18 +6,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { open } from "@/platform/dialog";
 import { useTx } from "@/platform/i18n";
-import {
-  call,
-  commands,
-  isCancelled,
-  onIdeEvent,
-  type IrohHostInfo,
-  type RemoteEntry,
-  type RemoteTarget,
-} from "@/platform/ipc";
+import { call, commands, isCancelled, type IrohHostInfo, type RemoteEntry, type RemoteTarget } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
-import { isRemoteWindow, localGlobalSettings, useRemoteProgress } from "@/platform/remote";
-import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
+import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
+import { sshLabel } from "@/platform/remoteSettings";
+import { useLocalSshConfigs } from "@/platform/sshSessions";
 import { isWebMode } from "@/platform/webBridge";
 import { Button, Dialog, Icon, Input, ProgressBar, Select, Spinner, type DialogButton } from "@/ui";
 import { openRemoteProject } from "@/workbench/projectWindow";
@@ -42,29 +35,6 @@ export function ConnectHost() {
 
 const SSH_SETTINGS_PAGE = "tools.sshConfigurations";
 const absolutePath = (path: string) => path.startsWith("/") || /^[A-Za-z]:\//.test(path);
-
-/**
- * This machine's SSH configurations: the connection is made from here. A remote project's
- * window has the remote host's settings, which don't list them.
- */
-function useLocalSshConfigs(): SshConfigValid[] {
-  const [configs, setConfigs] = useState<SshConfigValid[]>([]);
-  useEffect(() => {
-    let live = true;
-    const load = () =>
-      void localGlobalSettings().then(
-        (s) => live && setConfigs(validateRemote(s).ssh.configs),
-        () => {},
-      );
-    load();
-    const off = onIdeEvent("settingsChanged", load);
-    return () => {
-      live = false;
-      off();
-    };
-  }, []);
-  return configs;
-}
 
 function Frame({
   standalone,
