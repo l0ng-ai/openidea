@@ -19,7 +19,7 @@ import re
 import sys
 import tokenize
 
-from rope.base import evaluate, libutils, pyobjects
+from rope.base import evaluate, libutils, pynames, pyobjects
 from rope.base.change import ChangeContents
 from rope.base.exceptions import RopeError
 from rope.base.project import Project
@@ -34,6 +34,9 @@ IGNORED = [
 ]
 LINE_END = re.compile(r"\r\n|\n|\r")
 TRANSPARENT = {"staticmethod", "classmethod", "abstractmethod", "override", "final", "overload"}
+# decorators that write an `__init__` of their own, and bases that have none
+INIT_WRITERS = {"dataclass", "define", "frozen", "mutable", "attrs", "attributes", "s"}
+WITHOUT_INIT = {"object", "Generic", "Protocol", "ABC"}
 
 
 class Refused(Exception):
@@ -416,7 +419,21 @@ def check_kinds(rows, kinds, old_rows, bound, extras, kwextra):
         raise Skip(f"passes values that '{lost[0].lstrip('*')}' can't take after its kind changes")
 
 
-def emit_call(rows, kinds, implicit, bound, extras, kwextra):
+def lost_default(row, old_rows):
+    """The default a kept parameter had and no longer has: a call that relied on it must pass it."""
+    if row["originalIndex"] < 0 or row["defaultValue"].strip():
+        return ""
+    return old_rows[row["originalIndex"]].default.strip()
+
+
+def emit_call(rows, kinds, old_rows, implicit, bound, extras, kwextra, check_names):
+    """`check_names` raises Skip for a default that would mean something else in the call."""
+
+    def passed(defaults):
+        for text in defaults:
+            check_names(text)
+        return defaults
+
     items, in_order, skipped = [], True, 0
     # defaults of new parameters stand in for them while a later argument is still positional
     pending = []
@@ -424,6 +441,10 @@ def emit_call(rows, kinds, implicit, bound, extras, kwextra):
         base = r["name"].lstrip("*")
         fresh = r["originalIndex"] < 0
         arg = None if fresh else bound.get(r["originalIndex"])
+        if arg is None and k in ("posonly", "normal", "kwonly"):
+            default = lost_default(r, old_rows)
+            if default:
+                arg = Arg(passed([default])[0], None)
         if k in ("posonly", "normal"):
             if skipped < implicit:
                 skipped += 1
@@ -434,7 +455,7 @@ def emit_call(rows, kinds, implicit, bound, extras, kwextra):
                 else:
                     in_order, pending = False, []
             elif in_order and arg.keyword is None:
-                items += pending + [arg.value]
+                items += passed(pending) + [arg.value]
                 pending = []
             elif arg.keyword is not None and k != "posonly":
                 # passed by keyword before: it stays that way, and what follows can't be positional
@@ -447,7 +468,7 @@ def emit_call(rows, kinds, implicit, bound, extras, kwextra):
         elif k == "vararg":
             if extras and not in_order:
                 raise Skip("passes extra positional arguments after an omitted one")
-            items += (pending if extras else []) + [a.value for a in extras]
+            items += (passed(pending) if extras else []) + [a.value for a in extras]
             pending = []
         elif k == "kwonly":
             if arg is not None:
@@ -455,6 +476,249 @@ def emit_call(rows, kinds, implicit, bound, extras, kwextra):
         elif k == "kwarg":
             items += [keyword_item(a.keyword, a) for a in kwextra]
     return items
+
+
+# ---------------------------------------------------------------- names
+
+
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def bound_names(scope):
+    """The names bound in a module, class, function, lambda or comprehension itself, imports for the
+    type checker left out."""
+    out, outer = set(), set()
+    if isinstance(scope, COMPREHENSIONS):
+        todo = [g.target for g in scope.generators]
+    elif isinstance(scope, ast.Lambda):
+        todo = [scope.args]
+    else:
+        todo = [*scope.body, *([scope.args] if isinstance(scope, FUNCTIONS) else [])]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (*FUNCTIONS, ast.ClassDef)):
+            out.add(n.name)
+            continue
+        if isinstance(n, ast.Lambda):
+            continue
+        if isinstance(n, ast.If) and ast.unparse(n.test).split(".")[-1] == "TYPE_CHECKING":
+            todo += n.orelse
+            continue
+        if isinstance(n, COMPREHENSIONS):  # only `:=` reaches out of one
+            out |= {w.target.id for w in ast.walk(n) if isinstance(w, ast.NamedExpr)}
+            continue
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            out.add(n.id)
+        elif isinstance(n, ast.arg):
+            out.add(n.arg)
+        elif isinstance(n, ast.alias):
+            out.add(n.asname or n.name.split(".")[0])
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            outer |= set(n.names)
+        elif type(n).__name__ in ("ExceptHandler", "MatchAs", "MatchStar"):  # `match` needs Python 3.10
+            out.add(n.name)
+        elif type(n).__name__ == "MatchMapping":
+            out.add(n.rest)
+        todo += ast.iter_child_nodes(n)
+    return out - outer
+
+
+class Scopes:
+    """Which scope of a file a name belongs to, seen from one of its nodes."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self.parents = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+
+    def above(self, node):
+        while node is not self.tree:
+            child, node = node, self.parents[id(node)]
+            yield child, node
+
+    def owner(self, node, name):
+        """The class, function, lambda or comprehension `name` belongs to; None for the module."""
+        inside, skipped = False, None  # a class body is seen only by the statements right in it
+        for child, n in self.above(node):
+            if isinstance(n, ast.comprehension) and child is n.iter:
+                outer = self.parents[id(n)]
+                skipped = outer if n is outer.generators[0] else None  # evaluated outside
+            elif isinstance(n, COMPREHENSIONS) and n is not skipped or isinstance(n, ast.Lambda) and child is n.body:
+                if name in bound_names(n):
+                    return n
+                inside = True
+            elif isinstance(n, (*FUNCTIONS, ast.ClassDef)) and any(child is c for c in n.body):
+                if any(t.name == name for t in getattr(n, "type_params", [])):
+                    return n
+                if not (inside and isinstance(n, ast.ClassDef)) and name in bound_names(n):
+                    return n
+                inside = True
+        return None
+
+    def in_f_string(self, node):
+        return any(isinstance(n, ast.JoinedStr) for _, n in self.above(node))
+
+
+def free_names(text):
+    """The names an expression reads from around it."""
+    tree = ast.parse(f"({text}\n)", mode="eval")
+    scopes = Scopes(tree)
+    names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+    return sorted({n.id for n in names if scopes.owner(n, n.id) is None})
+
+
+def evaluated_anew(text):
+    """Whether an expression can give another object each time it is evaluated."""
+    fresh = (ast.List, ast.Dict, ast.Set, ast.Call, *COMPREHENSIONS)
+    return any(isinstance(n, fresh) for n in ast.walk(ast.parse(f"({text}\n)", mode="eval")))
+
+
+def imported(pyname):
+    """What a name stands for once its `from … import` chain is followed."""
+    for _ in range(20):
+        if not isinstance(pyname, pynames.ImportedName):
+            break
+        try:
+            pyname = pyname.imported_module.get_object()[pyname.imported_name]
+        except RopeError:  # not a module rope can read
+            break
+    return pyname
+
+
+def same_name(a, b):
+    if a is None or b is None:
+        return False
+    a, b = imported(a), imported(b)
+    if a is b:
+        return True
+    modules = [o for o in (a.get_object(), b.get_object()) if isinstance(o, (pyobjects.PyModule, pyobjects.PyPackage))]
+    if modules:
+        return modules[0] is modules[-1] and len(modules) == 2
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, pynames.ImportedModule):
+        return a.level == b.level == 0 and a.module_name is not None and a.module_name == b.module_name
+    if isinstance(a, pynames.ImportedName):
+        return a.imported_name == b.imported_name and same_name(a.imported_module, b.imported_module)
+    return False
+
+
+# ---------------------------------------------------------------- constructors
+
+
+def base_classes(pyclass):
+    """(name, class) of every base; the class is None when rope can't tell."""
+    out = []
+    for node in pyclass.get_ast().bases:
+        while isinstance(node, ast.Subscript):  # `Base[int]`
+            node = node.value
+        try:
+            found = evaluate.eval_node(pyclass.parent.get_scope(), node)
+            found = found and found.get_object()
+        except RopeError:  # imported from a file with a syntax error
+            found = None
+        out.append((ast.unparse(node).split(".")[-1], found if isinstance(found, pyobjects.PyClass) else None))
+    return out
+
+
+def resolution_order(pyclass, seen=()):
+    """The MRO as (name, class) entries, or None when there isn't one."""
+    if pyclass in seen:
+        return None
+    lists = []
+    bases = base_classes(pyclass)
+    for name, base in bases:
+        order = resolution_order(base, (*seen, pyclass)) if base is not None else [(name, None)]
+        if order is None:
+            return None
+        lists.append(order)
+    for i in reversed(range(len(bases))):  # Python drops `Generic[T]` next to a generic base
+        if bases[i][0] == "Generic" and any(bases[i] in other for j, other in enumerate(lists) if j != i):
+            del bases[i], lists[i]
+    lists.append(bases)
+    out = [(pyclass.get_name(), pyclass)]
+    while any(lists):
+        lists = [entries for entries in lists if entries]
+        head = next((e[0] for e in lists if not any(e[0] in other[1:] for other in lists)), None)
+        if head is None:
+            return None
+        out.append(head)
+        lists = [[e for e in entries if e != head] for entries in lists]
+    return out
+
+
+def constructor_of(project, name, pyclass):
+    """What a class adds to construction: "init", "new", "unknown" or None for nothing."""
+    ours = hasattr(pyclass, "get_ast") and getattr(pyclass.get_module().get_resource(), "project", None) is project
+    if name in WITHOUT_INIT and not ours:
+        return None
+    if pyclass is None:
+        return "unknown"
+    if not hasattr(pyclass, "get_ast"):
+        return "init"
+    defined = pyclass.get_scope().get_defined_names()
+    if "__init__" in defined:
+        return "init"
+    for d in pyclass.get_ast().decorator_list:
+        call = d if isinstance(d, ast.Call) else None
+        given = {k.arg: getattr(k.value, "value", None) for k in call.keywords} if call else {}
+        if ast.unparse(call.func if call else d).split(".")[-1] in INIT_WRITERS and given.get("init") is not False:
+            return "init"
+    return "new" if "__new__" in defined else None
+
+
+def heirs(project, owner):
+    """The classes constructed through the `__init__` of `owner`, a class they derive from:
+    ([(name, pyname)], [(path, line, name)] of those whose constructor can't be told)."""
+    classes = []  # (resource, class node, names of its bases)
+    for resource in project.get_python_files():
+        text = resource.read()
+        if "class " not in text:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        nodes = list(ast.walk(tree))
+        aliases = {
+            a.asname: a.name.split(".")[-1]
+            for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names if a.asname
+        }
+        for node in nodes:
+            if isinstance(node, ast.ClassDef) and node.bases:
+                words = {getattr(n, "attr", getattr(n, "id", None)) for b in node.bases for n in ast.walk(b)}
+                classes.append((resource, node, words | {aliases.get(w) for w in words}))
+    names, related = {owner.get_name()}, []
+    while True:
+        more = [c for c in classes if c[2] & names]
+        if not more:
+            break
+        classes = [c for c in classes if not c[2] & names]
+        related += more
+        names |= {node.name for _, node, _ in more}
+    found, unsure = [], []
+    for resource, node, _ in related:
+        scope = project.get_pymodule(resource).get_scope().get_inner_scope_for_line(node.lineno)
+        pyclass = scope.pyobject
+        if not isinstance(pyclass, pyobjects.PyClass) or pyclass.get_ast().lineno != node.lineno:
+            continue
+        order = resolution_order(pyclass)
+        if order is not None and not any(c is owner for _, c in order):
+            continue
+        parts = []
+        for name, c in order or []:
+            if c is owner:
+                break
+            parts.append(constructor_of(project, name, c))
+            if parts[-1] == "init":
+                break
+        pyname = pyclass.parent.get_scope()[node.name]
+        # a name defined twice in its scope stands for the last definition
+        if order is None or "unknown" in parts or "new" in parts or pyname.get_object() is not pyclass:
+            unsure.append((resource.real_path, node.lineno, node.name))
+        elif "init" not in parts:
+            found.append((node.name, pyname))
+    return found, unsure
 
 
 # ---------------------------------------------------------------- project
@@ -507,7 +771,7 @@ def passes_class(func):
     return isinstance(value, ast.Attribute) and value.attr == "__class__"
 
 
-def read_sites(project, req, names, ctor):
+def read_sites(project, req, names, ctors):
     """The references a type-aware server reported, read before anything is renamed. Only those
     naming the function (or its class, or an import alias of either) count. Calls are kept by their
     position among the file's calls, which renames don't move."""
@@ -537,8 +801,8 @@ def read_sites(project, req, names, ctor):
             if target not in names:
                 continue
             if end in by_end:
-                calls.setdefault(path, {})[by_end[end]] = target == ctor
-            elif end in uses and target != ctor:
+                calls.setdefault(path, {})[by_end[end]] = target in ctors
+            elif end in uses and target not in ctors:
                 values.append((path, src.line_of(begin)))
     return calls, values
 
@@ -710,8 +974,13 @@ def change(req):
                 warnings.append(f"'{name}' is already used in the body of '{old_name}': the renamed parameter '{d.rows[i].base()}' will share it.")
 
         ctor = cs.others[0] if cs.others else None
-        names = {old_name, ctor} - {None}
-        site_calls, site_values = read_sites(project, req, names, ctor)
+        ctors = {ctor} - {None}
+        if ctor:
+            found, unsure = heirs(project, cs.pyname.get_object().parent)
+            ctors |= {name for name, _ in found}
+            for file, line, name in unsure:
+                warnings.append(f"{rel(req, file)}:{line}: the constructor of '{name}' can't be determined; its calls were not updated.")
+        site_calls, site_values = read_sites(project, req, {old_name} | ctors, ctors)
         # the function and, for a method, the overrides that take the same parameters
         targets = [(path, def_line)]
         if hierarchy and renamed and cs.is_method():
@@ -759,7 +1028,7 @@ def change(req):
         try:
             r = to_resource(project, path)
             src = Src(r.read())
-            defs, _ = defs_by_name_offset(src)
+            defs, target_tree = defs_by_name_offset(src)
             target = next(v for v in defs.values() if v[0].node.lineno == def_line)[0]
             cs = ChangeSignature(project, r, target.name_offset)
             edits = {}  # path -> [(start, end, text)]
@@ -772,13 +1041,18 @@ def change(req):
             )
             finders = [(finder, False)]
             if cs.others:
-                finders.append((occurrences.create_finder(project, cs.others[0], cs.others[1], only_calls=True), True))
+                for name, pyname in [cs.others, *heirs(project, cs.pyname.get_object().parent)[0]]:
+                    finders.append((occurrences.create_finder(project, name, pyname, only_calls=True), True))
+            def_module = project.get_pymodule(r).get_scope()
+            def_scopes = Scopes(target_tree)
             implicit_default = 0 if kind in ("function", "static") else 1
             same_shape = shape(target)
+            # read before the renames: they would touch the names in a default as well
+            lost = {r["originalIndex"]: lost_default(r, d.rows) for r in rows if lost_default(r, d.rows)}
             # appending parameters leaves a call through a stored reference valid; anything else may not
             reshaped = [(r["originalIndex"], k) for r, k in zip(rows, kinds)][: len(target.rows)] != [
                 (r.index, r.kind) for r in target.rows
-            ]
+            ] or bool(lost)
 
             def used_as_value(file, line):
                 if reshaped:
@@ -786,11 +1060,24 @@ def change(req):
                     if message not in warnings:
                         warnings.append(message)
 
+            shapes = {}  # path -> {line of a def: its parameters}
+
+            def other_override(pyname):
+                """Whether a call reaches an override that keeps its own parameter list."""
+                func = pyname and pyname.get_object()
+                if not isinstance(func, pyobjects.PyFunction) or func is cs.pyname.get_object():
+                    return False
+                file = func.get_module().get_resource()
+                if file.real_path not in shapes:
+                    found, _ = defs_by_name_offset(Src(file.read()))
+                    shapes[file.real_path] = {v[0].node.lineno: shape(v[0]) for v in found.values()}
+                return shapes[file.real_path].get(func.get_ast().lineno, same_shape) != same_shape
+
             for file, line in site_values:
                 used_as_value(file, line)
             for resource in project.get_python_files():
                 text = resource.read()
-                words = (cs.name, ctor or cs.name, old_name)
+                words = {cs.name, old_name} | ctors
                 if not any(w in text for w in words) and resource.real_path not in site_calls:
                     continue
                 s = Src(text)
@@ -817,6 +1104,10 @@ def change(req):
                             if not own and shape(od) != same_shape:
                                 warnings.append(f"{rel(req, resource.real_path)}:{od.node.lineno}: the override has a different parameter list and was not updated.")
                                 continue
+                            for i, default in lost.items():
+                                own_default = od.rows[i].default.strip()
+                                if own_default not in ("", default, target.rows[i].default.strip()):
+                                    warnings.append(f"{rel(req, resource.real_path)}:{od.node.lineno}: the override had its own default for '{od.rows[i].name}' ({own_default}); check the calls that relied on it.")
                             es, ee, et = definition_edit(od, rows if own else override_rows(rows, target, od))
                             if et != s.text[es:ee]:
                                 definitions.append((es, ee, et))
@@ -824,7 +1115,9 @@ def change(req):
                             node = calls.get(end)
                             if node is None:
                                 continue
-                            primary, _ = occ.get_primary_and_pyname()
+                            primary, callee = occ.get_primary_and_pyname()
+                            if not is_ctor and other_override(callee):
+                                continue
                             is_class = primary is not None and isinstance(primary.get_object(), pyobjects.PyClass)
                             found_calls.setdefault(end, (node, is_ctor, is_class))
                         elif not is_ctor and end in uses:
@@ -848,6 +1141,38 @@ def change(req):
                 def render(lo, hi):
                     return splice(s.text, lo, hi, edits.get(resource.real_path, []))
 
+                scopes = Scopes(tree)
+                own_file = resource.real_path == path
+
+                def check_names(node, text):
+                    if scopes.in_f_string(node) and re.search(r"['\"\\\n]", text):
+                        raise Skip(f"is inside an f-string that can't hold {text}")
+                    for name in free_names(text):
+                        here, there = scopes.owner(node, name), def_scopes.owner(target.node, name)
+                        if own_file:
+                            same = (here and here.lineno, here and here.col_offset) == (there and there.lineno, there and there.col_offset)
+                        else:
+                            same = here is there is None and visible(name)
+                        if not same:
+                            raise Skip(f"needs '{name}' from where '{new_name}' is defined")
+                    if text in lost.values() and evaluated_anew(text):
+                        message = f"The removed default {text} was evaluated once; the calls that relied on it now evaluate it each time."
+                        if message not in warnings:
+                            warnings.append(message)
+
+                def visible(name):
+                    """Whether a name of the definition's module is the same in this file."""
+                    if re.fullmatch(r"__\w+__", name):  # `__name__` is each module's own
+                        return False
+                    module = project.get_pymodule(resource).get_scope()
+                    if name not in bound_names(tree) and name not in module.builtin_names:
+                        if not any(isinstance(n, ast.ImportFrom) and n.names[0].name == "*" for n in tree.body):
+                            return False
+                    try:
+                        return same_name(module.lookup(name), def_module.lookup(name))
+                    except RopeError:
+                        return False
+
                 def rewrite(node, is_ctor, receiver_is_class):
                     where = f"{rel(req, resource.real_path)}:{node.lineno}"
                     try:
@@ -858,7 +1183,10 @@ def change(req):
                         parts = call_parts(s, node)
                         bound, extras, kwextra, old_items = read_call(node, s, parts, render, implicit, target)
                         check_kinds(rows, kinds, target.rows, bound, extras, kwextra)
-                        items = emit_call(rows, kinds, implicit, bound, extras, kwextra)
+                        items = emit_call(
+                            rows, kinds, d.rows, implicit, bound, extras, kwextra,
+                            lambda text: check_names(node, text),
+                        )
                         if items == old_items:
                             return
                         lo, hi, positional, keywords = parts
