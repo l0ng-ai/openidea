@@ -44,6 +44,24 @@ fn the_export_replaces_providers_completion_and_carries_the_flag() {
     assert_eq!(labels, ["findByTitleAndTitle", "findByTitleAndAuthor"]);
 }
 
+/// Cut short, the text would replace the word with only part of what the plugin sent.
+#[test]
+fn an_item_whose_text_is_over_the_limit_is_left_out_not_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = plugins(tmp.path());
+    // The items are the typed word followed by `Title` and `Author`: 65,536 and 65,537 bytes.
+    let typed = "a".repeat((64 << 10) - "Title".len());
+    let doc = ProviderDocument {
+        path: tmp.path().join("a.txt"),
+        language: "text".into(),
+        version: 1,
+        text: format!("x.{typed}"),
+    };
+    let items = p.provide_completion(&doc, Pos::new(0, 2 + typed.len() as u32), None);
+    let texts: Vec<_> = items.iter().map(|(_, i)| (i.insert_text.len(), i.insert_text.ends_with("Title"))).collect();
+    assert_eq!(texts, [(64 << 10, true)]);
+}
+
 /// A language server for plain text that counts its completion requests.
 #[derive(Default)]
 struct Server {
