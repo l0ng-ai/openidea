@@ -10322,5 +10322,7 @@
   "Sort Data Source Folders and Data Sources": "Sort Data Source Folders and Data Sources",
   "Show All Databases and Schemas": "Show All Databases and Schemas",
   "Show Single-Object Database Levels": "Show Single-Object Database Levels",
-  "Show Empty Database Groups": "Show Empty Database Groups"
+  "Show Empty Database Groups": "Show Empty Database Groups",
+  "Resize input": "Resize input",
+  "Drag to resize; double-click to reset": "Drag to resize; double-click to reset"
 }

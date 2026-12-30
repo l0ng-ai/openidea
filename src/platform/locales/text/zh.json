@@ -17042,5 +17042,7 @@
   "Sort Data Source Folders and Data Sources": "对数据源文件夹和数据源排序",
   "Show All Databases and Schemas": "显示所有数据库和架构",
   "Show Single-Object Database Levels": "显示只有一个对象的数据库层级",
-  "Show Empty Database Groups": "显示空的数据库分组"
+  "Show Empty Database Groups": "显示空的数据库分组",
+  "Resize input": "调整输入框高度",
+  "Drag to resize; double-click to reset": "拖动调整高度，双击恢复默认"
 }
