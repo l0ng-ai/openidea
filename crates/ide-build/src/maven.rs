@@ -1069,7 +1069,8 @@ pub fn maven_version(command: &str) -> Option<MavenVersion> {
         let props = path.parent()?.join(".mvn").join("wrapper").join("maven-wrapper.properties");
         let text = std::fs::read_to_string(props).ok()?;
         let url = text.lines().find_map(|l| l.trim().strip_prefix("distributionUrl"))?;
-        let version = url.split("apache-maven-").nth(1)?.split("-bin").next()?;
+        let archive = url.split(['?', '#']).next()?.rsplit('/').next()?;
+        let (_, version) = archive.split_once("apache-maven-")?;
         return parse_maven_version(version);
     }
     let launcher = if path.components().count() > 1 {
@@ -5873,6 +5874,31 @@ mod tests {
                 format!("org.apache.maven.plugins:maven-help-plugin:{version}:effective-pom")
             );
         }
+    }
+
+    #[test]
+    fn wrapper_version_comes_from_the_archive_name_on_a_mirror() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wrapper = tmp.path().join(".mvn/wrapper");
+        std::fs::create_dir_all(&wrapper).unwrap();
+        let command = tmp.path().join("mvnw");
+        let command = command.to_string_lossy();
+        for mirror in ["apache-maven-releases", "apache-maven-3.9.9"] {
+            std::fs::write(
+                wrapper.join("maven-wrapper.properties"),
+                format!(
+                    "distributionUrl=https://mirror.example/{mirror}/apache-maven-3.9.9-bin.zip?cache=apache-maven-1.0\n"
+                ),
+            )
+            .unwrap();
+            assert_eq!(maven_version(&command), Some((3, 9, 9)));
+        }
+        std::fs::write(
+            wrapper.join("maven-wrapper.properties"),
+            "distributionUrl=https://mirror.example/apache-maven-3.9.9/custom.zip\n",
+        )
+        .unwrap();
+        assert_eq!(maven_version(&command), None);
     }
 
     #[test]
