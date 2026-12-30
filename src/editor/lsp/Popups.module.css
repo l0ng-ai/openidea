@@ -792,6 +792,26 @@
   color: var(--fg-muted);
 }
 
+.previewErrors {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 8px;
+}
+.previewErrors .previewRow {
+  height: auto;
+  min-height: var(--h-row);
+  align-items: baseline;
+  padding-block: var(--space-1);
+}
+.previewErrors .previewLocation {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.previewErrors .previewCode {
+  color: var(--danger);
+}
+
 .previewWarning {
   flex: none;
   display: flex;

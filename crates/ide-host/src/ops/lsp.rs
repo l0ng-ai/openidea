@@ -3151,6 +3151,22 @@ pub async fn lsp_rename(
     result
 }
 
+/// Checks whether a TypeScript rename would introduce errors, without changing any document.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_check(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    edit: WorkspaceEdit,
+) -> IdeResult<RenameCheck> {
+    let cancel = host.begin_request(request);
+    let project = host.project(window)?;
+    let result = project.lsp.rename_check(doc, &edit, &cancel).await;
+    host.end_request(request);
+    result
+}
+
 async fn indexed_code_identifier(
     host: &Host,
     window: &str,
@@ -5270,6 +5286,7 @@ ide_command::domain!(
     lsp_rename_policy,
     lsp_references,
     lsp_rename,
+    lsp_rename_check,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,
     lsp_resolve_library_source,

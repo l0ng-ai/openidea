@@ -60,6 +60,7 @@ mod text;
 mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
+mod ts_rename_check;
 mod tsserver_bridge;
 pub mod types;
 mod unity;

@@ -2,7 +2,7 @@
 
 use ide_core::event::ServerStatus;
 use ide_core::settings::ExternalFormatter;
-use ide_core::{Diagnostic, Location, Range, ServerId, SymbolKind, TextEdit, WorkspaceEdit};
+use ide_core::{Diagnostic, IpcPath, Location, Range, ServerId, SymbolKind, TextEdit, WorkspaceEdit};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -528,6 +528,24 @@ pub struct Renamed {
     pub preview: bool,
     pub edit: WorkspaceEdit,
     pub incomplete: Option<ReferencesIncomplete>,
+}
+
+/// TypeScript errors a rename would introduce, checked in tsserver's memory.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCheck {
+    /// Errors the project does not have before the rename.
+    pub errors: Vec<RenameCheckError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCheckError {
+    pub path: IpcPath,
+    /// 0-based line.
+    pub line: u32,
+    pub message: String,
+    pub code: Option<String>,
 }
 
 /// IDEA's class-hierarchy refactorings.

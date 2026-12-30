@@ -197,6 +197,14 @@ export type LspPopup =
       occurrences?: PreviewOccurrence[];
       /** The editor theme for a symbol rename and its occurrence snippets. */
       renameThemeClasses?: string;
+      /** A TypeScript rename check is running; the confirm button waits for it. */
+      renameCheckPending?: boolean;
+      /** New TypeScript errors the rename would introduce. */
+      renameErrors?: RenameCheckErrorPreview[];
+      /** The TypeScript rename check failed or timed out; the rename can still be applied. */
+      renameCheckFailed?: boolean;
+      /** Called when the preview is dismissed without confirming. */
+      onClose?: () => void;
     };
 
 export interface PreviewOccurrence {
@@ -205,6 +213,14 @@ export interface PreviewOccurrence {
   text: string;
   from: number;
   to: number;
+}
+
+export interface RenameCheckErrorPreview {
+  path: string;
+  /** 0-based line. */
+  line: number;
+  message: string;
+  code?: string | null;
 }
 
 interface PopupState {
@@ -222,7 +238,7 @@ export function focusPopup() {
 }
 
 function disposed(popup: LspPopup | null) {
-  if (popup?.kind === "list" || popup?.kind === "importsOnPaste") popup.onClose?.();
+  if (popup?.kind === "list" || popup?.kind === "importsOnPaste" || popup?.kind === "preview") popup.onClose?.();
 }
 
 export function openPopup(popup: LspPopup) {

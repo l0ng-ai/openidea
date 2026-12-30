@@ -30,7 +30,14 @@ import { structure } from "@/editor/structure";
 import { docOf, incompleteNote, isUnavailable, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
-import { openPopup, type PreviewOccurrence } from "./popupStore";
+import {
+  openPopup,
+  updatePopup,
+  useLspPopup,
+  type LspPopup,
+  type PreviewOccurrence,
+  type RenameCheckErrorPreview,
+} from "./popupStore";
 import { needsPreview, summarizeWorkspaceEdit, withoutFiles } from "./workspaceEdit";
 import { endInplaceRename, inplaceSession, startInplaceRename, type Span } from "./inplaceRename";
 import { shortcutLabel } from "@/platform/keymap";
@@ -46,6 +53,7 @@ import { tx } from "@/platform/i18n";
 import { synchronizeDocumentIndexes } from "@/workbench/contributions";
 import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
 import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
+import { TYPESCRIPT_LANGUAGES } from "./typescriptCommands";
 
 async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
   try {
@@ -441,13 +449,16 @@ async function presentRename(
     await applyEdit(view, edit);
     return;
   }
-  openPopup({
+  const context = docOf(view);
+  const typescript = !!context && TYPESCRIPT_LANGUAGES.includes(context.language);
+  const opened: RenamePreviewPopup = {
     kind: "preview",
     title: tx`Rename '${oldName}' to '${newName}'`,
     summary,
     renameThemeClasses: view.themeClasses,
     ...(note ? { warnings: [note] } : {}),
     confirmLabel: note ? "Rename Anyway" : "Do Refactor",
+    ...(typescript ? { renameCheckPending: true } : {}),
     ...(mentions.length
       ? {
           textMatches: mentions.map((m) => ({
@@ -474,7 +485,61 @@ async function presentRename(
         );
       void applyEdit(view, chosen);
     },
-  });
+  };
+  openPopup(opened);
+  if (context && typescript) checkRenameErrors(context, edit, opened);
+}
+
+type RenamePreviewPopup = Extract<LspPopup, { kind: "preview" }>;
+
+/** Longest the preview waits for the TypeScript rename check. */
+const RENAME_CHECK_TIMEOUT_MS = 3000;
+
+/**
+ * Checks whether a TypeScript rename would add errors, in tsserver's memory,
+ * while the preview is open. The confirm button waits for the result, at most
+ * three seconds; a failed or timed-out check still allows applying the rename.
+ */
+function checkRenameErrors(doc: EditorDocContext, edit: WorkspaceEdit, opened: RenamePreviewPopup) {
+  const request = nextRequestId();
+  let cancelled = false;
+  let settled = false;
+  const settle = (errors: RenameCheckErrorPreview[] | null) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (cancelled || useLspPopup.getState().popup !== opened) return;
+    updatePopup(
+      "preview",
+      errors === null
+        ? { renameCheckPending: false, renameCheckFailed: true }
+        : errors.length
+          ? {
+              renameCheckPending: false,
+              renameCheckFailed: false,
+              renameErrors: errors,
+              confirmLabel: "Rename Anyway",
+            }
+          : { renameCheckPending: false, renameCheckFailed: false, renameErrors: [] },
+    );
+  };
+  opened.onClose = () => {
+    if (settled) return;
+    cancelled = true;
+    settled = true;
+    clearTimeout(timer);
+    void commands.cancelRequest(request).catch(() => {});
+  };
+  const timer = setTimeout(() => {
+    settle(null);
+    void commands.cancelRequest(request).catch(() => {});
+  }, RENAME_CHECK_TIMEOUT_MS);
+  void lspRequest(
+    () => commands.lspRenameCheck(request, doc.doc, edit),
+    () => !cancelled && !settled,
+  )
+    .then((check) => settle(check.errors))
+    .catch(() => settle(null));
 }
 
 /** `edit` without the replacements at `dropped`; its preconditions stay. */

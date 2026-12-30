@@ -1006,7 +1006,9 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           label: popup.confirmLabel,
           role: "default",
           autoFocus: true,
+          disabled: popup.renameCheckPending,
           onClick: () => {
+            if (popup.renameCheckPending) return;
             closePopup();
             popup.onConfirm(excluded, excludedFiles);
           },
@@ -1021,6 +1023,39 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           <span>{w}</span>
         </div>
       ))}
+      {popup.renameCheckPending && (
+        <div className={styles.previewWarning} role="status">
+          <Spinner size={12} />
+          <span>
+            <T>Checking for TypeScript errors…</T>
+          </span>
+        </div>
+      )}
+      {popup.renameCheckFailed && (
+        <div className={styles.previewWarning} role="note">
+          <Icon name="warning" size={14} />
+          <span>
+            <T>Couldn't check for TypeScript errors; the rename can still be applied</T>
+          </span>
+        </div>
+      )}
+      {!!popup.renameErrors?.length && (
+        <>
+          <div className={styles.previewSummary}>
+            <T>This rename would add TypeScript errors</T>
+          </div>
+          <ul className={styles.previewErrors} aria-label={tx("TypeScript errors")}>
+            {popup.renameErrors.map((e) => (
+              <li key={`${e.path}:${e.line}:${e.message}`} className={styles.previewRow}>
+                <span className={styles.previewLocation} title={relativePath(root, e.path)}>
+                  {basename(e.path)}:{e.line + 1}
+                </span>
+                <span className={styles.previewCode}>{e.message}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <div className={styles.previewSummary}>{describeSummary(summary)}</div>
       {popup.occurrences ? (
         <ul
