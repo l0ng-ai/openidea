@@ -1464,7 +1464,7 @@ impl Host {
         mark("git");
         tracing::info!("opened {} in window {window} in {} ms {laps:?}", root.display(), started.elapsed().as_millis());
 
-        let (db, http_history, agents) = self.project_services(&root, &project_key, &settings, &sink);
+        let (db, http_history, agents) = self.project_services(&root, &project_key, &settings, &sink, trusted.clone());
         documents.add_observer(Arc::new(ReviewObserver(Arc::downgrade(&agents))));
         let review_docs = Arc::downgrade(&documents);
         agents.set_review_documents(move |full| {
@@ -1703,6 +1703,7 @@ impl Host {
         project_key: &str,
         settings: &Arc<SettingsStore>,
         sink: &SharedSink,
+        trusted: Arc<AtomicBool>,
     ) -> (Arc<ide_db::DbManager>, Arc<ide_http::History>, Arc<ide_agent::AgentManager>) {
         let jdbc_jdks = {
             let (root, settings, data_dir) = (root.to_path_buf(), settings.clone(), self.data_dir.clone());
@@ -1716,6 +1717,7 @@ impl Host {
                 self.ssh.clone(),
             )
             .with_global_sources(self.data_dir.clone())
+            .with_project_trust(trusted)
             .with_jdbc_jdks(jdbc_jdks)
             .with_local_external_tunnels(self.local_database_tunnels),
         );
@@ -2049,7 +2051,8 @@ impl Host {
             }
         };
         let project_key = project_key(&dir);
-        let (db, http_history, agents) = self.project_services(&dir, &project_key, &settings, &sink);
+        let trusted = Arc::new(AtomicBool::new(false));
+        let (db, http_history, agents) = self.project_services(&dir, &project_key, &settings, &sink, trusted.clone());
         let notebooks = crate::notebook::NotebookService::new(
             self.local_data_dir.join("notebook-runtime").join(uuid::Uuid::new_v4().to_string()),
             sink.clone(),
@@ -2058,7 +2061,6 @@ impl Host {
             crate::plugins::diagnostics::Diagnostics::new(sink.clone(), self.runtime.clone(), &documents, &dir);
         documents.add_observer(plugin_diagnostics.clone());
         let closed = CancellationToken::new();
-        let trusted = Arc::new(AtomicBool::new(false));
         let project = Arc::new(Project {
             plugin_diagnostics,
             unity_editor: UnityEditor::new(dir.clone(), sink.clone(), trusted.clone(), closed.clone()),

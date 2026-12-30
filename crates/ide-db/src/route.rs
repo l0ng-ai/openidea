@@ -25,7 +25,7 @@ impl Route {
         }
     }
 
-    fn is_closed(&self) -> bool {
+    pub(super) fn is_closed(&self) -> bool {
         match self {
             Self::Ssh(t) => t.is_closed(),
             Self::External(t) => t.is_closed(),
@@ -33,7 +33,7 @@ impl Route {
     }
 }
 
-type RouteSlot = Arc<OnceCell<Route>>;
+pub(super) type RouteSlot = Arc<OnceCell<Route>>;
 // The file watcher may observe a source edit after a new caller already read it.
 pub(super) struct CachedRoute {
     host: String,
@@ -57,6 +57,7 @@ pub(super) struct Connection {
     pub(super) pool: Arc<Pool>,
     pub(super) console_transactions: Arc<crate::manual_session::ConsoleTransactions>,
     route: Option<RouteSlot>,
+    pub(super) pgpass: Option<Arc<pgpass::PgLogin>>,
 }
 
 impl Connection {
@@ -88,6 +89,7 @@ impl DbManager {
         source: &DataSource,
         ssh_secret: Option<String>,
         purpose: RouteUse,
+        login: Option<&pgpass::PgLogin>,
     ) -> IdeResult<(DataSource, Option<RouteSlot>)> {
         let external = source.external_tunnel.as_ref();
         let ssh = source.ssh.as_ref().filter(|ssh| ssh.enabled && tunneled(source.driver));
@@ -108,7 +110,8 @@ impl DbManager {
                 }
             }
         }
-        let slot = if purpose == RouteUse::Connect {
+        // Shared profiles can change hosts without changing the source or its config id.
+        let slot = if purpose == RouteUse::Connect && login.is_none() {
             let mut routes = self.routes.lock();
             if let Some(slot) = routes.get(&source.id).filter(|r| r.matches(source)).and_then(|r| r.slot.upgrade())
                 && !slot.get().is_some_and(Route::is_closed)
@@ -138,7 +141,10 @@ impl DbManager {
                 ExternalTunnel::open(config, tunnel_target(source)).await.map(Route::External)
             } else {
                 let ssh = ssh.expect("enabled SSH transport");
-                let session = self.ssh_session(source, ssh, ssh_secret).await?;
+                let session = self.ssh_session(source, ssh, ssh_secret, login).await?;
+                if let Some(login) = login {
+                    login.check().await?;
+                }
                 let (host, port) = tunnel_target(source);
                 Tunnel::open(session, host, port).await.map(Route::Ssh)
             }
@@ -207,26 +213,37 @@ impl DbManager {
                 pools.remove(id);
             }
         }
+        if let Ok(connection) = &result
+            && let Some(login) = &connection.pgpass
+        {
+            login.check().await?;
+            let source = self.source(id)?;
+            if !login.matches(&self.pg_login(&source).await?) {
+                return Err(IdeError::invalid("Review the edited PostgreSQL data source"));
+            }
+        }
         result
     }
 
     async fn open_connection(&self, id: &str) -> IdeResult<Connection> {
         let (source_id, database) = split_target(id);
         let mut source = self.source(source_id)?;
+        let mut pgpass = self.authorized_pgpass(&source, database).await?;
         let password = self.password(&source).await;
         // The approval belongs to the configured source, including its login database.
         // Sibling database selection changes only the driver's target after routing.
-        let (mut target, route) = self.endpoint(&source, None, RouteUse::Connect).await?;
+        let (mut target, route) = self.endpoint(&source, None, RouteUse::Connect, pgpass.as_deref()).await?;
+        pgpass::PgLogin::bind_route(&mut pgpass, &route);
         target.select_database(database);
         source.select_database(database);
         self.restore_sso(&source).await;
-        let result = self.open_pool(&target, password.as_deref(), false).await;
+        let result = self.open_pool(&target, password.as_deref(), false, pgpass.clone()).await;
         self.keep_sso(&source).await;
         let pool = Arc::new(result.map_err(|e| self.connection_error(e, &source))?);
         if let Some(secs) = source.options.keep_alive_secs.filter(|s| *s > 0) {
             keep_alive(&pool, Duration::from_secs(secs.into()));
         }
-        Ok(Connection { pool, route, console_transactions: Default::default() })
+        Ok(Connection { pool, route, pgpass, console_transactions: Default::default() })
     }
 
     async fn close_target(&self, id: &str, slot: Arc<ConnectionSlot>) {
