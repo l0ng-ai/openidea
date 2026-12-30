@@ -198,7 +198,8 @@ impl MavenProject {
         (!file.is_empty() && !file.eq_ignore_ascii_case("pom.xml")).then_some(["-f", file])
     }
 
-    pub(crate) fn reactor_cache_key(&self) -> String {
+    /// What names the reactor of this top project in the IDE's build state.
+    pub fn reactor_cache_key(&self) -> String {
         match self.pom_args() {
             Some(_) => format!("_alternate-pom-{}", blake3::hash(self.pom.as_bytes())),
             None => self.dir.clone(),
