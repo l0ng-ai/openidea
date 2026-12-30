@@ -1,4 +1,5 @@
 /** Local change operations: commit, rollback, add, stash. */
+import { Channel } from "@tauri-apps/api/core";
 import { Fragment, useEffect, useId, useState } from "react";
 import type { CommitOptions, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument, onEditorEvent } from "@/editor/api";
@@ -189,8 +190,10 @@ export async function commitWithRequest(root: string | null, message: string, op
   if (activeCommit?.cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
   const request = nextRequestId();
   if (activeCommit) activeCommit.request = request;
+  // What the hooks printed, unless the commit fails: the error has it then.
+  const output = new Channel<string>((text) => logConsole("out", text));
   try {
-    return await call(commands.vcsCommit(root, message.trim(), options, request));
+    return await call(commands.vcsCommit(root, message.trim(), options, request, output));
   } finally {
     if (activeCommit?.request === request) activeCommit.request = null;
   }
