@@ -1289,7 +1289,13 @@ impl State {
             }
             let mut prior = self.files.get(&path).map(|f| Some(f.text.clone()));
             if prior.is_none() {
-                prior = self.removed.text(&path).map(|text| Some(text.to_owned()));
+                // Undo remembers a deleted new file as empty for Cmd+Z. During a turn,
+                // let the last seen text or the checkpoint distinguish empty from absent.
+                prior = self
+                    .removed
+                    .text(&path)
+                    .filter(|text| !text.is_empty() || self.turns.is_empty())
+                    .map(|text| Some(text.to_owned()));
             }
             if prior.is_none() {
                 prior = self.turns.values().find_map(|t| t.seen.get(&path).cloned().map(Some));
@@ -2159,14 +2165,6 @@ impl AgentManager {
 
     /// The files to undo, if every one is still as the client saw it.
     pub fn review_undo_plan(&self, targets: &[AgentReviewTarget]) -> IdeResult<Vec<ReviewUndo>> {
-        // An agent at work may write a file back from the copy it read before the Undo.
-        let working = self.tasks.read().values().any(|task| {
-            let state = task.state.lock();
-            state.task.isolation == Isolation::Local && (state.busy || !state.background_tasks.is_empty())
-        });
-        if working {
-            return Err(IdeError::invalid("an agent is working in this checkout: stop it before undoing its changes"));
-        }
         // What a commit accepted is no longer to be undone, reported by the watcher or not.
         self.shared.reconcile(&[], false, |_| {});
         let plan: Vec<_> = self.shared.review_update(|s| {
