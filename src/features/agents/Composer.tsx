@@ -599,10 +599,10 @@ export function Composer(props: ComposerProps) {
     if (drag.moved) {
       applyComposerFieldHeight(drag.lastHeight);
       setUserHeight(drag.lastHeight);
-    } else if (userHeight == null) {
-      const box = boxRef.current;
-      box?.style.removeProperty("--composer-user-height");
-      if (box) delete box.dataset.resized;
+    } else {
+      if (userHeight == null) resetComposerFieldHeight();
+      // A plain click is one on the text area, as it is below the grip.
+      if (e.type === "pointerup") viewRef.current?.focus();
     }
   };
 
@@ -2364,7 +2364,11 @@ export function Composer(props: ComposerProps) {
           onPointerCancel={finishComposerResize}
           onDoubleClick={resetComposerFieldHeight}
           onKeyDown={onComposerResizeKeyDown}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            // Dragging leaves the focus where it was.
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         />
       )}
       {open && completionAnchor && (
