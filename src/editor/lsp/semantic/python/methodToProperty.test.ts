@@ -3,7 +3,7 @@ import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import type { EditorDocContext } from "@/editor/api";
-import type { Location, Pos, References, TextEdit, WorkspaceEdit } from "@/platform/ipc";
+import type { ClassInheritance, Location, Pos, References, TextEdit, WorkspaceEdit } from "@/platform/ipc";
 import { completedSyntaxState } from "@/test/syntax";
 
 const lspReferences = vi.fn<(...args: unknown[]) => Promise<References>>();
@@ -12,12 +12,29 @@ const applyWorkspaceEdit = vi.fn<(edit: WorkspaceEdit) => Promise<null>>(async (
 const readManyFileLines = vi.fn<(paths: readonly string[]) => Promise<Map<string, string[] | null>>>(
   async () => new Map<string, string[] | null>(),
 );
+const navInheritance = vi.fn<() => Promise<ClassInheritance[]>>(async () => []);
+/** Files outside the project by module name. */
+const libraries = new Map<string, { path: string; text: string }>();
+/** The text of a file the index leaves out. */
+let readFile = (_path: string) => "";
+const libraryAt = (path: string) => [...libraries.values()].find((file) => file.path === path);
+const ok = async <T>(data: T) => ({ status: "ok" as const, data });
 const showHint = vi.fn();
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return {
     ...actual,
-    commands: { ...actual.commands, lspReferences, prepareWorkspaceEdit, applyWorkspaceEdit },
+    commands: {
+      ...actual.commands,
+      lspReferences,
+      prepareWorkspaceEdit,
+      applyWorkspaceEdit,
+      navInheritance,
+      navResolveModule: async () => null,
+      navPythonLibraryModule: (module: string) =>
+        module === "broken" ? Promise.reject(new Error("no command")) : ok(libraries.get(module)?.path ?? null),
+      navPythonFileClasses: (path: string) => ok(classesIn(path, libraryAt(path)?.text ?? readFile(path))),
+    },
   };
 });
 vi.mock("@tauri-apps/api/core", async (orig) => ({
@@ -39,6 +56,8 @@ vi.mock("../../hint", async (orig) => ({
 
 const python = (await languages.find((mode) => mode.name === "Python")!.load()).language;
 const { pythonMethodToPropertyIntentions } = await import("./methodToProperty");
+const { forgetInheritanceGraph } = await import("@/editor/navigation/inheritanceGraph");
+const { useTasks } = await import("@/workbench/tasks");
 const { lspDoc } = await import("../../lsp");
 const { languageSemantics } = await import("../languages");
 await import("./index");
@@ -59,15 +78,16 @@ interface MountOptions {
   stateReadOnly?: boolean;
   uiMode?: string;
   crlf?: boolean;
+  path?: string;
 }
 
 /** A view of `marked` with the caret at `¦`; a second `¦` ends a selection. */
 function mount(
   marked: string,
-  { readOnly = false, stateReadOnly = false, uiMode = "Python", crlf = false }: MountOptions = {},
+  { readOnly = false, stateReadOnly = false, uiMode = "Python", crlf = false, path = OWN }: MountOptions = {},
 ) {
   const parts = marked.split("¦");
-  const ctx: EditorDocContext = { doc: 3, path: OWN, language: "python", uiMode, readOnly };
+  const ctx: EditorDocContext = { doc: 3, path, language: "python", uiMode, readOnly };
   const logical = (text: string) => (crlf ? text.replace(/\r\n/g, "\n") : text).length;
   const anchor = logical(parts[0]!);
   const state = EditorState.create({
@@ -82,6 +102,7 @@ function mount(
   });
   const view = new EditorView({ state: completedSyntaxState(state) });
   views.push(view);
+  navInheritance.mockImplementation(async () => classesIn(OWN, view.state.doc.toString()));
   return view;
 }
 
@@ -103,6 +124,16 @@ function usageIn(path: string, text: string, line: number, nth = 0): Location {
   for (let i = 0; i <= nth; i++) col = lineText.indexOf("value", col + 1);
   if (col < 0) throw new Error(`no "value" on line ${line + 1}`);
   return { path, range: { start: pos(line, col), end: pos(line, col + "value".length) } };
+}
+
+/** The classes of `text` with their bases, as the backend's index lists them. */
+function classesIn(path: string, text: string): ClassInheritance[] {
+  return text.split("\n").flatMap((lineText, line) => {
+    const found = /^(\s*class )(\w+)(?:\((.*)\))?:/.exec(lineText);
+    if (!found) return [];
+    const bases = found[3]?.split(",").map((base) => base.trim().split(".").at(-1)!) ?? [];
+    return [{ path, line, col: found[1]!.length, name: found[2]!, bases }];
+  });
 }
 
 const where = (loc: Location) => `${loc.path}:${loc.range.start.line + 1}:${loc.range.start.col + 1}`;
@@ -159,6 +190,8 @@ beforeEach(() => {
   prepareWorkspaceEdit.mockImplementation(async (edit) => edit);
   applyWorkspaceEdit.mockResolvedValue(null);
   readManyFileLines.mockResolvedValue(new Map());
+  libraries.clear();
+  forgetInheritanceGraph();
 });
 
 const SIMPLE = "class C:\n    def value(self):\n        return 1\n";
@@ -581,6 +614,264 @@ describe("refusals", () => {
     expect(prepareWorkspaceEdit).toHaveBeenCalledTimes(1);
     expect(showHint).toHaveBeenCalledTimes(1);
     expect(showHint.mock.lastCall![1]).toBe("Cannot convert 'value' to a property: the edit could not be applied");
+  });
+});
+
+describe("overrides", () => {
+  const BASE =
+    "class Base:\n    def value(self):\n        return 0\n\n    def show(self):\n        return self.value()\n";
+  const IMPORTING = "from b import Base\n\n\nclass C(Base):\n    def value(self):\n        return ¦1\n";
+
+  /** Runs the action in `marked` with `others` in the project; the server finds no usage, as basedpyright. */
+  async function convert(marked: string, others: Record<string, string> = {}) {
+    const files = new Map(Object.entries({ [OWN]: marked.replace("¦", ""), ...others }));
+    readManyFileLines.mockImplementation(
+      async (paths) => new Map(paths.map((p) => [p, (files.get(p) ?? libraryAt(p)?.text)?.split("\n") ?? null])),
+    );
+    const view = mount(marked);
+    navInheritance.mockResolvedValue([...files].flatMap(([path, text]) => classesIn(path, text)));
+    await actionOf(view)!.run();
+  }
+
+  const refused = (reason: string) => {
+    expect(showHint).toHaveBeenCalledTimes(1);
+    expect(showHint.mock.lastCall!.slice(1)).toEqual([
+      `Cannot convert 'value' to a property: ${reason}`,
+      { tone: "warning" },
+    ]);
+    expect(prepareWorkspaceEdit).not.toHaveBeenCalled();
+    expect(applyWorkspaceEdit).not.toHaveBeenCalled();
+  };
+  const converted = () => {
+    expect(showHint).not.toHaveBeenCalled();
+    expect(applyWorkspaceEdit).toHaveBeenCalledTimes(1);
+  };
+
+  it("refuses a method that overrides one in the same file", async () => {
+    await convert(`${BASE}\nclass C(Base):\n    def value(self):\n        return ¦1\n`);
+    refused("it overrides the declaration at /p/a.py:2:9");
+  });
+
+  it("refuses a method that overrides one in another file, any number of classes above", async () => {
+    await convert(IMPORTING.replace("import Base", "import Middle as Base"), {
+      [B]: `${BASE}\nclass Middle(Base):\n    pass\n`,
+    });
+    refused("it overrides the declaration at /p/b.py:2:9");
+  });
+
+  it("refuses a method that overrides one of an installed package", async () => {
+    libraries.set("b", { path: "/lib/b.py", text: BASE });
+    await convert(IMPORTING);
+    refused("it overrides the declaration at /lib/b.py:2:9");
+  });
+
+  it("refuses a method that a class below overrides", async () => {
+    await convert(SIMPLE_MARKED, {
+      [B]: "from a import C\n\nclass D(C):\n    pass\n\nclass E(D):\n    async def value(self):\n        return 2\n",
+    });
+    refused("it is overridden at /p/b.py:7:15");
+  });
+
+  it.each([
+    ["decorated", "    @abstractmethod\n    def value(self):\n        ...\n", "3:9"],
+    ["conditional", "    if DEBUG:\n        def value(self):\n            return 0\n", "3:13"],
+    ["not quite property", "    @not_a_property_at_all\n    def value(self):\n        return 0\n", "3:9"],
+    ["annotated", "    value: Callable[[], int]\n", "2:5"],
+    [
+      "conditional second",
+      "    if TYPE_CHECKING:\n        value: int\n    else:\n        def value(self):\n            return 0\n",
+      "5:13",
+    ],
+    ["static", "    @staticmethod\n    def value():\n        return 0\n", "3:9"],
+  ])("refuses to override a %s method", async (_name, method, at) => {
+    await convert(`class Base:\n${method}\nclass C(Base):\n    def value(self):\n        return ¦1\n`);
+    refused(`it overrides the declaration at /p/a.py:${at}`);
+  });
+
+  it.each([
+    "property",
+    "property  # type: ignore[misc]",
+    "cached_property",
+    "cached_property()",
+    "abc.abstractproperty",
+    "functools.cached_property",
+  ])("converts a method whose base and override are @%s", async (decorator) => {
+    const property = `    @${decorator}\n    def value(self):\n        return 0\n`;
+    await convert(
+      `class Base:\n${property}\nclass C(Base):\n    def value(self):\n        return ¦1\n\nclass D(C):\n${property}`,
+    );
+    converted();
+  });
+
+  it.each([
+    ["other methods", "    def other(self):\n        return 0\n"],
+    [
+      "a function in a method",
+      "    def other(self):\n        def value():\n            return 0\n        return value\n",
+    ],
+    ["a method of a class inside", "    class Inner:\n        def value(self):\n            return 0\n"],
+  ])("converts a method when the base has %s", async (_name, body) => {
+    await convert(`class Base:\n${body}\nclass C(Base):\n    def value(self):\n        return ¦1\n`);
+    converted();
+  });
+
+  it("converts a method that only an unrelated class has too", async () => {
+    await convert(SIMPLE_MARKED, { [B]: BASE });
+    converted();
+  });
+
+  it("converts a private method, which a class above can't call", async () => {
+    await convert(
+      "class Base:\n    def __value(self):\n        return 0\n\nclass C(Base):\n    def __value(self):\n        return ¦1\n",
+    );
+    converted();
+  });
+
+  it("converts a method of a class whose base is not found", async () => {
+    await convert(IMPORTING);
+    converted();
+  });
+
+  it("refuses when the classes of the project can't be read", async () => {
+    const view = mount(SIMPLE_MARKED);
+    navInheritance.mockRejectedValue(new Error("no index"));
+    await actionOf(view)!.run();
+    refused("its usages could not be searched");
+  });
+
+  it("reads the classes of a file the index leaves out", async () => {
+    const path = "/p/gui.pyw";
+    for (const [below, outcome] of [
+      ["", converted],
+      ["\nclass D(C):\n    def value(self):\n        return 2\n", () => refused(`it is overridden at ${path}:6:9`)],
+    ] as const) {
+      vi.clearAllMocks();
+      const view = mount(SIMPLE_MARKED + below, { path });
+      readFile = () => SIMPLE + below;
+      navInheritance.mockResolvedValue([]);
+      // oxlint-disable-next-line no-await-in-loop -- one run at a time
+      await actionOf(view)!.run();
+      outcome();
+    }
+  });
+
+  it.each([
+    ["is behind the file", [{ path: OWN, line: 7, col: 6, name: "C", bases: [] }]],
+    [
+      "puts another class where the one below is",
+      [...classesIn(OWN, SIMPLE), { path: B, line: 0, col: 6, name: "D", bases: ["C"] }],
+    ],
+  ])("refuses when the index %s", async (_name, classes) => {
+    const view = mount(SIMPLE_MARKED);
+    navInheritance.mockResolvedValue(classes);
+    readManyFileLines.mockImplementation(
+      async (paths) => new Map(paths.map((p) => [p, ["class X:", "    value = 1", "from a import C"]])),
+    );
+    await actionOf(view)!.run();
+    refused("its usages could not be searched");
+  });
+
+  it("refuses when the module of a base can't be looked up", async () => {
+    await convert(IMPORTING.replace("from b", "from broken"));
+    refused("its usages could not be searched");
+  });
+
+  it("refuses when a class below inherits the method from an installed package", async () => {
+    libraries.set("b", { path: "/lib/b.py", text: BASE });
+    await convert(SIMPLE_MARKED, { [Z]: "from a import C\nfrom b import Base\n\nclass D(C, Base):\n    pass\n" });
+    refused("it overrides the declaration at /lib/b.py:2:9");
+  });
+
+  it("refuses a method that a class many levels below overrides", async () => {
+    const chain = Array.from({ length: 14 }, (_, i) => `class C${i}(C${i ? i - 1 : ""}):\n    pass\n`).join("");
+    await convert(`${SIMPLE_MARKED}${chain}class Last(C13):\n    def value(self):\n        return 2\n`);
+    refused("it is overridden at /p/a.py:33:9");
+  });
+
+  it("reads a file again for its usages after the classes in it", async () => {
+    const older = "from a import C\n\nclass D(C):\n    other = C().value()\n";
+    const newer = `# edited\n${older}`;
+    const view = mount(SIMPLE_MARKED);
+    navInheritance.mockResolvedValue([...classesIn(OWN, SIMPLE), ...classesIn(B, older)]);
+    let checked = false;
+    readManyFileLines.mockImplementation(async (paths) => {
+      const text = checked ? newer : older;
+      // The imports of B are read before its classes are checked.
+      checked = reads++ > 0;
+      return new Map(paths.map((p) => [p, text.split("\n")]));
+    });
+    let reads = 0;
+    const usage = usageIn(B, older, 3);
+    lspReferences.mockResolvedValue(refs([usage]));
+    await actionOf(view)!.run();
+    refused(notCallHint(usage).split(": ").slice(1).join(": "));
+  });
+
+  it("refuses while the project is being indexed", async () => {
+    useTasks.setState({ indexing: { files: 1, symbols: 1 } });
+    try {
+      await actionOf(mount(SIMPLE_MARKED))!.run();
+    } finally {
+      useTasks.setState({ indexing: null });
+    }
+    refused("its usages could not be searched");
+  });
+
+  it("refuses when the file of a class below can't be read", async () => {
+    const view = mount(SIMPLE_MARKED);
+    const below = classesIn(B, "from a import C\n\nclass D(C):\n    pass\n");
+    navInheritance.mockResolvedValue([...classesIn(OWN, SIMPLE), ...below]);
+    readManyFileLines.mockImplementation(
+      async (paths) => new Map(paths.map((p) => [p, p === OWN ? SIMPLE.split("\n") : null])),
+    );
+    await actionOf(view)!.run();
+    refused("its usages could not be searched");
+  });
+
+  it("refuses when another base of a class below declares the method", async () => {
+    await convert(SIMPLE_MARKED, { [B]: `from a import C\n\n${BASE}\nclass D(C, Base):\n    pass\n` });
+    refused("it overrides the declaration at /p/b.py:4:9");
+  });
+
+  it("refuses when a class above or below assigns the name", async () => {
+    await convert(SIMPLE_MARKED, { [B]: "from a import C\n\nclass D(C):\n    value = fast_value\n" });
+    refused("it is overridden at /p/b.py:4:5");
+    showHint.mockClear();
+    forgetInheritanceGraph();
+    await convert("class Base:\n    value = default\n\nclass C(Base):\n    def value(self):\n        return ¦1\n");
+    refused("it overrides the declaration at /p/a.py:2:5");
+  });
+
+  it.each([
+    "value: int",
+    "value: int = 0",
+    "value = property(read)",
+    "def value(self):\n        return 0\n    value = property(value)",
+    "@property\n    def value(self):\n        return 0\n    @value.setter\n    def value(self, to):\n        pass",
+  ])("converts a method that a base declares as %s", async (declaration) => {
+    await convert(`class Base:\n    ${declaration}\n\nclass C(Base):\n    def value(self):\n        return ¦1\n`);
+    converted();
+  });
+
+  it("refuses a private method that a base of the same name has", async () => {
+    await convert("from b import Config as Base\n\nclass _Config(Base):\n    def __value(self):\n        return ¦1\n", {
+      [B]: "class Config:\n    def __value(self):\n        return 0\n",
+    });
+    expect(showHint.mock.lastCall![1]).toBe(
+      "Cannot convert '__value' to a property: it overrides the declaration at /p/b.py:2:9",
+    );
+    expect(applyWorkspaceEdit).not.toHaveBeenCalled();
+  });
+
+  it("stops quietly when the document changes while the classes are read", async () => {
+    const view = mount(SIMPLE_MARKED);
+    navInheritance.mockImplementation(async () => {
+      view.dispatch({ changes: { from: 0, insert: "# edited\n" } });
+      return [];
+    });
+    await actionOf(view)!.run();
+    expect(showHint).not.toHaveBeenCalled();
+    expect(prepareWorkspaceEdit).not.toHaveBeenCalled();
   });
 });
 

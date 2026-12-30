@@ -16764,6 +16764,8 @@
   "Replace with shorthand property": "替换为简写属性",
   "Expand shorthand property": "展开简写属性",
   "Convert method to property": "将方法转换为属性",
+  "Cannot convert '{name}' to a property: it overrides the declaration at {location}": "无法将 '{name}' 转换为属性：它重写了 {location} 处的声明",
+  "Cannot convert '{name}' to a property: it is overridden at {location}": "无法将 '{name}' 转换为属性：它在 {location} 处被重写",
   "Cannot convert '{name}' to a property: its usages could not be searched": "无法将 '{name}' 转换为属性：无法搜索其用法",
   "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call": "无法将 '{name}' 转换为属性：{location} 处的用法不是无参数的成员调用",
   "Cannot convert '{name}' to a property: usage at {location} could not be read": "无法将 '{name}' 转换为属性：无法读取 {location} 处的用法",

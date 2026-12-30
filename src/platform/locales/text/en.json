@@ -10041,6 +10041,8 @@
   "Replace with shorthand property": "Replace with shorthand property",
   "Expand shorthand property": "Expand shorthand property",
   "Convert method to property": "Convert method to property",
+  "Cannot convert '{name}' to a property: it overrides the declaration at {location}": "Cannot convert '{name}' to a property: it overrides the declaration at {location}",
+  "Cannot convert '{name}' to a property: it is overridden at {location}": "Cannot convert '{name}' to a property: it is overridden at {location}",
   "Cannot convert '{name}' to a property: its usages could not be searched": "Cannot convert '{name}' to a property: its usages could not be searched",
   "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call": "Cannot convert '{name}' to a property: usage at {location} is not a zero-argument member call",
   "Cannot convert '{name}' to a property: usage at {location} could not be read": "Cannot convert '{name}' to a property: usage at {location} could not be read",
