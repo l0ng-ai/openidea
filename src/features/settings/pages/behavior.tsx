@@ -1708,6 +1708,11 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
       "network",
       "privacy",
       "offline",
+      "ai",
+      "agents",
+      "noai",
+      "inline completion",
+      "mcp",
     ],
     sections: [
       {
@@ -1767,6 +1772,17 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             key: "general.blockBackgroundRequests",
             label: "Block background network requests",
             hint: "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.",
+          },
+        ],
+      },
+      {
+        title: "AI",
+        options: [
+          {
+            kind: "toggle",
+            key: "ai.enabled",
+            label: "Enable AI features",
+            hint: "Turn off to stop running agents, automations, the built-in MCP server and inline completion without a restart, and hide Agents. Conversations and AI settings are kept. A .noai file in a project root does the same for that project.",
           },
         ],
       },

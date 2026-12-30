@@ -58,6 +58,8 @@ export interface MasterToggleSpec {
 
 export interface PageSpec {
   id: string;
+  /** Hidden while it returns true (e.g. AI pages while AI features are off). */
+  hidden?: () => boolean;
   title: string;
   group?: string;
   order: number;

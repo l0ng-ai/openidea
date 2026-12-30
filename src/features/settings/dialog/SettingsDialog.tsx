@@ -10,6 +10,7 @@ import { PhoneStack } from "@/ui/PhoneStack";
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { useAiEnabled } from "@/platform/aiPolicy";
 import { useProject } from "@/platform/project";
 import { reducedMotion } from "@/platform/motion";
 import { isThemeChoiceId } from "@/platform/themes";
@@ -310,6 +311,7 @@ function SettingsDialogInner() {
 /** Page tree + current page; reads the shared settings staging store. */
 export function SettingsLayout() {
   const pages = useSettingsPages((s) => s.pages);
+  const aiEnabled = useAiEnabled();
   const { pageId, query, staged, stagedSecrets, stagedExternal, saving, pagesLoading } = useSettingsDialog();
   const treeRef = useRef<TreeHandle>(null);
   const phone = useFormFactor((s) => s.formFactor === "phone");
@@ -335,7 +337,8 @@ export function SettingsLayout() {
     [],
   );
 
-  const tree = useMemo(() => buildPageTree(pages.values()), [pages]);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- aiEnabled re-evaluates hidden pages
+  const tree = useMemo(() => buildPageTree(pages.values()), [pages, aiEnabled]);
   const filtered = useMemo(() => filterPageTree(tree, query, pageLabels), [tree, query]);
   const all = useMemo(() => flatten(tree), [tree]);
   const visible = useMemo(() => flatten(filtered), [filtered]);

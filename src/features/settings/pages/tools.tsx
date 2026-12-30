@@ -10,6 +10,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
 import { choosePath } from "@/platform/choosePath";
+import { aiFeaturesEnabled } from "@/platform/aiPolicy";
 import { commands, isTauri } from "@/platform/ipc";
 import { hostOs, useRemote } from "@/platform/remote";
 import {
@@ -1057,6 +1058,7 @@ export const TOOLS_PAGES: PageSpec[] = [
   },
   {
     id: "agents.chat",
+    hidden: () => !aiFeaturesEnabled(),
     title: "General",
     group: "Agents",
     order: 450,

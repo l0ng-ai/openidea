@@ -23,6 +23,8 @@ export interface SettingsPageContribution {
   bleed?: boolean;
   /** The scope the switch starts on (default: global). */
   defaultScope?: "global" | "project";
+  /** Hidden while it returns true (e.g. AI settings while AI features are off). */
+  hidden?: () => boolean;
 }
 
 /**

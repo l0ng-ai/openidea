@@ -70,7 +70,15 @@ export function optionLabels(id: string): string[] {
 
 function toContribution(spec: PageSpec): SettingsPageContribution {
   const component = spec.component ?? (spec.sections ? () => <OptionsPage spec={spec} /> : undefined);
-  return { id: spec.id, title: spec.title, group: spec.group, order: spec.order, keywords: spec.keywords, component };
+  return {
+    id: spec.id,
+    title: spec.title,
+    group: spec.group,
+    order: spec.order,
+    keywords: spec.keywords,
+    component,
+    hidden: spec.hidden,
+  };
 }
 
 export function registerBuiltinPages(opts: { updates?: boolean } = {}): () => void {

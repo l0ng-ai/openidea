@@ -23,7 +23,7 @@ export const groupKey = (group: string) => `group:${group}`;
 const byOrder = (a: PageNode, b: PageNode) => a.order - b.order || a.title.localeCompare(b.title);
 
 export function buildPageTree(pages: Iterable<SettingsPageContribution>): PageNode[] {
-  const list = [...pages];
+  const list = [...pages].filter((p) => !p.hidden?.());
   const ids = new Set(list.map((p) => p.id));
   const nodes = new Map<string, PageNode>();
   for (const p of list) nodes.set(p.id, { key: p.id, title: p.title, page: p, children: [], order: p.order ?? 100 });
