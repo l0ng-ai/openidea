@@ -20,6 +20,7 @@ import { flipIfIntentions } from "./flipIf";
 import { joinDeclarationsIntentions } from "./joinDeclarations";
 import { nullishCoalescingIntentions } from "./nullishCoalescing";
 import { quotePropertyNamesIntentions } from "./quotePropertyNames";
+import { octalEscapeFixes, octalEscapeIntentions } from "./octalEscape";
 import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operatorAssignment";
 import { splitDeclarationIntentions } from "./splitDeclaration";
 import { splitIfIntentions } from "./splitIf";
@@ -287,6 +288,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...emptyAlternationBranchIntentions(view),
     ...repeatedSpaceIntentions(view),
     ...duplicateClassCharacterIntentions(view),
+    ...octalEscapeIntentions(view),
     ...singleCharAlternationIntentions(view),
     ...unnecessaryNonCapturingGroupIntentions(view),
     ...redundantEscapeIntentions(view),
@@ -300,6 +302,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...emptyAlternationBranchFixes(view, from, to),
     ...repeatedSpaceFixes(view, from, to),
     ...duplicateClassCharacterFixes(view, from, to),
+    ...octalEscapeFixes(view, from, to),
     ...singleCharAlternationFixes(view, from, to),
     ...unnecessaryNonCapturingGroupFixes(view, from, to),
     ...redundantEscapeFixes(view, from, to),

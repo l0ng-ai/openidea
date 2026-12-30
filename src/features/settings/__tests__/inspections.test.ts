@@ -234,6 +234,7 @@ describe("inspections tree", () => {
       "builtin:regexp-repeated-space",
       "builtin:regexp-duplicate-character-in-class",
       "builtin:regexp-suspicious-back-reference",
+      "builtin:regexp-octal-escape",
       "builtin:regexp-single-char-alternation",
       "builtin:regexp-unnecessary-non-capturing-group",
       "builtin:regexp-redundant-escape",

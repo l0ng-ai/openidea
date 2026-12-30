@@ -9,6 +9,7 @@ import { emptyAlternationBranchExtension } from "./emptyAlternationBranch";
 import { repeatedSpaceExtension } from "./repeatedSpace";
 import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
 import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
+import { octalEscapeExtension } from "./octalEscape";
 import { singleCharAlternationExtension } from "./singleCharAlternation";
 import { unnecessaryNonCapturingGroupExtension } from "./unnecessaryNonCapturingGroup";
 import { redundantEscapeExtension } from "./redundantEscape";
@@ -24,6 +25,7 @@ export const javascriptInspections = (): Extension => [
   repeatedSpaceExtension(),
   duplicateClassCharacterExtension(),
   suspiciousBackReferenceExtension(),
+  octalEscapeExtension(),
   singleCharAlternationExtension(),
   unnecessaryNonCapturingGroupExtension(),
   redundantEscapeExtension(),
