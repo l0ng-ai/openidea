@@ -130,6 +130,7 @@ export function SdkField({
       directory: !!directory,
       title: tx(browseTitle),
       defaultPath: value || undefined,
+      keepLinks: true,
     });
     if (!picked) return;
     const sdk = await inspectSdk(kind, picked).catch(() => null);

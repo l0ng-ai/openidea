@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ToolInfo } from "@/bindings";
+import * as messages from "@/workbench/messages";
 import { useFormFactor } from "@/platform/formFactor";
 import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
@@ -132,6 +133,102 @@ describe("tools across windows (#7742)", () => {
     await uninstallTool("gopls");
     expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
     set.mockRestore();
+  });
+});
+
+describe("Node.js for IDE tools", () => {
+  beforeEach(async () => {
+    const base = backend.tools.find((t) => t.name === "vtsls")!;
+    backend.tools = [
+      { ...base, name: "pyright", displayName: "Pyright", languages: ["python"], nodeDownload: { reason: "missing" } },
+      {
+        ...base,
+        name: "yaml-language-server",
+        displayName: "YAML",
+        languages: ["yaml"],
+        nodeDownload: { reason: "missing" },
+      },
+      { ...base, name: "node-runtime", displayName: "Node.js (IDE tools)", kind: "cli", languages: [] },
+    ];
+    await refreshTools();
+  });
+
+  afterEach(() => {
+    if (vi.isMockFunction(messages.ask)) vi.mocked(messages.ask).mockRestore();
+    if (vi.isMockFunction(messages.confirm)) vi.mocked(messages.confirm).mockRestore();
+  });
+
+  it("keeps the current Node available when installing a newer package", async () => {
+    backend.tools[1]!.nodeDownload = { reason: "upgrade", found: "20.19.0", required: ">=22.13" };
+    const ask = vi.spyOn(messages, "ask").mockResolvedValue({ button: "current", checked: false });
+    const install = vi.spyOn(backend, "install");
+    await installTool("yaml-language-server");
+    expect(ask.mock.calls[0]?.[0].body).toContain("YAML needs Node.js 22.13+. Found 20.19.0.");
+    expect(install.mock.calls.map(([name]) => name)).toEqual(["yaml-language-server"]);
+  });
+
+  it("offers a removed runtime without matching the language server diagnostic", async () => {
+    backend.tools[0]!.status = "installed";
+    const off = installMissingServerPrompts();
+    try {
+      emitLocalIdeEvent({
+        type: "languageServer",
+        name: "pyright",
+        server: 1,
+        status: "misconfigured",
+        message: "runtime unavailable",
+      });
+      await waitFor(() => expect(notes.at(-1)?.key).toBe(missingKey("node-runtime")));
+    } finally {
+      off();
+    }
+  });
+
+  it("asks once and continues both waiting installs with the same download", async () => {
+    const confirm = vi.spyOn(messages, "confirm").mockResolvedValue(true);
+    const install = backend.install.bind(backend);
+    const calls = vi.spyOn(backend, "install").mockImplementation(async (...args) => {
+      const result = await install(...args);
+      if (args[0] === "node-runtime") {
+        for (const tool of backend.tools) delete tool.nodeDownload;
+      }
+      return result;
+    });
+    const results = await Promise.all([installTool("pyright"), installTool("yaml-language-server")]);
+    expect(results.map((tool) => tool?.status)).toEqual(["installed", "installed"]);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringContaining("Pyright") }),
+    );
+    expect(calls.mock.calls.map(([name]) => name)).toEqual(["node-runtime", "pyright", "yaml-language-server"]);
+  });
+
+  it("does not download again what another window downloaded during the question", async () => {
+    vi.spyOn(messages, "confirm").mockImplementation(async () => {
+      for (const tool of backend.tools) delete tool.nodeDownload;
+      return true;
+    });
+    const install = vi.spyOn(backend, "install");
+    await installTool("pyright");
+    expect(install.mock.calls.map(([name]) => name)).toEqual(["pyright"]);
+  });
+
+  it("explains the download in the missing server notice and respects a refusal", async () => {
+    vi.spyOn(messages, "confirm").mockResolvedValue(false);
+    const install = vi.spyOn(backend, "install");
+    expect(await promptInstall("pyright")).toBe(true);
+    expect(notes.at(-1)?.body).toContain("Node.js");
+    expect(await installTool("pyright")).toBeNull();
+    expect(install).not.toHaveBeenCalled();
+    expect(useTools.getState().jobs).toEqual({});
+  });
+
+  it("does not start npm after a download failure", async () => {
+    vi.spyOn(messages, "confirm").mockResolvedValue(true);
+    backend.failNext = "node-runtime";
+    const install = vi.spyOn(backend, "install");
+    expect(await installTool("pyright")).toBeNull();
+    expect(install.mock.calls.map(([name]) => name)).toEqual(["node-runtime"]);
+    expect(notes.at(-1)?.level).toBe("error");
   });
 });
 
@@ -671,6 +768,30 @@ describe("LanguageServersPage", () => {
     await user.click(language(name)!);
     return screen.getByLabelText(`${name} tools`);
   };
+
+  it("defaults to a compatible system Node.js and stages the preference for IDE tools only", async () => {
+    backend.tools.push({
+      ...sampleTools().find((t) => t.name === "vtsls")!,
+      name: "node-runtime",
+      displayName: "Node.js (IDE tools)",
+      kind: "cli",
+      languages: [],
+    });
+    const user = userEvent.setup();
+    renderPage();
+    await open(user, "Other Tools");
+    await user.click(toolItem("node-runtime"));
+    expect(screen.queryByRole("checkbox", { name: /Prefer this copy/ })).toBeNull();
+    await user.click(
+      within(screen.getByLabelText("Node.js (IDE tools) details")).getByRole("button", {
+        name: "Install Node.js (IDE tools)",
+      }),
+    );
+    const prefer = await screen.findByRole("checkbox", { name: /Prefer this copy/ });
+    expect(prefer).not.toBeChecked();
+    await user.click(prefer);
+    expect(stagedFor("toolDownloads.preferManagedNode")).toBe(true);
+  });
 
   it("opens one language on a phone and returns to the filtered list", async () => {
     const user = userEvent.setup();

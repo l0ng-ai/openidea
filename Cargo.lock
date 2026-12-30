@@ -5708,6 +5708,7 @@ dependencies = [
  "libc",
  "minisign-verify",
  "parking_lot 0.12.5",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

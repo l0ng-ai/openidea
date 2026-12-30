@@ -23,6 +23,8 @@ pub mod go_fix;
 pub mod jdk;
 pub mod mirror;
 mod moved_venv;
+mod node;
+pub use node::{NodeDownload, parse_node_range};
 mod partial;
 mod pending;
 pub mod platform;
@@ -92,6 +94,9 @@ pub struct ToolInfo {
     /// How it gets installed, e.g. `npm`, `GitHub release`; `None` when not installable.
     pub install_method: Option<String>,
     pub can_install: bool,
+    /// Ask before downloading the IDE's Node.js to install this package.
+    #[specta(optional)]
+    pub node_download: Option<NodeDownload>,
     /// Why install is impossible right now (missing npm, no build for this platform, …).
     pub unavailable_reason: Option<String>,
     pub can_uninstall: bool,
@@ -182,7 +187,9 @@ pub fn tools_bin_dirs(app_data: &Path) -> Vec<PathBuf> {
 fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
     let mut dirs = vec![root.join("node_modules").join(".bin")];
     for spec in TOOLS {
-        if let Some(d) = managed_bin_dir(root, spec, platform)
+        // The private Node.js and its npm must never reach shells or project commands.
+        if spec.name != node::NAME
+            && let Some(d) = managed_bin_dir(root, spec, platform)
             && !dirs.contains(&d)
         {
             dirs.push(d);
@@ -223,6 +230,9 @@ struct DotnetToolOptions {
 }
 
 fn managed_bin_dir(root: &Path, spec: &ToolSpec, platform: Platform) -> Option<PathBuf> {
+    if spec.name == node::NAME {
+        return Some(node::bin(&root.join(node::NAME), platform.os));
+    }
     match spec.fallback.unwrap_or(spec.method) {
         Method::Npm { .. } => Some(root.join("node_modules").join(".bin")),
         Method::Go { .. } | Method::Gem { .. } | Method::DotnetTool { .. } | Method::Release { .. } => {
@@ -611,6 +621,8 @@ pub struct Tools {
     found: BTreeMap<String, PathBuf>,
     runtime_commands: BTreeMap<String, PathBuf>,
     runtime_env: BTreeMap<String, String>,
+    node_version: Arc<std::sync::OnceLock<Option<semver::Version>>>,
+    node_download: Option<NodeDownload>,
     version_timeout: Duration,
     /// How long one `npm view` of an update check may take.
     npm_view_timeout: Duration,
@@ -646,6 +658,8 @@ impl Tools {
             found: BTreeMap::new(),
             runtime_commands: BTreeMap::new(),
             runtime_env: BTreeMap::new(),
+            node_version: Default::default(),
+            node_download: None,
             version_timeout: Duration::from_secs(4),
             npm_view_timeout: Duration::from_secs(60),
             work_dir: None,
@@ -664,12 +678,13 @@ impl Tools {
 
     /// Applies the project's SDKs to prerequisite lookup, probes and installer children.
     pub fn with_runtime(mut self, commands: BTreeMap<String, PathBuf>, env: BTreeMap<String, String>) -> Self {
+        self.node_version = Default::default();
         self.runtime_commands = commands;
         self.runtime_env = env;
         self
     }
 
-    fn for_method(&self, method: Method) -> Self {
+    fn for_method(&self, method: Method, installing: bool) -> Self {
         let commands: &[&str] = match method {
             Method::Go { .. } => &["go"],
             Method::Npm { .. } => &["node"],
@@ -687,6 +702,9 @@ impl Tools {
                 .unwrap_or_else(|_| self.system_path.clone());
         runtime.child_path = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(&self.child_path)))
             .unwrap_or_else(|_| self.child_path.clone());
+        if let Method::Npm { packages } = method {
+            runtime.select_npm(installing.then_some(packages[0]));
+        }
         runtime
     }
 
@@ -719,6 +737,7 @@ impl Tools {
 
     /// Runs per-project installs (see [`registry::Method::GemActive`]) in `dir`.
     pub fn with_work_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.node_version = Default::default();
         self.work_dir = dir.filter(|d| d.is_dir());
         self
     }
@@ -914,6 +933,11 @@ impl Tools {
         {
             return Some(why);
         }
+        if self.node_download.is_some() || spec.name == node::NAME {
+            return node::unsupported(self.platform).or_else(|| {
+                self.which("curl").is_none().then(|| "curl is required to download Node.js and npm".into())
+            });
+        }
         self.method_missing(self.install_method(spec))
             .or_else(|| spec.needs.iter().find(|(cmd, _)| self.which(cmd).is_none()).map(|(_, why)| why.to_string()))
     }
@@ -960,7 +984,11 @@ impl Tools {
     }
 
     fn for_tool(&self, spec: &ToolSpec) -> Self {
-        let mut tools = self.for_method(spec.method);
+        self.for_operation(spec, true)
+    }
+
+    fn for_operation(&self, spec: &ToolSpec, installing: bool) -> Self {
+        let mut tools = self.for_method(spec.method, installing);
         if spec.name == vue::SERVER && self.vue_version.is_none() {
             let release = self.vue_release();
             if release != "latest" {
@@ -1002,6 +1030,7 @@ impl Tools {
                 path: path.map(Into::into),
                 version,
                 install_method: Some(self.method_label(self.install_method(spec)).to_string()),
+                node_download: self.node_download.clone(),
                 can_install: unavailable_reason.is_none() && !bundled,
                 unavailable_reason,
                 can_uninstall,
@@ -1029,6 +1058,7 @@ impl Tools {
                 version: None,
                 install_method: None,
                 can_install: false,
+                node_download: None,
                 unavailable_reason: None,
                 can_uninstall: false,
                 install_hint,
@@ -1115,7 +1145,7 @@ impl Tools {
             .or_else(|| self.query_version(spec, &path));
             return (ToolStatus::Installed, Some(path), version);
         }
-        if self.vue_version.is_some() {
+        if spec.name == node::NAME || self.vue_version.is_some() {
             return (ToolStatus::Missing, None, None);
         }
         match self.install_method(spec) {
@@ -1257,6 +1287,9 @@ impl Tools {
         })?;
         if let Some(reason) = self.unavailable_reason(spec) {
             return Err(IdeError::unavailable(reason));
+        }
+        if matches!(self.node_download, Some(NodeDownload::Missing | NodeDownload::PackageManager)) {
+            return Err(IdeError::missing_tool(node::NAME));
         }
         let install_key = self.install_key(name);
         let slot = match install_slot(&install_key, cancel) {
@@ -1828,6 +1861,9 @@ impl Tools {
         cancel: &CancellationToken,
     ) -> IdeResult<sources::Download> {
         match source {
+            ReleaseSource::Node => {
+                Ok(node::download(self.platform, std::env::var("NODEJS_ORG_MIRROR").ok().as_deref()))
+            }
             ReleaseSource::Fixed { version, url, sha256 } => Ok(sources::Download {
                 version: version.into(),
                 name: url.rsplit('/').next().unwrap_or("download").into(),
@@ -2014,6 +2050,9 @@ impl Tools {
             }
             _ => archive::extract(archive, kind, &pkg, &exe_name, cancel)?,
         }
+        // Keep the full Node distribution together. Its npm uses paths relative to node.
+        clear_quarantine(&pkg);
+        let pkg = if spec.name == node::NAME { node::staged(&pkg, dl, self.platform)? } else { pkg };
         let names: Vec<String> = locate
             .iter()
             .flat_map(|n| {
@@ -2028,8 +2067,6 @@ impl Tools {
             .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("`{main}` was not found in {}", dl.name)))?;
         let rel = found.strip_prefix(&pkg).expect("inside pkg").to_path_buf();
         let final_dir = self.root.join(spec.name);
-        // Downloads made by the IDE itself are not quarantined, but archives may carry the flag.
-        clear_quarantine(&pkg);
         // The previous install is removed in the background once replaced: deleting a large
         // tool takes a while, and there is nothing left to cancel by then.
         let previous = replace::previous_dir(&self.root, spec.name);
@@ -2038,7 +2075,7 @@ impl Tools {
         put_in_place(&pkg, &final_dir, &previous, cancel)?;
         replace::discard(&self.root, &previous);
         let target = final_dir.join(&rel);
-        let bin = final_dir.join("bin");
+        let bin = managed_bin_dir(&self.root, spec, self.platform).expect("release bin directory");
         if is_bundle(main) {
             // A plugin jar loaded by another tool: a stable name, no launcher script.
             std::fs::create_dir_all(&bin)?;
@@ -2079,7 +2116,7 @@ impl Tools {
         let npm_slots = [const { Mutex::new(()) }; NPM_LOOKUPS];
         let (npm_turn, npm_answered) = (AtomicUsize::new(0), AtomicBool::new(false));
         let latest_version = |method: Method| {
-            let tools = self.for_method(method);
+            let tools = self.for_method(method, false);
             if !matches!(method, Method::Npm { .. }) {
                 return tools.latest_version(method, cancel);
             }
@@ -2180,7 +2217,7 @@ impl Tools {
     /// Removes a tool the IDE installed.
     pub fn uninstall(&self, name: &str, langs: &[LanguageConfig]) -> IdeResult<ToolInfo> {
         match registry::find(name) {
-            Some(spec) => self.for_tool(spec).uninstall_for_runtime(name, langs),
+            Some(spec) => self.for_operation(spec, false).uninstall_for_runtime(name, langs),
             None => self.uninstall_for_runtime(name, langs),
         }
     }
@@ -2245,7 +2282,11 @@ impl Tools {
                         .filter(|(i, p)| *i == 0 || !self.npm_dependency_in_use(spec.name, npm_name(p)))
                         .map(|(_, p)| npm_name(p))
                         .collect();
-                    let (manager, pnpm) = self.npm_manager()?;
+                    let (manager, pnpm) = self.npm_manager().map_err(|_| {
+                        IdeError::unavailable(
+                            "To remove this tool, reinstall Node.js (IDE tools) or install npm or pnpm.",
+                        )
+                    })?;
                     let mut c = self.command(manager);
                     if pnpm {
                         c.arg("remove").arg("--dir").arg(&self.root).args(&packages);
@@ -2276,6 +2317,9 @@ impl Tools {
             | Method::Release { .. } => {
                 let dir = self.root.join(spec.name);
                 if dir.exists() {
+                    if spec.name == node::NAME {
+                        self.before_replace(&dir);
+                    }
                     std::fs::remove_dir_all(&dir)?;
                 }
                 // Still there only when `recover` could not rename it away.

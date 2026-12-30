@@ -755,6 +755,7 @@ p4_unshelve                                  trusted            project_host bin
 p4_workspaces                                trusted            project_host bindings sync
 path_completions                             always             project_host bindings async
 php_route_sources                            trusted            project_host bindings async
+pick_link                                    always             desktop      bindings async
 plots_delete                                 always             project_host bindings async
 plugin_activation_event                      trusted            desktop      bindings async
 plugin_answer_clipboard                      trusted            project_host bindings sync

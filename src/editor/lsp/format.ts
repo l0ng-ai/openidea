@@ -252,7 +252,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
             csharpier: { failed: "CSharpier formatting failed", timedOut: "CSharpier formatting timed out" },
           }[e.data.tool]
         : undefined;
-    if (e instanceof IpcError && e.data?.type === "tool" && formatter) {
+    if (e instanceof IpcError && e.data?.type === "tool" && (formatter || e.data.tool === "node-runtime")) {
       const tool = e.data.tool;
       if (e.kind === "notFound" && e.data.missing) {
         await executeAction("tools.promptInstall", {
@@ -262,7 +262,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
         });
         // The formatter is not installed: a batch counts the file as having none.
         return { ...NOTHING, noFormatter: true };
-      } else if (e.kind !== "cancelled") {
+      } else if (formatter && e.kind !== "cancelled") {
         notifications().notify({
           group: "tools",
           level: "error",

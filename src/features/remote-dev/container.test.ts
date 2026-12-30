@@ -6,6 +6,8 @@ import { useRemote } from "@/platform/remote";
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
+  toolsList: vi.fn(),
+  install: vi.fn(),
   notify: vi.fn(),
   confirm: vi.fn(),
   ask: vi.fn(),
@@ -14,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   checkRequirements: vi.fn(),
   readDir: vi.fn(),
   tauri: false,
+}));
+vi.mock("@/platform/actions", async (original) => ({
+  ...(await original<typeof import("@/platform/actions")>()),
+  executeAction: mocks.install,
 }));
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: mocks.open }));
 vi.mock("@/workbench/contributions", () => ({ notifications: () => ({ notify: mocks.notify }) }));
@@ -25,6 +31,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => mocks.tauri,
     commands: {
       ...actual.commands,
+      toolsList: mocks.toolsList,
       remoteDevcontainerCheckRequirements: mocks.checkRequirements,
       remoteDevcontainerConfigChange: mocks.configChange,
       remoteDevcontainerRemove: mocks.removeContainer,
@@ -45,6 +52,7 @@ const project = (root: string, trusted = true) => ({ root, name: "app", trusted 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.tauri = false;
+  mocks.toolsList.mockResolvedValue({ status: "ok", data: [] });
   useRemote.setState({ session: null });
   useProject.setState({ project: project("/Users/me/app") });
 });
@@ -57,6 +65,53 @@ it("opens the local project's dev container", async () => {
     "/Users/me/app",
   );
   expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("opens only if the Node.js and CLI install completed (%s)", async (installed) => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  const missing = { name: "devcontainer", status: "missing", canInstall: true, nodeDownload: { reason: "missing" } };
+  mocks.toolsList.mockResolvedValueOnce({ status: "ok", data: [missing] }).mockResolvedValueOnce({
+    status: "ok",
+    data: [installed ? { status: "installed", path: "/tools/devcontainer" } : missing],
+  });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.install).toHaveBeenCalledWith("tools.install", "devcontainer");
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  expect(mocks.open).toHaveBeenCalledTimes(installed ? 1 : 0);
+});
+
+it.each(["upgrade", "packageManager"])("opens an installed CLI without reinstalling for %s", async (reason) => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  mocks.toolsList.mockResolvedValueOnce({ status: "ok", data: [{ status: "installed", nodeDownload: { reason } }] });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.install).not.toHaveBeenCalled();
+  expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it("restores just the missing runtime for an installed CLI", async () => {
+  mocks.tauri = true;
+  mocks.confirm.mockResolvedValueOnce(true);
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  const cli = { status: "installed", canInstall: true, path: "/tools/devcontainer" };
+  mocks.toolsList
+    .mockResolvedValueOnce({ status: "ok", data: [{ ...cli, nodeDownload: { reason: "missing" } }] })
+    .mockResolvedValueOnce({ status: "ok", data: [cli] });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.install).toHaveBeenCalledExactlyOnceWith("tools.install", "node-runtime");
+  expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it("opens a trusted container from a window whose own project is restricted", async () => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  mocks.toolsList.mockResolvedValue({
+    status: "error",
+    error: { kind: "unavailable", message: "Project is in Restricted Mode.", data: null },
+  });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.open).toHaveBeenCalledOnce();
 });
 
 it("requires trust before checking requirements or starting the container", async () => {
