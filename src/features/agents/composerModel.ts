@@ -413,6 +413,15 @@ export interface Mention {
   lines?: { from: number; to: number };
 }
 
+/** The draft file an `@` mention names: by its relative name, or an attached file by absolute path. */
+export function fileRefOfMention(refs: readonly FileRef[], rel: string): FileRef | undefined {
+  const named = refs.find((f) => f.rel === rel);
+  if (named || !/^(\/|[A-Za-z]:[\\/])/.test(rel)) return named;
+  const normalize = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const target = normalize(rel);
+  return refs.find((f) => normalize(f.path) === target);
+}
+
 /** `@src/a.rs:10-20` → its path and lines; `null` for an empty `@`. */
 export function parseMention(token: string): Mention | null {
   const m = /^@(.+?)(?::(\d+)(?:-(\d+))?)?$/.exec(token);

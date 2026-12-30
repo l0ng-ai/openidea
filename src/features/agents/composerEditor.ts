@@ -24,6 +24,7 @@ import {
   commandArgHintAt,
   fencedBlocks,
   fenceLabel,
+  fileRefOfMention,
   isQuoteLine,
   messageTokens,
   parseMention,
@@ -439,7 +440,7 @@ function paint(state: EditorState): Painted {
         continue;
       }
       const mention = parseMention(token.value);
-      const ref = mention && refs.find((f) => f.rel === mention.rel);
+      const ref = mention && fileRefOfMention(refs, mention.rel);
       if (!mention || !ref || editing === token.from) {
         decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
         continue;

@@ -216,6 +216,8 @@ type Item =
       rel: string;
       dir?: boolean;
       indices?: readonly number[];
+      /** An external file attached to the draft; its `rel` is the absolute mention path. */
+      attached?: boolean;
     }
   | { kind: "command"; command: AgentCommand }
   | { kind: "commandArg"; command: string; subcommand?: string; choice: AgentCommandChoice }
@@ -830,6 +832,12 @@ export function Composer(props: ComposerProps) {
           .catch(() => alive && setFiles([]));
         return;
       }
+      const external: Item[] = (draftFiles ?? []).flatMap((f) => {
+        if (!f.attached || refOf(f.path) || /\s/.test(f.path)) return [];
+        const rel = f.path.replaceAll("\\", "/");
+        if (query && !`${basename(f.path)} ${rel}`.toLowerCase().includes(query.toLowerCase())) return [];
+        return [{ kind: "file" as const, path: f.path, rel, indices: [], attached: true }];
+      });
       Promise.all([call(commands.findFiles(query, MAX_ITEMS)), call(commands.findDirs(query, MAX_ITEMS))])
         .then(async ([found, dirs]) => {
           if (!alive) return;
@@ -851,22 +859,21 @@ export function Composer(props: ComposerProps) {
               dir: f.dir,
               path: resolveTyped(root, f.name),
             }));
-            setFiles(
-              open.length
-                ? [{ kind: "section", source: "open" }, ...open, { kind: "section", source: "project" }, ...listed]
-                : listed,
-            );
+            const groups: Item[] = [];
+            if (open.length) groups.push({ kind: "section", source: "open" }, ...open);
+            if (external.length) groups.push({ kind: "section", source: "files" }, ...external);
+            if (groups.length) groups.push({ kind: "section", source: "project" }, ...listed);
+            setFiles(groups.length ? groups : listed);
             return;
           }
-          setFiles(
-            mergeMatches(found, dirs, MAX_ITEMS).map((f) => {
-              const ref = refOf(f.path) ?? { path: f.path, rel: f.rel };
-              // The index names a file from the window's root; the highlight follows the shorter name.
-              const cut = f.rel.endsWith(ref.rel) ? f.rel.length - ref.rel.length : null;
-              const indices = cut === null ? [] : f.indices.filter((i) => i >= cut).map((i) => i - cut);
-              return { kind: "file", rel: ref.rel, dir: f.dir, indices, path: ref.path };
-            }),
-          );
+          const matches: Item[] = mergeMatches(found, dirs, MAX_ITEMS).map((f) => {
+            const ref = refOf(f.path) ?? { path: f.path, rel: f.rel };
+            // The index names a file from the window's root; the highlight follows the shorter name.
+            const cut = f.rel.endsWith(ref.rel) ? f.rel.length - ref.rel.length : null;
+            const indices = cut === null ? [] : f.indices.filter((i) => i >= cut).map((i) => i - cut);
+            return { kind: "file", rel: ref.rel, dir: f.dir, indices, path: ref.path };
+          });
+          setFiles([...external, ...matches]);
         })
         .catch(() => alive && setFiles([]));
     }, 60);
@@ -874,7 +881,7 @@ export function Composer(props: ComposerProps) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [completion?.kind, completion?.query, root, refOf]);
+  }, [completion?.kind, completion?.query, root, refOf, draftFiles]);
 
   // `#` completion: GitHub pull requests of the project repository.
   useEffect(() => {
@@ -1221,10 +1228,11 @@ export function Composer(props: ComposerProps) {
     }
     if (item.kind === "file") {
       const rel = item.dir ? `${item.rel}/` : item.rel;
-      // A folder stays referenced while its `@folder/` is left as typed (`toPrompt`).
-      updateComposer(id, {
-        files: [...composerDraft(id).files, { path: item.path, rel } satisfies FileRef],
-      });
+      // An attached external file is already in `files`; the mention only points at it.
+      if (!item.attached)
+        updateComposer(id, {
+          files: [...composerDraft(id).files, { path: item.path, rel } satisfies FileRef],
+        });
       if (item.dir && descend) {
         replace(completion.from, completion.to, mentionOf(rel));
         return;

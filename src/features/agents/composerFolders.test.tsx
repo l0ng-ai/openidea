@@ -229,6 +229,40 @@ describe("Composer dropped paths", () => {
     ]);
   });
 
+  it("lets a dropped external file be referenced by its absolute @ path", () => {
+    const box = renderComposer();
+    drop(box, "/external/a.ts");
+    typeIn(box, "@/external/a.ts explain");
+    const chip = document.querySelector<HTMLElement>("[data-ref-path]");
+    expect(chip?.dataset.refPath).toBe("/external/a.ts");
+    expect(chip).toHaveTextContent("a.ts");
+    expect(toPrompt(composerDraft(ID))).toEqual({
+      text: "@/external/a.ts explain",
+      files: ["/external/a.ts"],
+      images: [],
+    });
+  });
+
+  it("offers dropped external files in @ completion and inserts an absolute mention", async () => {
+    const box = renderComposer();
+    drop(box, "/external/a.ts");
+    typeChars(box, "@");
+    const option = await screen.findByRole("option", { name: /a\.ts/ });
+    expect(option).toHaveTextContent("a.ts");
+    expect(option).toHaveTextContent("/external");
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(textOf(box)).toBe("@/external/a.ts ");
+    expect(composerDraft(ID).files).toEqual([{ path: "/external/a.ts", rel: "a.ts", attached: true }]);
+    expect(toPrompt(composerDraft(ID)).files).toEqual(["/external/a.ts"]);
+  });
+
+  it("does not reference an external path through @ unless it was attached", () => {
+    const box = renderComposer();
+    typeIn(box, "@/secret/a.ts");
+    expect(document.querySelector("[data-ref-path]")).toBeNull();
+    expect(toPrompt(composerDraft(ID)).files).toEqual([]);
+  });
+
   describe("in a workspace", () => {
     beforeEach(() => {
       useProject.setState({ project: { root: "/ws", workspace: { projects: ["/p", "/front"] } } as never });
