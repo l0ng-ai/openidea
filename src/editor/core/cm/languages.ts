@@ -241,7 +241,10 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({
     name: "LaTeX",
-    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
+    load: async () => {
+      const [{ latexLanguage }, { latexPairing }] = await Promise.all([import("./latex"), import("./latexPairing")]);
+      return new LanguageSupport(latexLanguage, latexPairing);
+    },
   }),
   LanguageDescription.of({
     name: "Typst",

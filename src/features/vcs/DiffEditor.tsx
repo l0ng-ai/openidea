@@ -481,6 +481,8 @@ export interface DiffBlockHandle {
   hasFocus(): boolean;
   isReady(): boolean;
   chunkCount(): number;
+  /** The text on the right as shown now: `null` when there is none to show, `undefined` while it loads. */
+  text(): string | null | undefined;
 }
 
 export interface DiffEditorProps {
@@ -1708,6 +1710,8 @@ function TwoPaneDiff({
   const stopJump = useRef(() => {});
   const readyRef = useRef(false);
   readyRef.current = (ready && !binary && !error && !!viewsRef.current) || !!binary || !!error;
+  const shownTextRef = useRef<DiffBlockHandle["text"]>(() => undefined);
+  shownTextRef.current = () => (binary || error ? null : ready ? viewsRef.current?.b.state.doc.toString() : undefined);
 
   useEffect(() => {
     if (binary || error) onChunksChangeRef.current?.([], true, true);
@@ -1883,6 +1887,7 @@ function TwoPaneDiff({
     hasFocus: () => !!viewsRef.current && (viewsRef.current.b.hasFocus || !!viewsRef.current.a?.hasFocus),
     isReady: () => readyRef.current,
     chunkCount: () => (viewsRef.current ? (getChunks(viewsRef.current.b.state)?.chunks.length ?? 0) : 0),
+    text: () => shownTextRef.current(),
   });
   blockHandleRef.current.step = stepBlock;
   blockHandleRef.current.jumpToChunk = jumpToChunk;

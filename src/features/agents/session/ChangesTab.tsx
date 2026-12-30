@@ -3,6 +3,7 @@
  * them all, with the actions on the task's work (accept, rollback).
  */
 import { firstTurn } from "../historyPage";
+import { useFileAnswers } from "./fileAnswers";
 import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
@@ -465,17 +466,23 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     [showingRecorded, extraRecorded, changes, commits, grouped, task.projectRoot, project?.root],
   );
   const rowByKey = useMemo(() => indexChangeRows(rows), [rows]);
+  // Running, the task is published again with every token count: its diffs only need these fields.
+  const { id: taskId, base, isolation, branch, cwd, projectRoot } = task;
+  const diffTask = useMemo(
+    () => ({ id: taskId, base, isolation, branch, cwd, projectRoot }),
+    [taskId, base, isolation, branch, cwd, projectRoot],
+  );
   // Only non-read-only working files roll back; commits, recorded history, and read-only rows don't.
   const rollbackable = useMemo(() => {
     const out = new Map<string, AgentChange>();
     const walk = (row: ChangeRow) => {
       if (row.type === "file") {
-        if (!row.commit && !isReadOnlyChange(task, row.change, project?.root)) out.set(row.key, row.change);
+        if (!row.commit && !isReadOnlyChange(diffTask, row.change, project?.root)) out.set(row.key, row.change);
       } else if (row.type !== "commit" && row.type !== "recorded") row.children.forEach(walk);
     };
     rows.forEach(walk);
     return out;
-  }, [rows, task, project?.root]);
+  }, [rows, diffTask, project?.root]);
   const hasReadOnlyChanges = Boolean(changes?.some((c) => isReadOnlyChange(task, c, project?.root)));
   const showRollback = !hasReadOnlyChanges || rollbackable.size > 0;
   // Selection keys that no longer name a working file (a commit's file, a stale row) don't count.
@@ -532,6 +539,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           ? targetList.map((c) => c.relPath)
           : null;
       await rollbackChanges(task.id, relPaths, scope === "turn" ? "lastTurn" : grouped ? "group" : "sinceStart");
+      for (const c of targetList) mark(c.path, null);
       setSelected(new Set());
     } catch (e) {
       notifications().notify({
@@ -593,12 +601,6 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       });
     }
   };
-  // Running, the task is published again with every token count: its diffs only need these fields.
-  const { id: taskId, base, isolation, branch, cwd, projectRoot } = task;
-  const diffTask = useMemo(
-    () => ({ id: taskId, base, isolation, branch, cwd, projectRoot }),
-    [taskId, base, isolation, branch, cwd, projectRoot],
-  );
   const taskComments = useAgentDiffComments((s) => s.comments.get(taskId) ?? NO_COMMENTS);
   const workingBaseScope: AgentDiffBaseScope = scope === "turn" ? "lastTurn" : grouped ? "head" : "sinceStart";
   const countComments = useCallback(
@@ -610,6 +612,17 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
   const diff = useRef<CombinedDiffHandle>(null);
   const treeWrapRef = useRef<HTMLDivElement>(null);
   const busy = task.status === "starting" || task.status === "running";
+  const section = useRef<HTMLElement>(null);
+  const { kept, folded, fileActions, mark } = useFileAnswers({
+    task: taskId,
+    on: !isWorktree,
+    changes: rollbackable,
+    items,
+    diff,
+    scroll: () => section.current?.querySelector<HTMLElement>("[data-combined-scroll]"),
+    rollback: (change) => rollback([change]),
+    rollbackDisabled: rollbackExpired || busy,
+  });
   const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart });
   useLayoutEffect(() => {
     treeCtxRef.current = { rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart };
@@ -973,6 +986,9 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                       {commentsOnFile}
                     </span>
                   )}
+                  {!n.commit && kept.has(n.change.path) && (
+                    <Icon name="check" size={12} label="Kept" className={styles.muted} />
+                  )}
                   <span className={styles.changeStat}>
                     {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
                     {n.change.removed > 0 && <span className={styles.removed}>−{n.change.removed}</span>}
@@ -996,6 +1012,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       countComments,
       workingBaseScope,
       project?.root,
+      kept,
     ],
   );
   const changeScope = (id: string) => {
@@ -1120,12 +1137,14 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         ]
       : [];
   return (
-    <section className={styles.changes} aria-label={tx("Changes")}>
+    <section ref={section} className={styles.changes} aria-label={tx("Changes")}>
       <CombinedDiffView
         key={view}
         items={items ?? NO_ITEMS}
         tabKey={tabKey}
         handle={diff}
+        fileActions={fileActions}
+        folded={folded}
         empty={
           items === null ? (
             <Spinner />
