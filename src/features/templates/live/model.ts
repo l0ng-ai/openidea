@@ -19,6 +19,8 @@ export interface TemplateVariable {
   defaultValue?: string;
   /** Don't stop at the variable when the expression produced a value. */
   skipIfDefined?: boolean;
+  /** Keep every line of the value, and with `skipIfDefined` don't stop at an empty one either. */
+  verbatim?: boolean;
 }
 
 export interface LiveTemplate {
@@ -354,6 +356,7 @@ const PURE_FUNCTIONS: TemplateFunctions = {
   dbColumns: () => "",
   showParameterInfo: () => "",
   enum: (...a) => a[0] ?? "",
+  firstNonEmpty: (...a) => a.find(Boolean) ?? "",
 };
 
 export function evaluateExpression(src: string, fns: TemplateFunctions, values: Record<string, string> = {}): string {
@@ -503,9 +506,9 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
     if (!value && v?.defaultValue)
       value = evaluateExpression(v.defaultValue, fns, values) || v.defaultValue.replace(/^"|"$/g, "");
     values[name] = value;
-    if (v?.skipIfDefined && value) continue;
+    if (v?.skipIfDefined && (value || v.verbatim)) continue;
     stops.set(name, stops.size + 1);
-    completing.push(!!v?.expression && COMPLETING.test(v.expression));
+    completing.push(!!v?.expression && !v.verbatim && COMPLETING.test(v.expression));
   }
 
   let snippet = "";
@@ -532,6 +535,9 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
       const stop = stops.get(s.name);
       if (stop === undefined) {
         snippet += escapeSnippetText(value);
+      } else if (value.endsWith("\\") || (declared.get(s.name)?.verbatim && /[\r\n]/.test(value))) {
+        // A field holds one line, and a final backslash would escape its brace: the text follows it.
+        snippet += `\${${stop}}${escapeSnippetText(value)}`;
       } else {
         const d = fieldDefault(value);
         snippet += d ? `\${${stop}:${d}}` : `\${${stop}}`;

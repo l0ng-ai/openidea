@@ -3273,7 +3273,9 @@ path = "snippets/sql.json"
 `prefix` and `body` each accept a string or an array of strings (body lines
 join with newlines). Numbered `$1`, `${1:default}` and final `$0` placeholders
 use the existing linked live-template fields, in numeric tab order; `\$`
-escapes a literal dollar. They appear in completion, Tab expansion and
+escapes a literal dollar. VS Code's file, clipboard and date variables
+(`$TM_FILENAME_BASE`, `$CLIPBOARD`, `$CURRENT_YEAR`…) are filled in; other names
+and transforms stay as written. They appear in completion, Tab expansion and
 Settings › Editor › Live Templates, grouped by the plugin name and read-only.
 Disabling or removing the plugin removes them. Plugin locales translate
 `description`; prefixes and bodies remain code. Installation and
