@@ -54,7 +54,7 @@ import { javascript } from "@codemirror/lang-javascript";
 import { javaWithInjections } from "@/editor/core/cm/javaInjections";
 import type { ContributedDefinition } from "@/editor/api";
 import { javaNativeAt, jniSymbolAt, mangleJni, unmangleJni } from "./names";
-import { activate } from "./index";
+import { activate } from "./navigation";
 
 activate();
 const contribution = hoisted.contributions.find((c) => c.id === "jni.navigation")!;
