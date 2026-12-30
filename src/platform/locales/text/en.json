@@ -10456,5 +10456,7 @@
   "After Rebuild": "After Rebuild",
   "Running '{name}'…": "Running '{name}'…",
   "Maven goal '{name}' did not start": "Maven goal '{name}' did not start",
-  "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.": "Maven goal '{name}' failed with exit code {code}. See its output in the Run window."
+  "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.": "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.",
+  "Generated Objects": "Generated Objects",
+  "Show Generated Oracle Tables": "Show Generated Oracle Tables"
 }

@@ -17177,5 +17177,7 @@
   "After Rebuild": "重新构建后",
   "Running '{name}'…": "正在运行“{name}”…",
   "Maven goal '{name}' did not start": "Maven 目标“{name}”未能启动",
-  "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.": "Maven 目标“{name}”失败，退出代码为 {code}。请在“运行”窗口中查看输出。"
+  "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.": "Maven 目标“{name}”失败，退出代码为 {code}。请在“运行”窗口中查看输出。",
+  "Generated Objects": "生成的对象",
+  "Show Generated Oracle Tables": "显示 Oracle 生成的表"
 }

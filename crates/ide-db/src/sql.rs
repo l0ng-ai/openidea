@@ -94,7 +94,7 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
 
 /// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`; PostgreSQL
 /// also has `foreign table` and adds the parent partitioned table of a declarative partition as
-/// `schema.name` (else `NULL`).
+/// `schema.name` (else `NULL`). Oracle adds, after an empty parent, 1 for a table the database made.
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
@@ -115,10 +115,23 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
              ELSE 'table' END, comment FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
+        // `all_tab_comments` leaves out the tables that hold the rows of materialized views. No view names
+        // the `RUPD$_` log of an updatable one.
         DbDriver::Oracle => format!(
-            "SELECT table_name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END, comments \
-             FROM all_tab_comments WHERE owner = {} ORDER BY 1",
-            quote_literal(driver, schema)
+            "SELECT c.table_name, CASE WHEN c.table_type = 'VIEW' THEN 'view' ELSE 'table' END, c.comments, NULL, \
+             CASE WHEN g.name IS NOT NULL THEN 1 END \
+             FROM all_tab_comments c LEFT JOIN (\
+               SELECT log_table AS name FROM all_mview_logs WHERE log_owner = {s} \
+               UNION SELECT update_log FROM all_mviews WHERE owner = {s} \
+               UNION SELECT table_name FROM all_tables WHERE owner = {s} \
+               AND (secondary = 'Y' OR temporary = 'Y' AND table_name LIKE 'RUPD$\\_%' ESCAPE '\\')) g \
+               ON g.name = c.table_name \
+             WHERE c.owner = {s}{} \
+             UNION ALL SELECT m.mview_name, 'materialized view', mc.comments, NULL, NULL FROM all_mviews m \
+             LEFT JOIN all_mview_comments mc ON mc.owner = m.owner AND mc.mview_name = m.mview_name \
+             WHERE m.owner = {s} ORDER BY 1",
+            only_table(driver, "c.table_name", None),
+            s = quote_literal(driver, schema)
         ),
         DbDriver::Postgres => format!(
             "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' \
@@ -392,9 +405,14 @@ pub fn mysql_ddl_properties(ddl: &str) -> (Option<String>, Option<String>) {
     (tablespace, partitioning)
 }
 
-/// ` AND column = table` for a query of one table, nothing for that of a whole schema.
+/// `AND column = table` for a query of one table. For a whole schema nothing, but on Oracle, whose
+/// catalog keeps the parts of dropped tables under their recycle bin names.
 fn only_table(driver: DbDriver, column: &str, table: Option<&str>) -> String {
-    table.map_or_else(String::new, |t| format!(" AND {column} = {}", quote_literal(driver, t)))
+    match table {
+        Some(t) => format!(" AND {column} = {}", quote_literal(driver, t)),
+        None if driver == DbDriver::Oracle => format!(" AND {column} NOT LIKE 'BIN$%'"),
+        None => String::new(),
+    }
 }
 
 /// What SQLite's table functions are joined to: `table`, or every table of `schema`, as `m.name`.
@@ -501,7 +519,8 @@ pub fn primary_keys(driver: DbDriver, schema: &str) -> Option<String> {
             "SELECT con.table_name, col.column_name FROM all_constraints con \
              JOIN all_cons_columns col ON col.owner = con.owner AND col.table_name = con.table_name \
              AND col.constraint_name = con.constraint_name \
-             WHERE con.constraint_type = 'P' AND con.owner = {s} ORDER BY con.table_name, col.position"
+             WHERE con.constraint_type = 'P' AND con.owner = {s}{} ORDER BY con.table_name, col.position",
+            only_table(driver, "con.table_name", None)
         )),
         _ => None,
     }

@@ -59,6 +59,7 @@ const DEFAULT_VIEW_OPTIONS = {
   showAllNamespaces: false,
   showEmptyGroups: false,
   showSingleLevels: true,
+  showGenerated: true,
   showVirtualObjects: true,
   showQueryFiles: true,
   showTableComments: true,
@@ -1960,7 +1961,7 @@ describe("details, query files and virtual objects", () => {
   });
 });
 
-describe("server objects and table elements", () => {
+describe("server objects, table elements and generated tables", () => {
   const tree = () => within(screen.getByRole("tree", { name: "Data sources" }));
   /** The rows without the source and the Query Workspace, indented by level. */
   const rows = () =>
@@ -1971,7 +1972,8 @@ describe("server objects and table elements", () => {
         return `${"  ".repeat(Number(row.getAttribute("aria-level")) - 2)}${text}`;
       });
   const open = (text: string) => act(async () => fireEvent.doubleClick(tree().getByText(text)));
-  const select = (text: string) => fireEvent.mouseDown(tree().getByText(text), { button: 0 });
+  const select = (text: string, ctrlKey = false) =>
+    fireEvent.mouseDown(tree().getByText(text), { button: 0, ctrlKey, metaKey: ctrlKey });
   const names = (...list: string[]) => list.map((name) => ({ name, detail: null }));
 
   const objects = {
@@ -2219,6 +2221,43 @@ describe("server objects and table elements", () => {
       "    indexes1",
       "      customers_emailcustomers · unique (email)",
     ]);
+  });
+
+  it("hides the tables that Oracle made itself, and offers that only with an Oracle data source", async () => {
+    render(<DatabaseView />);
+    const offered = () => {
+      fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+      const items = within(screen.getByRole("menu", { name: "View Options" })).queryAllByText("Generated Objects");
+      act(() => useDatabase.setState({ viewMenuOpen: false }));
+      return items.length;
+    };
+    expect(offered()).toBe(0);
+    const schema = schemaNodeKey("ora", "SHOP");
+    act(() =>
+      useDatabase.setState({
+        sources: [{ id: "ora", name: "Shop", driver: "oracle" }],
+        connected: new Set(["ora"]),
+        schemas: { ora: { status: "ok", value: ["SHOP"] } },
+        tables: {
+          [tablesKey("ora", "SHOP")]: {
+            status: "ok",
+            value: [
+              { name: "CUSTOMERS", kind: "table" },
+              { name: "MLOG$_CUSTOMERS", kind: "table", generated: true },
+            ],
+          },
+        },
+        treeExpanded: new Set(["ora", schema, `${schema}/tables`]),
+      }),
+    );
+    expect(offered()).toBe(1);
+    expect(rows()).toEqual(["SHOP", "  tables2", "    CUSTOMERS", "    MLOG$_CUSTOMERS", "Server Objects"]);
+    select("CUSTOMERS");
+    select("MLOG$_CUSTOMERS", true);
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toBeNull();
+    await act(() => executeAction("db.showGenerated"));
+    expect(rows()).toEqual(["SHOP", "  tables1", "    CUSTOMERS", "Server Objects"]);
   });
 });
 

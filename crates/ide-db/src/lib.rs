@@ -226,6 +226,10 @@ pub struct TableInfo {
     #[serde(default)]
     #[specta(optional)]
     pub parent: Option<String>,
+    /// Made by the database itself (Oracle): a materialized view's log or a table of a domain index.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -884,6 +888,7 @@ async fn duckdb_catalog(pool: &Pool, database: &str) -> IdeResult<Vec<CatalogSch
                 kind: DbTableKind::from_catalog(values.next().flatten().as_deref()),
                 comment: values.next().flatten().filter(|comment| !comment.is_empty()),
                 parent: None,
+                generated: false,
             });
         }
     }
@@ -1868,6 +1873,7 @@ impl DbManager {
                     kind: DbTableKind::from_catalog(it.next().flatten().as_deref()),
                     comment: it.next().flatten().filter(|comment| !comment.is_empty()),
                     parent: it.next().flatten().filter(|parent| !parent.is_empty()),
+                    generated: flag(&it.next().flatten()),
                 })
             })
             .collect())
@@ -2523,11 +2529,13 @@ impl DbManager {
             }
             DbDriver::Oracle => {
                 let (s, n) = (sql::quote_literal(driver, schema), sql::quote_literal(driver, name));
+                // A materialized view comes first: the table that holds its rows has the same name.
                 let kind = pool
                     .rows(
                         &format!(
-                            "SELECT object_type FROM all_objects WHERE owner = {s} AND object_name = {n} \
-                             AND object_type IN ('TABLE', 'VIEW') AND ROWNUM = 1"
+                            "SELECT REPLACE(MIN(object_type), ' ', '_') FROM all_objects \
+                             WHERE owner = {s} AND object_name = {n} \
+                             AND object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')"
                         ),
                         1,
                     )
