@@ -4,9 +4,9 @@ import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 const expected =
   '[\n  {\n    "id": 9223372036854775807,\n    "amount": 1.0000000000000000002,\n    "note": "9007199254740993",\n    "empty": null\n  }\n]';
 
-async function seedResult(page: Page) {
+async function seedResult(page: Page, destination: "services" | "databaseOutput" = "services") {
   await stubDesktop(page);
-  await page.evaluate(async () => {
+  await page.evaluate(async (destination) => {
     window.__ipc.handlers.clipboard_write_text = () => null;
     window.__ipc.handlers.db_export_file = () => null;
     window.__ipc.handlers.fs_replace_file_bytes = () => null;
@@ -14,7 +14,7 @@ async function seedResult(page: Page) {
     const storePath = "/src/features/database/store.ts";
     const contributionsPath = "/src/workbench/contributions.ts";
     const { useDatabase, RESULTS_VIEW } = await import(storePath);
-    const { showServiceView } = await import(contributionsPath);
+    const { showServiceView, toolWindowService } = await import(contributionsPath);
     const text = "SELECT id, amount, note, empty FROM numbers";
     useDatabase.setState({
       loaded: true,
@@ -50,8 +50,9 @@ async function seedResult(page: Page) {
       ],
       activeResult: 1,
     });
-    showServiceView(RESULTS_VIEW);
-  });
+    if (destination === "databaseOutput") toolWindowService().show(destination, false);
+    else showServiceView(RESULTS_VIEW);
+  }, destination);
   await expect(page.getByRole("grid", { name: "Result 1", exact: true }).getByRole("gridcell")).toHaveCount(4);
 }
 
@@ -90,6 +91,36 @@ test("a result column follows the pointer, scrolls at the edge and cancels on Es
   await expect(header).toContainText("id");
   await expect.poll(async () => (await cell.boundingBox())!.x).toBeCloseTo(start.x, 0);
 });
+
+for (const mode of ["Float", "Window"]) {
+  test(`${mode} supports column dragging in detached Database Output`, async ({ workbench: page }) => {
+    await seedResult(page, "databaseOutput");
+    const output = page.locator('section[aria-label="Database Output"]');
+    await output.getByRole("button", { name: "Options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "View Mode" }).click();
+    const popup = page.waitForEvent("popup");
+    await page.getByRole("menuitemcheckbox", { name: mode, exact: true }).click();
+    const child = await popup;
+    const grid = child.getByRole("grid", { name: "Result 1", exact: true });
+    const headers = grid.locator("[data-col-index]");
+    await headers.nth(2).getByText("note").hover();
+    await child.mouse.down();
+    await headers.first().getByText("id").hover();
+    await child.keyboard.press("Escape");
+    await child.mouse.up();
+    await expect(headers.first()).toContainText("id");
+    await headers.nth(2).getByText("note").dragTo(headers.first().getByText("id"));
+    await expect(headers.first()).toContainText("note");
+    await expect(grid.getByRole("gridcell").first()).toContainText("9007199254740993");
+
+    await child.getByRole("button", { name: "Options", exact: true }).click();
+    await child.getByRole("menuitem", { name: "View Mode" }).click();
+    await child.getByRole("menuitemcheckbox", { name: "Dock Pinned" }).click();
+    const docked = output.locator("[data-col-index]");
+    await docked.nth(1).getByText("id").dragTo(docked.first().getByText("note"));
+    await expect(docked.first()).toContainText("id");
+  });
+}
 
 test("dragging a result header moves its values and exported field together", async ({ workbench: page }) => {
   await seedResult(page);

@@ -1074,7 +1074,9 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     e.stopPropagation();
     cancelColumnDrag.current?.();
-    const controller = new AbortController();
+    // Detaching or docking moves the live grid between documents without remounting it.
+    const view = grid.ownerDocument.defaultView ?? window;
+    const controller = new view.AbortController();
     const { signal } = controller;
     const startX = e.clientX;
     const startScroll = grid.scrollLeft;
@@ -1113,7 +1115,7 @@ export function Grid(props: GridProps) {
       grid.scrollLeft += speed;
       if (grid.scrollLeft !== before) {
         update();
-        frame = requestAnimationFrame(scroll);
+        frame = view.requestAnimationFrame(scroll);
       }
     };
     const move = (ev: PointerEvent) => {
@@ -1125,11 +1127,11 @@ export function Grid(props: GridProps) {
       const distance = Math.min(0, edge - numberWidth - 24) + Math.max(0, edge - viewportWidth + 24);
       const inside = ev.clientY >= bounds.top && ev.clientY <= bounds.bottom && edge >= 0 && edge <= viewportWidth;
       speed = inside ? Math.max(-14, Math.min(14, distance / 2)) : 0;
-      if (speed && !frame) frame = requestAnimationFrame(scroll);
+      if (speed && !frame) frame = view.requestAnimationFrame(scroll);
     };
     const cancel = () => {
       controller.abort();
-      cancelAnimationFrame(frame);
+      view.cancelAnimationFrame(frame);
       grid.style.removeProperty("--column-offset");
       setColumnDrag(null);
       cancelColumnDrag.current = null;
@@ -1156,11 +1158,11 @@ export function Grid(props: GridProps) {
       if (to !== col) props.onMoveColumn?.(col, to);
     };
     cancelColumnDrag.current = cancel;
-    window.addEventListener("pointermove", move, { signal });
-    window.addEventListener("pointerup", up, { signal });
-    window.addEventListener("pointercancel", cancel, { signal });
-    window.addEventListener("blur", cancel, { signal });
-    window.addEventListener("keydown", key, { capture: true, signal });
+    view.addEventListener("pointermove", move, { signal });
+    view.addEventListener("pointerup", up, { signal });
+    view.addEventListener("pointercancel", cancel, { signal });
+    view.addEventListener("blur", cancel, { signal });
+    view.addEventListener("keydown", key, { capture: true, signal });
   };
 
   const startResize = (e: MouseEvent, col: number) => {
