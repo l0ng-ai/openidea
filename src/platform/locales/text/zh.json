@@ -17086,5 +17086,6 @@
   "roles": "角色",
   "server roles": "服务器角色",
   "tablespaces": "表空间",
-  "users": "用户"
+  "users": "用户",
+  "Place Table Elements Under Schema": "将表元素放在架构下"
 }

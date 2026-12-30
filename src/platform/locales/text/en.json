@@ -10366,5 +10366,6 @@
   "roles": "roles",
   "server roles": "server roles",
   "tablespaces": "tablespaces",
-  "users": "users"
+  "users": "users",
+  "Place Table Elements Under Schema": "Place Table Elements Under Schema"
 }
