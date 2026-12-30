@@ -1768,12 +1768,15 @@ describe("save cleanup", () => {
 
   it("leaves a missing final line break alone unless it is asked for (#13634)", async () => {
     const { backend, manager } = setup({ "/p/a.yml": "a: 1\nb: 2" }, { files: {} });
+    let slot: EditorSlot | undefined;
     try {
       const model = await manager.acquire("/p/a.yml");
-      model.applyEdit(ChangeSet.of({ from: 4, insert: "0" }, model.state.doc.length));
+      slot = new EditorSlot(model, "t1", host);
+      slot.dispatchLocal({ changes: { from: 4, insert: "0" }, userEvent: "input.type" });
       await model.save("explicit");
       expect(backend.files.get("/p/a.yml")).toBe("a: 10\nb: 2");
     } finally {
+      slot?.dispose();
       manager.stop();
     }
   });
