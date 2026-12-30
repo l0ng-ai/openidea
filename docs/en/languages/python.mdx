@@ -213,6 +213,12 @@ With the caret on a function name whose first statement is a docstring that give
 
 With the caret inside a triple-quoted string that is not a docstring, `⌥⏎` / `Alt+Enter` offers **Convert triple-quoted string to single-quoted string**. A single-line `"""abc"""` becomes `"abc"`. A multi-line string splits into adjacent quoted strings with `\n` escapes inside parentheses: `"""a\nb"""` becomes `("a\n"\n"b")`. Raw strings split into chunks that alternate the quote character and join the lines with non-raw `'\n'` separators; a raw line ending with an odd number of backslashes is left alone. Implicit concatenations convert all their parts. Docstrings are not converted, and neither are raw f-strings with replacement fields. Template strings are not converted by this action; see below for changing an f-string to a t-string or back.
 
+### String formatting
+
+With the caret in a `%` format expression or a `str.format()` call, `⌥⏎` / `Alt+Enter` offers **Convert to f-string literal**, and on a `%` expression also **Replace with str.format() call**. On strings joined with `+`, **Convert to f-string literal** takes a chain that starts with a string literal and continues with literals, f-strings and `str(…)` calls: `"Hi " + str(name)` becomes `f"Hi {name}"`.
+
+**Replace with str.format() call** on a `+` chain turns every operand that is not a literal into a field: `"Hi " + name + "!"` becomes `"Hi {}!".format(name)`. It is offered only when each of these operands is known to be a `str` from the file itself: a call such as `str(…)`, `repr(…)` or `", ".join(…)`, an index or slice of a string, a `%` expression, or a variable that is annotated as `str` or only ever assigned such values. A parameter without an annotation is not enough, because `+` on another type raises an error that `format()` would hide. Chains with f-strings, comments, or a mix of raw and regular literals are left alone.
+
 ### f-strings and t-strings
 
 With the caret anywhere inside an f-string (including its prefix), `⌥⏎` / `Alt+Enter` offers **Convert f-string to t-string**: `f"Hello {name}"` becomes `t"Hello {name}"`, and `rf"{path}"` becomes `rt"{path}"` (`fr` becomes `tr`). With the caret inside a t-string, **Convert t-string to f-string** turns `t"{value}"` back into `f"{value}"`. The raw `r` prefix and the case of each letter are preserved. Only the prefix letters change: quotes, replacement fields, format specs, conversions and debug `=` stay exactly as written.
