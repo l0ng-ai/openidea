@@ -1775,6 +1775,15 @@ const linkPlugin = ViewPlugin.fromClass(
       if (!current && !value) return;
       this.view.dispatch({ effects: setLink.of(value) });
     }
+    /** A remembered negative probe keeps a click from asking again where no link was underlined. */
+    hasMissingTarget(view: EditorView, from: number, to: number): boolean {
+      const hit = this.probed.get(`${from}:${to}`);
+      if (!hit || hit.result) return false;
+      if (this.probedDoc !== view.state.doc || this.revision !== configurationNavigationRevision()) return false;
+      if (!isConfigurationDocument(view)) return true;
+      // Configuration targets appear as the Java import progresses; a negative result expires.
+      return Date.now() - hit.at < 1000 && !hasConfigurationNavigation(view, from);
+    }
     show(meta: boolean) {
       const view = this.view;
       const doc = meta ? docOf(view) : null;
@@ -1932,6 +1941,9 @@ const linkPlugin = ViewPlugin.fromClass(
           return !rectangle && usePlatform.getState().os === "windows";
         }
         if (rectangle || !isNavigationGesture(e)) return false;
+        const target = linkAt(view, e.clientX, e.clientY);
+        if (!target) return false;
+        if (!target.link && this.hasMissingTarget(view, target.from, target.to)) return false;
         if (!navigateFromPointer(view, e)) return false;
         e.preventDefault();
         return true;

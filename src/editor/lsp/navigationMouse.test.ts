@@ -146,6 +146,26 @@ describe("mouse navigation", () => {
     expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
   });
 
+  it("leaves a navigation click on a non-word position alone", async () => {
+    usePlatform.setState({ os: "windows" });
+    vi.mocked(view.posAtCoords).mockReturnValue(13); // past the ")" in "service.run()"
+    click({ ctrlKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lspGoto).not.toHaveBeenCalled();
+  });
+
+  it("skips navigation on a word already probed to have no target", async () => {
+    lspGoto.mockResolvedValue({ status: "ok", data: [] });
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+    await vi.waitFor(() => expect(lspGoto).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.dom.querySelector(".cm-lsp-link")).toBeNull();
+    lspGoto.mockClear();
+    click({ metaKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lspGoto).not.toHaveBeenCalled();
+  });
+
   it("opens the definition only after a plain middle-button click is released", async () => {
     const event = click({ button: 1 });
     await new Promise((resolve) => setTimeout(resolve, 0));
