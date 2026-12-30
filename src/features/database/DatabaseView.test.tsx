@@ -1252,6 +1252,32 @@ describe("view options", () => {
     expect(eye).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("lists the kinds the data sources can have, and the hidden ones", () => {
+    useDatabase.setState({
+      sources: [
+        { id: "pg", name: "PostgreSQL", driver: "postgres" },
+        { id: "lite", name: "SQLite", driver: "sqlite" },
+      ],
+      hiddenKinds: ["packages"],
+    });
+    render(<DatabaseView />);
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    const options = screen.getAllByRole("menuitemcheckbox").length;
+    fireEvent.click(screen.getByText("Filter"));
+    const kinds = screen.getAllByRole("menuitemcheckbox").slice(options);
+    expect(kinds.map((item) => item.textContent)).toEqual([
+      "Tables",
+      "Foreign Tables",
+      "Views",
+      "Materialized Views",
+      "Routines",
+      "Packages",
+      "Sequences",
+      "Server Objects",
+      "Database Objects",
+    ]);
+  });
+
   it("ignores stored kinds it does not know", async () => {
     localStorage.setItem(VIEW_OPTIONS_KEY, '{"hiddenKinds":["views","triggers",1]}');
     vi.resetModules();
