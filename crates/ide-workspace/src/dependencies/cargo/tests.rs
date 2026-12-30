@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn private_source_replacement_is_not_crates_io() {
+    assert!(!allows_public_registry(
+        "[source.crates-io]\nreplace-with='corp'\n[source.corp]\nregistry='sparse+https://example.invalid/'"
+    ));
+    assert!(!allows_public_registry("[source.crates-io]\nregistry='https://example.invalid/'"));
+    assert!(!allows_public_registry("[registries.crates-io]\nindex='sparse+https://example.invalid/'"));
+    assert!(!allows_public_registry(
+        "[source.crates-io]\nreplace-with='vendored'\n[source.vendored]\ndirectory='vendor'"
+    ));
+    assert!(!allows_public_registry("[source.crates-io]\nreplace-with="));
+    assert!(allows_public_registry("[registries.corp]\nindex='sparse+https://example.invalid/'"));
+    assert!(allows_public_registry("[source.crates-io]\nregistry='https://github.com/rust-lang/crates.io-index'"));
+    assert!(allows_public_registry("[registries.crates-io]\nindex='sparse+https://index.crates.io/'"));
+    assert!(allows_public_registry("[build]\njobs=4"));
+    assert!(!allows_public_registry("include=['other.toml']"));
+}
+
+#[test]
+fn public_mirrors_of_crates_io_keep_the_lookup() {
+    let replaced = |index: &str| {
+        format!("[source.crates-io]\nreplace-with='mirror'\n[source.mirror]\nregistry='{index}'\n[net]\nretry=2")
+    };
+    for index in [
+        "sparse+https://rsproxy.cn/index/",
+        "https://mirrors.tuna.tsinghua.edu.cn/git/crates.io-index.git",
+        "git://mirrors.ustc.edu.cn/crates.io-index",
+        "sparse+https://mirrors.aliyun.com/crates.io-index/",
+    ] {
+        assert!(allows_public_registry(&replaced(index)), "{index}");
+    }
+    assert!(!allows_public_registry(&replaced("https://rsproxy.cn.invalid/index/")));
+    assert!(!allows_public_registry(&replaced("rsproxy.cn/index/")));
+    // The replacement is defined in another file, or itself replaced.
+    assert!(!allows_public_registry("[source.crates-io]\nreplace-with='mirror'"));
+    assert!(!allows_public_registry(
+        "[source.crates-io]\nreplace-with='mirror'\n[source.mirror]\nregistry='https://rsproxy.cn/crates.io-index'\nreplace-with='corp'"
+    ));
+}
+
+#[test]
 fn sparse_paths_and_input_validation() {
     for (name, path) in
         [("A", "1/a"), ("ab", "2/ab"), ("AbC", "3/a/abc"), ("serde", "se/rd/serde"), ("my_crate", "my/_c/my_crate")]
