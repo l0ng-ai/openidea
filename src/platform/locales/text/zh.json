@@ -4087,6 +4087,7 @@
   "Directory of the current file": "当前文件所在的目录",
   "Directory of the current file relative to the project": "当前文件所在目录相对于项目的路径",
   "Directory path": "目录路径",
+  "Directory suggestions": "目录建议",
   "Directory to Clone Into": "克隆到的目录",
   "Directory, file or file:line; empty runs the whole suite": "目录、文件或 文件:行号；留空则运行整个测试套件",
   "Directory, file or test id; empty runs the whole suite": "目录、文件或测试 ID；留空则运行整个测试套件",

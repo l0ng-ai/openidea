@@ -2,7 +2,8 @@
  * Picks a remote project, then opens it in this or a new window.
  * In the desktop app it has its own window (`connectWindow.tsx`).
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import clsx from "clsx";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { open } from "@/platform/dialog";
 import { useTx } from "@/platform/i18n";
@@ -20,11 +21,15 @@ import { devContainerTargetConfig, findDevContainerConfigs, openDevContainer } f
 import {
   browsableFolders,
   closeConnectDialog,
+  completeDirectoryPath,
+  directoryQuery,
   listedDirectory,
+  matchingDirectories,
   remoteParent,
   stageLabel,
   useConnectDialog,
   wslSharePath,
+  type DirectoryQuery,
 } from "./model";
 import styles from "./RemoteDev.module.css";
 
@@ -35,6 +40,15 @@ export function ConnectHost() {
 
 const SSH_SETTINGS_PAGE = "tools.sshConfigurations";
 const absolutePath = (path: string) => path.startsWith("/") || /^[A-Za-z]:\//.test(path);
+/** Delay before reading the remote parent directory while the Project directory is typed. */
+const AUTOCOMPLETE_DELAY = 120;
+
+type Suggestions = {
+  typed: string;
+  query: DirectoryQuery;
+  folders: RemoteEntry[];
+  active: number;
+};
 
 function Frame({
   standalone,
@@ -105,6 +119,30 @@ export function ConnectDialog({
   const folderList = useRef<HTMLUListElement>(null);
   // Keyboard focus was in the folder list when the last listing started: it moves to Cancel, then to the new rows.
   const refocusList = useRef(false);
+  const suggestionListId = useId();
+  const [suggestions, setSuggestions] = useState<Suggestions | null>(null);
+  const autocompleteTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Only the latest autocomplete read may show suggestions.
+  const suggestRun = useRef(0);
+
+  const clearAutocompleteTimer = () => {
+    if (autocompleteTimer.current !== undefined) {
+      clearTimeout(autocompleteTimer.current);
+      autocompleteTimer.current = undefined;
+    }
+  };
+  const resetAutocomplete = () => {
+    clearAutocompleteTimer();
+    suggestRun.current++;
+    setSuggestions(null);
+  };
+  useEffect(
+    () => () => {
+      clearTimeout(autocompleteTimer.current);
+      suggestRun.current++;
+    },
+    [],
+  );
 
   useEffect(() => {
     let live = true;
@@ -156,6 +194,50 @@ export function ConnectDialog({
     : iroh
       ? { kind: "iroh", host: irohHost }
       : { kind: "ssh", config: ssh };
+  const canSuggest = !container && !wsl && Boolean(name);
+
+  const queryDirectories = async (value: string) => {
+    const query = directoryQuery(value);
+    if (!query) {
+      suggestRun.current++;
+      setSuggestions(null);
+      return;
+    }
+    const run = ++suggestRun.current;
+    const from = browseTarget;
+    try {
+      const entries = iroh
+        ? await call(commands.irohBootstrapList(irohHost, query.dir))
+        : await call(commands.remoteBootstrapList(ssh, query.dir));
+      if (run !== suggestRun.current || from !== currentTarget.current) return;
+      const folders = matchingDirectories(entries, query.prefix);
+      setSuggestions(folders.length ? { typed: query.typed, query, folders, active: -1 } : null);
+    } catch (e) {
+      if (run !== suggestRun.current || from !== currentTarget.current) return;
+      setSuggestions(null);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const changePath = (value: string) => {
+    setPath(value);
+    resetAutocomplete();
+    setError(null);
+    if (!canSuggest || busy || listing || !directoryQuery(value)) return;
+    autocompleteTimer.current = setTimeout(() => {
+      autocompleteTimer.current = undefined;
+      void queryDirectories(value);
+    }, AUTOCOMPLETE_DELAY);
+  };
+
+  const completeSuggestion = (current: Suggestions, index: number) => {
+    const folder = current.folders[index];
+    if (!folder) return;
+    const value = completeDirectoryPath(current.query, folder.name);
+    resetAutocomplete();
+    setError(null);
+    setPath(value);
+  };
 
   useEffect(() => {
     if (!absolutePath(folder)) return;
@@ -208,6 +290,7 @@ export function ConnectDialog({
 
   const list = async (dir: string) => {
     const run = ++listingRun.current;
+    resetAutocomplete();
     const refocus = !!folderList.current?.contains(document.activeElement);
     const before = path;
     const from = browseTarget;
@@ -252,6 +335,7 @@ export function ConnectDialog({
 
   const resetBrowse = () => {
     cancelListing();
+    resetAutocomplete();
     setBrowse(null);
   };
 
@@ -330,6 +414,37 @@ export function ConnectDialog({
   }));
   const ready = !busy && !pairingBusy && (container ? Boolean(config) : Boolean(name && path.trim()));
   const connecting = useRemoteProgress((s) => s.progress !== null);
+  const visibleSuggestions = suggestions && suggestions.typed === path.trim() ? suggestions : null;
+  const activeSuggestion =
+    visibleSuggestions && visibleSuggestions.active >= 0
+      ? `remote-dev-path-option-${visibleSuggestions.active}`
+      : undefined;
+
+  const onPathKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (container || e.nativeEvent.isComposing) return;
+    const current = visibleSuggestions;
+    if (!current) return;
+    const count = current.folders.length;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSuggestions({ ...current, active: (current.active + 1) % count });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSuggestions({ ...current, active: current.active <= 0 ? count - 1 : current.active - 1 });
+    } else if (e.key === "Tab" && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      completeSuggestion(current, current.active >= 0 ? current.active : 0);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      completeSuggestion(current, current.active >= 0 ? current.active : 0);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      resetAutocomplete();
+    }
+  };
 
   const configure = () =>
     standalone
@@ -475,7 +590,13 @@ export function ConnectDialog({
             value={container ? localPath : path}
             spellCheck={false}
             disabled={container && busy}
-            onChange={(e) => (container ? changeFolder(e.target.value) : setPath(e.target.value))}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={visibleSuggestions !== null}
+            aria-controls={visibleSuggestions ? suggestionListId : undefined}
+            aria-activedescendant={activeSuggestion}
+            onKeyDown={onPathKeyDown}
+            onChange={(e) => (container ? changeFolder(e.target.value) : changePath(e.target.value))}
           />
           {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
           <Button
@@ -485,6 +606,24 @@ export function ConnectDialog({
             {tx("Browse")}
           </Button>
         </div>
+        {visibleSuggestions && (
+          <ul id={suggestionListId} role="listbox" className={styles.folders} aria-label={tx("Directory suggestions")}>
+            {visibleSuggestions.folders.map((folder, index) => (
+              <li
+                key={folder.path}
+                id={`remote-dev-path-option-${index}`}
+                role="option"
+                aria-selected={index === visibleSuggestions.active}
+                className={clsx(styles.folder, index === visibleSuggestions.active && styles.folderActive)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => completeSuggestion(visibleSuggestions, index)}
+              >
+                <Icon name="folder" />
+                {folder.name}
+              </li>
+            ))}
+          </ul>
+        )}
         {container && containerConfigs.length > 1 && (
           <>
             <label className={styles.label}>{tx("Dev container configuration:")}</label>

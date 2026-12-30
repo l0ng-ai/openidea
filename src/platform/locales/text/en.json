@@ -2460,6 +2460,7 @@
   "Directory for production classes, relative to the project root and inside this module.": "Directory for production classes, relative to the project root and inside this module.",
   "Directory for test classes when not managed by Maven or Gradle.": "Directory for test classes when not managed by Maven or Gradle.",
   "Directory mappings actions": "Directory mappings actions",
+  "Directory suggestions": "Directory suggestions",
   "Disable": "Disable",
   "Disable After Date (optional)": "Disable After Date (optional)",
   "Disable automatic tag fetching": "Disable automatic tag fetching",

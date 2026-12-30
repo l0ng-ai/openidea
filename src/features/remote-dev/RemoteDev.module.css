@@ -64,7 +64,8 @@
   text-align: left;
   cursor: default;
 }
-.folder:hover {
+.folder:hover,
+.folderActive {
   background: var(--bg-hover);
 }
 .error {

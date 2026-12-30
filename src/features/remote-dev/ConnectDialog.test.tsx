@@ -6,18 +6,29 @@ import { useRemoteProgress } from "@/platform/remote";
 import { ConnectDialog, ConnectHost } from "./ConnectDialog";
 import { closeConnectDialog, openConnectDialog, useConnectDialog } from "./model";
 
-const { list, distros, globalSettings, openRemote, executeAction, readDir, pickFolder, wslResolve } = vi.hoisted(
-  () => ({
-    list: vi.fn(),
-    distros: vi.fn(),
-    globalSettings: vi.fn(),
-    openRemote: vi.fn(),
-    executeAction: vi.fn(),
-    readDir: vi.fn(),
-    pickFolder: vi.fn(),
-    wslResolve: vi.fn(),
-  }),
-);
+const {
+  list,
+  irohList,
+  irohHosts,
+  distros,
+  globalSettings,
+  openRemote,
+  executeAction,
+  readDir,
+  pickFolder,
+  wslResolve,
+} = vi.hoisted(() => ({
+  list: vi.fn(),
+  irohList: vi.fn(),
+  irohHosts: vi.fn(),
+  distros: vi.fn(),
+  globalSettings: vi.fn(),
+  openRemote: vi.fn(),
+  executeAction: vi.fn(),
+  readDir: vi.fn(),
+  pickFolder: vi.fn(),
+  wslResolve: vi.fn(),
+}));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -26,6 +37,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       remoteBootstrapList: list,
+      irohBootstrapList: irohList,
+      irohHosts,
       wslDistros: distros,
       wslResolve,
       settingsGetGlobal: globalSettings,
@@ -53,6 +66,7 @@ const entry = (path: string, isDir = true): RemoteEntry => ({
 beforeEach(() => {
   vi.resetAllMocks();
   distros.mockResolvedValue({ status: "ok", data: [] });
+  irohHosts.mockResolvedValue([]);
   // A remote project's window: its settings are the remote host's, without this machine's SSH configurations.
   useProject.setState({ project: null, opening: false, settings: { ssh: { configs: [] } } as unknown as Settings });
   globalSettings.mockResolvedValue({
@@ -386,4 +400,144 @@ it("in its own window, hands the connection to its project window and shows its 
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(connect).toHaveBeenLastCalledWith({ kind: "ssh", config: "first" }, "~");
   expect(openRemote).not.toHaveBeenCalled();
+});
+
+it("does not list remote directories on mount before the path is edited", async () => {
+  vi.useFakeTimers();
+  try {
+    render(<ConnectHost />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(list).not.toHaveBeenCalled();
+    expect(irohList).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("suggests matching remote folders while typing, navigates them with arrows and completes with Enter", async () => {
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+
+  list.mockResolvedValue({
+    status: "ok",
+    data: [
+      entry("/home/dev/api"),
+      entry("/home/dev/apps"),
+      entry("/home/dev/archive"),
+      entry("/home/dev/readme", false),
+    ],
+  });
+  const input = screen.getByLabelText("Project directory:");
+  fireEvent.change(input, { target: { value: "/home/dev/a" } });
+  expect(list).not.toHaveBeenCalled();
+  const suggestions = await screen.findByRole("listbox", { name: "Directory suggestions" });
+  expect(list).toHaveBeenCalledWith("first", "/home/dev");
+  const options = within(suggestions).getAllByRole("option");
+  expect(options.map((option) => option.textContent)).toEqual(["api", "apps", "archive"]);
+
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(options[0]).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(options[1]).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(options[0]).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input).toHaveValue("/home/dev/api");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(openRemote).not.toHaveBeenCalled();
+});
+
+it("completes tilde and parent paths with Tab and the mouse, and Escape only closes the suggestions", async () => {
+  list.mockImplementation(async (_ssh: string, dir: string) => ({
+    status: "ok" as const,
+    data:
+      dir === "~"
+        ? [entry("/home/dev/api"), entry("/home/dev/apps")]
+        : dir === "../shared"
+          ? [entry("/home/shared/config"), entry("/home/shared/cache")]
+          : [entry("/home/dev/api")],
+  }));
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+  const input = screen.getByLabelText("Project directory:");
+
+  fireEvent.change(input, { target: { value: "~/a" } });
+  await screen.findByRole("listbox", { name: "Directory suggestions" });
+  expect(list).toHaveBeenLastCalledWith("first", "~");
+  fireEvent.keyDown(input, { key: "Tab" });
+  expect(input).toHaveValue("~/api");
+  expect(screen.queryByRole("listbox")).toBeNull();
+
+  fireEvent.change(input, { target: { value: "../shared/c" } });
+  const parentSuggestions = await screen.findByRole("listbox", { name: "Directory suggestions" });
+  expect(list).toHaveBeenLastCalledWith("first", "../shared");
+  const config = within(parentSuggestions).getByRole("option", { name: "config" });
+  fireEvent.mouseDown(config);
+  fireEvent.click(config);
+  expect(input).toHaveValue("../shared/config");
+  expect(screen.queryByRole("listbox")).toBeNull();
+
+  fireEvent.change(input, { target: { value: "/home/dev/a" } });
+  await screen.findByRole("listbox", { name: "Directory suggestions" });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(useConnectDialog.getState().open).toBe(true);
+});
+
+it("ignores a stale autocomplete response that arrives after a newer one", async () => {
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+  const input = screen.getByLabelText("Project directory:");
+
+  const finishFirst = pendingList();
+  fireEvent.change(input, { target: { value: "/home/dev/a" } });
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  const finishSecond = pendingList();
+  fireEvent.change(input, { target: { value: "/home/dev/b" } });
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  await finishSecond([entry("/home/dev/bin")]);
+  const suggestions = await screen.findByRole("listbox", { name: "Directory suggestions" });
+  expect(
+    within(suggestions)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["bin"]);
+
+  await finishFirst([entry("/home/dev/apps")]);
+  expect(screen.queryByRole("option", { name: "apps" })).toBeNull();
+  expect(screen.getByRole("option", { name: "bin" })).toBeInTheDocument();
+});
+
+it("shows the remote error when the typed path's directory cannot be listed", async () => {
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+  list.mockRejectedValueOnce(new Error("Permission denied"));
+  const input = screen.getByLabelText("Project directory:");
+  fireEvent.change(input, { target: { value: "/root/private" } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied");
+  expect(input).toHaveValue("/root/private");
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it("suggests directories for a paired P2P host", async () => {
+  irohHosts.mockResolvedValue([{ id: "peer-1", name: "Build box", pairedAt: 1, sshConfig: null }]);
+  irohList.mockResolvedValue({
+    status: "ok",
+    data: [entry("/srv/code"), entry("/srv/cache"), entry("/srv/notes", false)],
+  });
+  render(<ConnectHost />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Connect through" }));
+  fireEvent.click(screen.getByRole("option", { name: "P2P (iroh)" }));
+  fireEvent.change(screen.getByLabelText("Project directory:"), { target: { value: "/srv/c" } });
+  const suggestions = await screen.findByRole("listbox", { name: "Directory suggestions" });
+  expect(irohList).toHaveBeenCalledWith("peer-1", "/srv");
+  expect(
+    within(suggestions)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["cache", "code"]);
+  expect(list).not.toHaveBeenCalled();
 });
