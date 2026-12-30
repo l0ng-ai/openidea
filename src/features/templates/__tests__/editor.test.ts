@@ -21,6 +21,7 @@ import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
 import { linkedTags } from "@/editor/core/cm/linkedTags";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
+import { loadSupport, ownModes } from "@/editor/core/cm/languages";
 import {
   CompletionContext,
   autocompletion,
@@ -94,7 +95,7 @@ afterEach(() => {
 });
 
 async function editor(language: string, doc: string, cursor = doc.length, extra: Extension[] = []) {
-  const support = await languages.find((l) => l.name === MODES[language])!.load();
+  const support = await [...ownModes, ...languages].find((l) => l.name === MODES[language])!.load();
   const state = EditorState.create({
     doc,
     selection: EditorSelection.cursor(cursor),
@@ -1312,6 +1313,173 @@ describe("surround with", () => {
     );
     await tick();
     expect(v.state.doc.toString()).toBe(`begin\n  ${code}\nend\nA\n`);
+  });
+
+  describe("around a multi-line string", () => {
+    async function wrap(language: string, marked: string, label: string) {
+      const from = marked.indexOf("«");
+      const doc = marked.replace(/[«»]/g, "");
+      const v = await editor(language, doc, 0);
+      v.dispatch({ selection: EditorSelection.range(from, marked.indexOf("»") - 1) });
+      surroundWith(v);
+      const req = useChooser.getState().request!;
+      req.onPick(
+        req.items.find((i) => i.label === label)!,
+        "",
+      );
+      await tick();
+      return v;
+    }
+
+    it.each([
+      [
+        "a Python string with text at the margin",
+        "python",
+        'def f():\n«    a = """x\n  y\n\n      z\n"""\n    b()»\n',
+        "def",
+        'def f():\n    def ():\n      a = """x\n  y\n\n      z\n"""\n      b()\n    \n',
+      ],
+      [
+        "a template literal, whose interpolated code moves",
+        "typescript",
+        "«  a = `x\n    y ${f(\n      1,\n    )}\n  z`;\n  b();»\n",
+        "try / finally",
+        "  try {\n    a = `x\n    y ${f(\n        1,\n      )}\n  z`;\n    b();\n  } finally {\n    \n  }\n",
+      ],
+      [
+        "braces, `$` and tabs in the string",
+        "go",
+        "func f() {\n«\ta := `\n\t\t{ ${1} #{x}\n`\n\tb()»\n}\n",
+        "{ }",
+        "func f() {\n\t{\n\t  a := `\n\t\t{ ${1} #{x}\n`\n\t  b()\n\t}\n}\n",
+      ],
+      [
+        "a PHP heredoc",
+        "php",
+        "<?php\n«$a = <<<A\n  x\nA;\nb();»\n",
+        "{ }",
+        "<?php\n{\n  $a = <<<A\n  x\nA;\n  b();\n}\n",
+      ],
+      [
+        "a Ruby heredoc that keeps its indentation",
+        "ruby",
+        "«a = <<SQL\n  x\nSQL\nb»\n",
+        "begin / end",
+        "begin\n  a = <<SQL\n  x\nSQL\n  b\nend\n",
+      ],
+      [
+        "Ruby heredocs of both kinds",
+        "ruby",
+        "«f(<<~A, <<-B)\n  x\nA\n  y\n  B\nb»\n",
+        "begin / end",
+        "begin\n  f(<<~A, <<-B)\n    x\n  A\n  y\n  B\n  b\nend\n",
+      ],
+      [
+        "a Ruby word array, which moves with the code",
+        "ruby",
+        "«a = %w[\n  x\n  y\n]\nb = 'c\n d'»\n",
+        "begin / end",
+        "begin\n  a = %w[\n    x\n    y\n  ]\n  b = 'c\n d'\nend\n",
+      ],
+      [
+        "Rust strings: only the space after a backslash moves",
+        "rust",
+        'fn f() {\n«    a("x \\\n       y\n  z");\n    b(r"x\\\n  y");»\n}\n',
+        "{ }",
+        'fn f() {\n    {\n      a("x \\\n         y\n  z");\n      b(r"x\\\n  y");\n    }\n}\n',
+      ],
+      [
+        "a Java text block, which moves with the code",
+        "java",
+        'class A {\n«  String a = """\n    x\n      y\n    """;\n  int b;»\n}\n',
+        "{ }",
+        'class A {\n  {\n    String a = """\n      x\n        y\n      """;\n    int b;\n  }\n}\n',
+      ],
+    ])("keeps the value of %s", async (_, language, marked, label, expected) => {
+      const v = await wrap(language, marked, label);
+      expect(v.state.doc.toString()).toBe(expected);
+    });
+
+    it("keeps the value of a template literal that holds markup", async () => {
+      await loadSupport(ownModes.find((l) => l.name === "HTML") ?? languages.find((l) => l.name === "HTML")!);
+      const literal = '`<p class="a\n    b">\n  x</p>`';
+      const v = await wrap("typescript", `«a = html${literal};\nb();»\n`, "{ }");
+      expect(v.state.doc.toString()).toBe(`{\n  a = html${literal};\n  b();\n}\n`);
+    });
+
+    it("puts the caret on the field after the string", async () => {
+      const v = await wrap("python", '«a = """x\n  y"""\nb()»\n', "try / except");
+      expect(v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to)).toBe("Exception");
+      tab(v);
+      v.dispatch(v.state.replaceSelection("pass"));
+      expect(v.state.doc.toString()).toBe('try:\n  a = """x\n  y"""\n  b()\nexcept Exception:\n  pass\n');
+    });
+
+    it("fills linked fields around the string", async () => {
+      const v = await wrap("php", "<?php\n«$a = 'x\n y';\nb();»\n", "for");
+      v.dispatch(v.state.replaceSelection("n"));
+      expect(v.state.doc.toString()).toBe("<?php\nfor ($n = 0; $n < ; $n++) {\n  $a = 'x\n y';\n  b();\n}\n");
+    });
+
+    it("moves lines selected inside the string", async () => {
+      const v = await wrap("python", 'a = """\n«  if x:\n    y»\n"""\n', "if");
+      expect(v.state.doc.toString()).toBe('a = """\n  if :\n    if x:\n      y\n  \n"""\n');
+    });
+
+    it("keeps it in the expression of a postfix template", async () => {
+      const doc = "if (x) {\n  f(`a\n b\n    c`).if\n}\n";
+      const v = await editor("typescript", doc, doc.indexOf(".if") + 3);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe("if (x) {\n  if (f(`a\n b\n    c`)) {\n    \n  }\n}\n");
+    });
+
+    it("puts the caret after an expression with several interpolations", async () => {
+      const doc = "`${a}\n ${b} ${c}\n${d} ${e}`.return";
+      const v = await editor("typescript", doc);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await tick();
+      expect(v.state.doc.toString()).toBe("return `${a}\n ${b} ${c}\n${d} ${e}`;");
+      expect(v.state.selection.main.head).toBe(v.state.doc.length);
+    });
+
+    it("gives the expressions of a custom postfix template the text itself", async () => {
+      const id = "custom.ts.escaped";
+      saveCustomPostfixTemplate({
+        id,
+        group: "ts",
+        key: "escaped",
+        description: "",
+        body: "$TEXT$ + $EXPR$$END$",
+        variables: [{ name: "TEXT", expression: "escapeString(EXPR)", skipIfDefined: true }],
+      });
+      try {
+        const v = await editor("typescript", "`a\n b`.escaped");
+        expect(expandPostfixAtCaret(v)).toBe(true);
+        await tick();
+        expect(v.state.doc.toString()).toBe("`a\\n b` + `a\n b`");
+      } finally {
+        removeCustomPostfixTemplate(id);
+      }
+    });
+
+    it("keeps it when wrapped with an Emmet abbreviation", async () => {
+      await loadEmmet();
+      vi.mocked(promptAbbreviation).mockResolvedValueOnce("div");
+      const v = await wrap("typescriptreact", "const a = (\n«  <p>\n    {`x\n y`}\n  </p>»\n);\n", "Emmet");
+      await tick();
+      await tick();
+      expect(v.state.doc.toString()).toBe("const a = (\n  <div>\n    <p>\n      {`x\n y`}\n    </p>\n  </div>\n);\n");
+    });
+
+    it("moves the lines of a markup attribute", async () => {
+      await loadEmmet();
+      vi.mocked(promptAbbreviation).mockResolvedValueOnce("div");
+      const v = await wrap("html", '«<p class="a\n    b">\n</p>»\n', "Emmet");
+      await tick();
+      await tick();
+      expect(v.state.doc.toString()).toBe('<div>\n  <p class="a\n      b">\n  </p>\n</div>\n');
+    });
   });
 
   it("offers BEGIN only in unindented Ruby code", async () => {

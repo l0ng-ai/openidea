@@ -337,6 +337,7 @@ export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
 export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
+export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -359,6 +360,8 @@ export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-de
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER = "markdown-unresolved-link-label";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION = "builtin:markdown-unresolved-link-label";
 
 /** Django template names in `{% extends %}` / `{% include %}` that resolve to no template (`features/django/templateInspections.ts`). */
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
@@ -442,6 +445,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
 export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
 export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
+/** IDEA's duplicate character in character class inspection (`editor/lsp/semantic/javascript/duplicateClassCharacter.ts`). */
+export const REGEXP_DUPLICATE_CHARACTER_PRODUCER = "regexp-duplicate-character-in-class";
+export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-character-in-class";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -1057,6 +1063,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:editorconfig-space-in-pattern",
+    producer: EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+    name: "Space in file pattern",
+    group: "EditorConfig",
+    description:
+      "Reports spaces around the alternatives in a file pattern of .editorconfig: [*.{js, ts}] does not match .ts files. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1107,6 +1122,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION,
+    producer: MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER,
+    name: "Unresolved link label",
+    group: "Markdown",
+    description:
+      "Reports labels in Markdown links and images, such as [text][label], that no link definition ([label]: address) of the file has. They show as plain text. [label] without a text is reported only for images.",
     defaultLevel: "warning",
   },
   {
@@ -1286,6 +1310,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports a branch that repeats an earlier one in a regular expression literal in JavaScript and TypeScript, such as the second alpha in /alpha|bravo|alpha/. It can never match anything the first one doesn't. Alt+Enter removes it. Branches with a capturing group are left alone, because removing one would renumber the groups after it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_DUPLICATE_CHARACTER_INSPECTION,
+    suppressId: "RegExpDuplicateCharacterInClass",
+    producer: REGEXP_DUPLICATE_CHARACTER_PRODUCER,
+    name: "Duplicate character in character class",
+    group: "RegExp",
+    description:
+      "Reports a character or a predefined class such as \\w that repeats an earlier one in a character class of a regular expression literal in JavaScript and TypeScript, such as the second a in /[aabc]/. It can be removed without changing what the expression matches, and Alt+Enter does so. Characters that a range or a predefined class in the same brackets already covers are not reported.",
     defaultLevel: "warning",
   },
   {

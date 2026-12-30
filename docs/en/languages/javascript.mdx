@@ -104,6 +104,10 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 A branch that repeats an earlier one in a regular expression literal, such as the second `alpha` in `/alpha|bravo|alpha/`, is reported by the **RegExp › Duplicate branch in alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate branch**. Alternations inside groups are checked too. Branches are compared as text, so `[ab]` and `[ba]` count as different. A repeated branch with a capturing group is left alone, because removing it would renumber the groups after it, and so are empty branches and patterns passed to `new RegExp(…)` as strings.
 
+### Duplicate character in character class
+
+A character that repeats an earlier one in a character class, such as the second `a` in `/[aabc]/` or the second `-` in `/[-\w.-]/`, is reported by the **RegExp › Duplicate character in character class** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate 'a' from character class**. A repeated `\d`, `\w` or other predefined class is reported too, and so is a character written another way, such as `\x61` after `a`. Ranges, and characters that a range or a predefined class already covers (`[a-zb]`, `[\w_]`), are not reported. Classes with nested sets, `&&` or `--` (the `v` flag) or with surrogate halves such as `\ud83d`, and patterns passed to `new RegExp(…)` as strings, are not checked.
+
 ### Flip 'if-else'
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.
