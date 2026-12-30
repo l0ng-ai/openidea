@@ -40,9 +40,11 @@ describe("fonts without a generic family", () => {
     ["upper case", "FONT-FAMILY: ARIAL", "ARIAL"],
     ["an important one", "font-family: Arial ! important", "Arial"],
     ["a comment", "font-family: Arial, /* serif */ Verdana", "Arial, /* serif */ Verdana"],
+    ["a font of emoji after others", 'font-family: Arial, "Apple Color Emoji"', 'Arial, "Apple Color Emoji"'],
     ["the shorthand", "font: 12px Arial", "12px Arial"],
     ["the shorthand with all parts", 'font: italic 700 1.2em/1.5 "A", B', 'italic 700 1.2em/1.5 "A", B'],
     ["the shorthand with spaces around the slash", "font: 12px / 1.5 Arial", "12px / 1.5 Arial"],
+    ["the shorthand with an angle", "font: oblique 10deg 12px Arial", "oblique 10deg 12px Arial"],
     ["the shorthand with a size keyword", "font: bold x-large Arial", "bold x-large Arial"],
   ])("reports %s", (_name, declaration, value) => {
     expect(reported(`a { ${declaration} }`)).toEqual([value]);
@@ -61,8 +63,10 @@ describe("fonts without a generic family", () => {
     ["a variable after a font", "font-family: Arial, var(--fallback)"],
     ["a font of icons", 'font-family: "Font Awesome 5 Free"'],
     ["an IcoMoon font", "font-family: icomoon"],
+    ["other fonts of symbols", "font-family: fontello, Wingdings, 'Zapf Dingbats'"],
     ["a font of emoji", 'font-family: "Apple Color Emoji"'],
     ["the shorthand with a generic family", "font: 12px/1.5 Arial, sans-serif"],
+    ["the shorthand with an angle", "font: oblique 10deg 12px sans-serif"],
     ["a system font", "font: caption"],
     ["an inherited shorthand", "font: inherit"],
     ["the shorthand that hides text", "font: 0/0 a"],
@@ -90,6 +94,13 @@ describe("fonts without a generic family", () => {
     ["less", "a { font-family: @font; b { font-family: ~'Arial' } }"],
     ["less", "a { font-family: @{font}, Arial }"],
     ["html", "<p style='font-family: {{ font }}'>"],
+    ["html", '<p style="font-family: &quot;Segoe UI&quot;, sans-serif">'],
+    ["html", '<p style="font: 12px Arial, &#39;Segoe UI&#39;, sans-serif">'],
+    ["css", '@value primary: "Arial", sans-serif; a { font-family: primary }'],
+    [
+      "css",
+      '@value (Main as body, other) from "./fonts.css"; a { font-family: body; b { font-family: Arial, other } }',
+    ],
   ])("leaves what may stand for a generic family alone in %s: %s", (language, source) => {
     expect(reported(source, language)).toEqual([]);
   });

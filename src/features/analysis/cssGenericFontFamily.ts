@@ -12,34 +12,41 @@ import { iterateStyles, MAX_LENGTH, styleInspection } from "./styleInspection";
 
 /** Generic families, and the keywords that take the font from elsewhere. */
 const GENERIC =
-  /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|emoji|fangsong|inherit|initial|unset|revert|revert-layer)$/;
+  /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|fangsong|inherit|initial|unset|revert|revert-layer)$/;
 
 /** Fonts of symbols: no generic family has their characters. */
-const SYMBOLS = /ico(?:n|moon)|awesome|glyph|symbol|emoji/i;
+const SYMBOLS = /ico(?:n|moon)|awesome|fontello|glyph|symbol|emoji|(?:wing|web|ding)(?:ding|bat)s/i;
 
-/** The families in `font` follow the size. A size of `0` hides the text, so its font doesn't matter. */
+/** The families in `font` follow the size, not an angle. A size of `0` hides the text, so its font doesn't matter. */
 const BEFORE_FAMILIES =
-  /^(?:.*? )??(?:(?:\d*\.)?\d+(?:%|[a-z]+)|(?:xx?-)?(?:small|large)|xxx-large|medium|smaller|larger)(?: ?\/ ?[\w.%]+)? (?=\S)/;
+  /^(?:.*? )??(?:(?:\d*\.)?\d+(?:%|(?!(?:deg|g?rad|turn)\b)[a-z]+)|(?:xx?-)?(?:small|large)|xxx-large|medium|smaller|larger)(?: ?\/ ?[\w.%]+)? (?=\S)/;
 
 export interface GenericFontFamilyFinding {
   from: number;
   to: number;
 }
 
+/** The lower-case names that `@value` of CSS Modules defines or imports in `text`. */
+const constantsIn = (text: string): ReadonlySet<string> =>
+  new Set(Array.from(text.toLowerCase().matchAll(/@value\s+([^:;"']*)/g), (m) => m[1]!.split(/[\s,()]+/)).flat());
+
 /** Whether the lower-case `value` of `property` lists fonts, none of them generic. */
-function lacksGeneric(property: string, value: string): boolean {
-  // Variables and functions may stand for a generic family.
-  if (/[$@(]/.test(value.replace(/"[^"]*"|'[^']*'/g, ""))) return false;
+function lacksGeneric(property: string, value: string, constants: ReadonlySet<string>): boolean {
+  // Variables and functions may stand for a generic family. The `;` of `&quot;` in a `style` attribute cuts the value.
+  if (/[$@(&]/.test(value.replace(/"[^"]*"|'[^']*'/g, ""))) return false;
   const start = property === "font" ? BEFORE_FAMILIES.exec(value)?.[0].length : 0;
   if (start === undefined) return false;
-  const families = value.slice(start).match(/(?:"[^"]*"|'[^']*'|[^,])+/g) ?? [];
-  return !families.some((family) => GENERIC.test(family.trim()) || SYMBOLS.test(family));
+  const families = (value.slice(start).match(/(?:"[^"]*"|'[^']*'|[^,])+/g) ?? [])
+    .map((family) => family.trim())
+    .filter((family) => !SYMBOLS.test(family));
+  return families.length > 0 && !families.some((family) => GENERIC.test(family) || constants.has(family));
 }
 
 /** The values of `font-family` and `font` without a generic family in the style sheet code of `state`. */
 export function genericFontFamilyFindings(state: EditorState): GenericFontFamilyFinding[] {
   if (state.doc.length > MAX_LENGTH) return [];
   const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const constants = constantsIn(state.sliceDoc());
   const findings: GenericFontFamilyFinding[] = [];
   iterateStyles(tree, ({ node }) => {
     if (!hasProperties(state, node)) return;
@@ -47,7 +54,7 @@ export function genericFontFamilyFindings(state: EditorState): GenericFontFamily
     for (const child of node.getChildren("Declaration")) {
       const declaration = readDeclaration(state, child, indented);
       if (!declaration || !/^font(?:-family)?$/.test(declaration.name)) continue;
-      if (!lacksGeneric(declaration.name, declaration.value)) continue;
+      if (!lacksGeneric(declaration.name, declaration.value, constants)) continue;
       const text = state.sliceDoc(declaration.from, declaration.to);
       findings.push({
         from: declaration.from + /^[^:]*:\s*/.exec(text)![0].length,
