@@ -73,6 +73,7 @@ import { TeamcityOutput } from "./testing/teamcity";
 import type { TestLocation, TestStdout } from "./testing/types";
 import { flutterMachineOutput, isFlutterMachineRun } from "./flutterMachine";
 import { recordTestStates } from "./testing/states";
+import { clearRecentTests, noteTestSelection, recordRecentTests } from "./recentTests";
 import { packageScript, watchLaunch } from "./testing/watch";
 import { escapeRegExp, failedTestPaths, leafTestPaths, rerunFailedConfigs, testsConfigs } from "./testing/rerun";
 import { testsBySubproject } from "./testing/gradleSubprojects";
@@ -1022,6 +1023,12 @@ function createTerminalOutput(rt: SessionRuntime): TerminalOutput {
   });
 }
 
+/** For Recent Tests. */
+function recordRecent(sessionId: string, tests: TestResults, outcome: Parameters<typeof recordRecentTests>[2]) {
+  const session = getSession(sessionId);
+  if (session && !session.backgroundCheck) recordRecentTests(session, tests, outcome);
+}
+
 function newRuntime(config: RunConfig): SessionRuntime {
   const tests = config.isTest ? new TestResults() : null;
   const builtIn = config.isTest ? createTestParser(config) : null;
@@ -1036,7 +1043,9 @@ function newRuntime(config: RunConfig): SessionRuntime {
   // A watch cycle's end records the test states like a finished run (gutter icons).
   const applyTests = (events: TestEvent[]) => {
     tests!.apply(events);
-    if (events.some((e) => e.type === "end")) recordTestStates(tests!);
+    if (!events.some((e) => e.type === "end")) return;
+    recordTestStates(tests!);
+    for (const [id, rt] of runtimes) if (rt.tests === tests) recordRecent(id, rt.tests!, null);
   };
   const feed = (line: string) => {
     if (tests && parser) applyTests(parser.feed(line));
@@ -1220,6 +1229,10 @@ function finishUnityTestSession(
     if (outcome.stopped || outcome.status === "failed") tests.apply([{ type: "end" }]);
     tests.finish(outcome.stopped ? 1 : outcome.status === "finished" ? (outcome.exitCode ?? 0) : 1);
     recordTestStates(tests);
+    recordRecent(sessionId, tests, {
+      exitCode: outcome.exitCode,
+      stopped: !!outcome.stopped || outcome.status === "failed",
+    });
   }
   if (outcome.message) {
     const kind = outcome.status === "failed" ? "stderr" : "system";
@@ -1906,8 +1919,13 @@ async function settleOutput(session: RunSession, rt: SessionRuntime, code: numbe
       );
     }
     if (runtimes.get(sessionId) !== rt) return;
-    rt.tests.finish(code);
+    // A watcher's last cycle is recorded already, and its tests may have run elsewhere since.
+    const recorded = session.watching && rt.tests.finished;
+    const stopped = !!getSession(sessionId)?.stopped;
+    // A test cut short by Stop hasn't passed, even if the runner then exits with 0.
+    rt.tests.finish(stopped ? 1 : code);
     recordTestStates(rt.tests);
+    if (!recorded) recordRecent(sessionId, rt.tests, { exitCode: code, stopped });
     // The build's test task succeeded without running a test: say why instead of ending silently.
     const ran = rt.tests.counts();
     if (code === 0 && frameworkFor(session.config) === "jvm" && !(ran.passed + ran.failed + ran.skipped)) {
@@ -2373,7 +2391,7 @@ export function rerunConfig(session: Pick<RunSession, "config" | "baseConfig">):
 }
 
 /** The session's original configuration, as saved now (see {@link rerunConfig}). */
-export function baseConfigOf(session: RunSession): RunConfig {
+export function baseConfigOf(session: Pick<RunSession, "config" | "baseConfig">): RunConfig {
   const base = session.baseConfig ?? session.config;
   return useRun.getState().configs.find((c) => c.id === base.id) ?? base;
 }
@@ -2443,7 +2461,10 @@ export async function rerunFailed(sessionId: string): Promise<boolean> {
   );
   if (getSession(sessionId) !== session || isLive(session)) return false;
   if (!derived.length) return false;
-  derived.forEach((config, index) => void startRun(config, index === 0 ? sessionId : undefined, base));
+  derived.forEach((config, index) => {
+    noteTestSelection(config, base, derived.length === 1 ? paths : []);
+    void startRun(config, index === 0 ? sessionId : undefined, base);
+  });
   return true;
 }
 
@@ -2465,11 +2486,33 @@ export async function runSelectedTests(
   const paths = leafTestPaths(nodes);
   const base = baseConfigOf(session);
   const name = nodes.length === 1 ? nodes[0]!.name : `${paths.length} tests`;
-  const selection = testsConfigs(base, paths, name);
-  const derived = await Promise.all(
-    (selection instanceof Promise ? await selection : selection).map((c) => testsBySubproject(c, paths)),
-  );
+  const derived = await testPathConfigs(base, paths, name);
   if (getSession(sessionId) !== session) return false;
+  return launchTestPaths(derived, base, paths, debug, launch);
+}
+
+/**
+ * Runs / debugs the tests at `paths` of `base`, unless another project was opened meanwhile. False
+ * when the framework can't filter tests.
+ */
+export async function runTestPaths(base: RunConfig, paths: string[][], name: string, debug: boolean): Promise<boolean> {
+  const project = useProject.getState().project?.root;
+  const derived = await testPathConfigs(base, paths, name);
+  if (useProject.getState().project?.root !== project) return true;
+  return launchTestPaths(derived, base, paths, debug);
+}
+
+async function testPathConfigs(base: RunConfig, paths: string[][], name: string): Promise<RunConfig[]> {
+  return Promise.all((await testsConfigs(base, paths, name)).map((c) => testsBySubproject(c, paths)));
+}
+
+async function launchTestPaths(
+  derived: RunConfig[],
+  base: RunConfig,
+  paths: string[][],
+  debug: boolean,
+  launch?: (config: RunConfig, base: RunConfig) => Promise<void>,
+): Promise<boolean> {
   if (!derived.length) return false;
   for (const [index, next] of derived.entries()) {
     const config =
@@ -2479,6 +2522,7 @@ export async function runSelectedTests(
             ...next,
             id: `context:tests:${base.id}:${index}:${paths.map((p) => p.join("/")).join("|")}`,
           });
+    noteTestSelection(config, base, derived.length === 1 ? paths : []);
     if (launch) {
       // oxlint-disable-next-line no-await-in-loop -- derived tests launch in order to keep tab order and shared run state consistent
       await launch(config, base);
@@ -2697,6 +2741,7 @@ export function resetRuns(stopBackend = true) {
   pendingExits.clear();
   reattached = false;
   resetTomcatSessions();
+  clearRecentTests();
   useRun.setState({
     configs: [],
     loaded: false,

@@ -131,6 +131,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   DebugClass: "run.debugContext",
   Stop: "run.stop",
   ShowRunningList: "run.showRunningList",
+  ShowRecentTests: "run.recentTests",
   Rerun: "run.rerun",
   "ConsoleView.ClearAll": "console.clearAll",
   ChooseRunConfiguration: "run.chooseConfig",

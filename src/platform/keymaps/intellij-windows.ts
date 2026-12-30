@@ -382,6 +382,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Run / debug
   "run.run": ["Shift+F10"],
   "run.debug": ["Shift+F9"],
+  "run.recentTests": ["Ctrl+Shift+;"],
   "run.runContext": ["Ctrl+Shift+F10"],
   // In HTML editors (keyWhen) Run opens the browser; listed later, so it wins over run.runContext.
   "web.openInBrowser": ["Ctrl+Shift+F10"],
