@@ -49,6 +49,7 @@ describe("stringText (#4747)", () => {
   it("shows a quoted string as its text, escapes resolved", () => {
     expect(stringText('"Name: app\\nPort: \\"3306\\"\\tok\\\\"')).toBe('Name: app\nPort: "3306"\tok\\');
     expect(stringText("'it\\'s'")).toBe("it's");
+    expect(stringText('`say "it\'s"`')).toBe(`say "it's"`);
     expect(stringText('"caf\\u00e9 \\x41 \\u{1F600}"')).toBe("café A 😀");
   });
 

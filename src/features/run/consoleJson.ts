@@ -84,15 +84,19 @@ function prefixOf(line: string, end: number): string {
  * The line of output that `line` is a part of, joined where it was cut at `MAX_LINE_LENGTH`;
  * `null` when its start has left the buffer.
  */
-export function wholeLine(lines: readonly ConsoleLine[], line: ConsoleLine): string | null {
+export function wholeLine<L extends Pick<ConsoleLine, "text" | "continues" | "startDropped">>(
+  lines: readonly L[],
+  line: L,
+  continues = (l: L) => !!l.continues,
+): string | null {
   let from = lines.indexOf(line);
   if (from < 0) return line.text;
-  while (from > 0 && lines[from - 1]!.continues) from--;
+  while (from > 0 && continues(lines[from - 1]!)) from--;
   if (lines[from]!.startDropped) return null;
   let text = "";
   for (let i = from; i < lines.length; i++) {
     text += lines[i]!.text;
-    if (!lines[i]!.continues) break;
+    if (!continues(lines[i]!)) break;
   }
   return text;
 }
