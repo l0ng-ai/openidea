@@ -727,6 +727,9 @@ pub struct PatchFile {
     pub applies: bool,
     #[serde(default)]
     pub missing_base: bool,
+    /// The patch creates the file, but a file is already at its path.
+    #[serde(default)]
+    pub exists: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -3006,7 +3009,16 @@ impl Repo {
     /// Applies the file sections with the selected destination paths.
     pub fn apply_selected_patch(&self, patch: &str, paths: &[String]) -> IdeResult<ApplyOutcome> {
         let _scope = self.execution_scope();
-        patch::apply_selected(self, patch, paths)
+        patch::apply_selected(self, patch, paths, false)
+    }
+    /// Applies the patch, or the file sections of `paths`, replacing the files it creates that
+    /// are already on disk.
+    pub fn apply_patch_overwriting(&self, patch: &str, paths: Option<&[String]>) -> IdeResult<ApplyOutcome> {
+        let _scope = self.execution_scope();
+        match paths {
+            Some(paths) => patch::apply_selected(self, patch, paths, true),
+            None => patch::apply_overwriting(self, patch, ""),
+        }
     }
     /// Saves the changes of `paths` under `shelf_dir` and reverts them.
     pub fn shelve(&self, shelf_dir: &Path, name: &str, paths: &[PathBuf]) -> IdeResult<ShelvedChangeList> {
