@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RootFolder } from "@/platform/languageSettings";
-import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
+import { javaPackageAt } from "./javaPackage";
+import { pastedJavaClass, withJavaPackage } from "./javaPaste";
 
 describe("Java code pasted into the Project view", () => {
   it("is named after its first public top-level type, else its first", () => {
