@@ -594,12 +594,12 @@ export function SshConfigsEditor() {
       {current && <SshConfigForm key={`${current.id}:${current.auth}`} config={current} update={update} />}
       <Dialog
         open={importOpen}
-        title={tx("Import SSH hosts")}
+        title={tx("Import SSH Hosts")}
         onClose={() => setImportOpen(false)}
         width={560}
         buttons={[
           {
-            label: "Import selected",
+            label: "Import",
             role: "default",
             disabled: !importSelected.size || importLoading,
             onClick: applyImport,
