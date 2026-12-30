@@ -22,7 +22,9 @@ import {
 } from "@codemirror/state";
 import { setSearchQuery } from "@codemirror/search";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { foldedRanges, foldState, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, foldedRanges, foldState, highlightingFor, syntaxTree } from "@codemirror/language";
+import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
@@ -240,6 +242,36 @@ const NOT_FOUND: Record<GotoKind, string> = {
   implementation: "No implementations found",
   typeDefinition: "Cannot find type declaration",
 };
+
+const KEYWORD_HIGHLIGHTER = tagHighlighter([{ tag: t.keyword, class: "tok-keyword" }]);
+
+/**
+ * IDEA: Go to Declaration on a keyword (`if`, `return`, …) stays quiet when nothing is found.
+ * Reads both the backend tree-sitter highlights and the Lezer syntax tree, so the request is
+ * still sent and only the "cannot find" message is suppressed.
+ */
+function isKeywordAt(view: EditorView, offset: number): boolean {
+  const word = navigationWord(view, offset);
+  if (!word) return false;
+  const keywordClass = highlightingFor(view.state, [t.keyword]) ?? "tok-keyword";
+  const backend = view.state.field(syntaxHighlightField, false);
+  let keyword = false;
+  backend?.between(word.from, word.to, (_from, _to, mark) => {
+    if (mark.spec.class === keywordClass) keyword = true;
+  });
+  if (keyword) return true;
+  const tree = ensureSyntaxTree(view.state, word.to, 50) ?? syntaxTree(view.state);
+  highlightTree(
+    tree,
+    KEYWORD_HIGHLIGHTER,
+    () => {
+      keyword = true;
+    },
+    word.from,
+    word.to,
+  );
+  return keyword;
+}
 
 const TITLES: Record<GotoKind, string> = {
   definition: "Choose Declaration",
@@ -1242,16 +1274,19 @@ async function gotoResolved(
         return;
       }
     }
-    // The server only checks this file's syntax: say why instead of just "not found".
-    const reason = serverDown ? null : outsideProjectReason(doc.path);
-    showHint(
-      view,
-      serverDown
-        ? `${NOT_FOUND[kind]}: no language server is running for this file`
-        : reason
-          ? `${tx(NOT_FOUND[kind])}. ${tx(reason)}`
-          : NOT_FOUND[kind],
-    );
+    // IDEA stays quiet on a keyword with no declaration; other words and operators still report it.
+    if (!isKeywordAt(view, offset)) {
+      // The server only checks this file's syntax: say why instead of just "not found".
+      const reason = serverDown ? null : outsideProjectReason(doc.path);
+      showHint(
+        view,
+        serverDown
+          ? `${NOT_FOUND[kind]}: no language server is running for this file`
+          : reason
+            ? `${tx(NOT_FOUND[kind])}. ${tx(reason)}`
+            : NOT_FOUND[kind],
+      );
+    }
     return;
   }
   // IDEA: ⌘B on a declaration shows its usages — also when a plugin adds targets of its own,
@@ -1775,15 +1810,6 @@ const linkPlugin = ViewPlugin.fromClass(
       if (!current && !value) return;
       this.view.dispatch({ effects: setLink.of(value) });
     }
-    /** A remembered negative probe keeps a click from asking again where no link was underlined. */
-    hasMissingTarget(view: EditorView, from: number, to: number): boolean {
-      const hit = this.probed.get(`${from}:${to}`);
-      if (!hit || hit.result) return false;
-      if (this.probedDoc !== view.state.doc || this.revision !== configurationNavigationRevision()) return false;
-      if (!isConfigurationDocument(view)) return true;
-      // Configuration targets appear as the Java import progresses; a negative result expires.
-      return Date.now() - hit.at < 1000 && !hasConfigurationNavigation(view, from);
-    }
     show(meta: boolean) {
       const view = this.view;
       const doc = meta ? docOf(view) : null;
@@ -1941,9 +1967,6 @@ const linkPlugin = ViewPlugin.fromClass(
           return !rectangle && usePlatform.getState().os === "windows";
         }
         if (rectangle || !isNavigationGesture(e)) return false;
-        const target = linkAt(view, e.clientX, e.clientY);
-        if (!target) return false;
-        if (!target.link && this.hasMissingTarget(view, target.from, target.to)) return false;
         if (!navigateFromPointer(view, e)) return false;
         e.preventDefault();
         return true;
