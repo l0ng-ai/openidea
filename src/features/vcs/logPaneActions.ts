@@ -8,6 +8,7 @@ import type { Branch, Commit } from "@/bindings";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import {
+  branchRef,
   deleteBranches,
   favoriteBranches,
   newBranch,
@@ -101,6 +102,28 @@ function branchTargets(arg: unknown): BranchTarget[] {
   return useBranchesPane.getState().selected;
 }
 
+/** The menu's own target; for a shortcut the one selected branch, which a merged row has in several repositories. */
+function comparisonTarget(arg: unknown): BranchComparisonTarget | undefined {
+  if (arg !== undefined) {
+    const target = arg as BranchComparisonTarget | null;
+    return typeof target?.rev === "string" ? target : undefined;
+  }
+
+  const { selected } = useBranchesPane.getState();
+  const branch = selected[0]?.branch;
+  if (!branch || selected.some(({ branch: other }) => other?.name !== branch.name || other.remote !== branch.remote)) {
+    return;
+  }
+  const targets = selected.filter((target) => !target.branch?.current);
+  if (!targets.length) return;
+  const repositories = targets.flatMap(({ repo }) => (repo ? [repo] : []));
+  return {
+    name: branch.name,
+    rev: branchRef(branch.name, branch.remote),
+    repositories: repositories.length ? repositories : undefined,
+  };
+}
+
 /** The first target's branch in each repository it was picked in: a favorite when it is one in any, then set in all (IDEA). */
 async function toggleFavoriteTargets(targets: readonly BranchTarget[]) {
   const picked = targets.filter((t) => t.branch && t.ref === targets[0]?.ref);
@@ -135,8 +158,13 @@ function logPaneActions(): Action[] {
       category: "Git Log",
       when: LOG,
       hidden: true,
-      enabled: ({ arg }) => typeof (arg as BranchComparisonTarget | undefined)?.rev === "string",
-      run: ({ arg }) => showCompareBranches(arg as BranchComparisonTarget),
+      keymap: true,
+      keyWhen: "vcsLogBranchesFocus",
+      enabled: ({ arg }) => !!comparisonTarget(arg),
+      run: ({ arg }) => {
+        const target = comparisonTarget(arg);
+        if (target) return showCompareBranches(target);
+      },
     },
     {
       id: "vcs.log.compareBranchTrees",

@@ -213,7 +213,7 @@ fn catalog_lists_tool_identity_without_installation_probing() {
     assert_eq!(ra.languages, ["Rust"]);
     let vtsls = find_catalog(&list, "vtsls");
     assert_eq!(vtsls.display_name, "vtsls (TypeScript)");
-    assert_eq!(vtsls.alternatives, ["vtsls", "typescript-language-server"]);
+    assert_eq!(vtsls.alternatives, ["vtsls", "web-ls", "typescript-language-server"]);
     assert!(vtsls.languages.iter().any(|l| l == "TypeScript"));
     let angular = find_catalog(&list, "angular-language-server");
     assert_eq!(angular.command, "ngserver");
@@ -221,6 +221,66 @@ fn catalog_lists_tool_identity_without_installation_probing() {
     let ty = find_catalog(&list, "ty");
     assert_eq!(ty.command, "ty");
     assert!(ty.languages.iter().any(|l| l == "Python"));
+}
+
+#[test]
+fn web_ls_is_installable_as_the_second_choice() {
+    let languages = langs();
+    let catalog = catalog(&languages);
+    let web = find_catalog(&catalog, "web-ls");
+    assert_eq!(web.kind, ToolKind::LanguageServer);
+    assert_eq!(web.command, "web-ls");
+    assert_eq!(web.languages.len(), 11);
+    for server in [
+        "vtsls",
+        "vscode-html-language-server",
+        "vscode-css-language-server",
+        "vue-language-server",
+        "svelte-language-server",
+        "astro-ls",
+    ] {
+        let primary = find_catalog(&catalog, server);
+        assert_eq!(primary.alternatives[0], server);
+        assert_eq!(primary.alternatives[1], "web-ls");
+    }
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
+    let info = env.tools().info("web-ls", &languages).unwrap();
+    assert!(info.can_install, "{:?}", info.unavailable_reason);
+    assert_eq!(info.install_method.as_deref(), Some("GitHub release"));
+    assert_eq!(info.status, ToolStatus::Missing);
+}
+
+#[test]
+fn web_ls_releases_match_native_packages_and_checksums() {
+    let spec = registry::find("web-ls").unwrap();
+    let Method::Release { source: ReleaseSource::GitHub { repo }, assets, locate } = spec.method else {
+        panic!("expected a GitHub release");
+    };
+    assert_eq!(repo, "l0ng-ai/web-ls");
+    assert_eq!(locate, &["web-ls"]);
+    let packages = [
+        (Os::Mac, Arch::X64, "web-ls-macos-x86_64.gz"),
+        (Os::Mac, Arch::Arm64, "web-ls-macos-aarch64.gz"),
+        (Os::Linux, Arch::X64, "web-ls-linux-x86_64.gz"),
+        (Os::Linux, Arch::Arm64, "web-ls-linux-aarch64.gz"),
+        (Os::Windows, Arch::X64, "web-ls-windows-x86_64.zip"),
+        (Os::Windows, Arch::Arm64, "web-ls-windows-aarch64.zip"),
+    ];
+    let files: Vec<_> = packages
+        .iter()
+        .flat_map(|(_, _, name)| [format!("{name}.sha256"), name.to_string()])
+        .map(
+            |name| serde_json::json!({"name": name, "browser_download_url": format!("https://example.invalid/{name}")}),
+        )
+        .collect();
+    let release = serde_json::json!({"tag_name": "v0.1.0", "assets": files}).to_string();
+    for (os, arch, name) in packages {
+        let dl = sources::github_pick(&release, assets, Platform { os, arch }).unwrap();
+        assert_eq!(dl.name, name);
+        assert_eq!(dl.version, "0.1.0");
+        assert_eq!(dl.checksum_url.unwrap(), format!("{}.sha256", dl.url));
+    }
 }
 
 #[test]
@@ -232,7 +292,7 @@ fn interchangeable_servers_list_their_alternatives() {
     for name in python {
         assert_eq!(find(&list, name).alternatives, python);
     }
-    assert_eq!(find(&list, "vtsls").alternatives, ["vtsls", "typescript-language-server"]);
+    assert_eq!(find(&list, "vtsls").alternatives, ["vtsls", "web-ls", "typescript-language-server"]);
     let java = ["java-analyzer", "jdtls", "kmp-lsp"];
     for name in java {
         assert_eq!(find(&list, name).alternatives, java);
@@ -264,7 +324,8 @@ fn a_languages_main_server_is_replaced_by_its_fallbacks_only() {
     let env = Env::new();
     env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs);
-    for name in ["angular-language-server", "vue-language-server", "yaml-language-server", "gopls", "clangd"] {
+    assert_eq!(find(&list, "vue-language-server").alternatives, ["vue-language-server", "web-ls"]);
+    for name in ["angular-language-server", "yaml-language-server", "gopls", "clangd"] {
         assert_eq!(find(&list, name).alternatives, [name]);
     }
     for l in &langs {

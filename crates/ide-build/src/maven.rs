@@ -62,6 +62,11 @@ pub struct MavenModel {
     /// Build files changed since that sync.
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// Dependencies whose POM the last sync didn't find. The sync worked: only their own
+    /// dependencies are unknown.
+    #[serde(default)]
+    #[specta(optional)]
+    pub missing_poms: Vec<crate::sync::MissingPom>,
     /// By project POM, the parent POMs Maven reads through `relativePath` above it, each with
     /// the project POM it is, if it is one.
     #[serde(skip)]
@@ -2763,7 +2768,6 @@ fn load_from_poms_uncached(
 }
 
 fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops: Vec<PathBuf>) -> MavenModel {
-    let jdk_version = resolver.activation.jdk;
     let mut model = MavenModel::default();
     // Canonical POM → its project, for a module listed again by a later aggregator.
     let mut seen: HashMap<PathBuf, Option<usize>> = HashMap::new();
@@ -2806,8 +2810,9 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
         for p in resolver.active(&pom, &dir, pom.packaging()) {
             module_names.extend(p.modules.iter().cloned());
         }
-        let jdks = pom.profiles.iter().filter_map(|p| p.activation.jdk.as_ref());
-        model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
+        let (_, config) = resolver.config(&dir);
+        let env = Env { activation: &resolver.activation, config: &config, basedir: &dir, packaging: pom.packaging() };
+        model.jdk_activations.extend(env.matching_jdks(&pom));
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
             let mp = module_pom(&dir, &i(&m));
@@ -8482,6 +8487,31 @@ mod tests {
         assert!(!off.projects.iter().any(|project| project.artifact_id == "jdk21"));
         let on = load_with_linked_jdk(tmp.path(), None, &[], Some(21), &[]);
         assert!(on.projects.iter().any(|project| project.artifact_id == "jdk21"));
+    }
+
+    #[test]
+    fn jdk_profile_properties_select_modules_and_record_the_resolved_range() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><artifactId>root</artifactId><packaging>pom</packaging>
+              <properties><min.jdk>21</min.jdk></properties>
+              <profiles><profile><id>modern</id>
+                <activation><jdk>[${min.jdk},)</jdk></activation>
+                <modules><module>modern</module></modules>
+              </profile></profiles>
+            </project>"#,
+        );
+        write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
+        let load = |jdk| load_with_linked_jdk(root, None, &[], Some(jdk), &[]);
+        let off = load(17);
+        assert!(off.projects[0].modules.is_empty());
+        assert!(off.jdk_activations.is_empty());
+        let on = load(21);
+        assert_eq!(on.projects[0].modules, ["modern/pom.xml"]);
+        assert!(on.jdk_activations.contains("[21,)"));
     }
 
     #[test]

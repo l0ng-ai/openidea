@@ -1142,7 +1142,7 @@ mod tests {
         let reg = reg();
         for (lang, servers) in [
             ("python", vec!["basedpyright", "pyright", "ty", "pyrefly"]),
-            ("typescript", vec!["vtsls", "typescript-language-server"]),
+            ("typescript", vec!["vtsls", "web-ls", "typescript-language-server"]),
             ("java", vec!["java-analyzer", "jdtls", "kmp-lsp"]),
             ("kotlin", vec!["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]),
         ] {
@@ -1185,6 +1185,7 @@ mod tests {
             names("typescript"),
             [
                 "vtsls",
+                "web-ls",
                 "typescript-language-server",
                 "angular-language-server",
                 "oxlint",
@@ -1195,7 +1196,13 @@ mod tests {
         );
         assert_eq!(
             names("html"),
-            ["angular-language-server", "vscode-html-language-server", "eslint", "tailwindcss-language-server"]
+            [
+                "angular-language-server",
+                "vscode-html-language-server",
+                "web-ls",
+                "eslint",
+                "tailwindcss-language-server"
+            ]
         );
         for lang in ["typescript", "html"] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();

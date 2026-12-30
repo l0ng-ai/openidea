@@ -2857,6 +2857,8 @@
   "Maven projects": "Maven 專案",
   "Maven Settings…": "Maven 設定…",
   "Maven sync finished with errors": "Maven 同步完成，但有錯誤",
+  "Maven sync finished with warnings": "Maven 同步完成，但有警告",
+  "Missing POM: {dependency} ({projects})": "缺少 POM：{dependency}（{projects}）",
   "Maven wrapper, else mvn on PATH": "Maven wrapper，否則使用 PATH 中的 mvn",
   "MVND_HOME, else auto-detected": "MVND_HOME，否則自動檢測",
   "Passed as -T to Maven builds and run configurations: a thread count (4) or a core multiplier (2C, 2.5C) for parallel builds of multi-module projects. Empty runs Maven serially.": "以 -T 傳給 Maven 建置和執行組態：執行緒數（如 4）或核心倍數（如 2C、2.5C），用於多模組專案的並行建置。留空則序列執行 Maven。",

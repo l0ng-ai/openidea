@@ -17697,6 +17697,11 @@ export type MavenModel = {
 	/**  Build files changed since that sync. */
 	stale: boolean,
 	syncError: string | null,
+	/**
+	 *  Dependencies whose POM the last sync didn't find. The sync worked: only their own
+	 *  dependencies are unknown.
+	 */
+	missingPoms?: MissingPom[],
 };
 
 export type MavenPlugin = {
@@ -18596,6 +18601,17 @@ export type MethodStat = {
 	calls: number | null,
 	/**  Calls that were not recursive (`pstats`' primitive calls). */
 	primitiveCalls: number | null,
+};
+
+/**
+ *  A dependency of a Maven project whose POM Maven found nowhere. Maven only warns about it and
+ *  goes on without the dependency's own dependencies.
+ */
+export type MissingPom = {
+	/**  `groupId:artifactId:version`. */
+	dependency: string,
+	/**  Names of the projects that use it. */
+	modules: string[],
 };
 
 export type MobileConversation = {

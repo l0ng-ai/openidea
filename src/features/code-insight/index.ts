@@ -262,7 +262,8 @@ export function activate(): () => void {
         id: "navigate.typeHierarchy",
         title: "Type Hierarchy",
         category: "Navigate",
-        when: EDITOR_WHEN,
+        // IDEA: Ctrl+H works on a class selected in the Project tree as well as at the editor caret.
+        when: `${EDITOR_WHEN} || projectViewFocus`,
         run: () => showHierarchy("type"),
       },
       {
