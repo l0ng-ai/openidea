@@ -3,7 +3,9 @@
  * (↑↓←→, Enter / F4 / ⌘↓, Home/End, PageUp/PageDown, Shift-extend) and speed
  * search: typing while the tree is focused highlights matches and jumps to them
  * (↑/↓ cycle matches, Home/End first / last match, Esc clears; ←/→, Enter and
- * PageUp/PageDown close it and act as usual); `speedSearchMode="filter"` hides
+ * PageUp/PageDown close it and act as usual, except while the field's Show Only
+ * Matches filter is on: that filter stays until Escape or the query is cleared);
+ * `speedSearchMode="filter"` hides
  * rows that neither match nor contain a match.
  */
 import { useFormFactor } from "@/platform/formFactor";
@@ -881,10 +883,12 @@ export function Tree<T>(props: TreeProps<T>) {
       return;
     }
     const range = e.shiftKey && multiSelect;
+    // With Show Only Matches on, the filter stays while the tree is navigated or expanded (as for a click).
+    const keepFilter = speedSearchField && onlyMatches;
     // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
       if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
-      endSearch();
+      if (!keepFilter) endSearch();
       if (!onJumpToSource || (!row.loading && onJumpToSource(row.node, selected) === false)) activate(row, e);
       e.preventDefault();
       e.stopPropagation();
@@ -914,14 +918,14 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "ArrowRight":
-        endSearch();
+        if (!keepFilter) endSearch();
         if (!row) return;
         if (row.expandable && !row.expanded) setExpanded(row, true);
         else if (row.expanded && rows[leadIndex + 1]?.parentKey === row.key && !rows[leadIndex + 1]!.loading)
           selectIndex(leadIndex + 1);
         break;
       case "ArrowLeft":
-        endSearch();
+        if (!keepFilter) endSearch();
         if (!row) return;
         if (row.expanded) setExpanded(row, false);
         else if (row.parentKey != null) {
@@ -939,16 +943,16 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "PageDown":
-        endSearch();
+        if (!keepFilter) endSearch();
         selectIndex(Math.min(rows.length - 1, Math.max(0, leadIndex) + pageSize), range ? "range" : "single");
         break;
       case "PageUp":
-        endSearch();
+        if (!keepFilter) endSearch();
         selectIndex(Math.max(0, leadIndex - pageSize), range ? "range" : "single");
         break;
       case "Enter":
         if (!row) return;
-        endSearch();
+        if (!keepFilter) endSearch();
         activate(row, e);
         break;
       case "a":

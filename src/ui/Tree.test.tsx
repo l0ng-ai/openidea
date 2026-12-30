@@ -449,6 +449,22 @@ describe("Tree speed search", () => {
     expect(labels(tree)).toEqual(["src", "main", "util.ts", "README.md"]);
   });
 
+  it("keeps Show Only Matches on while rows are expanded or collapsed from the keyboard", () => {
+    const { tree, key } = setup({ speedSearchField: true });
+    for (const c of "src") key(c);
+    fireEvent.click(screen.getByRole("button", { name: "Show Only Matches" }));
+    expect(labels(tree)).toEqual(["src"]);
+    key("ArrowRight");
+    expect(labels(tree)).toEqual(["src", "main", "util.ts"]);
+    expect(screen.getByRole("status")).toHaveTextContent("src");
+    key("ArrowLeft");
+    expect(labels(tree)).toEqual(["src"]);
+    expect(screen.getByRole("status")).toHaveTextContent("src");
+    key("Enter");
+    expect(labels(tree)).toEqual(["src", "main", "util.ts"]);
+    expect(screen.getByRole("status")).toHaveTextContent("src");
+  });
+
   it("⌘F / Ctrl+F opens the field before anything is typed, and Escape closes it", () => {
     const os = usePlatform.getState().os;
     try {
