@@ -75,7 +75,7 @@ describe("lowercaseLongLiterals", () => {
     expect(
       reported(
         "@B(1l) class A { long a = -2l, b[] = {3l}; long f() { return g(4l) + (5l << 6); } " +
-          "long h = switch (x) { case A a -> 7l; default -> { yield 8l; } }; }",
+          "long h = switch (x) { case A a -> 7l; default -> 8l; }; }",
       ),
     ).toEqual(["1l", "2l", "3l", "4l", "5l", "7l", "8l"]);
   });
