@@ -803,7 +803,8 @@ fn own_java_version(module_dir: &Path, pom: Option<&str>) -> Option<u32> {
         }
         for key in ["sourceCompatibility", "targetCompatibility"] {
             if let Some(i) = text.find(key) {
-                let rest = text[i + key.len()..].trim_start_matches([' ', '=', '\t']);
+                let rest = text[i + key.len()..].trim_start_matches([' ', '\t']);
+                let rest = rest.strip_prefix('=').map_or(rest, str::trim_start);
                 let token: String = rest
                     .chars()
                     .take_while(|&c| !c.is_whitespace() && !matches!(c, ';' | '}'))
@@ -1977,6 +1978,8 @@ echo 'openjdk version 1.8'
         for (file, script, version) in [
             ("build.gradle", "java { sourceCompatibility = JavaVersion.VERSION_11; }", 11),
             ("build.gradle", "java { targetCompatibility = '1.8'}", 8),
+            ("build.gradle", "java { sourceCompatibility =\n    JavaVersion.VERSION_17\n}", 17),
+            ("build.gradle.kts", "java { targetCompatibility =\r\n    JavaVersion.VERSION_1_8\r\n}", 8),
             ("build.gradle.kts", "java { sourceCompatibility = JavaVersion.VERSION_17}", 17),
         ] {
             let dir = tempfile::tempdir().unwrap();
