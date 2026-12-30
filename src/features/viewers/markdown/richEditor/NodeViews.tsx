@@ -79,6 +79,26 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
       ...markdownCodeBlockWhenContext({ language: langLower, readOnly: blockReadOnly, viewMode: "live" }),
     }),
   );
+  const primaryAction = contributedActions.find((item) => item.primary);
+
+  const runContributedAction = (item: (typeof contributedActions)[number]) => {
+    const pos = typeof getPos === "function" ? getPos() : undefined;
+    const resolved = resolveCodeBlockRange?.(pos, language, bodyText) ?? null;
+    const arg =
+      item.arg ??
+      markdownCodeBlockArg({
+        path: filePath,
+        language: langLower,
+        info: resolved?.info ?? language,
+        text: bodyText,
+        startLine: resolved?.startLine ?? null,
+        endLine: resolved?.endLine ?? null,
+        contentRange: resolved?.contentRange ?? null,
+        readOnly: blockReadOnly,
+        viewMode: "live",
+      });
+    void executeAction(item.action, arg);
+  };
 
   const [editingSource, setEditingSource] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
@@ -150,30 +170,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
                 className={styles.nodeActionBtn}
                 title={item.label}
                 data-md-code-action={item.action}
-                onClick={() => {
-                  const pos = typeof getPos === "function" ? getPos() : undefined;
-                  const resolved = resolveCodeBlockRange?.(pos, language, bodyText) ?? null;
-                  const arg =
-                    item.arg ??
-                    markdownCodeBlockArg({
-                      path: filePath,
-                      language: langLower,
-                      info: resolved?.info ?? language,
-                      text: bodyText,
-                      startLine: resolved?.startLine ?? null,
-                      endLine: resolved?.endLine ?? null,
-                      contentRange: resolved?.contentRange ?? null,
-                      readOnly: blockReadOnly,
-                      viewMode: "live",
-                    });
-                  void executeAction(item.action, arg);
-                }}
+                onClick={() => runContributedAction(item)}
               >
                 <Icon name={actions.get(item.action)?.icon ?? item.icon ?? "plugin"} size={12} />
                 <span>{item.label}</span>
               </button>
             ))}
-            {(isMermaid || isMath) && (
+            {(isMermaid || isMath) && (!primaryAction || editingSource) && (
               <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
                 <Icon name="edit" size={12} />
                 <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
@@ -195,7 +198,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
           className={styles.mermaidPreview}
           contentEditable={false}
           data-md-mermaid-preview=""
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            if (primaryAction) {
+              e.preventDefault();
+              e.stopPropagation();
+              runContributedAction(primaryAction);
+              return;
+            }
             if (editable) setEditingSource(true);
           }}
         >
@@ -215,7 +224,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: No
           ref={mathPreviewRef}
           className={styles.mathBlockPreview}
           contentEditable={false}
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            if (primaryAction) {
+              e.preventDefault();
+              e.stopPropagation();
+              runContributedAction(primaryAction);
+              return;
+            }
             if (editable) setEditingSource(true);
           }}
         />

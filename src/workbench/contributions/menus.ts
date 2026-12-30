@@ -125,6 +125,8 @@ export interface MenuSlotItem {
   icon?: string;
   /** Shown only while this `when` clause holds (toolbar slots). */
   when?: string | null;
+  /** Marks the block's primary editor action for `markdown.codeBlock` slots. */
+  primary?: boolean;
 }
 
 export const useMenuSlotItems = create<{ slots: Record<string, MenuSlotItem[]> }>(() => ({ slots: {} }));

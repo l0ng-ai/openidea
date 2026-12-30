@@ -38,8 +38,8 @@ async function loadMarkdown(page: Page) {
   await stubDesktop(page);
 }
 
-async function publishMermaidMenuPlugin(page: Page) {
-  await page.evaluate(async () => {
+async function publishMermaidMenuPlugin(page: Page, primary = false) {
+  await page.evaluate(async (isPrimary) => {
     window.__ipc.handlers.plugin_run_command = () => null;
     const backendModule = "/src/features/plugins/backend.ts";
     const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ backendModule);
@@ -70,6 +70,7 @@ async function publishMermaidMenuPlugin(page: Page) {
         decl: {
           menu: "markdown.codeBlock",
           command: "edit-diagram",
+          ...(isPrimary ? { primary: true } : {}),
           when: "markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly",
         },
       },
@@ -77,7 +78,7 @@ async function publishMermaidMenuPlugin(page: Page) {
     window.__ipc.handlers.plugin_list = () => ({ plugins: [info], ui, activeTheme: null });
     setPluginsBackend(null);
     usePlugins.setState({ plugins: [info], ui });
-  });
+  }, primary);
 }
 
 test("contributes markdown.codeBlock actions in Live Preview and Preview Only and updates code blocks in place", async ({
@@ -172,4 +173,18 @@ test("contributes markdown.codeBlock actions in Live Preview and Preview Only an
     readOnly: false,
     viewMode: "preview",
   });
+
+  // Upgrade the plugin contribution to `primary = true`: Edit source hides in Live Preview,
+  // and double-clicking the rendered diagram invokes the plugin in both Live Preview and Preview Only.
+  await publishMermaidMenuPlugin(page, true);
+  await page.locator("[data-mermaid] .mermaid-output").dblclick();
+  await expect.poll(async () => (await ipcCalls(page, "plugin_run_command")).length).toBe(3);
+
+  await page.getByRole("button", { name: "Live Preview" }).click();
+  await expect(page.locator('[data-md-code-action="plugin.dengliu.mermaid.edit-diagram"]')).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Edit source" })).toHaveCount(0);
+
+  await page.locator("[data-md-mermaid-preview]").dblclick();
+  await expect.poll(async () => (await ipcCalls(page, "plugin_run_command")).length).toBe(4);
+  await expect(page.getByRole("button", { name: "Hide source" })).toHaveCount(0);
 });

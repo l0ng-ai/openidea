@@ -329,6 +329,11 @@ struct MenuDecl {
     submenu: Option<String>,
     #[serde(rename = "projectViewContext", default, skip_serializing_if = "Option::is_none")]
     project_view_context: Option<bool>,
+    /// For `markdown.codeBlock` (API 1.28): marks this command as the block's primary editor,
+    /// replacing Live Preview's built-in **Edit source** toggle and handling double-click on
+    /// the rendered preview while `when` holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary: Option<bool>,
 }
 
 pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
@@ -341,6 +346,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
             return Err("contributes.menus: projectViewContext only applies to projectView.context".into());
         }
         pkg.manifest.needs_api("contributes.menus.projectViewContext", 21)?;
+    }
+    if d.primary.is_some() && d.menu != MARKDOWN_CODE_BLOCK_MENU {
+        return Err("contributes.menus: `primary` only applies to markdown.codeBlock".into());
     }
     declared_command(pkg, MENUS, &d.command)?;
     if d.menu == RENDERED_DOC_MENU {
@@ -2807,6 +2815,13 @@ command='picker'"#;
         };
         assert!(menu(&pkg("^1.27"), decl()).unwrap_err().contains("1.28"));
         assert!(menu(&pkg("^1.28"), decl()).is_ok());
+        let primary = toml::from_str(
+            "menu='markdown.codeBlock'\ncommand='edit'\nprimary=true\nwhen=\"markdownCodeBlockLang == 'mermaid'\"",
+        )
+        .unwrap();
+        assert!(menu(&pkg("^1.28"), primary).is_ok());
+        let primary_elsewhere = toml::from_str("menu='editor.title'\ncommand='edit'\nprimary=true").unwrap();
+        assert!(menu(&pkg("^1.28"), primary_elsewhere).unwrap_err().contains("markdown.codeBlock"));
         let grouped = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nsubmenu='Diagrams'").unwrap();
         assert!(menu(&pkg("^1.28"), grouped).unwrap_err().contains("only for context menus"));
         let with_view = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nview='preview'").unwrap();

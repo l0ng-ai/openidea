@@ -43,7 +43,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function contribute(...menus: { menu: string; command: string; when?: string; commandTitle?: string }[]) {
+function contribute(
+  ...menus: { menu: string; command: string; when?: string; primary?: boolean; commandTitle?: string }[]
+) {
   syncUiContributions(
     menus.map((decl) => ({ pluginId: "diagrams", point: "menus", key: `${decl.menu}/${decl.command}`, decl })),
     [{ id: "diagrams", name: "Diagrams", status: "active", enabled: true, icon: null } as PluginInfo],
@@ -188,4 +190,41 @@ it("patches a single externally-edited code block in place without resetting Nod
   // NodeView stayed mounted (still showing "Hide source") and scrollTop was preserved.
   expect(screen.getByRole("button", { name: "Hide source" })).toBeTruthy();
   expect(scrollEl.scrollTop).toBe(180);
+});
+
+it("hides Edit source and routes double-click to a primary markdown.codeBlock action", async () => {
+  const run = vi.fn();
+  offs.push(
+    registerAction({
+      id: "plugin.diagrams.edit-mermaid",
+      title: "Edit Mermaid Diagram",
+      icon: "edit",
+      run: ({ arg }) => run(arg),
+    }),
+  );
+  act(() =>
+    contribute({
+      menu: "markdown.codeBlock",
+      command: "edit-mermaid",
+      primary: true,
+      when: "markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly",
+    }),
+  );
+
+  const { rendered } = mountLiveEditor("# Diagram\n\n```mermaid\nflowchart LR\n  A --> B\n```\n", false);
+  await screen.findByRole("button", { name: "Edit Mermaid Diagram" });
+  expect(screen.queryByRole("button", { name: "Edit source" })).toBeNull();
+
+  const preview = rendered.container.querySelector("[data-md-mermaid-preview]")!;
+  fireEvent.doubleClick(preview);
+  await waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("button", { name: "Hide source" })).toBeNull();
+  const payload = JSON.parse(run.mock.calls[0]![0] as string);
+  expect(payload).toMatchObject({
+    path: PATH,
+    language: "mermaid",
+    startLine: 2,
+    endLine: 5,
+    viewMode: "live",
+  });
 });

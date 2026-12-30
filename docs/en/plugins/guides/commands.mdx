@@ -291,7 +291,10 @@ when = "buildNodeKind == 'project'"
 **Markdown code-block actions** (API 1.28). `markdown.codeBlock` adds action buttons to
 fenced code blocks rendered in Markdown Live Preview (in the block header next to **Edit
 source**) and Preview Only (on the block's hover action strip next to **Copy Code**).
-`submenu` and `view` are not allowed.
+`submenu` and `view` are not allowed. Setting `primary = true` marks the command as the
+block's primary editor: while `when` holds, Live Preview hides the built-in **Edit source**
+button and double-clicking the rendered block (or an unzoomed Mermaid diagram in Preview
+Only) invokes the command instead.
 
 The `when` clause sees `markdownCodeBlockLang` (lowercased primary info-string token,
 such as `"mermaid"` or `""`), `markdownCodeBlockReadOnly` (boolean) and
@@ -307,6 +310,7 @@ body lines), so replacing it with `newText + "\n"` (or `""` to clear it) via
 [[contributes.menus]]
 menu = "markdown.codeBlock"
 command = "edit-diagram"
+primary = true
 when = "markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly"
 ```
 

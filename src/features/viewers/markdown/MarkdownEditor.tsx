@@ -577,7 +577,7 @@ function syncCodeBlockPluginActions(
     const signature = matching
       .map(
         (item) =>
-          `${item.action}\u0000${item.label}\u0000${actions.get(item.action)?.icon ?? item.icon ?? "plugin"}\u0000${item.arg ?? ""}`,
+          `${item.action}\u0000${item.label}\u0000${actions.get(item.action)?.icon ?? item.icon ?? "plugin"}\u0000${item.arg ?? ""}\u0000${item.primary ? "1" : "0"}`,
       )
       .join("\u0001");
     if (existing?.dataset.mdCodeActionsSig === signature) return;
@@ -594,6 +594,7 @@ function syncCodeBlockPluginActions(
       button.title = item.label;
       button.setAttribute("aria-label", item.label);
       button.setAttribute("data-md-code-action", item.action);
+      if (item.primary) button.dataset.mdCodePrimary = "true";
       button.replaceChildren(iconNode(actions.get(item.action)?.icon ?? item.icon ?? "plugin", 14));
       button.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -2087,6 +2088,20 @@ function MarkdownPreview({
               down.dragged = true;
           }}
           onClick={onClick}
+          onDoubleClickCapture={(e) => {
+            const target =
+              e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+            if (!target || target.closest("button, [data-mermaid-tools]")) return;
+            const mermaid = target.closest<HTMLElement>(MERMAID_SELECTOR);
+            if (!mermaid || mermaid.querySelector('.mermaid-output[data-zoomed="true"]')) return;
+            const primaryBtn = mermaid.querySelector<HTMLButtonElement>(
+              ':scope > [data-md-code-actions] > button[data-md-code-primary="true"]',
+            );
+            if (!primaryBtn) return;
+            e.preventDefault();
+            e.stopPropagation();
+            primaryBtn.click();
+          }}
           onScroll={onScroll}
         />
         {!renderError && (!rendered.ready || (renderedSource.length === 0 && nextSource.length > 0)) && (

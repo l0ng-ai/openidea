@@ -581,7 +581,10 @@ and `markdownViewMode` (`"live"` or `"preview"`). The command's argument is JSON
 `startLine` and `endLine` are 0-based inclusive fence lines (`null` when unresolved), and
 `contentRange` (`{"start": {"line", "col"}, "end": {"line", "col"}}`) spans from column 0 of
 the first body line to column 0 of the closing fence line so it can be passed directly to
-`editor.apply_edits` as an undoable edit. No capability is needed for the menu itself.
+`editor.apply_edits` as an undoable edit. Setting `primary = true` marks the command as
+the block's primary editor: while `when` holds, Live Preview hides its built-in **Edit
+source** button and double-clicking the rendered diagram (or unzoomed Mermaid diagram in
+Preview Only) invokes this command instead. No capability is needed for the menu itself.
 
 ### API 1.27
 

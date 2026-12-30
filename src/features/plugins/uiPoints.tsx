@@ -169,6 +169,7 @@ interface MenuDecl {
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
+  primary?: boolean;
   when?: string | null;
   /** Groups the plugin's entries of one context menu under this label. */
   submenu?: string | null;
@@ -578,6 +579,7 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
       verbatim: true,
       icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
       when: decl.when ?? null,
+      ...(decl.primary ? { primary: true } : {}),
     });
   }
   const key = `${++menuSeq}`;

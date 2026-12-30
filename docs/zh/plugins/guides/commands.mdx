@@ -255,6 +255,8 @@ when = "buildNodeKind == 'project'"
 
 **Markdown 代码块操作按钮**（API 1.28）。`markdown.codeBlock` 在 Markdown 实时预览（代码块标题栏中 **Edit source** 旁）
 和纯预览（代码块悬停操作条中 **Copy Code** 旁）的围栏代码块上添加操作按钮。不支持 `submenu` 和 `view`。
+设置 `primary = true` 可将命令标记为该代码块的主编辑器：当 `when` 成立时，实时预览会隐藏内置的 **Edit source** 按钮，
+并在双击渲染结果（以及纯预览中未缩放的 Mermaid 图）时直接调用该命令。
 
 `when` 可以使用 `markdownCodeBlockLang`（小写的主语言标识，如 `"mermaid"` 或 `""`）、`markdownCodeBlockReadOnly`（布尔值）
 和 `markdownViewMode`（`"live"` 或 `"preview"`）。命令参数是 JSON 文本：
@@ -266,6 +268,7 @@ when = "buildNodeKind == 'project'"
 [[contributes.menus]]
 menu = "markdown.codeBlock"
 command = "edit-diagram"
+primary = true
 when = "markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly"
 ```
 
