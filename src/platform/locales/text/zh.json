@@ -17105,5 +17105,6 @@
   "roles": "角色",
   "server roles": "服务器角色",
   "tablespaces": "表空间",
-  "users": "用户"
+  "users": "用户",
+  "Automatically detect and analyze thread dumps copied to the clipboard outside of OpenIDEA": "自动检测并分析在 OpenIDEA 之外复制到剪贴板的线程转储"
 }
