@@ -17,6 +17,9 @@
 //! Java: constructors, static methods, instance methods, then nested types, each group in its
 //! original order. Fields, initializer blocks and unattached comments delimit runs, and only
 //! members within a run move. Annotations and directly attached comments move with a member.
+//!
+//! In every language, a class with a region marker or a comment that turns a tool off or on
+//! (`@formatter:off`, `eslint-disable`) among its members is left alone.
 
 use crate::{LanguageId, Syntax};
 use std::ops::Range;
@@ -186,6 +189,58 @@ fn is_marker(comment: Node, text: &str) -> bool {
     ["region", "endregion", "fmt:", "yapf:", "isort:", "<editor-fold", "</editor-fold", "prettier-ignore"]
         .iter()
         .any(|m| body.starts_with(m))
+        || is_switch(comment, text)
+}
+
+/// Whether a comment turns a tool off or back on for the lines below it (`// @formatter:off`,
+/// `// CHECKSTYLE:ON`, `/* eslint-disable */`), unlike one about a single line or declaration
+/// (`eslint-disable-next-line`).
+fn is_switch(comment: Node, text: &str) -> bool {
+    const TOOLS: [&str; 12] = [
+        "checkstyle:",
+        "checkstyle.",
+        "cs",
+        "cpd-",
+        "spotless:",
+        "clang-format ",
+        "eslint-",
+        "pylint:",
+        "ruff:",
+        "biome-ignore-",
+        "c8 ignore ",
+        "v8 ignore ",
+    ];
+    const STATES: [&str; 7] = ["off", "on", "disable", "enable", "start", "stop", "end"];
+    let source = &text[comment.byte_range()];
+    if switches_formatter(source) {
+        return true;
+    }
+    let body = source.trim_start_matches(|c: char| matches!(c, '#' | '/' | '*') || c.is_whitespace());
+    TOOLS.iter().any(|tool| {
+        let Some((name, rest)) = body.split_at_checked(tool.len()) else { return false };
+        let rest = if tool.ends_with(':') { rest.trim_start() } else { rest };
+        let word = rest.split(|c: char| !c.is_alphanumeric() && c != '-').next().unwrap_or_default();
+        name.eq_ignore_ascii_case(tool)
+            && STATES.iter().any(|state| word.eq_ignore_ascii_case(state))
+            // After code, pylint applies the comment to that line only.
+            && (*tool != "pylint:" || starts_line(comment, text))
+    })
+}
+
+/// Whether the formatter tags in `comment` reach past it. The formatter reads them anywhere in a
+/// comment and ends a region at an "on" tag on a later line, so such a pair moves with its comment.
+fn switches_formatter(comment: &str) -> bool {
+    let mut off = false;
+    for line in comment.lines() {
+        if off {
+            off = !line.contains("@formatter:on");
+        } else if line.contains("@formatter:off") {
+            off = true;
+        } else if line.contains("@formatter:on") {
+            return true;
+        }
+    }
+    off
 }
 
 /// Pre-order walk of `root`'s subtree, stopping early when `visit` returns true.
@@ -789,6 +844,85 @@ mod tests {
         ] {
             assert_eq!(script("java", text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn comments_that_switch_a_tool_off_and_on_keep_the_class_in_place() {
+        for (off, on) in [
+            ("// @formatter:off", "// @formatter:on"),
+            ("//@formatter:off", "//@formatter:on"),
+            ("/* @formatter:off */", "/* @formatter:on */"),
+            ("/**\n   * Keep the table.\n   * @formatter:off\n   */", "// @formatter:on"),
+            ("// @formatter:off (until @formatter:on)", "// @formatter:on"),
+            ("/* @formatter:on\n   * @formatter:off */", "// @formatter:on"),
+            ("// CHECKSTYLE:OFF", "// CHECKSTYLE:ON"),
+            ("// checkstyle:off: MagicNumber", "// checkstyle:on: MagicNumber"),
+            ("// CHECKSTYLE.OFF: MagicNumber", "// CHECKSTYLE.ON: MagicNumber"),
+            ("// CSOFF: MagicNumber", "// CSON: MagicNumber"),
+            ("// CPD-OFF", "// CPD-ON"),
+            ("// spotless:off", "// spotless:on"),
+            ("// clang-format off", "// clang-format on"),
+        ] {
+            let methods = format!("class A {{\n  {off}\n  void run() {{}}\n  {on}\n  A() {{}}\n}}\n");
+            assert_eq!(script("java", &methods), None, "{methods}");
+            // Around a field: the closing comment sits right above a method.
+            let field =
+                format!("class A {{\n  {off}\n  int[] m = {{1,  2}};\n  {on}\n  void run() {{}}\n  A() {{}}\n}}\n");
+            assert_eq!(script("java", &field), None, "{field}");
+        }
+        for (off, on) in [
+            ("/* eslint-disable no-console */", "/* eslint-enable no-console */"),
+            ("// biome-ignore-start lint: generated", "// biome-ignore-end lint: generated"),
+            ("/* v8 ignore start */", "/* v8 ignore stop */"),
+            ("// @formatter:off", "// @formatter:on"),
+        ] {
+            let text = format!("class A {{\n  {off}\n  run() {{}}\n  {on}\n  constructor() {{}}\n}}\n");
+            assert_eq!(script("typescript", &text), None, "{text}");
+            assert_eq!(script("javascript", &text), None, "{text}");
+        }
+        for (off, on) in [
+            ("# pylint: disable=invalid-name", "# pylint: enable=invalid-name"),
+            ("# pylint:disable=invalid-name", "# pylint:enable=invalid-name"),
+            ("# ruff: disable[N802]", "# ruff: enable[N802]"),
+            ("# @formatter:off", "# @formatter:on"),
+        ] {
+            let text = format!(
+                "class A:\n    x = 1\n    {off}\n    def b(self): ...\n    {on}\n    def __init__(self): ...\n"
+            );
+            assert_eq!(rearranged(&text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn comments_about_one_method_move_with_it() {
+        for comment in [
+            "// eslint-disable-next-line no-console",
+            "/* v8 ignore next */",
+            "// Formats with clang-format off by default.",
+        ] {
+            let text = format!("class A {{\n  {comment}\n  run() {{}}\n  constructor() {{}}\n}}\n");
+            let expected = format!("class A {{\n  constructor() {{}}\n  {comment}\n  run() {{}}\n}}\n");
+            assert_eq!(script("typescript", &text), Some(expected));
+        }
+        let text = "class A {\n  b() {} // eslint-disable-line no-empty-function\n  constructor() {}\n}\n";
+        let expected = "class A {\n  constructor() {}\n  b() {} // eslint-disable-line no-empty-function\n}\n";
+        assert_eq!(script("typescript", text).as_deref(), Some(expected));
+        // A table kept as typed inside one Javadoc comment, and a mention of a tool.
+        for comment in [
+            "/**\n   * @formatter:off\n   * a | b\n   * @formatter:on\n   */",
+            "// Checkstyle requires this one.",
+            "// Checkstyle on CI requires this one.",
+            "// ESLint on save leaves this alone.",
+            "//noinspection unused",
+        ] {
+            let text = format!("class A {{\n  {comment}\n  void run() {{}}\n  A() {{}}\n}}\n");
+            let expected = format!("class A {{\n  A() {{}}\n  {comment}\n  void run() {{}}\n}}\n");
+            assert_eq!(script("java", &text), Some(expected));
+        }
+        // After code, pylint reads the comment for that line only.
+        let text = "class A:\n    x = 1  # pylint: disable=invalid-name\n    # pylint: disable-next=invalid-name\n    def b(self): ...\n    def __init__(self): ...\n";
+        let expected = "class A:\n    x = 1  # pylint: disable=invalid-name\n    def __init__(self): ...\n    # pylint: disable-next=invalid-name\n    def b(self): ...\n";
+        assert_eq!(rearranged(text).as_deref(), Some(expected));
     }
 
     #[test]
