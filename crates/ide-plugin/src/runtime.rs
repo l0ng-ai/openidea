@@ -770,6 +770,10 @@ pub trait HostApi: Send + Sync {
     fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError>;
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<crate::WebSocketBatch, HostError>;
     fn websocket_close(&self, connection: u64);
+    /// Resolve only the setting grants in the current invocation's scope.
+    fn setting_network_grants(&self, subject: &ide_extension::ledger::Subject, scope: &[Capability])
+    -> Vec<Capability>;
+
     /// The `net:ask` answer for a request to HTTPS host `host` of this plugin
     /// (`subject`): `Some(true)` allowed and remembered (a host the user
     /// already allowed connects without asking again, also in the background),

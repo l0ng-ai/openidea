@@ -723,7 +723,7 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
       ))}
       {plugin.netSettings.map((entry) => (
         <NetSettingRow
-          key={`${entry.setting}:${entry.http}`}
+          key={`${entry.setting}:${entry.http}:${entry.host ?? entry.pending}`}
           plugin={plugin}
           entry={entry}
           disabled={busy || !confirmed}
@@ -796,6 +796,7 @@ function NetSettingRow({
   entry: PluginNetSetting;
   disabled: boolean;
 }) {
+  const host = entry.host;
   const label = entry.http ? `net.http:setting:${entry.setting}` : `net:setting:${entry.setting}`;
   const pending = entry.pending;
   return (
@@ -821,15 +822,16 @@ function NetSettingRow({
           </div>
         </>
       ) : (
-        entry.host && (
+        host && (
           <>
             <p className={styles.capabilityDescription}>
+              <span className={styles.mono}>{host}</span>{" "}
               {tx`The host set in the “${entry.setting}” setting, on any port. Remove it to leave it unapproved.`}
             </p>
             <div className={styles.programPermission}>
               <Button
                 disabled={disabled}
-                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http)}
+                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http, host)}
               >
                 {tx("Remove")}
               </Button>
