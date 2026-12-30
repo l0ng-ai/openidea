@@ -57,6 +57,25 @@ const SQLSERVER_RESERVED = new Set(
   ).split(" "),
 );
 
+/**
+ * Words that may follow a FROM / JOIN item as its modifier clause and are never an implicit alias
+ * of it: `TABLESAMPLE`/`PARTITION` (PostgreSQL, MySQL, Oracle), MySQL's index hints (`FORCE INDEX`…),
+ * ClickHouse's `FINAL`/`PREWHERE`/`SAMPLE`/`SETTINGS`, Oracle's `PIVOT`/`AS OF`/`VERSIONS BETWEEN`.
+ * Snowflake's and SQL Server's are in their reserved lists.
+ */
+const TABLE_MODIFIERS: Partial<Record<SqlDriver, Set<string>>> = {
+  postgres: new Set(["PARTITION", "TABLESAMPLE"]),
+  mysql: new Set(["PARTITION", "FORCE", "USE", "IGNORE"]),
+  oracle: new Set(["PARTITION", "SUBPARTITION", "PIVOT", "UNPIVOT", "SAMPLE", "VERSIONS", "OF"]),
+  clickhouse: new Set(["FINAL", "PREWHERE", "SAMPLE", "SETTINGS"]),
+  duckdb: new Set(["TABLESAMPLE"]),
+};
+
+/** Whether `word` is a table modifier of `driver`: never an implicit alias of the item before it. */
+export function isTableModifier(word: string, driver: SqlDriver): boolean {
+  return TABLE_MODIFIERS[driver]?.has(sqlWordUpper(word, driver)) ?? false;
+}
+
 // Public keyword categories from DuckDB 1.5's duckdb_keywords().
 const DUCKDB_RESERVED = new Set(
   (
@@ -291,6 +310,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
   duckdb: [
     "TINYINT",
     "SMALLINT",
+    "INT",
     "INTEGER",
     "BIGINT",
     "HUGEINT",
@@ -303,6 +323,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "FLOAT",
     "DOUBLE",
     "VARCHAR",
+    "BOOL",
     "BOOLEAN",
     "DATE",
     "TIME",
@@ -320,6 +341,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
   jdbc: ["INTEGER", "BIGINT", "DECIMAL", "DOUBLE PRECISION", "VARCHAR", "BOOLEAN", "DATE", "TIME", "TIMESTAMP"],
   snowflake: [
     "NUMBER",
+    "INT",
     "INTEGER",
     "BIGINT",
     "FLOAT",
@@ -349,8 +371,12 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "DATETIME",
     "DECFLOAT",
   ],
-  sqlite: ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOLEAN", "DATETIME"],
+  sqlite: ["INT", "INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOL", "BOOLEAN", "DATETIME"],
   postgres: [
+    "int",
+    "int2",
+    "int4",
+    "int8",
     "integer",
     "bigint",
     "smallint",
@@ -359,9 +385,14 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "text",
     "varchar",
     "char",
+    "bool",
     "boolean",
     "numeric",
+    "decimal",
     "real",
+    "float",
+    "float4",
+    "float8",
     "double precision",
     "date",
     "timestamp",
@@ -375,6 +406,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
   ],
   mysql: [
     "INT",
+    "BOOL",
     "BIGINT",
     "SMALLINT",
     "TINYINT",
@@ -448,6 +480,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "NUMBER",
     "NUMBER(10)",
     "NUMBER(19, 4)",
+    "INT",
     "INTEGER",
     "BINARY_FLOAT",
     "BINARY_DOUBLE",

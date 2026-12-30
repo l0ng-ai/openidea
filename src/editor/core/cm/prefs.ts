@@ -103,6 +103,7 @@ import { textDrag } from "./textDrag";
 import { indentedPaste, stringClipboard } from "./stringClipboard";
 import { yamlKeySequencePaste, yamlListPaste } from "./yamlPaste";
 import { filterCopiedText } from "./clipboard";
+import { closeTagTyping } from "./closeTagTyping";
 import { clipboardHistoryExtension } from "../clipboardHistory";
 import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
@@ -1364,7 +1365,8 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   // Thymeleaf, JSP, GSP, Django, Jinja, Twig, FreeMarker, PHP, Razor, Astro), and JSX / TSX.
   // Token-based modes (ERB, Blade) have no syntax tree, so they stay out.
   if (!o.readOnly && k.simultaneousTagEditing && MARKUP_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
-  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language)) out.push(tagAttributes, emptyTag(o.language));
+  if (!o.readOnly && o.language && MARKUP_LANGUAGES.has(o.language))
+    out.push(tagAttributes, emptyTag(o.language), closeTagTyping);
   if (!o.readOnly && o.language) out.push(splitTag(o.language));
   if (!o.readOnly && XML_LANGUAGES.has(o.language ?? "")) out.push(cdata);
   if (!o.readOnly) out.push(injectLanguage);

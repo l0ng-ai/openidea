@@ -188,6 +188,20 @@ fn jdk_homes(root: &Path) -> impl Iterator<Item = PathBuf> {
         .flat_map(|dir| [dir.join("Contents/Home"), dir.join("libexec/openjdk.jdk/Contents/Home"), dir])
 }
 
+/// The JDKs in the folder that holds each of `homes`: unpacked side by side
+/// (`D:\jdks\jdk-21`, `D:\jdks\jdk8`), only one of them is in `JAVA_HOME` or on `PATH`.
+fn jdk_homes_beside(homes: &[PathBuf]) -> Vec<PathBuf> {
+    homes
+        .iter()
+        // `/usr` runs Java too, but holds no JDKs beside it.
+        .filter(|home| jdk_at(home).is_some())
+        .filter_map(|home| if home.ends_with("Contents/Home") { home.ancestors().nth(3) } else { home.parent() })
+        .flat_map(jdk_homes)
+        // Other programs in that folder can bring a Java runtime of their own.
+        .filter(|home| home.join("bin").join(crate::exe("javac")).is_file())
+        .collect()
+}
+
 /// Vendor directories JDK installers use on Windows, under `Program Files`
 /// and (per-user installs) `%LOCALAPPDATA%\Programs`.
 const WINDOWS_VENDORS: &[&str] =
@@ -232,7 +246,8 @@ pub fn is_downloaded(home: &Path) -> bool {
 
 /// JDK homes in the usual install locations (macOS `JavaVirtualMachines`,
 /// `/usr/lib/jvm`, SDKMAN, mise, asdf, vfox, IDEA's `~/.jdks`, Homebrew, Windows vendor
-/// directories, the IDE's downloads), `JAVA_HOME` first, then the `java` on `PATH`.
+/// directories, the IDE's downloads), `JAVA_HOME` first, then the `java` on `PATH`; last the
+/// ones beside those two.
 fn scan() -> Vec<Jdk> {
     let mut homes: Vec<PathBuf> = Vec::new();
     if let Some(h) = std::env::var_os("JAVA_HOME") {
@@ -245,6 +260,7 @@ fn scan() -> Vec<Jdk> {
             homes.push(home);
         }
     }
+    let beside = jdk_homes_beside(&homes);
     let home = home_dir();
     let mut roots: Vec<PathBuf> = vec![
         PathBuf::from("/Library/Java/JavaVirtualMachines"),
@@ -278,6 +294,7 @@ fn scan() -> Vec<Jdk> {
     }
     homes.extend(vfox_jdk_homes(&|name| std::env::var_os(name), home.as_deref()));
     homes.extend(ADDED.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+    homes.extend(beside);
     let mut out: Vec<Jdk> = Vec::new();
     for h in homes {
         if let Some(jdk) = jdk_at(&h)
@@ -802,7 +819,7 @@ fn own_java_version(module_dir: &Path, pom: Option<&str>) -> Option<u32> {
             }
         }
         for key in ["sourceCompatibility", "targetCompatibility"] {
-            if let Some(i) = text.find(key) {
+            for (i, _) in text.match_indices(key) {
                 let rest = text[i + key.len()..].trim_start_matches([' ', '\t']);
                 let rest = rest.strip_prefix('=').map_or(rest, str::trim_start);
                 let token: String = rest
@@ -1646,6 +1663,39 @@ echo 'openjdk version 1.8'
     }
 
     #[test]
+    fn jdks_beside_the_one_set_up_are_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jdk = |home: &str, version: &str| {
+            let home = tmp.path().join(home);
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("release"), format!("JAVA_VERSION=\"{version}\"\n")).unwrap();
+            for tool in ["java", "javac"] {
+                std::fs::write(home.join("bin").join(crate::exe(tool)), "").unwrap();
+            }
+            home
+        };
+        let versions = |home: PathBuf| {
+            let mut found: Vec<u32> = jdk_homes_beside(&[home]).iter().filter_map(|h| Some(jdk_at(h)?.major)).collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        };
+        let java_home = jdk("tools/jdk-24.0.2", "24.0.2");
+        jdk("tools/jdk1.8.0_491", "1.8.0_491");
+        std::fs::create_dir_all(tmp.path().join("tools/maven/bin")).unwrap();
+        // The runtime a program brings is no JDK to build with.
+        let runtime = jdk("tools/database", "25");
+        std::fs::remove_file(runtime.join("bin").join(crate::exe("javac"))).unwrap();
+        assert_eq!(versions(java_home), [8, 24]);
+        // macOS bundles lie side by side, not their `Contents/Home`.
+        let bundle = jdk("bundles/jdk-21.jdk/Contents/Home", "21");
+        jdk("bundles/jdk-17.jdk/Contents/Home", "17");
+        assert_eq!(versions(bundle), [17, 21]);
+        // A home that is no JDK (`JAVA_HOME=/usr`): the folders beside it aren't searched.
+        assert!(versions(tmp.path().join("tools/maven")).is_empty());
+    }
+
+    #[test]
     fn jdks_added_by_hand_are_listed_until_removed() {
         let tmp = tempfile::tempdir().unwrap();
         // A macOS bundle picked as its folder: listed by its `Contents/Home`.
@@ -1971,6 +2021,14 @@ echo 'openjdk version 1.8'
             std::fs::write(dir.path().join(file), script).unwrap();
             assert_eq!(project_java_version(dir.path()), version, "{script}");
         }
+    }
+
+    #[test]
+    fn java_version_after_a_gradle_property_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "val previous = java.sourceCompatibility\njava { sourceCompatibility = JavaVersion.VERSION_17 }";
+        std::fs::write(dir.path().join("build.gradle.kts"), script).unwrap();
+        assert_eq!(project_java_version(dir.path()), Some(17));
     }
 
     #[test]

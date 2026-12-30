@@ -4,6 +4,7 @@ import { Window as NativeWindow } from "@tauri-apps/api/window";
 import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
+import { EditorView } from "@codemirror/view";
 import { installKeyboardDispatcher } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -231,6 +232,11 @@ export function ToolWindowSurface({
       closeChild();
     };
   }, [id, mode, scope, surface]);
+  // An editor reads its selection and focus from the document it was created in, so one that moved
+  // with the panel would neither place the caret nor take input.
+  useLayoutEffect(() => {
+    for (const dom of surface.querySelectorAll<HTMLElement>(".cm-editor")) EditorView.findFromDOM(dom)?.setRoot(doc);
+  }, [doc, surface]);
   useLayoutEffect(() => {
     if (doc === document) return;
     const element = doc.querySelector("title");

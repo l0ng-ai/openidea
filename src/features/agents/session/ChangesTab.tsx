@@ -822,7 +822,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 {
                   id: "jump-to-source",
                   label: "Jump to Source",
-                  icon: "external-link",
+                  icon: "edit-source",
                   shortcut: "F4",
                   disabled: sources.length === 0,
                   run: () => {
@@ -1806,7 +1806,7 @@ export function ComparisonChangesView({
                 {
                   id: "jump-to-source",
                   label: "Jump to Source",
-                  icon: "external-link",
+                  icon: "edit-source",
                   shortcut: "F4",
                   disabled: isDeleted,
                   run: () => void editorService().openFile(absPath, { focus: true }),

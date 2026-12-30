@@ -38,27 +38,6 @@ import { inlineCompletionExtension, registerInlineCompletionActions } from "./in
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
-import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
-import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
-import { multipleVariablesInDeclarationExtension } from "./semantic/java/multipleVariablesInDeclaration";
-import { defaultNotLastCaseInSwitchExtension } from "./semantic/java/defaultNotLastCaseInSwitch";
-import { missortedModifiersExtension } from "./semantic/java/missortedModifiers";
-import { textLabelInSwitchStatementExtension } from "./semantic/java/textLabelInSwitchStatement";
-import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
-import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
-import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
-import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
-import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
-import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
-import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
-import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
-import { phpUnnecessaryElseBranchExtension } from "./semantic/php/unnecessaryElseBranch";
-import { phpSwitchMatchExtension } from "./semantic/php/switchMatch";
-import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
-import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
-import { phpVoidReturnValueExtension } from "./semantic/php/voidReturnValue";
-import { phpModernCallsExtension } from "./semantic/php/modernCalls";
-import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
@@ -101,6 +80,7 @@ import {
 } from "@/editor/refactor/dialogStores";
 import { usePythonCreateTestDialog } from "@/editor/navigation/pythonTestDialogStore";
 import { lazyFunction } from "@/platform/lazyFunction";
+import { lazyExtension } from "./lazyExtension";
 import { useMemberChooser } from "./memberChooser";
 import { useLspPopup } from "./popupStore";
 
@@ -110,6 +90,13 @@ const LspPopups = lazyWhen(
   { prefetch: true },
 );
 const DocumentationWindow = lazyComponent(() => import("./Popups").then((m) => m.DocumentationWindow));
+
+const cppInspections = lazyExtension(() => import("./semantic/cpp/inspections").then((m) => m.cppInspections));
+const javaInspections = lazyExtension(() => import("./semantic/java/inspections").then((m) => m.javaInspections));
+const javascriptInspections = lazyExtension(() =>
+  import("./semantic/javascript/inspections").then((m) => m.javascriptInspections),
+);
+const phpInspections = lazyExtension(() => import("./semantic/php/inspections").then((m) => m.phpInspections));
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
@@ -167,41 +154,12 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     semanticExtension(ctx),
     usagesLensExtension(),
     implementationsLens(),
-    ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
-    ...(JS_FAMILY.has(ctx.language ?? "")
-      ? [
-          shorthandPropertyExtension(),
-          operatorAssignmentExtension(),
-          arrowFunctionBracesExtension(),
-          stringConcatenationExtension(),
-        ]
-      : []),
-    ...(ctx.language === "java"
-      ? [
-          unnecessaryLabelOnBreakStatementExtension(),
-          unnecessaryBlockStatementExtension(),
-          multipleVariablesInDeclarationExtension(),
-          defaultNotLastCaseInSwitchExtension(),
-          missortedModifiersExtension(),
-          textLabelInSwitchStatementExtension(),
-        ]
-      : []),
-    ...(ctx.language === "php"
-      ? [
-          phpUnnecessaryStopStatementExtension(),
-          traditionalArrayLiteralExtension(),
-          phpUnnecessaryDoubleQuotesExtension(),
-          phpUnnecessaryElseBranchExtension(),
-          phpSwitchMatchExtension(),
-          phpIssetNestedAccessExtension(),
-          arrayPushSingleElementExtension(),
-          phpVoidReturnValueExtension(),
-          phpModernCallsExtension(),
-        ]
-      : []),
+    ...(C_FAMILY.has(ctx.language ?? "") ? [cppInspections()] : []),
+    ...(JS_FAMILY.has(ctx.language ?? "") ? [javascriptInspections()] : []),
+    ...(ctx.language === "java" ? [javaInspections()] : []),
+    ...(ctx.language === "php" ? [phpInspections()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
-    ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),

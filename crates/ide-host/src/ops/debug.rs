@@ -1206,6 +1206,23 @@ pub async fn debug_listen_for_jvm(
     result
 }
 
+/// Waits (cancellable through `request`) until the JVM a build tool starts listens for a debugger
+/// on loopback `port`; returns the loopback port to attach to, or null when the JVM on that port
+/// is connected already.
+#[command(trust = trusted)]
+pub async fn debug_wait_for_jvm(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    port: u16,
+) -> IdeResult<Option<u16>> {
+    host.require_trust(window)?;
+    let token = host.begin_project_request(window, request);
+    let result = host.debugger.wait_for_jvm(port, token).await;
+    host.end_request(request);
+    result
+}
+
 /// HotSwap (Reload Changed Classes) in a java-debug or java-analyzer session. java-analyzer
 /// reloads `class_files` when the build reported them, else the changed files under
 /// `output_dirs`; java-debug takes neither.
@@ -1772,6 +1789,7 @@ ide_command::domain!(
     debug_jvm_memory_referrers,
     debug_jvm_thread_dump,
     debug_listen_for_jvm,
+    debug_wait_for_jvm,
     debug_pause,
     debug_read_memory,
     debug_redefine_classes,

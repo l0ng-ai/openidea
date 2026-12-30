@@ -240,17 +240,20 @@ export interface ViewGeometry {
   devicePixelRatio: number;
 }
 
-/** Where an overlay floats: one of nine anchors of the window, and its size in pixels. */
+/** Where an overlay floats: one of nine anchors of the window, or custom window coordinates, and its size in pixels. */
 export interface OverlayPlacement {
   anchor: string;
   width: number;
   height: number;
+  /** Top-left window coordinates when `anchor` is `custom`. */
+  x?: number;
+  y?: number;
 }
 
 /** An overlay frame's placement, which its page reads and changes (`openidea.overlay`). */
 export interface FrameOverlay {
   get(): OverlayPlacement;
-  /** Applies what `args` names (anchor, width, height) and returns the placement; throws on invalid values. */
+  /** Applies what `args` names (anchor, x, y, width, height) and returns the placement; throws on invalid values. */
   place(args: Record<string, unknown>): OverlayPlacement;
 }
 

@@ -2320,7 +2320,7 @@ function TwoPaneDiff({
             {
               id: "openDiffWindow",
               label: "Show Diff in Separate Window",
-              icon: "external-link",
+              icon: "move-to-window",
               run: () => {
                 void Promise.resolve(indexDoc?.save())
                   .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))

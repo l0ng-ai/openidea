@@ -237,9 +237,7 @@ export function selectInTargets(path: string, dir?: boolean): MenuItem[] {
     ...(getAction("navigate.navigationBar") && navBarPath === path
       ? [{ kind: "action" as const, action: "navigate.navigationBar", label: "Navigation Bar" }]
       : []),
-    ...(canRevealInFileManager()
-      ? [{ label: revealLabel(), icon: "external-link", run: () => void revealInFinder(nodesFrom(path)) }]
-      : []),
+    ...(canRevealInFileManager() ? [{ label: revealLabel(), run: () => void revealInFinder(nodesFrom(path)) }] : []),
     ...(getAction("terminal.openAt") && terminalDir
       ? [{ label: "Terminal", icon: "terminal", run: () => void delegate("terminal.openAt", terminalDir) }]
       : []),
@@ -539,7 +537,6 @@ export function registerProjectActions(): () => void {
       id: "project.rename",
       title: "Rename File…",
       category: "Project View",
-      icon: "edit",
       // Also from editor tabs and Find Action (the active file); ⇧F6 only in the project view.
       when: OPEN,
       keyWhen: FOCUS,
@@ -688,7 +685,6 @@ export function registerProjectActions(): () => void {
       id: "project.revealInFinder",
       title: revealInFileManagerLabel(),
       category: "Project View",
-      icon: "external-link",
       when: OPEN,
       keywords: ["show in explorer", "open in finder"],
       run: ({ arg }) => revealInFinder(nodesFrom(contextTarget(arg))),
@@ -708,7 +704,6 @@ export function registerProjectActions(): () => void {
       id: "project.openWithAssociatedApp",
       title: "Open in Associated Application",
       category: "Project View",
-      icon: "external-link",
       when: OPEN,
       keywords: ["open with", "default application", "system application", "external"],
       run: ({ arg }) => void openWithAssociatedApp(nodesFrom(contextTarget(arg))),
@@ -728,7 +723,6 @@ export function registerProjectActions(): () => void {
       id: "project.findInFolder",
       title: "Find in Folder…",
       category: "Project View",
-      icon: "search",
       when: OPEN,
       run: ({ arg }) => {
         const dir = folderFrom(arg);
@@ -760,6 +754,7 @@ export function registerProjectActions(): () => void {
     {
       id: "project.reformatCode",
       title: "Reformat Code",
+      icon: "reformat-code",
       category: "Project View",
       hidden: true,
       when: FOCUS,

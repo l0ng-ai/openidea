@@ -77,6 +77,8 @@ const MODES: Record<string, string> = {
   cpp: "C++",
   php: "PHP",
   ruby: "Ruby",
+  json: "JSON",
+  jsonc: "JSON",
   html: "HTML",
   xml: "XML",
   typescriptreact: "TSX",
@@ -1317,6 +1319,144 @@ describe("surround with", () => {
   it("parenthesizes a Ruby expression", async () => {
     const v = await surround("x = a + b\n", "a + b", "(expr)");
     expect(v.state.doc.toString()).toBe("x = (a + b)\n");
+  });
+});
+
+describe("surround with in JSON", () => {
+  /** An editor with the text between `«` and `»` selected, or the caret at `|`, and the popup open. */
+  async function open(marked: string, language = "json") {
+    // At a caret, the structure service takes the whole document for the statement.
+    const at = marked.search(/[«|]/);
+    const text = marked.replace(/[«»|]/g, "");
+    const v = await editor(language, text, at);
+    if (marked.includes("»")) v.dispatch({ selection: EditorSelection.range(at, marked.indexOf("»") - 1) });
+    surroundWith(v, marked.includes("»") ? null : { from: 0, to: text.length });
+    return v;
+  }
+  const offered = () => useChooser.getState().request!.items.map((i) => i.label);
+  async function wrap(marked: string, label: string, language?: string) {
+    const v = await open(marked, language);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    return v;
+  }
+
+  it.each([
+    ["a value", "[«42»]", '[{\n  "property": 42\n}]'],
+    ["a property", '{\n  «"foo": null»\n}', '{\n  "property": {\n    "foo": null\n  }\n}'],
+    [
+      "properties, the last selected in part",
+      '{\n  «"foo": null,\n  "bar": fal»se\n}',
+      '{\n  "property": {\n    "foo": null,\n    "bar": false\n  }\n}',
+    ],
+    [
+      "a property with its comma",
+      '{\n«  "a": { "b": 1 },\n»  "c": 2\n}',
+      '{\n  "property": {\n    "a": { "b": 1 }\n  },\n  "c": 2\n}',
+    ],
+    [
+      "an object that spans lines",
+      '{\n  "main": «{\n    "id": 1,\n    "x": [\n      2\n    ]\n  }»\n}',
+      '{\n  "main": {\n    "property": {\n      "id": 1,\n      "x": [\n        2\n      ]\n    }\n  }\n}',
+    ],
+    [
+      "the property on the caret line",
+      '{\n  "a": 1|,\n  "b": 2\n}',
+      '{\n  "property": {\n    "a": 1\n  },\n  "b": 2\n}',
+    ],
+    [
+      "the property that starts on the caret line",
+      '{\n  "a": {|\n    "b": 2\n  },\n  "c": 3\n}',
+      '{\n  "property": {\n    "a": {\n      "b": 2\n    }\n  },\n  "c": 3\n}',
+    ],
+    ["the document", "|[null]", '{\n  "property": [null]\n}'],
+  ])("wraps %s in an object literal", async (_, marked, expected) => {
+    const v = await wrap(marked, "Object Literal");
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
+  it("selects the new name, then goes past the object", async () => {
+    const v = await wrap('{\n  «"a": "$x"»\n}', "Object Literal");
+    v.dispatch(v.state.replaceSelection("env"));
+    expect(tab(v)).toBe(true);
+    v.dispatch(v.state.replaceSelection(","));
+    expect(v.state.doc.toString()).toBe('{\n  "env": {\n    "a": "$x"\n  },\n}');
+  });
+
+  it.each([
+    ["a value", '{\n  "x": «5»\n}', '{\n  "x": [\n    5\n  ]\n}'],
+    ["elements", '{\n  "q": [2, «3, "a"», "b"]\n}', '{\n  "q": [2, [\n    3, "a"\n  ], "b"]\n}'],
+    ["elements on lines", "[\n«  1,\n  2,\n»  3\n]", "[\n  [\n    1,\n    2\n  ],\n  3\n]"],
+  ])("wraps %s in an array literal", async (_, marked, expected) => {
+    const v = await wrap(marked, "Array Literal");
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
+  it.each([
+    ["a string", '{ "x": «"a"» }', '{ "x": "\\"a\\"" }'],
+    ["elements", '[2, «3, "a"», "b"]', '[2, "3, \\"a\\"", "b"]'],
+    ["an object that spans lines", '[\n  «{\n    "p": "c:\\\\$d"\n  }»\n]', null],
+  ])("makes a string of %s", async (_, marked, expected) => {
+    const v = await wrap(marked, "Quotes");
+    const text = v.state.doc.toString();
+    if (expected) expect(text).toBe(expected);
+    else expect(JSON.parse(text)).toEqual(['{\n    "p": "c:\\\\$d"\n  }']);
+  });
+
+  it.each([
+    ["a value", "[«1»]", ["Object Literal", "Array Literal", "Quotes"]],
+    ["elements", "[«1, 2»]", ["Array Literal", "Quotes"]],
+    ["properties", '{«"a": 1, "b": 2»}', ["Object Literal"]],
+    ["a property name", '{ «"a"»: 1 }', []],
+    ["a name and its colon", '{ «"a":» 1 }', []],
+    ["part of an object", '{ «"a": { "b": 1», "c": 2 } }', []],
+    ["a closing bracket", '{\n  "a": {\n  }|\n}', []],
+    ["an empty line", "[\n|\n]", []],
+    ["a comma", "[1«,» 2]", []],
+    ["documents of a JSON stream", "«{}\n{}»", []],
+  ])("offers what applies to %s", async (_, marked, labels) => {
+    await open(marked);
+    expect(offered()).toEqual(labels);
+  });
+
+  it("reads comments and trailing commas in JSON with comments", async () => {
+    const v = await wrap(
+      '{\n  // "x": [\n«  "a": 1, /* } */\n  // two\n  "b": 2, // last»\n}',
+      "Object Literal",
+      "jsonc",
+    );
+    expect(v.state.doc.toString()).toBe(
+      '{\n  // "x": [\n  "property": {\n    "a": 1, /* } */\n    // two\n    "b": 2\n  }, // last\n}',
+    );
+    await open('{\n  // "a": 1|\n}', "jsonc");
+    expect(offered()).toEqual([]);
+  });
+
+  it("keeps the selection of a live template as it is", async () => {
+    saveTemplate({
+      id: "user.json",
+      group: "User",
+      abbrev: "wrapj",
+      description: "",
+      body: "<$SELECTION$>",
+      contexts: ["json"],
+    });
+    const v = await wrap("[«1, »2]", "wrapj");
+    expect(v.state.doc.toString()).toBe("[<1,> 2]");
+  });
+
+  it("does nothing once the document changed under the popup", async () => {
+    const v = await open('{\n  "a": {|\n    "b": 2\n  }\n}');
+    const req = useChooser.getState().request!;
+    v.dispatch({ changes: { from: v.state.doc.length - 4, insert: " " } });
+    const changed = v.state.doc.toString();
+    req.onPick(req.items[0]!, "");
+    await tick();
+    expect(v.state.doc.toString()).toBe(changed);
   });
 });
 

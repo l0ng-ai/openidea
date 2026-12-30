@@ -46,3 +46,30 @@ describe("a foreign table's menu", () => {
     });
   });
 });
+
+describe("the menu of a prefix group", () => {
+  const group: DbNode = {
+    kind: "prefixGroup",
+    key: "pg/public/tables/:order_",
+    id: "pg",
+    schema: "public",
+    prefix: "order_",
+    members: [
+      {
+        kind: "table",
+        key: "pg/public/tables/order_items",
+        id: "pg",
+        schema: "public",
+        table: { name: "order_items", kind: "table" },
+      },
+    ],
+  };
+
+  it("only refreshes, and Drop from the keyboard does nothing", () => {
+    expect(nodeMenu(group)).toEqual([{ kind: "action", action: "db.refresh", arg: group }]);
+    useDatabase.setState({ selectedNode: group, selectedNodes: [group] });
+    void getAction("db.drop")!.run({} as never);
+    expect(useDatabase.getState().dialog).toBeNull();
+    useDatabase.setState({ selectedNode: null, selectedNodes: [] });
+  });
+});
