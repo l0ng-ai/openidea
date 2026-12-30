@@ -8656,6 +8656,32 @@ mod tests {
     }
 
     #[test]
+    fn profile_files_interpolate_packaging_and_its_user_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "pom.xml",
+            r#"<project><artifactId>root</artifactId><packaging>pom</packaging><profiles>
+              <profile><id>match</id><activation><file><exists>flags/${packaging}.enabled</exists></file></activation>
+                <modules><module>match</module></modules></profile>
+              <profile><id>fallback</id><activation><file><missing>flags/${packaging}.enabled</missing></file></activation>
+                <modules><module>fallback</module></modules></profile>
+            </profiles></project>"#,
+        );
+        for id in ["match", "fallback"] {
+            write(root, &format!("{id}/pom.xml"), &format!("<project><artifactId>{id}</artifactId></project>"));
+        }
+        let modules = || load_with_repo(root, None).projects[0].modules.clone();
+        assert_eq!(modules(), ["fallback/pom.xml"]);
+        write(root, "flags/pom.enabled", "");
+        assert_eq!(modules(), ["match/pom.xml"]);
+        assert!(reactor_member_dirs(root, &ProfileActivation::default()).contains(&canon(&root.join("match"))));
+        write(root, ".mvn/maven.config", "-Dpackaging=war\n");
+        assert_eq!(modules(), ["fallback/pom.xml"]);
+    }
+
+    #[test]
     fn a_parent_profile_activated_by_a_file_looks_at_each_module() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
