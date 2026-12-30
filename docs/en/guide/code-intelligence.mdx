@@ -150,6 +150,8 @@ So does a code span with an unescaped `|` in a table, such as `` `a|b` ``: Markd
 
 So does a link or an image whose address is a file path with spaces, such as `[Notes](some file.md)`, which Markdown shows as text (**Links should not contain spaces**); **Replace spaces with %20** makes it a link.
 
+A link such as `[text][label]` needs a line `[label]: address` in the same file. Without one Markdown shows the brackets as text, and the label gets the warning **Unresolved link label**; so does an image such as `![label]`. A lone `[label]` may be plain text and gets none.
+
 In a shell script, **Generate…** offers **For Loop**, **While Loop** and **Until Loop**. The loop goes on the blank line at the caret, or below the command there. In a script that starts with `#!/bin/sh`, **For Loop** writes `for i in "$@"`, as `for ((…))` does not work in every `sh`. `Tab` moves from the loop variable, the limits or the condition to the body.
 
 ## Semantic highlighting

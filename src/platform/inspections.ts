@@ -359,6 +359,8 @@ export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-de
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER = "markdown-unresolved-link-label";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION = "builtin:markdown-unresolved-link-label";
 
 /** Django template names in `{% extends %}` / `{% include %}` that resolve to no template (`features/django/templateInspections.ts`). */
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
@@ -1107,6 +1109,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION,
+    producer: MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER,
+    name: "Unresolved link label",
+    group: "Markdown",
+    description:
+      "Reports labels in Markdown links and images, such as [text][label], that no link definition ([label]: address) of the file has. They show as plain text. [label] without a text is reported only for images.",
     defaultLevel: "warning",
   },
   {
