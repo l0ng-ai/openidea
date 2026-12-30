@@ -204,6 +204,42 @@ describe("unnecessaryElseBranches", () => {
     expect(findingsOf(body)).toHaveLength(1);
   });
 
+  // PHP may declare these before it runs the file, so without the `else` the condition would find them.
+  it.each([
+    "if (function_exists('f')) { return 1; } else { function f() {} }",
+    "if ($a) { return 1; } elseif ($b) { throw $e; } else { work(); function f() {} }",
+    "if ($a) { return 1; } else { #[A] function f() {} }",
+    "if ($a) { return 1; } else { function f() {} // note\n}",
+    "if (class_exists('C')) { return 1; } else { class C {} }",
+    "if ($a) { return 1; } else { abstract class C extends D {} }",
+    "if ($a) { return 1; } else { interface I {} }",
+    "if ($a) { return 1; } else { trait T {} }",
+    "if ($a) { return 1; } else { { function f() {} } }",
+    "{ if ($a) { return 1; } else { function f() {} } }",
+    "namespace N; if ($a) { return 1; } else { function f() {} }",
+    "namespace N { if ($a) { return 1; } else { function f() {} } }",
+  ])("leaves alone an else that declares something outside of any function: %s", (body) => {
+    expect(findingsOf(body)).toEqual([]);
+  });
+
+  it.each([
+    // PHP declares an enum only when it reaches it.
+    "if (enum_exists('E')) { return 1; } else { enum E {} }",
+    "function g() { if ($a) { return 1; } else { function f() {} } }",
+    "class C { function g() { if ($a) { return 1; } else { class D {} } } }",
+    "$g = function () { if ($a) { return 1; } else { { function f() {} } } };",
+    "if ($b) { if ($a) { return 1; } else { function f() {} } }",
+    "if ($b): if ($a) { return 1; } else { function f() {} } endif;",
+    "switch ($b) { case 1: if ($a) { return 1; } else { function f() {} } }",
+    "try { if ($a) { return 1; } else { function f() {} } } finally {}",
+    "declare(ticks=1) { if ($a) { return 1; } else { function f() {} } }",
+    "if ($a) { return 1; } else { if ($b) { function f() {} } }",
+    "if ($a) { function f() {} return 1; } else { work(); }",
+    "if ($a) { return 1; } else { $c = new class {}; $f = function () {}; }",
+  ])("reports an else whose declarations still wait for the code around them: %s", (body) => {
+    expect(findingsOf(body)[0]?.change).toBeDefined();
+  });
+
   it("reports the final else of an elseif chain once and never an elseif keyword", () => {
     const body = "if ($a) { return 1; } elseif ($b) { return 2; } else { return 3; }";
     const state = stateOf(body);
