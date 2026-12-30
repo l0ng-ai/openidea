@@ -18,7 +18,8 @@ import {
 import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
 import { basename } from "@/platform/project";
-import { call, commands, type DbPlanNode, type DbQueryResult } from "@/platform/ipc";
+import { hostSupports } from "@/platform/hostCommands";
+import { call, commands, type DbPlanNode, type DbQueryResult, type DbRowEdit } from "@/platform/ipc";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { EmptyState, Icon, IconButton, Select, Spinner, Tabs, Tree, showContextMenu, T, Toolbar } from "@/ui";
@@ -50,7 +51,6 @@ import {
   type PendingEdits,
 } from "./model";
 import {
-  editStatements,
   pkResultColumns,
   resultColumnSources,
   resultEditability,
@@ -58,7 +58,6 @@ import {
   type EditBlockReason,
 } from "./resultEditing";
 import { ALL_ROWS, formatElapsed, pageWindow, supportsAllRows } from "./resultView";
-import { literalKind } from "./sqlLiteral";
 import { resultTabMenu } from "./resultTabActions";
 import { nameMatcher } from "./sql/dialect";
 import {
@@ -80,6 +79,7 @@ import {
   outcomeSummary,
   pageable,
   pinResult,
+  previewChanges,
   rerunResult,
   useDatabase,
   withConnection,
@@ -521,21 +521,35 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const busy = submitting || !!tab.busy;
   const rerun = () => discardingEdits(edits, () => void rerunResult(tab.id));
 
+  /** The pending changes of `result`, for the backend. */
+  const pendingChanges = async (result: NonNullable<typeof r>, key: string[]) => {
+    // The key of a row identifies it by its whole value.
+    const keyCells = [...edits.updates.keys(), ...edits.deletes].flatMap((row) =>
+      key
+        .map((name) => ({ row, col: resultNames.indexOf(name) }))
+        .filter((c) => cutLength(result, c.row, c.col) !== null),
+    );
+    if (keyCells.length) await loadCells(tab, keyCells);
+    return buildRowEdits(resultNames, rowsOf(result), key, edits);
+  };
+  /** The statements `list` is submitted as. */
+  const statementsOf = (list: DbRowEdit[], into: NonNullable<typeof target>) =>
+    withConnection(tab.sourceId, () =>
+      call(commands.dbEditStatements(tab.sourceId, into.schema ?? "", into.table, list)),
+    );
+
+  const preview = async () => {
+    if (r && target && pk) await previewChanges(async () => statementsOf(await pendingChanges(r, pk), target));
+  };
+
   const submit = async () => {
     if (!r || !target || !pk || !editable || busy || submittingResults.has(r)) return;
     setSubmittingResult(r, true);
     try {
-      // The key of a row identifies it by its whole value.
-      const keyCells = [...edits.updates.keys(), ...edits.deletes].flatMap((row) =>
-        pk.map((name) => ({ row, col: resultNames.indexOf(name) })).filter((c) => cutLength(r, c.row, c.col) !== null),
-      );
-      if (keyCells.length) await loadCells(tab, keyCells);
-      const list = buildRowEdits(resultNames, rowsOf(r), pk, edits);
-      // The Output log shows what the submit is about to change.
-      const kindOf = (column: string) =>
-        literalKind(driver, r.columns[resultNames.indexOf(column)]?.typeName ?? "", false);
-      for (const s of editStatements(driver, target.schema ?? "", target.table, list, kindOf))
-        log("statement", s, undefined, tab.path);
+      const list = await pendingChanges(r, pk);
+      // The Output log shows what the submit is about to change; an older remote host cannot tell.
+      if (hostSupports("db_edit_statements"))
+        for (const s of await statementsOf(list, target)) log("statement", s, undefined, tab.path);
       const n = await withConnection(tab.sourceId, () =>
         call(commands.dbApplyEdits(tab.sourceId, target.schema ?? "", target.table, list)),
       );
@@ -610,6 +624,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     dirty: false,
     submit: () => {},
     revert: () => {},
+    preview: () => {},
     showColumns: () => {},
   });
   const [columnsAt, setColumnsAt] = useState<{ x: number; y: number } | null>(null);
@@ -619,6 +634,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     handle.dirty = canSubmit;
     handle.submit = () => {
       if (canSubmit) void submit();
+    };
+    handle.preview = () => {
+      if (canSubmit) void preview();
     };
     handle.revert = () => {
       if (!busy) setEdits(() => emptyEdits());
@@ -704,6 +722,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onAdd={addRow}
           onDelete={() => deleteRows(selectedRows.current)}
           onRevert={() => setEdits(() => emptyEdits())}
+          onPreview={() => void preview()}
           onSubmit={() => void submit()}
         />
         {view === "table" && (

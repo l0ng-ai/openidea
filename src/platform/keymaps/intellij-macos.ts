@@ -568,6 +568,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.goToColumn": ["Meta+F12"],
   "db.submitChanges": ["Meta+Enter"],
   "db.revertChanges": ["Meta+Alt+Z"],
+  "db.previewChanges": [],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Meta+R"],
   "db.autoRefresh": [],

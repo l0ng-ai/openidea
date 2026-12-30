@@ -860,6 +860,7 @@ export const commands = {
 	dbDropDatabase: (id: string, database: string, statement: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_drop_database", { id, database, statement })),
 	/**  What made the dump at `path` and whether it creates its own database (from its first bytes). */
 	dbDumpInfo: (path: string) => typedError<DbDumpInfo, IdeError>(__TAURI_INVOKE("db_dump_info", { path })),
+	dbEditStatements: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_edit_statements", { id, schema, table, edits })),
 	dbExecute: (request: RequestId, id: string, statements: SqlStatement[], skip: number, maxRows: number, schema: string | null, cellLimit: number | null, console: string | null, consoleManual: boolean | null) => typedError<DbStatementOutcome[], IdeError>(__TAURI_INVOKE("db_execute", { request, id, statements, skip, maxRows, schema, cellLimit, console, consoleManual })),
 	/**  Executes one All-rows chunk, holding its read-only result in a cursor across chunks. */
 	dbExecuteCursor: (input: DbExecuteCursorRequest) => typedError<DbStatementOutcome[], IdeError>(__TAURI_INVOKE("db_execute_cursor", { input })),

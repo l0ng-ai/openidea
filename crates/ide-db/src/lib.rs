@@ -3401,6 +3401,20 @@ impl DbManager {
 
     /// Applies the table editor's pending changes in one transaction.
     pub async fn apply_edits(&self, id: &str, schema: &str, table: &str, edits: &[DbRowEdit]) -> IdeResult<u64> {
+        let statements = self.edit_statements(id, schema, table, edits).await?;
+        let one_row = edits.iter().map(|e| !matches!(e, DbRowEdit::Insert { .. }));
+        let statements: Vec<_> = statements.into_iter().zip(one_row).collect();
+        self.pool(id).await?.transaction(&statements).await
+    }
+
+    /// The statements [`Self::apply_edits`] runs for `edits`, one per edit.
+    pub async fn edit_statements(
+        &self,
+        id: &str,
+        schema: &str,
+        table: &str,
+        edits: &[DbRowEdit],
+    ) -> IdeResult<Vec<String>> {
         let source = self.source(id)?;
         if source.read_only {
             return Err(IdeError::new(ErrorKind::PermissionDenied, "the data source is read-only"));
@@ -3414,14 +3428,10 @@ impl DbManager {
         let pool = self.pool(id).await?;
         let driver = pool.driver();
         let binary = binary_columns(&pool, driver, schema, table, edits).await?;
-        let statements = edits
+        edits
             .iter()
-            .map(|e| {
-                let sql = sql::edit_statement(driver, schema, table, e, &binary).map_err(IdeError::invalid)?;
-                Ok((sql, !matches!(e, DbRowEdit::Insert { .. })))
-            })
-            .collect::<IdeResult<Vec<_>>>()?;
-        pool.transaction(&statements).await
+            .map(|e| sql::edit_statement(driver, schema, table, e, &binary).map_err(IdeError::invalid))
+            .collect()
     }
 
     async fn connection_cancellable(&self, id: &str, cancel: &CancellationToken) -> IdeResult<route::Connection> {

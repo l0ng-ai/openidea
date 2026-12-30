@@ -2122,6 +2122,16 @@ mod tests {
                 .unwrap(),
             "INSERT INTO `db`.`t` (`a`) VALUES ('x')"
         );
+        // A row of defaults.
+        let empty = DbRowEdit::Insert { values: vec![] };
+        assert_eq!(
+            edit_statement(DbDriver::Mysql, "db", "t", &empty, &[]).unwrap(),
+            "INSERT INTO `db`.`t` () VALUES ()"
+        );
+        assert_eq!(
+            edit_statement(DbDriver::Postgres, "s", "t", &empty, &[]).unwrap(),
+            "INSERT INTO \"s\".\"t\" DEFAULT VALUES"
+        );
         assert_eq!(
             edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![cv("k", None)] }, &[]).unwrap(),
             "DELETE FROM \"s\".\"t\" WHERE \"k\" IS NULL"

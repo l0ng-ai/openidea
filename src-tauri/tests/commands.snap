@@ -267,6 +267,7 @@ db_ddl                                       trusted            project_host bin
 db_disconnect                                trusted            project_host bindings async
 db_drop_database                             trusted            project_host bindings async
 db_dump_info                                 trusted            desktop      bindings async
+db_edit_statements                           trusted            project_host bindings async
 db_execute                                   trusted            project_host bindings async
 db_execute_cursor                            trusted            project_host bindings async
 db_execute_file_stream                       trusted            project_host bindings async

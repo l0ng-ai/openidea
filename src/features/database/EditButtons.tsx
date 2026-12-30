@@ -13,6 +13,7 @@ export function EditButtons({
   onAdd,
   onDelete,
   onRevert,
+  onPreview,
   onSubmit,
 }: {
   canAdd: boolean;
@@ -22,6 +23,7 @@ export function EditButtons({
   onAdd: () => void;
   onDelete: () => void;
   onRevert: () => void;
+  onPreview: () => void;
   onSubmit: () => void;
 }) {
   return (
@@ -47,6 +49,13 @@ export function EditButtons({
         shortcut={shortcutLabel("db.revertChanges")}
         disabled={!canSubmit}
         onClick={onRevert}
+      />
+      <IconButton
+        icon="db-preview-changes"
+        title="Preview Pending Changes"
+        shortcut={shortcutLabel("db.previewChanges")}
+        disabled={!canSubmit}
+        onClick={onPreview}
       />
       <IconButton
         icon="arrow-up"

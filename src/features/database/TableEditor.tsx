@@ -54,6 +54,7 @@ import {
   openDialog,
   openDdl,
   prefetchDdl,
+  previewChanges,
   sourceById,
   useDatabase,
   withConnection,
@@ -534,6 +535,12 @@ export function TableEditor({ input }: { input: EditorInput }) {
     }
   };
 
+  const preview = () => {
+    if (!page) return;
+    const list = buildRowEdits(names, page.result.rows, pk, edits);
+    void previewChanges(() => call(commands.dbEditStatements(ref.id, ref.schema, ref.table, list)));
+  };
+
   /** Shows the rows `next` describes, which drops the edits of these. */
   const showRows = (next: Partial<Pick<TableViewState, "offset" | "limit" | "sort" | "filter">>) => {
     const shown = { offset, limit, sort, filter };
@@ -667,11 +674,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     dirty: false,
     submit: () => {},
     revert: () => {},
+    preview: () => {},
     showColumns: () => {},
   }).current;
   handle.dirty = editable && dirty && !busy;
   handle.submit = () => {
     if (editable && dirty && !busy) void submit();
+  };
+  handle.preview = () => {
+    if (editable && dirty && !busy) preview();
   };
   handle.revert = () => {
     if (editable && !busy) setEdits(emptyEdits());
@@ -790,6 +801,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onAdd={addRow}
           onDelete={() => deleteRows(selectedRows.current)}
           onRevert={() => setEdits(emptyEdits())}
+          onPreview={preview}
           onSubmit={() => void submit()}
         />
         <IconButton

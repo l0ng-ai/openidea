@@ -747,6 +747,15 @@ export function activate(): () => void {
         when: "dbTableEditorFocus && dbTableEditorChanges",
         run: () => activeTableEditor()?.revert(),
       },
+      {
+        id: "db.previewChanges",
+        title: "Preview Pending Changes",
+        category: "Tools",
+        icon: "db-preview-changes",
+        keywords: ["table editor", "sql", "dml", "statements", "submit"],
+        when: "dbTableEditorFocus && dbTableEditorChanges",
+        run: () => activeTableEditor()?.preview(),
+      },
       ...TABLE_COMMANDS.map(([command, id, title, keywords]) => ({
         id,
         title,
