@@ -262,6 +262,11 @@
   flex: none;
 }
 
+/* Under its group's row. */
+.bpGrouped {
+  padding-left: 24px;
+}
+
 /* A reload took its line away. */
 .bpMissing :is(.bpName, .bpLine) {
   color: var(--fg-subtle);

@@ -37,16 +37,16 @@ afterEach(() => {
   useProject.setState({ project: null });
 });
 
-it("saves a description without sending the breakpoints to the debugger again", async () => {
+it("saves a description and a group without sending the breakpoints to the debugger again", async () => {
   const line = addBreakpoint(path, 3);
   const method = addMethodBreakpoint("a.Order#pay");
   const exception = addExceptionClass("a.Declined");
   await vi.runAllTimersAsync();
   vi.clearAllMocks();
 
-  updateBreakpoint(path, line.id, { description: "refunds" });
-  updateSpecial(method.id, { description: "entry point" });
-  updateExceptionClass(exception.id, { description: "card only" });
+  updateBreakpoint(path, line.id, { description: "refunds", group: "checkout" });
+  updateSpecial(method.id, { description: "entry point", group: "checkout" });
+  updateExceptionClass(exception.id, { description: "card only", group: "checkout" });
   await vi.runAllTimersAsync();
   for (const command of Object.values(ipc)) expect(command).not.toHaveBeenCalled();
   const stored = Array.from({ length: localStorage.length }, (_, i) =>
@@ -63,8 +63,8 @@ it("saves a description without sending the breakpoints to the debugger again", 
   expect(ipc.debugSetExceptionClassBreakpoints).toHaveBeenCalledOnce();
 });
 
-it("keeps the description when an agent edits the breakpoint", async () => {
-  addBreakpoint(path, 3, { description: "refunds", condition: "total < 0" });
+it("keeps the description and the group when an agent edits the breakpoint", async () => {
+  addBreakpoint(path, 3, { description: "refunds", group: "checkout", condition: "total < 0" });
   setContext("projectOpen", true);
   const dispose = registerDebugActions();
   const run = async (line: number) => {
@@ -77,7 +77,7 @@ it("keeps the description when an agent edits the breakpoint", async () => {
   dispose();
   clearContext("projectOpen");
   expect(breakpointsOf(path)).toEqual([
-    expect.objectContaining({ line: 3, condition: "total == 0", description: "refunds" }),
+    expect.objectContaining({ line: 3, condition: "total == 0", description: "refunds", group: "checkout" }),
     expect.objectContaining({ line: 8, condition: "total == 0" }),
   ]);
   expect(breakpointsOf(path)[1]!.description).toBeUndefined();
