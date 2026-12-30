@@ -412,6 +412,12 @@ Calls, subscripts, tuples, lists, dictionaries, sets, comprehensions, unpacking 
 
 With the caret on a reported key in a dictionary literal, `⌥⏎` / `Alt+Enter` offers **Remove this key**, which removes the entry (`key: value`) and its separator comma — the following comma when there is one, otherwise the preceding one — keeping the remaining entries intact. No fix is offered for `dict(…)` calls, for an entry containing comments, or for an entry spanning lines. The check reads only the syntax tree and does not depend on basedpyright or Ruff; `# noinspection PyDictDuplicateKeys` suppresses it. Unlike PyCharm, it does not conflate bytes and string keys, and it cannot resolve references or evaluate dynamic key expressions.
 
+### Redundant semicolon
+
+A semicolon after the last statement of a line, such as `x = 1;`, is reported as a warning **Trailing semicolon in the statement**: a semicolon is needed only between statements on one line (`a = 1; b = 2`). With the caret on it, `⌥⏎` / `Alt+Enter` offers **Remove trailing semicolon**. A comment after the semicolon stays in place.
+
+In a script divided into cells with `# %%` or `# In[…]` comments, a semicolon after a top-level expression hides the expression's output (`plt.plot(x);`), so it is not reported. `# noinspection PyTrailingSemicolon` suppresses the warning.
+
 ## Run and test
 
 OpenIDEA detects run configurations in folders that contain `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `manage.py`, or a project virtualenv:

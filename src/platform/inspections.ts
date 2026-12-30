@@ -586,6 +586,10 @@ export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-de
 export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
 export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
 
+/** PyCharm's "Redundant semicolon" inspection (`features/analysis/pythonTrailingSemicolon.ts`). */
+export const PYTHON_TRAILING_SEMICOLON_PRODUCER = "python-trailing-semicolon";
+export const PYTHON_TRAILING_SEMICOLON_INSPECTION = "builtin:python-trailing-semicolon";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -628,6 +632,10 @@ export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
 /** JetBrains' "Obsolete tag" inspection (`features/analysis/htmlDeprecatedTag.ts`). */
 export const HTML_DEPRECATED_TAG_PRODUCER = "html-deprecated-tag";
 export const HTML_DEPRECATED_TAG_INSPECTION = "builtin:html-deprecated-tag";
+
+/** JetBrains' "Missing closing tag" inspection (`features/analysis/htmlMissingClosingTag.ts`). */
+export const HTML_MISSING_CLOSING_TAG_PRODUCER = "html-missing-closing-tag";
+export const HTML_MISSING_CLOSING_TAG_INSPECTION = "builtin:html-missing-closing-tag";
 
 /** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
 export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
@@ -1635,6 +1643,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: PYTHON_TRAILING_SEMICOLON_INSPECTION,
+    suppressId: "PyTrailingSemicolon",
+    producer: PYTHON_TRAILING_SEMICOLON_PRODUCER,
+    name: "Redundant semicolon",
+    group: "Python",
+    description:
+      "Reports a semicolon after the last statement of a line, where it separates nothing. In a script with '# %%' cells, a semicolon after a top-level expression is left alone: it hides the expression's output. Alt+Enter removes the semicolon.",
+    defaultLevel: "warning",
+  },
+  {
     id: DJANGO_EXTENDS_TAG_POSITION_INSPECTION,
     suppressId: "ExtendsTagPosition",
     producer: DJANGO_EXTENDS_TAG_POSITION_PRODUCER,
@@ -1950,6 +1968,17 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports elements that the HTML standard no longer has, such as <center>, <font>, <strike> or <marquee>. Alt+Enter replaces an element with a tag that looks the same, such as <s> for <strike>, or with CSS, where that keeps the look. Files with an HTML 4 or XHTML 1 doctype and the content of SVG and MathML are left alone.",
     defaultLevel: "warning",
+  },
+  {
+    id: HTML_MISSING_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlMissingClosingTag",
+    producer: HTML_MISSING_CLOSING_TAG_PRODUCER,
+    name: "Missing closing tag",
+    group: "HTML",
+    description:
+      "Reports elements whose closing tag is left out where HTML allows it, such as <li>, <p>, <td> or <option>. Some coding styles require it. Alt+Enter adds the tag where the element ends. Nothing is highlighted unless you choose a higher severity. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}} are left alone.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
   },
   {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,

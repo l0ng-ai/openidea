@@ -201,6 +201,7 @@ describe("inspections tree", () => {
       "builtin:python-broad-exception",
       "builtin:python-property-definition",
       "builtin:python-duplicate-dict-keys",
+      "builtin:python-trailing-semicolon",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
@@ -245,6 +246,7 @@ describe("inspections tree", () => {
       "builtin:html-empty-self-closing-tag",
       "builtin:html-duplicate-id",
       "builtin:html-deprecated-tag",
+      "builtin:html-missing-closing-tag",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
