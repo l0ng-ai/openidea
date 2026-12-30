@@ -3,6 +3,14 @@ import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("preserves the external link switch independently of the built-in server port", () => {
+    expect(validateWorkflow({ debugger: { builtInServerPort: 63343 } }).debugger.allowExternalLinks).toBe(true);
+    expect(validateWorkflow({ debugger: { allowExternalLinks: false } }).debugger).toMatchObject({
+      allowExternalLinks: false,
+      builtInServerPort: 63342,
+    });
+  });
+
   it("keeps Rearrange code on save off unless switched on", () => {
     expect(validateWorkflow({}).actionsOnSave).toEqual({ optimizeImports: false, rearrange: false, cleanup: false });
     expect(validateWorkflow({ actionsOnSave: { rearrange: true } }).actionsOnSave.rearrange).toBe(true);

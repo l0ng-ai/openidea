@@ -57,3 +57,65 @@
   font-size: var(--fs-code);
   word-break: break-all;
 }
+
+.linkBody {
+  padding: var(--space-1) var(--space-4) var(--space-3);
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.linkDestination {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.linkDestination > svg {
+  margin-top: var(--space-0-5);
+}
+
+.linkQuestion {
+  font-weight: 600;
+}
+
+.confirmLink {
+  margin-top: var(--space-1);
+  max-height: 25vh;
+  overflow: auto;
+  user-select: text;
+  color: var(--fg-secondary);
+}
+
+.linkDetails {
+  display: grid;
+  grid-template-columns: fit-content(35%) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  margin: var(--space-3) 0 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.linkDetails dt {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-secondary);
+}
+
+.linkDetails dd {
+  margin: 0;
+  user-select: text;
+}
+
+.linkDetails .linkPicker {
+  width: 100%;
+  min-height: var(--h-field);
+  height: auto;
+  padding-block: var(--space-1);
+}
+
+.linkRoot {
+  white-space: normal;
+}

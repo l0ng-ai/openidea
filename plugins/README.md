@@ -2646,6 +2646,37 @@ string argument:
   opened via `host::open_url` go directly to the browser without invoking
   handlers.
 
+#### Open a link from another application
+
+An external tool can offer **Open in OpenIDEA** alongside a web link. Send a
+GET to the desktop built-in server on its configured loopback port (default
+`63342`), with one percent-encoded HTTPS URL and no credentials. For example
+
+```text
+http://127.0.0.1:63342/api/open-url?url=https%3A%2F%2Fcodeup.aliyun.com%2Fexample%2Fteam%2Fdemo%2Fchange%2F42
+```
+
+OpenIDEA asks for confirmation on every request that matches a handler,
+even for a link opened before. The dialog shows the full destination and
+lets the user choose a trusted local project and handler. **Cancel** has
+focus by default.
+
+To disable the endpoint for all projects, turn off **Allow external
+applications to open links** in **Settings → Build, Execution, Deployment
+→ Debugger → Built-in Server** and apply the change. This cancels pending
+prompts and returns HTTP 403 for subsequent valid requests. File links,
+previews and links clicked inside the IDE are unaffected.
+
+The same `urlHandlers` declaration,
+`when` condition and `url.handle:<host>` grant apply. Only the selected
+handler receives the full URL. It should return `unhandled` if the resource
+doesn't belong to that project.
+
+The server returns 200 when handled, 403 on cancellation, 404 if no handler
+accepts the link, 409 while another request is pending and 504 on timeout.
+It never redirects the browser. HEAD and recognized prefetch requests
+return 204 without prompting.
+
 ### Providers
 
 Declare what the plugin provides in the editor; only plugins whose

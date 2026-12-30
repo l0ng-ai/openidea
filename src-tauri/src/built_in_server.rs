@@ -1,4 +1,4 @@
-//! Desktop glue for the built-in loopback HTTP server's `/api/file/<path>:<line>` endpoint.
+//! Desktop glue for file and link requests from the built-in loopback server.
 
 use crate::events::TauriSink;
 use crate::state::{AppState, Host};
@@ -15,12 +15,15 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 
+mod url;
+
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Process-wide coordinator for the built-in server's `/api/file` endpoint and its pending
 /// frontend confirmation prompts.
 #[derive(Clone, Default)]
 pub struct BuiltInServer {
+    pub(crate) urls: url::Requests,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<bool>>>>,
     next_id: Arc<AtomicU64>,
 }
@@ -102,6 +105,11 @@ impl FileApiHandler for DesktopFileApiHandler {
                 }
             }
         })
+    }
+
+    fn offer_url(&self, url: tauri::Url) -> Pin<Box<dyn Future<Output = ide_web::file_api::UrlOutcome> + Send>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        Box::pin(url::offer(self.app.clone(), id, url))
     }
 
     fn open_file(&self, project_root: PathBuf, file: PathBuf, line: Option<u32>, column: Option<u32>) -> IdeResult<()> {

@@ -516,8 +516,11 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::RemoteConnectionLost { .. }
         | IdeEvent::UpdateStatusChanged { .. }
         | IdeEvent::UpdateAvailable { .. }
-        // Password prompts are answered on the machine that asks. Their ids are counted per process,
+        // Link and password prompts are answered on the machine that asks. Their ids are counted per process,
         // so one of the server would stand for a prompt of this machine.
+        | IdeEvent::UrlApiProbe { .. }
+        | IdeEvent::UrlApiConfirm { .. }
+        | IdeEvent::UrlApiConfirmDone { .. }
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. } => false,
         IdeEvent::McpRequest { .. }

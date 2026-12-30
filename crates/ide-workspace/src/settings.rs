@@ -84,6 +84,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["settingsSync"],
     &["editor", "customSchemes"],
     // A project must not let the IDE connect again.
+    &["debugger", "allowExternalLinks"],
     &["general", "blockBackgroundRequests"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
@@ -3377,6 +3378,26 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         assert!(updated.agents.show_claude_status_line);
         let again = SettingsStore::load(&config, Some(&project));
         assert!(again.effective().agents.show_claude_status_line);
+    }
+
+    #[test]
+    fn external_links_are_user_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(config.join("settings.toml"), "[debugger]\nbuiltInServerPort = 63343\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert!(settings.effective().debugger.allow_external_links);
+        let key = "debugger.allowExternalLinks";
+        assert!(settings.set(SettingsScope::Project, key, json!(true)).is_err());
+        assert!(settings.set(SettingsScope::Project, "debugger", json!({"allowExternalLinks":true})).is_err());
+        settings.set(SettingsScope::Global, key, json!(false)).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[debugger]\nallowExternalLinks = true\n").unwrap();
+        let loaded = SettingsStore::load(&config, Some(&project));
+        assert!(!loaded.effective().debugger.allow_external_links);
+        assert_eq!(loaded.effective().debugger.built_in_server_port, 63343);
     }
 
     #[test]
