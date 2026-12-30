@@ -182,6 +182,8 @@ Under **Agents › Coding Agents**, select an agent and choose the provider and 
 | Qwen Code   | OpenAI Chat Completions                                                         | `https://api.openai.com/v1`                      |
 | OpenCode    | OpenAI Chat Completions, OpenAI Responses or Anthropic Messages with an API key | `http://localhost:11434/v1` for Chat Completions |
 
+A gateway that speaks more than one protocol works for several rows at once. MartLLM, for example, takes `https://api.martllm.com` for Claude Code over Anthropic Messages and `https://api.martllm.com/v1` for Codex or Qwen Code, with model IDs such as `deepseek/deepseek-v3.2`.
+
 **Apply** saves provider settings with the project host's agent credentials. Only compatible agents and their copies can select a provider. Editing a shared provider changes it for all linked agents. The CLI gets the key when launched, including on a machine you select for a task. Provider settings take precedence over matching launch variables for new sessions. Explicit task model choices can override the default. Choose **Use agent settings** to disconnect one agent, or **Remove Provider** to delete it for all agents.
 
 For a built-in ACP agent launched directly, such as OMP, **Launch › Additional arguments** appends arguments to its existing launch command. Separate arguments with spaces and quote values that contain spaces. **Apply** saves the arguments for the next process launch; the command preview shows the saved result. **Reset additional arguments** clears just this field, leaving the executable, environment and any hand-written `args` in the agent file alone.
