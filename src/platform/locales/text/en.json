@@ -6394,6 +6394,7 @@
   "Search stopped at the entry limit. More projects may exist; choose a smaller folder to search again.": "Search stopped at the entry limit. More projects may exist; choose a smaller folder to search again.",
   "Search tasks": "Search tasks",
   "Search with Google": "Search with Google",
+  "Show as JSON": "Show as JSON",
   "Search {paths}": "Search {paths}",
   "Searched once": "Searched once",
   "Searched {count} times": "Searched {count} times",
