@@ -1543,6 +1543,59 @@ fn commit_with_author_and_without_hooks() {
 }
 
 #[test]
+fn a_commit_hands_on_what_its_hooks_print() {
+    let fx = Fixture::new();
+    fx.write("a", "1\n");
+    let first = fx.commit_all("init");
+    fx.write("b", "1\n");
+    fx.commit_all("second");
+    for (name, body) in [
+        ("pre-commit", "echo checking"),
+        ("commit-msg", "echo wrong >&2"),
+        ("post-commit", "printf '\\033[32mdone\\n'"),
+    ] {
+        let hook = fx.path(".git/hooks").join(name);
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let repo = fx.repo();
+    let printed = |options: CommitOptions| {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let cancel = CancellationToken::new();
+        let output = |text: String| lines.borrow_mut().push(text);
+        repo.commit_with_cancel("change", &options, &|_| Ok(encoding_rs::UTF_8), &cancel, &output).unwrap();
+        lines.into_inner().join("|").replace('\r', "")
+    };
+    let all = "checking\nwrong\n\u{1b}[32mdone";
+    fx.write("a", "2\n");
+    repo.stage(&[fx.path("a")]).unwrap();
+    assert_eq!(printed(CommitOptions { run_hooks: true, ..Default::default() }), all);
+    let stage = |text: &str| {
+        fx.write("a", text);
+        vec![fx.path("a").into()]
+    };
+    assert_eq!(printed(CommitOptions { run_hooks: true, stage: stage("3\n"), ..Default::default() }), all);
+    let head = HistoryTip { branch: Some("main".into()), commit: fx.git(&["rev-parse", "HEAD"]) };
+    let target = AmendTarget { commit: first, head, protected_branches: vec![] };
+    fx.write("c", "1\n");
+    let options = CommitOptions {
+        run_hooks: true,
+        amend: true,
+        amend_target: Some(target),
+        stage: vec![fx.path("c").into()],
+        ..Default::default()
+    };
+    assert_eq!(printed(options), all);
+    // Without the checks only `post-commit` runs, as `git commit --no-verify` does.
+    assert_eq!(printed(CommitOptions { stage: stage("4\n"), ..Default::default() }), "\u{1b}[32mdone");
+}
+
+#[test]
 fn checkout_create_detached_delete_rebase() {
     let fx = Fixture::new();
     fx.write("a", "1\n");
