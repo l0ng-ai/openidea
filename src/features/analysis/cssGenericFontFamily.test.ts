@@ -58,6 +58,7 @@ describe("fonts without a generic family", () => {
     ["a list on several lines", "font-family:\n    Arial,\n    serif"],
     ["a comment after the generic family", "font-family: Arial, serif /* x */"],
     ["the generic family of a user interface", "font-family: Menlo, ui-monospace"],
+    ["the generic family of emoji", "font-family: OpenMoji, emoji"],
     ["an inherited font", "font-family: inherit"],
     ["a variable", "font-family: var(--font)"],
     ["a variable after a font", "font-family: Arial, var(--fallback)"],
@@ -79,6 +80,13 @@ describe("fonts without a generic family", () => {
 
   it("leaves @font-face alone", () => {
     expect(reported('@font-face { font-family: Acme; src: url("a.woff2") }')).toEqual([]);
+  });
+
+  it.each([
+    ["a { font-family: A; @font-face { font-family: 'Acme'; src: url('a.woff'); } }", ["A"]],
+    ["@media screen { @font-face { font-family: 'Acme'; src: url('a.woff'); } } a { font-family: B }", ["B"]],
+  ])("leaves a nested @font-face in Less alone: %s", (source, expected) => {
+    expect(reported(source, "less")).toEqual(expected);
   });
 
   it("checks nested rules and rules in at-rules once", () => {

@@ -12,7 +12,7 @@ import { iterateStyles, MAX_LENGTH, styleInspection } from "./styleInspection";
 
 /** Generic families, and the keywords that take the font from elsewhere. */
 const GENERIC =
-  /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|fangsong|inherit|initial|unset|revert|revert-layer)$/;
+  /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|emoji|fangsong|inherit|initial|unset|revert|revert-layer)$/;
 
 /** Fonts of symbols: no generic family has their characters. */
 const SYMBOLS = /ico(?:n|moon)|awesome|fontello|glyph|symbol|emoji|(?:wing|web|ding)(?:ding|bat)s/i;
@@ -36,10 +36,11 @@ function lacksGeneric(property: string, value: string, constants: ReadonlySet<st
   if (/[$@(&]/.test(value.replace(/"[^"]*"|'[^']*'/g, ""))) return false;
   const start = property === "font" ? BEFORE_FAMILIES.exec(value)?.[0].length : 0;
   if (start === undefined) return false;
-  const families = (value.slice(start).match(/(?:"[^"]*"|'[^']*'|[^,])+/g) ?? [])
-    .map((family) => family.trim())
-    .filter((family) => !SYMBOLS.test(family));
-  return families.length > 0 && !families.some((family) => GENERIC.test(family) || constants.has(family));
+  const families = (value.slice(start).match(/(?:"[^"]*"|'[^']*'|[^,])+/g) ?? []).map((family) => family.trim());
+  return (
+    !families.some((family) => GENERIC.test(family) || constants.has(family)) &&
+    families.some((family) => !SYMBOLS.test(family))
+  );
 }
 
 /** The values of `font-family` and `font` without a generic family in the style sheet code of `state`. */
@@ -51,7 +52,12 @@ export function genericFontFamilyFindings(state: EditorState): GenericFontFamily
   iterateStyles(tree, ({ node }) => {
     if (!hasProperties(state, node)) return;
     const indented = node.name === "Block" && node.firstChild?.name !== "{";
+    // The Less grammar has no `@font-face`: what a nested one declares lands in the block around it.
+    const face = node
+      .getChildren("DetachedRuleSet")
+      .find((rule) => state.sliceDoc(rule.from, rule.from + 10) === "@font-face");
     for (const child of node.getChildren("Declaration")) {
+      if (face && child.from > face.from) break;
       const declaration = readDeclaration(state, child, indented);
       if (!declaration || !/^font(?:-family)?$/.test(declaration.name)) continue;
       if (!lacksGeneric(declaration.name, declaration.value, constants)) continue;
