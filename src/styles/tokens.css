@@ -187,6 +187,7 @@ html[data-os="windows"] {
   /* syntax (Islands Dark scheme) */
   --syn-keyword: #cf8e6d;
   --syn-string: #6aab73;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #bcbec4;
   --syn-function: #56a8f5;
   --syn-function-call: #bcbec4;
@@ -772,6 +773,7 @@ html[data-os="windows"] {
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
   --syn-string: #067d17;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #000000;
   --syn-function: #00627a;
   --syn-function-call: #080808;

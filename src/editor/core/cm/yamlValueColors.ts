@@ -1,31 +1,17 @@
 /**
- * YAML plain scalar values (`Literal` nodes outside `Key`) take the number, boolean/keyword or
- * string token colour from the current scheme, so `key: value`, `port: 8080` and `enabled: true`
- * look different as in IDEA (#15216). Quoted values already carry the string tag.
+ * YAML plain scalar values (`Literal` nodes outside `Key`) use the scheme's `--syn-yaml-value`
+ * token (#15216). The default is the editor text colour; colour schemes and imported IntelliJ
+ * schemes can give YAML values their own colour.
  */
 import { highlightingFor, syntaxTree } from "@codemirror/language";
 import { Prec, type Extension } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
-
-const BOOLEAN = /^(?:true|false|yes|no|on|off|null|~)$/i;
-const NUMBER =
-  /^[+-]?(?:\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?|0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|\.inf|\.nan)$/i;
-
-/** Whether a YAML plain scalar `text` is a boolean/null, a number or a string. */
-export function yamlScalarKind(text: string): "literal" | "number" | "string" {
-  if (BOOLEAN.test(text)) return "literal";
-  if (NUMBER.test(text)) return "number";
-  return "string";
-}
+import { yamlValue } from "./highlight";
 
 function marks(view: EditorView): DecorationSet {
-  const classes = {
-    literal: highlightingFor(view.state, [t.bool]),
-    number: highlightingFor(view.state, [t.number]),
-    string: highlightingFor(view.state, [t.string]),
-  };
-  const marks = new Map<string, Decoration>();
+  const cls = highlightingFor(view.state, [yamlValue]);
+  if (!cls) return Decoration.none;
+  const mark = Decoration.mark({ class: cls });
   const ranges: ReturnType<Decoration["range"]>[] = [];
   const seen = new Set<string>();
   for (const visible of view.visibleRanges) {
@@ -37,11 +23,7 @@ function marks(view: EditorView): DecorationSet {
         if (node.name !== "Literal") return;
         const key = `${node.from}:${node.to}`;
         if (seen.has(key)) return;
-        const cls = classes[yamlScalarKind(view.state.sliceDoc(node.from, node.to))];
-        if (!cls) return;
         seen.add(key);
-        let mark = marks.get(cls);
-        if (!mark) marks.set(cls, (mark = Decoration.mark({ class: cls })));
         ranges.push(mark.range(node.from, node.to));
       },
     });
