@@ -293,6 +293,18 @@ describe("phone approval revalidation", () => {
     expect(backend.entries).not.toHaveBeenCalled();
   });
 
+  it("reads earlier pages when the pending question is not in the recent one", async () => {
+    backend.page = vi.fn(async (_task, _subagent, before) =>
+      before === null ? mobilePage(200, [entry]) : mobilePage(100, [question]),
+    );
+    const result = await reviewRequest(
+      { workspace: "studio", task: "source", request: { type: "question", id: "ask-42" } },
+      active,
+    );
+    expect(result).toEqual({ state: "ready", entry: question, index: 100 });
+    expect(backend.page).toHaveBeenLastCalledWith("source", null, 200, null);
+  });
+
   it("uses the loaded conversation index to read one entry instead of the recent page", async () => {
     const at = 5;
     useAgents.setState({

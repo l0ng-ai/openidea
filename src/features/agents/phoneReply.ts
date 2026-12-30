@@ -65,7 +65,7 @@ export async function reviewRequest(
     if (!current()) return unavailable();
     let at = index;
     if (at === undefined) {
-      // Prefer the loaded page's absolute index; otherwise only the recent bounded page is read.
+      // Prefer the loaded page's absolute index; otherwise pages are read back from the end.
       const loaded = useAgents.getState().entries.get(task);
       if (loaded) {
         const relative = loaded.findLastIndex(
@@ -86,9 +86,17 @@ export async function reviewRequest(
     }
     if (!current()) return unavailable();
     if (at === undefined) {
-      const relative = page.entries.findLastIndex(
-        (e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request),
-      );
+      const find = () =>
+        page.entries.findLastIndex(
+          (e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request),
+        );
+      let relative = find();
+      while (relative < 0 && page.start > 0) {
+        // oxlint-disable-next-line no-await-in-loop -- each page ends where the one after it starts
+        page = await readEntriesPage(task, null, page.start, null);
+        if (!current()) return unavailable();
+        relative = find();
+      }
       if (relative < 0) return { state: "expired" };
       at = page.start + relative;
     }
