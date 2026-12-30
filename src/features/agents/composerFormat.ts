@@ -6,7 +6,7 @@ import { type Fence, fencedBlocks, fenceLabel, isQuoteLine, parseMention } from 
 import { formatSpans, type TextRange } from "./messageFormat";
 import { chipStyles } from "./ReferenceChip";
 
-// ponytail: each change reads the whole draft (3 ms at this size); read only the changed lines if longer ones matter.
+// Each change reads the whole draft (3 ms at this size); read only the changed lines if longer ones matter.
 const MAX_LENGTH = 20_000;
 
 const mark = Decoration.mark({ class: chipStyles.liveMark });
