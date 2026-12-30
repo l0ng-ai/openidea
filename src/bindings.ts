@@ -1227,6 +1227,8 @@ export const commands = {
 	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
+	/**  Creates a network or volume. */
+	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
