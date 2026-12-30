@@ -237,6 +237,7 @@ describe("inspections tree", () => {
       "builtin:regexp-single-char-alternation",
       "builtin:regexp-unnecessary-non-capturing-group",
       "builtin:regexp-redundant-escape",
+      "builtin:regexp-simplifiable",
       "builtin:regexp-unexpected-anchor",
     ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
