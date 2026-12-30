@@ -1,104 +1,102 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
-  </picture>
-</p>
+# OpenIDEA
 
-<p align="center">
-  The IDE you know, rebuilt in Rust.
-</p>
+**One IDE. Every Stack. Anywhere.**
 
-<p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
-</p>
+An open-source, full-stack IDE with a Rust core, for macOS, Windows and Linux.
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Website</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">Docs</a>
-  &nbsp;·&nbsp;
-  <a href="#benchmark">Benchmark</a>
-  &nbsp;·&nbsp;
-  <a href="#plugins">Plugins</a>
-  &nbsp;·&nbsp;
-  <a href="#community">Community</a>
-</p>
+`Full-stack` `Multi-agent` `Remote` `Mobile` `Lightweight` `Plugins`
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+[Download](https://github.com/l0ng-ai/openidea/releases/latest) · [Documentation](https://openidea.sh/en/introduction) · [Plugins](https://openidea.sh/plugins) · [Roadmap](https://openidea.sh/en/roadmap) · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
-OpenIDEA brings the IntelliJ IDEA way of working — its keymap, its tool windows,
-its search-everything habits — to a native app with a Rust core.
+English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Türkçe](README.tr.md) · [Azərbaycanca](README.az.md) · [العربية](README.ar.md)
 
-Editor, code insight, debugger, Git, terminal, database and HTTP clients,
-for 60+ languages. Builds for macOS, Windows and Linux.
+## Install
 
-OpenIDEA Mobile for iPhone, iPad and Android connects to your computer or server:
-see [Connect from a phone](https://openidea.sh/en/guide/remote/mobile#install-the-app).
-
-On macOS you can also install it with Homebrew:
-
-```bash
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Sponsors
+Installers for Windows, Linux and macOS: [GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest). Available for x64 and arm64.
 
-<table>
-  <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/hualong-dark.png"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="120"></picture></a></td>
-    <td>Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br>HuaLongAI is a stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. <a href="https://openidea.hualong-ai.com/">Sign up through OpenIDEA to get $2 in free credit.</a></td>
-  </tr>
-</table>
+## Full-stack development
 
-## Benchmark
+| Area            | Stack                                                              |
+| --------------- | ------------------------------------------------------------------ |
+| **Front end**   | JavaScript, TypeScript, React, Vue, Angular, Svelte                |
+| **Back end**    | Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust                      |
+| **Mobile apps** | Android, Jetpack Compose, Flutter, Swift                           |
+| **Databases**   | PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB |
 
-Opening [freqtrade](https://github.com/freqtrade/freqtrade) (Python, ~770 files)
-with warm caches, median of 5 runs:
+- **Code intelligence** · Completion, navigation, refactoring and inspections for [60+ languages](https://openidea.sh/en/languages/index); depth varies by language
+- **Endpoint index** · Find handlers by HTTP method and path; generate requests from routes
+- **Run and debug** · Breakpoints, tests, coverage and profiling
+- **Data tools** · SQL completion, data editing, query plans, ER diagrams and joins across data sources
+- **Engineering tools** · Git, GitHub pull requests, terminal, HTTP client and Docker
 
-|                             | OpenIDEA          | IntelliJ IDEA 2026.2.3 |
-| --------------------------- | ----------------- | ---------------------- |
-| Window with the project     | **0.9 s**         | 3.1 s                  |
-| Ready (CPU settled)         | **1.1 s**         | 13.2 s                 |
-| Memory (USS, all processes) | **169 MB**        | 2011 MB                |
-| CPU time until ready        | **2.4 s**         | 47.9 s                 |
-| Idle CPU                    | **4 %** of a core | 7 % of a core          |
-| Quit                        | **0.3 s**         | 5.9 s                  |
+## Multi-agent workflows
 
-A release build of OpenIDEA from `main` and IDEA with default settings and plugins, on
-Windows 11, 32-core AMD, 62 GB RAM.
-IDEA analyses Python more deeply, so "ready" doesn't mean the same work on
-both sides. Both are measured from the outside, the same way: see
-[`perf/compare`](perf/compare) to run it on your machine and projects.
+Nearly 20 [agents](https://openidea.sh/en/guide/agents) built in, including Claude Code, Codex, Gemini CLI, GitHub Copilot and Cursor. Others connect over [ACP](https://agentclientprotocol.com). Uses your existing accounts; no model resale.
+
+**Orchestrate**
+
+- **Swarm** · A coordinator splits, assigns, reviews and combines the work of up to 8 concurrent members
+- **Mixed teams** · Combine agents, models and effort levels; members can run on several SSH hosts
+- **Compare** · Run up to 8 attempts at one task in parallel, with a judge agent to help evaluate them
+- **Automations** · Cron, one-shot and recurring tasks, scheduled locally or on a remote host
+
+**Control**
+
+- **Isolation** · A separate Git worktree for a task
+- **Review** · Changes by task, turn or hunk; keep or undo each hunk
+- **Rollback** · Return to any message and restore the files the agent changed since
+- **Handoff** · Switch agents within a conversation and pass on the context
+
+**Manage**
+
+- **Resources** · Skills, memory, plugins and model providers in one place
+- **Observability** · Tokens, timing and tool calls, with OpenTelemetry export
+
+## Remote development
+
+Indexing, language servers, builds, debugging and agents run on the host that holds the project.
+
+- **Connections** · [SSH](https://openidea.sh/en/guide/remote/ssh), WSL, [dev containers](https://openidea.sh/en/guide/remote/containers) and [P2P](https://openidea.sh/en/guide/remote/p2p)
+- **Persistent sessions** · Terminals, runs and agents keep going after a disconnect by default
+- **Continuity** · Reconnect to the same project and sessions from another computer
+
+## Mobile
+
+[iOS and Android clients](https://openidea.sh/en/guide/remote/mobile), in preview.
+
+- **Sync** · Projects, terminals, agent tasks and unsaved edits from the desktop
+- **Respond** · Follow progress, answer permission requests and start tasks
+- **Direct connection** · Reach a remote host over P2P or SSH, with no desktop online
+
+## Performance
+
+| Project window | Project ready | Memory |  Quit |
+| -------------: | ------------: | -----: | ----: |
+|          0.9 s |         1.1 s | 169 MB | 0.3 s |
+
+<sub>[freqtrade](https://github.com/freqtrade/freqtrade), about 770 files; warm caches, median of 5 runs; Windows 11, 32-core AMD, 62 GB RAM; memory is the total of all processes. [Method](perf/compare)</sub>
 
 ## Plugins
 
-Plugins add actions, completion, quick fixes, tool windows, custom editors,
-themes, file icons and languages. They run as sandboxed WebAssembly components;
-themes, icon themes and languages need no code at all.
+- **Extend** · Languages, frameworks, tool windows, editors, data sources and themes
+- **Isolate** · WebAssembly sandbox, explicit permissions, loaded on demand
+- **Build** · Rust SDK and the `openidea-plugin` CLI; the API is in preview
 
-Install them from Settings › Plugins, or start your own with
-`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview).
-The plugin API is still a preview.
+[Browse plugins](https://openidea.sh/plugins) · [Build a plugin](https://openidea.sh/en/plugins/quickstart)
 
 ## Community
 
-- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
-- [@l0ng_ai on X](https://x.com/l0ng_ai) — notes on building OpenIDEA.
-- QQ group (ID `959996167`) — scan to join:
+[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ group QR code" width="200">
+## Sponsors
 
-- Scan to add us on WeChat for a group invite.
-
-  <img src=".github/assets/wechat-contact.png" alt="QR code to add a WeChat contact" width="200">
-
-- Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
+**[HuaLongAI](https://openidea.hualong-ai.com/)** · A stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. [Sign up through OpenIDEA to get $2 in free credit.](https://openidea.hualong-ai.com/)
 
 ## License
 
-[Apache 2.0](LICENSE). Bundled third-party assets are listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
-
-<sub>Not affiliated with JetBrains. IntelliJ IDEA is a trademark of JetBrains s.r.o.</sub>
+[Apache 2.0](LICENSE). Third-party resources are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

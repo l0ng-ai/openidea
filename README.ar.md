@@ -1,100 +1,102 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
-  </picture>
-</p>
-
-<p align="center" dir="rtl">
-  بيئة التطوير التي تعرفها، أُعيد بناؤها بلغة Rust.
-</p>
-
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · العربية · <a href="README.uk.md">Українська</a>
-</p>
-
-<p align="center" dir="rtl">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>التنزيل</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">الموقع</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">التوثيق</a>
-  &nbsp;·&nbsp;
-  <a href="#قياس-الأداء">قياس الأداء</a>
-  &nbsp;·&nbsp;
-  <a href="#الإضافات">الإضافات</a>
-  &nbsp;·&nbsp;
-  <a href="#المجتمع">المجتمع</a>
-</p>
-
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
-
 <div dir="rtl">
 
-يقدّم OpenIDEA أسلوب العمل في IntelliJ IDEA (اختصارات لوحة المفاتيح، ونوافذ الأدوات،
-وعادة البحث في كل شيء) في تطبيق أصلي (native) نواته مكتوبة بلغة Rust.
+# OpenIDEA
 
-محرر، وتحليل للشيفرة (code insight)، ومصحح أخطاء (debugger)، وGit، وطرفية (terminal)،
-وعميل لقواعد البيانات وآخر لـ HTTP، لأكثر من 60 لغة. تتوفر نسخ لأنظمة macOS وWindows وLinux.
+**One IDE. Every Stack. Anywhere.**
 
-على macOS يمكنك أيضًا تثبيته باستخدام Homebrew:
+بيئة تطوير متكاملة (IDE) مفتوحة المصدر للتطوير الشامل، بنواة مكتوبة بلغة Rust، لأنظمة macOS وWindows وLinux.
 
-</div>
+`تطوير شامل` `وكلاء متعددون` `تطوير عن بُعد` `الهاتف` `خفيفة` `إضافات`
 
-```bash
+[التنزيل](https://github.com/l0ng-ai/openidea/releases/latest) · [التوثيق](https://openidea.sh/en/introduction) · [الإضافات](https://openidea.sh/plugins) · [خارطة الطريق](https://openidea.sh/en/roadmap) · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Türkçe](README.tr.md) · [Azərbaycanca](README.az.md) · العربية
+
+## التثبيت
+
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-<div dir="rtl">
+حزم التثبيت لأنظمة Windows وLinux وmacOS: [GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest). تتوفر لمعماريتي x64 وarm64.
 
-## قياس الأداء
+## التطوير الشامل
 
-فتح مشروع [freqtrade](https://github.com/freqtrade/freqtrade) (بلغة Python، نحو 770 ملفًا)
-مع ذاكرة تخزين مؤقت جاهزة (warm caches)، ووسيط 5 مرات تشغيل:
+| المجال              | التقنيات                                                           |
+| ------------------- | ------------------------------------------------------------------ |
+| **الواجهة الأمامية** | JavaScript, TypeScript, React, Vue, Angular, Svelte                |
+| **الواجهة الخلفية** | Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust                      |
+| **تطبيقات الهاتف**  | Android, Jetpack Compose, Flutter, Swift                           |
+| **قواعد البيانات**  | PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB |
 
-|                              | OpenIDEA              | IntelliJ IDEA 2026.2.3 |
-| ---------------------------- | --------------------- | ---------------------- |
-| ظهور النافذة مع المشروع      | **0.9 s**             | 3.1 s                  |
-| الجاهزية (استقرار المعالج)   | **1.1 s**             | 13.2 s                 |
-| الذاكرة (USS، لكل العمليات)  | **169 MB**            | 2011 MB                |
-| وقت المعالج حتى الجاهزية     | **2.4 s**             | 47.9 s                 |
-| استهلاك المعالج في وضع الخمول | **4 %** من نواة واحدة | 7 % من نواة واحدة      |
-| الإغلاق                        | **0.3 s**             | 5.9 s                  |
+- **ذكاء الشيفرة** · الإكمال والتنقل وإعادة الهيكلة والفحوصات لأكثر من [60 لغة](https://openidea.sh/en/languages/index)، ويختلف مستوى الدعم حسب اللغة
+- **فهرس نقاط النهاية** · العثور على المعالج حسب طريقة HTTP والمسار، وإنشاء الطلبات من المسارات
+- **التشغيل والتنقيح** · نقاط التوقف والاختبارات والتغطية وتحليل الأداء
+- **أدوات البيانات** · إكمال SQL وتحرير البيانات وخطط الاستعلام ومخططات ER والربط بين مصادر البيانات
+- **أدوات التطوير** · Git وطلبات السحب على GitHub والطرفية وعميل HTTP وDocker
 
-بناء إصدار (release build) من OpenIDEA من الفرع `main`، وIDEA بالإعدادات والإضافات الافتراضية، على
-Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB.
-يحلّل IDEA شيفرة Python بعمق أكبر، لذا لا تعني "الجاهزية" القدر نفسه من العمل لدى
-الطرفين. يُقاس كلاهما من الخارج بالطريقة نفسها: راجع
-[`perf/compare`](perf/compare) لتشغيل القياس على جهازك ومشاريعك.
+## العمل مع عدة وكلاء
+
+دعم مدمج لنحو 20 [وكيلًا](https://openidea.sh/en/guide/agents)، منها Claude Code وCodex وGemini CLI وGitHub Copilot وCursor، ويمكن وصل غيرها عبر [ACP](https://agentclientprotocol.com). تُستخدم حساباتك الحالية، ولا يُعاد بيع النماذج.
+
+**التنسيق**
+
+- **Swarm** · منسّق يقسّم العمل ويوزّعه ويراجعه ويجمعه، مع 8 أعضاء كحد أقصى في الوقت نفسه
+- **فرق مختلطة** · وكلاء ونماذج ومستويات تفكير مختلفة، ويمكن تشغيل الأعضاء على عدة مضيفات SSH
+- **المقارنة** · حتى 8 حلول متوازية للمهمة نفسها، مع وكيل محكّم يساعد في التقييم
+- **الأتمتة** · مهام cron ومهام لمرة واحدة ومهام متكررة، محليًا أو على مضيف بعيد
+
+**التحكم**
+
+- **العزل** · Git worktree مستقل للمهمة
+- **المراجعة** · عرض التغييرات حسب المهمة أو الجولة أو المقطع، مع إبقاء كل مقطع أو التراجع عنه
+- **الاستعادة** · العودة إلى أي رسالة مع استعادة الملفات التي غيّرها الوكيل بعدها
+- **التسليم** · تبديل الوكيل في المحادثة نفسها مع نقل السياق
+
+**الإدارة**
+
+- **الموارد** · المهارات والذاكرة والإضافات ومزوّدو النماذج في مكان واحد
+- **المراقبة** · الرموز والزمن واستدعاءات الأدوات، مع التصدير إلى OpenTelemetry
+
+## التطوير عن بُعد
+
+تعمل الفهرسة وخوادم اللغات والبناء والتنقيح والوكلاء على المضيف الذي يوجد عليه المشروع.
+
+- **الاتصال** · [SSH](https://openidea.sh/en/guide/remote/ssh) وWSL و[حاويات التطوير](https://openidea.sh/en/guide/remote/containers) و[P2P](https://openidea.sh/en/guide/remote/p2p)
+- **جلسات مستمرة** · تواصل الطرفيات وعمليات التشغيل والوكلاء العمل افتراضيًا بعد انقطاع الاتصال
+- **متابعة العمل** · إعادة الاتصال بالمشروع والجلسات نفسها من حاسوب آخر
+
+## الهاتف
+
+[عميلا iOS وAndroid](https://openidea.sh/en/guide/remote/mobile)، إصدار معاينة.
+
+- **المزامنة** · مشاريع سطح المكتب وطرفياته ومهام الوكلاء والتعديلات غير المحفوظة
+- **الاستجابة** · متابعة التقدم والرد على طلبات الأذونات وبدء مهام جديدة
+- **اتصال مباشر** · الوصول إلى مضيف بعيد عبر P2P أو SSH دون تشغيل حاسوب المكتب
+
+## الأداء
+
+| نافذة المشروع | جاهزية المشروع | الذاكرة | الإغلاق |
+| ------------: | -------------: | ------: | ----: |
+|         0.9 s |          1.1 s |  169 MB | 0.3 s |
+
+<sub>[freqtrade](https://github.com/freqtrade/freqtrade)، نحو 770 ملفًا؛ ذاكرة تخزين مؤقت جاهزة، وسيط 5 مرات تشغيل؛ Windows 11، معالج AMD بعدد 32 نواة، ذاكرة 62 GB؛ الذاكرة هي مجموع كل العمليات. [المنهجية](perf/compare)</sub>
 
 ## الإضافات
 
-توفّر الإضافات (plugins) إجراءات، وإكمالًا تلقائيًا، وإصلاحات سريعة، ونوافذ أدوات، ومحررات مخصصة،
-وسمات، وأيقونات للملفات، ولغات. وتعمل بوصفها مكوّنات WebAssembly معزولة (sandboxed)؛
-أما السمات وسمات الأيقونات واللغات فلا تحتاج إلى أي شيفرة إطلاقًا.
+- **التوسيع** · اللغات وأطر العمل ونوافذ الأدوات والمحررات ومصادر البيانات والسمات
+- **العزل** · بيئة WebAssembly معزولة وأذونات صريحة وتحميل عند الحاجة
+- **التطوير** · حزمة Rust SDK وأداة `openidea-plugin`، وواجهة API في مرحلة المعاينة
 
-ثبّتها من Settings › Plugins، أو ابدأ إضافتك الخاصة بالأمر
-`openidea-plugin new`، وراجع [كتابة إضافات OpenIDEA](https://openidea.sh/en/plugins/overview).
-واجهة برمجة الإضافات (plugin API) ما زالت في مرحلة المعاينة.
+[تصفّح الإضافات](https://openidea.sh/plugins) · [أنشئ إضافة](https://openidea.sh/en/plugins/quickstart)
 
 ## المجتمع
 
-- [Discord](https://discord.gg/AsZqMgxZm): للأسئلة والملاحظات وأخبار الإصدارات.
-- يشارك [@l0ng_ai](https://x.com/l0ng_ai) مستجدات تطوير OpenIDEA على X.
-- مجموعة QQ (المعرّف `959996167`)، امسح الرمز للانضمام:
-
-  <img src=".github/assets/qq-group-qr.png" alt="رمز QR لمجموعة OpenIDEA على QQ" width="200">
-
-- امسح الرمز وأضفنا على WeChat لتصلك دعوة إلى المجموعة.
-
-  <img src=".github/assets/wechat-contact.png" alt="رمز QR لإضافة صديق على WeChat" width="200">
-
-- المساهمة: راجع [CONTRIBUTING.md](CONTRIBUTING.md) و[توثيق المساهمين](https://openidea.sh/en/contribute/setup).
+[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
 ## الترخيص
 
-[Apache 2.0](LICENSE). الأصول المضمّنة من أطراف ثالثة مذكورة في [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
-
-<sub>لا يرتبط المشروع بشركة JetBrains. IntelliJ IDEA علامة تجارية لشركة JetBrains s.r.o.</sub>
+[Apache 2.0](LICENSE). موارد الأطراف الأخرى مذكورة في [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 </div>

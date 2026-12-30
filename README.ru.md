@@ -1,92 +1,98 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
-  </picture>
-</p>
+# OpenIDEA
 
-<p align="center">
-  Знакомая вам IDE, переписанная на Rust.
-</p>
+**One IDE. Every Stack. Anywhere.**
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · Русский · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
-</p>
+Full-stack IDE с открытым исходным кодом и ядром на Rust для macOS, Windows и Linux.
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Скачать</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Сайт</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">Документация</a>
-  &nbsp;·&nbsp;
-  <a href="#сравнение-производительности">Производительность</a>
-  &nbsp;·&nbsp;
-  <a href="#плагины">Плагины</a>
-  &nbsp;·&nbsp;
-  <a href="#сообщество">Сообщество</a>
-</p>
+`Full-stack` `Мультиагентность` `Удалённая разработка` `Мобильный клиент` `Лёгкость` `Плагины`
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+[Скачать](https://github.com/l0ng-ai/openidea/releases/latest) · [Документация](https://openidea.sh/en/introduction) · [Плагины](https://openidea.sh/plugins) · [План развития](https://openidea.sh/en/roadmap) · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
-OpenIDEA переносит привычные для пользователей IntelliJ IDEA сочетания клавиш, окна инструментов
-и глобальный поиск в нативное приложение с ядром на Rust.
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · Русский · [Українська](README.uk.md) · [Türkçe](README.tr.md) · [Azərbaycanca](README.az.md) · [العربية](README.ar.md)
 
-Редактор, средства анализа кода, отладчик, Git, терминал, клиенты для работы с базами данных и HTTP.
-Поддержка более 60 языков. Сборки для macOS, Windows и Linux.
+## Установка
 
-На macOS IDE также можно установить через Homebrew:
-
-```bash
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Сравнение производительности
+Установщики для Windows, Linux и macOS: [GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest). Доступны сборки x64 и arm64.
 
-Открытие проекта [freqtrade](https://github.com/freqtrade/freqtrade) (Python, около 770 файлов)
-с прогретыми кешами, медиана пяти запусков:
+## Full-stack разработка
 
-|                                                | OpenIDEA            | IntelliJ IDEA 2026.2.3 |
-| ---------------------------------------------- | ------------------- | ---------------------- |
-| Появление окна с проектом                      | **0,9 с**           | 3,1 с                  |
-| Готовность (нагрузка на CPU стабилизировалась) | **1,1 с**           | 13,2 с                 |
-| Память (USS, все процессы)                     | **169 МБ**          | 2011 МБ                |
-| Процессорное время до готовности               | **2,4 с**           | 47,9 с                 |
-| Загрузка CPU в простое                         | **4 %** одного ядра | 7 % одного ядра        |
-| Завершение работы                              | **0,3 с**           | 5,9 с                  |
+| Область                  | Технологии                                                         |
+| ------------------------ | ------------------------------------------------------------------ |
+| **Фронтенд**             | JavaScript, TypeScript, React, Vue, Angular, Svelte                |
+| **Бэкенд**               | Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust                      |
+| **Мобильные приложения** | Android, Jetpack Compose, Flutter, Swift                           |
+| **Базы данных**          | PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB |
 
-В тесте использовались релизная сборка OpenIDEA из ветки `main` и IDEA с настройками и плагинами по умолчанию.
-Окружение: Windows 11, 32-ядерный процессор AMD, 62 ГБ оперативной памяти.
-IDEA глубже анализирует Python-код, поэтому к моменту готовности обе IDE выполняют разный объём работы.
-Измерения обеих IDE проводились извне по одной методике: с помощью
-[`perf/compare`](perf/compare) можно повторить тест на своём компьютере со своими проектами.
+- **Анализ кода** · Автодополнение, навигация, рефакторинг и инспекции для [60+ языков](https://openidea.sh/en/languages/index); уровень поддержки зависит от языка
+- **Индекс эндпоинтов** · Поиск обработчика по HTTP-методу и пути, создание запроса из маршрута
+- **Запуск и отладка** · Точки останова, тесты, покрытие и профилирование
+- **Работа с данными** · Автодополнение SQL, правка данных, планы запросов, ER-диаграммы, соединения между источниками
+- **Инструменты** · Git, pull request GitHub, терминал, HTTP-клиент и Docker
+
+## Работа с несколькими агентами
+
+Встроена поддержка почти 20 [агентов](https://openidea.sh/en/guide/agents), включая Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor. Другие подключаются через [ACP](https://agentclientprotocol.com). Используются ваши учётные записи; модели не перепродаются.
+
+**Организация**
+
+- **Swarm** · Координатор делит, распределяет, проверяет и объединяет работу; одновременно до 8 участников
+- **Смешанные команды** · Разные агенты, модели и уровни рассуждения; участники могут работать на нескольких SSH-хостах
+- **Сравнение** · До 8 параллельных решений одной задачи и агент-судья для их оценки
+- **Автоматизация** · Задачи по cron, разовые и повторяющиеся, локально или на удалённом хосте
+
+**Контроль**
+
+- **Изоляция** · Отдельный Git worktree для задачи
+- **Ревью** · Изменения по задаче, ходу или фрагменту; каждый фрагмент можно оставить или отменить
+- **Откат** · Возврат к любому сообщению с восстановлением файлов, изменённых агентом после него
+- **Передача** · Смена агента в том же диалоге с передачей контекста
+
+**Управление**
+
+- **Ресурсы** · Навыки, память, плагины и провайдеры моделей в одном месте
+- **Наблюдаемость** · Токены, время и вызовы инструментов; экспорт в OpenTelemetry
+
+## Удалённая разработка
+
+Индексация, языковые серверы, сборка, отладка и агенты работают на хосте проекта.
+
+- **Подключение** · [SSH](https://openidea.sh/en/guide/remote/ssh), WSL, [dev-контейнеры](https://openidea.sh/en/guide/remote/containers) и [P2P](https://openidea.sh/en/guide/remote/p2p)
+- **Постоянные сеансы** · После отключения терминалы, запуски и агенты по умолчанию продолжают работу
+- **Продолжение работы** · Повторное подключение к тому же проекту и сеансам с другого компьютера
+
+## Мобильный клиент
+
+[Клиенты для iOS и Android](https://openidea.sh/en/guide/remote/mobile), предварительная версия.
+
+- **Синхронизация** · Проекты, терминалы, задачи агентов и несохранённые изменения с компьютера
+- **Действия** · Просмотр хода работы, ответы на запросы разрешений, создание задач
+- **Прямое подключение** · Доступ к удалённому хосту по P2P или SSH без включённого компьютера
+
+## Производительность
+
+| Окно проекта | Проект готов | Память | Выход |
+| -----------: | -----------: | -----: | ----: |
+|        0.9 s |        1.1 s | 169 MB | 0.3 s |
+
+<sub>[freqtrade](https://github.com/freqtrade/freqtrade), около 770 файлов; прогретый кэш, медиана 5 запусков; Windows 11, 32-ядерный AMD, 62 ГБ ОЗУ; память — сумма по всем процессам. [Методика](perf/compare)</sub>
 
 ## Плагины
 
-Плагины добавляют действия, автодополнение кода, быстрые исправления, окна инструментов, пользовательские редакторы,
-темы оформления, значки файлов и поддержку языков. Они работают как компоненты WebAssembly в изолированной среде;
-для тем оформления, тем значков и языков писать код не нужно.
+- **Расширение** · Языки, фреймворки, окна инструментов, редакторы, источники данных и темы
+- **Изоляция** · Песочница WebAssembly, явные разрешения, загрузка по требованию
+- **Разработка** · Rust SDK и CLI `openidea-plugin`; API в предварительной версии
 
-Плагины можно установить в разделе «Настройки › Плагины» (Settings › Plugins) или создать собственный командой
-`openidea-plugin new`. См. [руководство по созданию плагинов OpenIDEA](https://openidea.sh/en/plugins/overview).
-API плагинов пока доступен в предварительной версии.
+[Каталог плагинов](https://openidea.sh/plugins) · [Создать плагин](https://openidea.sh/en/plugins/quickstart)
 
 ## Сообщество
 
-- [Discord](https://discord.gg/AsZqMgxZm): вопросы, обратная связь и новости о релизах.
-- [@l0ng_ai в X](https://x.com/l0ng_ai) — заметки о разработке OpenIDEA.
-- Группа QQ (номер `959996167`): отсканируйте QR-код, чтобы присоединиться.
-
-  <img src=".github/assets/qq-group-qr.png" alt="QR-код группы OpenIDEA в QQ" width="200">
-
-- Добавьте нас в друзья по QR-коду в WeChat, и мы пригласим вас в группу.
-
-  <img src=".github/assets/wechat-contact.png" alt="QR-код для добавления в друзья в WeChat" width="200">
-
-- Как внести вклад: см. [CONTRIBUTING.md](CONTRIBUTING.md) и [документацию для участников проекта](https://openidea.sh/en/contribute/setup).
+[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
 ## Лицензия
 
-[Apache 2.0](LICENSE). Включённые в поставку сторонние ресурсы перечислены в [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
-
-<sub>OpenIDEA не связан с JetBrains. IntelliJ IDEA — товарный знак JetBrains s.r.o.</sub>
+[Apache 2.0](LICENSE). Сторонние ресурсы перечислены в [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

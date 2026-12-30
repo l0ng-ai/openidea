@@ -1,93 +1,98 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
-  </picture>
-</p>
+# OpenIDEA
 
-<p align="center">
-  Tanıdığınız IDE, Rust ilə yenidən qurulub.
-</p>
+**One IDE. Every Stack. Anywhere.**
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
-</p>
+Rust nüvəli, açıq mənbəli full-stack IDE. macOS, Windows və Linux üçün.
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Yüklə</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Vebsayt</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">Sənədlər</a>
-  &nbsp;·&nbsp;
-  <a href="#performans-müqayisəsi">Performans</a>
-  &nbsp;·&nbsp;
-  <a href="#plaginlər">Plaginlər</a>
-  &nbsp;·&nbsp;
-  <a href="#i%CC%87cma">İcma</a>
-</p>
+`Full-stack` `Çoxagentli iş` `Uzaqdan inkişaf` `Mobil` `Yüngül` `Plaginlər`
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+[Yüklə](https://github.com/l0ng-ai/openidea/releases/latest) · [Sənədlər](https://openidea.sh/en/introduction) · [Plaginlər](https://openidea.sh/plugins) · [Yol xəritəsi](https://openidea.sh/en/roadmap) · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
-OpenIDEA IntelliJ IDEA-dakı iş tərzini (klaviatura qısayollarını, alət pəncərələrini,
-hər şeyi bir yerdən axtarmaq vərdişini) nüvəsi Rust ilə yazılmış nativ tətbiqə gətirir.
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [Українська](README.uk.md) · [Türkçe](README.tr.md) · Azərbaycanca · [العربية](README.ar.md)
 
-Redaktor, kod analizi, sazlayıcı (debugger), Git, terminal, verilənlər bazası və HTTP klientləri:
-60-dan çox dil üçün. macOS, Windows və Linux üçün versiyaları var.
+## Quraşdırma
 
-macOS-da Homebrew ilə də quraşdıra bilərsiniz:
-
-```bash
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Performans müqayisəsi
+Windows, Linux və macOS quraşdırma paketləri: [GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest). x64 və arm64 dəstəklənir.
 
-[freqtrade](https://github.com/freqtrade/freqtrade) layihəsinin (Python, ~770 fayl)
-keşlər hazır olduqda açılması, 5 ölçmənin medianı:
+## Full-stack inkişaf
 
-|                                 | OpenIDEA             | IntelliJ IDEA 2026.2.3 |
-| ------------------------------- | -------------------- | ---------------------- |
-| Layihə ilə pəncərənin açılması  | **0,9 san**          | 3,1 san                |
-| Hazır vəziyyət (CPU sakitləşib) | **1,1 san**          | 13,2 san               |
-| Yaddaş (USS, bütün proseslər)   | **169 MB**           | 2011 MB                |
-| Hazır olana qədər CPU vaxtı     | **2,4 san**          | 47,9 san               |
-| Boş dayanarkən CPU              | Bir nüvənin **4%**-i | Bir nüvənin 7%-i       |
-| Bağlanma                        | **0,3 san**          | 5,9 san                |
+| Sahə                    | Texnologiyalar                                                     |
+| ----------------------- | ------------------------------------------------------------------ |
+| **Frontend**            | JavaScript, TypeScript, React, Vue, Angular, Svelte                |
+| **Backend**             | Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust                      |
+| **Mobil tətbiqlər**     | Android, Jetpack Compose, Flutter, Swift                           |
+| **Verilənlər bazaları** | PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB |
 
-OpenIDEA-nın `main` budağından yığılmış buraxılış (release) versiyası və standart ayar və plaginlərlə IDEA;
-Windows 11, 32 nüvəli AMD, 62 GB RAM.
-IDEA Python kodunu daha dərindən analiz edir, ona görə də "hazır" hər iki tərəfdə eyni iş demək deyil.
-Hər ikisi kənardan, eyni üsulla ölçülüb: öz kompüterinizdə və layihələrinizdə yoxlamaq üçün
-[`perf/compare`](perf/compare) qovluğuna baxın.
+- **Kod analizi** · [60+ dil](https://openidea.sh/en/languages/index) üçün tamamlama, naviqasiya, refaktorinq və yoxlamalar; dəstək səviyyəsi dildən asılıdır
+- **Endpoint indeksi** · HTTP metodu və yola görə emaledicini tapmaq, marşrutdan sorğu yaratmaq
+- **İşə salma və sazlama** · Dayanma nöqtələri, testlər, əhatə və profilləmə
+- **Verilənlər alətləri** · SQL tamamlama, verilənlərin redaktəsi, sorğu planları, ER diaqramları və mənbələrarası birləşdirmə
+- **Mühəndislik alətləri** · Git, GitHub pull request, terminal, HTTP klienti və Docker
+
+## Çoxagentli iş
+
+Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor daxil olmaqla 20-yə yaxın [agent](https://openidea.sh/en/guide/agents) daxili dəstəklənir; digərləri [ACP](https://agentclientprotocol.com) ilə qoşulur. Mövcud hesablarınız istifadə olunur, modellər təkrar satılmır.
+
+**Təşkil**
+
+- **Swarm** · Koordinator işi bölür, paylayır, yoxlayır və birləşdirir; eyni anda ən çox 8 üzv
+- **Qarışıq komandalar** · Müxtəlif agentlər, modellər və düşünmə səviyyələri; üzvlər bir neçə SSH hostunda işləyə bilər
+- **Müqayisə** · Eyni tapşırıq üçün ən çox 8 paralel həll və qiymətləndirməyə kömək edən hakim agent
+- **Avtomatlaşdırma** · Lokal və ya uzaq hostda cron, birdəfəlik və təkrarlanan tapşırıqlar
+
+**Nəzarət**
+
+- **İzolyasiya** · Tapşırıq üçün ayrıca Git worktree
+- **Yoxlama** · Tapşırıq, növbə və ya fraqment üzrə dəyişikliklər; hər fraqmenti saxlamaq və ya geri almaq olar
+- **Geri qaytarma** · İstənilən mesaja qayıtmaq və agentin ondan sonra dəyişdiyi faylları bərpa etmək
+- **Ötürmə** · Eyni söhbətdə agenti dəyişmək və konteksti ötürmək
+
+**İdarəetmə**
+
+- **Resurslar** · Bacarıqlar, yaddaş, plaginlər və model provayderləri bir yerdə
+- **Müşahidə** · Tokenlər, vaxt və alət çağırışları; OpenTelemetry ixracı
+
+## Uzaqdan inkişaf
+
+İndeksləmə, dil serverləri, yığma, sazlama və agentlər layihənin yerləşdiyi hostda işləyir.
+
+- **Qoşulma** · [SSH](https://openidea.sh/en/guide/remote/ssh), WSL, [dev konteynerlər](https://openidea.sh/en/guide/remote/containers) və [P2P](https://openidea.sh/en/guide/remote/p2p)
+- **Davamlı sessiyalar** · Bağlantı kəsildikdən sonra terminallar, işə salmalar və agentlər standart olaraq davam edir
+- **İşin davamı** · Başqa kompüterdən eyni layihəyə və sessiyalara yenidən qoşulmaq
+
+## Mobil
+
+[iOS və Android klientləri](https://openidea.sh/en/guide/remote/mobile), ilkin baxış versiyası.
+
+- **Sinxronizasiya** · Kompüterdəki layihələr, terminallar, agent tapşırıqları və saxlanmamış dəyişikliklər
+- **Cavablandırma** · Gedişatı izləmək, icazə sorğularını cavablandırmaq və tapşırıq yaratmaq
+- **Birbaşa qoşulma** · Kompüter açıq olmadan P2P və ya SSH ilə uzaq hosta giriş
+
+## Performans
+
+| Layihə pəncərəsi | Layihə hazırdır | Yaddaş | Çıxış |
+| ---------------: | --------------: | -----: | ----: |
+|            0.9 s |           1.1 s | 169 MB | 0.3 s |
+
+<sub>[freqtrade](https://github.com/freqtrade/freqtrade), təxminən 770 fayl; keş hazır, 5 işə salmanın medianı; Windows 11, 32 nüvəli AMD, 62 GB RAM; yaddaş bütün proseslərin cəmidir. [Metod](perf/compare)</sub>
 
 ## Plaginlər
 
-Plaginlər əməliyyatlar, kod tamamlama, sürətli düzəlişlər, alət pəncərələri, xüsusi redaktorlar,
-temalar, fayl ikonları və dillər əlavə edir. Onlar təcrid olunmuş (sandbox) WebAssembly komponentləri kimi işləyir;
-temalar, ikon temaları və dillər üçün isə ümumiyyətlə kod yazmaq lazım deyil.
+- **Genişləndirmə** · Dillər, freymvorklar, alət pəncərələri, redaktorlar, verilənlər mənbələri və temalar
+- **İzolyasiya** · WebAssembly sandbox, açıq icazələr, tələb əsasında yükləmə
+- **Hazırlama** · Rust SDK və `openidea-plugin` CLI; API ilkin baxış mərhələsindədir
 
-Plaginləri Ayarlar › Plaginlər (Settings › Plugins) bölməsindən quraşdırın və ya
-`openidea-plugin new` ilə özünüzünkünü yaratmağa başlayın. Ətraflı məlumat üçün
-[OpenIDEA plaginlərinin yazılması](https://openidea.sh/en/plugins/overview) səhifəsinə baxın.
-Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
+[Plaginlərə bax](https://openidea.sh/plugins) · [Plagin hazırla](https://openidea.sh/en/plugins/quickstart)
 
 ## İcma
 
-- [Discord](https://discord.gg/AsZqMgxZm): suallar, rəylər və yeni buraxılış xəbərləri.
-- [@l0ng_ai](https://x.com/l0ng_ai) X-də OpenIDEA-nın inkişafı ilə bağlı yenilikləri paylaşır.
-- QQ qrupu (ID `959996167`), qoşulmaq üçün kodu skan edin:
-
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ qrupunun QR kodu" width="200">
-
-- Qrupa dəvət almaq üçün WeChat-da kodu skan edib bizi dost kimi əlavə edin.
-
-  <img src=".github/assets/wechat-contact.png" alt="WeChat-da dost əlavə etmək üçün QR kodu" width="200">
-
-- Töhfə vermək üçün: [CONTRIBUTING.md](CONTRIBUTING.md) və [töhfəçilər üçün sənədlər](https://openidea.sh/en/contribute/setup).
+[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
 ## Lisenziya
 
-[Apache 2.0](LICENSE). Tətbiqə daxil edilmiş üçüncü tərəf resursları [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) faylında sadalanıb.
-
-<sub>JetBrains ilə əlaqəsi yoxdur. IntelliJ IDEA JetBrains s.r.o. şirkətinin ticarət nişanıdır.</sub>
+[Apache 2.0](LICENSE). Üçüncü tərəf resursları [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) faylındadır.

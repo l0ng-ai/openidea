@@ -1,91 +1,98 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
-  </picture>
-</p>
+# OpenIDEA
 
-<p align="center">
-  使い慣れた IDE を、Rust で再構築。
-</p>
+**One IDE. Every Stack. Anywhere.**
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · 日本語 · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
-</p>
+Rust をコアに採用したオープンソースのフルスタック IDE。macOS、Windows、Linux に対応。
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>ダウンロード</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">公式サイト</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">ドキュメント</a>
-  &nbsp;·&nbsp;
-  <a href="#ベンチマーク">ベンチマーク</a>
-  &nbsp;·&nbsp;
-  <a href="#プラグイン">プラグイン</a>
-  &nbsp;·&nbsp;
-  <a href="#コミュニティ">コミュニティ</a>
-</p>
+`フルスタック` `マルチエージェント` `リモート開発` `モバイル` `軽量` `プラグイン`
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+[ダウンロード](https://github.com/l0ng-ai/openidea/releases/latest) · [ドキュメント](https://openidea.sh/en/introduction) · [プラグイン](https://openidea.sh/plugins) · [ロードマップ](https://openidea.sh/en/roadmap) · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
-OpenIDEA は、キーマップ、ツールウィンドウ、すべてを検索する操作感など、IntelliJ IDEA
-のワークフローを Rust コアのネイティブアプリとして実現します。
+[English](README.md) · [简体中文](README.zh-CN.md) · 日本語 · [Русский](README.ru.md) · [Українська](README.uk.md) · [Türkçe](README.tr.md) · [Azərbaycanca](README.az.md) · [العربية](README.ar.md)
 
-エディター、コードインサイト、デバッガー、Git、ターミナル、データベースおよび HTTP クライアントを備え、
-60 以上の言語に対応。macOS、Windows、Linux 向けビルドを提供しています。
+## インストール
 
-macOS では Homebrew を使ってインストールすることもできます：
-
-```bash
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## ベンチマーク
+Windows、Linux、macOS 用インストーラー：[GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest)。x64 と arm64 に対応。
 
-キャッシュが温まった状態で [freqtrade](https://github.com/freqtrade/freqtrade)（Python、約 770 ファイル）を
-開いた際の 5 回計測の中央値：
+## フルスタック開発
 
-|                                | OpenIDEA             | IntelliJ IDEA 2026.2.3 |
-| ------------------------------ | -------------------- | ---------------------- |
-| プロジェクトのウィンドウ表示   | **0.9 s**            | 3.1 s                  |
-| 準備完了（CPU が安定した状態） | **1.1 s**            | 13.2 s                 |
-| メモリ（USS、全プロセス）      | **169 MB**           | 2011 MB                |
-| 準備完了までの CPU 時間        | **2.4 s**            | 47.9 s                 |
-| アイドル時 CPU                 | 1 コアあたり **4 %** | 1 コアあたり 7 %       |
-| 終了                           | **0.3 s**            | 5.9 s                  |
+| 領域               | 技術スタック                                                       |
+| ------------------ | ------------------------------------------------------------------ |
+| **フロントエンド** | JavaScript、TypeScript、React、Vue、Angular、Svelte                |
+| **バックエンド**   | Java、Kotlin、Go、Python、C#、PHP、Ruby、Rust                      |
+| **モバイルアプリ** | Android、Jetpack Compose、Flutter、Swift                           |
+| **データベース**   | PostgreSQL、MySQL、SQL Server、Oracle、SQLite、ClickHouse、MongoDB |
 
-`main` ブランチの OpenIDEA リリースビルドと、デフォルト設定およびプラグインの IDEA を使用し、
-Windows 11、32 コア AMD、62 GB RAM 環境で計測しました。
-IDEA は Python をより深く解析するため、双方の「準備完了」は同じ作業量を意味するものではありません。
-どちらも外部から同じ方法で計測しています。ご自身のマシンやプロジェクトで実行するには [`perf/compare`](perf/compare) を参照してください。
+- **コードインテリジェンス** · 補完、ナビゲーション、リファクタリング、インスペクション。[60 以上の言語](https://openidea.sh/en/languages/index)に対応（対応範囲は言語により異なる）
+- **エンドポイント索引** · HTTP メソッドとパスからハンドラーを検索し、ルートからリクエストを生成
+- **実行とデバッグ** · ブレークポイント、テスト、カバレッジ、プロファイリング
+- **データツール** · SQL 補完、データ編集、実行計画、ER 図、データソースをまたぐ結合
+- **開発ツール** · Git、GitHub プルリクエスト、ターミナル、HTTP クライアント、Docker
+
+## マルチエージェント
+
+Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor など 20 種近くの[エージェント](https://openidea.sh/en/guide/agents)を内蔵し、[ACP](https://agentclientprotocol.com) でさらに追加可能。既存のアカウントを使用し、モデルの再販は行わない。
+
+**編成**
+
+- **Swarm** · コーディネーターが作業の分割、割り当て、レビュー、統合を担当。最大 8 メンバーが同時に稼働
+- **混成チーム** · エージェント、モデル、推論レベルを組み合わせ、複数の SSH ホストに配置可能
+- **比較** · 1 つのタスクに最大 8 案を並列実行し、評価エージェントが比較を補助
+- **自動化** · Cron、単発、繰り返しタスクをローカルまたはリモートホストでスケジュール
+
+**制御**
+
+- **分離** · タスクごとに独立した Git worktree を使用可能
+- **レビュー** · タスク、ターン、変更箇所の単位で確認し、個別に保持または取り消し
+- **ロールバック** · 任意のメッセージに戻り、それ以降にエージェントが変更したファイルも復元
+- **引き継ぎ** · 同じ会話の中でエージェントを切り替え、コンテキストを引き継ぐ
+
+**管理**
+
+- **リソース** · スキル、メモリ、プラグイン、モデルプロバイダーを一元管理
+- **可観測性** · トークン、所要時間、ツール呼び出しを記録し、OpenTelemetry 形式でエクスポート
+
+## リモート開発
+
+インデックス作成、言語サーバー、ビルド、デバッグ、エージェントは、プロジェクトのあるホストで動作。
+
+- **接続** · [SSH](https://openidea.sh/en/guide/remote/ssh)、WSL、[開発コンテナー](https://openidea.sh/en/guide/remote/containers)、[P2P](https://openidea.sh/en/guide/remote/p2p)
+- **永続セッション** · 切断後も、ターミナル、実行中のタスク、エージェントは既定で継続
+- **作業の再開** · 別のコンピューターから同じプロジェクトとセッションに再接続
+
+## モバイル
+
+[iOS / Android クライアント](https://openidea.sh/en/guide/remote/mobile)（プレビュー版）。
+
+- **同期** · デスクトップのプロジェクト、ターミナル、エージェントタスク、未保存の変更にアクセス
+- **対応** · 進捗の確認、権限リクエストへの回答、新しいタスクの作成
+- **直接接続** · P2P または SSH でリモートホストに接続。デスクトップの起動は不要
+
+## パフォーマンス
+
+| ウィンドウ表示 | 準備完了 | メモリ |  終了 |
+| -------------: | -------: | -----: | ----: |
+|          0.9 s |    1.1 s | 169 MB | 0.3 s |
+
+<sub>[freqtrade](https://github.com/freqtrade/freqtrade)、約 770 ファイル。キャッシュ済み、5 回の中央値。Windows 11、32 コア AMD、RAM 62 GB。メモリは全プロセスの合計。[測定方法](perf/compare)</sub>
 
 ## プラグイン
 
-プラグインにより、アクション、補完、クイックフィックス、ツールウィンドウ、カスタムエディター、
-テーマ、ファイルアイコン、言語サポートを追加できます。プラグインはサンドボックス化された WebAssembly
-コンポーネントとして動作し、テーマ、アイコンテーマ、言語サポートはコード不要で作成できます。
+- **拡張** · 言語、フレームワーク、ツールウィンドウ、エディター、データソース、テーマ
+- **隔離** · WebAssembly サンドボックス、明示的な権限、オンデマンド読み込み
+- **開発** · Rust SDK と `openidea-plugin` CLI。API はプレビュー版
 
-「Settings › Plugins」からインストールするか、`openidea-plugin new` で独自のプラグインを作成できます。
-詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview) を参照してください。
-プラグイン API は現在プレビュー版です。
+[プラグインを探す](https://openidea.sh/plugins) · [プラグインを作る](https://openidea.sh/en/plugins/quickstart)
 
 ## コミュニティ
 
-- [Discord](https://discord.gg/AsZqMgxZm) — 質問、フィードバック、リリース情報。
-- [X（@l0ng_ai）](https://x.com/l0ng_ai) — OpenIDEA の開発状況を発信しています。
-- QQ グループ（ID `959996167`）— スキャンして参加：
-
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ グループ QR コード" width="200">
-
-- WeChat で QR コードを読み取り、友だちに追加するとグループに招待されます。
-
-  <img src=".github/assets/wechat-contact.png" alt="WeChat の友だち追加用 QR コード" width="200">
-
-- コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
+[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
 ## ライセンス
 
-[Apache 2.0](LICENSE)。同梱されているサードパーティ製アセットは [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) に記載されています。
-
-<sub>JetBrains とは関係ありません。IntelliJ IDEA は JetBrains s.r.o. の商標です。</sub>
+[Apache 2.0](LICENSE)。サードパーティのリソースは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) を参照。
