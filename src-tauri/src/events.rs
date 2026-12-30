@@ -27,10 +27,11 @@ pub fn emit_document_edit(
     version: u32,
     changes: Vec<ide_core::TextChange>,
 ) {
+    let event = IdeEvent::DocPatched { doc, base_version, version, changes, workspace_edit: false };
     // The patch bypasses the queue: events the backend emitted before it must reach the
     // window first, or the editor applies them to the wrong document version.
-    flush_pending_events(app);
-    let event = IdeEvent::DocPatched { doc, base_version, version, changes, workspace_edit: false };
+    let _send = SEND_LOCK.lock();
+    send_queued(app);
     for label in peers {
         if let Err(e) = app.emit_to(label, IDE_EVENT, &event) {
             tracing::warn!("failed to mirror document edit: {e}");
@@ -72,8 +73,8 @@ enum Destinations {
 
 /// The process's queued events ([`PendingBatch`]).
 static PENDING: LazyLock<Mutex<PendingBatch>> = LazyLock::new(|| Mutex::new(PendingBatch::default()));
-/// Serializes flushes: two flushes running concurrently could deliver a window's newer
-/// batch before its older one.
+/// Held while anything is sent: a flush that has taken the queue but not sent it yet must not
+/// be overtaken by the next flush or by an event sent at once.
 static SEND_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 /// How long a burst event waits for company before one WebView message carries the batch:
@@ -167,6 +168,11 @@ fn window_labels(app: &AppHandle, destinations: &Destinations) -> Vec<String> {
 /// between them.
 fn flush_batch(app: &AppHandle) {
     let _send = SEND_LOCK.lock();
+    send_queued(app);
+}
+
+/// [`flush_batch`] for a caller that holds [`SEND_LOCK`].
+fn send_queued(app: &AppHandle) {
     let entries = {
         let mut batch = PENDING.lock();
         batch.scheduled = false;
@@ -183,13 +189,6 @@ fn flush_batch(app: &AppHandle) {
         if let Err(e) = app.emit_str_to(&window, IDE_EVENT, payload) {
             tracing::warn!("failed to emit ide events: {e}");
         }
-    }
-}
-
-/// Sends what a directly sent payload would jump ahead of: anything queued before it.
-pub fn flush_pending_events(app: &AppHandle) {
-    if PENDING.lock().len() > 0 {
-        flush_batch(app);
     }
 }
 
@@ -322,10 +321,10 @@ impl EventSink for TauriSink {
         if !batches(&event) {
             // Sent at once, after the queue drains: a state event must not lag behind the
             // commands around it, and must not jump ahead of the queued bursts either.
-            if !PENDING.lock().events.is_empty() {
-                flush_batch(&self.app);
-            }
-            send_now(&self.app, recipients(&self.app, self.window.as_deref(), &event), &json);
+            let recipients = recipients(&self.app, self.window.as_deref(), &event);
+            let _send = SEND_LOCK.lock();
+            send_queued(&self.app);
+            send_now(&self.app, recipients, &json);
             return;
         }
         let json_len = json.len();
