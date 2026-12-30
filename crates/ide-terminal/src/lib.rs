@@ -2767,6 +2767,30 @@ mod windows_busy {
         out
     }
 
+    /// PowerShell's integration marks the prompt and completes the typed line on a key. No command runs:
+    /// it would stay in the user's own history.
+    #[test]
+    fn powershell_integration_marks_the_prompt_and_completes() {
+        for shell in ["powershell.exe", "pwsh.exe"] {
+            if find_in_path(shell).is_none() {
+                eprintln!("{shell} is not installed: skipped");
+                continue;
+            }
+            let manager = TerminalManager::new();
+            let (info, rx) = spawn(&manager, shell, true);
+            let ready = "\x1b]133;OpenIDEA;History;powershell;";
+            let out = pump(&manager, info.id, &rx, ready, Duration::from_secs(30));
+            assert!(out.contains("\x1b]133;B\x07") && out.contains(ready), "{shell}: {out:?}");
+
+            manager.write(info.id, "Get-ChildItem -Rec\x1b[21;8~").unwrap();
+            // The typed line, the word's place and the match: "Get-ChildItem -Rec\n14\n4\nParameterName\t-Recurs…".
+            let reply = "Completion;R2V0LUNoaWxkSXRlbSAtUmVjCjE0CjQKUGFyYW1ldGVyTmFtZQktUmVjdXJz";
+            let out = pump(&manager, info.id, &rx, reply, Duration::from_secs(20));
+            assert!(out.contains(reply), "{shell}: {out:?}");
+            let _ = manager.kill(info.id);
+        }
+    }
+
     /// Git for Windows' `bin\bash.exe` runs the real bash as its child: an idle Git Bash
     /// must not count as running a command (closing its tab asked every time).
     #[test]

@@ -622,6 +622,7 @@ impl Host {
                     set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
+                ide_tools::Tools::configure_node_server(&data_dir, cfg, server_root, &effective.tool_downloads);
                 #[cfg(unix)]
                 crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
                 // After the overrides: the PHP version they may set decides the storage.

@@ -25,7 +25,7 @@ import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } fro
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
-import { projectWindowOverride, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import { projectWindowOverride, requestProjectWindow, type ProjectWindowOverride } from "@/workbench/projectWindow";
 
 type Entry =
   | { kind: "action"; id: string; label: string; icon: IconName }
@@ -101,7 +101,9 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     if (e.kind === "action") void executeAction(e.id);
     // An open project goes to its window; the phone opens it alongside the desktop's.
     else if (e.open && !import.meta.env.VITE_OPENIDEA_PHONE && !parseRemoteLocation(e.m.project.path))
-      void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
+      void requestProjectWindow(e.m.project.path, false)
+        .then((outcome) => outcome.kind === "current" && openRecent(e.m.project, override))
+        .catch(() => undefined);
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
   };

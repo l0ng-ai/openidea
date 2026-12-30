@@ -160,6 +160,25 @@ pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
         .expect("settings_get_global worker")
 }
 
+/// The current global and project deployment settings on disk, for the dialog’s Apply check.
+#[command(trust = always)]
+pub async fn settings_deployment_layers(
+    host: &Arc<Host>,
+    window: &str,
+) -> IdeResult<[ide_core::remote_settings::DeploymentSettings; 2]> {
+    let (h, project) = (host.clone(), host.project(window)?);
+    host.blocking(move || {
+        let (before, after) = project.settings.reload_checked()?;
+        let global = h.global_settings.reload();
+        // Apply can see an external edit before the watcher. Deliver the same changes once.
+        if before != after {
+            apply_file_changes(&h, &project, &before, &after);
+        }
+        Ok([global.deployment, after.deployment])
+    })
+    .await
+}
+
 /// The blocked agent commands the project's own settings file adds, without the user's and the
 /// built-in ones it is merged with. Fails when the file can't be read, so that an unknown list
 /// is never edited as an empty one.
@@ -901,8 +920,36 @@ fn apply_project_settings_file(host: &Arc<Host>, project: &Arc<Project>) {
             return;
         }
     };
+    apply_file_changes(host, project, &before, &after);
+}
+
+fn apply_file_changes(host: &Arc<Host>, project: &Arc<Project>, before: &Settings, after: &Settings) {
+    let targets = |settings: &Settings| {
+        if settings.deployment.auto_upload == ide_core::remote_settings::AutoUpload::Never {
+            return Vec::new();
+        }
+        ide_remote::default_targets(settings)
+            .iter()
+            .filter_map(|id| ide_remote::service::server(settings, Some(id)).ok())
+            .map(|mut server| {
+                server.name.clear();
+                server.web_url.clear();
+                for mapping in &mut server.mappings {
+                    mapping.web.clear();
+                }
+                server
+            })
+            .collect()
+    };
+    if targets(before) != targets(after) {
+        project.sink.emit(IdeEvent::Notify {
+            level: ide_core::event::NotifyLevel::Warning,
+            title: "Automatic upload targets changed".into(),
+            body: Some("Settings changed on disk. Check the default server and groups in Deployment settings.".into()),
+        });
+    }
     let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
-        (serde_json::to_value(&before), serde_json::to_value(&after))
+        (serde_json::to_value(before), serde_json::to_value(after))
     else {
         return;
     };
@@ -1077,6 +1124,7 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_deployment_layers,
     settings_project_blocked_commands,
     settings_project_has,
     settings_removed_theme,

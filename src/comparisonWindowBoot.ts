@@ -7,6 +7,7 @@ import { installMenuBridge } from "./features/app/menuBridge";
 import { trackRuntimeSettings } from "./features/settings/runtime";
 import { activate as vcs } from "./features/vcs";
 import { activateComparisonWindow, ComparisonWindow } from "./features/vcs/ComparisonWindow";
+import { activate as vim } from "./features/vim";
 import { installKeyboardDispatcher } from "./platform/keymap";
 import { activateList } from "./windowBoot";
 
@@ -18,6 +19,7 @@ export function bootComparisonWindow(parent: string): ComponentType {
   activateList("comparison window", [
     ["locale", installLocaleSync],
     ["settings", trackRuntimeSettings],
+    ["vim", vim],
     ["menu", installMenuBridge],
     ["editor", editor],
     ["lsp", activateDiffLsp],

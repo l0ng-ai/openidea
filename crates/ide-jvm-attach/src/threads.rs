@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::heap_dump::quoted_path;
 use crate::listener::is_hotspot;
+#[cfg(unix)]
+use crate::listener::{START_SLACK, process_start};
 use crate::socket::{AttachError, MAX_OUTPUT, jcmd};
 
 /// Default budget for `thread_print`; a dump of a healthy JVM takes milliseconds, so this only
@@ -115,19 +117,64 @@ pub fn select_run_jvm(
     is_hotspot: impl Fn(u32) -> bool,
 ) -> Option<u32> {
     // The tree first: a token is only as unique as the configuration and project it names.
-    deepest_jvm_in_tree(table, root, &is_hotspot).or_else(|| {
-        let wanted = format!("{RUN_TOKEN_PROPERTY}{}", token.filter(|token| !token.is_empty())?);
-        table
-            .iter()
-            // The Gradle client carries the token too: a delegated run passes it on its command line.
-            .filter(|entry| {
-                entry.command.split_whitespace().any(|arg| arg == wanted)
-                    && !is_gradle_jvm(&entry.command)
-                    && is_hotspot(entry.pid)
-            })
-            .map(|entry| entry.pid)
-            .max()
-    })
+    deepest_jvm_in_tree(table, root, &is_hotspot).or_else(|| tagged_jvms(table, token?, &is_hotspot).max())
+}
+
+/// The application JVM a Gradle daemon forked for a delegated run. It is no child of the run's
+/// process, so it is told apart from a later process with the same pid by when it started.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct DaemonJvm {
+    pid: u32,
+    started: SystemTime,
+}
+
+#[cfg(unix)]
+impl DaemonJvm {
+    /// The JVM that carries `token` and started after `client`, the leader of the run's process
+    /// group, outside that group. `None` when several do, or when the Gradle client of another run
+    /// does (one that a second IDE started): the token names the configuration, not one run of it.
+    pub fn find(token: &str, client: u32) -> Option<Self> {
+        let since = process_start(client)?;
+        let mut table = process_table();
+        // SAFETY: plain syscall.
+        table.retain(|e| {
+            has_token(&e.command, token) && unsafe { libc::getpgid(e.pid as libc::pid_t) } != client as libc::pid_t
+        });
+        // Set by Gradle's start scripts, which run the wrapper by its class or by its jar.
+        if table.iter().any(|e| e.command.contains("-Dorg.gradle.appname=")) {
+            return None;
+        }
+        let mut found = tagged_jvms(&table, token, is_hotspot)
+            .filter_map(|pid| Some(Self { pid, started: process_start(pid)? }))
+            .filter(|jvm| jvm.started >= since);
+        let jvm = found.next()?;
+        found.next().is_none().then_some(jvm)
+    }
+
+    pub fn is_running(&self) -> bool {
+        // Linux derives the start from the boot time, which moves when the clock is adjusted.
+        process_start(self.pid)
+            .is_some_and(|started| started.duration_since(self.started).unwrap_or_else(|e| e.duration()) <= START_SLACK)
+    }
+}
+
+/// An application JVM's command line that carries `token`. The Gradle client carries it too: a
+/// delegated run passes it on its command line.
+fn is_tagged(command: &str, token: &str) -> bool {
+    has_token(command, token) && !is_gradle_jvm(command)
+}
+
+fn has_token(command: &str, token: &str) -> bool {
+    !token.is_empty() && command.split_whitespace().any(|arg| arg.strip_prefix(RUN_TOKEN_PROPERTY) == Some(token))
+}
+
+fn tagged_jvms<'a>(
+    table: &'a [ProcEntry],
+    token: &'a str,
+    is_hotspot: impl Fn(u32) -> bool + 'a,
+) -> impl Iterator<Item = u32> + 'a {
+    table.iter().filter(move |entry| is_tagged(&entry.command, token) && is_hotspot(entry.pid)).map(|entry| entry.pid)
 }
 
 /// Confirmed HotSpot (`is_hotspot`) and, by its command line, not one of Gradle's own JVMs.

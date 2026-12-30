@@ -457,6 +457,18 @@ describe("server address", () => {
     expect(hostFromConfig([parseProperties("server.servlet.context.path=/extra")])).toBe("http://localhost:8080");
   });
 
+  it("binds Spring boolean values for server.ssl.enabled before inferring TLS from a key store", () => {
+    const keyStore = parseProperties("server.port=8443\nserver.ssl.key-store=classpath:server.p12");
+    for (const value of ["off", "No", "0"]) {
+      const profile = parseProperties(`server.ssl.enabled=${value}`);
+      expect(hostFromConfig([profile, keyStore])).toBe("http://localhost:8443");
+    }
+    for (const value of ["ON", "yes", "1"]) {
+      const config = parseYaml(`server:\n  ssl:\n    enabled: "${value}"`);
+      expect(hostFromConfig([config])).toBe("https://localhost:8080");
+    }
+  });
+
   it("uses https for a key store unless server.ssl.enabled is false", () => {
     const keyStore = "server.port=8443\nserver.ssl.key-store=classpath:keystore.p12\n";
     expect(hostFromConfig([parseProperties(keyStore)])).toBe("https://localhost:8443");

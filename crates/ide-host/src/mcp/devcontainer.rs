@@ -253,7 +253,7 @@ fn envs_of(call: &Call) -> IdeResult<Vec<(String, String)>> {
 
 /// Pass the full approved ID to the CLI, including when the Run tab reruns this command.
 fn exec_argv(
-    cli: &Path,
+    cli: &std::process::Command,
     docker: &Path,
     target: &Target,
     container_id: &str,
@@ -261,7 +261,9 @@ fn exec_argv(
     command: &str,
 ) -> Vec<String> {
     let lossy = |p: &std::ffi::OsStr| p.to_string_lossy().into_owned();
-    let mut argv = vec![lossy(cli.as_os_str()), "exec".to_owned()];
+    let mut argv = vec![lossy(cli.get_program())];
+    argv.extend(cli.get_args().map(lossy));
+    argv.push("exec".to_owned());
     argv.extend(target.args().iter().map(|a| lossy(a)));
     argv.extend(["--container-id".to_owned(), container_id.to_owned()]);
     argv.extend(["--docker-path".to_owned(), lossy(docker.as_os_str())]);
@@ -312,7 +314,8 @@ status, plus host requirements when Docker is ready), `docker` \
         |call| async move {
             let target = target(&call)?;
             let data_dir = call.host.local_data_dir.clone();
-            let cli = call.host.blocking(move || Ok(crate::devcontainer::cli(&data_dir).is_ok())).await?;
+            let downloads = call.host.tool_downloads();
+            let cli = call.host.blocking(move || Ok(crate::devcontainer::cli(&data_dir, downloads).is_ok())).await?;
             let (docker, local, found) = match docker_ready(&call.host).await {
                 Ok(()) => match find(&call.host, &target).await {
                     Ok(found) => ("ready".to_owned(), true, found),
@@ -439,12 +442,13 @@ async fn start(call: Call) -> IdeResult<Output> {
         return Err(IdeError::invalid("noCache needs rebuild: true"));
     }
     let data_dir = call.host.local_data_dir.clone();
+    let downloads = call.host.tool_downloads();
     let (cli, docker) = call
         .host
         .blocking(move || {
             daemon()?;
             let docker = ide_docker::binary(&DockerEndpoint::Default)?;
-            Ok((crate::devcontainer::cli(&data_dir)?, docker))
+            Ok((crate::devcontainer::cli(&data_dir, downloads)?, docker))
         })
         .await?;
     let found = find(&call.host, &target).await?;
@@ -538,7 +542,7 @@ async fn start(call: Call) -> IdeResult<Output> {
                 &config_for_up,
                 || {
                     ide_remote::devcontainer::up(
-                        &cli,
+                        cli,
                         &docker,
                         &target,
                         &extra,
@@ -652,12 +656,13 @@ started in the container may keep running there. The container must be running (
                 return Err(busy(&run));
             }
             let data_dir = call.host.local_data_dir.clone();
+            let downloads = call.host.tool_downloads();
             let (cli, docker) = call
                 .host
                 .blocking(move || {
                     daemon()?;
                     let docker = ide_docker::binary(&DockerEndpoint::Default)?;
-                    Ok((crate::devcontainer::cli(&data_dir)?, docker))
+                    Ok((crate::devcontainer::cli(&data_dir, downloads)?, docker))
                 })
                 .await?;
             let found = find(&call.host, &target).await?;
@@ -958,7 +963,14 @@ printf '%s' "$5"
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let command = "echo \"$A\" && ls -- 'x y'; exit 3";
         let envs = vec![("A".to_owned(), "1 2".to_owned()), ("B_".to_owned(), String::new())];
-        let argv = exec_argv(&cli, Path::new("/usr/bin/docker"), &target(), &approved, &envs, command);
+        let argv = exec_argv(
+            &std::process::Command::new(&cli),
+            Path::new("/usr/bin/docker"),
+            &target(),
+            &approved,
+            &envs,
+            command,
+        );
         assert_eq!(argv[1], "exec");
         assert_eq!(&argv[argv.len() - 3..], ["sh", "-c", command]);
         let invoke =

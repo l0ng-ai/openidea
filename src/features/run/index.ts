@@ -184,6 +184,7 @@ import {
   useRun,
   isLive,
   type SessionStatus,
+  whenStopped,
 } from "./store";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
@@ -996,6 +997,13 @@ export function activate(): () => void {
           if (session) await stopSession(session.id);
           else await call(commands.runStop(arg));
         },
+      },
+      {
+        id: "run.whenStopped",
+        title: "Wait for a Stopping Process",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) => (typeof arg === "number" ? whenStopped(arg) : undefined),
       },
       {
         id: "run.rerun",

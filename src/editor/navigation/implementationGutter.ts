@@ -199,16 +199,22 @@ export function watchChanges() {
     for (const plugin of live) if (viewStale(plugin.view)) plugin.refreshSoon();
   });
   // Answers (outlines too) given while a server was starting or importing may be incomplete.
-  const refreshCaches = () => {
+  const refreshMarkers = () => {
     docMarkers.clear();
-    forgetClosedFileAnswers();
     forgetInheritanceGraph();
     for (const plugin of live) plugin.refreshSoon();
   };
+  const refreshCaches = () => {
+    forgetClosedFileAnswers();
+    refreshMarkers();
+  };
   onServerSettled(refreshCaches);
   onIdeEvent("languageServerRemoved", refreshCaches);
+  // Asking about closed files opens and closes them on the server, which can make it send
+  // another `codeLens` refresh and loop: keep `closedFileAnswers` across those refreshes.
   onIdeEvent("lspRefresh", (e) => {
     if (e.kind === "inheritance") refreshCaches();
+    else if (e.kind === "codeLens" || e.kind === "javaClasspath") refreshMarkers();
   });
   // Requests the user waits for go first (Go to Declaration, ⌥↵, a refactoring): in-flight
   // marker requests are cancelled and asked again once the user's request is done.
@@ -218,6 +224,14 @@ export function watchChanges() {
       else plugin.resumeAfterNavigation();
     }
   });
+}
+
+/** Read-only lookup of a warm marker entry for `doc` at `path`, without mutating the LRU cache. */
+export function peekMarkersOf(path: string, doc: Text): DocMarkers | undefined {
+  const entry = docMarkers.get(path);
+  if (!entry || entry.doc !== doc || entry.changes !== changes || entry.cache.incomplete) return undefined;
+  if (entry.library !== isLibrarySource({ path, virtual: false })) return undefined;
+  return entry;
 }
 
 /** The cache for `doc` at `path`: kept while its text and other files are unchanged. */

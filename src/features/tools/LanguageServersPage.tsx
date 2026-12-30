@@ -304,7 +304,7 @@ function ToolTable({
             <Badge dot tone={pending.has(t.name) ? "accent" : STATUS_TONE[t.status]}>
               {pending.has(t.name) ? tx("New") : tx(STATUS_LABEL[t.status])}
             </Badge>
-            <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{t.displayName}</span>
+            <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{tx(t.displayName)}</span>
             {!leading && disabled(t) && (
               <span className={styles.tag}>
                 <T>Disabled</T>
@@ -437,6 +437,18 @@ function ServerChoice({
   );
 }
 
+function NodeRuntimePreference() {
+  const form = useSettingsForm();
+  const key = "toolDownloads.preferManagedNode";
+  return (
+    <Checkbox
+      checked={form.useValue(key) === true}
+      onChange={(checked) => form.set(key, checked)}
+      label="Prefer this copy for IDE tools"
+    />
+  );
+}
+
 /** The selected tool under its table: install actions, progress, log and settings. */
 function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: string; pending: boolean }) {
   const job = useTools((s) => s.jobs[tool.name]);
@@ -458,7 +470,7 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
     <div className={styles.details} aria-label={`${tool.displayName} details`}>
       <div className={styles.detailsHeader}>
         <div className={styles.detailsText}>
-          <span className={styles.detailsTitle}>{tool.displayName}</span>
+          <span className={styles.detailsTitle}>{tx(tool.displayName)}</span>
           {tool.homepage && (
             <a href={tool.homepage} target="_blank" rel="noreferrer">
               <T>Homepage</T>
@@ -509,6 +521,12 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
           {tx`Version ${update.latest} is available.`}
         </div>
       )}
+      {tool.name === "node-runtime" && tool.status === "installed" && <NodeRuntimePreference />}
+      {tool.nodeDownload && tool.nodeDownload.reason !== "upgrade" && tool.canInstall && !job && (
+        <div className={styles.notice} role="note">
+          <T>Also downloads Node.js (30–60 MB) for IDE tools only.</T>
+        </div>
+      )}
       {job && <JobRow tool={tool} job={job} />}
       {lastError && (
         <div className={styles.error} role="alert">
@@ -517,7 +535,7 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
       )}
       {manualHint && (
         <div className={styles.notice} role="note">
-          {manualHint}
+          {tx(manualHint)}
         </div>
       )}
       {log.length > 0 && (
@@ -731,7 +749,10 @@ export function LanguageServersPage() {
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
     const off = onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key)) {
+      if (
+        !e.key ||
+        /^(tools|languageServers|toolDownloads\.(vueLanguageServerVersion|preferManagedNode))(\.|$)/.test(e.key)
+      ) {
         void refreshTools();
         loadCatalog();
       }

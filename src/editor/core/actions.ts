@@ -819,7 +819,8 @@ function pathWithLines(state: EditorState, path: string, kind: "relative" | "abs
   return `${pathToCopy(kind, path)}:${first}${last > first ? `-${last}` : ""}`;
 }
 
-function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
+/** Opens at the caret, or at the top centre when a tab's menu asks for "center". */
+function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null, anchor?: unknown) {
   const path = slot?.model.path ?? editorController().activeInput()?.path;
   if (!path) return;
   const row = (id: string, label: string, preview: string | null, arg: string | null = path) => ({
@@ -835,7 +836,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
   const relativeLine = slot ? pathWithLines(view.state, path) : null;
   const pointer = slot ? jsonPointerAtCaret(view.state, slot) : null;
   const popup = copyPathPopup(
-    caretAnchor(view, view.state.selection.main.head),
+    anchor === "center" ? "center" : caretAnchor(view, view.state.selection.main.head),
     [
       row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
       row("editor.copyAbsolutePathWithLineNumber", "Absolute Path with line number", absoluteLine, absoluteLine),
@@ -2467,7 +2468,7 @@ export function registerEditorActions(): () => void {
       icon: "copy",
       when: "textEditorActive",
       keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
-      run: withView(copyPathReferencePopup),
+      run: ({ arg }) => withView((view, slot) => copyPathReferencePopup(view, slot, arg))(),
     },
     {
       id: "editor.copyPathWithLineNumber",

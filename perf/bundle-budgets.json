@@ -50,6 +50,6 @@
   },
   "deployment": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/deploymentWindowBoot.ts"],
-    "maxKb": 7300
+    "maxKb": 7350
   }
 }

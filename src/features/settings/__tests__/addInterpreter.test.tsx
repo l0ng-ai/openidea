@@ -36,7 +36,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.choosePath }));
+vi.mock("@/platform/dialog", () => ({ open: mocks.choosePath }));
 
 const { AddInterpreterDialog } = await import("../languages/AddInterpreterDialog");
 const { detectSdks, rememberSdk, useSdks } = await import("../languages/api");
@@ -526,6 +526,7 @@ describe("Add Python Interpreter", () => {
       multiple: false,
       title: "Select Python Interpreter",
       defaultPath: "/project",
+      keepLinks: true,
     });
     await waitFor(() => expect(screen.getByLabelText("Interpreter:")).toHaveTextContent(OUTSIDE.path));
     await waitFor(() => expect(screen.getByRole("button", { name: "OK" })).toBeEnabled());
@@ -554,6 +555,7 @@ describe("Add Python Interpreter", () => {
       multiple: false,
       title: "Select Python Environment Folder",
       defaultPath: "/project",
+      keepLinks: true,
     });
     expect(screen.getByRole("status", { name: "Checking interpreter" })).toBeInTheDocument();
     await act(async () => finish(ok({ ...VENV, path: executable })));
@@ -649,6 +651,7 @@ describe("Add Python Interpreter", () => {
         multiple: false,
         title: "Select Python Interpreter",
         defaultPath: "/project",
+        keepLinks: true,
       });
       expect(mocks.interpreter).toHaveBeenCalledWith("/project/notes.txt");
       expect(onAdded).not.toHaveBeenCalled();

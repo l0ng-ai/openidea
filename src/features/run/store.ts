@@ -1431,17 +1431,16 @@ async function startRunIn(
     if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
     if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
-    await Promise.all([...others.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
     session ??= others.find((item) => !item.backgroundCheck);
   }
-  const stopping = others.map((s) => s.id);
-  if (session && busy(session)) {
-    await stopSession(session.id);
-    stopping.push(session.id);
-  }
+  const stopping = session && busy(session) && !others.includes(session) ? [...others, session] : others;
+  await stopInstances(stopping, debugging);
   // The new process starts once the old one is gone (it may still hold a port or a lock). As in
   // IDEA there is no time limit: a first Stop waits for the shutdown, a second one kills it.
-  await waitForExit(stopping, null);
+  await waitForExit(
+    stopping.map((s) => s.id),
+    null,
+  );
   const now = useRun.getState();
   const launch = launchOf(config, options.chain);
   const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config, launch);
@@ -1932,6 +1931,9 @@ function finishSession(sessionId: string, code: number | null) {
     return;
   }
   rt.exiting = true;
+  // The debugger waits for the exit itself, not for the reports read below (`whenStopped`). Not
+  // `bump`, which redraws the console: its last output is flushed below.
+  patchSession(sessionId, {});
   // Output still on the channel lands before the exit is applied.
   setTimeout(() => {
     void (async () => {
@@ -2233,7 +2235,9 @@ export async function stopSession(sessionId: string): Promise<void> {
     void watchStopping(sessionId, runId);
   } catch (e) {
     const current = getSession(sessionId);
-    if (current && isLive(current) && current.runId === runId) patchSession(sessionId, { status: "running" });
+    // A watched stop was accepted before: only the attempt to kill the process failed.
+    if (current && isLive(current) && current.runId === runId && !watchedStops.has(runId))
+      patchSession(sessionId, { status: "running" });
     notifications().notify({
       group: "run",
       level: "error",
@@ -2254,6 +2258,21 @@ export function liveDebugSessions(configId: string, instance?: RunConfig) {
 }
 
 /**
+ * Asks each run to stop once, through the debugger attached to it if there is one: a second Stop
+ * ends it without waiting for the shutdown, and the next start would meet its port.
+ */
+async function stopInstances(runs: readonly RunSession[], debugging: ReturnType<typeof liveDebugSessions>) {
+  const asked = new Set(runs.filter((s) => getSession(s.id)?.status === "stopping").map((s) => s.runId));
+  const stops = debugging.map((d) => {
+    const stopProcess = d.processId == null || !asked.has(d.processId);
+    if (d.processId != null) asked.add(d.processId);
+    return d.stop({ stopProcess });
+  });
+  const rest = runs.filter((s) => isLive(getSession(s.id) ?? s) && getSession(s.id)?.status !== "stopping");
+  await Promise.all([...stops, ...rest.map((s) => stopSession(s.id))]);
+}
+
+/**
  * Before a configuration that doesn't allow parallel runs is debugged: as in IDEA, asks before
  * stopping its running and debugged instances, then waits for their processes to exit.
  * False when the user keeps them.
@@ -2265,7 +2284,7 @@ export async function stopRunningInstances(config: RunConfig): Promise<boolean> 
   if (!runs.length && !debugging.length) return true;
   if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, runs.length + debugging.length)))
     return false;
-  await Promise.all([...runs.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
+  await stopInstances(runs, debugging);
   await waitForExit(
     runs.map((s) => s.id),
     null,
@@ -2321,6 +2340,22 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
     const timer = timeoutMs === null ? undefined : setTimeout(done, timeoutMs);
     const unsubscribe = useRun.subscribe(() => {
       if (!live()) done();
+    });
+  });
+}
+
+/** Resolves once the run's process is not shutting down after a Stop: it exited, or could not be stopped. */
+export function whenStopped(runId: RunId): Promise<void> {
+  const stopping = () =>
+    useRun
+      .getState()
+      .sessions.some((s) => s.runId === runId && s.status === "stopping" && !runtimes.get(s.id)?.exiting);
+  if (!stopping()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = useRun.subscribe(() => {
+      if (stopping()) return;
+      unsubscribe();
+      resolve();
     });
   });
 }

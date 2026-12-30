@@ -22,8 +22,7 @@ Use a full image name such as `docker.io/library/python:3.12-alpine` if Podman c
 ### Requirements
 
 - A local Docker or Podman engine that can bind-mount the project folder. If you use a Podman machine, start it first.
-- The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
-  **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
+- The Dev Containers CLI (`devcontainer`). **Reopen in Container** offers to install the CLI and, if needed, a copy of Node.js for IDE tools. You can also put `devcontainer` on your `PATH`.
 - A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.
 - The project must be trusted: building the container runs the project's commands (`initializeCommand`, the
   Dockerfile build).

@@ -970,6 +970,25 @@ fn changed_files_classify_symbolic_links_in_the_revision_tree() {
 }
 
 #[test]
+fn diff_numstat_disambiguates_revisions_without_path_filters() {
+    let fx = Fixture::new();
+    fx.write("docs/index.md", "intro\n");
+    let base = fx.commit_all("base");
+    fx.git(&["branch", "docs"]);
+    fx.write("other.txt", "one\ntwo\n");
+    let head = fx.commit_all("change outside docs");
+    fx.write(&base, "untracked file named after the commit\n");
+
+    let repo = fx.repo();
+    // Both an empty filter and a list too long for the command line use the full diff.
+    for (from, paths) in [(base.as_str(), vec![]), ("docs", vec!["other.txt".to_owned(); 2000])] {
+        let stats = repo.diff_numstat(from, &head, &paths).unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].path.as_str(), stats[0].added), ("other.txt", 2));
+    }
+}
+
+#[test]
 fn diff_numstat_treats_selected_paths_literally() {
     let fx = Fixture::new();
     let path = "src/[id]/page.ts";

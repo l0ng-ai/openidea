@@ -2352,6 +2352,11 @@ export const commands = {
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
 	/**  Every Laravel / Symfony route source of the project, for the request-path index. */
 	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
+	/**
+	 *  macOS: shows an open panel on `window` that lists hidden files and answers with the chosen path
+	 *  itself, not the target of a symbolic link. `None` when the user cancels.
+	 */
+	pickLink: (options: PickLinkOptions) => typedError<string | null, IdeError>(__TAURI_INVOKE("pick_link", { options })),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
 	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
 	/**  An activation event from the UI: `kind` is `language`, `file` (project-relative path) or `view`. */
@@ -3423,6 +3428,8 @@ export const commands = {
 	 *  project in one group, only recent projects).
 	 */
 	setRecentProjectGroups: (groups: RecentProjectGroup[]) => typedError<RecentProjectGroup[], IdeError>(__TAURI_INVOKE("set_recent_project_groups", { groups })),
+	/**  The current global and project deployment settings on disk, for the dialog’s Apply check. */
+	settingsDeploymentLayers: () => typedError<[DeploymentSettings_Serialize, DeploymentSettings_Serialize], IdeError>(__TAURI_INVOKE("settings_deployment_layers")),
 	/**
 	 *  File › Manage IDE Settings › Export Settings…: the global settings plus the
 	 *  frontend's IDE-level `storage` (live / file templates, macros) to `path`.
@@ -11778,11 +11785,21 @@ export type DeploymentMapping = {
 	web?: string,
 };
 
+/**  Editing boundary of an effective list. Never loaded from or written to settings.toml. */
+export type DeploymentProject = {
+	serverCount: number,
+	groups: DeploymentGroup[],
+	defaultServer: string | null,
+};
+
 /**  Resolved root and project mappings of the Remote Host browser. */
 export type DeploymentRoot = {
 	root: string,
 	mappings: ResolvedMapping[],
 };
+
+/**  Which settings file owns a deployment default chosen in a project. */
+export type DeploymentScope = "global" | "project";
 
 /**  A deployment filesystem and how project folders map onto it. */
 export type DeploymentServer = {
@@ -11803,12 +11820,17 @@ export type DeploymentServer = {
 };
 
 /**  Build, Execution, Deployment › Deployment (and its Options page). */
-export type DeploymentSettings = {
+export type DeploymentSettings = DeploymentSettings_Serialize | DeploymentSettings_Deserialize;
+
+/**  Build, Execution, Deployment › Deployment (and its Options page). */
+export type DeploymentSettings_Deserialize = {
 	servers?: DeploymentServer[],
 	/**  Server groups: Upload to… on a group uploads to each of its servers. */
 	groups?: DeploymentGroup[],
 	/**  Server used by Upload / Download / Sync and automatic upload; empty = none. */
 	defaultServer?: string,
+	/**  Absent in older files: use only targets the old whole-list merge could reach. */
+	defaultScope?: DeploymentScope | null,
 	autoUpload?: AutoUpload,
 	/**  Stop uploads when the deployed content changed since the last transfer. */
 	warnOnOverwrite?: boolean,
@@ -11818,6 +11840,27 @@ export type DeploymentSettings = {
 	preserveTimestamps?: boolean,
 	/**  File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI). */
 	exclude?: string[],
+};
+
+/**  Build, Execution, Deployment › Deployment (and its Options page). */
+export type DeploymentSettings_Serialize = {
+	servers: DeploymentServer[],
+	project?: DeploymentProject | null,
+	/**  Server groups: Upload to… on a group uploads to each of its servers. */
+	groups: DeploymentGroup[],
+	/**  Server used by Upload / Download / Sync and automatic upload; empty = none. */
+	defaultServer: string,
+	/**  Absent in older files: use only targets the old whole-list merge could reach. */
+	defaultScope: DeploymentScope | null,
+	autoUpload: AutoUpload,
+	/**  Stop uploads when the deployed content changed since the last transfer. */
+	warnOnOverwrite: boolean,
+	/**  Delete remote files when their local file is deleted (automatic upload). */
+	deleteRemote: boolean,
+	/**  Keep local modification times on uploaded files. */
+	preserveTimestamps: boolean,
+	/**  File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI). */
+	exclude: string[],
 };
 
 export type DeploymentType = "sftp" | "ftp" | 
@@ -15793,6 +15836,8 @@ export type InlayHintsSettings = {
 	codeVisionNoUsages?: boolean,
 	/**  Code vision: where the usages go, above the declaration or at the end of its line. */
 	codeVisionUsagesPosition?: CodeVisionPosition,
+	/**  Code vision: where the inheritors count goes, above the declaration or at the end of its line. */
+	codeVisionInheritorsPosition?: CodeVisionPosition,
 	/**  Code vision: where the author goes, above the declaration or at the end of its line. */
 	codeVisionAuthorPosition?: CodeVisionPosition,
 };
@@ -18827,6 +18872,9 @@ export type NodeAt = {
 	ancestors: SyntaxNode[],
 };
 
+/**  Why the installer offers a download. An upgrade is optional when the current Node can run npm. */
+export type NodeDownload = { reason: "missing" } | { reason: "packageManager" } | { reason: "upgrade"; found: string; required: string };
+
 export type NodeSettings = {
 	/**  `node` executable; empty = the one on `PATH`. */
 	interpreter?: string,
@@ -19402,6 +19450,12 @@ export type PickItem = {
 	key: string,
 	label: string,
 	description: string | null,
+};
+
+export type PickLinkOptions = {
+	title: string | null,
+	defaultPath: string | null,
+	directory: boolean,
 };
 
 /**  Only the window owning a search picker may drive its session. */
@@ -23214,7 +23268,7 @@ export type Settings_Deserialize = {
 	ssh?: SshSettings,
 	remoteDevelopment?: RemoteDevelopmentSettings,
 	/**  Build, Execution, Deployment › Deployment. */
-	deployment?: DeploymentSettings,
+	deployment?: DeploymentSettings_Deserialize,
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets?: RunTarget[],
 	cmake?: CMakeSettings_Deserialize,
@@ -23309,7 +23363,7 @@ export type Settings_Serialize = {
 	ssh: SshSettings,
 	remoteDevelopment: RemoteDevelopmentSettings,
 	/**  Build, Execution, Deployment › Deployment. */
-	deployment: DeploymentSettings,
+	deployment: DeploymentSettings_Serialize,
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets: RunTarget[],
 	cmake: CMakeSettings_Serialize,
@@ -25224,6 +25278,8 @@ export type ToolDownloadSettings = {
 	 *  crates.io). Off by default.
 	 */
 	configuredRegistriesOnly?: boolean,
+	/**  Use the IDE's Node.js for its npm tools even when the system version is suitable. */
+	preferManagedNode?: boolean,
 	/**  The managed Vue Language Server release. Empty selects it from the project's Vue dependency. */
 	vueLanguageServerVersion?: string,
 	/**
@@ -25281,6 +25337,8 @@ export type ToolInfo = {
 	/**  How it gets installed, e.g. `npm`, `GitHub release`; `None` when not installable. */
 	installMethod: string | null,
 	canInstall: boolean,
+	/**  Ask before downloading the IDE's Node.js to install this package. */
+	nodeDownload?: NodeDownload | null,
 	/**  Why install is impossible right now (missing npm, no build for this platform, …). */
 	unavailableReason: string | null,
 	canUninstall: boolean,
