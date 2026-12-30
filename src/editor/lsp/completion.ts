@@ -508,7 +508,7 @@ export function applyLspCompletion(
   } else {
     const parens =
       reference === undefined && editorPrefs().completion.insertParentheses
-        ? callParens(item, state.doc.lineAt(start), start, end)
+        ? callParens(item, req.languageId, state.doc.lineAt(start), start, end)
         : null;
     insertedParens = parens;
     let insert = insertText + (parens ? "()" : "");
@@ -597,7 +597,7 @@ function applyAtCarets(
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
-      ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
+      ? callParens(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
     const text = insertText + (parens ? "()" : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
@@ -683,11 +683,13 @@ function detailParams(detail: string, named: boolean): string | null {
  */
 export function callParens(
   item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet" | "labelDetail" | "detail">,
+  language: string | undefined,
   line: { from: number; text: string },
   start: number,
   end: number,
 ): "inside" | "after" | null {
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
+  if (language === "latex") return null;
   if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
   const callable = CALLABLE.has(item.kind);
   const params = detailParams(item.detail ?? "", callable);
