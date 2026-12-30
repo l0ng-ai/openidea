@@ -17060,6 +17060,8 @@
   "Show All Databases and Schemas": "显示所有数据库和架构",
   "Show Single-Object Database Levels": "显示只有一个对象的数据库层级",
   "Show Empty Database Groups": "显示空的数据库分组",
+  "Resize input": "调整输入框高度",
+  "Drag to resize; double-click to reset": "拖动调整高度，双击恢复默认",
   "Virtual Objects": "虚拟对象",
   "Query Files": "查询文件",
   "virtual foreign keys": "虚拟外键",

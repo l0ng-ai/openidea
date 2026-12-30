@@ -10340,6 +10340,8 @@
   "Show All Databases and Schemas": "Show All Databases and Schemas",
   "Show Single-Object Database Levels": "Show Single-Object Database Levels",
   "Show Empty Database Groups": "Show Empty Database Groups",
+  "Resize input": "Resize input",
+  "Drag to resize; double-click to reset": "Drag to resize; double-click to reset",
   "Virtual Objects": "Virtual Objects",
   "Query Files": "Query Files",
   "virtual foreign keys": "virtual foreign keys",
