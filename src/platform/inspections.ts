@@ -282,6 +282,10 @@ export const JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION = "builtin:java-text
 export const JAVA_C_STYLE_ARRAY_DECLARATION_PRODUCER = "java-c-style-array-declaration";
 export const JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION = "builtin:java-c-style-array-declaration";
 
+/** Producer key of the unnecessary semicolon inspection's diagnostics. */
+export const JAVA_UNNECESSARY_SEMICOLON_PRODUCER = "java-unnecessary-semicolon";
+export const JAVA_UNNECESSARY_SEMICOLON_INSPECTION = "builtin:java-unnecessary-semicolon";
+
 /** Producer key of the Typo inspection's diagnostics. */
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
@@ -2026,6 +2030,19 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       "Reports array brackets written after a variable name or a method's parameter list, such as 'String args[]' or 'int sizes()[]'. Alt+Enter offers 'Replace with Java-style array declaration' to write them after the type: 'String[] args', 'int[] sizes()'. Variables declared together with different brackets, such as 'int a[], b;', are split into separate declarations. Record components and varargs parameters, where such brackets don't compile, and incomplete code are left alone. The check reads only the syntax tree.",
     defaultLevel: "warning",
     options: [{ key: "ignoreVariables", label: "Ignore C-style declarations in variables", default: false }],
+  },
+  {
+    id: JAVA_UNNECESSARY_SEMICOLON_INSPECTION,
+    suppressId: "UnnecessarySemicolon",
+    producer: JAVA_UNNECESSARY_SEMICOLON_PRODUCER,
+    name: "Unnecessary semicolon",
+    group: "Java",
+    description:
+      "Reports a semicolon that ends nothing: the second one in 'foo();;', one after the closing brace of a class, method or block, one after the last resource of 'try (...)', and one after the constants of an enum without other members. Alt+Enter offers 'Remove unnecessary semicolon'. An empty statement that is the body of an 'if', a loop or a label, a semicolon between imports, and incomplete code are left alone. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+    options: [
+      { key: "ignoreAfterEnumConstants", label: "Ignore unnecessary semicolons after enum constants", default: false },
+    ],
   },
   {
     id: HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,

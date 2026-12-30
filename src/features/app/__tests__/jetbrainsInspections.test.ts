@@ -611,6 +611,22 @@ it("carries the C-style array declaration inspection and its option over", () =>
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the unnecessary semicolon inspection and its option over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="UnnecessarySemicolon" enabled="true" level="WEAK WARNING" enabled_by_default="true">' +
+    '<option name="ignoreAfterEnumConstants" value="true" /></inspection_tool></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-unnecessary-semicolon": {
+      enabled: true,
+      severity: "weakWarning",
+      options: { ignoreAfterEnumConstants: true },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the unnecessary stop statement inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
