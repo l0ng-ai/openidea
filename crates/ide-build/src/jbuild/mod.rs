@@ -30,6 +30,7 @@ pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_head
 pub(crate) use javac::with_ide_options;
 pub use javac::{JavacPool, Reply, ServerKey};
 
+use classfile::Mapping;
 use ide_core::error::ErrorKind;
 use incremental::{ClassRecord, SetStamp, SetState, Written};
 pub use model::{CompilerConfig, ProjectModel, ReactorModel, ResourceRoot, SourceSet};
@@ -201,11 +202,6 @@ impl JavaBuildService {
             })
             .map(|(path, _)| path.clone())
             .collect();
-        // JPA metamodel processors derive one generated class from the whole source set: an
-        // embeddable or mapped superclass can change the access mode selected for another source.
-        // Compile the set together, but keep the previous records so unchanged outputs are not
-        // reported as new. The detector only accepts actual JPA annotations, not imports or prose.
-        let whole_compile = changed.iter().any(|path| incremental::is_jpa_mapping_source(path));
         let removed: BTreeSet<PathBuf> =
             previous.sources.keys().filter(|p| !source_stamps.contains_key(*p)).cloned().collect();
         let mut server: Option<Arc<javac::JavacServer>> = None;
@@ -343,7 +339,26 @@ impl JavaBuildService {
             unowned: previous.unowned.clone(),
             unowned_written: previous.unowned_written.clone(),
             tracked_outputs: previous.tracked_outputs.clone(),
+            mappings: previous.mappings || from_scratch,
             ..Default::default()
+        };
+        // A JPA metamodel generator names one source for the metamodel of an `@Embeddable` or
+        // `@MappedSuperclass`, but writes it by the entities that use the class. When it may
+        // change, every source compiles at once.
+        let has_metamodel =
+            |classes: &BTreeMap<String, ClassRecord>| classes.values().any(|r| r.mapping == Some(Mapping::Metamodel));
+        let mut metamodel = !from_scratch
+            && if previous.mappings {
+                has_metamodel(&state.classes)
+            } else {
+                state.generated_origins.iter().any(|(generated, origin)| is_metamodel_of(generated, origin))
+            };
+        let mut whole = metamodel && !state.mappings;
+        // What the classes were, to report only those that a compilation of every source changed.
+        let classes_before: HashMap<PathBuf, Written> = if from_scratch {
+            HashMap::new()
+        } else {
+            state.classes.values().filter_map(|r| Some((r.file.clone(), r.written.clone()?))).collect()
         };
         let mut api_changed = BTreeSet::new();
         let mut names_changed = upstream_names;
@@ -389,8 +404,10 @@ impl JavaBuildService {
             .map(|(n, _)| n.clone())
             .collect();
         let gone_empty = gone.is_empty();
-        for name in gone {
-            let record = state.classes.remove(&name).expect("listed");
+        let gone: BTreeMap<String, ClassRecord> =
+            gone.into_iter().filter_map(|name| state.classes.remove_entry(&name)).collect();
+        whole |= metamodel && incremental::changes_shared_metamodel(&state.classes, &gone, &BTreeMap::new());
+        for (name, record) in gone {
             let _ = std::fs::remove_file(&record.file);
             names_changed.extend(record.source_names(&name));
             api_changed.insert(name);
@@ -415,8 +432,6 @@ impl JavaBuildService {
             state.tracked_outputs.clear();
             state.classes.retain(|_, r| r.source.as_ref().is_some_and(|s| source_stamps.contains_key(s)));
             source_stamps.keys().cloned().collect()
-        } else if whole_compile {
-            source_stamps.keys().cloned().collect()
         } else {
             let affected =
                 incremental::with_subclasses(&state.classes, &upstream_changed.union(&api_changed).cloned().collect());
@@ -438,9 +453,20 @@ impl JavaBuildService {
         let total = source_stamps.len();
         let mut compiled: BTreeSet<PathBuf> = BTreeSet::new();
         let mut written_classes: Vec<PathBuf> = Vec::new();
+        let mut whole_started = false;
         loop {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
+            }
+            whole |= metamodel
+                && state.classes.values().any(|r| {
+                    r.mapping == Some(Mapping::Shared)
+                        && r.source.as_ref().is_some_and(|s| to_compile.contains(s) && !compiled.contains(s))
+                });
+            if whole && !whole_started {
+                whole_started = true;
+                compiled.clear();
+                to_compile = source_stamps.keys().cloned().collect();
             }
             let batch: BTreeSet<PathBuf> = to_compile
                 .iter()
@@ -645,6 +671,9 @@ impl JavaBuildService {
                 }
             }
             let round = incremental::diff(&replaced, &fresh);
+            metamodel |= !from_scratch && has_metamodel(&fresh);
+            whole |= metamodel
+                && (!state.mappings || incremental::changes_shared_metamodel(&state.classes, &replaced, &fresh));
             api_changed.extend(round.api.iter().cloned());
             state.classes.extend(fresh);
             // A source an earlier round compiled has the old value of a constant this one changed.
@@ -686,6 +715,7 @@ impl JavaBuildService {
         state.unowned.retain(|path| !class_files.contains(path) && !state.tracked_outputs.contains_key(path));
         state.unowned_written =
             state.unowned.iter().filter_map(|path| Some((path.clone(), Written::new(path)?))).collect();
+        state.mappings |= whole;
         state.success = true;
         if !compiled.is_empty() || !api_changed.is_empty() || !names_changed.is_empty() {
             let classes =
@@ -714,6 +744,18 @@ impl JavaBuildService {
         written_classes.sort();
         written_classes.dedup();
         written_classes.retain(|path| path.is_file());
+        if whole {
+            let unchanged: HashSet<&PathBuf> = state
+                .classes
+                .values()
+                .filter(|r| {
+                    let before = classes_before.get(&r.file);
+                    before.zip(r.written.as_ref()).is_some_and(|(before, now)| before.same_content(now))
+                })
+                .map(|r| &r.file)
+                .collect();
+            written_classes.retain(|path| !unchanged.contains(path));
+        }
         let took = started.elapsed();
         if took >= SLOW_SET {
             tracing::info!(
@@ -741,6 +783,12 @@ impl JavaBuildService {
             compiled_sources: compiled.into_iter().chain(removed).collect(),
         }))
     }
+}
+
+/// Whether `generated` is named as the JPA metamodel class of `origin`: `Order_` for `Order`.
+fn is_metamodel_of(generated: &Path, origin: &Path) -> bool {
+    let stem = |path: &Path| path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    stem(origin).is_some_and(|origin| stem(generated) == Some(format!("{origin}_")))
 }
 
 /// Inputs for compiling one source set incrementally with the resident `javac` server.

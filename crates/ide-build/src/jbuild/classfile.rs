@@ -19,6 +19,19 @@ pub struct ClassFile {
     /// copies into the classes that use them: a change can't be traced through references.
     /// Field name → fingerprint of its type, access and value.
     pub constants: BTreeMap<String, u64>,
+    pub mapping: Option<Mapping>,
+}
+
+/// How JPA maps a class, by its own annotations.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+pub enum Mapping {
+    /// `@Embeddable` or `@MappedSuperclass`: whether its fields or getters are mapped depends on
+    /// the entities that use it.
+    Shared,
+    /// `@Entity`, with a fingerprint of what decides that for the classes it uses.
+    Entity(u64),
+    /// `@StaticMetamodel`: a class a metamodel generator wrote.
+    Metamodel,
 }
 
 const ACC_PRIVATE: u16 = 0x0002;
@@ -173,6 +186,27 @@ struct Member {
     /// Fingerprint of the attributes that are part of the API.
     extra: u64,
     constant: Option<Vec<u8>>,
+    /// Whether it is a JPA identifier (`@Id`, `@EmbeddedId`).
+    id: bool,
+}
+
+/// The JPA annotations among those of a `Runtime*Annotations` attribute, by name
+/// (`Entity`, `metamodel/StaticMetamodel`), with a fingerprint of their values.
+fn persistence_annotations<'a>(body: &[u8], pool: &'a Pool) -> Vec<(&'a str, u64)> {
+    let mut b = Bytes { data: body, pos: 0 };
+    let mut out = Vec::new();
+    for _ in 0..b.u2().unwrap_or(0) {
+        let at = b.pos;
+        let mut h = Fnv::new();
+        if annotation(&mut b, pool, &mut BTreeSet::new(), &mut h).is_none() {
+            break;
+        }
+        let name = (Bytes { data: body, pos: at }).u2().and_then(|i| pool.utf8(i)).and_then(|ty| {
+            ["Ljavax/persistence/", "Ljakarta/persistence/"].iter().find_map(|p| ty.strip_prefix(p))?.strip_suffix(';')
+        });
+        out.extend(name.map(|name| (name, h.0)));
+    }
+    out
 }
 
 fn attributes(r: &mut Bytes, pool: &Pool, mut on: impl FnMut(&str, &[u8])) -> Option<()> {
@@ -196,6 +230,7 @@ fn members(r: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>) -> Option<Ve
         descriptor_refs(&descriptor, refs);
         let mut extra = Fnv::new();
         let mut constant = None;
+        let mut id = false;
         attributes(r, pool, |attr, body| {
             let mut b = Bytes { data: body, pos: 0 };
             match attr {
@@ -227,10 +262,13 @@ fn members(r: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>) -> Option<Ve
                     extra.str("D");
                     element_value(&mut b, pool, refs, &mut extra);
                 }
+                "RuntimeVisibleAnnotations" => {
+                    id |= persistence_annotations(body, pool).iter().any(|(n, _)| matches!(*n, "Id" | "EmbeddedId"));
+                }
                 _ => {}
             }
         })?;
-        out.push(Member { access, name, descriptor, extra: extra.0, constant });
+        out.push(Member { access, name, descriptor, extra: extra.0, constant, id });
     }
     Some(out)
 }
@@ -424,6 +462,7 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
         api.str(i);
     }
     let mut class_attrs: Vec<(String, u64)> = Vec::new();
+    let mut persistence = Vec::new();
     attributes(&mut r, &pool, |attr, body| {
         let mut b = Bytes { data: body, pos: 0 };
         let mut h = Fnv::new();
@@ -482,6 +521,7 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
             "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
                 // Annotation types are dependencies; their values aren't API.
                 annotation_types(body, &pool, &mut refs);
+                persistence.extend(persistence_annotations(body, &pool));
                 return;
             }
             _ => return,
@@ -523,9 +563,21 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
         api.u16(access);
         api.bytes(&extra.to_be_bytes());
     }
+    let has = |names: &[&str]| persistence.iter().any(|(n, _)| names.contains(n));
+    let mapping = if has(&["Embeddable", "MappedSuperclass"]) {
+        Some(Mapping::Shared)
+    } else if has(&["Entity"]) {
+        let mut access = Fnv::new();
+        access.str(super_name.as_deref().unwrap_or(""));
+        access.bytes(&[fields.iter().any(|f| f.id).into(), methods.iter().any(|m| m.id).into()]);
+        persistence.iter().filter(|(n, _)| *n == "Access").for_each(|(_, h)| access.bytes(&h.to_be_bytes()));
+        Some(Mapping::Entity(access.0))
+    } else {
+        has(&["metamodel/StaticMetamodel"]).then_some(Mapping::Metamodel)
+    };
     refs.remove(&name);
     refs.retain(|r| !r.starts_with("java/"));
-    Some(ClassFile { name, super_name, interfaces, refs, api: api.0, constants })
+    Some(ClassFile { name, super_name, interfaces, refs, api: api.0, constants, mapping })
 }
 
 /// Adds the types of the annotations in a `Runtime*Annotations` attribute.

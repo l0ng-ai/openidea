@@ -29,6 +29,10 @@ impl Written {
         Some(Written { stamp: file_stamp(path)?, content: fingerprint_of(content) })
     }
 
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.content == other.content
+    }
+
     /// Whether `path` still has the content written. Another build may have written the same
     /// again: the new stamp is kept then, and `restamped` set.
     pub fn is_current(&mut self, path: &Path, restamped: &mut bool) -> bool {
@@ -70,6 +74,8 @@ pub(super) struct ClassRecord {
     /// `file` as javac wrote it. `None` in records of older versions.
     #[serde(default)]
     pub written: Option<Written>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<classfile::Mapping>,
 }
 
 impl ClassRecord {
@@ -88,6 +94,7 @@ impl ClassRecord {
             api: class.api,
             constants: class.constants,
             written: None,
+            mapping: class.mapping,
         };
         (class.name, record)
     }
@@ -228,6 +235,9 @@ pub(super) struct SetState {
     /// the class path while compiling `classes`. `None` when that isn't all it depends on there.
     #[serde(default)]
     pub lookups: Option<BTreeMap<String, String>>,
+    /// Whether `classes` have their [`classfile::Mapping`]s: records of older versions don't.
+    #[serde(default)]
+    pub mappings: bool,
     pub success: bool,
 }
 
@@ -309,87 +319,6 @@ pub(super) fn load_state(path: &Path) -> Option<SetState> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Whether a Java source directly declares a JPA mapping annotation.
-///
-/// A source set containing these annotations must be compiled as one unit: JPA metamodel
-/// processors can change an embeddable's generated members when a different source changes.
-/// Tokenising enough of Java here avoids treating imports, comments, strings, or arbitrary text
-/// mentioning `Entity` as an annotation. Simple names count only when imported from JPA.
-pub(super) fn is_jpa_mapping_source(path: &Path) -> bool {
-    const NAMES: [&str; 6] = ["Entity", "Embeddable", "MappedSuperclass", "Id", "Embedded", "EmbeddedId"];
-    let Ok(bytes) = std::fs::read(path) else { return false };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut imported = BTreeSet::new();
-    let mut wildcard_import = false;
-    for line in text.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("import ") else { continue };
-        let rest = rest.strip_suffix(';').unwrap_or(rest);
-        let Some(name) = rest.strip_prefix("javax.persistence.").or_else(|| rest.strip_prefix("jakarta.persistence."))
-        else {
-            continue;
-        };
-        if rest == "*" {
-            wildcard_import = true;
-        } else if NAMES.contains(&name) {
-            imported.insert(name.to_owned());
-        }
-    }
-
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-            }
-            b'"' | b'\'' => {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-            b'@' => {
-                i += 1;
-                while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-                    i += 1;
-                }
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' || bytes[i] == b'.')
-                {
-                    i += 1;
-                }
-                let name = &text[start..i];
-                let simple = name.rsplit('.').next().unwrap_or(name);
-                let qualified = name.starts_with("javax.persistence.") || name.starts_with("jakarta.persistence.");
-                if NAMES.contains(&simple) && (qualified || wildcard_import || imported.contains(simple)) {
-                    return true;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    false
-}
-
 /// `seeds` and the classes of `classes` that extend or implement one of them, transitively:
 /// a class that inherits a changed member changes for the classes that use it.
 pub(super) fn with_subclasses(classes: &BTreeMap<String, ClassRecord>, seeds: &BTreeSet<String>) -> BTreeSet<String> {
@@ -408,6 +337,37 @@ pub(super) fn with_subclasses(classes: &BTreeMap<String, ClassRecord>, seeds: &B
             return out;
         }
     }
+}
+
+/// The JPA classes whose mapping depends on the entities that use them.
+fn shared_mappings<'a>(records: impl IntoIterator<Item = (&'a String, &'a ClassRecord)>) -> BTreeSet<&'a String> {
+    records.into_iter().filter(|(_, r)| r.mapping == Some(classfile::Mapping::Shared)).map(|(name, _)| name).collect()
+}
+
+/// Whether replacing the classes `old` by `new` can change the metamodel of a class outside both:
+/// an `@Embeddable` or `@MappedSuperclass` was compiled, whose metamodel follows entities the
+/// compilation may not have had, or an entity now makes those it uses map other members.
+/// `classes` has the set's other classes.
+pub(super) fn changes_shared_metamodel(
+    classes: &BTreeMap<String, ClassRecord>,
+    old: &BTreeMap<String, ClassRecord>,
+    new: &BTreeMap<String, ClassRecord>,
+) -> bool {
+    use classfile::Mapping::{Entity, Shared};
+    if old.values().chain(new.values()).any(|r| r.mapping == Some(Shared)) {
+        return true;
+    }
+    let entity = |r: &&ClassRecord| matches!(r.mapping, Some(Entity(_)));
+    if !old.values().chain(new.values()).any(|r| entity(&r)) {
+        return false;
+    }
+    let shared = shared_mappings(classes);
+    let uses = |r: Option<&ClassRecord>| -> Option<(Option<classfile::Mapping>, Vec<String>)> {
+        let r = r.filter(entity)?;
+        let used: Vec<String> = r.refs.iter().filter(|x| shared.contains(x)).cloned().collect();
+        (!used.is_empty()).then_some((r.mapping, used))
+    };
+    old.keys().chain(new.keys()).any(|name| uses(old.get(name)) != uses(new.get(name)))
 }
 
 /// The sources of the classes that refer to one of `affected`.
