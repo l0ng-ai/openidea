@@ -88,6 +88,7 @@ import type { ContextKeys } from "@/platform/context";
 import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem, pickItems } from "@/workbench/inputDialogs";
 import { loadQueryFiles } from "./queryFiles";
+import { canListKind } from "./viewOptions";
 import { databaseRequest, projectRequest } from "./requests";
 import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 
@@ -579,10 +580,15 @@ const KIND_LABELS: Record<ObjectKind, string> = {
   database: "Database Objects",
 };
 
-/** The kinds of objects the tree lists. The menu stays open while they are picked. */
-function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
+/**
+ * The kinds of objects the tree lists: those the data sources can have, and the hidden ones, so
+ * that each can be shown again. The menu stays open while they are picked.
+ */
+function filterMenu(sources: readonly DataSource[], hidden: readonly ObjectKind[]): MenuItem[] {
+  const listed = (kind: ObjectKind) =>
+    !sources.length || hidden.includes(kind) || sources.some((s) => canListKind(s.driver ?? "sqlite", kind));
   return [
-    ...OBJECT_KINDS.map((kind): MenuItem => {
+    ...OBJECT_KINDS.filter(listed).map((kind): MenuItem => {
       const checked = !hidden.includes(kind);
       return {
         label: KIND_LABELS[kind],
@@ -599,12 +605,13 @@ function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
 /** IDEA's View Options of the Database view: the menu of the toolbar's eye button. */
 export function useViewOptionsMenu(): MenuItem[] {
   const hidden = useDatabase((s) => s.hiddenKinds);
+  const sources = useDatabase((s) => s.sources);
   // Only Oracle says which tables it made itself.
-  const oracle = useDatabase((s) => s.sources.some((source) => source.driver === "oracle"));
+  const oracle = sources.some((source) => source.driver === "oracle");
   const option = (id: DbViewOption, label?: string): MenuItem => ({ kind: "action", action: `db.${id}`, label });
   return [
     // The check mark says that something is filtered out.
-    { label: "Filter", icon: "filter", checked: hidden.length > 0 || undefined, submenu: filterMenu(hidden) },
+    { label: "Filter", icon: "filter", checked: hidden.length > 0 || undefined, submenu: filterMenu(sources, hidden) },
     { kind: "separator" },
     { kind: "header", label: "View in Groups" },
     option("groupNamespaces", "Databases and Schemas"),
