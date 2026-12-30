@@ -1178,6 +1178,11 @@ async fn web_ls_angular() {
         "ts-app",
         &[
             ("package.json", r#"{"type":"module","dependencies":{"@angular/core":"^20.0.0"}}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"target":"ES2022","experimentalDecorators":true,
+                    "module":"ESNext","moduleResolution":"Bundler","strict":true}}"#,
+            ),
             ("node_modules/@angular/core/package.json", r#"{"name":"@angular/core","types":"index.d.ts"}"#),
             ("node_modules/@angular/core/index.d.ts", "export declare function Component(options: any): any;\n"),
             ("src/user.component.ts", "import { Component } from '@angular/core';\n@Component({ templateUrl: './user.component.html' })\nexport class UserComponent { username = 'Ada'; }\n"),
