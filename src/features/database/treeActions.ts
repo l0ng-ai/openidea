@@ -807,7 +807,7 @@ export function registerDatabaseTreeActions(): () => void {
     tree({
       id: "db.importData",
       title: "Import Data from File…",
-      icon: "import",
+      icon: "general-import",
       keywords: ["csv", "tsv", "load data"],
       run: ({ arg }) => {
         const n = nodeFrom(arg);

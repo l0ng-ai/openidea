@@ -135,8 +135,10 @@ describe("project view context menu", () => {
     expect(labels(contextMenuItems([node("/p/a.txt")]))).not.toContain(label);
     setContext("editorPath", "/p/b.txt");
     try {
-      const items = labels(contextMenuItems([node("/p/a.txt")]));
+      const menu = contextMenuItems([node("/p/a.txt")]);
+      const items = labels(menu);
       expect(items.indexOf(label)).toBe(items.indexOf("Compare With…") + 1);
+      expect(resolveMenuItems(menu).find((item) => item.label === label)!.icon).toBeUndefined();
       expect(labels(contextMenuItems([node("/p/b.txt")]))).not.toContain(label);
       expect(labels(contextMenuItems([node("/p/left", true)]))).not.toContain(label);
       expect(labels(contextMenuItems([node("/p/a.txt"), node("/p/c.txt")]))).not.toContain(label);
@@ -408,6 +410,26 @@ describe("project view context menu", () => {
     ]);
     expect(sub(items, "Open In")).toEqual([revealLabel(), "Associated Application", "Terminal"]);
     expect(sub(items, "Git")?.slice(0, 4)).toEqual(["Commit File…", "Add", "-", "Annotate with Git Blame"]);
+  });
+
+  it("keeps the Project view and Open In icons specific to each action", () => {
+    const icons = (items: MenuItem[]) =>
+      resolveMenuItems(items).flatMap((item) => (item.icon ? [[item.label, item.icon]] : []));
+    const file = node("/p/a.ts");
+    const items = contextMenuItems([file]);
+    expect(icons(items)).toEqual([
+      ["Cut", "cut"],
+      ["Copy", "copy"],
+      ["Paste", "paste"],
+      ["Reformat Code", "reformat-code"],
+      ["Run 'a'", "run"],
+      ["Open in Right Split", "split"],
+      ["Reload from Disk", "refresh"],
+      ["Compare With…", "diff"],
+    ]);
+    const openIn = (items: MenuItem[]) => resolveMenuItems(items).find((item) => item.label === "Open In")!.submenu!;
+    expect(icons(openIn(items))).toEqual([["Terminal", "terminal"]]);
+    expect(icons(openIn(contextMenuItems([{ ...file, readOnly: true }])))).toEqual([]);
   });
 
   it("offers both ignore destinations for files, directories and multi-selection, separately from IDE exclusion", () => {

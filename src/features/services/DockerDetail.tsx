@@ -91,7 +91,7 @@ function LogView({ conn, container, running }: { conn: string; container: Docker
         toggles={[{ id: "timestamps", label: "Timestamps" }]}
         actions={
           <IconButton
-            icon="external-link"
+            icon="edit-source"
             size="small"
             title="Open Log in Editor"
             onClick={() => openContainerLogInEditor(conn, container)}

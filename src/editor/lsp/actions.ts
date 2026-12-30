@@ -505,6 +505,7 @@ export function registerLspActions(): () => void {
       "Code",
       (v) => (acceptImportHint(v) ? undefined : showIntentions(v)),
       {
+        icon: "bulb-grey",
         keywords: ["intention", "quick fix", "lightbulb"],
       },
     ),
@@ -513,7 +514,10 @@ export function registerLspActions(): () => void {
     }),
     // Also in a diff or a preview (Find in Files), as are the formatters and fixes below.
     alsoInDiff(
-      editorAction("code.reformat", "Reformat Code", "Code", reformat, { keywords: ["format", "prettier"] }),
+      editorAction("code.reformat", "Reformat Code", "Code", reformat, {
+        icon: "reformat-code",
+        keywords: ["format", "prettier"],
+      }),
       formatInDiff(reformat),
       () => true,
     ),

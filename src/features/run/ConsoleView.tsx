@@ -1068,7 +1068,7 @@ export function ConsoleView({
       },
       { label: "Select All", shortcut: formatBinding(hostBinding("Meta+A")), run: selectAll },
       { label: "Copy All", run: () => void writeClipboardText(model.text()).catch(() => undefined) },
-      { label: "Compare with Clipboard", icon: "diff", run: () => void compareWithClipboard(selection) },
+      { label: "Compare with Clipboard", icon: "diff-with-clipboard", run: () => void compareWithClipboard(selection) },
       {
         label: "Find…",
         icon: "search",

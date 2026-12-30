@@ -138,7 +138,6 @@ function projectFileMenu(project: Pick<RecentProject, "path">): MenuItem[] {
     items.push({
       id: "reveal",
       label: showInFileManagerLabel(),
-      icon: "external-link",
       run: () => void revealInFileManager(project.path, null).catch(() => undefined),
     });
   }

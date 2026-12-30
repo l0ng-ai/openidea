@@ -86,7 +86,7 @@ export function registerShellActions(): () => void {
       id: "file.openProject",
       title: "Open…",
       category: "File",
-      icon: "folder-open",
+      icon: "open",
       keywords: ["folder", "project"],
       run: openProjectDialog,
     },
