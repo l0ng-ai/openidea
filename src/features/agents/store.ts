@@ -1604,7 +1604,7 @@ export async function readEntriesPage(
   before: number | null,
   from: number | null,
 ): Promise<EntriesPage> {
-  if (typeof commands.agentEntriesMobile === "function" && typeof DecompressionStream !== "undefined") {
+  if (hostSupports("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
     try {
       return await readPage(task, subagent, before, from);
     } catch (error) {

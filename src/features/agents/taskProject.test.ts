@@ -68,7 +68,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       return conversationOf(this.agentEntries);
     },
     get agentEntriesMobile() {
-      return backend.page ?? undefined;
+      return backend.page ?? (async () => missing("agent_entries_mobile"));
     },
     agentEntries: backend.entries,
     agentRespond: backend.respond,
@@ -85,6 +85,10 @@ vi.mock("@/workbench/contributions", async (original) => ({
   toolWindowService: () => ({ show: backend.show }),
 }));
 
+const missing = (command: string) => ({
+  status: "error" as const,
+  error: { kind: "protocol", message: `command ${command} is not available remotely`, data: null },
+});
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 function deferred() {
   let resolve!: (value: unknown) => void;
