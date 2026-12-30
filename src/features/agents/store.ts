@@ -83,7 +83,7 @@ import { highestImageNumber, prependImagePrompt, retainedImages } from "./compos
 import { withQuote } from "./conversation";
 import { asksInCard } from "./permission";
 import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
-import { loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
+import { forgetAnswered, loadReview, receiveReview, resetReview, warnLeftOut } from "./review/store";
 import { receiveOrganization, startOrganizationSync, stopOrganizationSync } from "./organizationSync";
 import { EMPTY_ORGANIZE, loadOrganize, pruneOrganize, saveOrganize } from "./organize";
 import {
@@ -1367,6 +1367,7 @@ function onEvent(e: AgentEvent) {
           isWaitingForNetwork(prev) !== isWaitingForNetwork(e.task))
       )
         notifyTabTitlesChanged();
+      if (prev && !isBusy(prev.status) && isBusy(e.task.status)) forgetAnswered();
       if (e.task.status !== "needsInput" && askedInPopup.delete(e.task.id))
         notifications().expire?.(attentionKey(e.task.id));
       if (e.task.unread && !prev?.unread) markUnread(e.task.id);
