@@ -427,6 +427,7 @@ export function Tree<T>(props: TreeProps<T>) {
     top: number;
     height: number;
     maxWidth: number;
+    clipLeft: number;
     /** Where the row's trailing action stays while the row is in place, in viewport coordinates. */
     action: { left: number; right: number; top: number; bottom: number } | null;
   } | null>(null);
@@ -1025,11 +1026,12 @@ export function Tree<T>(props: TreeProps<T>) {
     const visibleRight = box.right - (tree.hasAttribute("data-scrollbar-shown") ? 8 : 2);
     const actionEl = props.rowActionSelector ? el.querySelector<HTMLElement>(props.rowActionSelector) : null;
     const actionRect = actionEl?.getBoundingClientRect();
+    const actionLeft = actionRect ? Math.max(box.left, actionRect.left) : null;
     // The action keeps its place at the pane's right edge: hovering that band shows the action
     // instead of breaking the row out, so the action never jumps with the row.
     const overAction =
-      !!actionRect &&
-      e.clientX >= actionRect.left &&
+      actionLeft !== null &&
+      e.clientX >= actionLeft &&
       e.clientX <= visibleRight &&
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
@@ -1041,7 +1043,10 @@ export function Tree<T>(props: TreeProps<T>) {
     const paddingRight = parseFloat(getComputedStyle(el).paddingRight) || 0;
     if (rect.right - paddingRight <= visibleRight + 0.5) return;
     const paddingLeft = parseFloat(getComputedStyle(tree).paddingLeft) || 0;
-    const left = Math.max(0, rect.left, box.left + paddingLeft);
+    // Keep the popout anchored to the row's scrolled viewport position and clip only the
+    // portion already scrolled past the tree's left edge.
+    const left = Math.max(rect.left, box.left + paddingLeft - tree.scrollLeft);
+    const clipLeft = Math.max(0, box.left - left);
     const view = el.ownerDocument.defaultView ?? window;
     flushSync(() =>
       setPopout({
@@ -1050,7 +1055,9 @@ export function Tree<T>(props: TreeProps<T>) {
         top: rect.top,
         height: rect.height,
         maxWidth: Math.max(0, view.innerWidth - left - 8),
-        action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
+        clipLeft,
+        action:
+          actionLeft !== null ? { left: actionLeft, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
       }),
     );
   };
@@ -1329,6 +1336,8 @@ export function Tree<T>(props: TreeProps<T>) {
                   left: activePopout.left,
                   height: activePopout.height,
                   maxWidth: activePopout.maxWidth,
+                  clipPath:
+                    activePopout.clipLeft > 0 ? `inset(-16px -16px -16px ${activePopout.clipLeft}px)` : undefined,
                 }
               : style;
             return (
