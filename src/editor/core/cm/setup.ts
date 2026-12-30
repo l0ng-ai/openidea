@@ -80,6 +80,7 @@ import { lineNumberMarkersOnly, relativeLineNumbers } from "./relativeLineNumber
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
 import { zeroWidthJoiners } from "./joiners";
+import { longLineGuard } from "./longLineGuard";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -114,6 +115,9 @@ export interface EffectiveIndent {
   indentSize?: number;
 }
 
+/** Max characters inspected per line during indent detection (avoids copying multi-MB lines). */
+const DETECT_INDENT_LINE_PREFIX = 256;
+
 /** Indentation found in a file's text (Detect and use existing file indents for editing). */
 export function detectIndent(text: string): { insertSpaces: boolean; size?: number } | null {
   let tabs = 0;
@@ -121,16 +125,29 @@ export function detectIndent(text: string): { insertSpaces: boolean; size?: numb
   const deltas = new Map<number, number>();
   let prev = 0;
   let n = 0;
-  for (const line of text.split("\n", 4000)) {
-    if (!line.trim()) continue;
+  let start = 0;
+  for (let scanned = 0; scanned < 4000 && start <= text.length; scanned++) {
+    const nl = text.indexOf("\n", start);
+    const end = nl === -1 ? text.length : nl;
+    const lineLen = end - start;
+    const sample = text.slice(start, start + Math.min(lineLen, DETECT_INDENT_LINE_PREFIX));
+    start = nl === -1 ? text.length + 1 : nl + 1;
+    if (lineLen <= DETECT_INDENT_LINE_PREFIX && !sample.trim()) continue;
+    let i = 0;
+    let hasTab = false;
+    while (i < sample.length) {
+      const ch = sample.charCodeAt(i);
+      if (ch === 9) hasTab = true;
+      else if (ch !== 32) break;
+      i++;
+    }
     n++;
-    const m = /^[ \t]*/.exec(line)![0];
-    if (m.startsWith("\t")) tabs++;
-    else if (m.length >= 2) spaces++;
-    if (!m.includes("\t")) {
-      const d = m.length - prev;
+    if (i > 0 && sample.charCodeAt(0) === 9) tabs++;
+    else if (i >= 2) spaces++;
+    if (!hasTab) {
+      const d = i - prev;
       if (d >= 2 && d <= 8) deltas.set(d, (deltas.get(d) ?? 0) + 1);
-      prev = m.length;
+      prev = i;
     }
   }
   if (n < 2 || (tabs === 0 && spaces === 0)) return null;
@@ -448,6 +465,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     Prec.lowest(changeLane),
     compartments.folding.of(foldingFor(o.settings)),
     highlightActiveLineGutter(),
+    longLineGuard,
     highlightSpecialChars(),
     zeroWidthJoiners,
     history({ joinToEvent: joinBraceReformat }),

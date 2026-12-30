@@ -123,6 +123,7 @@ import {
 } from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
 import { indentationBased, languageInfo } from "./languages";
+import { LONG_LINE_LIMIT } from "./longLineGuard";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -175,7 +176,8 @@ const wrapIndent = ViewPlugin.fromClass(
       for (const { from, to } of view.visibleRanges) {
         for (let pos = from; pos <= to;) {
           const line = view.state.doc.lineAt(pos);
-          const style = hangingIndentStyle(line.text, tab);
+          const prefix = line.length > LONG_LINE_LIMIT ? view.state.sliceDoc(line.from, line.from + 256) : line.text;
+          const style = hangingIndentStyle(prefix, tab);
           if (style) b.add(line.from, line.from, wrapIndentDeco(style));
           pos = line.to + 1;
         }
@@ -215,8 +217,10 @@ const tabMark = Decoration.mark({ class: "cm-highlightTab" });
 export function whitespaceMarks(o: { leading: boolean; inner: boolean; trailing: boolean }): Extension {
   const decorator = new MatchDecorator({
     regexp: /[ \t]/g,
+    maxLength: LONG_LINE_LIMIT,
     decorate: (add, from, to, match, view) => {
       const line = view.state.doc.lineAt(from);
+      if (line.length > LONG_LINE_LIMIT) return;
       const col = from - line.from;
       const lead = line.text.length - line.text.trimStart().length;
       const trail = line.text.trimEnd().length;
