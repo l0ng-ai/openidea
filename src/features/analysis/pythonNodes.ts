@@ -24,3 +24,9 @@ export function nodesNamed(tree: Tree, name: string): readonly SyntaxNode[] {
   }
   return index.get(name) ?? EMPTY;
 }
+
+/** The nodes of `name` when `tree` has already been indexed, or undefined when it has not. */
+export function indexedNodes(tree: Tree, name: string): readonly SyntaxNode[] | undefined {
+  const index = indexes.get(tree);
+  return index ? (index.get(name) ?? EMPTY) : undefined;
+}
