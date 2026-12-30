@@ -44,6 +44,11 @@ export function activate(): () => void {
   const disposers = [
     activateForLanguages("analysis.python", ["python"], () => import("./pythonInspections")),
     activateForLanguages("analysis.markup", ["html", "xml", "yaml", "properties"], () => import("./markupInspections")),
+    activateForLanguages(
+      "analysis.styles",
+      ["css", "scss", "sass", "less", "html", "vue", "svelte"],
+      () => import("./styleInspections"),
+    ),
     installInspectionProfileSync(),
     installInspectionReports(),
     provideRulePrompt(promptInput),
