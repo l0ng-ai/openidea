@@ -145,6 +145,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ConvertToWindowsLineSeparators: "file.lineSeparators.crLf",
   ConvertToUnixLineSeparators: "file.lineSeparators.lf",
   ConvertToMacLineSeparators: "file.lineSeparators.cr",
+  AssociateWithFileType: "file.associateFileType",
   ShowSettings: "file.settings",
   CopySettingsPath: "settings.copyPath",
   CopyPaths: "editor.copyPathReference",

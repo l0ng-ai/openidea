@@ -1,13 +1,15 @@
 /**
  * File Types at runtime: Override File Type / Revert File Type Override in the
  * Project view and editor tab menus (`files.fileTypeOverrides`, project scope,
- * as IDEA keeps them per project) and file icons for the user's patterns.
+ * as IDEA keeps them per project), Associate with File Type… for file names no
+ * type recognizes, and file icons for the user's patterns.
  */
 import { executeAction, registerActions } from "@/platform/actions";
 import { customFileTypes, onCustomFileTypesChange, withCustomFileTypes } from "@/platform/customFileTypes";
 import { movedPath, onFilesMoved } from "@/platform/fileOps";
 import { call, commands, isTauri, type FileMove, type LanguageInfo_Serialize as LanguageInfo } from "@/platform/ipc";
 import {
+  fileTypeDetector,
   overrideKey,
   sampleFileName,
   userFileType,
@@ -18,10 +20,19 @@ import {
 import { tx } from "@/platform/i18n";
 import { languageListChanged, onLanguageListChanged } from "@/platform/languageList";
 import { isAbsolutePath } from "@/platform/paths";
-import { loadSettings, useProject } from "@/platform/project";
-import { fileIconName, setFileIconOverride, type IconName, type MenuItem } from "@/ui";
-import { notifications, registerMenuGroup, registerOverlay } from "@/workbench/contributions";
+import { basename, loadSettings, useProject } from "@/platform/project";
+import { isVirtualUri } from "@/platform/virtualDocs";
+import { fileIconName, lazyWhen, setFileIconOverride, type IconName, type MenuItem } from "@/ui";
+import {
+  firstMatchedFileEditorCandidate,
+  maybeEditorService,
+  notifications,
+  opensExternally,
+  registerMenuGroup,
+  registerOverlay,
+} from "@/workbench/contributions";
 import { LanguagePopupHost, openLanguagePopup } from "@/workbench/LanguagePopup";
+import { useAssociateFileType } from "./associateFileTypeStore";
 
 let languages: LanguageInfo[] | null = null;
 let loading: Promise<LanguageInfo[]> | null = null;
@@ -101,6 +112,23 @@ function followMoves(moves: readonly FileMove[]) {
   });
 }
 
+/** A file in the text editor whose name no file type recognizes; its content or an override may still give it one. */
+function hasUnknownName(path: string | null | undefined): path is string {
+  if (!path || isVirtualUri(path) || !languages?.length) return false;
+  if (opensExternally(path) || firstMatchedFileEditorCandidate(path)) return false;
+  const fileTypes = useProject.getState().settings?.files?.fileTypes;
+  return !fileTypeDetector(languages, { fileTypes }, null)(path);
+}
+
+function associatePath(arg: unknown): string | null | undefined {
+  return (arg as { path?: string } | undefined)?.path ?? maybeEditorService()?.activePath();
+}
+
+const AssociateFileTypeDialog = lazyWhen(
+  () => useAssociateFileType((s) => s.request !== null),
+  () => import("./pages/AssociateFileTypeDialog").then((m) => m.AssociateFileTypeDialog),
+);
+
 function overrideMenu(path: string): MenuItem[] {
   const langs = languages ?? [];
   if (!langs.length) return [];
@@ -125,6 +153,13 @@ function overrideMenu(path: string): MenuItem[] {
       action: "file.revertFileTypeOverride",
       arg: { path },
       label: "Revert File Type Override",
+    });
+  if (hasUnknownName(path))
+    items.push({
+      kind: "action",
+      action: "file.associateFileType",
+      arg: { path },
+      label: "Associate with File Type…",
     });
   return items;
 }
@@ -180,8 +215,27 @@ export function activateFileTypes(): () => void {
           if (path) return writeOverride(path, null);
         },
       },
+      {
+        id: "file.associateFileType",
+        title: "Associate with File Type…",
+        category: "File",
+        keywords: ["extension", "file name pattern", "language"],
+        enabled: ({ arg }) => hasUnknownName(associatePath(arg)),
+        run: ({ arg }) => {
+          const path = associatePath(arg);
+          if (!hasUnknownName(path)) return;
+          const override = currentOverride(path);
+          const request = {
+            name: basename(path),
+            language: languages!.find((l) => l.id === override)?.id ?? null,
+            languages: languages!,
+          };
+          useAssociateFileType.setState({ request });
+        },
+      },
     ]),
     registerOverlay({ id: "workbench.languagePopup", component: LanguagePopupHost }),
+    registerOverlay({ id: "settings.associateFileType", component: AssociateFileTypeDialog }),
     registerMenuGroup({
       id: "settings.fileType",
       menus: ["projectView", "editorTab"],
