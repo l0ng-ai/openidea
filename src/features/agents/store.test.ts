@@ -6,7 +6,9 @@ import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import {
   connect,
   disconnect,
+  markVisible,
   openHome,
+  runQuietly,
   setTaskMcpOverrides,
   setTaskMemoryOverrides,
   setTaskSkillOverrides,
@@ -392,4 +394,45 @@ it("handles removal, disconnect, and reconnect snapshots around pending override
   disconnect();
   await Promise.all([fail(d3!, q1, "gone"), q2]);
   expect([backend.setOverride.mock.calls.length, taskOf("two")]).toEqual([1, undefined]);
+});
+
+async function withViewed(tasks: AgentTask[], ids: readonly string[], run: () => void) {
+  backend.tasks = tasks;
+  await connect();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const hides = ids.map(markVisible);
+  try {
+    run();
+  } finally {
+    for (const hide of hides) hide();
+    focus.mockRestore();
+  }
+}
+
+it("marks a viewed task read on the host when attention arrives", () =>
+  withViewed([task("one", { status: "running" })], ["one"], () => {
+    backend.channel!.onmessage({ type: "task", task: task("one", { status: "ready", unread: true }) });
+    backend.channel!.onmessage({ type: "attention", task: "one", eventId: "one:finished:1", reason: "finished" });
+    expect(useAgents.getState().unread.has("one")).toBe(false);
+    expect(backend.markRead).toHaveBeenCalledExactlyOnceWith("one");
+  }));
+
+it("does not clear host unread on a task snapshot without attention", () =>
+  withViewed([task("one", { status: "ready" })], ["one"], () => {
+    backend.channel!.onmessage({ type: "task", task: task("one", { status: "ready", unread: true }) });
+    expect(backend.markRead).not.toHaveBeenCalled();
+  }));
+
+it("skips host mark-read for quiet, archived, or unknown tasks on attention", () => {
+  const ids = ["quiet", "archived", "missing"];
+  return withViewed([task("quiet", { status: "running" }), task("archived", { status: "archived" })], ids, () => {
+    const stopQuiet = runQuietly("quiet");
+    try {
+      for (const id of ids)
+        backend.channel!.onmessage({ type: "attention", task: id, eventId: `${id}:finished:1`, reason: "finished" });
+      expect(backend.markRead).not.toHaveBeenCalled();
+    } finally {
+      stopQuiet();
+    }
+  });
 });
