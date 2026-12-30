@@ -38,6 +38,7 @@ import { pythonComprehensionIntentions } from "./comprehension";
 import { pythonForToComprehensionIntentions } from "./forToComprehension";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonImportStyleIntentions } from "./relativeImport";
+import { pythonImportFormIntentions } from "./importForm";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
 import { pythonMethodToPropertyIntentions } from "./methodToProperty";
@@ -120,6 +121,7 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
         pythonImportStyleIntentions(view, signal),
+        pythonImportFormIntentions(view, signal),
         pythonTemplateStringIntentions(view, signal),
       ])
     ).flat(),

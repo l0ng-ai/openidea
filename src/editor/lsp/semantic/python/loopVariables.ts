@@ -17,7 +17,7 @@ const same = (a: SyntaxNode, b: SyntaxNode) => a.from === b.from && a.to === b.t
 const within = (node: SyntaxNode, outer: SyntaxNode) => node.from >= outer.from && node.to <= outer.to;
 
 /** The scope that evaluates `node`: a function, class, lambda, comprehension or the module. */
-function scopeAround(node: SyntaxNode): SyntaxNode {
+export function scopeAround(node: SyntaxNode): SyntaxNode {
   for (let child = node, up = node.parent; up; child = up, up = up.parent) {
     if (up.name === "Script") return up;
     if (up.name === "ClassDefinition" && child.name === "Body") return up;
@@ -50,7 +50,7 @@ export function comprehensionTargets(state: EditorState, comprehension: SyntaxNo
 }
 
 /** `foo` in `f(foo=1)`, `case P(foo=1)`, `import foo.bar` and `from foo import bar`: not a variable. */
-function isLabel(node: SyntaxNode): boolean {
+export function isLabel(node: SyntaxNode): boolean {
   const parent = node.parent!.name;
   if (parent === "ArgList") return node.nextSibling?.name === "AssignOp";
   if (parent === "KeywordPattern") return !node.prevSibling;
