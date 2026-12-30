@@ -11275,6 +11275,7 @@
   "Search types": "搜索类型",
   "Search values": "搜索值",
   "Search with Google": "使用 Google 搜索",
+  "Show as JSON": "以 JSON 格式显示",
   "Search with Regex": "使用正则表达式搜索",
   "Search {paths}": "搜索 {paths}",
   "Searched once": "搜索了 1 次",
