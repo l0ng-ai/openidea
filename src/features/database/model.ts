@@ -737,3 +737,19 @@ export function schemaTreeRows(
   }
   return out;
 }
+
+const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sortedLists = new WeakMap<object, unknown>();
+
+/**
+ * `list` by name, ignoring case, with `t2` before `t10`. The tree asks on every render and a
+ * schema can have thousands of tables, so each list is sorted once.
+ */
+export function inNaturalOrder<T extends { name: string }>(list: readonly T[]): readonly T[] {
+  let sorted = sortedLists.get(list) as readonly T[] | undefined;
+  if (!sorted) {
+    sorted = [...list].sort((a, b) => naturalOrder.compare(a.name, b.name));
+    sortedLists.set(list, sorted);
+  }
+  return sorted;
+}

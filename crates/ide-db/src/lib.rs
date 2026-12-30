@@ -2094,6 +2094,202 @@ impl DbManager {
                 ddl.map(|d| format!("{};\n", d.trim_end().trim_end_matches(';'))).ok_or_else(missing)
             }
             DbDriver::SqlServer => {
+                // A table has no OBJECT_DEFINITION: build its CREATE TABLE from the catalog.
+                if let Some(object_id) = pool
+                    .rows(&sql::sqlserver_table_object(schema, name), 1)
+                    .await?
+                    .into_iter()
+                    .next()
+                    .and_then(|row| row.into_iter().next().flatten())
+                {
+                    let oid = object_id.parse::<i64>().map_err(|e| IdeError::invalid(e.to_string()))?;
+                    let (columns_query, keys_query, foreign_keys_query, checks_query, indexes_query) = (
+                        sql::sqlserver_ddl_columns(oid),
+                        sql::sqlserver_ddl_keys(oid),
+                        sql::sqlserver_ddl_foreign_keys(oid),
+                        sql::sqlserver_ddl_checks(oid),
+                        sql::sqlserver_ddl_indexes(oid),
+                    );
+                    let (column_rows, key_rows, foreign_key_rows, check_rows, index_rows) = futures::join!(
+                        pool.rows(&columns_query, MAX_META_ROWS),
+                        pool.rows(&keys_query, MAX_META_ROWS),
+                        pool.rows(&foreign_keys_query, MAX_META_ROWS),
+                        pool.rows(&checks_query, MAX_META_ROWS),
+                        pool.rows(&indexes_query, MAX_META_ROWS),
+                    );
+                    let columns = column_rows?
+                        .into_iter()
+                        .filter_map(|row| {
+                            let mut it = row.into_iter();
+                            let mut next = || it.next().flatten();
+                            let name = next()?;
+                            let data_type = next()?;
+                            let not_null = !flag(&next());
+                            let is_identity = flag(&next());
+                            let seed = next();
+                            let increment = next();
+                            let computed = next().filter(|value| !value.is_empty());
+                            let default = next().filter(|value| !value.is_empty());
+                            let identity = is_identity
+                                .then(|| (seed.unwrap_or_else(|| "1".into()), increment.unwrap_or_else(|| "1".into())));
+                            Some(sql::SqlServerDdlColumn { name, data_type, not_null, identity, computed, default })
+                        })
+                        .collect::<Vec<_>>();
+                    let mut constraints: Vec<(String, String)> = Vec::new();
+                    // One row per key column; gather them by constraint.
+                    let mut keys: Vec<(String, String, Vec<String>)> = Vec::new();
+                    for row in key_rows? {
+                        let mut it = row.into_iter();
+                        let mut next = || it.next().flatten();
+                        let (Some(key_name), Some(kind), Some(column)) = (next(), next(), next()) else { continue };
+                        match keys.iter_mut().find(|(existing, ..)| existing == &key_name) {
+                            Some(entry) => entry.2.push(column),
+                            None => keys.push((key_name, kind, vec![column])),
+                        }
+                    }
+                    for (key_name, kind, key_columns) in keys {
+                        let list =
+                            key_columns.iter().map(|c| sql::quote_ident(driver, c)).collect::<Vec<_>>().join(", ");
+                        constraints.push((key_name, format!("{kind} ({list})")));
+                    }
+                    // One row per foreign key column.
+                    struct ForeignKeyDdl {
+                        name: String,
+                        columns: Vec<String>,
+                        referenced_schema: String,
+                        referenced_table: String,
+                        referenced_columns: Vec<String>,
+                        on_delete: String,
+                        on_update: String,
+                    }
+                    let mut foreign_keys: Vec<ForeignKeyDdl> = Vec::new();
+                    for row in foreign_key_rows? {
+                        let mut it = row.into_iter();
+                        let mut next = || it.next().flatten();
+                        let (
+                            Some(fk_name),
+                            Some(column),
+                            Some(referenced_schema),
+                            Some(referenced_table),
+                            Some(referenced_column),
+                            on_delete,
+                            on_update,
+                        ) = (next(), next(), next(), next(), next(), next(), next())
+                        else {
+                            continue;
+                        };
+                        match foreign_keys.iter_mut().find(|fk| fk.name == fk_name) {
+                            Some(fk) => {
+                                fk.columns.push(column);
+                                fk.referenced_columns.push(referenced_column);
+                            }
+                            None => foreign_keys.push(ForeignKeyDdl {
+                                name: fk_name,
+                                columns: vec![column],
+                                referenced_schema,
+                                referenced_table,
+                                referenced_columns: vec![referenced_column],
+                                on_delete: on_delete.unwrap_or_default(),
+                                on_update: on_update.unwrap_or_default(),
+                            }),
+                        }
+                    }
+                    let referential_action = |clause: &str, description: &str| match description {
+                        "CASCADE" => Some(format!(" ON {clause} CASCADE")),
+                        "SET_NULL" => Some(format!(" ON {clause} SET NULL")),
+                        "SET_DEFAULT" => Some(format!(" ON {clause} SET DEFAULT")),
+                        _ => None,
+                    };
+                    for fk in foreign_keys {
+                        let columns =
+                            fk.columns.iter().map(|c| sql::quote_ident(driver, c)).collect::<Vec<_>>().join(", ");
+                        let referenced = fk
+                            .referenced_columns
+                            .iter()
+                            .map(|c| sql::quote_ident(driver, c))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let target = sql::qualified(driver, &fk.referenced_schema, &fk.referenced_table);
+                        let mut definition = format!("FOREIGN KEY ({columns}) REFERENCES {target} ({referenced})");
+                        if let Some(action) = referential_action("DELETE", &fk.on_delete) {
+                            definition.push_str(&action);
+                        }
+                        if let Some(action) = referential_action("UPDATE", &fk.on_update) {
+                            definition.push_str(&action);
+                        }
+                        constraints.push((fk.name, definition));
+                    }
+                    for row in check_rows? {
+                        let mut it = row.into_iter();
+                        let mut next = || it.next().flatten();
+                        if let (Some(check_name), Some(definition)) = (next(), next()) {
+                            constraints.push((check_name, format!("CHECK {definition}")));
+                        }
+                    }
+                    // One row per index column, the included ones last.
+                    struct IndexDdl {
+                        name: String,
+                        unique: bool,
+                        kind: String,
+                        filter: Option<String>,
+                        key_columns: Vec<String>,
+                        include_columns: Vec<String>,
+                    }
+                    let mut index_ddls: Vec<IndexDdl> = Vec::new();
+                    for row in index_rows? {
+                        let mut it = row.into_iter();
+                        let mut next = || it.next().flatten();
+                        let (Some(index_name), unique, Some(kind), filter, Some(column), included, descending) =
+                            (next(), next(), next(), next(), next(), next(), next())
+                        else {
+                            continue;
+                        };
+                        let position = match index_ddls.iter().position(|index| index.name == index_name) {
+                            Some(position) => position,
+                            None => {
+                                index_ddls.push(IndexDdl {
+                                    name: index_name,
+                                    unique: flag(&unique),
+                                    kind,
+                                    filter: filter.filter(|value| !value.is_empty()),
+                                    key_columns: Vec::new(),
+                                    include_columns: Vec::new(),
+                                });
+                                index_ddls.len() - 1
+                            }
+                        };
+                        let index = &mut index_ddls[position];
+                        let quoted = sql::quote_ident(driver, &column);
+                        if flag(&included) {
+                            index.include_columns.push(quoted);
+                        } else if flag(&descending) {
+                            index.key_columns.push(format!("{quoted} DESC"));
+                        } else {
+                            index.key_columns.push(quoted);
+                        }
+                    }
+                    let target = sql::qualified(driver, schema, name);
+                    let indexes = index_ddls
+                        .into_iter()
+                        .map(|index| {
+                            let unique = if index.unique { "UNIQUE " } else { "" };
+                            let kind = if index.kind == "CLUSTERED" { "CLUSTERED " } else { "NONCLUSTERED " };
+                            let mut statement = format!(
+                                "CREATE {unique}{kind}INDEX {} ON {target} ({})",
+                                sql::quote_ident(driver, &index.name),
+                                index.key_columns.join(", "),
+                            );
+                            if !index.include_columns.is_empty() {
+                                statement.push_str(&format!(" INCLUDE ({})", index.include_columns.join(", ")));
+                            }
+                            if let Some(filter) = &index.filter {
+                                statement.push_str(&format!(" WHERE {filter}"));
+                            }
+                            statement
+                        })
+                        .collect::<Vec<_>>();
+                    return Ok(sql::sqlserver_table_ddl(schema, name, &columns, &constraints, &indexes));
+                }
                 let obj = format!("{}.{}", schema, name).replace('\'', "''");
                 let ddl = cells(pool.rows(&format!("SELECT OBJECT_DEFINITION(OBJECT_ID('{}'))", obj), 1).await?, 0)
                     .into_iter()

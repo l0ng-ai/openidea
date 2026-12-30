@@ -109,7 +109,14 @@ A project that has a JetBrains `.idea/dataSources.xml` offers its data sources w
 
 ## Browse the database
 
-The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. Turn on **Separate Procedures and Functions** in the tool window's options menu to split `routines`; **Show Table Comments** shows a table's comment in grey after its name.
+The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them.
+
+**View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
+
+- **Schema Objects by Prefix**: groups the objects of a folder whose names start with the same text up to the first `_`, `-` or `$`. `account_roles` and `account_users` are listed as `roles` and `users` under `account_`. The tooltip, search, SQL and tabs keep the full name.
+- **Separate Procedures and Functions**: splits `routines`.
+- **Use Natural Order When Sorting**: sorts the objects of a schema by name, ignoring case and with `t2` before `t10`. Turn it off to keep the order the database returns. Columns always keep the table's order.
+- **Table Comments** and **Table Sizes**: show the comments of tables and columns, and the size of tables in PostgreSQL and MySQL, in grey after the name.
 
 Select several data sources with `Shift` or `⌘`/`Ctrl` to refresh, deactivate or remove them together; the context menu shows the number of affected sources.
 
