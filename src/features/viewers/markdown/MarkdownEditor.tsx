@@ -26,7 +26,8 @@ import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, useActions } from "@/platform/actions";
+import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import {
   markdownCommandSettings,
   useMarkdownPreviewFontSize,
@@ -36,7 +37,17 @@ import {
 } from "@/platform/languageSettings";
 import { previewBlockCommands } from "@/platform/markdownCommands";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
+import {
+  MARKDOWN_CODE_BLOCK_SLOT,
+  markdownCodeBlockArg,
+  markdownCodeBlockWhenContext,
+  maybeEditorService,
+  notifications,
+  registerFontZoomSurface,
+  useMenuSlotItems,
+  usePaneShown,
+  type MenuSlotItem,
+} from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
 import { editorsFor, setShownLine } from "@/editor/api";
 import { POINTER_DRAG_SLOP } from "@/editor/core/cm/prefs";
@@ -67,6 +78,7 @@ import {
   usePreviewHighlights,
 } from "./highlight";
 import { followMarkdownSource } from "./splitScroll";
+import { resolveCodeBlockRange } from "./codeBlockRange";
 import {
   forwardDraftFocus,
   installMarkdownSourceScroll,
@@ -524,6 +536,115 @@ function syncCodeRun(pre: HTMLElement, source: string, language: string | null, 
   parent.append(button);
 }
 
+interface CodeBlockPluginHost {
+  filePath: string;
+  readOnly: boolean;
+  getDoc: () => Text;
+}
+
+function syncCodeBlockPluginActions(
+  root: HTMLElement,
+  slotItems: readonly MenuSlotItem[] | undefined,
+  actions: ReadonlyMap<string, { icon?: string }>,
+  hostRef: { current: CodeBlockPluginHost },
+) {
+  const { readOnly } = hostRef.current;
+  const fences = root.querySelectorAll<HTMLElement>("pre > code");
+  fences.forEach((code) => {
+    const pre = code.parentElement;
+    if (!pre || !isRenderedFence(pre)) return;
+    const parent = pre.parentElement;
+    if (!parent) return;
+    const existing = parent.querySelector<HTMLElement>(`:scope > .${styles.codePluginActions}`);
+    if (!slotItems?.length) {
+      existing?.remove();
+      return;
+    }
+
+    const rawLanguage =
+      [...code.classList].find((name) => name.startsWith("language-"))?.slice("language-".length) ?? "";
+    const language = rawLanguage.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    const whenCtx = {
+      ...getContext(),
+      ...markdownCodeBlockWhenContext({ language, readOnly, viewMode: "preview" }),
+    };
+    const matching = slotItems.filter((item) => evaluateWhen(item.when ?? undefined, whenCtx));
+    if (!matching.length) {
+      existing?.remove();
+      return;
+    }
+
+    const signature = matching
+      .map(
+        (item) =>
+          `${item.action}\u0000${item.label}\u0000${actions.get(item.action)?.icon ?? item.icon ?? "plugin"}\u0000${item.arg ?? ""}`,
+      )
+      .join("\u0001");
+    if (existing?.dataset.mdCodeActionsSig === signature) return;
+    existing?.remove();
+
+    const container = document.createElement("div");
+    container.className = styles.codePluginActions!;
+    container.setAttribute("data-md-code-actions", "");
+    container.dataset.mdCodeActionsSig = signature;
+    for (const item of matching) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = styles.codePluginBtn!;
+      button.title = item.label;
+      button.setAttribute("aria-label", item.label);
+      button.setAttribute("data-md-code-action", item.action);
+      button.replaceChildren(iconNode(actions.get(item.action)?.icon ?? item.icon ?? "plugin", 14));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const currentHost = hostRef.current;
+        const currentSource = (code.textContent ?? "").replace(/\n+$/, "");
+        const wrapper = parent.closest<HTMLElement>("[data-preview-blocks] > [data-line]");
+        const range =
+          wrapper && wrapper.dataset.line !== undefined && wrapper.dataset.endLine !== undefined
+            ? { line: Number(wrapper.dataset.line), endLine: Number(wrapper.dataset.endLine) }
+            : null;
+        let occurrence = 0;
+        const scope = wrapper ?? root;
+        for (const otherCode of scope.querySelectorAll<HTMLElement>("pre > code")) {
+          if (otherCode === code) break;
+          const otherPre = otherCode.parentElement;
+          if (!otherPre || !isRenderedFence(otherPre)) continue;
+          const otherLang =
+            ([...otherCode.classList].find((name) => name.startsWith("language-"))?.slice("language-".length) ?? "")
+              .trim()
+              .split(/\s+/)[0]
+              ?.toLowerCase() ?? "";
+          const otherText = (otherCode.textContent ?? "").replace(/\n+$/, "");
+          if (otherLang === language && otherText === currentSource) occurrence++;
+        }
+        const resolved = resolveCodeBlockRange(currentHost.getDoc(), {
+          range,
+          language,
+          text: currentSource,
+          occurrence,
+        });
+        const arg =
+          item.arg ??
+          markdownCodeBlockArg({
+            path: currentHost.filePath,
+            language,
+            info: resolved?.info ?? rawLanguage,
+            text: currentSource,
+            startLine: resolved?.startLine ?? null,
+            endLine: resolved?.endLine ?? null,
+            contentRange: resolved?.contentRange ?? null,
+            readOnly: currentHost.readOnly,
+            viewMode: "preview",
+          });
+        void executeAction(item.action, arg);
+      });
+      container.append(button);
+    }
+    parent.append(container);
+  });
+}
+
 function normalizeRootPath(p: string): string {
   const norm = p.replace(/\\/g, "/").replace(/\/+$/, "");
   return norm || "/";
@@ -740,6 +861,12 @@ function MarkdownPreview({
   const setPreviewHighlight = usePreviewHighlights();
   const project = useProject((s) => s.project);
   const runCommands = useProject((s) => !!s.project?.trusted && markdownCommandSettings(s.settings).runCommands);
+  const codeBlockSlotItems = useMenuSlotItems((s) => s.slots[MARKDOWN_CODE_BLOCK_SLOT]);
+  const actions = useActions((s) => s.actions);
+  const contextKeys = useContextKeys();
+  const readOnly = draftView
+    ? false
+    : ((editorsFor(path).find((ed) => ed.tabId === tabId) ?? editorsFor(path)[0])?.ctx.readOnly ?? false);
   const allowedRoots = useMemo(() => {
     if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
     const roots = [project.root];
@@ -1009,6 +1136,25 @@ function MarkdownPreview({
     const root = ref.current;
     if (root) syncBalancedTableColumns(root);
   }, [fontSize, fontZoom]);
+
+  const codeBlockHostRef = useRef<CodeBlockPluginHost>({
+    filePath,
+    readOnly,
+    getDoc: () => sourceViewOf(path, tabId, draftView)?.state.doc ?? renderedSource,
+  });
+  useLayoutEffect(() => {
+    codeBlockHostRef.current = {
+      filePath,
+      readOnly,
+      getDoc: () => sourceViewOf(path, tabId, draftView)?.state.doc ?? renderedSource,
+    };
+  }, [filePath, readOnly, path, tabId, draftView, renderedSource]);
+
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    syncCodeBlockPluginActions(root, codeBlockSlotItems, actions, codeBlockHostRef);
+  }, [codeBlockSlotItems, actions, contextKeys, readOnly, markup]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits

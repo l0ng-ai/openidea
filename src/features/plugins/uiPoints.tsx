@@ -164,7 +164,8 @@ interface MenuDecl {
     | "maven.context"
     | "maven.toolbar"
     | "gradle.context"
-    | "gradle.toolbar";
+    | "gradle.toolbar"
+    | "markdown.codeBlock";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
@@ -566,10 +567,11 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "mainToolbar" ||
     decl.menu === "runConsole.toolbar" ||
     decl.menu === "maven.toolbar" ||
-    decl.menu === "gradle.toolbar"
+    decl.menu === "gradle.toolbar" ||
+    decl.menu === "markdown.codeBlock"
   ) {
     const action = pluginActionId(pluginId, decl.command);
-    const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
       action,
       label,

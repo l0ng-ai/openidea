@@ -41,6 +41,7 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { patchSingleCodeBlock, resolveCodeBlockRange } from "../codeBlockRange";
 import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
@@ -345,12 +346,18 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     trailingNewlineRef.current = latest.length === 0 || latest.endsWith("\n");
     const next = parseWithLayout(latest);
     blockLinesRef.current = next.lines;
+    const prevScrollTop = scrollRef.current?.scrollTop;
     suppressEmitRef.current = true;
     try {
-      editor.commands.setContent(next.doc, { emitUpdate: false });
+      if (!patchSingleCodeBlock(editor, next.doc)) {
+        editor.commands.setContent(next.doc, { emitUpdate: false });
+      }
       loadedRef.current = loadedSource(editor, next.layout);
       syncTableCols();
-      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
+      if (scrollRef.current) {
+        syncBalancedTableColumns(scrollRef.current);
+        if (prevScrollTop !== undefined) scrollRef.current.scrollTop = prevScrollTop;
+      }
     } finally {
       suppressEmitRef.current = false;
     }
@@ -564,7 +571,48 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     };
   }, [path, stepZoom]);
 
-  const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
+  const resolveBlockRange = useCallback(
+    (pos: number | undefined, language: string, text: string) => {
+      const doc = findBackingEditor()?.view.state.doc ?? liveText;
+      if (!doc) return null;
+      let range: { line: number; endLine: number } | null = null;
+      let occurrence = 0;
+      if (editor && typeof pos === "number" && pos >= 0 && pos <= editor.state.doc.content.size) {
+        const resolved = editor.state.doc.resolve(pos);
+        const topIndex = resolved.index(0);
+        const blockRange = blockLinesRef.current[topIndex];
+        if (blockRange) range = { line: blockRange.line, endLine: blockRange.endLine };
+        const topNode = editor.state.doc.child(topIndex);
+        let topStart = 0;
+        for (let i = 0; i < topIndex; i++) topStart += editor.state.doc.child(i).nodeSize;
+        const normalizedLang = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+        const normalizedText = text.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+        if (topNode.type.name !== "codeBlock") {
+          topNode.descendants((child, relPos) => {
+            const absPos = topStart + 1 + relPos;
+            if (absPos >= pos) return false;
+            if (child.type.name === "codeBlock") {
+              const childLang =
+                (typeof child.attrs.language === "string" ? child.attrs.language : "")
+                  .trim()
+                  .split(/\s+/)[0]
+                  ?.toLowerCase() ?? "";
+              const childText = child.textContent.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+              if (childLang === normalizedLang && childText === normalizedText) occurrence++;
+            }
+            return true;
+          });
+        }
+      }
+      return resolveCodeBlockRange(doc, { range, language, text, occurrence });
+    },
+    [editor, findBackingEditor, liveText],
+  );
+
+  const hostContext = useMemo(
+    () => ({ filePath, readOnly, resolveCodeBlockRange: resolveBlockRange }),
+    [filePath, readOnly, resolveBlockRange],
+  );
   const surfaceStyle = {
     "--markdown-preview-font-size": `${fontSize}px`,
     "--markdown-font-zoom": `${fontZoom}px`,

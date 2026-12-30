@@ -181,7 +181,9 @@ const RENDERED_DOC_MENU: &str = "renderedDoc.context";
 /// The Maven and Gradle tool windows' context menus and toolbars: the command gets the selected
 /// nodes and their projects (API 1.26).
 const BUILD_TOOL_MENUS: [&str; 4] = ["maven.context", "maven.toolbar", "gradle.context", "gradle.toolbar"];
-const MENU_IDS: [&str; 29] = [
+/// Action buttons on fenced code blocks rendered in Markdown Live Preview and Preview Only (API 1.28).
+const MARKDOWN_CODE_BLOCK_MENU: &str = "markdown.codeBlock";
+const MENU_IDS: [&str; 30] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -211,6 +213,7 @@ const MENU_IDS: [&str; 29] = [
     BUILD_TOOL_MENUS[1],
     BUILD_TOOL_MENUS[2],
     BUILD_TOOL_MENUS[3],
+    MARKDOWN_CODE_BLOCK_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -380,6 +383,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == CUSTOM_EDITOR_TOOLBAR_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {CUSTOM_EDITOR_TOOLBAR_MENU}"), 21)?;
+    }
+    if d.menu == MARKDOWN_CODE_BLOCK_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {MARKDOWN_CODE_BLOCK_MENU}"), 28)?;
     }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
@@ -2782,6 +2788,31 @@ command='picker'"#;
         assert!(menu(&pkg("^1.19"), decl()).is_ok());
         let grouped = toml::from_str("menu='openIn'\ncommand='show'\nsubmenu='BPMN'").unwrap();
         assert!(menu(&pkg("^1.19"), grouped).unwrap_err().contains("only for context menus"));
+    }
+
+    #[test]
+    fn markdown_code_block_menu_requires_api_1_28_and_takes_no_submenu_or_view() {
+        let pkg = |api: &str| {
+            let manifest = ide_extension::Manifest::parse(&format!(
+                "id='mermaid'\nname='Mermaid'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='edit'\ntitle='Edit diagram'"
+            ))
+            .unwrap();
+            Package::new(manifest, std::path::PathBuf::from("/unused"))
+        };
+        let decl = || {
+            toml::from_str(
+                "menu='markdown.codeBlock'\ncommand='edit'\nwhen=\"markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly\"",
+            )
+            .unwrap()
+        };
+        assert!(menu(&pkg("^1.27"), decl()).unwrap_err().contains("1.28"));
+        assert!(menu(&pkg("^1.28"), decl()).is_ok());
+        let grouped = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nsubmenu='Diagrams'").unwrap();
+        assert!(menu(&pkg("^1.28"), grouped).unwrap_err().contains("only for context menus"));
+        let with_view = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nview='preview'").unwrap();
+        assert!(menu(&pkg("^1.28"), with_view).is_err());
+        let undeclared = toml::from_str("menu='markdown.codeBlock'\ncommand='missing'").unwrap();
+        assert!(menu(&pkg("^1.28"), undeclared).is_err());
     }
 
     #[test]

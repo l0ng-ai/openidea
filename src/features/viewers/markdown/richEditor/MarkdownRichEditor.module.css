@@ -378,6 +378,12 @@
   background: var(--bg-input);
 }
 
+.codeHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .nodeActionBtn {
   display: inline-flex;
   align-items: center;

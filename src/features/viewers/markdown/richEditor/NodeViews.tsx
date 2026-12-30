@@ -10,14 +10,23 @@ import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/re
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import "@/editor/lsp/markdownMath.css";
+import { executeAction, useActions } from "@/platform/actions";
+import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { useProject } from "@/platform/project";
+import {
+  MARKDOWN_CODE_BLOCK_SLOT,
+  markdownCodeBlockArg,
+  markdownCodeBlockWhenContext,
+  useMenuSlotItems,
+} from "@/workbench/contributions";
 import { Icon } from "@/ui";
 import { svgDataUrlSize } from "@/ui/svgSize";
 import { isMdxPath } from "../../fileKinds";
 import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
+import type { ResolvedCodeBlockRange } from "../codeBlockRange";
 import { renderMermaidSvg } from "../mermaid";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
 import { remoteImageUrl, resolveLink } from "../render";
@@ -27,6 +36,7 @@ import styles from "./MarkdownRichEditor.module.css";
 export interface RichEditorHostContextValue {
   filePath: string;
   readOnly: boolean;
+  resolveCodeBlockRange?: (pos: number | undefined, language: string, text: string) => ResolvedCodeBlockRange | null;
 }
 
 export const RichEditorHostContext = createContext<RichEditorHostContextValue>({
@@ -50,13 +60,25 @@ function allowedRootsFor(filePath: string): string[] {
 // Fenced Code Block (with language input + Mermaid / Math live preview)
 // ---------------------------------------------------------------------------
 
-export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
+export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
+  const { filePath, readOnly, resolveCodeBlockRange } = useContext(RichEditorHostContext);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const langLower = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   const isMermaid = langLower === "mermaid";
   const isMath = langLower === "math";
   const bodyText = node.textContent;
   const editable = editor.isEditable;
+  const blockReadOnly = readOnly || !editable;
+  const slotItems = useMenuSlotItems((s) => s.slots[MARKDOWN_CODE_BLOCK_SLOT]);
+  const actions = useActions((s) => s.actions);
+  useContextKeys();
+
+  const contributedActions = (slotItems ?? []).filter((item) =>
+    evaluateWhen(item.when ?? undefined, {
+      ...getContext(),
+      ...markdownCodeBlockWhenContext({ language: langLower, readOnly: blockReadOnly, viewMode: "live" }),
+    }),
+  );
 
   const [editingSource, setEditingSource] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
@@ -119,11 +141,45 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           spellCheck={false}
           onChange={(e) => updateAttributes({ language: e.target.value || null })}
         />
-        {(isMermaid || isMath) && (
-          <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
-            <Icon name="edit" size={12} />
-            <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
-          </button>
+        {(contributedActions.length > 0 || isMermaid || isMath) && (
+          <div className={styles.codeHeaderActions}>
+            {contributedActions.map((item) => (
+              <button
+                key={item.action}
+                type="button"
+                className={styles.nodeActionBtn}
+                title={item.label}
+                data-md-code-action={item.action}
+                onClick={() => {
+                  const pos = typeof getPos === "function" ? getPos() : undefined;
+                  const resolved = resolveCodeBlockRange?.(pos, language, bodyText) ?? null;
+                  const arg =
+                    item.arg ??
+                    markdownCodeBlockArg({
+                      path: filePath,
+                      language: langLower,
+                      info: resolved?.info ?? language,
+                      text: bodyText,
+                      startLine: resolved?.startLine ?? null,
+                      endLine: resolved?.endLine ?? null,
+                      contentRange: resolved?.contentRange ?? null,
+                      readOnly: blockReadOnly,
+                      viewMode: "live",
+                    });
+                  void executeAction(item.action, arg);
+                }}
+              >
+                <Icon name={actions.get(item.action)?.icon ?? item.icon ?? "plugin"} size={12} />
+                <span>{item.label}</span>
+              </button>
+            ))}
+            {(isMermaid || isMath) && (
+              <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
+                <Icon name="edit" size={12} />
+                <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
