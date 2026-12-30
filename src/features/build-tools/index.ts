@@ -68,6 +68,7 @@ import {
   unlinkProjects,
   cancelSync,
   loadModel,
+  recheckMissingPoms,
   recheckModel,
   syncSbt,
   changedOutsideIde,
@@ -328,6 +329,15 @@ export function activate(): () => void {
   };
   const scheduleLoad = () => schedule(true);
   const scheduleRecheck = () => schedule(false);
+  let missingPomsTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleMissingPoms = () => {
+    clearTimeout(missingPomsTimer);
+    missingPomsTimer = setTimeout(() => {
+      // The result of a running sync can be older than this change.
+      if (useBuild.getState().syncing.maven) scheduleMissingPoms();
+      else void recheckMissingPoms();
+    }, 300);
+  };
   const disposers: Array<() => void> = [
     registerPomUsages(),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
@@ -447,9 +457,9 @@ export function activate(): () => void {
       scheduleRecheck();
     }),
     onIdeEvent("projectRootsChanged", scheduleRecheck),
-    // java-analyzer may just have downloaded an artifact that is published without a POM.
+    // The Java server may just have downloaded an artifact that is published without a POM.
     onIdeEvent("lspRefresh", (e) => {
-      if (e.kind === "javaClasspath" && useBuild.getState().model?.maven?.missingPoms?.length) scheduleRecheck();
+      if (e.kind === "javaClasspath") scheduleMissingPoms();
     }),
     // Launch settings affect the model's commands and file exclusions affect Maven discovery.
     onIdeEvent("settingsChanged", (e) => {
@@ -889,6 +899,7 @@ export function activate(): () => void {
   if (useProject.getState().project) void loadModel();
   return () => {
     clearTimeout(timer);
+    clearTimeout(missingPomsTimer);
     disposers.reverse().forEach((d) => d());
     for (const d of Object.values(registered)) d?.();
     setContext("build.maven", false);

@@ -674,16 +674,17 @@ fn missing_poms(
                 continue;
             }
             let module = name(key);
-            if let Some(known) = missing.iter_mut().find(|m| m.pom.dependency == dependency) {
+            let (version, classifier) = (dep.version.as_deref().unwrap_or_default(), dep.classifier.as_deref());
+            let file = repo.and_then(|repo| {
+                maven::artifact_file(repo, &dep.group_id, &dep.artifact_id, version, &dep.kind, classifier)
+            });
+            // Artifacts of one POM (`jar`, `tests`) are downloaded one by one.
+            if let Some(known) = missing.iter_mut().find(|m| m.pom.dependency == dependency && m.file == file) {
                 if !known.pom.modules.contains(&module) {
                     known.pom.modules.push(module);
                 }
                 continue;
             }
-            let (version, classifier) = (dep.version.as_deref().unwrap_or_default(), dep.classifier.as_deref());
-            let file = repo.and_then(|repo| {
-                maven::artifact_file(repo, &dep.group_id, &dep.artifact_id, version, &dep.kind, classifier)
-            });
             missing.push(CachedMissingPom { pom: MissingPom { dependency, modules: vec![module] }, file });
         }
     }
@@ -727,7 +728,7 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
         return; // built by an older IDE: what it holds no longer matches the model
     }
     model.synced_at = Some(cache.at_ms);
-    model.sync_error = cache.error;
+    model.sync_error = cache.error.as_deref().map(without_credentials);
     // Checked now: the Java language server can have downloaded the artifact since.
     let missing = cache.missing_poms.into_iter().filter(|m| !m.file.as_ref().is_some_and(|file| file.is_file()));
     model.missing_poms = missing.map(|m| m.pom).collect();
@@ -964,7 +965,7 @@ pub(crate) fn error_summary(output: &Output) -> String {
             continue;
         }
         if cleaned.starts_with("The project ") && (cleaned.ends_with(" error") || cleaned.ends_with(" errors")) {
-            project = Some(cleaned);
+            general.extend(project.replace(cleaned));
             continue;
         }
         if !general.contains(&cleaned) {
@@ -1348,9 +1349,12 @@ pub fn sync_maven_skipping(
             Ok((reactor, inputs)) => check_run(reactor, &trees, &out.text, &model.projects).map(|()| inputs),
             Err(why) => Err((*why).to_owned()),
         };
-        cache.missing_poms.extend(missing_poms(&out.text, &trees, repo.as_deref(), |key| {
-            own.iter().find(|p| p.key() == key).map_or_else(|| key.to_owned(), |p| p.display_name.clone())
-        }));
+        cache.missing_poms.extend(missing_poms(
+            &out.text,
+            &trees,
+            options.maven_repo.as_deref().or(repo.as_deref()),
+            |key| own.iter().find(|p| p.key() == key).map_or_else(|| key.to_owned(), |p| p.display_name.clone()),
+        ));
         let mut unlinked_trees = Vec::new();
         // Modules whose effective POM could not be written still get their tree.
         for (key, tree) in trees {
@@ -1368,7 +1372,7 @@ pub fn sync_maven_skipping(
             }
         }
         if !out.success {
-            errors.push(without_credentials(&error_summary(&out)));
+            errors.push(error_summary(&out));
         } else if let Some(note) = truncation_note(&out) {
             errors.push(note);
         } else {
@@ -2673,6 +2677,12 @@ printf '@openidea-model\t%s\n' '{app}'
             error_summary(&out(text, false)),
             "Non-parseable POM /p/a/pom.xml: end tag @ line 9 -> [Help 2]\nThe project  (/p/a/pom.xml) has 1 error"
         );
+        let text = "[ERROR]   The project g:a:1 (/p/a/pom.xml) has 1 error\n[ERROR]     No version @ line 9\n\
+                    [ERROR]   The project g:b:1 (/p/b/pom.xml) has 1 error\n[ERROR]     No version @ line 9\n\
+                    [ERROR]   The project g:c:1 (/p/c/pom.xml) has 1 error\n[ERROR]     No version @ line 9\n";
+        let summary = error_summary(&out(text, false));
+        assert!(summary.starts_with("No version @ line 9\nThe project g:a:1 "), "{summary}");
+        assert!(summary.contains("g:b:1") && summary.contains("g:c:1"), "{summary}");
         assert_eq!(error_summary(&out("one\nlast line\n\n", false)), "last line");
         let missing_jar = "错误: 找不到或无法加载主类 org.gradle.wrapper.GradleWrapperMain\n";
         assert!(error_summary(&out(missing_jar, false)).starts_with("gradle/wrapper/gradle-wrapper.jar is missing"));
@@ -3057,6 +3067,16 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         let model = side.check();
         assert!(!model.projects[0].dependencies[0].resolved());
         assert!(model.missing_poms.is_empty());
+        // The project's own local repository (`.mvn/maven.config`) has the artifact.
+        let mut side = SideBySide::new(&["a"]);
+        side.write("p/a/dep", "x:lib:jar:9:compile");
+        side.write("p/a/hook", &format!("echo '[WARNING] The POM for x:lib:jar:9 {NO_POM}"));
+        side.write("own/x/lib/9/lib-9.jar", "");
+        side.sync();
+        assert_eq!(side.check().missing_poms.len(), 1);
+        side.options.maven_repo = Some(side.tmp.path().join("own"));
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
         // A project beside it that was never installed.
         let side = SideBySide::new(&["a", "b"]);
         side.write("p/a/dep", "g:b:jar:1:compile");
@@ -3084,6 +3104,12 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             missing[0].pom,
             MissingPom { dependency: "x:lib:9".into(), modules: vec!["g:a".into(), "g:b".into()] }
         );
+        // The artifact of one project can be there while the other's isn't.
+        let tests = MavenDependency { classifier: Some("tests".into()), ..dep("9") };
+        let trees = [("g:a".to_owned(), vec![dep("9")]), ("g:b".to_owned(), vec![tests])];
+        let missing = missing_poms(text, &trees, Some(Path::new("/m2")), str::to_owned);
+        let files: Vec<_> = missing.iter().map(|m| m.file.as_ref().unwrap().file_name().unwrap()).collect();
+        assert_eq!(files, ["lib-9.jar", "lib-9-tests.jar"]);
     }
 
     #[cfg(unix)]

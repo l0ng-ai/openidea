@@ -319,6 +319,17 @@ export function recheckModel(): Promise<void> {
   return readModel(true);
 }
 
+/** Takes back the reported missing POMs whose artifact is there now. Leaves the rest of the model, and any reload, alone. */
+export async function recheckMissingPoms() {
+  const { root, model } = useBuild.getState();
+  if (!model?.maven?.missingPoms?.length) return;
+  const read = await call(commands.buildModel()).catch(() => null);
+  const missingPoms = read?.maven?.missingPoms;
+  if (!missingPoms || useBuild.getState().root !== root || useBuild.getState().model !== model) return;
+  useBuild.setState({ model: { ...model, maven: { ...model.maven, missingPoms } } });
+  if (!missingPoms.length && !model.maven.syncError) notifications().expire?.("build-sync-maven");
+}
+
 async function readModel(recheck: boolean, suppressMavenAutoReload = false): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
   // A recheck supersedes older reads, but must not invalidate concurrent syncs or link actions.
