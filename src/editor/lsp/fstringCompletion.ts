@@ -467,6 +467,33 @@ function lineStartsOf(text: string): number[] {
   return starts;
 }
 
+/**
+ * Line starts of the virtual document derived from the real ones: the virtual text swaps the
+ * prefix range [literalStart, quoteStart) for `fPrefix` (length delta) and may insert one `}`
+ * at `bodyEnd`, which never adds or removes a newline. Returns null when a newline falls in the
+ * replaced prefix range, so the caller has to scan the virtual text.
+ */
+function virtualLineStarts(
+  realStarts: readonly number[],
+  literalStart: number,
+  quoteStart: number,
+  bodyEnd: number,
+  delta: number,
+  insertClose: boolean,
+): number[] | null {
+  const starts = new Array<number>(realStarts.length);
+  starts[0] = 0;
+  const tailShift = delta + (insertClose ? 1 : 0);
+  for (let k = 1; k < realStarts.length; k++) {
+    const newline = realStarts[k]! - 1;
+    if (newline < literalStart) starts[k] = realStarts[k]!;
+    else if (newline < quoteStart) return null;
+    else if (newline < bodyEnd) starts[k] = realStarts[k]! + delta;
+    else starts[k] = realStarts[k]! + tailShift;
+  }
+  return starts;
+}
+
 function lineColToOffset(starts: readonly number[], length: number, pos: Pos): number {
   if (pos.line < 0) return 0;
   if (pos.line >= starts.length) return length;
@@ -506,7 +533,8 @@ function buildFStringVirtualRequestFor(
     (insertClose ? "}" : "") +
     docText.slice(bodyEnd);
   const virtualPos = caret + delta;
-  const virtualStarts = lineStartsOf(text);
+  const virtualStarts =
+    virtualLineStarts(realStarts, literalStart, quoteStart, bodyEnd, delta, insertClose) ?? lineStartsOf(text);
 
   const toReal = (value: number): number => {
     const v = Math.max(0, Math.min(value, text.length));

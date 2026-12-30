@@ -22,45 +22,29 @@ import { baseName, memberAt, type SuperDeps } from "./structureNav";
 
 /** The project's classes with their base names, indexed for lookups. */
 export interface PythonHierarchy {
+  /** Classes by name and by path; `classAt` reads the file's list. */
   index: InheritanceIndex;
-  /** Classes by `path:line`, so a position lookup does not scan the whole project graph. */
-  byLine: ReadonlyMap<string, ClassInheritance[]>;
   /** Direct subclasses by [`declarationKey`] of the base they write (from the shared index). */
   subclasses?: () => Promise<ReadonlyMap<string, ClassInheritance[]>>;
 }
 
 /** Indexes `classes`; `deps` reads the files an ambiguous base name's imports point at. */
 export function pythonHierarchy(classes: readonly ClassInheritance[], deps: InheritanceDeps): PythonHierarchy {
-  const byLine = new Map<string, ClassInheritance[]>();
-  for (const cls of classes) {
-    const key = `${cls.path}:${cls.line}`;
-    byLine.set(key, [...(byLine.get(key) ?? []), cls]);
-  }
-  return { index: inheritanceIndex(classes, deps), byLine };
+  return { index: inheritanceIndex(classes, deps) };
 }
 
 /** Whether `path` is a Python source the inheritance graph covers. */
 export const isPythonPath = (path: string) => /\.pyi?$/.test(path);
 
-let cache: { classes: readonly ClassInheritance[]; byLine: Map<string, ClassInheritance[]> } | null = null;
-
 /** The open project's graph, indexed once and shared with the gutter and the inspections. */
 export async function projectPythonHierarchy(): Promise<PythonHierarchy> {
   const project = await projectPythonIndex();
-  if (cache?.classes !== project.classes) {
-    const byLine = new Map<string, ClassInheritance[]>();
-    for (const cls of project.classes) {
-      const key = `${cls.path}:${cls.line}`;
-      byLine.set(key, [...(byLine.get(key) ?? []), cls]);
-    }
-    cache = { classes: project.classes, byLine };
-  }
-  return { index: project.index, byLine: cache.byLine, subclasses: project.subclasses };
+  return { index: project.index, subclasses: project.subclasses };
 }
 
 /** The graph's class declared on `pos`'s line in `path` (the column picks between two on one line). */
 export function classAt(hierarchy: PythonHierarchy, path: string, pos: Pos): ClassInheritance | null {
-  const onLine = hierarchy.byLine.get(`${path}:${pos.line}`) ?? [];
+  const onLine = (hierarchy.index.byPath.get(path) ?? []).filter((c) => c.line === pos.line);
   return onLine.find((c) => c.col === pos.col) ?? (onLine.length === 1 ? onLine[0]! : null);
 }
 

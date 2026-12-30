@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { spanStyle } from "@/ui/ansi";
+import { appendSpans, spanStyle, type Span } from "@/ui/ansi";
 import { ConsoleView } from "./ConsoleView";
 import * as store from "./store";
 import { useConsole, useShowVariables } from "./store";
@@ -127,6 +127,26 @@ describe("Show Variables", () => {
     await renderReloaded();
     expect(toggle()).toHaveAttribute("aria-pressed", "true");
     expect(variables()).toBeInTheDocument();
+  });
+});
+
+describe("output streaming", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("re-renders only the new row when a line is appended to finalized output", async () => {
+    const first: Span[] = [{ text: "one\ntwo\n", fg: "var(--ansi-red)" }];
+    useConsole.setState({ status: "idle", output: first, variables: [] });
+    await act(async () => void render(<ConsoleView />));
+    expect(spanStyle).toHaveBeenCalledTimes(2);
+    vi.mocked(spanStyle).mockClear();
+    await act(async () => {
+      useConsole.setState({ output: appendSpans(first, [{ text: "three\n", fg: "var(--ansi-red)" }]) });
+    });
+    expect(spanStyle).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("log", { name: "Python Console output" }).textContent).toBe("one\ntwo\nthree\n");
   });
 });
 

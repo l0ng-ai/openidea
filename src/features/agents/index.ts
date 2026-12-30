@@ -474,7 +474,11 @@ export function activate(): () => void {
         const s = useAgents.getState();
         return !s.loaded || s.tasks.has(task);
       },
-      onClose: (input) => releaseClosedTaskCache((input.data as { task: string }).task),
+      onClose: (input) => {
+        const { task } = input.data as { task: string };
+        void import("./review/answers").then((m) => m.closeAnswers(task));
+        releaseClosedTaskCache(task);
+      },
     }),
     registerEditorKind({
       kind: HOME_KIND,

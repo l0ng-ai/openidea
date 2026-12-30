@@ -22,6 +22,7 @@ pub(crate) mod bindings {
         imports: { default: trappable },
         with: {
             "openidea:plugin/workspace.project": super::ProjectRes,
+            "openidea:plugin/fs.write-session": super::WriteSessionRes,
             "openidea:plugin/editor.text-editor": super::EditorRes,
             "openidea:plugin/invocation.invocation": super::InvocationRes,
             "openidea:plugin/tasks.task": super::TaskRes,
@@ -737,7 +738,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1225,7 +1227,17 @@ impl ui::Host for StoreData {
             .and_then(|n| n.rsplit(['/', '\\']).next().map(str::to_owned))
             .filter(|n| !n.is_empty() && n != "." && n != "..")
             .map(|n| clip(n, MAX_TITLE));
-        self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })
+        let result =
+            self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })?;
+        if dialog.save && self.host.require_api("fs.begin-write", 28).is_ok() {
+            self.save_choice = result.as_ref().ok().and_then(|choice| {
+                let requested = choice.as_ref()?;
+                let path = self.writable_file(requested).ok()?;
+                self.host.check_file_write(&path).ok()?;
+                Some(crate::write_session::SaveChoice::capture(requested.clone(), path))
+            });
+        }
+        Ok(result)
     }
 
     fn pick_search(&mut self, title: String, initial: Vec<ui::PickItem>, multiple: bool) -> Fallible<ui::PickStep> {
@@ -1275,6 +1287,15 @@ impl ui::Host for StoreData {
         let prompt =
             Prompt::Input { prompt: clip(prompt, MAX_TITLE), value: value.map(|v| clip(v, 4096)), multiline: true };
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
+    }
+
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("ui.read-key", 28).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
     }
 
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
@@ -3980,7 +4001,22 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, None).map_err(to_wit))
+    }
+
+    fn reveal_at(&mut self, view: String, path: String, range: wit::Range) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.reveal-at", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(e) = validate_ui_path(&path) {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        let anchor = crate::RevealAnchor { path, range: core_range(range) };
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, Some(anchor)).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -4290,9 +4326,139 @@ impl From<sandbox::Refusal> for wit::Error {
     }
 }
 
-/// Files outside the open projects, gated by `fs.read:<path>` and
-/// `fs.write:<path>` grants.
+/// Retain the guest paths to recheck their grants and detect symlink changes at commit.
+pub struct WriteSessionRes {
+    source: String,
+    target: String,
+    session: Option<crate::write_session::Session>,
+}
+
+impl StoreData {
+    pub(crate) fn discard_write_sessions(&mut self) {
+        for (_, value) in self.table.iter_mut() {
+            if let Some(resource) = value.downcast_mut::<WriteSessionRes>() {
+                resource.session = None;
+            }
+        }
+    }
+
+    fn write_check(&self) -> impl Fn() -> Result<(), HostError> + use<> {
+        let cancel = self.io_cancel();
+        let lifecycle = self.cancel.clone();
+        let mut deadline = self.deadline;
+        if let CallerDeadline::Bounded(at) = self.caller_deadline {
+            deadline = deadline.min(at);
+        }
+        move || {
+            if lifecycle.writes_stopped() || cancel.is_cancelled() || Instant::now() >= deadline {
+                Err(HostError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn write_step(
+        &mut self,
+        handle: Resource<WriteSessionRes>,
+        op: impl FnOnce(&mut crate::write_session::Session) -> Result<(), HostError>,
+    ) -> Fallible<()> {
+        let slot = &mut self.table.get_mut(&handle)?.session;
+        let Some(session) = slot else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        let result = op(session);
+        if result.is_err() {
+            *slot = None;
+        }
+        Ok(result.map_err(to_wit))
+    }
+}
+
+impl fs::HostWriteSession for StoreData {
+    fn copy_range(&mut self, handle: Resource<WriteSessionRes>, offset: u64, length: u64) -> Fallible<()> {
+        self.trace_host("fs.copy-range", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| s.copy_range(offset, length, check))
+        })
+    }
+
+    fn append(&mut self, handle: Resource<WriteSessionRes>, data: Vec<u8>) -> Fallible<()> {
+        self.trace_host("fs.append", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| {
+                check()?;
+                s.append(&data)
+            })
+        })
+    }
+
+    fn drop(&mut self, handle: Resource<WriteSessionRes>) -> wasmtime::Result<()> {
+        self.table.delete(handle)?;
+        Ok(())
+    }
+}
+
 impl fs::Host for StoreData {
+    fn source_version_of(&mut self, path: String) -> Fallible<fs::SourceVersion> {
+        Ok(self.trace_host("fs.source-version-of", |this| {
+            this.host.require_api("fs.source-version-of", 28).map_err(to_wit)?;
+            let version = crate::write_session::source_version(&this.granted_file(&path)?).map_err(to_wit)?;
+            Ok(fs::SourceVersion { size: version.size, revision: version.revision })
+        }))
+    }
+
+    fn begin_write(&mut self, source: String, expected: String, target: String) -> Fallible<Resource<WriteSessionRes>> {
+        let result = self.trace_host("fs.begin-write", |this| {
+            this.host.require_api("fs.begin-write", 28).map_err(to_wit)?;
+            let check = this.write_check();
+            check().map_err(to_wit)?;
+            if this.table.iter_mut().filter(|(_, v)| v.is::<WriteSessionRes>()).count() >= 8 {
+                return Err(wit::Error::Invalid("at most eight write sessions per plugin".into()));
+            }
+            let input = this.granted_file(&source)?;
+            let output = this.writable_file(&target)?;
+            this.host.check_file_write(&output).map_err(to_wit)?;
+            let session = crate::write_session::Session::begin(&input, &expected, &output).map_err(to_wit)?;
+            if let Some(choice) = this.save_choice.take_if(|c| c.applies(&target, &output)) {
+                choice.validate(&session).map_err(to_wit)?;
+            }
+            check().map_err(to_wit)?;
+            Ok(WriteSessionRes { source, target, session: Some(session) })
+        });
+        match result {
+            Ok(resource) => Ok(Ok(self.table.push(resource)?)),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    fn commit(&mut self, handle: Resource<WriteSessionRes>) -> Fallible<()> {
+        let WriteSessionRes { source, target, session } = self.table.delete(handle)?;
+        let Some(session) = session else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        Ok(self.trace_host("fs.commit", |this| {
+            let result = session.commit(this.write_check(), |input, output| {
+                if this.granted_file(&source).map_err(|_| HostError::Stale)? != input
+                    || this.writable_file(&target).map_err(|_| HostError::Stale)? != output
+                {
+                    return Err(HostError::Stale);
+                }
+                this.host.check_file_write(output)
+            });
+            // The guest may exit or ignore the error. Recovery locations must still reach the user.
+            let notice = match &result {
+                Ok(Some(message)) => Some((NotificationLevel::Warning, message)),
+                Err(HostError::Failed(message)) => Some((NotificationLevel::Error, message)),
+                _ => None,
+            };
+            if let Some((level, message)) = notice {
+                let _ = this.host.notify(this.client(), level, "File save".into(), message.clone(), Vec::new());
+            }
+            result.map(drop).map_err(to_wit)
+        }))
+    }
+
     fn plugin_dir(&mut self) -> Fallible<String> {
         Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
@@ -6097,6 +6263,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -6152,6 +6325,15 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
             })
             .map_err(to_wit))
     }
+}
+
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
 }
 
 pub(crate) mod mcp_bindings {

@@ -74,3 +74,82 @@ async fn an_existing_console_keeps_its_text() {
     db::db_consoles(&host, "pg".into(), true).await.unwrap();
     assert_eq!(std::fs::read_to_string(&console).unwrap(), "select 1;");
 }
+
+#[tokio::test]
+async fn consoles_list_custom_named_sql_files_after_numbered_consoles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let host = Host::new(common::host_config(base));
+    let dir = base.join("data/consoles/db/pg");
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["console.sql", "console_2.sql", "console_10.sql", "zebra.sql", "Alpha.sql", "notes.txt"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let names: Vec<String> = db::db_consoles(&host, "pg".into(), false)
+        .await
+        .unwrap()
+        .iter()
+        .map(|p| p.0.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["console.sql", "console_2.sql", "console_10.sql", "Alpha.sql", "zebra.sql"]);
+}
+
+#[test]
+fn jetbrains_consoles_import_once_without_overwriting_existing_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let newer_ide = tmp.path().join("IntelliJIdea2025.1");
+    let older_ide = tmp.path().join("IntelliJIdea2024.3");
+
+    let uuid_a = "11111111-2222-3333-4444-555555555555";
+    let uuid_b = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    // uuid_a exists in both IDEs: the newer one wins.
+    let newer_a = newer_ide.join("consoles/db").join(uuid_a);
+    let older_a = older_ide.join("consoles/db").join(uuid_a);
+    let older_b = older_ide.join("consoles/db").join(uuid_b);
+    for dir in [&newer_a, &older_a, &older_b] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(newer_a.join("console.sql"), "select 'newer';").unwrap();
+    std::fs::write(newer_a.join("reports.sql"), "select * from reports;").unwrap();
+    std::fs::write(newer_a.join("ignore.txt"), "not sql").unwrap();
+    std::fs::write(older_a.join("console.sql"), "select 'older';").unwrap();
+    std::fs::write(older_a.join("stale.sql"), "select 'stale';").unwrap();
+    std::fs::write(older_b.join("console.sql"), "select 'from older ide';").unwrap();
+    std::fs::write(older_b.join("custom.sql"), "select 42;").unwrap();
+
+    // Existing non-empty file in dest stays untouched; existing 0-byte console.sql gets populated.
+    let dest_a = data_dir.join("consoles/db").join(format!("jetbrains-{uuid_a}"));
+    let dest_b = data_dir.join("consoles/db").join(format!("jetbrains-{uuid_b}"));
+    std::fs::create_dir_all(&dest_a).unwrap();
+    std::fs::create_dir_all(&dest_b).unwrap();
+    std::fs::write(dest_a.join("console.sql"), "select 'user edit';").unwrap();
+    std::fs::write(dest_b.join("console.sql"), "").unwrap();
+
+    let ids = vec![
+        format!("jetbrains-{}", uuid_a.to_uppercase()),
+        format!("jetbrains-{uuid_b}"),
+        "plain-source".into(),
+        "jetbrains-not-a-uuid".into(),
+    ];
+    let first = db::import_jetbrains_consoles_from(&data_dir, &[newer_ide.clone(), older_ide.clone()], &ids).unwrap();
+    assert_eq!(std::fs::read_to_string(dest_a.join("console.sql")).unwrap(), "select 'user edit';");
+    assert_eq!(std::fs::read_to_string(dest_a.join("reports.sql")).unwrap(), "select * from reports;");
+    assert!(!dest_a.join("stale.sql").exists(), "older IDE files are not merged when newer IDE has the UUID");
+    assert!(!dest_a.join("ignore.txt").exists(), "only .sql files are imported");
+    assert_eq!(std::fs::read_to_string(dest_b.join("console.sql")).unwrap(), "select 'from older ide';");
+    assert_eq!(std::fs::read_to_string(dest_b.join("custom.sql")).unwrap(), "select 42;");
+    assert!(first.created.contains(&dest_a.join("reports.sql")));
+    assert!(first.created.contains(&dest_b.join("custom.sql")));
+    assert!(first.modified.contains(&dest_b.join("console.sql")));
+    // The import marker lives beside `consoles/db`, never inside the Project View consoles root.
+    assert!(data_dir.join("consoles/jetbrains-imported.json").is_file());
+    assert!(!data_dir.join("consoles/db/jetbrains-imported.json").exists());
+
+    // Deleting an imported file must not recreate it on subsequent imports.
+    std::fs::remove_file(dest_a.join("reports.sql")).unwrap();
+    let second = db::import_jetbrains_consoles_from(&data_dir, &[newer_ide, older_ide], &ids).unwrap();
+    assert!(second.created.is_empty() && second.modified.is_empty());
+    assert!(!dest_a.join("reports.sql").exists());
+}

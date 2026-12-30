@@ -25,6 +25,11 @@
   max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
 }
+.topCentered {
+  top: 10vh;
+  translate: -50% 0;
+  max-height: calc(90vh - 6px);
+}
 .popup::-webkit-scrollbar {
   width: 10px;
   height: 10px;

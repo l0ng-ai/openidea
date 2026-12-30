@@ -11,6 +11,7 @@ import { installAuxCloseGuard } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, type ComparisonLaunch, type ProjectInfo } from "@/platform/ipc";
+import { keyClaimed } from "@/platform/keymap";
 import { projectFolder, useProject } from "@/platform/project";
 import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
@@ -87,7 +88,7 @@ export function activateComparisonWindow(
   };
   const onCloseShortcut = (event: KeyboardEvent) => {
     if (isImeKey(event) || isPopupOpen()) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w" && !keyClaimed(event)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       void native.close();

@@ -124,6 +124,20 @@ fn option_value<'a>(
     }
 }
 
+/// The last `maven.repo.local` definition wins, including the split and long forms of `-D`.
+pub fn local_repository_option(options: &[String]) -> Option<&str> {
+    let mut args = options.iter().map(String::as_str);
+    let mut repo = None;
+    while let Some(arg) = args.next() {
+        if let Some(value) = option_value(arg, "-D", "--define", &mut args)
+            && let Some(path) = value.strip_prefix("maven.repo.local=")
+        {
+            repo = Some(path);
+        }
+    }
+    repo
+}
+
 /// Expand `${user.home}` and `${env.NAME}` in the `<localRepository>` of a Maven settings file.
 pub fn expand_local_repository(value: &str, home: &Path) -> String {
     let props = HashMap::from([("user.home".to_owned(), home.to_string_lossy().into_owned())]);

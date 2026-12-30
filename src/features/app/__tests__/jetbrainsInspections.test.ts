@@ -252,6 +252,17 @@ it("carries the arrow function braces inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the duplicate alternation branch inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpDuplicateAlternationBranch" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-duplicate-alternation-branch": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the string concatenation template inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +

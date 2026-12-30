@@ -1206,6 +1206,7 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
+    pub(super) mcp_visibility: super::mcp::VisibilityCache,
     pub sink: Arc<dyn PluginEventSink>,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
@@ -1365,6 +1366,7 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            mcp_visibility: super::mcp::VisibilityCache::new(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
@@ -1569,6 +1571,7 @@ impl Shared {
     /// Cancels prompts and drops context keys scoped to window `client` (it closed).
     /// Refuses further writes for it (late commands) until [`Self::reopen_client`].
     pub fn forget_client(&self, client: &str) {
+        self.mcp_visibility.forget_window(client);
         let mut closed = self.closed_clients.lock();
         closed.insert(client.to_owned());
         self.end_tasks_matching(|task| task.owner.window() == Some(client));
@@ -2892,6 +2895,10 @@ impl HostApi for PluginApi {
     ) -> Result<(), HostError> {
         self.connect_database(root, client, id, cancel, timeout)
     }
+    fn mcp_tools_changed(&self) {
+        self.shared.mcp_visibility.invalidate_plugin(self.pkg.id());
+    }
+
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>> {
         let host = self.shared.workspace()?.database_host()?;
         let root = host.project(client).ok()?.root.clone();
@@ -3914,12 +3921,39 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<ide_plugin::RevealAnchor>,
+    ) -> Result<(), HostError> {
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
         let dialog =
             self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
-        if !is_view {
+        if anchor.is_some() {
+            if !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            let Some(dialog) = &dialog else {
+                return Err(if is_view {
+                    HostError::Invalid(format!(
+                        "`reveal-at` only opens dialogs declared with `popup = true`, not view {view:?}"
+                    ))
+                } else {
+                    HostError::NotFound(format!("the plugin declares no dialog {view:?}"))
+                });
+            };
+            if dialog.decl["popup"] != true {
+                return Err(HostError::Invalid(format!(
+                    "dialog {view:?} must declare `popup = true` to use `reveal-at`"
+                )));
+            }
+            from_window(client, "reveal a popup at an editor range")?;
+        } else if !is_view {
             if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
@@ -3935,7 +3969,7 @@ impl HostApi for PluginApi {
         }
         self.shared
             .sink
-            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned(), anchor });
         Ok(())
     }
 
@@ -4440,23 +4474,18 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::Location>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(
+            cancel,
+            deadline,
+            project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None),
+        ));
         drop(doc);
         let refs = res.map_err(map_lsp_err)?;
-        Ok(refs
-            .locations
-            .into_iter()
-            .filter(|l| location_allowed_for_semantics(root, &project, l))
-            .take(limit)
-            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
-            .collect())
+        host.runtime
+            .block_on(bounded(cancel, deadline, allowed_for_semantics(root, &project, refs.locations, limit)))
+            .map_err(map_lsp_err)
     }
 
     fn lsp_hover_info(
@@ -4467,14 +4496,9 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Option<String>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.hover(doc.1, at, cancel.clone());
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.hover(doc.1, at, cancel.clone())));
         drop(doc);
         let hover = res.map_err(map_lsp_err)?;
         Ok(hover.map(|h| h.contents.value))
@@ -4487,15 +4511,10 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::SymbolInfo>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
         let resolved_path = doc.2.clone();
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.document_symbols(doc.1);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.document_symbols(doc.1)));
         drop(doc);
         let items = res.map_err(map_lsp_err)?.unwrap_or_default();
         let mut out = Vec::new();
@@ -5900,8 +5919,22 @@ impl HostApi for PluginApi {
         Ok(loaded.text)
     }
 
-    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+    fn check_file_write(&self, real: &Path) -> Result<bool, HostError> {
         check_unsaved(self.shared.workspace(), real)?;
+        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
+        check_write_path(real)?;
+        Ok(private)
+    }
+
+    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+        let private = self.check_file_write(real)?;
         // Write back in the file's own encoding, so a GBK properties file stays
         // one; a file that is not there yet becomes UTF-8.
         let (encoding, has_bom) = match ide_vfs::load_text(real) {
@@ -5912,15 +5945,6 @@ impl HostApi for PluginApi {
             Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => ("utf-8".to_string(), false),
             Err(e) => return Err(not_writable(real, e)),
         };
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
         if private {
             let bytes = ide_vfs::encode(text, &encoding, has_bom).map_err(|e| not_writable(real, e))?;
             ide_vfs::write_atomic_private(real, &bytes).map(drop).map_err(|e| not_writable(real, e))
@@ -5930,16 +5954,7 @@ impl HostApi for PluginApi {
     }
 
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError> {
-        check_unsaved(self.shared.workspace(), real)?;
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
+        let private = self.check_file_write(real)?;
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
@@ -6323,7 +6338,8 @@ impl PluginApi {
         &self,
         root: &Path,
         path: &str,
-        allow_virtual_jdt: bool,
+        cancel: &CancellationToken,
+        deadline: Instant,
     ) -> Result<(Arc<crate::Host>, Arc<crate::project::Project>, SemanticDocGuard), HostError> {
         self.require_api("language server semantic queries", 21)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -6335,7 +6351,7 @@ impl PluginApi {
             .ok_or_else(|| HostError::Failed("semantic queries unavailable on this host".into()))?;
         let project = HostWorkspace::project_covering(&HostWorkspace(Arc::downgrade(&host)), root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
-        if allow_virtual_jdt && path.starts_with("jdt://") {
+        if path.starts_with("jdt://") {
             let content =
                 host.runtime.block_on(project.lsp.virtual_document_with_provider(path)).map_err(map_lsp_err)?;
             let vd = content.document;
@@ -6355,7 +6371,19 @@ impl PluginApi {
         }
         let mut roots = vec![root.to_path_buf()];
         roots.extend(workspace.member_roots(root));
-        let resolved = ide_plugin::resolve_in_roots(&roots, path).map_err(HostError::Invalid)?;
+        let resolved = match ide_plugin::resolve_in_roots(&roots, path) {
+            Ok(resolved) => resolved,
+            Err(outside) => {
+                let library = PathBuf::from(path);
+                let known = host
+                    .runtime
+                    .block_on(bounded(cancel, deadline, async { Ok(is_library_class(&project, &library).await) }));
+                if !known.map_err(map_lsp_err)? {
+                    return Err(HostError::Invalid(outside));
+                }
+                library
+            }
+        };
         let doc = project.documents.open(&resolved).map_err(failed)?;
         Ok((host, project.clone(), SemanticDocGuard(project, doc.id, resolved)))
     }
@@ -6369,32 +6397,71 @@ impl PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::Location>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.goto(doc.1, at, kind);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.goto(doc.1, at, kind)));
         drop(doc);
         let locs = res.map_err(map_lsp_err)?;
-        Ok(locs
-            .into_iter()
-            .filter(|l| location_allowed_for_semantics(root, &project, l))
-            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
-            .collect())
+        host.runtime
+            .block_on(bounded(cancel, deadline, allowed_for_semantics(root, &project, locs, usize::MAX)))
+            .map_err(map_lsp_err)
     }
 }
 
-fn location_allowed_for_semantics(root: &Path, project: &crate::project::Project, loc: &ide_core::Location) -> bool {
-    if loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://")) || loc.path.0.to_string_lossy().starts_with("jdt://")
-    {
-        return true;
+/// `fut`, given up on when the plugin's call is cancelled or out of time.
+async fn bounded<T>(
+    cancel: &CancellationToken,
+    deadline: Instant,
+    fut: impl Future<Output = ide_core::IdeResult<T>>,
+) -> ide_core::IdeResult<T> {
+    tokio::select! {
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+        out = tokio::time::timeout_at(deadline.into(), fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
     }
+}
+
+/// The first `limit` of `locations` a plugin may see: in the project, or in a library class.
+async fn allowed_for_semantics(
+    root: &Path,
+    project: &crate::project::Project,
+    locations: Vec<ide_core::Location>,
+    limit: usize,
+) -> ide_core::IdeResult<Vec<ide_plugin::Location>> {
     let mut roots = vec![root.to_path_buf()];
     roots.extend(crate::project::workspace_member_roots(&project.root));
-    ide_plugin::inside_roots(&roots, &loc.path.0.to_string_lossy()).unwrap_or(false)
+    let mut outside: HashMap<PathBuf, bool> = HashMap::new();
+    let mut allowed = Vec::new();
+    for loc in locations {
+        if allowed.len() == limit {
+            break;
+        }
+        let path = loc.path.0;
+        let text = path.to_string_lossy();
+        let ok = loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://"))
+            || text.starts_with("jdt://")
+            || ide_plugin::inside_roots(&roots, &text).unwrap_or(false)
+            || match outside.get(&path) {
+                Some(known) => *known,
+                None => {
+                    let known = is_library_class(project, &path).await;
+                    outside.insert(path.clone(), known);
+                    known
+                }
+            };
+        if ok {
+            allowed.push(ide_plugin::Location { path, range: loc.range });
+        }
+    }
+    Ok(allowed)
+}
+
+/// Whether `path` is a library class java-analyzer extracted or decompiled into its cache, where
+/// jdtls has a `jdt://` document. The server that wrote the file says so, not its location.
+async fn is_library_class(project: &crate::project::Project, path: &Path) -> bool {
+    path.is_absolute()
+        && path.extension().is_some_and(|e| e == "java")
+        && !path.components().any(|c| c == std::path::Component::ParentDir)
+        && matches!(project.lsp.java_source_origin(path).await, Ok(Some(_)))
 }
 
 fn flatten_outline_symbols(

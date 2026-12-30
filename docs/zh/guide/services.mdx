@@ -28,7 +28,13 @@ description: "在服务工具窗口中管理运行配置、Docker 容器、镜�
 
 ## Docker
 
-OpenIDEA 通过 `docker` 命令行操作 Docker，所以只要能提供可用的 `docker` 命令即可：Docker Desktop、OrbStack、Colima、Rancher Desktop 或者原生 Docker Engine 都行。它会在 `OPENIDEA_DOCKER`、`PATH` 以及这些工具的常见安装目录中查找 `docker`。
+OpenIDEA 支持 Docker Desktop、OrbStack、Colima、Rancher Desktop、Docker Engine 和 Podman。
+使用 Podman 时，添加连接请选择 **Docker CLI 默认值**。如果使用 Podman 虚拟机，请先启动它。
+运行 Compose 需要 Docker Compose 等提供程序。使用 Docker Compose 时还需要启动 Podman 套接字。
+
+OpenIDEA 会先在 `PATH` 和常见安装目录中查找 `docker`，然后查找 `podman`。
+如果找不到 `docker`，已保存的连接、`DOCKER_HOST`、`DOCKER_CONTEXT` 和正在监听的 Docker 套接字仍优先于 `podman`。
+要指定可执行文件，请在启动 OpenIDEA 前将 `OPENIDEA_DOCKER` 设为它的完整路径。
 
 ### 连接
 

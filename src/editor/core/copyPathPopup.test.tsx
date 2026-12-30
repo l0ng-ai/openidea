@@ -129,6 +129,12 @@ describe("editor Copy Path/Reference chooser", () => {
     expect(popup().items.find((item) => item.id === "project.copyFileName")!.shortcut).toBeTruthy();
   });
 
+  it("opens at a fixed place from the tab menu, wherever the caret is", async () => {
+    await executeAction("editor.copyPathReference", "center");
+    expect(popup().anchor).toBe("center");
+    expect(popup().items.map((item) => item.id)).toContain("editor.copyPathWithLineNumber");
+  });
+
   it.each([
     "project.copyAbsolutePath",
     "editor.copyAbsolutePathWithLineNumber",

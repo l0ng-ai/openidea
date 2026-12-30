@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler } from "react";
 import { DatabaseView } from "./DatabaseView";
@@ -7,7 +7,7 @@ import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { detailsKey, disconnect, schemasKey, tablesKey, useDatabase } from "./store";
+import { detailsKey, disconnect, revealInTree, schemasKey, selectInTree, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
@@ -30,8 +30,17 @@ vi.mock("@tanstack/react-virtual", () => ({
 
 let dispose: () => void;
 
+const VIEW_OPTIONS_KEY = "openidea.database.viewOptions";
+const DEFAULT_VIEW_OPTIONS = {
+  groupByPrefix: false,
+  separateProceduresAndFunctions: false,
+  naturalOrder: true,
+  showTableComments: true,
+  showTableSizes: false,
+};
+
 beforeEach(() => {
-  localStorage.removeItem("openidea.database.viewOptions");
+  localStorage.removeItem(VIEW_OPTIONS_KEY);
   setContext("projectOpen", true);
   dispose = registerDatabaseTreeActions();
   useDatabase.setState({
@@ -53,9 +62,10 @@ beforeEach(() => {
         sequences: [],
       },
     },
-    separateProceduresAndFunctions: false,
-    showTableComments: true,
-    showTableSizes: false,
+    ...DEFAULT_VIEW_OPTIONS,
+    selectedNode: null,
+    selectedNodes: [],
+    treeReveal: null,
     tableSizes: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
@@ -139,6 +149,51 @@ it("keeps Show Only Matches active when selecting a matching table", () => {
   expect(within(tree).getByText("customers")).toBeInTheDocument();
 });
 
+it("keeps Show Only Matches when the second matching table is expanded from the keyboard", () => {
+  const tableDetails = {
+    columns: [{ name: "id", dataType: "integer", nullable: false, primaryKey: true, default: null }],
+    indexes: [],
+    foreignKeys: [],
+    triggers: [],
+  };
+  useDatabase.setState({
+    schemas: { lite: { status: "ok", value: ["main"] } },
+    sources: [{ id: "lite", name: "SQLite", driver: "sqlite" }],
+    tables: {
+      [tablesKey("lite", "main")]: {
+        status: "ok",
+        value: [
+          { name: "task", kind: "table" },
+          { name: "task_comment", kind: "table" },
+          { name: "task_file", kind: "table" },
+          { name: "orders", kind: "table" },
+        ],
+      },
+    },
+    details: {
+      [detailsKey("lite", "main", "task_comment")]: { status: "ok", value: tableDetails },
+    },
+    treeExpanded: new Set(["lite", "lite/main", "lite/main/tables"]),
+  });
+  render(<DatabaseView />);
+  const tree = screen.getByRole("tree", { name: "Data sources" });
+  for (const key of "task") fireEvent.keyDown(tree, { key });
+  fireEvent.click(screen.getByRole("button", { name: "Show Only Matches" }));
+  expect(within(tree).queryByText("orders")).toBeNull();
+  // The first match is the lead after typing; move to the second one and expand it.
+  fireEvent.keyDown(tree, { key: "ArrowDown" });
+  fireEvent.keyDown(tree, { key: "ArrowRight" });
+  const columns = within(tree).getByText("columns").closest('[role="treeitem"]')! as HTMLElement;
+  expect(screen.getByRole("status")).toHaveTextContent("task");
+  expect(within(tree).queryByText("orders")).toBeNull();
+  // Opening the columns group from the keyboard reveals them and keeps the filter.
+  fireEvent.mouseDown(columns, { button: 0 });
+  fireEvent.keyDown(tree, { key: "ArrowRight" });
+  expect(within(tree).getByText("id")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("task");
+  expect(within(tree).queryByText("orders")).toBeNull();
+});
+
 describe("routine grouping", () => {
   it("keeps an existing expanded routines folder and both overloads by default", () => {
     render(<DatabaseView />);
@@ -149,7 +204,7 @@ describe("routine grouping", () => {
     expect(tree.queryByText("procedures")).toBeNull();
     expect(tree.queryByText("functions")).toBeNull();
     fireEvent.mouseDown(tree.getAllByText("calculate")[1]!, { button: 0 });
-    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/routines/calculate(text)");
+    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/routines/calculate(text) function");
   });
 
   it("toggles through the action, persists the option, and restores the old expansion", async () => {
@@ -157,10 +212,9 @@ describe("routine grouping", () => {
     render(<DatabaseView />);
     const tree = within(screen.getByRole("tree", { name: "Data sources" }));
     await act(() => executeAction("db.separateProceduresAndFunctions"));
-    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual({
+      ...DEFAULT_VIEW_OPTIONS,
       separateProceduresAndFunctions: true,
-      showTableComments: true,
-      showTableSizes: false,
     });
     expect(tree.queryByText("routines")).toBeNull();
     const procedures = tree.getByText("procedures").closest('[role="treeitem"]')!;
@@ -170,15 +224,37 @@ describe("routine grouping", () => {
     fireEvent.mouseDown(functions.querySelector("[data-tree-toggle]")!, { button: 0 });
     expect(tree.getAllByText("calculate")).toHaveLength(2);
     fireEvent.mouseDown(tree.getAllByText("calculate")[1]!, { button: 0 });
-    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/functions/calculate(text)");
+    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/functions/calculate(text) function");
     await act(() => executeAction("db.separateProceduresAndFunctions"));
     expect(tree.getByText("routines").closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "true");
     expect(tree.getAllByText("calculate")).toHaveLength(2);
     expect(tree.getByText("refresh_data")).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
-      separateProceduresAndFunctions: false,
-      showTableComments: true,
-      showTableSizes: false,
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual(DEFAULT_VIEW_OPTIONS);
+  });
+
+  it("drops the function, not the procedure of the same name", async () => {
+    const routine = { name: "refresh", arguments: "", returns: null };
+    useDatabase.setState({
+      dialog: null,
+      sources: [{ id: "pg", name: "Shop", driver: "mysql" }],
+      objects: {
+        [tablesKey("pg", "public")]: {
+          routines: [
+            { ...routine, kind: "function" },
+            { ...routine, kind: "procedure" },
+          ],
+          packages: [],
+          sequences: [],
+        },
+      },
+    });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getAllByText("refresh")[0]!, { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "function", schema: "public", name: "refresh", arguments: "" }],
     });
   });
 
@@ -249,10 +325,9 @@ describe("table comments", () => {
     await act(() => executeAction("db.showTableComments"));
     expect(tree.queryByText("Customer orders")).toBeNull();
     expect(tree.getByText("orders").closest('[role="treeitem"]')).not.toHaveAttribute("title");
-    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
-      separateProceduresAndFunctions: false,
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual({
+      ...DEFAULT_VIEW_OPTIONS,
       showTableComments: false,
-      showTableSizes: false,
     });
   });
 });
@@ -429,7 +504,7 @@ describe("table sizes", () => {
       expect(row).toHaveTextContent("5 KiB · Customer orders");
       const dataLabel = driver === "postgres" ? "Data (including TOAST)" : "Data";
       expect(row).toHaveAttribute("title", `Customer orders\n${dataLabel} 4 KiB · Indexes 1 KiB`);
-      expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!).showTableSizes).toBe(true);
+      expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!).showTableSizes).toBe(true);
 
       await act(() => executeAction("db.showTableSizes"));
       expect(row).not.toHaveTextContent("5 KiB");
@@ -753,6 +828,7 @@ describe("data source colour", () => {
 describe("multi-selection", () => {
   it("keeps every selected node in tree order, not only the lead, for Show Diagram", () => {
     useDatabase.setState({
+      naturalOrder: false,
       tables: {
         [tablesKey("pg", "public")]: {
           status: "ok",
@@ -777,6 +853,290 @@ describe("multi-selection", () => {
     expect(keys()).toEqual(["pg/public/tables/users", "pg/public/tables/orders", "pg/public/tables/audit"]);
     click("public");
     expect(keys()).toEqual(["pg/public"]);
+  });
+});
+
+describe("foreign tables", () => {
+  it("are listed in their own folder after the tables, and a foreign partition only under its table", async () => {
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "customers", kind: "foreignTable" },
+            { name: "order_summary", kind: "view" },
+            { name: "orders", kind: "table" },
+            { name: "orders_2024", kind: "foreignTable", parent: "public.orders" },
+          ],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: { columns: [], indexes: [], foreignKeys: [], triggers: [] },
+        },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/partitions",
+        "pg/public/foreignTables",
+      ]),
+    });
+    render(<DatabaseView />);
+    const rows = screen.getAllByRole("treeitem").map((row) => `${row.getAttribute("aria-level")} ${row.textContent}`);
+    expect(rows.slice(rows.indexOf("2 public"), rows.indexOf("3 views1"))).toEqual([
+      "2 public",
+      "3 tables1",
+      "4 orders",
+      "5 columns0",
+      "5 partitions1",
+      "6 orders_2024",
+      "3 foreign tables1",
+      "4 customers",
+    ]);
+
+    const selected = () => useDatabase.getState().selectedNode?.key;
+    await act(() => revealInTree("pg", "public", "orders_2024", "foreignTable"));
+    await waitFor(() => expect(selected()).toBe("pg/public/tables/orders/partitions/orders_2024"));
+    await act(() => revealInTree("pg", "public", "customers", "foreignTable"));
+    await waitFor(() => expect(selected()).toBe("pg/public/foreignTables/customers"));
+  });
+});
+
+describe("view options", () => {
+  /** The rows under the data source, indented by level: the label with its count or detail. */
+  const rows = () =>
+    within(screen.getByRole("tree", { name: "Data sources" }))
+      .getAllByRole("treeitem")
+      .flatMap((row) => {
+        const level = Number(row.getAttribute("aria-level"));
+        return level > 1 ? [`${"  ".repeat(level - 2)}${row.textContent}`] : [];
+      });
+  const table = (name: string) => ({ name, kind: "table" as const });
+  const tables = (...names: string[]) => ({
+    [tablesKey("pg", "public")]: { status: "ok" as const, value: names.map(table) },
+  });
+  const row = (text: string) => screen.getByText(text).closest('[role="treeitem"]')!;
+  const nextFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+
+  beforeEach(() => {
+    provideToolWindowService({ show: vi.fn() } as never);
+    useDatabase.setState({
+      dialog: null,
+      viewMenuOpen: false,
+      connected: new Set(["pg"]),
+      tables: tables("account_roles", "account_users", "customers"),
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sorts the objects of a schema by name and keeps the database's order without natural order", async () => {
+    const orders = "pg/public/tables/orders";
+    const column = { name: "total", dataType: "int8", nullable: false, default: null, primaryKey: false };
+    useDatabase.setState({
+      // In the order PostgreSQL returns them: upper case first, `orders_10` before `orders_2`.
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            ...["Returns", "customers", "orders"].map(table),
+            ...["orders_10", "orders_2"].map((name) => ({ ...table(name), parent: "public.orders" })),
+          ],
+        },
+      },
+      objects: {
+        [tablesKey("pg", "public")]: {
+          routines: [
+            { name: "order_total", kind: "function", arguments: "", returns: null },
+            { name: "close_order", kind: "procedure", arguments: "", returns: null },
+          ],
+          packages: [],
+          sequences: [],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: { columns: [column, { ...column, name: "id" }], indexes: [], foreignKeys: [], triggers: [] },
+        },
+      },
+      treeExpanded: new Set([
+        ...useDatabase.getState().treeExpanded,
+        "pg/public/routines",
+        orders,
+        `${orders}/columns`,
+        `${orders}/partitions`,
+      ]),
+    });
+    render(<DatabaseView />);
+    const columns = ["      columns2", "        totalint8", "        idint8", "      partitions2"];
+    expect(rows()).toEqual([
+      "public",
+      "  tables3",
+      "    customers",
+      "    orders",
+      ...columns,
+      "        orders_2",
+      "        orders_10",
+      "    Returns",
+      "  routines2",
+      "    close_order()",
+      "    order_total()",
+    ]);
+    await act(() => executeAction("db.naturalOrder"));
+    expect(rows()).toEqual([
+      "public",
+      "  tables3",
+      "    Returns",
+      "    customers",
+      "    orders",
+      ...columns,
+      "        orders_10",
+      "        orders_2",
+      "  routines2",
+      "    order_total()",
+      "    close_order()",
+    ]);
+  });
+
+  it("loads a value stored before the newer options with their defaults", async () => {
+    localStorage.setItem(
+      VIEW_OPTIONS_KEY,
+      '{"separateProceduresAndFunctions":true,"showTableComments":false,"showTableSizes":true}',
+    );
+    vi.resetModules();
+    const { useDatabase: restarted } = await import("./store");
+    expect(restarted.getState()).toMatchObject({
+      ...DEFAULT_VIEW_OPTIONS,
+      separateProceduresAndFunctions: true,
+      showTableComments: false,
+      showTableSizes: true,
+    });
+  });
+
+  it("opens the options from the toolbar and toggles the picked one", async () => {
+    render(<DatabaseView />);
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    const items = within(screen.getByRole("menu", { name: "View Options" })).getAllByRole("menuitemcheckbox");
+    expect(items.map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([
+      ["Schema Objects by Prefix", "false"],
+      ["Separate Procedures and Functions", "false"],
+      ["Use Natural Order When Sorting", "true"],
+      ["Table Comments", "true"],
+      ["Table Sizes", "false"],
+    ]);
+    await act(async () => fireEvent.click(items[0]!));
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual({
+      ...DEFAULT_VIEW_OPTIONS,
+      groupByPrefix: true,
+    });
+  });
+
+  it("keeps the selected procedure as the drop target when an option moves it to another folder", async () => {
+    useDatabase.setState({ treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]) });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("refresh_data"), { button: 0 });
+    await act(() => executeAction("db.separateProceduresAndFunctions"));
+    expect(rows()).toContain("  procedures1");
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "procedure", schema: "public", name: "refresh_data", arguments: "" }],
+    });
+  });
+
+  it("shows the rest of a name in its prefix group, and uses the full one everywhere else", async () => {
+    render(<DatabaseView />);
+    await act(() => executeAction("db.groupByPrefix"));
+    expect(rows().slice(1, 4)).toEqual(["  tables3", "    account_2", "    customers"]);
+    fireEvent.doubleClick(screen.getByText("account_"));
+    expect(rows().slice(2, 6)).toEqual(["    account_2", "      roles", "      users", "    customers"]);
+    expect(row("users")).toHaveAccessibleDescription("account_users");
+    fireEvent.mouseDown(screen.getByText("users"), { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "table", schema: "public", name: "account_users" }],
+    });
+  });
+
+  it("reads the tables again on Refresh of a prefix group", async () => {
+    vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+    const read = vi.spyOn(commands, "dbTables").mockResolvedValue({
+      status: "ok",
+      data: ["account_logins", "account_roles", "account_users"].map(table),
+    });
+    useDatabase.setState({ groupByPrefix: true });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_"), { button: 0 });
+    await act(() => executeAction("db.refresh"));
+    expect(read).toHaveBeenCalledWith("pg", "public");
+    expect(rows()[2]).toBe("    account_3");
+  });
+
+  it("does not drop a selected table that a new table put in a closed group", async () => {
+    useDatabase.setState({ groupByPrefix: true, tables: tables("account_users", "customers") });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0 });
+    act(() => useDatabase.setState({ tables: tables("account_roles", "account_users") }));
+    expect(rows()[2]).toBe("    account_2");
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toBeNull();
+    fireEvent.doubleClick(screen.getByText("account_"));
+    fireEvent.mouseDown(screen.getByText("users"), { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toMatchObject({ kind: "drop", objects: [{ name: "account_users" }] });
+  });
+
+  it("offers to drop the clicked table when another selected one is gone", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("customers"), { button: 0 });
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0, metaKey: true });
+    const customers = useDatabase.getState().selectedNodes.find((n) => n.key.endsWith("/customers"))!;
+    act(() => useDatabase.setState({ tables: tables("customers") }));
+    await act(() => executeAction("db.drop", [customers]));
+    expect(useDatabase.getState().dialog).toMatchObject({ kind: "drop", objects: [{ name: "customers" }] });
+  });
+
+  it("keeps the selected table when an option is switched while the tables are read", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0 });
+    const loaded = useDatabase.getState().tables;
+    const loading = Object.fromEntries(Object.keys(loaded).map((key) => [key, { status: "loading" as const }]));
+    act(() => useDatabase.setState({ tables: loading }));
+    await act(() => executeAction("db.groupByPrefix"));
+    await act(async () => useDatabase.setState({ tables: loaded }));
+    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/account_users");
+    expect(row("users")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens the group of a table that is revealed", async () => {
+    useDatabase.setState({ groupByPrefix: true });
+    render(<DatabaseView />);
+    act(() => selectInTree(["pg", "pg/public", "pg/public/tables"], "pg/public/tables/account_users"));
+    await nextFrame();
+    expect(row("users")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps the selected tables, and selects the folder of a group that is gone, when an option is switched", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0 });
+    fireEvent.mouseDown(screen.getByText("customers"), { button: 0, metaKey: true });
+    const selected = () => useDatabase.getState().selectedNodes.map((node) => node.key);
+    await act(() => executeAction("db.groupByPrefix"));
+    expect(rows().slice(2, 6)).toEqual(["    account_2", "      roles", "      users", "    customers"]);
+    expect(selected()).toEqual(["pg/public/tables/account_users", "pg/public/tables/customers"]);
+
+    fireEvent.mouseDown(screen.getByText("account_"), { button: 0 });
+    await act(() => executeAction("db.groupByPrefix"));
+    expect(selected()).toEqual(["pg/public/tables"]);
   });
 });
 
@@ -973,5 +1333,43 @@ describe("rendering", () => {
       }
     });
     expect(commits).toBe(0);
+  });
+});
+
+describe("double-clicking a data source whose connection failed", () => {
+  const source = () => within(screen.getByRole("tree", { name: "Data sources" })).getByText("PostgreSQL");
+  const spies = () => ({
+    connect: vi.spyOn(commands, "dbConnect"),
+    schemas: vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["public"] }),
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("connects again, once at a time, and folds as usual when connected", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } }, treeExpanded: new Set() });
+    const { connect } = spies();
+    let finish = () => {};
+    connect.mockReturnValue(new Promise((resolve) => (finish = () => resolve({ status: "ok", data: null }))));
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    fireEvent.doubleClick(source());
+    expect(connect).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await vi.waitFor(() => expect(useDatabase.getState().schemas.pg?.status).toBe("ok"));
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "true");
+    fireEvent.doubleClick(source());
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "false");
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be tried again after another failure", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } } });
+    const { connect } = spies();
+    connect.mockResolvedValue({ status: "error", error: { kind: "internal", message: "refused", data: null } });
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    expect(connect).toHaveBeenCalledTimes(2);
   });
 });

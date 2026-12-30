@@ -1,14 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { codeFolding, foldEffect, unfoldEffect } from "@codemirror/language";
 import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
 import { languages } from "@codemirror/language-data";
+import type { FoldRange } from "@/platform/ipc";
 import { completedSyntaxState } from "@/test/syntax";
 import { foldingExtension, setBackendFolds } from "./folding";
 import { BracketScanner, DEFAULT_RAINBOW_OPTIONS } from "./rainbowBrackets";
 import { previewHighlights, renderLineContent } from "./renderLineContent";
+import { relativeLineNumbers } from "./relativeLineNumbers";
 import {
   enclosingHeaders,
   rowsAround,
@@ -18,6 +20,59 @@ import {
   stickyScrollMargin,
   stickyTopMargin,
 } from "./stickyScroll";
+
+const views: EditorView[] = [];
+afterEach(() => {
+  for (const view of views.splice(0)) {
+    const parent = view.dom.parentElement;
+    view.destroy();
+    parent?.remove();
+  }
+  vi.restoreAllMocks();
+});
+
+const flush = (view: EditorView) => (view as unknown as { measure(): void }).measure();
+
+interface ScrolledStickyOptions {
+  extensions?: Extension[];
+  selection?: EditorSelection;
+  scrollLine?: number;
+  prepare?: (view: EditorView) => void;
+}
+
+/** A scrolled view whose sticky rows come from backend folds; jsdom lays nothing out, so heights are given. */
+function scrolledStickyView(doc: string, ranges: FoldRange[], options: ScrolledStickyOptions = {}) {
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({
+      doc,
+      selection: options.selection,
+      extensions: [foldingExtension(false), stickyScroll, ...(options.extensions ?? [])],
+    }),
+  });
+  views.push(view);
+  let scrollTop = ((options.scrollLine ?? 1) - 1) * view.defaultLineHeight;
+  Object.defineProperty(view.scrollDOM, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (top: number) => (scrollTop = top),
+  });
+  const lineBlockAtHeight = vi.spyOn(view, "lineBlockAtHeight").mockImplementation((height) => {
+    const line = Math.max(1, Math.min(view.state.doc.lines, Math.floor(height / view.defaultLineHeight) + 1));
+    return view.lineBlockAt(view.state.doc.line(line).from);
+  });
+  // jsdom's viewport is tiny; give the document its full height (the read clamps to contentHeight - 1).
+  Object.defineProperty(view, "contentHeight", {
+    configurable: true,
+    get: () => view.state.doc.lines * view.defaultLineHeight,
+  });
+  options.prepare?.(view);
+  view.dispatch({ effects: setBackendFolds.of(ranges) });
+  flush(view);
+  return { view, lineBlockAtHeight };
+}
 
 describe("selectedSpans", () => {
   // the sticky line `def run():` at 100..110
@@ -301,5 +356,151 @@ describe("multiline declaration sticky headers", () => {
     expect(enclosingHeaders(state, 8)).toEqual([1, 4]);
     // Line 16 (`void f() {}`): class (1), Allman method (10), enum (13), SECOND (15 — not merged onto FIRST).
     expect(enclosingHeaders(state, 16)).toEqual([1, 10, 13, 15]);
+  });
+});
+
+describe("region fold index", () => {
+  const doc = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`).join("\n");
+
+  it("finds equal-start, overlapping and interspersed region folds", () => {
+    const state = EditorState.create({ doc, extensions: [foldingExtension(false), stickyScroll] }).update({
+      effects: setBackendFolds.of([
+        { start_line: 0, end_line: 7, kind: "region" },
+        { start_line: 1, end_line: 5, kind: "region" },
+        { start_line: 1, end_line: 7, kind: "region" },
+        { start_line: 2, end_line: 6, kind: "region" },
+        { start_line: 2, end_line: 4, kind: "imports" },
+        { start_line: 3, end_line: 5, kind: "compact" },
+      ]),
+    }).state;
+
+    expect(enclosingHeaders(state, 1)).toEqual([]);
+    expect(enclosingHeaders(state, 2)).toEqual([1]);
+    expect(enclosingHeaders(state, 4)).toEqual([1, 2, 3]);
+    expect(enclosingHeaders(state, 7)).toEqual([1, 2, 3]);
+    expect(enclosingHeaders(state, 8)).toEqual([1, 2]);
+  });
+
+  it("treats custom regions as starting on their marker line", () => {
+    const regionDoc = [
+      "call(",
+      "  //region Args",
+      "  one",
+      "  //endregion",
+      ")",
+      "//region Outer",
+      "two",
+      "//endregion",
+      "after",
+    ].join("\n");
+    const state = EditorState.create({
+      doc: regionDoc,
+      extensions: [
+        EditorState.languageData.of(() => [{ commentTokens: { line: "//" } }]),
+        foldingExtension(false),
+        stickyScroll,
+      ],
+    }).update({
+      effects: setBackendFolds.of([
+        { start_line: 0, end_line: 4, kind: "region" },
+        { start_line: 1, end_line: 3, kind: "region" },
+        { start_line: 5, end_line: 7, kind: "region" },
+      ]),
+    }).state;
+
+    // The indented marker line is the header even though `call(` above would continue the text header.
+    expect(enclosingHeaders(state, 3)).toEqual([1, 2]);
+    expect(enclosingHeaders(state, 7)).toEqual([6]);
+    expect(enclosingHeaders(state, 9)).toEqual([]);
+  });
+
+  it("keeps the innermost headers when nested scopes exceed the sticky line limit", () => {
+    const nestedDoc = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join("\n");
+    const ranges: FoldRange[] = Array.from({ length: 8 }, (_, i): FoldRange => ({
+      start_line: i,
+      end_line: 9,
+      kind: "region",
+    }));
+    const state = EditorState.create({
+      doc: nestedDoc,
+      extensions: [foldingExtension(false), stickyScroll],
+    }).update({
+      effects: setBackendFolds.of(ranges),
+    }).state;
+    expect(enclosingHeaders(state, 10)).toEqual([4, 5, 6, 7, 8]);
+
+    const limited = EditorState.create({
+      doc: nestedDoc,
+      extensions: [foldingExtension(false), stickyScroll, stickyMaxLines.of(3)],
+    }).update({
+      effects: setBackendFolds.of(ranges),
+    }).state;
+    expect(enclosingHeaders(limited, 10)).toEqual([6, 7, 8]);
+  });
+});
+
+describe("selection-only updates", () => {
+  const doc = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join("\n");
+  const ranges: FoldRange[] = [
+    { start_line: 0, end_line: 19, kind: "region" },
+    { start_line: 2, end_line: 18, kind: "region" },
+    { start_line: 5, end_line: 15, kind: "region" },
+    { start_line: 8, end_line: 11, kind: "region" },
+  ];
+  const lineStart = (line: number) =>
+    doc
+      .split("\n")
+      .slice(0, line - 1)
+      .join("\n").length + (line > 1 ? 1 : 0);
+
+  it("repaints selection marks without measuring line blocks when only the selection moves", () => {
+    const { view, lineBlockAtHeight } = scrolledStickyView(doc, ranges, { scrollLine: 10 });
+    expect(view.dom.querySelectorAll(".cm-openidea-stickyLine").length).toBeGreaterThan(0);
+    expect(view.dom.querySelectorAll(".cm-openidea-stickySelection")).toHaveLength(0);
+    lineBlockAtHeight.mockClear();
+
+    view.dispatch({ selection: EditorSelection.range(0, 4) });
+    flush(view);
+
+    expect(lineBlockAtHeight).not.toHaveBeenCalled();
+    expect(view.dom.querySelectorAll(".cm-openidea-stickySelection").length).toBeGreaterThan(0);
+  });
+
+  it("still measures when a selection dispatch scrolls into view", () => {
+    const { view, lineBlockAtHeight } = scrolledStickyView(doc, ranges, { scrollLine: 10 });
+    lineBlockAtHeight.mockClear();
+
+    view.dispatch({ selection: EditorSelection.cursor(lineStart(12)), scrollIntoView: true });
+    flush(view);
+
+    expect(lineBlockAtHeight).toHaveBeenCalled();
+  });
+
+  it.each(["relative", "hybrid"] as const)("updates sticky row numbers when the caret moves in %s mode", (mode) => {
+    const { view } = scrolledStickyView(doc, ranges, {
+      scrollLine: 10,
+      selection: EditorSelection.single(lineStart(10)),
+      extensions: [relativeLineNumbers(mode === "hybrid")],
+      prepare: (view) => {
+        const gutters = view.dom.querySelector<HTMLElement>(".cm-gutters")!;
+        const numbers = view.dom.querySelector<HTMLElement>(".cm-lineNumbers")!;
+        gutters.getBoundingClientRect = () => new DOMRect(0, 0, 30, 14);
+        numbers.getBoundingClientRect = () => new DOMRect(0, 0, 30, 14);
+      },
+    });
+    const rows = () => [...view.dom.querySelectorAll<HTMLElement>(".cm-openidea-stickyLine")];
+    const numbers = () =>
+      [...view.dom.querySelectorAll<HTMLElement>(".cm-openidea-stickyNumber")].map((e) => e.textContent);
+    const expected = (caret: number) => rows().map((row) => String(Math.abs(Number(row.dataset.line) - caret)));
+    const headers = rows().map((row) => row.dataset.line);
+    expect(headers.length).toBeGreaterThan(0);
+    expect(numbers()).toEqual(expected(10));
+
+    view.dispatch({ selection: EditorSelection.cursor(lineStart(12)) });
+    flush(view);
+
+    expect(rows().map((row) => row.dataset.line)).toEqual(headers);
+    expect(numbers()).toEqual(expected(12));
+    expect(numbers()).not.toEqual(expected(10));
   });
 });

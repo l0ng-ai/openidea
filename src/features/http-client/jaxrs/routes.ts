@@ -1062,6 +1062,7 @@ export function jaxrsControllersInSources(
       if (!existing.paths.includes(ep.url)) existing.paths.push(ep.url);
     } else {
       methods.set(mKey, {
+        framework: "JAX-RS",
         className: ep.owner.cls.name,
         methodName: ep.method.name,
         offset: ep.method.nameStart,

@@ -57,9 +57,8 @@ function endpointText(ep: DockerEndpoint): string {
 function Unavailable({ availability, conn }: { availability: DockerAvailability; conn: string }) {
   if (availability.kind === "notInstalled")
     return (
-      <EmptyState title="Docker is not installed">
-        <T>Install Docker Desktop, OrbStack, Colima or the Docker Engine and make sure</T> <code>docker</code>{" "}
-        <T>is on PATH.</T>
+      <EmptyState title="Docker or Podman not found">
+        <T>Install Docker or Podman and make sure its command is on PATH.</T>
       </EmptyState>
     );
   if (availability.kind === "daemonDown")
@@ -92,7 +91,7 @@ function LogView({ conn, container, running }: { conn: string; container: Docker
         toggles={[{ id: "timestamps", label: "Timestamps" }]}
         actions={
           <IconButton
-            icon="external-link"
+            icon="edit-source"
             size="small"
             title="Open Log in Editor"
             onClick={() => openContainerLogInEditor(conn, container)}

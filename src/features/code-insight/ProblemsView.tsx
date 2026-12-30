@@ -63,6 +63,11 @@ type GroupNode = {
 };
 type Node = FileNode | GroupNode | DiagNode;
 
+const problemKey = (n: Node) => n.key;
+const problemLabel = (n: Node) =>
+  n.kind === "file" ? basename(n.path) : n.kind === "group" ? n.inspection.name : n.d.message;
+const problemExpandable = (n: Node) => n.kind !== "diag";
+
 /** The inspection that reported `d` (for Disable inspection / Change Severity). */
 export function diagInspection(map: ProblemsMap, path: string, d: Diagnostic): InspectionRef | null {
   return diagnosticInspection(producerFor(map, path, d) ?? producerOf(d), d);
@@ -427,10 +432,10 @@ export function ProblemsView() {
       className={styles.tree}
       handleRef={tree}
       roots={roots}
-      getKey={(n) => n.key}
-      getLabel={(n) => (n.kind === "file" ? basename(n.path) : n.kind === "group" ? n.inspection.name : n.d.message)}
+      getKey={problemKey}
+      getLabel={problemLabel}
       getChildren={getChildren}
-      isExpandable={(n) => n.kind !== "diag"}
+      isExpandable={problemExpandable}
       expanded={expanded}
       onExpandedChange={(_next, node, isOpen) =>
         setCollapsed((prev) => {

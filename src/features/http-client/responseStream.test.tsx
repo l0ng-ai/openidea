@@ -184,6 +184,31 @@ describe("HTTP streaming responses view", () => {
     expect(screen.getByLabelText("Response body").textContent).toContain("… stopped (15 B received)");
   });
 
+  it("shows more than 256 MB when the history cap stopped the read", () => {
+    const capped = makeExchange({
+      response: {
+        status: 200,
+        statusText: "OK",
+        version: "HTTP/1.1",
+        headers: [["content-type", "text/plain"]],
+        contentType: "text/plain",
+        redirects: [],
+        body: "start",
+        size: 256 * 1024 * 1024 + 1,
+        sizeAtLeast: true,
+        truncated: true,
+        stopped: false,
+        ttfbMs: 5,
+        totalMs: 250,
+      },
+    });
+    useHttpClient.setState({ history: [capped.entry], exchanges: [capped], selected: capped.entry.id });
+    render(<HttpClientView />);
+
+    expect(screen.getByText("more than 256 MB")).toBeTruthy();
+    expect(screen.getByLabelText("Response body").textContent).toContain("… truncated (more than 256 MB received)");
+  });
+
   it("shows partial body alongside the error when a stream fails mid-body", () => {
     const partial = makeExchange({
       entry: {

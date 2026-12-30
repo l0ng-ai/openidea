@@ -177,8 +177,33 @@ impl Launcher for ProcessLauncher {
         let binary = binary.ok_or(LaunchError::Missing)?;
         // java-debug, inside jdtls, starts programs over jdtls's environment: each launch gets the
         // proxy instead (`java_debug_auto_proxy`). A JVM doesn't read these variables itself.
-        let spawn = if crate::is_local_jdtls(config) { Peer::spawn_without_auto_proxy } else { Peer::spawn };
-        spawn(&binary.to_string_lossy(), &config.args, root, &env, handler, on_stderr)
+        // A write that makes no progress for this long means the server stopped reading stdin
+        // (deadlock, a long GC pause is shorter). The queue stays unbounded: a burst of didOpen
+        // can be large, and the timeout already bounds how long it can grow.
+        const WRITE_PROGRESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        let command = binary.to_string_lossy();
+        let spawned = if crate::is_local_jdtls(config) {
+            Peer::spawn_without_auto_proxy_with_write_timeout(
+                &command,
+                &config.args,
+                root,
+                &env,
+                handler,
+                on_stderr,
+                WRITE_PROGRESS_TIMEOUT,
+            )
+        } else {
+            Peer::spawn_with_write_timeout(
+                &command,
+                &config.args,
+                root,
+                &env,
+                handler,
+                on_stderr,
+                WRITE_PROGRESS_TIMEOUT,
+            )
+        };
+        spawned
             .map(|peer| (peer, Some(binary.clone())))
             .map_err(|e| LaunchError::Failed(format!("failed to start {}: {e}", binary.display())))
     }

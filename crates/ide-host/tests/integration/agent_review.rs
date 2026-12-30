@@ -202,6 +202,7 @@ done
             "selected".into(),
             ide_vcs::CommitOptions { amend, ..Default::default() },
             RequestId(7),
+            ide_host::ops::Channel::new(|_| {}),
         )
         .await
         .unwrap();
@@ -410,6 +411,7 @@ async fn agent_review_commit_lines_partial_hunk_and_full_file() {
         "first".into(),
         ide_vcs::CommitOptions { partial: vec![partial], ..Default::default() },
         RequestId(8),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();
@@ -554,6 +556,7 @@ async fn agent_review_commit_lines_gutter_selection_includes_adjacent_user_line(
         "first".into(),
         ide_vcs::CommitOptions { partial: vec![partial], ..Default::default() },
         RequestId(9),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();

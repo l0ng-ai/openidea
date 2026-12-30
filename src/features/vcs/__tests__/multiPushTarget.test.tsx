@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   destinations: new Map<string, DefaultPushTarget>(),
   alternatives: new Map<string, DefaultPushTarget[]>(),
   unconfigured: new Set<string>(),
+  newBranch: new Set<string>(),
   editRemote: vi.fn(),
   defaultTarget: vi.fn(),
   log: vi.fn(),
@@ -45,7 +46,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         return ok({
           head: detached ? null : "feat-x",
           headCommit: detached ?? "c1",
-          upstream: detached ? null : "origin/feat-x",
+          upstream: detached || mocks.newBranch.has(repo) ? null : "origin/feat-x",
           ahead: 1,
           behind: 0,
           operation: null,
@@ -141,6 +142,7 @@ beforeEach(() => {
   mocks.destinations = new Map();
   mocks.alternatives.clear();
   mocks.unconfigured.clear();
+  mocks.newBranch.clear();
   mocks.editRemote.mockReset();
   mocks.defaultTarget.mockClear();
   mocks.log.mockClear();
@@ -450,6 +452,31 @@ it("selects the current repository on Push for the whole project", async () => {
   expect(await screen.findByText("b.txt")).toBeInTheDocument();
   expect(within(tree).getByRole("treeitem", { selected: true })).toHaveTextContent(/^b/);
   expect(screen.queryByText("a.txt")).toBeNull();
+});
+
+it("leaves a current repository without a remote out of Push for the whole project", async () => {
+  mocks.unconfigured.add("/p/a");
+  mocks.newBranch.add("/p/a");
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  expect(await screen.findByRole("button", { name: "Define Remote in a" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "a" })).not.toBeChecked();
+  const push = screen.getByRole("button", { name: "Push" });
+  expect(push).toBeEnabled();
+  fireEvent.click(push);
+  await waitFor(() => expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/p/b", "/p/c"]));
+});
+
+it("checks a current repository without a remote when there is nothing else to push", async () => {
+  mocks.unconfigured.add("/p/a");
+  mocks.newBranch.add("/p/a");
+  mocks.upToDate.add("/p/b").add("/p/c");
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  expect(await screen.findByRole("button", { name: "Define Remote in a" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "a" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "b" })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
 });
 
 it("selects another repository when the selected one leaves the reloaded list", async () => {

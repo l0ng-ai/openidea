@@ -86,6 +86,7 @@ pub struct Project {
     /// Entries of the External Libraries archives, for Files with non-project items.
     pub(crate) library_files: crate::ops::library_files::Cache,
     pub(crate) library_classes: crate::ops::library_classes::Cache,
+    pub(crate) library_roots: crate::ops::java::LibraryRootsCache,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -491,9 +492,12 @@ impl Host {
                     ide_sdk::apply::configure_java_analyzer_libraries(cfg, root, &libraries);
                 }
                 if cfg.name == "jdtls" {
+                    let code_style = &effective.editor.code_style;
+                    let mut java = code_style.languages.get("java").cloned().unwrap_or_default();
+                    java.hard_wrap_at.get_or_insert(code_style.hard_wrap_at);
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
-                        effective.editor.code_style.languages.get("java"),
+                        Some(&java),
                         root,
                         &data_dir,
                         effective.language_servers.get("jdtls"),
@@ -618,10 +622,13 @@ impl Host {
                     set_groovy_classpath(cfg, classpath, &effective);
                 }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
+                ide_tools::Tools::configure_node_server(&data_dir, cfg, server_root, &effective.tool_downloads);
                 #[cfg(unix)]
                 crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
+                let java = effective.editor.code_style.languages.get("java");
+                ide_sdk::apply::configure_java_analyzer_hard_wrap(cfg, java.and_then(|s| s.hard_wrap_at));
                 if cfg.name == "java-analyzer" && !loose {
                     let detected = detected_roots.read().clone();
                     let window = java_import_exclusions(window_root, &settings.effective(), &detected, false);
@@ -852,12 +859,13 @@ impl Host {
         lsp.set_execution_allowed(trusted.load(Ordering::Acquire));
         lsp.set_content_roots(language_server_roots(&root, extra_roots.clone()));
         lsp.set_java_build_exclusions(&excludes);
-        lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
+        import_maven_modules(
+            &lsp,
             &root,
             &build_cache,
             &settings.effective().languages.java.maven,
             trusted.load(Ordering::Acquire),
-        ));
+        );
         lsp.set_linked_build_roots(linked_java_builds(&root, &settings.effective().languages.java, &excludes));
         lsp.set_java_workspace_projects(workspace_projects(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
@@ -1516,6 +1524,7 @@ impl Host {
             android_resources: Mutex::default(),
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
+            library_roots: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -2077,6 +2086,7 @@ impl Host {
             android_resources: Mutex::default(),
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
+            library_roots: Mutex::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -3389,12 +3399,13 @@ impl Project {
         }
         self.lsp.set_content_roots(server_roots);
         self.lsp.set_java_build_exclusions(&excludes);
-        self.lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
+        import_maven_modules(
+            &self.lsp,
             &self.root,
             &self.build_cache_dir(),
             &self.settings.effective().languages.java.maven,
             self.is_trusted(),
-        ));
+        );
         let settings = self.settings.effective();
         self.lsp.set_linked_build_roots(linked_java_builds(&self.root, &settings.languages.java, &excludes));
         self.lsp.set_java_workspace_projects(workspace_projects(&self.root));
@@ -4327,6 +4338,18 @@ fn overlay_reported_roots(
     };
     out.extend(detected.iter().filter(|d| !paths.contains(&d.path) && !is_hidden(d)).cloned());
     out
+}
+
+/// Tells the Java language servers which Maven projects and modules are outside `root`.
+fn import_maven_modules(
+    lsp: &LspManager,
+    root: &Path,
+    build_cache: &Path,
+    maven: &ide_core::settings::MavenSettings,
+    trusted: bool,
+) {
+    lsp.set_own_maven_modules(ide_build::maven_modules_outside(root, build_cache, maven, trusted));
+    lsp.set_jdtls_import_roots(ide_build::maven_external_roots(root, build_cache, maven, trusted));
 }
 
 /// The folders [`external_maven_roots`] detects roots in, canonical: one that holds the project

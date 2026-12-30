@@ -54,10 +54,27 @@ describe("frame bridge: openidea.overlay", () => {
     const overlay = api.overlay as { get(): Promise<unknown>; place(a: object): Promise<unknown> };
     void overlay.get();
     void overlay.place({ anchor: "top-left", width: 300 });
+    void overlay.place({ anchor: "custom", x: 12, y: 34, width: 300, height: 200 });
     expect(sent.map((m) => [m.op, m.args])).toEqual([
       ["overlay.get", undefined],
-      ["overlay.place", { anchor: "top-left", width: 300, height: undefined }],
+      ["overlay.place", { anchor: "top-left", x: undefined, y: undefined, width: 300, height: undefined }],
+      ["overlay.place", { anchor: "custom", x: 12, y: 34, width: 300, height: 200 }],
     ]);
+  });
+});
+
+describe("frame bridge: openidea.view", () => {
+  it("reads geometry in every frame", () => {
+    for (const search of ["", "?openidea=editor-panel", "?openidea=overlay", "?openidea=web-tab"]) {
+      const { api, sent } = bridgeAt(search);
+      const view = api.view as { geometry(): Promise<unknown>; onGeometry(fn: () => void): void };
+      expect(view).toBeDefined();
+      if (search === "") {
+        void view.geometry();
+        view.onGeometry(() => {});
+        expect(sent.map((m) => m.op)).toEqual(["view.geometry"]);
+      }
+    }
   });
 });
 
@@ -74,6 +91,28 @@ describe("placeOverlay", () => {
     expect(() => placeOverlay(start, { anchor: "left" })).toThrow("anchor");
     expect(() => placeOverlay(start, { width: "wide" })).toThrow("number");
     expect(() => placeOverlay(start, { height: Number.NaN })).toThrow("number");
+  });
+
+  it("places the overlay at custom window coordinates", () => {
+    expect(placeOverlay(start, { anchor: "custom", x: 120.6, y: -3 })).toEqual({
+      ...start,
+      anchor: "custom",
+      x: 121,
+      y: 0,
+    });
+    expect(placeOverlay({ ...start, anchor: "custom", x: 10, y: 20 }, { x: 30 })).toEqual({
+      ...start,
+      anchor: "custom",
+      x: 30,
+      y: 20,
+    });
+    expect(placeOverlay(start, { x: 10, y: 20 })).toEqual({ ...start, anchor: "custom", x: 10, y: 20 });
+    expect(placeOverlay({ ...start, anchor: "custom", x: 10, y: 20 }, { anchor: "center" })).toEqual({
+      ...start,
+      anchor: "center",
+    });
+    expect(() => placeOverlay(start, { anchor: "custom" })).toThrow("x and y");
+    expect(() => placeOverlay(start, { anchor: "custom", x: 1, y: "top" })).toThrow("number");
   });
 });
 
@@ -158,8 +197,30 @@ describe("an overlay's frame", () => {
     expect(moved.value).toEqual({ anchor: "center", width: 320, height: 800 });
     await waitFor(() => expect([box.dataset.v, box.dataset.h]).toEqual(["middle", "center"]));
     expect([box.style.width, box.style.height]).toEqual(["320px", "800px"]);
-    expect(String((await request(3, "overlay.place", { anchor: "nowhere" })).error)).toContain("anchor");
-    expect((await request(4, "overlay.get")).value).toEqual({ anchor: "center", width: 320, height: 800 });
+    const custom = await request(3, "overlay.place", { anchor: "custom", x: 120, y: 64, width: 300, height: 180 });
+    expect(custom.value).toEqual({ anchor: "custom", x: 120, y: 64, width: 300, height: 180 });
+    await waitFor(() => expect(box.dataset.anchor).toBe("custom"));
+    expect([box.dataset.v, box.dataset.h]).toEqual([undefined, undefined]);
+    expect([box.style.left, box.style.top]).toEqual(["120px", "64px"]);
+    expect(String((await request(4, "overlay.place", { anchor: "nowhere" })).error)).toContain("anchor");
+    const back = await request(5, "overlay.place", { anchor: "center" });
+    expect(back.value).toEqual({ anchor: "center", width: 300, height: 180 });
+    await waitFor(() => expect(box.dataset.anchor).toBe("center"));
+    expect(box.style.left).toBe("");
+    expect((await request(6, "overlay.get")).value).toEqual({ anchor: "center", width: 300, height: 180 });
+    dispose();
+  });
+
+  it("answers openidea.view.geometry with the view and window rectangles", async () => {
+    const { request, dispose } = await shown();
+    const geometry = (await request(7, "view.geometry")).value as {
+      view: { x: number; y: number; width: number; height: number };
+      window: { x: number; y: number; width: number; height: number };
+      devicePixelRatio: number;
+    };
+    expect(Object.keys(geometry.view).sort()).toEqual(["height", "width", "x", "y"]);
+    expect(Object.keys(geometry.window).sort()).toEqual(["height", "width", "x", "y"]);
+    expect(Number.isFinite(geometry.devicePixelRatio)).toBe(true);
     dispose();
   });
 

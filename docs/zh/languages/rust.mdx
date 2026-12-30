@@ -41,6 +41,12 @@ rust-analyzer 加载项目期间暂时无法回答跳转请求。OpenIDEA 会等
 
 依赖的 crate 和 Rust 标准库会出现在项目视图的 **外部库** 下。
 
+### 依赖的特性
+
+在 `Cargo.toml` 中依赖的 `features = […]` 里，`⌃Space` / `Ctrl+Space` 会列出该 crate 提供、列表中还没有的特性，以及每个特性会启用什么。在特性上按 `⌘B` / `Ctrl+B`，或按住 `⌘` / `Ctrl` 点击，会打开该 crate 的 `Cargo.toml` 并定位到特性的声明。
+
+来自注册表或 Git 的 crate、路径依赖和 `workspace = true` 都支持。crate 需要已经下载：添加依赖后第一次构建时 Cargo 会下载。
+
 ### Cargo 特性
 
 在项目的 `Cargo.toml` 中，`[features]` 的每个条目旁的装订区域都有一个复选框，表示代码分析是否启用该特性。点击它，或使用上下文操作（`⌥↵` / `Alt+Enter`）中的 **在代码分析中启用特性 …**，即可启用或禁用该特性：`#[cfg(feature = "…")]` 后的代码随之获得补全、导航和诊断，或显示为灰色的非活动代码。

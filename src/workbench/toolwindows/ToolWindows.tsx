@@ -1238,96 +1238,125 @@ function syncTracks(grid: HTMLElement, visible: SlotRecord) {
 }
 
 /**
- * Resize handle in the gap next to a side's islands. Moves only a CSS variable
- * while dragging; the remembered size is stored on release.
+ * Resize one track along a gap, or two where a side meets the bottom.
+ * Only CSS variables move during the drag; sizes are stored on release.
  */
 function GapHandle({
   anchor,
-  visibleIds,
+  docked,
   maximized,
   gridRef,
   editorRef,
   sync,
 }: {
   anchor: ToolWindowAnchor;
-  /** Windows shown on this side (primary and split area). */
-  visibleIds: string[];
+  docked: SlotRecord;
   maximized: ToolWindowAnchor | null;
   gridRef: RefObject<HTMLDivElement | null>;
   editorRef: RefObject<HTMLDivElement | null>;
   sync: () => void;
 }) {
   const vertical = anchor !== "bottom";
-  const sign = anchor === "left" ? 1 : -1;
-  const measure = () => {
-    const island = gridRef.current?.querySelector<HTMLElement>(`[data-anchor="${anchor}"]`);
+  const hidden = !!maximized || !sideVisible(docked, anchor);
+  const measure = (side: ToolWindowAnchor) => {
+    const island = gridRef.current?.querySelector<HTMLElement>(`[data-anchor="${side}"]`);
     const editor = editorRef.current;
     if (!island || !editor) return null;
-    const size = vertical ? island.offsetWidth : island.offsetHeight;
-    const spare = vertical ? editor.offsetWidth - EDITOR_MIN.width : editor.offsetHeight - EDITOR_MIN.height;
-    return { size, max: size + Math.max(0, spare) };
+    const bottom = side === "bottom";
+    const size = bottom ? island.offsetHeight : island.offsetWidth;
+    const spare = bottom ? editor.offsetHeight - EDITOR_MIN.height : editor.offsetWidth - EDITOR_MIN.width;
+    const max = size + Math.max(0, spare);
+    return {
+      side,
+      size,
+      next: size,
+      sign: side === "left" ? 1 : -1,
+      clamp: (raw: number) => Math.min(max, Math.max(MIN[side], raw)),
+    };
   };
-  const clamp = (raw: number, max: number) => Math.min(max, Math.max(MIN[anchor], raw));
-  const commit = (px: number) => {
-    const s = useToolWindowLayout.getState();
-    if (visibleIds[0] && s.maximized === anchor) toggleMaximizeToolWindow(visibleIds[0]);
-    setToolWindowSize(anchor, px);
-    sync();
+  const commit = (side: ToolWindowAnchor, px: number) => {
+    const ids = visibleOn(docked, side);
+    if (px === 0) return ids.forEach(hideToolWindow);
+    if (ids[0] && useToolWindowLayout.getState().maximized === side) toggleMaximizeToolWindow(ids[0]);
+    setToolWindowSize(side, px);
   };
 
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>, corner = false) => {
     const grid = gridRef.current;
-    const m = measure();
-    if (e.button !== 0 || !grid || !m || !visibleIds.length) return;
+    if (e.button !== 0 || !grid || hidden) return;
+    const main = measure(anchor);
+    if (!main) return;
+    const bottom = corner && measure("bottom");
+    const axes = bottom ? [main, bottom] : [main];
     // No focus (and so no focus ring) or text selection from a mouse drag.
     e.preventDefault();
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
-    const origin = vertical ? e.clientX : e.clientY;
-    const releaseCursor = lockDragCursor(vertical ? "col-resize" : "row-resize");
-    let next = m.size;
+    const { clientX, clientY } = e;
+    const releaseCursor = lockDragCursor(corner ? "move" : vertical ? "col-resize" : "row-resize");
+    if (corner) el.dataset.separator = "active";
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
-      const raw = m.size + sign * ((vertical ? ev.clientX : ev.clientY) - origin);
-      // Dragged past half the minimum: collapse, as IDEA does.
-      next = raw < MIN[anchor] / 2 ? 0 : clamp(raw, m.max);
-      grid.style.setProperty(`--tw-${anchor}`, `${next}px`);
+      for (const axis of axes) {
+        const delta = axis.side === "bottom" ? ev.clientY - clientY : ev.clientX - clientX;
+        const raw = axis.size + axis.sign * delta;
+        // Collapse each side independently past half its minimum.
+        const next = delta === 0 ? axis.size : raw < MIN[axis.side] / 2 ? 0 : axis.clamp(raw);
+        if (next === axis.next) continue;
+        axis.next = next;
+        grid.style.setProperty(`--tw-${axis.side}`, `${next}px`);
+      }
     };
     const end = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
+      el.removeEventListener("lostpointercapture", end);
+      if (corner) delete el.dataset.separator;
       releaseCursor();
-      if (next === 0) visibleIds.forEach(hideToolWindow);
-      else if (next !== m.size) commit(next);
-      else sync();
+      for (const axis of axes) {
+        if (axis.next !== axis.size) commit(axis.side, axis.next);
+      }
+      sync();
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
+    el.addEventListener("lostpointercapture", end);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const keys = vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
     const dir = keys.indexOf(e.key);
-    const m = measure();
+    const m = measure(anchor);
     if (dir < 0 || !m) return;
     e.preventDefault();
-    commit(clamp(m.size + sign * (dir ? 1 : -1) * KEY_STEP, m.max));
+    commit(anchor, m.clamp(m.size + m.sign * (dir ? 1 : -1) * KEY_STEP));
+    sync();
   };
 
   return (
-    <div
-      role="separator"
-      aria-orientation={vertical ? "vertical" : "horizontal"}
-      aria-label={`Resize ${anchor} tool window`}
-      tabIndex={0}
-      hidden={!visibleIds.length || !!maximized}
-      className={styles.gap}
-      data-gap={anchor}
-      onPointerDown={onPointerDown}
-      onKeyDown={onKeyDown}
-    />
+    <>
+      <div
+        role="separator"
+        aria-orientation={vertical ? "vertical" : "horizontal"}
+        aria-label={`Resize ${anchor} tool window`}
+        tabIndex={0}
+        hidden={hidden}
+        className={styles.gap}
+        data-gap={anchor}
+        onPointerDown={onPointerDown}
+        onKeyDown={onKeyDown}
+      />
+      {vertical && !hidden && sideVisible(docked, "bottom") && (
+        <div
+          aria-hidden="true"
+          className={styles.corner}
+          data-corner={anchor}
+          onPointerDown={(e) => onPointerDown(e, true)}
+        />
+      )}
+    </>
   );
 }
 
@@ -1426,7 +1455,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
   const gap = (anchor: ToolWindowAnchor) => (
     <GapHandle
       anchor={anchor}
-      visibleIds={visibleOn(docked, anchor)}
+      docked={docked}
       maximized={maximized}
       gridRef={gridRef}
       editorRef={editorRef}

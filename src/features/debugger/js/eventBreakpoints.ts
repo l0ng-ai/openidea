@@ -5,6 +5,7 @@
  */
 import { create } from "zustand";
 import { call, commands } from "@/platform/ipc";
+import { useBreakpoints } from "../breakpoints/store";
 import { isLive, isLiveSession, useDebug, type DebugSession } from "../state";
 import { forgetRefusals, recordRefusal, useJsRefusals } from "./refusals";
 
@@ -94,6 +95,11 @@ export function customBreakpointArgs(b: JsBreakpoints): { ids: string[]; xhr: st
   };
 }
 
+/** What the pages get: nothing while breakpoints are muted. */
+function sentBreakpoints(): { ids: string[]; xhr: string[] } {
+  return useBreakpoints.getState().muted ? { ids: [], xhr: [] } : customBreakpointArgs(useJsBreakpoints.getState());
+}
+
 export function setEventBreakpoint(id: string, on: boolean) {
   change({ events: { ...useJsBreakpoints.getState().events, [id]: on } });
 }
@@ -119,7 +125,7 @@ export function toggleRequestBreakpoint(pattern: string, on: boolean) {
  * debugger refuses has no such breakpoints, which is recorded for the dialog to say.
  */
 export async function syncJsBreakpoints(only?: readonly number[]): Promise<void> {
-  const { ids, xhr } = customBreakpointArgs(useJsBreakpoints.getState());
+  const { ids, xhr } = sentBreakpoints();
   const pages = Object.values(useDebug.getState().sessions).filter(
     (s) => isLive(s) && s.caps?.jsPage && (!only || only.includes(s.id)),
   );
@@ -145,9 +151,13 @@ export function watchPageSessions(): () => void {
     for (const session of Object.values(s.sessions)) {
       if (seen.has(session.id) || !session.caps?.jsPage || !isLive(session)) continue;
       seen.add(session.id);
-      const { ids, xhr } = customBreakpointArgs(useJsBreakpoints.getState());
+      const { ids, xhr } = sentBreakpoints();
       // A new page has none: nothing to send.
       if (ids.length || xhr.length) void syncJsBreakpoints([session.id]);
     }
   });
 }
+
+useBreakpoints.subscribe((s, prev) => {
+  if (s.muted !== prev.muted) void syncJsBreakpoints();
+});

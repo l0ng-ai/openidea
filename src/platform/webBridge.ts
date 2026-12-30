@@ -8,6 +8,7 @@
  * unmodified against the remote Rust `Host`.
  */
 import { create } from "zustand";
+import { resolveLocale, setLocale, tx } from "./i18n";
 
 export type WebConnectionStatus = "idle" | "connecting" | "connected" | "reconnecting" | "superseded";
 
@@ -197,6 +198,126 @@ interface PendingCall {
   reject: (reason: unknown) => void;
 }
 
+const CONNECT_PAGE_ID = "web-connect";
+const HANDSHAKE_TIMEOUT_MS = 15_000;
+const REFUSAL_CHECK_TIMEOUT_MS = 5_000;
+
+let retryNowHandler: (() => void) | null = null;
+let retryNowRequested = false;
+let bootTimeoutHeld = false;
+let connectLocaleReady: Promise<void> | null = null;
+
+function reconnectDelay(attempt: number): number {
+  return Math.min(5_000, 500 * 2 ** attempt);
+}
+
+function holdBootTimeout(): void {
+  if (bootTimeoutHeld) return;
+  bootTimeoutHeld = true;
+  window.dispatchEvent(new Event("openidea:boot-question"));
+}
+
+function releaseBootTimeout(): void {
+  if (!bootTimeoutHeld) return;
+  bootTimeoutHeld = false;
+  window.dispatchEvent(new Event("openidea:boot-answer"));
+}
+
+function hideSplashForConnectPage(): void {
+  document.getElementById("splash")?.classList.add("splash-out");
+}
+
+function restoreSplashAfterConnectPage(): void {
+  document.getElementById("splash")?.classList.remove("splash-out");
+}
+
+async function ensureConnectLocale(): Promise<void> {
+  connectLocaleReady ??= setLocale(resolveLocale(undefined)).then(() => undefined);
+  await connectLocaleReady;
+}
+
+function hideConnectPage(): void {
+  document.getElementById(CONNECT_PAGE_ID)?.remove();
+  restoreSplashAfterConnectPage();
+  releaseBootTimeout();
+  retryNowHandler = null;
+  retryNowRequested = false;
+}
+
+/** Plain boot-path page: the workbench is not up yet, so this uses splash/boot-error markup. */
+function showConnectPage(kind: "retry" | "refused"): void {
+  hideSplashForConnectPage();
+  holdBootTimeout();
+  let page = document.getElementById(CONNECT_PAGE_ID);
+  // Later attempts keep the page as it is, so Retry now doesn't lose the focus.
+  if (page && kind === "retry") return;
+  if (!page) {
+    page = document.createElement("section");
+    page.id = CONNECT_PAGE_ID;
+    page.className = "splash boot-error";
+    document.body.appendChild(page);
+  }
+  page.replaceChildren();
+  page.setAttribute("role", kind === "refused" ? "alert" : "status");
+  const title = document.createElement("h1");
+  if (kind === "refused") {
+    title.textContent = tx("The OpenIDEA server refused this connection.");
+    page.append(title);
+    return;
+  }
+  title.textContent = tx("Cannot reach the OpenIDEA server");
+  const hint = document.createElement("p");
+  hint.setAttribute("aria-live", "polite");
+  hint.textContent = tx("Trying again…");
+  const actions = document.createElement("div");
+  actions.className = "boot-error-actions";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = tx("Retry now");
+  retry.addEventListener("click", () => {
+    if (retryNowHandler) retryNowHandler();
+    else retryNowRequested = true;
+  });
+  actions.append(retry);
+  page.append(title, hint, actions);
+  retry.focus();
+}
+
+/** True when the page's server answers and rejects this browser (missing or wrong token). */
+async function serverRefusedConnection(): Promise<boolean> {
+  // A server that accepts the request but never answers must not hold up the next attempt.
+  const abort = new AbortController();
+  const timer = window.setTimeout(() => abort.abort(), REFUSAL_CHECK_TIMEOUT_MS);
+  try {
+    const url = new URL(window.location.href);
+    url.hash = "";
+    const response = await fetch(url, { credentials: "include", cache: "no-store", signal: abort.signal });
+    return response.status === 401 || response.status === 403;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function waitForRetry(delay: number): Promise<void> {
+  if (retryNowRequested) {
+    retryNowRequested = false;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      retryNowHandler = null;
+      resolve();
+    }, delay);
+    retryNowHandler = () => {
+      window.clearTimeout(timer);
+      retryNowHandler = null;
+      resolve();
+    };
+  });
+}
+
 /**
  * Connects to `openidea-server --web` and installs the `window.__TAURI_INTERNALS__` shim.
  * Returns `false` when running in native Tauri desktop or standalone frontend dev/test mode.
@@ -216,6 +337,7 @@ export async function initWebRuntime(): Promise<boolean> {
   let ws: WebSocket | null = null;
   let reconnectTimer: number | null = null;
   let reconnectAttempt = 0;
+  let live = false;
 
   const callbacks = new Map<number, { fn: (payload: unknown) => void; once: boolean }>();
   const channelSeq = new Map<number, number>();
@@ -434,7 +556,7 @@ export async function initWebRuntime(): Promise<boolean> {
               socket.close();
               rejectInitial(new Error(`Timed out connecting to OpenIDEA server at ${wsUrl}`));
             }
-          }, 15_000)
+          }, HANDSHAKE_TIMEOUT_MS)
         : null;
 
       socket.addEventListener("open", () => {
@@ -465,6 +587,7 @@ export async function initWebRuntime(): Promise<boolean> {
             }
             serverInstance = msg.instance;
             serverHome = msg.server.home;
+            live = true;
             reconnectAttempt = 0;
             useWebConnection.setState({
               active: true,
@@ -534,10 +657,11 @@ export async function initWebRuntime(): Promise<boolean> {
           settled = true;
           if (initialTimer !== null) window.clearTimeout(initialTimer);
           rejectInitial(new Error(`Could not connect to OpenIDEA server at ${wsUrl}`));
-          return;
         }
+        // First handshake is retried by initWebRuntime, not by this live-session loop.
+        if (!live) return;
         useWebConnection.setState({ status: "reconnecting" });
-        const delay = Math.min(5_000, 500 * 2 ** reconnectAttempt);
+        const delay = reconnectDelay(reconnectAttempt);
         reconnectAttempt += 1;
         if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
         reconnectTimer = window.setTimeout(() => {
@@ -565,6 +689,30 @@ export async function initWebRuntime(): Promise<boolean> {
     void connect(false).catch(() => {});
   };
 
-  await connect(true);
-  return true;
+  let handshakeAttempt = 0;
+  for (;;) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- each first-connection attempt must finish before the next
+      await connect(true);
+      hideConnectPage();
+      return true;
+    } catch (error) {
+      if (live) throw error;
+      if (error instanceof Error && error.message === "Session opened in another browser tab") throw error;
+      // oxlint-disable-next-line no-await-in-loop -- locale must be ready before the connect page is shown
+      await ensureConnectLocale();
+      showConnectPage("retry");
+      // oxlint-disable-next-line no-await-in-loop -- refusal is checked after this attempt, before waiting
+      if (await serverRefusedConnection()) {
+        showConnectPage("refused");
+        // oxlint-disable-next-line no-await-in-loop -- a refused boot stays on this page
+        await new Promise(() => {});
+      }
+      useWebConnection.setState({ status: "connecting" });
+      const delay = reconnectDelay(handshakeAttempt);
+      handshakeAttempt += 1;
+      // oxlint-disable-next-line no-await-in-loop -- backoff (or Retry now) before the next attempt
+      await waitForRetry(delay);
+    }
+  }
 }

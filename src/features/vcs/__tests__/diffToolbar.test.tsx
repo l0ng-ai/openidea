@@ -1054,6 +1054,30 @@ describe("Jump to Source of a revision diff", () => {
     expect(await jumpFrom(0, 2)).toEqual(["/p/a.ts", { selection: { line: 5, col: 1 }, focus: true }]);
   });
 
+  // The working copy dropped `id` and gained `price`. A character diff would pair the methods by position.
+  it.each([
+    { from: "a method still in the file", line: 3, to: { line: 0, col: 1 } },
+    { from: "a repeated line of the removed method", line: 1, to: { line: 0, col: 0 } },
+  ])("maps by whole lines from $from", async ({ line, to }) => {
+    const method = (name: string) => `  Query ${name}() {\n    return this;\n  }\n`;
+    texts.HEAD = method("id");
+    texts.abc123 = method("id") + method("stock");
+    working = method("stock") + method("price");
+    render(<DiffEditor input={input} />);
+    expect(await jumpFrom(1, line)).toEqual(["/p/a.ts", { selection: to, focus: true }]);
+  });
+
+  it.each(["alpha\nbeta\n", "alpha\nbeta\ngamma", "alpha\nbeta\nxyz\nbeta"])(
+    "stays on the last line when the working copy continues after it: %j",
+    async (text) => {
+      texts.HEAD = "alpha";
+      texts.abc123 = "alpha\nbeta";
+      working = text;
+      render(<DiffEditor input={input} />);
+      expect(await jumpFrom(1, 1)).toEqual(["/p/a.ts", { selection: { line: 1, col: 1 }, focus: true }]);
+    },
+  );
+
   it.each([{ key: "ArrowDown", metaKey: true }, { key: "F4" }])(
     "jumps with $key when the working copy is found after the pane gains focus",
     async (stroke) => {

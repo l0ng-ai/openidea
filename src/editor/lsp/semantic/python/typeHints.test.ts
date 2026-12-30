@@ -66,6 +66,40 @@ describe("Python type annotation targets", () => {
     expect(await targetAt("def f():\n    x = 0\n    def g():\n        nonlocal x\n", "x = 0")).not.toBeNull();
   });
 
+  it("finds global or nonlocal declared inside nested blocks", async () => {
+    const sources = [
+      "def f(flag):\n    if flag:\n        global y\n    y = 1\n",
+      "def f(flag):\n    if flag:\n        pass\n    elif flag:\n        global y\n    y = 1\n",
+      "def f(flag):\n    if flag:\n        pass\n    else:\n        global y\n    y = 1\n",
+      "def f():\n    if True: global y\n    y = 1\n",
+      "def f(items):\n    for item in items:\n        global y\n    y = 1\n",
+      "def f():\n    while True:\n        global y\n    y = 1\n",
+      "def f(path):\n    with open(path) as fh:\n        global y\n    y = 1\n",
+      "def f():\n    try:\n        global y\n    except Exception:\n        pass\n    y = 1\n",
+      "def f():\n    try:\n        pass\n    except Exception:\n        global y\n    y = 1\n",
+      "def f():\n    try:\n        pass\n    except Exception:\n        pass\n    else:\n        global y\n    y = 1\n",
+      "def f():\n    try:\n        pass\n    finally:\n        global y\n    y = 1\n",
+      "def f(value):\n    match value:\n        case 1:\n            global y\n    y = 1\n",
+      "def f():\n    x = 1; global y\n    y = 1\n",
+      "def outer():\n    y = 0\n    def inner():\n        if True:\n            nonlocal y\n        y = 1\n",
+    ];
+    // oxlint-disable-next-line no-await-in-loop -- each case mounts its own editor view
+    for (const source of sources) expect(await targetAt(source, "y = 1")).toBeNull();
+  });
+
+  it("does not pick up declarations from a nested or decorated function", async () => {
+    expect(
+      await targetAt("def f():\n    x = 0\n    @decorator\n    def g():\n        nonlocal x\n    x = 1\n", "x = 1"),
+    ).not.toBeNull();
+    expect(
+      await targetAt("def f():\n    @decorator\n    def g():\n        global y\n    y = 1\n", "y = 1"),
+    ).not.toBeNull();
+  });
+
+  it("still finds a declaration before a later syntax error such as an unclosed parenthesis", async () => {
+    expect(await targetAt("def f():\n    global y\n    y = (1\n", "y = (")).toBeNull();
+  });
+
   it("finds a function header with its unannotated defaulted parameters", async () => {
     expect(await targetAt(source, "def run", 5)).toEqual({
       kind: "function",
@@ -149,6 +183,26 @@ describe("pythonTypeHintIntentions", () => {
     for (const v of views.splice(0)) v.destroy();
     vi.clearAllMocks();
     useProject.setState({ project: null });
+  });
+
+  it("skips the inlay-hint request for a fully annotated function signature", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    const view = mount("def f(x: int) -> int:\n    pass\n", "f(");
+    expect(await pythonTypeHintIntentions(view, new AbortController().signal)).toEqual([]);
+    expect(ipc.lspInlayHints).not.toHaveBeenCalled();
+  });
+
+  it("still asks for a signature missing its return annotation or with a defaulted parameter", async () => {
+    ipc.lspInlayHints.mockResolvedValue({ status: "ok", data: [] });
+    ipc.lspHover.mockResolvedValue(hover("(parameter) host: str"));
+    const missingReturn = mount("def f(x: int):\n    pass\n", "f(");
+    expect(await pythonTypeHintIntentions(missingReturn, new AbortController().signal)).toEqual([]);
+    expect(ipc.lspInlayHints).toHaveBeenCalledTimes(1);
+    const defaulted = mount('def f(host="h") -> int:\n    pass\n', "f(");
+    expect((await pythonTypeHintIntentions(defaulted, new AbortController().signal)).map((i) => i.label)).toEqual([
+      "Add type hints for function 'f'",
+    ]);
+    expect(ipc.lspInlayHints).toHaveBeenCalledTimes(2);
   });
 
   it("inserts a variable's hint with its import edit", async () => {

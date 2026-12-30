@@ -8,7 +8,7 @@
 
 use crate::cli::{args, is_absent, not_committed, target, url_target};
 use crate::unversioned;
-use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
+use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::changelists::DEFAULT_ID;
@@ -790,24 +790,6 @@ impl WorkingCopy {
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         out
-    }
-
-    /// Last changes to the named paths as they existed immediately before a commit.
-    fn last_changed_revisions(&self, paths: &[(String, u64)]) -> HashMap<(String, u64), u64> {
-        let repository = self.current_repository();
-        let mut revisions = HashMap::new();
-        for chunk in paths.chunks(BATCH) {
-            let mut argv = args(["info", "--xml"]);
-            argv.extend(chunk.iter().map(|(path, revision)| repository.revision_target(path, *revision)));
-            // A server may hide some paths. The caller can still use the known peg revision.
-            if let Ok(entries) = self.remote(&argv, None).and_then(|out| xml::info(&out)) {
-                revisions.extend(entries.into_iter().filter_map(|info| {
-                    let path = unescape_url(info.relative_url.strip_prefix('^')?);
-                    Some(((path, info.revision?), info.last_changed_revision?))
-                }));
-            }
-        }
-        revisions
     }
 
     pub(crate) fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
@@ -1996,8 +1978,6 @@ impl Backend for WorkingCopy {
                     (file.path.clone(), target)
                 })
                 .collect();
-            let targets: Vec<_> = previous.values().cloned().collect();
-            let last_changed = self.last_changed_revisions(&targets);
             for file in files {
                 let after = (file.kind != ChangeKind::Deleted).then(|| number.to_string());
                 match spans.iter_mut().find(|s| s.path == file.path) {
@@ -2012,8 +1992,9 @@ impl Backend for WorkingCopy {
                     }
                     None => {
                         let target = previous.get(&file.path);
-                        let before =
-                            target.map(|target| last_changed.get(target).copied().unwrap_or(target.1).to_string());
+                        // The revision before is enough to read the file, and costs no request: `svn info`
+                        // for the one that last changed it takes a round trip per file.
+                        let before = target.map(|(_, revision)| revision.to_string());
                         let old_path =
                             target.map(|(path, _)| self.rel_of_repo_path(path)).filter(|path| path != &file.path);
                         spans.push(RevisionChange {

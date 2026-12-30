@@ -216,7 +216,10 @@ export function activate(): () => void {
         : [];
     const mavenRoots =
       own && project && build.root === project.root
-        ? mavenExternalRoots(build.model?.maven?.projects ?? [], project.root)
+        ? mavenExternalRoots(build.model?.maven?.projects ?? [], project.root, [
+            ...paths,
+            ...(project.workspace?.projects ?? []),
+          ])
         : [];
     const key = JSON.stringify([paths, groups, mavenRoots]);
     if (key === shownRoots) return;

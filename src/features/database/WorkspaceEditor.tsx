@@ -255,6 +255,7 @@ function complete(
     const selectingTable = selectingField && field.from === tokens[1]!.to;
     const options: Completion[] = [];
     for (const table of catalog.tables) {
+      // The workspace reads native tables only.
       if (table.kind !== "table") continue;
       const tableName = quoteIdent(table.name, "postgres");
       const schema = quoteIdent(table.schema || catalog.defaultSchema, "postgres");

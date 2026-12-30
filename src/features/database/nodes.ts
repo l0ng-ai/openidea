@@ -23,6 +23,7 @@ export type Group = "columns" | "partitions" | "keys" | "foreignKeys" | "indexes
 /** Schema folders; routines can optionally be separated into procedures and functions. */
 export type Folder =
   | "tables"
+  | "foreignTables"
   | "views"
   | "materializedViews"
   | "routines"
@@ -43,17 +44,48 @@ export const OTHER_FOLDERS = {
 
 export type OtherFolder = (typeof OTHER_FOLDERS)[keyof typeof OTHER_FOLDERS];
 
-export const isOtherFolder = (folder: Folder): folder is OtherFolder =>
-  (Object.values(OTHER_FOLDERS) as string[]).includes(folder);
-
 /** The folder an object of `kind` is listed in (unknown kinds are not shown). */
 export const otherFolder = (kind: string): OtherFolder | undefined =>
   (OTHER_FOLDERS as Record<string, OtherFolder | undefined>)[kind];
 
+export const FOLDER_LABELS: Record<Folder, string> = {
+  tables: "tables",
+  foreignTables: "foreign tables",
+  views: "views",
+  materializedViews: "materialized views",
+  routines: "routines",
+  procedures: "procedures",
+  functions: "functions",
+  packages: "packages",
+  sequences: "sequences",
+  stages: "stages",
+  streams: "streams",
+  tasks: "tasks",
+  pipes: "pipes",
+  fileFormats: "file formats",
+};
+
 /** The folder a table, view or materialized view is listed in. */
 export function tableFolder(kind: DbTableKind): Folder {
+  if (kind === "foreignTable") return "foreignTables";
   return kind === "view" ? "views" : kind === "materializedView" ? "materializedViews" : "tables";
 }
+
+export function tableIcon(kind: DbTableKind | undefined): string {
+  if (kind === "foreignTable") return "db-foreign-table";
+  return kind === "view" ? "db-view" : kind === "materializedView" ? "db-matview" : "db-table";
+}
+
+/** A table, a foreign one included, and not a view. */
+export const isTable = (kind: DbTableKind): boolean => kind === "table" || kind === "foreignTable";
+
+/** What SQL calls a table, view or materialized view. */
+export const TABLE_KIND_SQL: Record<DbTableKind, string> = {
+  table: "table",
+  foreignTable: "foreign table",
+  view: "view",
+  materializedView: "materialized view",
+};
 
 /** IDEA's *Separate Procedures and Functions* option: the folder a routine is listed in. */
 export function routineFolder(kind: DbRoutineInfo["kind"], separate = false): "routines" | "procedures" | "functions" {
@@ -63,6 +95,16 @@ export function routineFolder(kind: DbRoutineInfo["kind"], separate = false): "r
 
 type InSchema = Pick<TableRef, "id" | "catalog" | "schema">;
 
+/** An object as its schema's folder lists it. `prefix`: the start of its name, which the group it is in shows. */
+export type ObjectNode = { key: string; prefix?: string } & (
+  | ({ kind: "table"; table: DbTableInfo } & InSchema)
+  | { kind: "routine"; id: string; schema: string; routine: DbRoutineInfo }
+  | { kind: "package"; id: string; schema: string; package: DbPackageInfo }
+  | { kind: "sequence"; id: string; schema: string; sequence: DbSequenceInfo }
+  /** A stage, stream, task, pipe or file format: listed by name. */
+  | { kind: "object"; id: string; schema: string; object: DbSchemaObject }
+);
+
 export type DbNode =
   | { kind: "workspace"; key: string }
   | { kind: "source"; key: string; source: DataSource }
@@ -71,12 +113,9 @@ export type DbNode =
   | { kind: "database"; key: string; id: string; name: string; current: boolean; catalog?: string }
   | ({ kind: "schema"; key: string } & InSchema)
   | ({ kind: "folder"; key: string; folder: Folder } & InSchema)
-  | ({ kind: "table"; key: string; table: DbTableInfo } & InSchema)
-  | { kind: "routine"; key: string; id: string; schema: string; routine: DbRoutineInfo }
-  | { kind: "package"; key: string; id: string; schema: string; package: DbPackageInfo }
-  | { kind: "sequence"; key: string; id: string; schema: string; sequence: DbSequenceInfo }
-  /** A stage, stream, task, pipe or file format: listed by name. */
-  | { kind: "object"; key: string; id: string; schema: string; object: DbSchemaObject }
+  /** *Schema Objects by Prefix*: the objects of one folder whose names start with `prefix`. */
+  | ({ kind: "prefixGroup"; key: string; prefix: string; members: readonly ObjectNode[] } & InSchema)
+  | ObjectNode
   | ({ kind: "group"; key: string; group: Group } & TableRef)
   | ({ kind: "column"; key: string; column: DbColumnInfo; foreignKey: boolean } & TableRef)
   | ({ kind: "key"; key: string; columns: string[] } & TableRef)
@@ -85,6 +124,21 @@ export type DbNode =
   | ({ kind: "check"; key: string; check: DbCheckInfo } & TableRef)
   | ({ kind: "trigger"; key: string; trigger: DbTriggerInfo } & TableRef)
   | { kind: "message"; key: string; text: string; error?: boolean };
+
+export function objectName(n: ObjectNode): string {
+  switch (n.kind) {
+    case "table":
+      return n.table.name;
+    case "routine":
+      return n.routine.name;
+    case "package":
+      return n.package.name;
+    case "sequence":
+      return n.sequence.name;
+    case "object":
+      return n.object.name;
+  }
+}
 
 /** The connection target a node belongs to. */
 export function nodeTarget(n: DbNode): string | null {
@@ -108,7 +162,7 @@ export function tableOf(n: DbNode): (TableRef & { view: boolean; kind: DbTableKi
       catalog: n.catalog,
       schema: n.schema,
       table: n.table.name,
-      view: n.table.kind !== "table",
+      view: !isTable(n.table.kind),
       kind: n.table.kind,
     };
   if ("table" in n && typeof n.table === "string")

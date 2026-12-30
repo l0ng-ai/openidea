@@ -5427,7 +5427,9 @@ dependencies = [
  "ide-core",
  "ide-extension",
  "image",
+ "libc",
  "parking_lot 0.12.5",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
@@ -5439,6 +5441,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5486,6 +5489,7 @@ dependencies = [
  "encoding_rs",
  "ide-build",
  "ide-core",
+ "ide-jvm-attach",
  "ide-language",
  "ide-vfs",
  "ide-workspace",
@@ -5510,10 +5514,12 @@ dependencies = [
 name = "ide-scaffold"
 version = "0.1.64"
 dependencies = [
+ "dirs 6.0.0",
  "ide-core",
  "ide-tools",
  "ide-vcs",
  "insta",
+ "roxmltree",
  "serde",
  "serde_json",
  "specta",
@@ -5538,6 +5544,7 @@ dependencies = [
  "ignore",
  "pep508_rs",
  "quick-xml 0.42.0",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5702,6 +5709,7 @@ dependencies = [
  "libc",
  "minisign-verify",
  "parking_lot 0.12.5",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -6,7 +6,7 @@ import { evaluateWhen, getContext } from "@/platform/context";
 import { lineInlays, setLineInlays } from "@/workbench/review/lineInlays";
 import { useAgents } from "../storeState";
 import { reviewExtension } from "./editor";
-import { receiveReview, resetReview } from "./store";
+import { receiveReview, resetReview, useReview } from "./store";
 
 const backend = vi.hoisted(() => ({
   agentReviewHunks: vi.fn<(path: string) => Promise<AgentReviewHunks>>(),
@@ -141,6 +141,20 @@ describe("the buttons under a hunk", () => {
     expect(view.state.doc.toString()).toBe(AGENT);
     expect(view.state.selection.main.head).toBe("one\n".length);
     expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("answer the file with the Keep of its last change", async () => {
+    await open();
+    const answered = () => useReview.getState().answered.has(PATH);
+    named("Keep")[1]!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(answered()).toBe(false);
+    answers(2, [HUNKS[0]!]);
+    receiveReview([file({ revision: 2, hunks: 1 })]);
+    await vi.advanceTimersByTimeAsync(400);
+    named("Keep")[0]!.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(answered()).toBe(true);
   });
 
   it("ask anew after a refused Keep and show what is pending now", async () => {

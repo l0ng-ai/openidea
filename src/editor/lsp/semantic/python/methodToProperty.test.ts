@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { languages } from "@codemirror/language-data";
 import type { EditorDocContext } from "@/editor/api";
@@ -51,6 +51,7 @@ const views: EditorView[] = [];
 
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
+  vi.restoreAllMocks();
 });
 
 interface MountOptions {
@@ -251,6 +252,57 @@ describe("availability", () => {
     expect(action.icon).toBe("bulb");
     const intentions = languageSemantics("python")!.intentions!(view);
     expect(intentions.map((intention) => intention.id)).toContain("python.methodToProperty");
+  });
+});
+
+describe("plan caching", () => {
+  it("reuses the method plan across intention lookups in the same snapshot", () => {
+    const view = mount(SIMPLE_MARKED);
+    const toJSON = vi.spyOn(Text.prototype, "toJSON");
+    expect(actionOf(view)).toBeDefined();
+    expect(actionOf(view)).toBeDefined();
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "# edited\n" } });
+    expect(actionOf(view)).toBeDefined();
+    expect(toJSON).toHaveBeenCalledTimes(2);
+  });
+
+  it("computes a separate plan for another method of the same class", () => {
+    const text = "class C:\n    def first(self):\n        return 1\n    def second(self):\n        return 2\n";
+    const view = mount("class C:\n    def first(self):\n        return ¦1\n    def second(self):\n        return 2\n");
+    const toJSON = vi.spyOn(Text.prototype, "toJSON");
+    const lineAt = vi.spyOn(Text.prototype, "lineAt");
+    expect(actionOf(view)).toBeDefined();
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    expect(lineAt).toHaveBeenCalledWith(text.indexOf("def first"));
+    toJSON.mockClear();
+    lineAt.mockClear();
+    view.dispatch({ selection: { anchor: text.indexOf("return 2") + 7 } });
+    expect(actionOf(view)).toBeDefined();
+    expect(toJSON).not.toHaveBeenCalled();
+    expect(lineAt).toHaveBeenCalledWith(text.indexOf("def second"));
+  });
+
+  it("keeps a method without a return not offered on repeated lookups", () => {
+    const view = mount("class C:\n    def value(self):\n        pass¦\n");
+    const sliceString = vi.spyOn(Object.getPrototypeOf(view.state.doc) as Text, "sliceString");
+    expect(actionOf(view)).toBeUndefined();
+    expect(sliceString).toHaveBeenCalled();
+    sliceString.mockClear();
+    expect(actionOf(view)).toBeUndefined();
+    expect(sliceString).not.toHaveBeenCalled();
+  });
+
+  it("remembers a cached refusal from the member check", () => {
+    const view = mount("class C:\n    def value(self):\n        return 1\n    def value(self):\n        return ¦2\n");
+    const toJSON = vi.spyOn(Text.prototype, "toJSON");
+    expect(actionOf(view)).toBeUndefined();
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    expect(actionOf(view)).toBeUndefined();
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    view.dispatch({ changes: { from: 0, insert: "# edited\n" } });
+    expect(actionOf(view)).toBeUndefined();
+    expect(toJSON).toHaveBeenCalledTimes(2);
   });
 });
 

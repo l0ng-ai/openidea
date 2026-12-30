@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { bodyKind, formatMs, formatSize, prettyBody, prettyMarkup } from "./format";
+import { bodyKind, formatMs, formatResponseSize, formatSize, prettyBody, prettyMarkup } from "./format";
 import { httpLanguage } from "./language";
 
 describe("response bodies", () => {
@@ -287,6 +287,8 @@ describe("response bodies", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(2048)).toBe("2.0 KB");
     expect(formatSize(null)).toBe("0 B");
+    expect(formatResponseSize({ size: 300 * 1024 * 1024, sizeAtLeast: false })).toBe("300.0 MB");
+    expect(formatResponseSize({ size: 256 * 1024 * 1024 + 1, sizeAtLeast: true })).toBe("more than 256 MB");
     expect(formatMs(12.4)).toBe("12 ms");
     expect(formatMs(1500)).toBe("1.50 s");
   });

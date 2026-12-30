@@ -1,0 +1,26 @@
+// EJS delimiters only. The text between tags is HTML and the code is
+// JavaScript (see index.ts). Regenerate with `pnpm gen:ejs-grammar`.
+@top Document { Template }
+
+Template { Text? ((Escape | Comment | Scriptlet | Output) Text?)* }
+
+// Keep each HTML overlay range in one node for incremental parsing.
+Text { text+ }
+
+Comment { commentStart Code? Close }
+Scriptlet { Open Code? Close }
+Output { OutputOpen Code? Close }
+
+@tokens {
+  Escape { "<%%" | "%%>" }
+  commentStart { "<%#" }
+  Open { "<%" | "<%_" }
+  OutputOpen { "<%=" | "<%-" }
+  @precedence { Escape, commentStart, OutputOpen, Open, text }
+  text { ![<%]+ | $[<%] ![<%]* }
+}
+
+@local tokens {
+  Close { "%>" | "-%>" | "_%>" }
+  @else Code
+}
