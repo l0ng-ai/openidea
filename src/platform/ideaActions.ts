@@ -288,6 +288,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ToggleTableViewColorBooleanColumnsAction: "db.toggleColorBooleanColumns",
   "Vcs.CopyRevisionNumberAction": "vcs.log.copyRevision",
   "Vcs.CopyCommitSubjectAction": "vcs.log.copyCommitSubject",
+  "Vcs.ShowHistoryForRevision": "vcs.log.changes.showHistoryUpToHere",
   "Vcs.Log.MaximizeCommitMessage": "vcs.log.maximizeCommitMessage",
   "Vcs.Log.Refresh": "vcs.log.refresh",
   "Vcs.Log.FocusTextFilter": "vcs.log.focusTextFilter",
