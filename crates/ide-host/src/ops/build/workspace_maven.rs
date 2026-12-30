@@ -80,6 +80,79 @@ fn linked_group(members: &[&Member]) -> (usize, Vec<usize>) {
     best
 }
 
+/// Sibling consumers have separate incremental caches. Give jbuild a single outer
+/// build for overlapping reactors so its per-build source-set tracking applies
+/// to their common producer as well, including during a clean rebuild.
+fn shared_build(pending: &[&Member], owner: usize, group: &[usize]) -> Option<(Member, Vec<usize>)> {
+    let (base, model) = pending[owner];
+    let settings = &base.settings.languages.java.maven;
+    if settings.linked_projects.is_empty() || !settings.unlinked_projects.is_empty() || group.len() == pending.len() {
+        return None;
+    }
+    let mut poms: HashSet<_> =
+        model.maven.as_ref()?.projects.iter().map(|p| normalized_pom(&base.root, &p.pom)).collect();
+    let mut links = Vec::new();
+    let mut included = group.to_vec();
+    let mut candidates = Vec::new();
+    for (i, (scope, model)) in pending.iter().enumerate() {
+        let maven = &scope.settings.languages.java.maven;
+        if group.contains(&i) || maven.linked_projects.is_empty() || !maven.unlinked_projects.is_empty() {
+            continue;
+        }
+        let projects = &model.maven.as_ref()?.projects;
+        let tops: Vec<_> =
+            projects.iter().filter(|p| !p.aggregated).map(|p| normalized_pom(&scope.root, &p.pom)).collect();
+        candidates.push((i, tops));
+    }
+    // An earlier sibling can overlap only through a later one. Revisit the
+    // remaining candidates when the set grows, without rescanning their POMs.
+    loop {
+        let before = poms.len();
+        candidates.retain(|(i, tops)| {
+            if !tops.iter().any(|p| poms.contains(p)) {
+                return true;
+            }
+            let (scope, model) = pending[*i];
+            let releases = model.maven.iter().flat_map(|m| &m.projects).map(|p| p.java_version);
+            if workspace_links::same_build_context(base, scope, releases) {
+                for pom in tops {
+                    if poms.insert(pom.clone()) {
+                        links.push(ide_core::ipc_path::to_ipc(pom));
+                    }
+                }
+                included.push(*i);
+            }
+            false
+        });
+        if before == poms.len() {
+            break;
+        }
+    }
+    if links.is_empty() {
+        return None;
+    }
+    let mut scope = workspace::Scope {
+        root: base.root.clone(),
+        cache: base.cache.clone(),
+        settings: base.settings.clone(),
+        others: base.others.clone(),
+    };
+    scope.settings.languages.java.maven.linked_projects.extend(links);
+    let model = with_maven_sync_options(load(&scope), &scope.cache);
+    let mut coordinates = HashSet::new();
+    let mut projects = HashMap::new();
+    for p in &model.maven.as_ref()?.projects {
+        // Never collapse competing artifacts into a new workspace resolution.
+        if !coordinates.insert((&p.group_id, &p.artifact_id)) {
+            return None;
+        }
+        projects.insert(normalized_pom(&scope.root, &p.pom), p);
+    }
+    let covered: Vec<_> =
+        pending.iter().enumerate().filter_map(|(i, m)| covers(&scope, &projects, m).then_some(i)).collect();
+    included.iter().all(|i| covered.binary_search(i).is_ok()).then_some(((scope, model), covered))
+}
+
 /// Return None to keep the original combined plan for packaging and other build systems.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_build(
@@ -133,7 +206,12 @@ pub(super) fn try_build(
             let workspace::Scope { root, settings, .. } = scope;
             if served(entry) && fallback.as_ref() != Some(root) {
                 let (owner, group) = if combine { linked_group(pending) } else { (0, vec![0]) };
-                if let Some(result) = native(pending[owner])? {
+                let shared = combine.then(|| shared_build(pending, owner, &group)).flatten();
+                let (target, group) = match &shared {
+                    Some((member, covered)) => (member, covered.clone()),
+                    None => (pending[owner], group),
+                };
+                if let Some(result) = native(target)? {
                     if kind == BuildKind::Rebuild {
                         launch_caches.extend(group.iter().skip(1).map(|&i| pending[i].0.cache.clone()));
                     }
@@ -454,6 +532,100 @@ mod tests {
         assert!(!app.join(".openidea/settings.toml").exists());
         host.shutdown().await;
     }
+    /// Two consumers must share the producer even when neither covers the whole workspace.
+    #[tokio::test]
+    async fn workspace_maven_menu_shared_producer() {
+        if std::env::var_os("JAVA_HOME").is_none()
+            || ide_core::process::find_executable("mvn", &ide_core::tool_path::search_path()).is_none()
+        {
+            eprintln!("skipped: needs JAVA_HOME and mvn");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let lib = base.join("lib");
+        let a = base.join("app-a");
+        let b = base.join("app-b");
+        let host = Host::new(crate::HostConfig::for_test(&base));
+        for root in [&a, &lib, &b] {
+            std::fs::create_dir_all(root.join("src/main/java")).unwrap();
+            let id = root.file_name().unwrap().to_str().unwrap();
+            let dep = if root == &lib {
+                ""
+            } else {
+                "<dependencies><dependency><groupId>test.shared</groupId><artifactId>lib</artifactId>
+                 <version>1</version></dependency></dependencies>"
+            };
+            std::fs::write(
+                root.join("pom.xml"),
+                format!(
+                    "<project><modelVersion>4.0.0</modelVersion><groupId>test.shared</groupId>
+                 <artifactId>{id}</artifactId><version>1</version>{dep}
+                 <properties><maven.compiler.release>11</maven.compiler.release></properties></project>"
+                ),
+            )
+            .unwrap();
+            host.trust.decide(root, true, false).unwrap();
+        }
+        let source = lib.join("src/main/java/Lib.java");
+        std::fs::write(&source, "public class Lib { public static int value() { return 1; } }").unwrap();
+        std::fs::write(a.join("src/main/java/A.java"), "class A { int n = Lib.value(); }").unwrap();
+        std::fs::write(b.join("src/main/java/B.java"), "class B { int n = Lib.value(); }").unwrap();
+        std::fs::create_dir_all(a.join(".openidea")).unwrap();
+        let workspace = serde_json::json!({"version":1,"name":"shared","projects":[a,lib,b]});
+        std::fs::write(a.join(".openidea/workspace.json"), workspace.to_string()).unwrap();
+        host.open_project("main", &a).unwrap();
+        let project = host.project("main").unwrap();
+        let mut members =
+            workspace_links::menu_members(&project, &[lib.clone(), b.clone(), a.clone()], BuildKind::Build, |_| true);
+        let grouped = |members: &[Member]| {
+            let pending: Vec<_> = members.iter().collect();
+            let (owner, group) = linked_group(&pending);
+            shared_build(&pending, owner, &group).map(|(_, covered)| covered)
+        };
+        assert_eq!(grouped(&members), Some(vec![0, 1, 2]));
+        members[2].0.settings.languages.java.maven.active_profiles = "different".into();
+        assert_eq!(grouped(&members), None);
+        members[2].0.settings.languages.java.maven.active_profiles.clear();
+        members[2].0.settings.languages.java.maven.delegate_build = true;
+        assert_eq!(grouped(&members), None);
+        let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let run = |kind| {
+            let seen = commands.clone();
+            build_run(
+                &host,
+                "main",
+                kind,
+                None,
+                None,
+                RequestId::next(),
+                vec![],
+                Channel::new(move |event| {
+                    if let BuildEvent::Step { command, .. } = event
+                        && let Some(module) =
+                            command.strip_prefix("javac ").and_then(|s| s.split_once(" (")).map(|p| p.0)
+                    {
+                        seen.lock().unwrap().push(module.to_owned());
+                    }
+                }),
+            )
+        };
+        let check = |result: BuildResult, expected: &[&str]| {
+            assert!(result.success, "{:?}", result.messages);
+            assert_eq!(result.system, compile::BuildSystem::Javac);
+            let mut actual = std::mem::take(&mut *commands.lock().unwrap());
+            actual.sort();
+            assert_eq!(actual, expected);
+        };
+        let all = ["app-a", "app-b", "lib"];
+        check(run(BuildKind::Build).await.unwrap(), &all);
+        check(run(BuildKind::Build).await.unwrap(), &[]);
+        std::fs::write(&source, "public class Lib { public static int value() { return 2; } }").unwrap();
+        check(run(BuildKind::Build).await.unwrap(), &["lib"]);
+        check(run(BuildKind::Rebuild).await.unwrap(), &all);
+        host.shutdown().await;
+    }
+
     /// Exercise the menu command with real class files, including a delegated sibling.
     #[tokio::test]
     async fn workspace_maven_menu_reuses_unchanged_classes() {
