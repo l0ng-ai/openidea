@@ -61,7 +61,7 @@ Groovy 没有安装程序：需要自行构建 [groovy-language-server](https://
 
 ### JDK 检测
 
-OpenIDEA 会在这些位置查找已安装的 JDK：`JAVA_HOME`、`PATH` 上的 `java`、`/Library/Java/JavaVirtualMachines`（系统级和用户级）、`/usr/lib/jvm`、Homebrew、SDKMAN、mise、asdf、`~/.jdks`，以及 Windows 上 `Program Files` 下常见的厂商目录。IDE 自己下载的 JDK 也会被找到。JDK 列表旁的 **重新检测** 可以重新扫描。
+OpenIDEA 会在这些位置查找已安装的 JDK：`JAVA_HOME`、`PATH` 上的 `java`、`/Library/Java/JavaVirtualMachines`（系统级和用户级）、`/usr/lib/jvm`、Homebrew、SDKMAN、mise、asdf、`~/.jdks`，以及 Windows 上 `Program Files` 下常见的厂商目录；最后查找 `JAVA_HOME` 和 `PATH` 所用 JDK 所在的目录。IDE 自己下载的 JDK 也会被找到。JDK 列表旁的 **重新检测** 可以重新扫描。
 
 **设置 › 语言和框架 › Java** 里有两项 JDK 设置：
 
