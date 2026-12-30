@@ -430,6 +430,9 @@ export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-br
 /** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
 export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
 export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
+/** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
+export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
+export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -1234,6 +1237,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
     // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
     defaultLevel: "none",
+  },
+  {
+    id: REGEXP_DUPLICATE_BRANCH_INSPECTION,
+    suppressId: "RegExpDuplicateAlternationBranch",
+    producer: REGEXP_DUPLICATE_BRANCH_PRODUCER,
+    name: "Duplicate branch in alternation",
+    group: "RegExp",
+    description:
+      "Reports a branch that repeats an earlier one in a regular expression literal in JavaScript and TypeScript, such as the second alpha in /alpha|bravo|alpha/. It can never match anything the first one doesn't. Alt+Enter removes it. Branches with a capturing group are left alone, because removing one would renumber the groups after it.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_CLOSE_TAG_INSPECTION,
