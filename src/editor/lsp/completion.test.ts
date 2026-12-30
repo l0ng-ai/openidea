@@ -646,6 +646,15 @@ describe("applying completions", () => {
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 19]);
   });
 
+  it("leaves a LaTeX command without parentheses at several carets", () => {
+    const { view, req } = setup("\\sec|\n\\sec", "", [EditorState.allowMultipleSelections.of(true)]);
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(4), EditorSelection.cursor(9)], 0) });
+    const command = item({ kind: "function", insertText: "section", detail: "built-in" });
+    applyLspCompletion(view, makeCompletion(command, { ...req, languageId: "latex" }), 1, 4, "insert");
+    expect(view.state.doc.toString()).toBe("\\section\n\\section");
+    expect(view.state.selection.ranges.map((r) => r.head)).toEqual([8, 17]);
+  });
+
   it.each([false, true])("keeps Java references free of parameter hints with multiple carets: %s", async (multiple) => {
     const { view, req } = setup(multiple ? "Demo::getOr|\ndemo.getOr" : "Demo::getOr|", "", [
       EditorState.allowMultipleSelections.of(true),
@@ -1244,6 +1253,14 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(11);
   });
 
+  it("inserts a LaTeX command without parentheses (TexLab lists every command as a function)", () => {
+    const { view, req } = setup("\\sec|");
+    const command = item({ kind: "function", insertText: "section", detail: "built-in" });
+    apply(view, makeCompletion(command, { ...req, languageId: "latex" }), 1);
+    expect(view.state.doc.toString()).toBe("\\section");
+    expect(view.state.selection.main.head).toBe(8);
+  });
+
   it("expands snippets with fields", () => {
     const { view, req } = setup("pri|");
     apply(view, makeCompletion(item({ insertText: "println!(${1:arg})$0", isSnippet: true }), req), 0);
@@ -1256,20 +1273,34 @@ describe("applying completions", () => {
 describe("insert parentheses", () => {
   const line = (text: string) => ({ from: 0, text });
   it("applies to plain callables only", () => {
-    expect(callParens(item(), line("a.cr"), 2, 4)).toBe("inside");
-    expect(callParens(item(), line("a.cr𠮷"), 2, 4)).toBeNull();
-    expect(callParens(item({ kind: "field" }), line("a.cr"), 2, 4)).toBeNull();
-    expect(callParens(item({ isSnippet: true }), line("a.cr"), 2, 4)).toBeNull();
-    expect(callParens(item({ insertText: "create()" }), line("a.cr"), 2, 4)).toBeNull();
-    expect(callParens(item({ insertText: "" }), line("a.cr"), 4, 4)).toBeNull();
+    expect(callParens(item(), "typescript", line("a.cr"), 2, 4)).toBe("inside");
+    expect(callParens(item(), "typescript", line("a.cr𠮷"), 2, 4)).toBeNull();
+    expect(callParens(item({ kind: "field" }), "typescript", line("a.cr"), 2, 4)).toBeNull();
+    expect(callParens(item({ isSnippet: true }), "typescript", line("a.cr"), 2, 4)).toBeNull();
+    expect(callParens(item({ insertText: "create()" }), "typescript", line("a.cr"), 2, 4)).toBeNull();
+    expect(callParens(item({ insertText: "" }), "typescript", line("a.cr"), 4, 4)).toBeNull();
   });
 
   it("skips calls that already have parentheses and imports", () => {
-    expect(callParens(item(), line("a.cr(x)"), 2, 4)).toBeNull();
-    expect(callParens(item(), line("cr'"), 0, 2)).toBeNull();
-    expect(callParens(item(), line('cr"'), 0, 2)).toBeNull();
-    expect(callParens(item(), line("import { cr"), 9, 11)).toBeNull();
-    expect(callParens(item(), line("use crate::cr"), 11, 13)).toBeNull();
+    expect(callParens(item(), "typescript", line("a.cr(x)"), 2, 4)).toBeNull();
+    expect(callParens(item(), "typescript", line("cr'"), 0, 2)).toBeNull();
+    expect(callParens(item(), "typescript", line('cr"'), 0, 2)).toBeNull();
+    expect(callParens(item(), "typescript", line("import { cr"), 9, 11)).toBeNull();
+    expect(callParens(item(), "rust", line("use crate::cr"), 11, 13)).toBeNull();
+  });
+
+  it("leaves a LaTeX command alone (TexLab lists every command with the function kind)", () => {
+    const command = item({ kind: "function", insertText: "section", detail: "built-in" });
+    expect(callParens(command, "latex", line("\\sec"), 0, 4)).toBeNull();
+    expect(callParens(command, "typescript", line("cr"), 0, 2)).toBe("inside");
+  });
+
+  it("leaves functions alone where a call has no parentheses, but not .NET methods", () => {
+    const fn = item({ kind: "function", insertText: "deploy" });
+    for (const language of ["haskell", "ocaml", "fsharp", "powershell", "shellscript"])
+      expect(callParens(fn, language, line("de"), 0, 2)).toBeNull();
+    for (const language of ["fsharp", "powershell"])
+      expect(callParens(item({ kind: "method" }), language, line("s.cr"), 2, 4)).toBe("inside");
   });
 
   // TypeScript lists an imported function as a variable; its resolved detail shows the signature.
@@ -1286,7 +1317,7 @@ describe("insert parentheses", () => {
     ["property", "(property) onDone?: () => void", "after"],
     ["field", "(property) K.handler: (e: Event) => void", "inside"],
   ] as const)("adds them to a %s whose detail is a function: %s", (kind, detail, expected) => {
-    expect(callParens(item({ kind, detail }), line("cr"), 0, 2)).toBe(expected);
+    expect(callParens(item({ kind, detail }), "typescript", line("cr"), 0, 2)).toBe(expected);
   });
 
   it.each([
@@ -1298,14 +1329,20 @@ describe("insert parentheses", () => {
     ["variable", 'Add import from "@scope/lib"'],
     ["class", "(alias) function create(): Order"],
   ] as const)("leaves a %s with detail %s alone", (kind, detail) => {
-    expect(callParens(item({ kind, detail }), line("cr"), 0, 2)).toBeNull();
+    expect(callParens(item({ kind, detail }), "typescript", line("cr"), 0, 2)).toBeNull();
   });
 
   it("puts the caret after the parentheses of a TypeScript function that takes no arguments", () => {
-    expect(callParens(item({ kind: "function", detail: "function noArgs(): number" }), line("cr"), 0, 2)).toBe("after");
-    expect(callParens(item({ detail: "(method) K.stop(): void" }), line("cr"), 0, 2)).toBe("after");
-    expect(callParens(item({ detail: "(method) K.run(a: number): void" }), line("cr"), 0, 2)).toBe("inside");
-    expect(callParens(item({ detail: "(method) K.f(): void (+1 overload)" }), line("cr"), 0, 2)).toBe("inside");
+    expect(
+      callParens(item({ kind: "function", detail: "function noArgs(): number" }), "typescript", line("cr"), 0, 2),
+    ).toBe("after");
+    expect(callParens(item({ detail: "(method) K.stop(): void" }), "typescript", line("cr"), 0, 2)).toBe("after");
+    expect(callParens(item({ detail: "(method) K.run(a: number): void" }), "typescript", line("cr"), 0, 2)).toBe(
+      "inside",
+    );
+    expect(callParens(item({ detail: "(method) K.f(): void (+1 overload)" }), "typescript", line("cr"), 0, 2)).toBe(
+      "inside",
+    );
   });
 });
 
