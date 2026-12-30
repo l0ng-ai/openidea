@@ -1,4 +1,8 @@
 {
+  "Page Up": "Page Up",
+  "Page Down": "Page Down",
+  "Page Up with Selection": "Page Up with Selection",
+  "Page Down with Selection": "Page Down with Selection",
   "Split into separate assignments": "Split into separate assignments",
   "Add 'declare(strict_types=1)'": "Add 'declare(strict_types=1)'",
   "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.": "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.",

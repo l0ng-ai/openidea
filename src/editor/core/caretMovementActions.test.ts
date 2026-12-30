@@ -197,6 +197,17 @@ describe("Caret movement actions", () => {
     expect(view.state.selection.main.head).toBe(20);
   });
 
+  it("moves by a page, extending the selection when asked", async () => {
+    const view = makeView("a\nb\nc", 0);
+    _setFocusedCellEditor(view);
+    // Without a layout a page is the whole document.
+    await executeAction("editor.pageDown");
+    const down = view.state.selection.main;
+    expect(down.empty && down.head > 0).toBe(true);
+    await executeAction("editor.pageUpWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: down.head, head: 0 });
+  });
+
   it("maps IDEA action ids for IdeaVim and imported keymaps with only intentional preset shortcuts", () => {
     for (const [id, ideaId] of ACTIONS) {
       expect(IDEA_ACTIONS[ideaId]).toBe(id);

@@ -1,4 +1,8 @@
 {
+  "Page Up": "向上翻页",
+  "Page Down": "向下翻页",
+  "Page Up with Selection": "向上翻页并选择",
+  "Page Down with Selection": "向下翻页并选择",
   "Split into separate assignments": "拆分为单独的赋值",
   "Add 'declare(strict_types=1)'": "添加 'declare(strict_types=1)'",
   "Reports closures and arrow functions that never use '$this', such as 'function ($x) { return $x * 2; }', which can be declared 'static' so that they do not keep the object they were created in alive. Alt+Enter offers 'Make closure static'. Closures that read '$this' anywhere inside, nested closures included, or that include another file, comments inside and incomplete code are left alone, and nothing is reported when the project's PHP language level is below 5.4. It is off by default, because frameworks such as Pest and Laravel bind closures to an object, which fails for a static closure. The check reads only the syntax tree.": "报告从不使用 '$this' 的闭包和箭头函数，例如 'function ($x) { return $x * 2; }'，它们可以声明为 'static'，从而不再让创建它们的对象保持存活。Alt+Enter 提供“将闭包设为 static”。在内部任何位置（包括嵌套闭包）读取 '$this' 或包含其他文件的闭包、内部有注释或代码不完整时不处理；项目的 PHP 语言级别低于 5.4 时不报告。默认关闭，因为 Pest 和 Laravel 等框架会将闭包绑定到对象，而静态闭包无法绑定。此检查只读取语法树。",
