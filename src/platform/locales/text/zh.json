@@ -1,6 +1,8 @@
 {
+  "Output filters": "输出过滤器",
   "Overwrite Existing Files": "覆盖现有文件",
   "Existing files": "现有文件",
+  "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.": "包含 $FILE_PATH$、$LINE$ 和 $COLUMN$ 的正则表达式。匹配的输出会变成指向该文件的链接。",
   "The following files should be created by patch, but they already exist. Do you want to overwrite them?": "以下文件应由补丁创建，但它们已经存在。是否覆盖它们？",
   "The file already exists: you can overwrite it on Apply": "文件已存在：可以在应用时覆盖它",
   "Split into separate assignments": "拆分为单独的赋值",
