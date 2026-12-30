@@ -2,7 +2,7 @@
  * The rows of a schema in the Database tree: what each folder lists, in which order, and the groups
  * of names that start the same.
  */
-import type { DbRoutineInfo, DbSchemaObjects, DbTableInfo } from "@/platform/ipc";
+import type { DbRoutineInfo, DbSchemaObjects, DbTableElements, DbTableInfo } from "@/platform/ipc";
 import { inNaturalOrder, passesObjectFilter, schemaNodeKey, treeIdentifier } from "./model";
 import {
   objectName,
@@ -10,7 +10,10 @@ import {
   routineFolder,
   tableFolder,
   type DbNode,
+  type ElementGroup,
+  type ElementNode,
   type Folder,
+  type ObjectKind,
   type ObjectNode,
 } from "./nodes";
 import { topLevelTables } from "./partitions";
@@ -142,4 +145,64 @@ export function schemaRows(
   const { objectFilter, naturalOrder, separateRoutines, byPrefix } = options;
   const from = [at.id, at.schema, at.catalog, objects, objectFilter, naturalOrder, separateRoutines, byPrefix];
   return once(builtRows, tables, from, () => build(at, tables, objects, options));
+}
+
+/** The rows of what a table has in `group`. `key`: the row they are under. */
+export function elementNodes(
+  group: ElementGroup,
+  key: string,
+  at: TableRef & { underSchema?: boolean },
+  { primaryKey, foreignKeys, indexes, checks, triggers }: Omit<DbTableElements, "table">,
+): ElementNode[] {
+  switch (group) {
+    case "keys":
+      return primaryKey.length ? [{ kind: "key", key: `${key}/pk`, columns: primaryKey, ...at }] : [];
+    case "foreignKeys":
+      return foreignKeys.map((fk, i) => ({ kind: "foreignKey", key: `${key}/${i}`, fk, ...at }));
+    case "indexes":
+      return indexes.map((index) => ({ kind: "index", key: `${key}/${index.name}`, index, ...at }));
+    case "checks":
+      return checks.map((check) => ({ kind: "check", key: `${key}/${check.name}`, check, ...at }));
+    case "triggers":
+      return triggers.map((trigger) => ({ kind: "trigger", key: `${key}/${trigger.name}`, trigger, ...at }));
+  }
+}
+
+const ELEMENT_GROUPS: readonly ElementGroup[] = ["keys", "foreignKeys", "indexes", "checks", "triggers"];
+
+/** What the tree sorts an element by. Keys have no names there. */
+function elementName(n: ElementNode): string {
+  if (n.kind === "index") return n.index.name;
+  if (n.kind === "check") return n.check.name;
+  return n.kind === "trigger" ? n.trigger.name : n.table;
+}
+
+type ElementRows = ReadonlyMap<ElementGroup, readonly ElementNode[]>;
+const builtElements: Built<ElementRows> = new WeakMap();
+
+/** *Place Table Elements Under Schema*: the `elements` of schema `at` per group, of its `tables` that *Filter* does not hide. */
+export function elementRows(
+  { id, schema }: Schema,
+  elements: readonly DbTableElements[],
+  tables: readonly DbTableInfo[],
+  hiddenKinds: readonly ObjectKind[],
+  naturalOrder: boolean,
+): ElementRows {
+  return once(builtElements, elements, [id, schema, tables, hiddenKinds, naturalOrder], () => {
+    const hidden: readonly string[] = hiddenKinds;
+    const listed = new Set(tables.filter((t) => !hidden.includes(tableFolder(t.kind))).map((t) => t.name));
+    const rows = (group: ElementGroup) => {
+      const key = `${schemaNodeKey(id, schema)}/:${group}`;
+      const nodes = elements.flatMap(({ table, ...e }) =>
+        listed.has(table)
+          ? elementNodes(group, `${key}/${table}`, { id, schema, table, underSchema: true }, e).map((node) => ({
+              name: elementName(node),
+              node,
+            }))
+          : [],
+      );
+      return (naturalOrder ? inNaturalOrder(nodes) : nodes).map(({ node }) => node);
+    };
+    return new Map(ELEMENT_GROUPS.map((group) => [group, rows(group)]));
+  });
 }

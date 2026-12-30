@@ -82,6 +82,7 @@ function sanitize(raw: unknown): BreakpointEntry[] {
         ...(b.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
         ...(b.logHit === true ? { logHit: true } : {}),
         ...(typeof b.description === "string" && b.description ? { description: b.description } : {}),
+        ...(typeof b.group === "string" && b.group ? { group: b.group } : {}),
         ...sanitizeLineMark(b),
       })),
   );

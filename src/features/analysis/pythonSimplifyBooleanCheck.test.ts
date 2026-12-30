@@ -84,6 +84,27 @@ describe("redundant boolean comparisons", () => {
   });
 
   it.each([
+    ["if(x)==False: pass", "if not (x): pass"],
+    ["if[]!=x: pass", "if x: pass"],
+    ["while(x)!=True: pass", "while not (x): pass"],
+    ["if a and(b)==False: pass", "if a and not (b): pass"],
+    ["if x==[]or y: pass", "if not x or y: pass"],
+    ["if größe==[]or y: pass", "if not größe or y: pass"],
+    ["if[]!=größe: pass", "if größe: pass"],
+    ["if(x)==True: pass", "if(x): pass"],
+    ["if(x==False)or y: pass", "if(not x)or y: pass"],
+  ])("keeps keywords and operands apart in %s", (source, expected) => {
+    const [finding] = simplifyBooleanCheckFindings(stateOf(source));
+    expect(source.slice(0, finding!.from) + finding!.replacement + source.slice(finding!.to)).toBe(expected);
+  });
+
+  it("leaves a comparison with a comment between its operands alone", () => {
+    expect(check("if (x  # note\n    == True): pass")).toEqual([]);
+    expect(check("if (x ==  # note\n    False): pass")).toEqual([]);
+    expect(check("if (x == True  # note\n    ): pass")).toEqual(["x == True -> x"]);
+  });
+
+  it.each([
     ["a chained lower comparison", "if a < b == True: pass"],
     ["a chained equality", "if a == b == True: pass"],
     ["a chained comparison at the end", "if a == True == b: pass"],
@@ -198,6 +219,15 @@ describe("the inspection in the editor", () => {
     await reported(1);
     expect(diagnosticsFor(PATH)).toMatchObject([{ code: ID, range: { start: { line: 0, col: 3 } } }]);
     expect(contributedQuickFixes(view, 3, 12)).toHaveLength(1);
+  });
+
+  it("names the replacement without the space that separates it from a keyword", async () => {
+    const view = mount("if(x)==False:\n    pass\n");
+    await reported();
+    const [fix] = contributedQuickFixes(view, 2, 12);
+    expect(fix!.label).toBe("Replace boolean expression with 'not (x)'");
+    await fix!.run();
+    expect(view.state.doc.toString()).toBe("if not (x):\n    pass\n");
   });
 
   it("drops comparisons covered by a # noinspection comment", async () => {

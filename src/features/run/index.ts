@@ -35,6 +35,7 @@ import {
   registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
+  toolWindowService,
   onBuildCompleted,
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
@@ -150,6 +151,7 @@ import { previewBlockCommands } from "@/platform/markdownCommands";
 import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
+import { watchCopiedTraces } from "./clipboardTraces";
 import { activateTestImport } from "./importedTests";
 import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
@@ -170,6 +172,7 @@ import {
   rerunConfig,
   rerunSession,
   resetRuns,
+  ownsRunTab,
   runningSessions,
   saveUserConfigs,
   dropStaleContextConfigs,
@@ -602,12 +605,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
-      label: configLabel(s.config, useRun.getState().configs),
-      verbatim: true,
-      icon: "run",
-      run: () => void stopSession(s.id),
-    })),
+    ...runningItems((id) => void stopSession(id)),
     ...menuGroupItems("stopProcess", { paths: [] }),
     // The build running in the Build window (Build Project, a CMake build configuration).
     ...(ctx["build.running"] && getAction("build.stop")
@@ -640,6 +638,35 @@ function stopAction(arg?: unknown) {
     { kind: "separator" },
     { label: "Stop All", icon: "stop", danger: true, run: () => items.forEach((i) => i.run()) },
   ]);
+}
+
+/** Live runs not already listed through their debugger, by the name their tab shows. */
+function runningItems(run: (sessionId: string) => void): MenuItem[] {
+  const { configs } = useRun.getState();
+  return withoutAttachedDebug(runningSessions(), useDebugRunSessions.getState().serviceSessions).map((s) => ({
+    label: configLabel(s.config, configs),
+    verbatim: true,
+    icon: "run",
+    run: () => run(s.id),
+  }));
+}
+
+/** IDEA's Show Running List: the live Run and Debug sessions; a chosen one comes to the front. */
+function showRunningList() {
+  const items = [
+    ...runningItems((id) => {
+      if (!useRun.getState().sessions.some((s) => s.id === id)) return;
+      useRun.setState({ activeSession: id });
+      toolWindowService().show("run", true);
+    }),
+    ...useDebugRunSessions.getState().sessions.map((s): MenuItem => ({
+      label: s.config ? configLabel(s.config, useRun.getState().configs) : s.name,
+      verbatim: true,
+      icon: "debug",
+      run: () => s.show(),
+    })),
+  ];
+  if (items.length) showContextMenu(stopMenuAt(false), [{ kind: "header", label: "Running" }, ...items]);
 }
 
 /** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
@@ -857,6 +884,7 @@ export function activate(): () => void {
     onWorkflowSettingsChange((w) => [w.run.autoDetectConfigurations, w.run.excludedConfigurationTypes], scheduleReload),
     registerExternalTools(),
     activateStackTrace(),
+    watchCopiedTraces(),
     activateTestImport(),
     activateThreadDumps(),
     activateDotnetDiagnostics(),
@@ -986,6 +1014,14 @@ export function activate(): () => void {
         icon: "stop",
         when: "projectOpen",
         run: ({ arg }) => stopAction(arg),
+      },
+      {
+        id: "run.showRunningList",
+        title: "Show Running List",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => runningSessions().length > 0 || useDebugRunSessions.getState().sessions.length > 0,
+        run: showRunningList,
       },
       {
         id: "run.stopProcess",
@@ -1568,14 +1604,44 @@ export function activate(): () => void {
           const config = configFromArg(arg);
           if (!config) return;
           // `{ config, onExit }`: told when the process exits, or right away when it didn't start.
-          const onExit = (arg as { onExit?: (code: number | null, stopped: boolean) => void } | null)?.onExit;
+          // With it, `show: false` leaves the Run window closed, aborting `signal` stops the process, and
+          // runs with the same `launch` keep each other's tabs.
+          const { onExit, show, signal, launch } = (typeof arg === "object" && arg !== null ? arg : {}) as {
+            onExit?: (code: number | null, stopped: boolean) => void;
+            show?: boolean;
+            signal?: AbortSignal;
+            launch?: string;
+          };
           if (typeof onExit !== "function") {
             await startRun(config);
             return;
           }
-          const session = await startRun(config, undefined, undefined, { onExit });
-          if (!session || session.status === "failed") onExit(null, false);
-          else if (session.runId === null && session.status === "finished") onExit(session.exitCode, !!session.stopped);
+          let ended = false;
+          const end = (code: number | null, stopped: boolean) => {
+            if (ended) return;
+            ended = true;
+            onExit(code, stopped);
+          };
+          const session = await startRun(config, undefined, undefined, {
+            onExit: end,
+            show,
+            chain: launch ? [launch] : undefined,
+          });
+          if (!session || session.status === "failed") return end(null, false);
+          if (session.runId === null && session.status === "finished") return end(session.exitCode, !!session.stopped);
+          const { id } = session;
+          // A tab closed or rerun meanwhile takes its exit listener with it.
+          const watch = () => {
+            if (!ended && !ownsRunTab(id, end)) end(null, true);
+            if (ended) unsubscribe();
+          };
+          const unsubscribe = useRun.subscribe(watch);
+          watch();
+          const stop = () => {
+            if (!ended && ownsRunTab(id, end)) void stopSession(id);
+          };
+          if (signal?.aborted) stop();
+          else signal?.addEventListener("abort", stop, { once: true });
         },
       },
       {

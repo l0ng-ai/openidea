@@ -41,7 +41,17 @@ beforeEach(() => {
   });
   useDebugRunSessions.setState({
     sessions: [
-      { id: 7, configId: worker.id, name: "worker", startedAt: 2, paused: false, rerun, stop, resume: () => {} },
+      {
+        id: 7,
+        configId: worker.id,
+        name: "worker",
+        startedAt: 2,
+        paused: false,
+        rerun,
+        stop,
+        resume: () => {},
+        show: () => {},
+      },
     ],
   });
 });

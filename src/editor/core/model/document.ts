@@ -239,10 +239,13 @@ export class ModifiedRanges {
   }
 }
 
-/** User events of edits that put back text from the VCS version: a diff's revert arrow, a gutter rollback. */
-const RESTORE_EVENTS = ["revert", "input.rollback"];
+/**
+ * User events of edits that put back text as it was: a diff's revert arrow, a gutter rollback,
+ * or undo (which also takes back a save cleanup applied to that text).
+ */
+const RESTORE_EVENTS = ["revert", "input.rollback", "undo"];
 
-/** Whether `tr` (or an edit with user event `event`) puts back text from the VCS version. */
+/** Whether `tr` (or an edit with user event `event`) puts back text as it was (a rollback or undo). */
 export function restoresVcsText(tr: Transaction | string): boolean {
   return typeof tr === "string"
     ? RESTORE_EVENTS.some((e) => tr === e || tr.startsWith(`${e}.`))
@@ -1152,7 +1155,7 @@ export class DocModel {
         const ec = prefsOf(this.settings()).codeStyle.editorconfig ? this.editorconfig : null;
         const changes = saveCleanupChanges(state, this.modified, {
           trim: ec?.trimTrailingWhitespace ?? files?.trimTrailingWhitespace ?? true,
-          finalNewline: ec?.insertFinalNewline ?? files?.ensureFinalNewline ?? true,
+          finalNewline: ec?.insertFinalNewline ?? files?.ensureFinalNewline ?? false,
           protectLines: g.keepTrailingOnCaretLine ? protectLines : new Set(),
           allLines: g.stripTrailingScope === "all",
           trailingBlankLines: g.removeTrailingBlankLines,

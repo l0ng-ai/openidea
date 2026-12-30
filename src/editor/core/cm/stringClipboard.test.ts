@@ -678,6 +678,73 @@ describe("string clipboard", () => {
     expect(view.state.doc.toString()).toBe('value = ""');
   });
 
+  it.each([
+    ["C", "c", String.raw`"\x1b|"`, "abc", String.raw`"\x1b" "abc"`],
+    ["C++", "cpp", String.raw`"\x1b«old»[0m"`, "Fg", String.raw`"\x1b" "Fg[0m"`],
+    ["C", "c", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["C", "c", String.raw`"\12|"`, "7", String.raw`"\0127"`],
+    ["C#", "csharp", String.raw`"\x1|"`, "abc", String.raw`"\x0001abc"`],
+    ["C#", "csharp", String.raw`"\x01b|"`, "f", String.raw`"\x001bf"`],
+    ["Python", "python", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["Java", "java", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["Java", "java", String.raw`"\4|"`, "1", String.raw`"\0041"`],
+    ["Ruby", "ruby", String.raw`"\x1|"`, "b", String.raw`"\x01b"`],
+    ["Ruby", "ruby", String.raw`"\0|"`, "12", String.raw`"\00012"`],
+    ["JavaScript", "javascript", String.raw`"\0|"`, "12", String.raw`"\x0012"`],
+    ["TypeScript", "typescript", String.raw`"\0|"`, "9", String.raw`"\x009"`],
+    ["Rust", "rust", '"a \\\n   |b"', "  c ", '"a \\\n   \\x20 c b"'],
+  ])("%s: %s, %s keeps the escape before a paste apart from it", async (mode, language, source, text, expected) => {
+    const view = await make(mode, language, `v = ${source};`);
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe(`v = ${expected};`);
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`v = ${source.replace(/[|«»]/g, "")};`);
+  });
+
+  it.each([
+    ["C", "c", String.raw`"\x1b|"`, "[0m"],
+    ["C", "c", String.raw`"\0|"`, "8"],
+    ["C", "c", String.raw`"\033|"`, "1"],
+    ["C", "c", String.raw`"\\x1b|"`, "abc"],
+    ["C", "c", String.raw`"\x1b |"`, "abc"],
+    ["C#", "csharp", String.raw`"\x001b|"`, "abc"],
+    ["C#", "csharp", String.raw`"\0|"`, "12"],
+    ["Python", "python", String.raw`"\x1b|"`, "abc"],
+    ["Java", "java", String.raw`"\47|"`, "1"],
+    ["Ruby", "ruby", String.raw`"\x1b|"`, "abc"],
+    ["Ruby", "ruby", String.raw`'\0|'`, "12"],
+    ["JavaScript", "javascript", String.raw`"\0|"`, "abc"],
+    ["Go", "go", String.raw`"\x1b|"`, "abc"],
+    ["Rust", "rust", String.raw`"\0|"`, "12"],
+    ["Rust", "rust", '"a \\\n   |b"', "\u00a0c"],
+    ["C", "c", String.raw`"\x|"`, "1b"],
+    ["C#", "csharp", String.raw`"\x|"`, "1b"],
+    ["Ruby", "ruby", String.raw`"\x|"`, "1b"],
+    ["Swift", "swift", String.raw`"\0|"`, "12"],
+  ])("%s: %s, %s leaves an escape that a paste doesn't continue", async (mode, language, source, text) => {
+    const view = await make(mode, language, `v = ${source};`);
+    dispatchPaste(view, text);
+    expect(view.state.doc.toString()).toBe(`v = ${source.replace("|", text)};`);
+  });
+
+  it.each([
+    [String.raw`#include "lib\x64|"`, "bit.h"],
+    [String.raw`#include "v\1|"`, "2"],
+  ])("leaves the path in %s alone", async (source, text) => {
+    const view = await make("C++", "cpp", `${source}\nint x;\n`);
+    dispatchPaste(view, text);
+    expect(view.state.doc.line(1).text).toBe(source.replace("|", text));
+  });
+
+  it("ends the escapes at several carets and leaves the carets after the paste", async () => {
+    const view = await make("Python", "python", String.raw`v = ["\0|", "|", "\1|\2|"]`);
+    dispatchPaste(view, "7");
+    let marked = view.state.doc.toString();
+    for (const { head } of view.state.selection.ranges.toReversed())
+      marked = `${marked.slice(0, head)}|${marked.slice(head)}`;
+    expect(marked).toBe(String.raw`v = ["\0007|", "7|", "\0017|\0027|"]`);
+  });
+
   describe("SQL", () => {
     const sql = async (marked: string, backslashes?: boolean) => {
       const view = await make("SQL", "sql", marked);

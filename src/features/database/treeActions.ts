@@ -46,7 +46,9 @@ import {
   duplicateSource,
   loadDetails,
   loadSchemas,
+  loadServerObjects,
   loadSources,
+  loadTableElements,
   loadTables,
   consoleFiles,
   consoleSource,
@@ -530,6 +532,9 @@ function refreshNode(n: DbNode | null) {
   const id = nodeTarget(n);
   if (!id) return;
   if (n.kind === "queryFiles" || n.kind === "queryFile") return void loadQueryFiles(splitTarget(id).id);
+  if (n.kind === "serverObjects" || n.kind === "serverFolder" || n.kind === "serverObject")
+    return void loadServerObjects(id);
+  if (n.kind === "elementFolder" || ("underSchema" in n && n.underSchema)) return void loadTableElements(id, n.schema);
   if (n.kind === "schema" || n.kind === "folder" || n.kind === "prefixGroup") void loadTables(id, n.schema, n.catalog);
   else if (tableOf(n)) {
     const t = tableOf(n)!;
@@ -568,9 +573,11 @@ const KIND_LABELS: Record<ObjectKind, string> = {
   tasks: "Tasks",
   pipes: "Pipes",
   fileFormats: "File Formats",
+  server: "Server Objects",
+  database: "Database Objects",
 };
 
-/** The kinds of schema objects the tree lists. The menu stays open while they are picked. */
+/** The kinds of objects the tree lists. The menu stays open while they are picked. */
 function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
   return [
     ...OBJECT_KINDS.map((kind): MenuItem => {
@@ -597,11 +604,13 @@ export function useViewOptionsMenu(): MenuItem[] {
     { kind: "separator" },
     { kind: "header", label: "View in Groups" },
     option("groupNamespaces", "Databases and Schemas"),
+    option("groupServerObjects", "Server and Database Objects"),
     option("groupSchemaObjects", "Schema Objects"),
     option("groupObjectElements", "Object Elements"),
     option("groupByPrefix", "Schema Objects by Prefix"),
     { kind: "separator" },
     option("separateProceduresAndFunctions"),
+    option("elementsUnderSchema"),
     option("naturalOrder", "Use Natural Order When Sorting"),
     option("sortSources", "Sort Folders and Data Sources"),
     { kind: "separator" },
@@ -990,6 +999,7 @@ export function registerDatabaseTreeActions(): () => void {
         const id = nodeTarget(n);
         if (n.kind === "source") return void copy(n.source.name ?? "", tx("Cannot copy the name"));
         if (n.kind === "database") return void copy(n.name, tx("Cannot copy the name"));
+        if (n.kind === "serverObject") return void copy(n.object.name, tx("Cannot copy the name"));
         const o = objectOf(n);
         if (!id || !o) return;
         if ("catalog" in n && n.catalog !== undefined) {
@@ -1155,10 +1165,12 @@ export function registerDatabaseTreeActions(): () => void {
       },
     }),
     viewOption("groupNamespaces", "Group Databases and Schemas"),
+    viewOption("groupServerObjects", "Group Server and Database Objects"),
     viewOption("groupSchemaObjects", "Group Schema Objects"),
     viewOption("groupObjectElements", "Group Object Elements"),
     viewOption("groupByPrefix", "Group Schema Objects by Prefix"),
     viewOption("separateProceduresAndFunctions", "Separate Procedures and Functions"),
+    viewOption("elementsUnderSchema", "Place Table Elements Under Schema"),
     viewOption("naturalOrder", "Sort Database Objects in Natural Order"),
     viewOption("sortSources", "Sort Data Source Folders and Data Sources"),
     viewOption("showAllNamespaces", "Show All Databases and Schemas"),

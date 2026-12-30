@@ -82,6 +82,8 @@ In the configuration chooser, hold `Shift` to debug the configuration instead of
 
 **Stop** stops the process of the focused Run tab. Elsewhere it stops the only running process, or lists them with **Stop All** when several run. Press Stop again to kill a process that does not exit.
 
+**Show Running List** (in Find Action) lists the running Run and Debug sessions; choose one to bring its tab to the front. It has no shortcut by default.
+
 **Run Anything…** runs a shell command in the project directory, a run configuration or a build tool goal. Lines that start with `mvn` or `gradle` get goal and task completion. Type `open` to choose a recent project; it focuses the project's window when already open, otherwise it opens as the **Open project in** setting says.
 
 ## Edit configurations
@@ -175,6 +177,7 @@ Each launch opens a tab in the **Run** tool window (bottom). The toolbar has **R
 - Repeated lines can be folded; configure the patterns in **Settings › Build, Execution, Deployment › Console**, along with the buffer size and the console encoding. **Fold Lines Like This** in the console's context menu opens that page with the selected text (or the clicked line) added as a pattern.
 - **Search with Google** in the console's context menu searches the web for the selected output, such as an error message, in the browser.
 - **Compare with Clipboard** in the console's context menu opens a diff of the clipboard against the selected output, or against all of it when nothing is selected.
+- **Code › Analyze Stack Trace or Thread Dump…** opens a pasted trace or JVM thread dump in a tab here, with links to the sources. Select **Automatically detect and analyze thread dumps copied to the clipboard outside of OpenIDEA** in its dialog to skip the pasting: copy a thread dump, or a Java or Kotlin stack trace with at least three frames in a row, in another application, and its tab opens when you come back to the project window. It is off by default, because OpenIDEA then reads what other applications put on the clipboard. The option is only in the desktop app, not in the browser.
 - Log lines can take the colour of their level (`ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`); colours the program prints itself are kept. Turn it on and pick the colours in **Settings › Build, Execution, Deployment › Console**.
 - For test runs the tab shows a test tree next to the output. See [Testing](/en/guide/testing).
 

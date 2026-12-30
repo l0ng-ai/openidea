@@ -16,6 +16,7 @@ import { projectSession } from "@/platform/projectSession";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
 import { effectivePomUri } from "@/platform/virtualDocs";
 import {
+  registerBuildStepRunner,
   registerEditorKind,
   registerMenuGroup,
   registerOverlay,
@@ -330,6 +331,7 @@ export function activate(): () => void {
   const scheduleRecheck = () => schedule(false);
   const disposers: Array<() => void> = [
     registerPomUsages(),
+    registerBuildStepRunner((step) => import("./goalTriggers").then((m) => m.runGoalTriggers(step))),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
     useRemote.subscribe((s, prev) => {
       if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });

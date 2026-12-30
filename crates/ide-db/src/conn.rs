@@ -1721,15 +1721,23 @@ impl Pool {
 
     /// Runs `sql` (no row limit beyond `max`), for introspection: cells are text (see [`Cells::Text`]).
     pub async fn rows(&self, sql: &str, max: usize) -> IdeResult<Vec<Vec<Option<String>>>> {
-        if let Pool::Jdbc(p) = self {
-            return Ok(p.query(sql, 0, max, &CancellationToken::new()).await?.rows);
+        let cancel = CancellationToken::new();
+        let result = match self {
+            Pool::Jdbc(p) => p.query(sql, 0, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            Pool::Clickhouse(p) => p.execute(sql, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            Pool::Snowflake(p) => p.metadata().execute(sql, max, &cancel).await.map(|r| (r.rows, r.has_more)),
+            _ => self.pooled_rows(sql, max).await,
+        };
+        let (rows, has_more) = result?;
+        // A caller that asks for one row means only the first.
+        if has_more && max > 1 {
+            tracing::warn!("only the first {max} rows were read of: {sql}");
         }
-        if let Pool::Clickhouse(p) = self {
-            return Ok(p.execute(sql, max, &CancellationToken::new()).await?.rows);
-        }
-        if let Pool::Snowflake(p) = self {
-            return Ok(p.metadata().execute(sql, max, &CancellationToken::new()).await?.rows);
-        }
+        Ok(rows)
+    }
+
+    /// [`Pool::rows`] of the databases whose connections are held here, and whether there are more.
+    async fn pooled_rows(&self, sql: &str, max: usize) -> IdeResult<(Vec<Vec<Option<String>>>, bool)> {
         let mut conn = Held::acquire(self).await?;
         conn.apply_context(None).await?;
         let owned = conn.begin_read_only().await?;
@@ -1743,7 +1751,7 @@ impl Pool {
             // Unread rows stay on the wire; the next borrower must not inherit them.
             conn.discard().await;
         }
-        Ok(fetched.1)
+        Ok((fetched.1, fetched.3))
     }
 
     pub(crate) async fn read_workspace_postgres(

@@ -37,6 +37,13 @@ function scopeAround(node: SyntaxNode): SyntaxNode {
   return node;
 }
 
+/** The scope the binding `node` gives a value in: `:=` in a comprehension binds in the scope around it. */
+export function bindingScope(node: SyntaxNode): SyntaxNode {
+  let owner = scopeAround(node);
+  if (node.parent!.name === "NamedExpression") while (isComprehension(owner)) owner = scopeAround(owner);
+  return owner;
+}
+
 /** The names bound by the `for` clauses of `comprehension` itself. */
 export function comprehensionTargets(state: EditorState, comprehension: SyntaxNode): Set<string> {
   const names = new Set<string>();
@@ -55,6 +62,18 @@ function isLabel(node: SyntaxNode): boolean {
   if (parent === "ArgList") return node.nextSibling?.name === "AssignOp";
   if (parent === "KeywordPattern") return !node.prevSibling;
   return parent === "ImportStatement";
+}
+
+/** Whether evaluating the expression `node` reads `name` from outside it. */
+export function readsName(state: EditorState, node: SyntaxNode, name: string): boolean {
+  const reads: SyntaxNode[] = [];
+  const owners: SyntaxNode[] = [];
+  node.cursor().iterate((ref) => {
+    if (ref.name !== "VariableName" || state.sliceDoc(ref.from, ref.to) !== name) return;
+    if (isBinding(state, ref.node)) owners.push(scopeAround(ref.node));
+    else if (!isLabel(ref.node)) reads.push(scopeAround(ref.node));
+  });
+  return reads.some((scope) => !owners.some((owner) => within(scope, owner)));
 }
 
 /** Whether code after `from` always gives the variable a new value on the way to `read`. */
@@ -107,18 +126,14 @@ export function loopVariablesClash(
     const node = ref.node;
     if (within(node, comprehension) && within(scopeAround(node), comprehension)) return;
     const binding = isBinding(state, node);
-    if (node.parent!.name === "ScopeStatement") declared = true;
+    // A `nonlocal` name is never the module's.
+    if (node.parent!.name === "ScopeStatement" && (scope.name !== "Script" || node.parent!.getChild("global")))
+      declared = true;
     if (binding) bindings.push(node);
     if (binding ? node.parent!.name === "UpdateStatement" : !isLabel(node)) reads.push(node);
   });
   if (declared) return true;
 
-  /** `:=` in a comprehension binds in the scope around it. */
-  const bindingScope = (node: SyntaxNode) => {
-    let owner = scopeAround(node);
-    if (node.parent!.name === "NamedExpression") while (isComprehension(owner)) owner = scopeAround(owner);
-    return owner;
-  };
   const owners = bindings.map((node) => ({ node, name: textOf(node), owner: bindingScope(node) }));
 
   return reads.some((read) => {

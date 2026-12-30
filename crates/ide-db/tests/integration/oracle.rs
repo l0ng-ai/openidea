@@ -102,3 +102,77 @@ async fn oracle_table_properties_are_read_and_changed() {
     assert_eq!(run(format!("select count(*) from {name}.orders")).await.rows[0][0].as_deref(), Some("1"));
     run(format!("drop user {name} cascade")).await;
 }
+
+#[tokio::test]
+async fn oracle_lists_the_elements_of_every_table_of_a_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("OI_ELEMENTS_{}", std::process::id());
+    for statement in [
+        format!("create user {name} no authentication default tablespace users quota unlimited on users"),
+        format!("grant create table to {name}"),
+        format!("create table {name}.customers (id number constraint customers_key primary key, email varchar2(40))"),
+        format!(
+            "create table {name}.order_items (line number, order_id number, customer number not null, \
+             constraint items_key primary key (order_id, line), constraint items_line check (line > 0), \
+             constraint items_customer foreign key (customer) references {name}.customers (id) on delete cascade)"
+        ),
+        format!("create index {name}.items_by_line on {name}.order_items (line, customer)"),
+        format!(
+            "create trigger {name}.items_touch before insert or update on {name}.order_items for each row begin null; end;"
+        ),
+    ] {
+        db.execute("o", &statement, 1, &c).await.unwrap_or_else(|e| panic!("{statement}: {}", e.message));
+    }
+    assert_eq!(
+        crate::common::element_lines(&db.table_elements("o", &name).await.unwrap()),
+        [
+            "CUSTOMERS key (ID)",
+            "CUSTOMERS index CUSTOMERS_KEY (ID) unique true Some(Primary)",
+            "ORDER_ITEMS key (ORDER_ID, LINE)",
+            "ORDER_ITEMS index ITEMS_BY_LINE (LINE, CUSTOMER) unique false None",
+            "ORDER_ITEMS index ITEMS_KEY (ORDER_ID, LINE) unique true Some(Primary)",
+            "ORDER_ITEMS foreign key ITEMS_CUSTOMER (CUSTOMER) to CUSTOMERS (ID) Some(Cascade)",
+            "ORDER_ITEMS check ITEMS_LINE line > 0",
+            "ORDER_ITEMS trigger ITEMS_TOUCH before insert,update",
+        ]
+    );
+    db.execute("o", &format!("drop user {name} cascade"), 1, &c).await.unwrap();
+}
+
+#[tokio::test]
+async fn oracle_lists_the_users_roles_and_tablespaces() {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("OI_OBJECTS_{}", std::process::id());
+    for statement in [format!("create user {name} identified by oi"), format!("grant create session to {name}")] {
+        db.execute("o", &statement, 1, &c).await.unwrap();
+    }
+    let all = db.server_objects("o").await.unwrap();
+    assert_eq!((kinds(&all.server).as_str(), all.database.len()), ("User Role Tablespace", 0));
+    assert!(objects(&all.server, Kind::User).contains(&name));
+    assert!(objects(&all.server, Kind::Role).contains(&"DBA".to_owned()));
+    assert!(objects(&all.server, Kind::Tablespace).contains(&"USERS".to_owned()));
+
+    // Only an administrator may read the roles.
+    let mut reader = db.source("o").unwrap();
+    (reader.id, reader.name, reader.user) = ("r".into(), "reader".into(), name.clone());
+    db.save_sources(vec![db.source("o").unwrap(), reader]).await.unwrap();
+    db.set_password("r", Some("oi".into()), false).await.unwrap();
+    assert_eq!(kinds(&db.server_objects("r").await.unwrap().server), "User Tablespace");
+    db.disconnect("r").await;
+    // The server ends the reader's session a moment later, and refuses to drop its user until then.
+    let mut dropped = db.execute("o", &format!("drop user {name} cascade"), 1, &c).await;
+    for _ in 0..50 {
+        if dropped.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        dropped = db.execute("o", &format!("drop user {name} cascade"), 1, &c).await;
+    }
+    dropped.unwrap();
+}

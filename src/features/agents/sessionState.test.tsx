@@ -32,6 +32,7 @@ import {
   acceptChanges,
   loadEarlierEntries,
   readEntries,
+  readEntriesPage,
   disconnect,
   updateComposer,
   cancelQueuedEdit,
@@ -47,6 +48,7 @@ import {
   showImportSessions,
   useAgents,
 } from "./store";
+import { usePairedHost } from "@/platform/hostCommands";
 import { ImportSessionsOverlay } from "./ImportSessionsDialog";
 import { useSessionListOptions } from "./sessionListOptions";
 import { useChangesOptions } from "./changesOptions";
@@ -2640,6 +2642,23 @@ describe("conversation loading", () => {
     backend.fetched = [];
     render(<SessionEditor input={input("A")} />);
     expect(await screen.findByText("Answer A")).toBeInTheDocument();
+    expect(backend.fetched).toEqual(["A"]);
+  });
+
+  it("reads a page as the whole conversation from a paired host without agent_entries_mobile", async () => {
+    act(() => usePairedHost.setState({ host: true, commands: ["agent_entries"] }, true));
+    onTestFinished(() => usePairedHost.setState(null, true));
+    // The phone turns a command its host doesn't list away without sending it.
+    vi.mocked(commands.agentEntriesMobile)
+      .mockReset()
+      .mockResolvedValue({
+        status: "error",
+        error: { kind: "unavailable", message: "agent_entries_mobile is not available on the phone" },
+      });
+    backend.fetched = [];
+    const page = await readEntriesPage("A", null, null, null);
+    expect(page.start).toBe(0);
+    expect(page.entries).not.toHaveLength(0);
     expect(backend.fetched).toEqual(["A"]);
   });
 

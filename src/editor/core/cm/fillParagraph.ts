@@ -2,8 +2,8 @@
  * Edit › Fill Paragraph (IDEA's FillParagraph): re-wraps the paragraph at the
  * caret to the hard wrap column. A paragraph is a run of line comments with the
  * same marker, of ` * ` lines of a block comment, or of non-blank lines of a
- * plain text file; a blank line, a comment opener / closer, a line with code or
- * a `@tag` line ends it. Elsewhere in code, and in the code samples and tables of
+ * plain text file; a blank line, a comment opener / closer, a line with code,
+ * a `@tag` line or a comment that a tool reads (`//go:build`) ends it. Elsewhere in code, and in the code samples and tables of
  * a comment, the command does nothing.
  */
 import { language, syntaxTree } from "@codemirror/language";
@@ -56,6 +56,40 @@ function markerOf(state: EditorState, line: Line): string | null {
 const LIST_ITEM = /^(?:[-*+•]|\d{1,9}[.)])\s+/;
 /** A word that would start a list item if a line began with it. */
 const LIST_MARKER = /^(?:[-*+•]|\d{1,9}[.)])$/;
+
+/** Comment lines that a tool reads, by their text after the marker: each works only on a line of its own. */
+const DIRECTIVES = [
+  // Linters, formatters, type checkers and coverage.
+  /^\s*(?:eslint|oxlint|stylelint)-(?:disable|enable)\b/,
+  /^\s*(?:prettier|biome|deno-lint|deno-fmt|dprint|swift-format|tflint)-ignore\b/,
+  /^\s*(?:tslint|swiftlint|rubocop|standard|phpcs|cspell|spell-checker|sqlfluff):\s?(?:disable|enable|ignore|todo|on|off)\b/,
+  /^\s*(?:type|ty|pyright|pyre|steep|zizmor|trivy|luacheck|stylua|coverage):\s*ignore\b/,
+  /^\s*(?:fmt:\s*(?:on|off|skip)|yapf:\s*(?:disable|enable)|isort:\s*(?:on|off|skip|skip_file|split)|flake8:\s*noqa)\b/,
+  /^\s*(?:ruff:\s*(?:noqa|isort|disable|enable)|pylint:\s*(?:disable|enable|skip-file)|pyright:\s*(?:basic|strict))\b/,
+  /^\s*(?:(?:mypy|pyright|cython|distutils|checkov|yaml-language-server):\s*[\w$-]+\s*=|mypy:\s*[\w-]+\s*(?:,|$))/,
+  /^\s*(?:type:\s*\(.*\)\s*->|typed:\s*(?:ignore|false|true|strict|strong)\b|pragma: no ?(?:cover|branch)\b)/,
+  /^\s*(?:(?:istanbul|c8|v8) ignore|@ts-(?:ignore|expect-error|nocheck|check)|no(?:qa|sec|semgrep|inspection))\b/,
+  /^\s*(?:NO(?:LINT(?:NEXTLINE|BEGIN|END)?|SONAR|PMD)|ReSharper (?:disable|restore)|cppcheck-suppress)\b/,
+  /^\s*(?:@formatter:|clang-format |dart format |CHECKSTYLE[.:]\s*)(?:on|off)\b/i,
+  /^\s*(?:shellcheck [\w-]+=|hadolint (?:global )?(?:ignore|shell)=|yamllint (?:disable|enable)\b|IWYU pragma:)/,
+  // Folding regions, notebook cells and injected languages.
+  /^(?:region\b|\s*(?:endregion\b|%%|language=\w))/,
+  // Declarations about the file.
+  /^\s*(?:SPDX-[\w-]+:|swift-tools-version:|-\*-.*-\*-|vim?:\s*(?:set?\s|\w+=)|ex:\s*set?\s.*:)/,
+  /^\s*(?:(?:frozen_string_literal|warn_indent|shareable_constant_value):|(?:en)?coding[:=]\s*[-\w.]+\s*$)/,
+  // Job schedulers, zsh completions and cloud-init.
+  /^(?:(?:SBATCH|PBS|BSUB)\s+-|compdef\s|(?:autoload|cloud-config)\s*$)/,
+];
+const LANGUAGE_DIRECTIVES: Record<string, RegExp | undefined> = {
+  dart: /^\s*ignore(?:_for_file)?: \w/,
+  // `//go:build`, `// +build`, `//export F`, `//nolint:x`, the C of `import "C"` and the mark of generated code.
+  go: /^(?:[a-z0-9]+:[a-z0-9]|(?:line|extern|export)\s|\s*(?:nolint\b|\+[a-z]|#\s*(?:cgo|include|define|undef|if|ifn?def|else|elif|endif|pragma|error)\b|Code generated .* DO NOT EDIT\.$))/,
+  // Migrations (goose, sql-migrate, Liquibase) and sqlc queries.
+  sql: /^(?:(?:liquibase|changeset|rollback)\s|\s*(?:\+(?:goose|migrate)\s|name: \w+ :\w))/,
+};
+
+const isDirective = (state: EditorState, text: string) =>
+  DIRECTIVES.some((d) => d.test(text)) || !!LANGUAGE_DIRECTIVES[state.facet(documentLanguage)]?.test(text);
 
 const isBlank = (text: string | undefined) => !text?.trim();
 const TABLE_ROW = /^\|.*\|$/;
@@ -183,7 +217,7 @@ function scanComment(state: EditorState, line: Line, marker: string) {
 function contentOf(state: EditorState, line: Line, marker: string, code: Set<number>): string | null {
   if (code.has(line.number) || markerOf(state, line) !== marker) return null;
   const text = line.text.slice(marker.length).trim();
-  if (marker.trim() && TABLE_ROW.test(text)) return null;
+  if (marker.trim() && (TABLE_ROW.test(text) || isDirective(state, line.text.slice(marker.length)))) return null;
   return text && !text.includes("*/") ? text : null;
 }
 
@@ -215,9 +249,8 @@ export function fillParagraph(view: EditorView, width: number): boolean {
   const indent = marker + /^[ \t]*/.exec(state.doc.line(first).text.slice(marker.length))![0];
   // The other lines of a list item line up with its text.
   const prefixOf = (i: number) => indent + (i ? item.replace(/[^\t]/g, " ") : item);
-  const lines: string[] = [];
+  let lines: string[] = [];
   const words: string[] = [];
-  let current = "";
   let before = 0;
   for (let n = first; n <= last; n++) {
     const line = state.doc.line(n);
@@ -229,17 +262,31 @@ export function fillParagraph(view: EditorView, width: number): boolean {
     }
     words.push(...(n === first ? text.slice(item.length) : text).split(GAP));
   }
-  for (let i = 0; i < words.length; i++) {
-    let word = words[i]!;
-    // A dash or a number at the start of a line would make a list item of the text.
-    while (comment && i + 1 < words.length && LIST_MARKER.test(words[i + 1]!)) word += ` ${words[++i]}`;
-    const next = current ? `${current} ${word}` : word;
-    if (current && countColumn(prefixOf(lines.length) + next, state.tabSize) > width) {
-      lines.push(current);
-      current = word;
-    } else current = next;
+  /** The words that must not start a line: there the text would be a directive that it only mentions. */
+  const joined = new Set<number>();
+  for (;;) {
+    lines = [];
+    const firstWords = [0];
+    let current = "";
+    for (let i = 0; i < words.length; i++) {
+      const start = i;
+      let word = words[i]!;
+      // A dash or a number at the start of a line would make a list item of the text.
+      while (comment && i + 1 < words.length && (LIST_MARKER.test(words[i + 1]!) || joined.has(i + 1)))
+        word += ` ${words[++i]}`;
+      const next = current ? `${current} ${word}` : word;
+      if (current && countColumn(prefixOf(lines.length) + next, state.tabSize) > width) {
+        lines.push(current);
+        firstWords.push(start);
+        current = word;
+      } else current = next;
+    }
+    lines.push(current);
+    const gap = prefixOf(1).slice(marker.length);
+    const mention = firstWords.find((_, k) => comment && k > 0 && isDirective(state, gap + lines[k]!));
+    if (mention == null) break;
+    joined.add(mention);
   }
-  lines.push(current);
 
   const from = state.doc.line(first).from;
   const to = state.doc.line(last).to;

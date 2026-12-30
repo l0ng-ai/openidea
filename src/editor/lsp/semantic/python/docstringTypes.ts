@@ -2,7 +2,7 @@
  * Turns the parameter and return types a function's docstring declares (reStructuredText, Epytext,
  * Google or NumPy format) into annotations of its signature, so type checkers that read annotations
  * see them (PyCharm's own type engine reads docstring types; external engines such as Pyrefly,
- * Pyright and ty read type hints). Syntax only: no language server is needed.
+ * Pyright and ty read type hints). No language server is needed.
  */
 import type { ChangeSpec, EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -13,6 +13,8 @@ import { docOf } from "../../lsp";
 import { hasError } from "./deMorgan";
 import { stringExpression } from "./docstring";
 import { pythonSyntax } from "./syntax";
+import { evaluatedAnnotation } from "./typeComment";
+import { annotationMinor, scopeOf } from "./typeHints";
 
 interface DocTypes {
   params: Map<string, string>;
@@ -33,8 +35,8 @@ const isWordChar = (char: string) => /[\p{L}\p{N}_]/u.test(char);
 
 /**
  * A type expression from a docstring, trimmed and with a trailing `, optional` stripped, or null
- * when it is empty or does not look like a type: `int | None`, `list[str]`, `(A, B) -> C` and
- * `'A'` pass, while prose such as `int or None` or `the width of the rectangle` does not.
+ * when it is empty or does not look like a type: `int | None`, `list[str]` and `'A'` pass, while
+ * prose such as `int or None` or `the width of the rectangle` does not.
  */
 function docstringType(raw: string): string | null {
   const type = raw
@@ -76,11 +78,6 @@ function docstringType(raw: string): string | null {
       i++;
       continue;
     }
-    if (char === "-" && type[i + 1] === ">") {
-      word = false;
-      i += 2;
-      continue;
-    }
     if (char === "," || char === "|" || char === "*" || char === ".") {
       // A comma or star outside brackets would split the signature or read as an unpacking.
       if (!stack.length && (char === "," || char === "*")) return null;
@@ -90,8 +87,7 @@ function docstringType(raw: string): string | null {
     }
     return null;
   }
-  if (stack.length || /^[|,.]/.test(type) || /[|,.]$/.test(type)) return null;
-  return type.startsWith("->") || type.endsWith("->") ? null : type;
+  return stack.length || /^[|,.]/.test(type) || /[|,.]$/.test(type) ? null : type;
 }
 
 function addParam(types: DocTypes, name: string, raw: string): void {
@@ -361,8 +357,11 @@ function functionParameters(params: SyntaxNode, doc: Text): ParamSlot[] {
   return slots;
 }
 
-/** The edits that copy the docstring's types into `fn`'s signature, or null when there are none to add. */
-function docstringTypesPlan(state: EditorState, fn: SyntaxNode): ChangeSpec[] | null {
+/**
+ * The edits that copy the docstring's types into `fn`'s signature, or null when there are none to add.
+ * `minor` is the lowest Python 3 version of the project: Python before 3.14 evaluates them when it runs the `def`.
+ */
+function docstringTypesPlan(state: EditorState, fn: SyntaxNode, minor: number): ChangeSpec[] | null {
   const params = fn.getChild("ParamList");
   const body = fn.getChild("Body");
   if (!params || !body) return null;
@@ -376,6 +375,11 @@ function docstringTypesPlan(state: EditorState, fn: SyntaxNode): ChangeSpec[] | 
   const types = docstringTypes(content);
   if (!types.params.size && !types.returns) return null;
 
+  const scope = scopeOf(fn);
+  if (!scope) return null;
+  const annotation = (type: string | null | undefined) =>
+    type ? evaluatedAnnotation(state, scope, fn.from, type, minor) : null;
+
   const slots = functionParameters(params, state.doc);
   const first = slots[0];
   const skipFirst = first !== undefined && (first.name === "self" || first.name === "cls");
@@ -383,7 +387,7 @@ function docstringTypesPlan(state: EditorState, fn: SyntaxNode): ChangeSpec[] | 
   for (let i = 0; i < slots.length; i++) {
     const slot = slots[i]!;
     if (slot.starred || slot.annotated || (i === 0 && skipFirst)) continue;
-    const type = types.params.get(slot.name);
+    const type = annotation(types.params.get(slot.name));
     if (!type) continue;
     if (!slot.assign) {
       changes.push({ from: slot.to, insert: `: ${type}` });
@@ -394,7 +398,8 @@ function docstringTypesPlan(state: EditorState, fn: SyntaxNode): ChangeSpec[] | 
     changes.push({ from: slot.to, insert: `: ${type}${before}` });
     if (slot.value && slot.assign.to === slot.value.from) changes.push({ from: slot.assign.to, insert: " " });
   }
-  if (!fn.getChild("TypeDef") && types.returns) changes.push({ from: params.to, insert: ` -> ${types.returns}` });
+  const returns = fn.getChild("TypeDef") ? null : annotation(types.returns);
+  if (returns) changes.push({ from: params.to, insert: ` -> ${returns}` });
   return changes.length ? changes : null;
 }
 
@@ -410,28 +415,34 @@ function functionAtCaret(tree: Tree, pos: number): SyntaxNode | null {
   return null;
 }
 
-function planAt(view: EditorView): ChangeSpec[] | null {
-  const { state } = view;
+function planAt(view: EditorView, minor: number, state = view.state): ChangeSpec[] | null {
   const doc = docOf(view);
   const selection = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !selection.empty) return null;
   const tree = pythonSyntax(state);
   const fn = functionAtCaret(tree, selection.head);
   if (!fn || headerHasError(fn)) return null;
-  return docstringTypesPlan(state, fn);
+  return docstringTypesPlan(state, fn, minor);
 }
 
-/** Copies a function docstring's types into its signature annotations; syntax only. */
+/** Copies a function docstring's types into its signature annotations. */
 export function pythonDocstringTypeIntentions(view: EditorView): ContributedIntention[] {
-  if (!planAt(view)) return [];
+  // With the most quotes: what an unknown version can be given, every version can.
+  if (!planAt(view, 0)) return [];
   return [
     {
       id: "python.addTypesFromDocstring",
       label: tx`Add type hints from the docstring`,
       icon: "bulb",
-      run: () => {
-        // Re-resolve after the popup was opened: the document may have changed since.
-        const changes = planAt(view);
+      run: async () => {
+        const { state } = view;
+        const path = docOf(view)?.path;
+        if (path === undefined) return;
+        // A stub is never run. Of an unknown version, take one that has `list[int]` and `int | None`.
+        const minor = path.endsWith(".pyi") ? 99 : (await annotationMinor(pythonSyntax(state), state.doc, path)) || 10;
+        if (view.state.doc !== state.doc) return;
+        // Re-resolve after the popup was opened: the document may have changed since. The caret may move meanwhile.
+        const changes = planAt(view, minor, state);
         if (changes) view.dispatch({ changes, userEvent: "input", scrollIntoView: true });
       },
     },

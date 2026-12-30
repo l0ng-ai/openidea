@@ -28,11 +28,13 @@ import {
   type DbObjectKind,
   type DbPlanNode,
   type DbSchemaObjects,
+  type DbServerObjects,
   type DbSkippedSource,
   type DbSourceFolder,
   type DbQueryResult,
   type DbStatementOutcome,
   type DbTableDetails,
+  type DbTableElements,
   type DbTableInfo,
   type DbTableKind,
   type DbTableSize,
@@ -95,7 +97,6 @@ import type { ExportData, ExportFormat } from "./export";
 import { canDrop, runsSql, type DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf, type SqlDriver } from "./sql/dialect";
-import { formatted } from "./sql/format";
 import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
@@ -117,10 +118,12 @@ const VIEW_OPTIONS_KEY = "openidea.database.viewOptions";
 /** The Database tree's view options (IntelliJ's View Options) with their defaults. */
 const VIEW_OPTIONS = {
   groupNamespaces: false,
+  groupServerObjects: true,
   groupSchemaObjects: true,
   groupObjectElements: true,
   groupByPrefix: false,
   separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
   naturalOrder: true,
   sortSources: true,
   showAllNamespaces: false,
@@ -386,6 +389,10 @@ interface DatabaseState extends ViewOptions {
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
   tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
+  /** `${id}\u0000${schema}` → the keys, indexes and so on of all its tables. */
+  elements: Record<string, Loaded<DbTableElements[]>>;
+  /** Target → the objects that belong to no schema. */
+  serverObjects: Record<string, Loaded<DbServerObjects>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
   /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
@@ -508,6 +515,8 @@ export const useDatabase = create<DatabaseState>(() => ({
   schemas: {},
   tables: {},
   tableSizes: {},
+  elements: {},
+  serverObjects: {},
   details: {},
   ddl: {},
   objects: {},
@@ -886,6 +895,8 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       tableSizes: dropKeys(s.tableSizes),
+      elements: dropKeys(s.elements),
+      serverObjects: dropKeys(s.serverObjects),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
@@ -1426,7 +1437,9 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-function metadataRequest(id: string, cache: "databases" | "schemas" | "tables" | "details" | "tableSizes", key = id) {
+type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "elements" | "serverObjects";
+
+function metadataRequest(id: string, cache: MetadataCache, key = id) {
   const current = databaseRequest(id);
   const loading = { status: "loading" as const };
   useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loading } }));
@@ -1481,6 +1494,7 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   if (catalog !== undefined) return loadSchemas(id, catalog);
   const key = tablesKey(id, schema);
   const current = metadataRequest(id, "tables", key);
+  forgetTableElements(id, schema);
   try {
     const value = await withConnection(id, () => call(commands.dbTables(id, schema)));
     if (!current()) return;
@@ -1515,6 +1529,36 @@ export async function loadTableSizes(id: string, schema: string): Promise<void> 
       tableSizes: { ...s.tableSizes, [key]: { status: "error", message: message(error) } },
     }));
   }
+}
+
+async function loadExtras<T>(
+  id: string,
+  cache: "elements" | "serverObjects",
+  key: string,
+  read: () => Promise<T>,
+): Promise<void> {
+  const current = metadataRequest(id, cache, key);
+  let loaded: Loaded<T>;
+  try {
+    loaded = { status: "ok", value: await withConnection(id, read) };
+  } catch (e) {
+    loaded = { status: "error", message: message(e) };
+  }
+  if (current()) useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loaded } }));
+}
+
+export const loadServerObjects = (id: string): Promise<void> =>
+  loadExtras(id, "serverObjects", id, () => call(commands.dbServerObjects(id)));
+
+export const loadTableElements = (id: string, schema: string): Promise<void> =>
+  loadExtras(id, "elements", tablesKey(id, schema), () => call(commands.dbTableElements(id, schema)));
+
+/** After a change to a table of `schema`. The tree reads the elements again while it lists them. */
+export function forgetTableElements(id: string, schema: string): void {
+  useDatabase.setState((s) => {
+    const { [tablesKey(id, schema)]: _, ...elements } = s.elements;
+    return { elements };
+  });
 }
 
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */
@@ -2874,8 +2918,8 @@ export async function openConsoleWith(id: string, text: string, schema?: string)
 }
 
 /** DDL laid out like IDEA's: SQLite returns the statements as they were typed. */
-export function readableDdl(text: string, driver: DbDriver | undefined): string {
-  return driver === "sqlite" ? formatted(text, driver) : text;
+export async function readableDdl(text: string, driver: DbDriver | undefined): Promise<string> {
+  return driver === "sqlite" ? (await import("./sql/format")).formatted(text, driver) : text;
 }
 
 /** Writes a generated DDL file next to the console: on the project host in a remote window
@@ -2915,7 +2959,7 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
       hasMachineRoute() ? null : call(commands.dbConsolePath(id)),
     ]);
     if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
-    const ddl = readableDdl(text, sourceById(id)?.driver);
+    const ddl = await readableDdl(text, sourceById(id)?.driver);
     if (console === null) return openDialog({ kind: "ddlPreview", text: ddl });
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
@@ -2940,7 +2984,7 @@ export async function reloadDdl(path: string): Promise<void> {
   if (!target) return;
   try {
     const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
-    await writeDdl(path, readableDdl(text, sourceById(target.id)?.driver));
+    await writeDdl(path, await readableDdl(text, sourceById(target.id)?.driver));
     const key = detailsKey(target.id, target.schema, target.table, target.catalog);
     useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });

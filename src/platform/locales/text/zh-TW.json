@@ -8505,7 +8505,6 @@
   "Fetch successful": "取得成功",
   "Fetch tags": "取得標籤",
   "Fetch the remote commits before force pushing.": "強制推送前請先取得遠端提交。",
-  "Fetch the remote commits before pushing.": "推送前請先取得遠端提交。",
   "Delete the merged branch on GitHub": "刪除 GitHub 上已合併的分支",
   "Submit Review…": "提交審查…",
   "Toggle viewed/not viewed state": "切換已檢視/未檢視狀態",
