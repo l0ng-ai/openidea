@@ -5050,6 +5050,8 @@
   "Output: {channel}": "Output: {channel}",
   "Overall Error Rate": "Overall Error Rate",
   "Overlays": "Overlays",
+  "Cannot change the language of the scratch file": "Cannot change the language of the scratch file",
+  "Change Language": "Change Language",
   "Override File Type": "Override File Type",
   "Associate with File Type": "Associate with File Type",
   "Associate with File Type…": "Associate with File Type…",

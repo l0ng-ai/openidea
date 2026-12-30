@@ -8726,6 +8726,8 @@
   "Over budget ({budget})": "超出预算（{budget}）",
   "Overall Error Rate": "总体错误率",
   "Overlays": "浮层",
+  "Cannot change the language of the scratch file": "无法更改临时文件的语言",
+  "Change Language": "更改语言",
   "Override File Type": "覆盖文件类型",
   "Associate with File Type": "与文件类型关联",
   "Associate with File Type…": "与文件类型关联…",
