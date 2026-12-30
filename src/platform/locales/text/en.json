@@ -691,6 +691,7 @@
   "Aggregating workspace agent telemetry…": "Aggregating workspace agent telemetry…",
   "Align center": "Align center",
   "Align consecutive assignments": "Align consecutive assignments",
+  "SQL style preset": "SQL style preset",
   "Keep existing line breaks": "Keep existing line breaks",
   "Wrap columns": "Wrap columns",
   "Wrap VALUES": "Wrap VALUES",
