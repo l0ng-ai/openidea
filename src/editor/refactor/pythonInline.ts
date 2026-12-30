@@ -13,7 +13,6 @@
  * by another refactoring (functions, classes, parameters, imports, class attributes, ...) return
  * `false` so the language server or companion-server prompt still handles them.
  */
-import { ensureSyntaxTree, language, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -25,6 +24,7 @@ import { samePath, useProject } from "@/platform/project";
 import { streamSearch } from "@/platform/textSearch";
 import { cannotPerform, refactoring } from "./catalog";
 import { languageName } from "./query";
+import { quickTree, wholeTree } from "./wholeTree";
 
 export interface PythonInlineEdit {
   from: number;
@@ -203,8 +203,6 @@ const PREC_POWER = 15;
 const PREC_AWAIT = 16;
 const PREC_PRIMARY = 17;
 const PREC_ATOM = 18;
-
-const PARSE_BUDGET_MS = 50;
 
 const UNOWNED: PythonInlineOutcome = { plan: null, refusal: null, owned: false };
 
@@ -1673,24 +1671,6 @@ function variableForSelection(analysis: InlineAnalysis, from: number, to: number
   if (hits.length !== 1) return null;
   const hit = hits[0]!;
   return hit.from <= from && to <= hit.to ? hit : null;
-}
-
-/** What the parser has after a short time: in a long file, uses below the end of the tree are missing. */
-const quickTree = (state: EditorState) =>
-  ensureSyntaxTree(state, state.doc.length, PARSE_BUDGET_MS) ?? syntaxTree(state);
-
-/** The tree of the whole file, parsed in slices that let the window respond; null when the text changes meanwhile. */
-async function wholeTree(view: EditorView): Promise<Tree | null> {
-  const { doc } = view.state;
-  while (view.state.doc === doc) {
-    // A very large file has no parser.
-    if (!view.state.facet(language)) return syntaxTree(view.state);
-    const tree = ensureSyntaxTree(view.state, doc.length, PARSE_BUDGET_MS);
-    if (tree) return tree;
-    // oxlint-disable-next-line no-await-in-loop -- each slice continues the one before
-    await new Promise((resolve) => setTimeout(resolve));
-  }
-  return null;
 }
 
 function pythonInlineOutcome(state: EditorState, tree: Tree, fromArg?: number, toArg?: number): PythonInlineOutcome {

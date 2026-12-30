@@ -14,10 +14,11 @@
  * `if`/`elseif`/`else` chain is reported only when every preceding branch terminates. A comment
  * between the preceding branch and `else`, or between `else` and its body, is treated as attached
  * to the `else` keyword and the `if` is left alone; an `else` body containing comments is reported
- * but gets no fix. The fix removes `else`, unwraps an `else` block to follow the `if` at the `else`
- * line's indentation, or moves a single-statement body the same way, keeping surrounding comments
- * and line endings. Lines inside a string, heredoc or HTML stay as they are: there the indentation is
- * part of the text.
+ * but gets no fix. An `else` that declares a function or class outside of any function is needed: PHP may
+ * declare those before it runs the file, unless a statement holds them. The fix removes `else`, unwraps
+ * an `else` block to follow the `if` at the `else` line's indentation, or moves a single-statement body
+ * the same way, keeping surrounding comments and line endings. Lines inside a string, heredoc or HTML
+ * stay as they are: there the indentation is part of the text.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
@@ -42,6 +43,8 @@ import { elseFollows, endsInOpenIf } from "./danglingElse";
 const INTENTION_ID = "php.removeElse";
 /** Parents whose children are a statement list, so the `else` body can follow the `if` as a statement of its own. */
 const STATEMENT_LISTS = new Set(["Template", "Block", "ColonBlock", "CaseStatement", "DefaultStatement"]);
+/** Declarations that PHP may make before it runs the file. */
+const HOISTED = new Set(["FunctionDefinition", "ClassDeclaration", "InterfaceDeclaration", "TraitDeclaration"]);
 /** Nodes whose text may go over several lines, where blanks count. */
 const LITERALS = new Set(["String", "HeredocString", "ShellExpression", "TextInterpolation"]);
 const INSPECT_DELAY = 300;
@@ -311,6 +314,17 @@ function endsWithSemicolon(node: SyntaxNode, state: EditorState): boolean {
   return state.sliceDoc(node.from, node.to).trimEnd().endsWith(";");
 }
 
+/** Whether `node` is only in blocks of their own, so declarations next to it may apply before the file runs. */
+function atTopLevel(node: SyntaxNode): boolean {
+  let parent = node.parent;
+  while (parent?.name === "Block") parent = parent.parent;
+  return parent?.name === "Template" || parent?.name === "NamespaceDefinition";
+}
+
+/** Whether `node` is such a declaration, or a block with one that no other statement holds. */
+const declares = (node: SyntaxNode): boolean =>
+  HOISTED.has(node.name) || (node.name === "Block" && childrenOf(node).some(declares));
+
 function findingOf(ifNode: SyntaxNode, state: EditorState): UnnecessaryElseBranch | null {
   if (hasError(ifNode)) return null;
   // In `if ($a) { … } else if ($b) return 1; else f();` or `while ($a) if ($b) return 1; else f();` the
@@ -320,6 +334,8 @@ function findingOf(ifNode: SyntaxNode, state: EditorState): UnnecessaryElseBranc
   if (!parts) return null;
   if (!parts.branches.every((body) => branchTerminates(body, state))) return null;
   const { elseBody } = parts;
+  // `if (function_exists("f")) return 1; else { function f() {} }`: `f` would exist from the start.
+  if (declares(elseBody) && atTopLevel(ifNode)) return null;
   if (elseBody.name === "Block") {
     if (!isCompleteBlock(elseBody, state)) return null;
   } else if (

@@ -40,6 +40,7 @@ import {
 import { tx } from "@/platform/i18n";
 import { showExpressionChooser } from "./expressionChooser";
 import { pythonFieldPlan } from "./pythonField";
+import { wholeTree } from "./wholeTree";
 
 /** Why the language server could not do it (see `withFallback`). */
 /** `otherKind`: the server offers another extraction there (gopls: only Extract constant), not this one. */
@@ -541,7 +542,12 @@ async function introduceField(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[]
     return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
   }
   const exprRange = rangeToOffsets(doc, expr.range);
-  const outcome = pythonFieldPlan(view.state, exprRange.from, exprRange.to);
+  const tree = await wholeTree(view);
+  if (!tree || view.state.doc !== doc) {
+    showHint(view, "The document changed; invoke the refactoring again");
+    return;
+  }
+  const outcome = pythonFieldPlan(view.state, tree, exprRange.from, exprRange.to);
   if (!outcome.ok) return void refuse(p, outcome.reason);
   const plan = outcome.plan;
   if (plan.exprFrom !== exprRange.from || plan.exprTo !== exprRange.to) {
