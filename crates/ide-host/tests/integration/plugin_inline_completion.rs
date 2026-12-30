@@ -141,6 +141,19 @@ async fn the_servers_and_plugins_variants_are_one_list() {
     *server.items.lock() = json!([]);
     assert_eq!(ask().await.0, ["b", "c"]);
 
+    // `.noai` in the project root suppresses inline completion live; removing it restores it.
+    std::fs::write(root.join(ide_core::ai_policy::NOAI_FILE), "").unwrap();
+    assert!(ask().await.0.is_empty());
+    std::fs::remove_file(root.join(ide_core::ai_policy::NOAI_FILE)).unwrap();
+    assert_eq!(ask().await.0, ["b", "c"]);
+
+    // The global AI switch suppresses inline completion too, without a restart.
+    let global = ide_workspace::SettingsScope::Global;
+    host.global_settings.set(global, "ai.enabled", json!(false)).unwrap();
+    assert!(ask().await.0.is_empty());
+    host.global_settings.set(global, "ai.enabled", json!(true)).unwrap();
+    assert_eq!(ask().await.0, ["b", "c"]);
+
     set_editor_providers(None);
 }
 

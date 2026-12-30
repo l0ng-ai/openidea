@@ -71,8 +71,9 @@ impl McpService {
             }
         });
         let settings = host.global_settings.effective().mcp_server;
+        let ai_enabled = crate::ai_policy::global_enabled(host);
         let mut server = self.server.lock();
-        if !settings.enabled {
+        if !settings.enabled || !ai_enabled {
             let was_running = server.take();
             let stopped = was_running.is_some();
             if let Some(running) = was_running {
@@ -406,6 +407,50 @@ mod tests {
         let refused =
             registry.call(&project_dir, "run_command", r#"{"command":"true"}"#, ide_core::CancellationToken::new());
         assert!(matches!(refused, Err(ide_mcp::ToolCallError::Failed(m)) if m.contains("turned off")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ai_off_stops_the_server_and_noai_refuses_only_that_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
+        let blocked = base.join("blocked");
+        let other = base.join("other");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
+        host.open_project("main", &blocked).unwrap();
+        host.open_project("second", &other).unwrap();
+        let global = ide_workspace::settings::SettingsScope::Global;
+        host.global_settings.set(global, "mcpServer.enabled", serde_json::json!(true)).unwrap();
+        host.mcp.apply(&host);
+        assert!(host.mcp.server.lock().is_some(), "MCP server starts when enabled");
+
+        // Turning AI off stops the built-in MCP server without a restart.
+        host.global_settings.set(global, "ai.enabled", serde_json::json!(false)).unwrap();
+        host.mcp.apply(&host);
+        assert!(host.mcp.server.lock().is_none(), "MCP server stops when AI features are off");
+        // Turning it back on starts the server again.
+        host.global_settings.set(global, "ai.enabled", serde_json::json!(true)).unwrap();
+        host.mcp.apply(&host);
+        assert!(host.mcp.server.lock().is_some(), "MCP server restarts when AI is re-enabled");
+
+        // `.noai` in one project refuses its requests while the other project keeps working.
+        std::fs::write(blocked.join(ide_core::ai_policy::NOAI_FILE), "").unwrap();
+        let registry = super::super::Registry::new(host.clone());
+        use ide_mcp::ToolRegistry;
+        let err = registry.tools(&blocked).unwrap_err();
+        assert!(err.contains(".noai"), "{err}");
+        let refused =
+            registry.call(&blocked, "get_workspace_roots", "{}", ide_core::CancellationToken::new()).unwrap_err();
+        assert!(matches!(refused, ide_mcp::ToolCallError::Failed(m) if m.contains(".noai")));
+        assert!(registry.tools(&other).is_ok(), "other projects are not affected");
+        assert!(registry.call(&other, "get_workspace_roots", "{}", ide_core::CancellationToken::new()).is_ok());
+
+        // Removing `.noai` restores requests live.
+        std::fs::remove_file(blocked.join(ide_core::ai_policy::NOAI_FILE)).unwrap();
+        assert!(registry.tools(&blocked).is_ok());
+        assert!(registry.call(&blocked, "get_workspace_roots", "{}", ide_core::CancellationToken::new()).is_ok());
+        host.mcp.stop(&host);
     }
 }
 

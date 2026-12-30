@@ -79,6 +79,8 @@ pub enum SettingsScope {
 /// what agents may do without asking (commands run without asking, the modes new tasks start in,
 /// whether new tasks ask for approvals).
 const USER_ONLY: &[&[&str]] = &[
+    // AI features are the user's: a project cannot turn them on or off (`.noai` disables them).
+    &["ai"],
     &["mcpServer"],
     &["remoteDevelopment"],
     &["settingsSync"],
@@ -1728,6 +1730,26 @@ mod tests {
         assert!(store.set(SettingsScope::Project, key, json!("https://project.example.com")).is_err());
         let saved = store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
         assert_eq!(saved.agents.mcp_registry_url, "https://mcp.example.com");
+    }
+
+    #[test]
+    fn ai_setting_is_user_only_and_project_cannot_reenable_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, project) = (tmp.path().join("config"), tmp.path().join("project"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // Global off: a project file asking for `ai.enabled = true` is ignored.
+        std::fs::write(config.join("settings.toml"), "[ai]\nenabled = false\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[ai]\nenabled = true\n").unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert!(!store.effective().ai.enabled);
+        assert!(store.set(SettingsScope::Project, "ai.enabled", json!(true)).is_err());
+        // Global on persists and can be turned back off.
+        let saved = store.set(SettingsScope::Global, "ai.enabled", json!(true)).unwrap();
+        assert!(saved.ai.enabled);
+        assert!(SettingsStore::load(&config, Some(&project)).effective().ai.enabled);
+        let saved = store.set(SettingsScope::Global, "ai.enabled", json!(false)).unwrap();
+        assert!(!saved.ai.enabled);
     }
 
     #[test]

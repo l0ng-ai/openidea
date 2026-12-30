@@ -77,6 +77,8 @@ pub struct Settings {
     pub cmake: CMakeSettings,
     /// Build, Execution, Deployment › Toolchains; the first is the default.
     pub toolchains: Vec<Toolchain>,
+    /// Appearance & Behavior › System Settings › AI (global only).
+    pub ai: AiSettings,
     /// Settings › Agents.
     pub agents: AgentSettings,
     /// Agents › MCP Server (global only).
@@ -100,6 +102,21 @@ pub struct Settings {
     /// Plugin settings (`[contributes.settings]`): plugin id → its values by key.
     #[specta(type = BTreeMap<String, BTreeMap<String, specta_typescript::Unknown>>)]
     pub plugins: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Appearance & Behavior › System Settings › AI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiSettings {
+    /// Run AI features (agents, automations, MCP server, inline completion). Turning this off
+    /// takes effect without a restart; project `.noai` files can turn features off too.
+    pub enabled: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Settings › Agents: what the conversation shows and how messages are sent.
@@ -1315,6 +1332,7 @@ impl Default for Settings {
             run_targets: Vec::new(),
             cmake: CMakeSettings::default(),
             toolchains: Vec::new(),
+            ai: AiSettings::default(),
             agents: AgentSettings::default(),
             mcp_server: McpServerSettings::default(),
             agent_security: AgentSecuritySettings::default(),

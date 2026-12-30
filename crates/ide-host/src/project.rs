@@ -1093,6 +1093,13 @@ impl Host {
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
                     }
+                    // The project's `.noai` marker added, removed or edited: AI policy reacts live.
+                    let noai_file = root.join(ide_core::ai_policy::NOAI_FILE);
+                    if changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == &noai_file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ai_policy::project_noai_changed(&host, &root);
+                    }
                     // The local run configurations, which Git ignores: `FsChanged` leaves them out.
                     if batch.ignored.contains(&local_run_configs) {
                         run_configs_flight.invalidate();

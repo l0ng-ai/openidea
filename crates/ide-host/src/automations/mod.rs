@@ -274,6 +274,27 @@ impl AutomationService {
         }
     }
 
+    /// Stops live automation agents when AI features are turned off, globally (`None`) or for
+    /// the project at `root`. Schedules and run history stay as they are for re-enabling.
+    pub fn stop_for_ai_policy(&self, root: Option<&Path>) {
+        let managers: Vec<Arc<AgentManager>> = match root {
+            Some(root) => {
+                let canon = canonical(root);
+                self.headless_agents.lock().get(&canon).cloned().into_iter().collect()
+            }
+            None => {
+                let mut out: Vec<Arc<AgentManager>> = self.headless_agents.lock().values().cloned().collect();
+                if let Some(chat) = self.chat_agents.lock().clone() {
+                    out.push(chat);
+                }
+                out
+            }
+        };
+        for mgr in managers {
+            mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
+        }
+    }
+
     /// Whether this `AutomationService` currently holds the cross-process scheduler lease.
     pub fn holds_lease(&self) -> bool {
         self.lease_file.lock().is_some()
@@ -1341,6 +1362,13 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        {
+            self.reload_from_disk();
+            let state = self.state.lock();
+            if let Some(sess) = state.session_schedules.iter().find(|s| s.id == id) {
+                crate::ai_policy::require(host, Some(&sess.project_root.0))?;
+            }
+        }
         self.ensure_owner_active(host);
         let now = self.now_ms();
         let claimed = self.with_mutated_state_and_claims(|state, in_flight, delta| {
@@ -1374,6 +1402,9 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
+        if let Some(auto) = self.get(id) {
+            crate::ai_policy::require_workspace(host, &auto.workspace)?;
+        }
         self.ensure_owner_active(host);
         match self.claim_manual_run(id)? {
             ManualClaimOutcome::ExistingActive(active) => Ok(*active),
@@ -1388,6 +1419,10 @@ impl AutomationService {
             && (self.worker_stop_requested() || !host.global_settings.reload().agents.automations.auto_start_service)
         {
             self.release_lease();
+            return;
+        }
+        // AI features off globally: due schedules wait (and keep their next run) until re-enabled.
+        if !crate::ai_policy::global_enabled(host) {
             return;
         }
         if !self.try_acquire_lease() {
@@ -1411,6 +1446,9 @@ impl AutomationService {
             let auto_len = state.automations.len();
             for idx in 0..auto_len {
                 if !state.automations[idx].enabled {
+                    continue;
+                }
+                if !crate::ai_policy::workspace_enabled(host, &state.automations[idx].workspace) {
                     continue;
                 }
                 let expired_date = state.automations[idx].disable_after_ms.is_some_and(|exp| now >= exp);
@@ -1501,6 +1539,9 @@ impl AutomationService {
                 if sess.paused || sess.claimed_occurrence_id.is_some() || sess.next_run_ms > now {
                     continue;
                 }
+                if !crate::ai_policy::enabled_for_root(host, &sess.project_root.0) {
+                    continue;
+                }
                 let occ_id = format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms);
                 sess.claimed_occurrence_id = Some(occ_id);
                 sess.claimed_by_instance = Some(self.owner.instance_id.clone());
@@ -1547,6 +1588,10 @@ impl AutomationService {
         is_manual: bool,
     ) -> IdeResult<()> {
         let sess_id = sess.id.clone();
+        if let Some(reason) = crate::ai_policy::disabled_reason(host, Some(&sess.project_root.0)) {
+            self.release_session_claim_on_error(host, &sess, &reason, false);
+            return Err(IdeError::invalid(reason));
+        }
         // Re-read persisted trust right before dispatching Send Later or /loop.
         let _ = host.trust.reload();
         if !host.trust.window_trusted(&sess.project_root.0).unwrap_or(false) {
@@ -1864,6 +1909,26 @@ impl AutomationService {
 
     async fn execute_claimed_run(self: &Arc<Self>, host: &Arc<Host>, work: ClaimedRunWork) -> IdeResult<AutomationRun> {
         let ClaimedRunWork { auto, run, evicted_worktree_tasks } = work;
+        if !crate::ai_policy::workspace_enabled(host, &auto.workspace) {
+            let root = match &auto.workspace {
+                AutomationWorkspace::Project { root, .. } => Some(root.0.as_path()),
+                AutomationWorkspace::ChatOnly => None,
+            };
+            let reason =
+                crate::ai_policy::disabled_reason(host, root).unwrap_or_else(|| "AI features are disabled".into());
+            return self.finish_run_host(
+                host,
+                &run.id,
+                AutomationRunStatus::Failed,
+                Some(reason),
+                true,
+                0,
+                0,
+                None,
+                None,
+                false,
+            );
+        }
         self.broadcast_changed(host);
 
         if !evicted_worktree_tasks.is_empty() {

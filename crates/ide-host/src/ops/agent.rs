@@ -999,7 +999,9 @@ pub async fn agent_import_session(
     session_id: String,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
+    let agents = project.agents.clone();
     blocking(move || agents.import_session(&provider, &session_id)).await
 }
 
@@ -1021,7 +1023,9 @@ pub async fn agent_fork_session(
     cwd: String,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    let agents = host.project(window)?.agents.clone();
+    let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
+    let agents = project.agents.clone();
     blocking(move || agents.fork_session(&provider, &session_id, std::path::Path::new(&cwd))).await
 }
 
@@ -1030,6 +1034,7 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
     host.require_trust(window)?;
     let mut request = request;
     let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
     let root = project.root.clone();
     let requested = request.project_root.take();
     request.project_root = Some(IpcPath(
@@ -1043,6 +1048,7 @@ pub async fn agent_create_batch(host: &Host, window: &str, request: NewAgentBatc
     host.require_trust(window)?;
     let mut request = request;
     let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
     let root = project.root.clone();
     let requested = request.project_root.take();
     request.project_root = Some(IpcPath(
@@ -1060,7 +1066,9 @@ pub async fn agent_judge_batch(
     target: Option<NewAgentBatchTarget>,
 ) -> IdeResult<AgentTask> {
     host.require_trust(window)?;
-    host.project(window)?.agents.judge_batch(&batch_id, target).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
+    project.agents.judge_batch(&batch_id, target).await
 }
 
 /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
@@ -1080,6 +1088,8 @@ pub async fn agent_checkout_branch(
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let root = host.project(window).ok().map(|p| p.root);
+    crate::ai_policy::require(host, root.as_deref())?;
     host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
@@ -1093,7 +1103,9 @@ pub async fn agent_stage_attachment(
     data_base64: String,
 ) -> IdeResult<AgentStagedAttachment> {
     host.require_trust(window)?;
-    host.project(window)?.agents.stage_attachment(task.as_deref(), name, data_base64).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
+    project.agents.stage_attachment(task.as_deref(), name, data_base64).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -1137,7 +1149,9 @@ pub fn agent_unqueue(host: &Host, window: &str, task: String, queued: String) ->
 #[command(trust = trusted)]
 pub async fn agent_send_queued_now(host: &Host, window: &str, task: String, queued: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.send_queued_now(&task, &queued).await
+    let project = host.project(window)?;
+    crate::ai_policy::require(host, Some(&project.root))?;
+    project.agents.send_queued_now(&task, &queued).await
 }
 
 #[command(trust = trusted)]

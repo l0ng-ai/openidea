@@ -216,6 +216,31 @@ done
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ai_policy_refuses_new_agent_tasks_globally_and_per_project() {
+    let f = Fixture::new();
+    f.host.trust.decide(&f.root, true, false).unwrap();
+    f.host.open_project("main", &f.root).unwrap();
+    let request = || NewAgentTask {
+        provider: "claude-acp".into(),
+        prompt: AgentPrompt { text: "Say hi".into(), ..Default::default() },
+        idle: true,
+        ..Default::default()
+    };
+    // Global switch off: new tasks are refused.
+    settings_set(&f.host, "main", SettingsScope::Global, "ai.enabled".into(), "false".into()).await.unwrap();
+    let err = agent_create(&f.host, "main", request()).await.unwrap_err();
+    assert!(err.message.contains("Settings"), "{}", err.message);
+    // Global on, but `.noai` in the project root: refused for this project only.
+    settings_set(&f.host, "main", SettingsScope::Global, "ai.enabled".into(), "true".into()).await.unwrap();
+    fs::write(f.root.join(".noai"), "").unwrap();
+    let err = agent_create(&f.host, "main", request()).await.unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    fs::remove_file(f.root.join(".noai")).unwrap();
+    let task = agent_create(&f.host, "main", request()).await.unwrap();
+    agent_delete(&f.host, "main", task.id, true, None).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_review_untrusted() {
     let f = Fixture::new();
     f.host.trust.decide(&f.root, false, false).unwrap();

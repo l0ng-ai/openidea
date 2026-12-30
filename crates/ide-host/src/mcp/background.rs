@@ -152,8 +152,12 @@ impl Policy {
     /// decisions cannot be read.
     fn current(host: &Host) -> Option<Self> {
         let settings = host.global_settings.effective().mcp_server;
-        // Without the server no client is served, a request it accepted before it stopped included.
-        if !settings.enabled || host.mcp_background.serves_none.load(Ordering::Relaxed) {
+        // Without the server (or with AI features off globally) no client is served,
+        // a request it accepted before it stopped included.
+        if !settings.enabled
+            || !crate::ai_policy::global_enabled(host)
+            || host.mcp_background.serves_none.load(Ordering::Relaxed)
+        {
             return None;
         }
         let mode = settings.background_projects;
@@ -173,7 +177,9 @@ impl Policy {
     }
 
     fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        // A project whose root carries `.noai` is never loaded or served in the background.
         policy::resolve(self.mode, &self.listed, &self.decisions, &self.recents, self.home.as_deref(), path, within)
+            .filter(|root| !ide_core::ai_policy::project_noai(root))
     }
 }
 
