@@ -253,6 +253,8 @@ export interface GitMenuContext {
   /** Show Add to .gitignore: the selection excludes the project root (which cannot be ignored). */
   ignore?: boolean;
   editorSelection?: boolean;
+  /** 0-based caret line when the menu opens in the editor: the file's diffs start there. */
+  caretLine?: number;
 }
 
 /**
@@ -265,7 +267,7 @@ export function vcsMenuLabel(paths?: readonly string[]): string {
   return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
 }
 
-export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
+export function gitMenuItems({ paths, dirs, file, ignore, editorSelection, caretLine }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
@@ -309,6 +311,10 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("github.shareProject"),
     action("github.actions.show"),
   ]);
+  const actAtCaret = (id: string, label: string): MenuItem | null =>
+    single && caretLine !== undefined && listed(id)
+      ? { kind: "action", action: id, arg: { path: single, line: caretLine }, label }
+      : act(id, label);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
@@ -322,9 +328,9 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
       : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
-    act("vcs.showDiff", "Show Diff"),
+    actAtCaret("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
-    ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
+    ...(file ? ([actAtCaret("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
     ...(some ? ([act("vcs.showHistory", "Show History")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.showCurrentRevision", "Show Current Revision")] as (MenuItem | null)[]) : []),
     ...(editorSelection ? [action("vcs.showHistoryForSelection", "Show History for Selection")] : []),

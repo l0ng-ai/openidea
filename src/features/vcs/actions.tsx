@@ -2,7 +2,7 @@ import type { Stash } from "@/bindings";
 import { commitRepo } from "./multiRoot";
 /** VCS actions (ids match keymaps/intellij-macos.ts where bound). */
 import { executeAction, registerActions, useRunningActions, type Action } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { getContext, type ContextKeys } from "@/platform/context";
 import { lazyFunction } from "@/platform/lazyFunction";
 import { loadSettings, useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
@@ -367,6 +367,20 @@ async function movedToDiffWindow(data: DiffData, onWindowOpened = closeOpenDiffD
  */
 function focusedSelection(arg: unknown, ctx: { projectViewFocus?: unknown }): string[] {
   return selectedPaths(arg, ctx.projectViewFocus || projectViewContextLead() ? projectViewSelection() : []);
+}
+
+/**
+ * The 0-based line where the diff of `paths` starts: the one `arg` names, or the active editor's caret when
+ * the action came from the editor (toolbar button, shortcut), not from a tree or list of changes.
+ */
+function diffLine(arg: unknown, ctx: ContextKeys, paths: readonly string[]): number | undefined {
+  if (arg && typeof arg === "object" && "line" in arg) return Number(arg.line);
+  if (arg !== undefined || paths.length !== 1 || commitDialogTreeSelection()) return undefined;
+  if (ctx.projectViewFocus || projectViewContextLead()) return undefined;
+  if (ctx.activeToolWindow && ctx.activeToolWindow !== "editor") return undefined;
+  const handle = activeEditor();
+  if (!handle || handle.ctx.path !== paths[0]) return undefined;
+  return handle.view.state.doc.lineAt(handle.view.state.selection.main.head).number - 1;
 }
 
 /** Uses the Project view's selection while the tree has focus or owns the context. */
@@ -997,13 +1011,12 @@ export function registerVcsActions(): () => void {
             if (node && file) return openVcsDiff(changeNodeDiffData([node], file), { preview: true });
           }
         }
-        const line =
-          arg && typeof arg === "object" && "line" in arg ? Number((arg as { line: unknown }).line) : undefined;
         const paths = focusedSelection(arg, ctx);
         if (!paths.length) {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
+        const line = diffLine(arg, ctx, paths);
         if (await showDirectoryWorkingDiff(paths)) return;
         if (arg === undefined && !paths.some((path) => statusOf(path))) return notifyNoLocalChanges(paths[0]!);
         const tree = currentChangeTree();
@@ -1113,9 +1126,10 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       enabled: ({ arg }) => hasFileHistory(argPath(arg) ?? maybeEditorService()?.activePath()),
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();
-        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path));
+        const line = diffLine(arg, ctx, path ? [path] : []);
+        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path, line));
       },
     },
     {
