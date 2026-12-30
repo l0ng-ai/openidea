@@ -583,7 +583,7 @@ export function BranchesPanel() {
     }
     setExpanded(keep);
   };
-  // 分支搜索框不使用树的快捷键，卸载时也要清除焦点状态。
+  // The pane can go away while its tree has focus.
   useEffect(() => () => setContext("vcsLogBranchesFocus", false), []);
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     // Expand All / Collapse All while the branch tree has focus: ⌘+ / ⌘-, and on Windows and

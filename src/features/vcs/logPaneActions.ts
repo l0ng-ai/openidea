@@ -102,7 +102,7 @@ function branchTargets(arg: unknown): BranchTarget[] {
   return useBranchesPane.getState().selected;
 }
 
-/** 菜单自带比较目标和基准。快捷键只接受一个分支，合并显示的同一分支可对应多个仓库。 */
+/** The menu's own target; for a shortcut the one selected branch, which a merged row has in several repositories. */
 function comparisonTarget(arg: unknown): BranchComparisonTarget | undefined {
   if (arg !== undefined) {
     const target = arg as BranchComparisonTarget | null;
