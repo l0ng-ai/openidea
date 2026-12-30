@@ -27,12 +27,7 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-const { measure, hitElement } = vi.hoisted(() => {
-  const hitElement = { current: null as Element | null };
-  // The header drag reads the element under the cursor off the document.
-  document.elementFromPoint = () => hitElement.current;
-  return { measure: vi.fn(), hitElement };
-});
+const { measure } = vi.hoisted(() => ({ measure: vi.fn() }));
 
 vi.mock("@tanstack/react-virtual", async () => {
   const { useMemo } = await import("react");
@@ -139,18 +134,51 @@ describe("database grid", () => {
       />,
     );
     const headers = screen.getAllByRole("columnheader");
-    // The drag is plain mouse tracking: press a header, move onto another, release there.
-    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 200, clientY: 10 });
-    hitElement.current = headers[0]!;
-    act(() => {
-      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 });
-    });
-    expect(screen.getAllByRole("columnheader")[0]!.className).toContain("headerDrop");
-    act(() => {
-      fireEvent.pointerUp(window);
-    });
-    expect(onMoveColumn).toHaveBeenCalledWith(2, 0);
+    const grid = screen.getByRole("grid");
+    vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 240, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 64, clientY: 10 });
+    expect(headers[2]!.className).toContain("columnLifted");
+    expect(screen.getAllByRole("gridcell")[2]!.className).toContain("columnLifted");
+    expect(headers[0]!.className).toContain("columnRight");
+    expect(onMoveColumn).not.toHaveBeenCalled();
+    fireEvent.pointerUp(window, { clientX: 64, clientY: 10 });
+    expect(onMoveColumn).toHaveBeenCalledExactlyOnceWith(2, 0);
+    expect(headers[2]!.className).not.toContain("columnLifted");
   });
+  it.each(["escape", "pointercancel", "blur", "outside", "back"])(
+    "cancels a column drag without sorting (%s)",
+    (reason) => {
+      const onMoveColumn = vi.fn();
+      const onSort = vi.fn();
+      render(
+        <Grid
+          columns={[
+            { name: "a", type: "text" },
+            { name: "b", type: "text" },
+          ]}
+          rowCount={1}
+          value={() => "x"}
+          onMoveColumn={onMoveColumn}
+          onSort={onSort}
+        />,
+      );
+      const grid = screen.getByRole("grid");
+      vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+      const header = screen.getAllByRole("columnheader")[0]!;
+      fireEvent.mouseDown(header, { button: 0, clientX: 60, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 170, clientY: 10 });
+      expect(header.className).toContain("columnLifted");
+      if (reason === "escape") fireEvent.keyDown(window, { key: "Escape" });
+      if (reason === "pointercancel") fireEvent.pointerCancel(window);
+      if (reason === "blur") fireEvent.blur(window);
+      fireEvent.pointerUp(window, { clientX: reason === "back" ? 60 : 170, clientY: reason === "outside" ? 200 : 10 });
+      expect(onMoveColumn).not.toHaveBeenCalled();
+      expect(onSort).not.toHaveBeenCalled();
+      expect(grid.style.getPropertyValue("--column-offset")).toBe("");
+      expect(header.className).not.toContain("columnLifted");
+    },
+  );
   it("sorts the column when the header is pressed and released without moving", () => {
     const onSort = vi.fn();
     render(
@@ -164,7 +192,6 @@ describe("database grid", () => {
     );
     const header = screen.getByRole("columnheader");
     fireEvent.mouseDown(header, { button: 0 });
-    // hitElement stays null: the pointer never moved onto another header.
     act(() => {
       fireEvent.pointerUp(window);
     });

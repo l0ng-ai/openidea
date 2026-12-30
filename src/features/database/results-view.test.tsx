@@ -262,14 +262,10 @@ describe("editable result grid", () => {
     show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
     const headers = screen.getAllByRole("columnheader");
-    const original = document.elementFromPoint;
-    try {
-      document.elementFromPoint = () => headers[0]!;
-      fireEvent.mouseDown(headers[1]!, { button: 0 });
-      fireEvent.pointerUp(window);
-    } finally {
-      document.elementFromPoint = original;
-    }
+    vi.spyOn(screen.getByRole("grid"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+    fireEvent.mouseDown(headers[1]!, { button: 0, clientX: 175, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 60, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 60, clientY: 10 });
     const cell = screen.getAllByRole("gridcell")[0]!;
     expect(cell.textContent).toBe("Ann");
     fireEvent.doubleClick(cell);

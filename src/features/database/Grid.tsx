@@ -424,10 +424,18 @@ export function Grid(props: GridProps) {
   const columnKey = columns.map((c) => c.name).join("\u0000");
   /** The caller reorders columns by dragging a header onto another one. */
   const movable = typeof props.onMoveColumn === "function";
-  /** Header drag-and-drop (IDEA's CSV table editor): the header the pointer holds and the one it
-   * rests on, so their cells render the drag (`.headerDrag` / `.headerDrop`). */
-  const [heldCol, setHeldCol] = useState<number | null>(null);
-  const [dropCol, setDropCol] = useState<number | null>(null);
+  // Only the source and destination affect rendering. The pointer offset goes straight
+  // to CSS so moving within a column never re-renders the virtualized rows.
+  const [columnDrag, setColumnDrag] = useState<{ from: number; to: number } | null>(null);
+  const cancelColumnDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelColumnDrag.current?.(), [columnKey, movable]);
+  const columnClass = (index: number) => {
+    if (!columnDrag) return;
+    const { from, to } = columnDrag;
+    if (index === from) return styles.columnLifted;
+    if (index > from && index <= to) return styles.columnLeft;
+    if (index < from && index >= to) return styles.columnRight;
+  };
   const [widths, setWidths] = useState<number[]>([]);
   const [numeric, setNumeric] = useState<boolean[]>([]);
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
@@ -460,8 +468,6 @@ export function Grid(props: GridProps) {
     setSel(null);
     setEditing(null);
     editLoad.current = null;
-    setHeldCol(null);
-    setDropCol(null);
     // Re-measure only when the column set changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columnKey]);
@@ -1063,36 +1069,98 @@ export function Grid(props: GridProps) {
   };
 
   const startHeaderDrag = (e: MouseEvent, col: number) => {
-    if (e.button !== 0 || !movable) return;
+    const grid = scrollRef.current;
+    if (e.button !== 0 || !movable || !grid) return;
     e.preventDefault();
     e.stopPropagation();
-    setHeldCol(col);
-    const headerAt = (x: number, y: number) => {
-      const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-col-index]");
-      return cell && scrollRef.current?.contains(cell) ? Number(cell.dataset.colIndex) : null;
+    cancelColumnDrag.current?.();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const startX = e.clientX;
+    const startScroll = grid.scrollLeft;
+    const bounds = grid.getBoundingClientRect();
+    const width = widths[col]!;
+    const viewportWidth = grid.clientWidth;
+    const left = numberWidth + widths.slice(0, col).reduce((a, b) => a + b, 0);
+    let target: number | null = null;
+    let frame = 0;
+    let x = startX;
+
+    // Hit-test the original slots. Animated headers can slide under a stationary pointer.
+    const columnAt = (clientX: number) => {
+      let offset = clientX - bounds.left + grid.scrollLeft - numberWidth;
+      for (let i = 0; i < widths.length; i++) {
+        offset -= widths[i]!;
+        if (offset < 0) return i;
+      }
+      return widths.length - 1;
     };
-    let moved = false;
-    const over = (ev: PointerEvent) => {
-      moved = true;
-      setDropCol(headerAt(ev.clientX, ev.clientY));
-    };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", over);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      const to = headerAt(ev.clientX, ev.clientY);
-      setHeldCol(null);
-      setDropCol(null);
-      if (ev.type === "pointercancel" || (moved && to === null)) return;
-      if (to !== null && to !== col) {
-        props.onMoveColumn?.(col, to);
-      } else {
-        onSort?.(columns[col]?.name ?? "", ev.shiftKey);
+    const update = () => {
+      const delta = x - startX + grid.scrollLeft - startScroll;
+      const offset = Math.max(numberWidth - left, Math.min(totalWidth - left - width, delta));
+      grid.style.setProperty("--column-offset", `${offset}px`);
+      const to = columnAt(x);
+      if (to !== target) {
+        target = to;
+        setColumnDrag({ from: col, to });
       }
     };
-    window.addEventListener("pointermove", over);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
+    // Keep scrolling at the edge even when the pointer stops moving.
+    let speed = 0;
+    const scroll = () => {
+      frame = 0;
+      const before = grid.scrollLeft;
+      grid.scrollLeft += speed;
+      if (grid.scrollLeft !== before) {
+        update();
+        frame = requestAnimationFrame(scroll);
+      }
+    };
+    const move = (ev: PointerEvent) => {
+      x = ev.clientX;
+      if (target === null && Math.abs(x - startX) < 4) return;
+      update();
+      if (totalWidth <= viewportWidth) return;
+      const edge = x - bounds.left;
+      const distance = Math.min(0, edge - numberWidth - 24) + Math.max(0, edge - viewportWidth + 24);
+      const inside = ev.clientY >= bounds.top && ev.clientY <= bounds.bottom && edge >= 0 && edge <= viewportWidth;
+      speed = inside ? Math.max(-14, Math.min(14, distance / 2)) : 0;
+      if (speed && !frame) frame = requestAnimationFrame(scroll);
+    };
+    const cancel = () => {
+      controller.abort();
+      cancelAnimationFrame(frame);
+      grid.style.removeProperty("--column-offset");
+      setColumnDrag(null);
+      cancelColumnDrag.current = null;
+    };
+    const key = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      cancel();
+    };
+    const up = (ev: PointerEvent) => {
+      cancel();
+      const inside =
+        ev.clientX >= bounds.left &&
+        ev.clientX <= bounds.right &&
+        ev.clientY >= bounds.top &&
+        ev.clientY <= bounds.bottom;
+      if (!inside) return;
+      if (target === null) {
+        onSort?.(columns[col]?.name ?? "", ev.shiftKey);
+        return;
+      }
+      const to = columnAt(ev.clientX);
+      if (to !== col) props.onMoveColumn?.(col, to);
+    };
+    cancelColumnDrag.current = cancel;
+    window.addEventListener("pointermove", move, { signal });
+    window.addEventListener("pointerup", up, { signal });
+    window.addEventListener("pointercancel", cancel, { signal });
+    window.addEventListener("blur", cancel, { signal });
+    window.addEventListener("keydown", key, { capture: true, signal });
   };
 
   const startResize = (e: MouseEvent, col: number) => {
@@ -1123,7 +1191,8 @@ export function Grid(props: GridProps) {
   return (
     <div
       ref={scrollRef}
-      className={clsx(styles.grid, striped && styles.gridStriped)}
+      className={clsx(styles.grid, striped && styles.gridStriped, columnDrag && styles.columnDragging)}
+      style={columnDrag ? ({ "--column-width": `${widths[columnDrag.from]}px` } as CSSProperties) : undefined}
       tabIndex={0}
       role="grid"
       data-db-cell-grid=""
@@ -1234,12 +1303,7 @@ export function Grid(props: GridProps) {
                   // A movable header sorts when it is released where it was pressed.
                   if (!movable) onSort?.(c.name, e.shiftKey);
                 }}
-                className={clsx(
-                  styles.headerCell,
-                  onSort && styles.sortable,
-                  heldCol === ci && styles.headerDrag,
-                  dropCol === ci && heldCol !== ci && styles.headerDrop,
-                )}
+                className={clsx(styles.headerCell, onSort && styles.sortable, columnClass(ci))}
                 title={
                   `${c.name}: ${c.type}` +
                   (c.comment?.trim() ? `\n${c.comment}` : "") +
@@ -1402,6 +1466,7 @@ export function Grid(props: GridProps) {
                     aria-selected={isSelected}
                     className={clsx(
                       styles.cell,
+                      columnClass(c),
                       numeric[c] && styles.cellNumber,
                       heat && HEAT_CLASS[heat.end],
                       isMatch && styles.cellMatch,

@@ -64,6 +64,33 @@ async function openExport(page: Page) {
   return dialog;
 }
 
+test("a result column follows the pointer, scrolls at the edge and cancels on Escape", async ({ workbench: page }) => {
+  await seedResult(page);
+  const grid = page.getByRole("grid", { name: "Result 1", exact: true });
+  await grid.evaluate((node) => {
+    node.style.width = "340px";
+  });
+  const header = grid.locator('[data-col-index="0"]');
+  const cell = grid.getByRole("gridcell").first();
+  const start = (await header.boundingBox())!;
+  const bounds = (await grid.boundingBox())!;
+  const y = start.y + start.height / 2;
+  await page.mouse.move(start.x + 30, y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 90, y, { steps: 5 });
+  await expect.poll(async () => (await cell.boundingBox())!.x).toBeCloseTo(start.x + 60, 0);
+  expect((await header.boundingBox())!.x).toBeCloseTo(start.x + 60, 0);
+  await page.mouse.move(bounds.x + bounds.width - 8, y, { steps: 5 });
+  await expect.poll(() => grid.evaluate((node) => node.scrollLeft)).toBeGreaterThan(20);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await grid.evaluate((node) => {
+    node.scrollLeft = 0;
+  });
+  await expect(header).toContainText("id");
+  await expect.poll(async () => (await cell.boundingBox())!.x).toBeCloseTo(start.x, 0);
+});
+
 test("dragging a result header moves its values and exported field together", async ({ workbench: page }) => {
   await seedResult(page);
   const grid = page.getByRole("grid", { name: "Result 1", exact: true });
