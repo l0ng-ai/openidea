@@ -75,6 +75,9 @@ pub async fn revision_virtual_document(
 ) -> IdeResult<ide_lsp::types::VirtualDocument> {
     let target = revision_target(uri)?;
     let path = target.repo.join(&target.path);
+    if is_class_path(&target.path) {
+        return revision_class_document(host, window, uri, &target, &path).await;
+    }
     let (text, charset, has_bom) = revision_text(host, window, &path, &target.revision, encoding)
         .await?
         .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
@@ -89,6 +92,92 @@ pub async fn revision_virtual_document(
         has_bom,
         can_reload_encoding: true,
     })
+}
+
+pub(super) fn is_class_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("class"))
+}
+
+/// A `.class` blob of `target`'s revision decompiled by the project's Java server. The blob is
+/// materialized once per content hash under the local data cache, so the server's decompiled
+/// document cache is reused for the same revision.
+async fn revision_class_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    target: &RevisionTarget,
+    path: &Path,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    let project = host
+        .project(window)
+        .map_err(|_| ide_core::IdeError::unavailable("decompiling a class at a revision needs an open project"))?;
+    let bytes = revision_bytes(host, window, path, &target.revision)
+        .await?
+        .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
+    let internal = ide_build::jbuild::class_file_name(&bytes);
+    let file_name =
+        target.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Class.class".into());
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let cached = host.local_data_dir.join("cache").join("decompiled-class-revisions").join(&digest).join(&file_name);
+    let cached_write = cached.clone();
+    blocking(move || {
+        if !cached_write.exists() {
+            if let Some(parent) = cached_write.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&cached_write, &bytes)?;
+        }
+        Ok(())
+    })
+    .await?;
+    let internal_name = internal
+        .ok_or_else(|| ide_core::IdeError::invalid(format!("{} is not a Java class file", target.path.display())));
+    let decompiled = async move {
+        let document =
+            project.lsp.java_class_file(&cached, None, std::future::ready::<IdeResult<String>>(internal_name)).await?;
+        // jdtls names the materialized class itself and decompiles it as a virtual document;
+        // java-analyzer returns the materialized Java source file.
+        if document.starts_with("jdt:") || document.to_ascii_lowercase().ends_with(".class") {
+            return project.lsp.virtual_document(&document).await.map(|doc| doc.text);
+        }
+        let source = ide_lsp::uri_to_path(&document).unwrap_or_else(|| PathBuf::from(&document));
+        tokio::fs::read_to_string(&source).await.map_err(|error| {
+            ide_core::IdeError::not_found(format!("the Java server produced no source for {}: {error}", path.display()))
+        })
+    }
+    .await;
+    let text = decompiled.map_err(|error| {
+        ide_core::IdeError::new(
+            error.kind,
+            format!("Cannot decompile {} at {}: {}", target.path.display(), target.revision, error.message),
+        )
+    })?;
+    Ok(ide_lsp::types::VirtualDocument {
+        uri: uri.into(),
+        language_id: ide_core::LanguageId::new("java"),
+        text,
+        title: file_name,
+        description: Some(format!("{} · {}", target.repo.display(), target.revision)),
+        decompiled: true,
+        encoding: "utf-8".into(),
+        has_bom: false,
+        can_reload_encoding: false,
+    })
+}
+
+async fn revision_bytes(host: &Host, window: &str, path: &Path, rev: &str) -> IdeResult<Option<Vec<u8>>> {
+    let project = host.project(window).ok();
+    let external = external_log_of(host, window, path);
+    let (path, rev) = (path.to_path_buf(), rev.to_owned());
+    blocking(move || {
+        if let Some(project) = project {
+            return project.with_log_backend_of(&path, |repo| repo.file_bytes_at(&path, Some(rev.as_str())));
+        }
+        external
+            .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?
+            .file_bytes_at(&path, Some(rev.as_str()))
+    })
+    .await
 }
 
 /// Reads the open revision documents of a revision that moves again (a diff's Refresh), as a
