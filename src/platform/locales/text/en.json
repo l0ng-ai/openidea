@@ -10410,5 +10410,16 @@
   "roles": "roles",
   "server roles": "server roles",
   "tablespaces": "tablespaces",
-  "users": "users"
+  "users": "users",
+  "Execute Before Build": "Execute Before Build",
+  "Execute After Build": "Execute After Build",
+  "Execute Before Rebuild": "Execute Before Rebuild",
+  "Execute After Rebuild": "Execute After Rebuild",
+  "Before Build": "Before Build",
+  "After Build": "After Build",
+  "Before Rebuild": "Before Rebuild",
+  "After Rebuild": "After Rebuild",
+  "Running '{name}'…": "Running '{name}'…",
+  "Maven goal '{name}' did not start": "Maven goal '{name}' did not start",
+  "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.": "Maven goal '{name}' failed with exit code {code}. See its output in the Run window."
 }
