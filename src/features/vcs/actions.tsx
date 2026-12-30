@@ -523,7 +523,8 @@ export function registerVcsActions(): () => void {
       title: "VCS Operations…",
       category: "Git",
       icon: "branch",
-      when: "projectOpen",
+      // Keys pressed in a text field, dialog or popup belong to it: Ctrl+V pastes there (#15220).
+      when: "projectOpen && !suspendEditorKeys",
       keywords: ["git", "quick list"],
       run: showOperations,
     },
