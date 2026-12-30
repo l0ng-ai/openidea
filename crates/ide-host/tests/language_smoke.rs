@@ -625,10 +625,6 @@ impl Smoke {
 
     async fn rename(&self, symbol: At, to: &str, files: &[&str]) {
         let (doc, pos) = self.locate(symbol).await;
-        self.rename_at(doc, pos, to, files).await;
-    }
-
-    async fn rename_at(&self, doc: DocId, pos: Pos, to: &str, files: &[&str]) {
         let prepared = ops::lsp::lsp_prepare_rename(&self.host, WINDOW, doc, pos).await;
         if !matches!(prepared, Ok(Some(_))) {
             self.fail("rename", format_args!("prepare rename: {prepared:?}"));
@@ -1175,9 +1171,7 @@ async fn web_ls_components() {
     for (file, tag) in [("src/App.vue", "<template>"), ("src/Counter.svelte", "<p>"), ("src/Page.astro", "<p>")] {
         let usage = at(file, tag, "count");
         smoke.definition(usage, at(file, "count = 1", "count")).await;
-        // web-ls 0.25 rejects prepareRename at the left edge of a spaced Vue interpolation.
-        let (doc, pos) = smoke.locate(usage).await;
-        smoke.rename_at(doc, Pos::new(pos.line, pos.col + 2), "total", &[file]).await;
+        smoke.rename(usage, "total", &[file]).await;
         let text = smoke.doc(file).await.1;
         assert_eq!(text.matches("total").count(), 2, "{file}: {text}");
         assert!(!text.contains("count"), "{file}: {text}");

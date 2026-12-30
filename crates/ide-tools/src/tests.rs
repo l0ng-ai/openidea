@@ -274,11 +274,11 @@ fn web_ls_releases_match_native_packages_and_checksums() {
             |name| serde_json::json!({"name": name, "browser_download_url": format!("https://example.invalid/{name}")}),
         )
         .collect();
-    let release = serde_json::json!({"tag_name": "v0.25.0", "assets": files}).to_string();
+    let release = serde_json::json!({"tag_name": "v0.1.0", "assets": files}).to_string();
     for (os, arch, name) in packages {
         let dl = sources::github_pick(&release, assets, Platform { os, arch }).unwrap();
         assert_eq!(dl.name, name);
-        assert_eq!(dl.version, "0.25.0");
+        assert_eq!(dl.version, "0.1.0");
         assert_eq!(dl.checksum_url.unwrap(), format!("{}.sha256", dl.url));
     }
 }
