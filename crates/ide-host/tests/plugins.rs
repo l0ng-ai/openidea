@@ -8242,9 +8242,6 @@ fn listing_plugins_while_grants_change_does_not_deadlock() {
     lister.join().unwrap();
 }
 
-/// `net:setting:` grants: the host is approved in Settings, materializes while
-/// the setting holds it, replaces and clears with it, and never asks at
-/// request time — a pending host stays denied without a dialog (#3809).
 #[test]
 fn setting_hosts_are_independent_and_removed_hosts_need_fresh_consent() {
     for remote in [false, true] {
@@ -8283,6 +8280,9 @@ fn setting_hosts_are_independent_and_removed_hosts_need_fresh_consent() {
     }
 }
 
+/// `net:setting:` grants: the host is approved in Settings, materializes while
+/// the setting holds it, replaces and clears with it, and never asks at
+/// request time — a pending host stays denied without a dialog (#3809).
 #[test]
 fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     use ide_extension::ledger::{Ledger, Subject};

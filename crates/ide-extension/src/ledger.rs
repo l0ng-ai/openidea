@@ -852,9 +852,6 @@ mod tests {
         assert!(l.get(&r.subject).unwrap().net_hosts.is_empty());
     }
 
-    /// A setting-derived host is approved per grant, survives re-confirmation,
-    /// is replaced by the next approval, and goes when the grant or the
-    /// manifest declaration goes (#3809).
     #[test]
     fn legacy_setting_host_survives_adding_and_removing_a_peer() {
         let mut ledger = Ledger::in_memory();
@@ -876,6 +873,9 @@ mod tests {
         );
     }
 
+    /// A setting-derived host is approved per grant, survives re-confirmation,
+    /// is replaced by the next approval, and goes when the grant or the
+    /// manifest declaration goes (#3809).
     #[test]
     fn setting_hosts_are_approved_per_grant_and_drop_with_it() {
         let mut l = Ledger::in_memory();

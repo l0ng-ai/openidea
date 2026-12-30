@@ -2630,18 +2630,15 @@ impl PluginApi {
             }
             let record = ledger.get(subject).filter(|g| g.confirmed).and_then(|g| g.setting_hosts.get(&key));
             let mut sessions = self.shared.session_setting_hosts.lock();
-            let session = sessions.get_mut(self.id()).and_then(|hosts| hosts.get_mut(&key));
+            let session = sessions.get_mut(self.id()).and_then(|hosts| hosts.get_mut(&key)).map(|hosts| {
+                hosts.retain(|host| current.contains(host));
+                &*hosts
+            });
             if current.is_empty() {
                 rows.push((cap.clone(), None, None));
             }
-            let session = session.map(|hosts| {
-                hosts.retain(|host| current.contains(host));
-                hosts
-            });
             for host in current {
-                if record.is_some_and(|set| set.contains(&host))
-                    || session.as_ref().is_some_and(|set| set.contains(&host))
-                {
+                if record.is_some_and(|set| set.contains(&host)) || session.is_some_and(|set| set.contains(&host)) {
                     rows.push((cap.clone(), Some(host), None));
                 } else {
                     rows.push((cap.clone(), None, Some(host)));
