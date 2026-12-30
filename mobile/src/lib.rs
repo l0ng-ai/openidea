@@ -302,9 +302,10 @@ impl Phone {
         let key = self.identity_key()?;
         // Some webviews never report going offline. Bound a silent link without
         // imposing a deadline on long-running commands over a healthy connection.
-        let builder = self.relays()?.endpoint_builder(key).transport_config(phone_transport_config());
+        let relay_settings = self.relays()?;
+        let builder = relay_settings.endpoint_builder(key).transport_config(phone_transport_config());
         #[cfg(target_os = "ios")]
-        let builder = match dns::ios_resolver() {
+        let builder = match dns::ios_resolver(relay_settings.allows_public_dns_fallback()) {
             Some(resolver) => builder.dns_resolver(resolver),
             None => builder,
         };
@@ -595,6 +596,9 @@ impl Handler for FromDesktop {
 /// The desktop may have moved to a different relay or port since the pairing ticket was issued.
 async fn refresh_desktop_addr(endpoint: &iroh::Endpoint, saved: &iroh::EndpointAddr) -> iroh::EndpointAddr {
     let Ok(lookup) = endpoint.address_lookup() else { return saved.clone() };
+    if lookup.is_empty() {
+        return saved.clone();
+    }
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut results = std::pin::pin!(lookup.resolve(saved.id));
         while let Some(result) = results.next().await {

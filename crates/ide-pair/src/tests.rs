@@ -48,6 +48,9 @@ fn configured_relays_falls_back_to_builtin_when_empty_or_invalid() {
 #[test]
 fn explicit_isolation_never_falls_back_to_default_relay_map() {
     let settings = RelaySettings::parse("custom-only: https://a.example, https://b.example").unwrap();
+    assert!(!settings.allows_public_dns_fallback());
+    assert!(!RelaySettings::DirectOnly.allows_public_dns_fallback());
+    assert!(RelaySettings::parse("").unwrap().allows_public_dns_fallback());
     let map = settings.relay_mode().relay_map();
     assert_eq!(map.len(), 2);
     assert!(map.get(&"https://a.example".parse().unwrap()).is_some());
@@ -73,9 +76,86 @@ async fn direct_only_endpoint_has_no_public_lookup() {
         .bind()
         .await
         .unwrap();
-    assert!(endpoint.address_lookup().is_err());
+    assert!(endpoint.address_lookup().unwrap().is_empty());
     assert!(endpoint.addr().relay_urls().next().is_none());
     endpoint.close().await;
+}
+
+/// A deliberately unconfigured relay is a local TCP fixture; neither DNS nor a
+/// real public relay is needed for this test.
+#[tokio::test]
+async fn explicit_modes_reject_unapproved_ticket_relays_before_connecting() {
+    let denied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let denied_url: RelayUrl = format!("http://{}", denied.local_addr().unwrap()).parse().unwrap();
+    let allowed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let allowed_url: RelayUrl = format!("http://{}", allowed.local_addr().unwrap()).parse().unwrap();
+    let peer = EndpointAddr::new(SecretKey::generate().public())
+        .with_ip_addr("127.0.0.1:9".parse().unwrap())
+        .with_relay_url(denied_url);
+    for settings in [RelaySettings::DirectOnly, RelaySettings::CustomOnly(vec![allowed_url.clone()])] {
+        let endpoint = settings
+            .endpoint_builder(SecretKey::generate())
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        assert!(endpoint.address_lookup().unwrap().is_empty());
+        let rejected = tokio::time::timeout(
+            Duration::from_secs(2),
+            endpoint.connect_with_opts(peer.clone(), ALPN, Default::default()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(rejected, Err(iroh::endpoint::ConnectWithOptsError::LocallyRejected { .. })));
+        endpoint.close().await;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), denied.accept()).await.is_err(),
+        "the denied relay must not receive a TCP connection"
+    );
+}
+
+#[tokio::test]
+async fn direct_only_and_custom_only_clean_ticket_pair_and_reconnect_but_expired_ticket_is_refused() {
+    let desktop = desktop().await;
+    let local_relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_url: RelayUrl = format!("http://{}", local_relay.local_addr().unwrap()).parse().unwrap();
+    for settings in [RelaySettings::DirectOnly, RelaySettings::CustomOnly(vec![relay_url])] {
+        let phone = settings
+            .endpoint_builder(SecretKey::generate())
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let expired = desktop.listener.ticket(Duration::ZERO).await.0;
+        assert!(matches!(
+            connect(&phone, expired.addr, "Pixel", Some(&expired.code)).await,
+            Err(PairError::Refused(_))
+        ));
+        let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.0;
+        let (conn, _, mut send, mut recv) =
+            connect(&phone, ticket.addr.clone(), "Pixel", Some(&ticket.code)).await.unwrap();
+        assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+        conn.close(0u32.into(), b"reconnect");
+        let (_conn, _, mut send, mut recv) = connect(&phone, ticket.addr, "Pixel", None).await.unwrap();
+        assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+        phone.close().await;
+    }
+}
+
+#[tokio::test]
+async fn explicit_modes_allow_only_configured_peer_relays() {
+    use iroh::endpoint::{BeforeConnectOutcome, EndpointHooks};
+    let allowed: RelayUrl = "https://127.0.0.1:12345".parse().unwrap();
+    let peer = EndpointAddr::new(SecretKey::generate().public()).with_relay_url(allowed.clone());
+    let custom = PeerRelayPolicy(vec![allowed]);
+    assert!(matches!(custom.before_connect(&peer, ALPN).await, BeforeConnectOutcome::Accept));
+    let direct = PeerRelayPolicy(Vec::new());
+    assert!(matches!(direct.before_connect(&peer, ALPN).await, BeforeConnectOutcome::Reject));
 }
 
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {

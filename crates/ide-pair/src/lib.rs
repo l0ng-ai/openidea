@@ -251,13 +251,33 @@ pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
 }
 
 /// Explicit policy for the local endpoint's home relays and public address lookup.
-/// Ordinary URL lists retain the historical semantics. Peer-supplied relay hints are
-/// separate from this configuration; the custom-only mode is not an egress allowlist.
+/// Ordinary URL lists retain the historical semantics. Explicit modes also reject
+/// disallowed relay URLs supplied in an outbound peer address before dialing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelaySettings {
     Default(Vec<RelayUrl>),
     CustomOnly(Vec<RelayUrl>),
     DirectOnly,
+}
+
+/// The home relay map alone is not sufficient: iroh can dial a relay URL supplied
+/// by the peer's pairing ticket even when that URL is absent from the local map.
+/// Reject such outbound attempts at the endpoint, before iroh resolves or sends.
+#[derive(Debug)]
+struct PeerRelayPolicy(Vec<RelayUrl>);
+
+impl iroh::endpoint::EndpointHooks for PeerRelayPolicy {
+    async fn before_connect<'a>(
+        &'a self,
+        remote: &'a EndpointAddr,
+        _alpn: &'a [u8],
+    ) -> iroh::endpoint::BeforeConnectOutcome {
+        if remote.relay_urls().all(|url| self.0.contains(url)) {
+            iroh::endpoint::BeforeConnectOutcome::Accept
+        } else {
+            iroh::endpoint::BeforeConnectOutcome::Reject
+        }
+    }
 }
 
 impl RelaySettings {
@@ -300,11 +320,24 @@ impl RelaySettings {
         }
     }
 
+    /// Explicit modes opt out of built-in public DNS fallback as well as public address lookup.
+    pub fn allows_public_dns_fallback(&self) -> bool {
+        matches!(self, Self::Default(_))
+    }
+
     /// Isolation selects Minimal instead of N0, disabling built-in public address lookup.
     pub fn endpoint_builder(&self, key: SecretKey) -> iroh::endpoint::Builder {
         let builder = match self {
             Self::Default(_) => Endpoint::builder(iroh::endpoint::presets::N0),
-            _ => Endpoint::builder(iroh::endpoint::presets::Minimal),
+            Self::CustomOnly(relays) => {
+                Endpoint::builder(iroh::endpoint::presets::Minimal).hooks(PeerRelayPolicy(relays.clone()))
+            }
+            Self::DirectOnly => Endpoint::builder(iroh::endpoint::presets::Minimal).hooks(PeerRelayPolicy(Vec::new())),
+        };
+        let builder = if self.allows_public_dns_fallback() {
+            builder
+        } else {
+            builder.dns_resolver(iroh::dns::DnsResolver::builder().with_system_defaults().disable_fallback().build())
         };
         builder.secret_key(key).relay_mode(self.relay_mode())
     }
