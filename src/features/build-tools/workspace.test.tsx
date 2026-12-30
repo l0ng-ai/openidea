@@ -5,13 +5,7 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import {
-  notifications,
-  provideNotificationService,
-  registerBuildNodeMenuProvider,
-  registerMenuSlotItem,
-  type BuildNodeContext,
-} from "@/workbench/contributions";
+import { registerBuildNodeMenuProvider, registerMenuSlotItem, type BuildNodeContext } from "@/workbench/contributions";
 import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
 import {
@@ -25,15 +19,7 @@ import {
   profileKey,
 } from "./model";
 import { executeBuildLine } from "./runAnything";
-import {
-  loadModel,
-  noteExternalBuildChange,
-  PROFILE_RELOAD_DELAY_MS,
-  resetBuild,
-  setProfile,
-  syncTool,
-  useBuild,
-} from "./store";
+import { loadModel, PROFILE_RELOAD_DELAY_MS, resetBuild, setProfile, syncTool, useBuild } from "./store";
 
 const mocks = vi.hoisted(() => ({ model: vi.fn(), sync: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -477,16 +463,10 @@ it("offers contributed entries in the Maven context menu and toolbar with the se
   }
 });
 
-it("takes back a missing POM, without Maven, when the Java classpath changes", async () => {
+it("reads the model again, without Maven, when the Java classpath changes while a POM is missing", async () => {
   const classpathChanged = () => emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
   const settle = () => act(() => vi.advanceTimersByTimeAsync(1000));
   const missingPoms = [{ dependency: "x:lib:9", modules: ["first"] }];
-  const missing = { ...model, maven: { ...model.maven!, missingPoms } };
-  const found = { ...model, maven: { ...model.maven!, missingPoms: [] } };
-  const reported = () => useBuild.getState().model?.maven?.missingPoms;
-  const previousNotifications = notifications();
-  const expire = vi.fn();
-  provideNotificationService({ notify: vi.fn(), expire });
   vi.useFakeTimers();
   await settle();
   mocks.model.mockClear();
@@ -495,52 +475,19 @@ it("takes back a missing POM, without Maven, when the Java classpath changes", a
   await settle();
   expect(mocks.model).not.toHaveBeenCalled();
 
+  const missing = { ...model, maven: { ...model.maven!, missingPoms } };
   act(() => useBuild.setState({ model: missing }));
   // A wrong version is still missing after the first read; the second finds the artifact.
-  mocks.model.mockResolvedValueOnce(missing).mockResolvedValueOnce(found);
+  mocks.model.mockResolvedValueOnce(missing).mockResolvedValueOnce(model);
   for (let i = 0; i < 5; i++) classpathChanged();
   await settle();
   expect(mocks.model).toHaveBeenCalledTimes(1);
-  expect(reported()).toEqual(missingPoms);
-  expect(expire).not.toHaveBeenCalled();
+  expect(useBuild.getState().model?.maven?.missingPoms).toEqual(missingPoms);
   classpathChanged();
   await settle();
-  expect(reported()).toEqual([]);
-  expect(expire).toHaveBeenCalledExactlyOnceWith("build-sync-maven");
+  expect(useBuild.getState().model?.maven?.missingPoms).toBeUndefined();
   classpathChanged();
   await settle();
   expect(mocks.model).toHaveBeenCalledTimes(2);
   expect(mocks.sync).not.toHaveBeenCalled();
-
-  // The artifact arrives while Maven runs, after Maven looked for it.
-  let finish!: (result: BuildModel) => void;
-  mocks.sync.mockReturnValueOnce(new Promise((resolve) => (finish = resolve))).mockResolvedValue(missing);
-  mocks.model.mockResolvedValue(found);
-  void syncTool("maven");
-  await settle();
-  classpathChanged();
-  await settle();
-  expect(mocks.model).toHaveBeenCalledTimes(2);
-  finish(missing);
-  await settle();
-  expect(mocks.model).toHaveBeenCalledTimes(3);
-  expect(reported()).toEqual([]);
-  provideNotificationService(previousNotifications);
-});
-
-it("leaves an outside change to its own reload when a missing POM is taken back", async () => {
-  vi.useFakeTimers();
-  const missingPoms = [{ dependency: "x:lib:9", modules: ["first"] }];
-  const missing = { ...model, maven: { ...model.maven!, missingPoms } };
-  await act(() => vi.advanceTimersByTimeAsync(1000));
-  act(() => useBuild.setState({ model: missing }));
-  mocks.sync.mockClear();
-  mocks.model.mockResolvedValue({ ...missing, maven: { ...missing.maven, missingPoms: [], stale: true } });
-  noteExternalBuildChange();
-  emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
-  await act(() => vi.advanceTimersByTimeAsync(1000));
-  expect(mocks.sync).not.toHaveBeenCalled();
-  expect(useBuild.getState().model?.maven).toMatchObject({ missingPoms: [], stale: false });
-  await act(() => loadModel());
-  expect(mocks.sync).toHaveBeenCalled();
 });

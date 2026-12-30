@@ -319,17 +319,6 @@ export function recheckModel(): Promise<void> {
   return readModel(true);
 }
 
-/** Takes back the reported missing POMs whose artifact is there now. Leaves the rest of the model, and any reload, alone. */
-export async function recheckMissingPoms() {
-  const { root, model } = useBuild.getState();
-  if (!model?.maven?.missingPoms?.length) return;
-  const read = await call(commands.buildModel()).catch(() => null);
-  const missingPoms = read?.maven?.missingPoms;
-  if (!missingPoms || useBuild.getState().root !== root || useBuild.getState().model !== model) return;
-  useBuild.setState({ model: { ...model, maven: { ...model.maven, missingPoms } } });
-  if (!missingPoms.length && !model.maven.syncError) notifications().expire?.("build-sync-maven");
-}
-
 async function readModel(recheck: boolean, suppressMavenAutoReload = false): Promise<void> {
   const root = useProject.getState().project?.root ?? null;
   // A recheck supersedes older reads, but must not invalidate concurrent syncs or link actions.
@@ -1137,16 +1126,18 @@ async function runSyncTool(
         ...withShowInBuild(tool, buildToolRecovery([error, ...missing].join("\n")), failures?.[0]?.dir),
         key: `build-sync-${tool}`,
       });
-    else if (missing.length)
+    // A clean reload takes down the previous failure's balloon; the log keeps it.
+    else notifications().expire?.(`build-sync-${tool}`);
+    // Its own key: "Don't Show Again" for it must not hide a failed sync.
+    if (missing.length && !error)
       notifications().notify({
         group: "run",
         level: "warning",
         title: "Maven sync finished with warnings",
         body: missing.join("\n"),
-        key: `build-sync-${tool}`,
+        key: "build-missing-poms",
       });
-    // A clean reload takes down the previous failure's balloon; the log keeps it.
-    else notifications().expire?.(`build-sync-${tool}`);
+    else if (tool === "maven") notifications().expire?.("build-missing-poms");
     if (tool === "maven" && !error) invalidateEffectivePomDocuments();
     notifyBuildSynced(tool, !error);
   } catch (e) {

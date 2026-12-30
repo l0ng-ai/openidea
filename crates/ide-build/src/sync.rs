@@ -958,7 +958,7 @@ pub(crate) fn error_summary(output: &Output) -> String {
             || cleaned.starts_with("[Help ")
             // Headings of the errors in the POMs.
             || cleaned.starts_with("Some problems were encountered while processing the POMs")
-            || cleaned.starts_with("The build could not read ")
+            || (cleaned.starts_with("The build could not read ") && cleaned.contains(" project"))
             // sbt's interactive retry prompt when project loading fails.
             || cleaned.starts_with("(r)etry")
         {

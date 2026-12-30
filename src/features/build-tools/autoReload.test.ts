@@ -85,6 +85,7 @@ it("warns about a missing POM after a reload that worked, and does not reload ag
       level: "warning",
       title: "Maven sync finished with warnings",
       body: "Missing POM: x:lib:9 (a, b, c, …)",
+      key: "build-missing-poms",
     }),
   );
   // The rest of the IDE takes in the result of the reload.
