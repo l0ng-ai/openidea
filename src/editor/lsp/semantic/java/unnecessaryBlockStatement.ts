@@ -23,7 +23,7 @@ import {
 import { holdFileDiagnostics, setFileDiagnostics } from "../../diagnostics";
 import { debounce, docOf } from "../../lsp";
 import { offsetsToRange } from "../../positions";
-import { CLASS_BODIES } from "./reassigned";
+import { CLASS_BODIES, isMemberName } from "./reassigned";
 
 const INTENTION_ID = "java.removeUnnecessaryBlock";
 const INSPECT_DELAY = 300;
@@ -32,8 +32,11 @@ const OPTION_IGNORE_SWITCH = "ignoreSwitchBranches";
 const SOURCE = "Java";
 /** Parents whose statement list is a code block a nested block statement can sit in. */
 const BLOCK_PARENTS = new Set(["Block", "ConstructorBody"]);
-/** Declarations whose `Definition` child names a variable or parameter in the enclosing code. */
-const VARIABLE_DEFINITIONS = new Set([
+/** Classes declared inside a method body. */
+const LOCAL_TYPES = new Set(["ClassDeclaration", "InterfaceDeclaration", "RecordDeclaration", "EnumDeclaration"]);
+/** Declarations whose `Definition` child names a variable, parameter or local class in the enclosing code. */
+const SCOPED_DEFINITIONS = new Set([
+  ...LOCAL_TYPES,
   "VariableDeclarator",
   "FormalParameter",
   "InferredParameters",
@@ -43,6 +46,16 @@ const VARIABLE_DEFINITIONS = new Set([
   "TypePattern",
   "Resource",
   "EnumConstant",
+]);
+const LOOPS = new Set(["WhileStatement", "DoStatement", "ForStatement"]);
+/** What a statement needs to contain to end other than by running off its end. */
+const EXITS = new Set([
+  ...LOOPS,
+  "ReturnStatement",
+  "ThrowStatement",
+  "BreakStatement",
+  "ContinueStatement",
+  "YieldStatement",
 ]);
 const COMMENTS = new Set(["LineComment", "BlockComment"]);
 
@@ -102,27 +115,55 @@ function statementCount(parent: SyntaxNode): number {
   return count;
 }
 
-/** Names of the variables declared directly in `block` (top-level statements only). */
-function blockDeclarations(block: SyntaxNode, doc: Text): string[] {
+/** Whether `test` holds for a node in `node`, leaving out class and lambda bodies. */
+function contains(node: SyntaxNode, test: (node: SyntaxNode) => boolean): boolean {
+  if (test(node)) return true;
+  if (CLASS_BODIES.has(node.name) || node.name === "LambdaExpression") return false;
+  for (let child = node.firstChild; child; child = child.nextSibling) if (contains(child, test)) return true;
+  return false;
+}
+
+/**
+ * Names of the pattern variables that may stay in scope after `statement`, as `s` does after
+ * `if (!(o instanceof String s)) return;`.
+ */
+function patternsAfter(statement: SyntaxNode, doc: Text): string[] {
+  while (statement.name === "LabeledStatement" && statement.lastChild) statement = statement.lastChild;
+  const isIf = statement.name === "IfStatement";
+  if (!isIf && !LOOPS.has(statement.name)) return [];
+  const negated = contains(statement, (node) => node.name === "LogicOp" && doc.sliceString(node.from, node.to) === "!");
+  if (!negated && !(isIf && statement.getChild("else"))) return [];
+  if (isIf && !contains(statement, (node) => EXITS.has(node.name))) return [];
   const names: string[] = [];
+  contains(statement, (node) => {
+    const def = node.name === "TypePattern" ? node.getChild("Definition") : null;
+    if (def) names.push(doc.sliceString(def.from, def.to));
+    return false;
+  });
+  return names;
+}
+
+/** Names that unwrapping `block` brings into the enclosing scope. */
+function blockDeclarations(block: SyntaxNode, doc: Text): Set<string> {
+  const names = new Set<string>();
+  const add = (def: SyntaxNode | null) => def && names.add(doc.sliceString(def.from, def.to));
   for (let child = block.firstChild; child; child = child.nextSibling) {
-    if (child.name !== "LocalVariableDeclaration") continue;
-    for (const declarator of child.getChildren("VariableDeclarator")) {
-      const def = declarator.getChild("Definition");
-      if (def) names.push(doc.sliceString(def.from, def.to));
-    }
+    if (LOCAL_TYPES.has(child.name)) add(child.getChild("Definition"));
+    else if (child.name === "LocalVariableDeclaration")
+      for (const declarator of child.getChildren("VariableDeclarator")) add(declarator.getChild("Definition"));
+    else for (const name of patternsAfter(child, doc)) names.add(name);
   }
   return names;
 }
 
-/** Names of the variables declared anywhere in `parent` outside `child`; conservative on nested scopes. */
+/** Names of the variables and local classes declared anywhere in `parent` outside `child`; conservative on nested scopes. */
 function parentDeclarations(parent: SyntaxNode, child: SyntaxNode, doc: Text): Set<string> {
   const names = new Set<string>();
   const visit = (node: SyntaxNode) => {
     if (node.from >= child.from && node.to <= child.to) return;
     // Fields and methods of a local or anonymous class are not in the enclosing block's scope.
     if (node !== parent && CLASS_BODIES.has(node.name)) return;
-    if (node.name === "Definition" && VARIABLE_DEFINITIONS.has(node.parent?.name ?? "")) {
+    if (node.name === "Definition" && SCOPED_DEFINITIONS.has(node.parent?.name ?? "")) {
       names.add(doc.sliceString(node.from, node.to));
       return;
     }
@@ -132,12 +173,27 @@ function parentDeclarations(parent: SyntaxNode, child: SyntaxNode, doc: Text): S
   return names;
 }
 
-/** Conservative syntax-only `BlockUtils.containsConflictingDeclarations`. */
+/** Whether code after `block` mentions one of `names`, which there means something else, such as a field. */
+function usedAfter(block: SyntaxNode, names: ReadonlySet<string>, doc: Text): boolean {
+  const mentions = (node: SyntaxNode): boolean => {
+    if (node.name === "TypeName" || (node.name === "Identifier" && !isMemberName(node)))
+      return names.has(doc.sliceString(node.from, node.to));
+    for (let child = node.firstChild; child; child = child.nextSibling) if (mentions(child)) return true;
+    return false;
+  };
+  for (let next = block.nextSibling; next; next = next.nextSibling) if (mentions(next)) return true;
+  return false;
+}
+
+/**
+ * Conservative syntax-only `BlockUtils.containsConflictingDeclarations`, which also keeps the block
+ * when a name declared in it would capture a use after it.
+ */
 function conflictsWithParent(parent: SyntaxNode, block: SyntaxNode, doc: Text): boolean {
   const declared = blockDeclarations(block, doc);
-  if (!declared.length) return false;
+  if (!declared.size) return false;
   const outer = parentDeclarations(parent, block, doc);
-  return declared.some((name) => outer.has(name));
+  return [...declared].some((name) => outer.has(name)) || usedAfter(block, declared, doc);
 }
 
 function leadingWhitespace(text: string): number {
@@ -194,7 +250,14 @@ function multiLineEdit(block: SyntaxNode, doc: Text, inner: string): Unwrap {
   }
   while (out.length && out[0] === "") out.shift();
   while (out.length && out.at(-1) === "") out.pop();
-  return { from: block.from, to: block.to, insert: out.join("\n") };
+  const insert = out.join("\n");
+  const after = doc.sliceString(block.to, doc.lineAt(block.to).to);
+  const contentEnd = block.from + 1 + inner.trimEnd().length;
+  if (after.trim() && block.resolveInner(contentEnd, -1).name === "LineComment") {
+    // The code after the brace would become part of the comment.
+    return { from: block.from, to: block.to + leadingWhitespace(after), insert: `${insert}\n${base}` };
+  }
+  return { from: block.from, to: block.to, insert };
 }
 
 function unwrapEdit(block: SyntaxNode, doc: Text): Unwrap | null {
