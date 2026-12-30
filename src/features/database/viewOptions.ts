@@ -45,9 +45,10 @@ const POSSIBLE: Record<DbDriver, { folders: readonly Folder[] } & Partial<Record
   },
   clickhouse: { folders: ["materializedViews"], table: ["keys", "indexes"] },
   oracle: {
-    folders: [...ROUTINES, "packages", "sequences"],
+    folders: ["materializedViews", ...ROUTINES, "packages", "sequences"],
     table: ["keys", "foreignKeys", "indexes", "checks", "triggers"],
     view: ["triggers"],
+    materializedView: ["keys", "foreignKeys", "indexes", "checks", "triggers"],
   },
   snowflake: {
     folders: ["materializedViews", ...ROUTINES, "sequences", ...Object.values(OTHER_FOLDERS)],

@@ -11245,6 +11245,8 @@ export type DbTableInfo = {
 	 *  `None` for plain tables and views; the parent may live in another schema.
 	 */
 	parent?: string | null,
+	/**  Made by the database itself (Oracle): a materialized view's log or a table of a domain index. */
+	generated?: boolean,
 };
 
 export type DbTableKind = "table" | "foreignTable" | "view" | "materializedView";

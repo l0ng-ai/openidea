@@ -255,6 +255,7 @@ export function DatabaseView() {
       showAllNamespaces: s.showAllNamespaces,
       showEmptyGroups: s.showEmptyGroups,
       showSingleLevels: s.showSingleLevels,
+      showGenerated: s.showGenerated,
       showVirtualObjects: s.showVirtualObjects,
       showQueryFiles: s.showQueryFiles,
       showTableComments: s.showTableComments,
@@ -335,6 +336,7 @@ export function DatabaseView() {
       naturalOrder: st.naturalOrder,
       separateRoutines: st.separateProceduresAndFunctions,
       byPrefix: st.groupByPrefix,
+      generated: st.showGenerated,
     });
   };
   const detailsOf = (id: string, schema: string, table: string, catalog?: string) => {
@@ -877,6 +879,7 @@ export function DatabaseView() {
     st.showAllNamespaces,
     st.showEmptyGroups,
     st.showSingleLevels,
+    st.showGenerated,
     st.showVirtualObjects,
     st.showQueryFiles,
   ].join();

@@ -9,6 +9,7 @@ const DEFAULTS: SchemaRowOptions = {
   naturalOrder: true,
   separateRoutines: false,
   byPrefix: false,
+  generated: true,
 };
 
 const table = (name: string, more: Partial<DbTableInfo> = {}): DbTableInfo => ({ name, kind: "table", ...more });
@@ -91,6 +92,12 @@ describe("schemaRows", () => {
     const rows = schemaRows(AT, tables, undefined, { ...DEFAULTS, objectFilter: "order_*", byPrefix: true });
     expect(rows.folders.get("tables")?.size).toBe(2);
     expect(rows.tables.map(({ name }) => name)).toEqual(["order_items", "order_refunds"]);
+  });
+
+  it("leaves out the tables that Oracle made itself on request", () => {
+    const tables = [table("CUSTOMERS"), table("MLOG$_CUSTOMERS", { generated: true })];
+    expect(listed(tables)).toEqual({ tables: ["CUSTOMERS", "MLOG$_CUSTOMERS"] });
+    expect(listed(tables, { generated: false })).toEqual({ tables: ["CUSTOMERS"] });
   });
 
   it("builds the rows again only when something they depend on changed", () => {
