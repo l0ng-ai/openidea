@@ -673,6 +673,21 @@ function detailParams(detail: string, named: boolean): string | null {
   return close >= 0 && /^\s*=>/.test(text.slice(close + 1)) ? text.slice(open + 1, close) : null;
 }
 
+/** Languages that write a call as `f x`, or `\f{x}` in LaTeX. The .NET methods F# and PowerShell call take parentheses. */
+const CALLS_WITHOUT_PARENS = new Set([
+  "clojure",
+  "fish",
+  "fsharp",
+  "fsharp.signature",
+  "haskell",
+  "latex",
+  "nix",
+  "ocaml",
+  "ocaml.interface",
+  "powershell",
+  "shellscript",
+]);
+
 /**
  * Code Completion › Insert parentheses automatically: `()` after a function or
  * method name inserted as plain text (snippets bring their own), with the
@@ -688,8 +703,8 @@ export function callParens(
   start: number,
   end: number,
 ): "inside" | "after" | null {
+  if (item.kind !== "method" && CALLS_WITHOUT_PARENS.has(language ?? "")) return null;
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
-  if (language === "latex") return null;
   if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
   const callable = CALLABLE.has(item.kind);
   const params = detailParams(item.detail ?? "", callable);

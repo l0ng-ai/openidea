@@ -1295,6 +1295,14 @@ describe("insert parentheses", () => {
     expect(callParens(command, "typescript", line("cr"), 0, 2)).toBe("inside");
   });
 
+  it("leaves functions alone where a call has no parentheses, but not .NET methods", () => {
+    const fn = item({ kind: "function", insertText: "deploy" });
+    for (const language of ["haskell", "ocaml", "fsharp", "powershell", "shellscript"])
+      expect(callParens(fn, language, line("de"), 0, 2)).toBeNull();
+    for (const language of ["fsharp", "powershell"])
+      expect(callParens(item({ kind: "method" }), language, line("s.cr"), 2, 4)).toBe("inside");
+  });
+
   // TypeScript lists an imported function as a variable; its resolved detail shows the signature.
   it.each([
     ["variable", "(alias) function getFolderIdFromPath(path: string, options?: {\n}): string | null", "inside"],
