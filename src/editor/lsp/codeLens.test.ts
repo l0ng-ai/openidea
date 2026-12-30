@@ -212,8 +212,38 @@ describe("usages lens targets", () => {
   });
 
   it("counts a CSS selector's usages from its name, past the `.`", () => {
-    const targets = lensTargets([item(".button", "class", 0), item("button", "class", 1)], "css", Text.empty);
-    expect(targets.map((t) => t.col)).toEqual([1, 0]);
+    const targets = lensTargets(
+      [item(".button", "class", 0, [item("color", "property", 1)]), item("button", "class", 2)],
+      "css",
+      Text.empty,
+    );
+    expect(targets.map((t) => [t.name, t.col])).toEqual([
+      [".button", 1],
+      ["button", 0],
+    ]);
+  });
+
+  it("includes member fields, constants, properties and enum constants on types without adding author hints", () => {
+    const items = [
+      item("Client", "class", 0, [
+        item("TIMEOUT_MS", "constant", 1),
+        item("endpoint", "field", 2, [item("nestedObjectKey", "property", 3)]),
+        item("send", "method", 4, [item("localConst", "constant", 5)]),
+      ]),
+      item("Status", "enum", 6, [item("ACTIVE", "enumMember", 7)]),
+      item("topLevelXmlTag", "field", 8),
+    ];
+    expect(lensTargets(items, "java", Text.empty).map((t) => [t.name, t.author])).toEqual([
+      ["Client", true],
+      ["TIMEOUT_MS", false],
+      ["endpoint", false],
+      ["send", true],
+      ["Status", true],
+      ["ACTIVE", false],
+    ]);
+    // Other languages show usages on types and callables only.
+    for (const other of ["python", "dart", "typescript", "go"])
+      expect(lensTargets(items, other, Text.empty).map((t) => t.name)).toEqual(["Client", "send", "Status"]);
   });
 });
 
@@ -1249,7 +1279,47 @@ describe("rows held for Java usages", () => {
     expect(shown.find((l) => l.kind === "author")?.title).toContain("Ann");
   });
 
-  it("finds the declarations from the syntax tree, at their names, but none inside a body", () => {
+  it("finds the declarations and member fields from the syntax tree, at their names, but none inside a body", () => {
+    const withFields = [
+      "package p;",
+      "public class A {",
+      "    private static final int TIMEOUT = 5;",
+      "    private final Runnable task = new Runnable() { int inner; public void run() {} };",
+      "    enum E { ONE }",
+      "    interface I { int MAX = 1; void m(); }",
+      "    void go() { int local = 0; }",
+      "}",
+    ].join("\n");
+    const fieldState = EditorState.create({ doc: withFields, extensions: [java()] });
+    expect(
+      placeholderLenses(fieldState, "usages").map((l) => [
+        fieldState.doc.lineAt(l.pos).number - 1,
+        fieldState.sliceDoc(l.pos, l.pos + 3),
+      ]),
+    ).toEqual([
+      [1, "A {"],
+      [2, "TIM"],
+      [3, "tas"],
+      [4, "E {"],
+      [4, "ONE"],
+      [5, "I {"],
+      [5, "MAX"],
+      [5, "m()"],
+      [6, "go("],
+    ]);
+    expect(
+      placeholderLenses(fieldState, "author").map((l) => [
+        fieldState.doc.lineAt(l.pos).number - 1,
+        fieldState.sliceDoc(l.pos, l.pos + 3),
+      ]),
+    ).toEqual([
+      [1, "A {"],
+      [4, "E {"],
+      [5, "I {"],
+      [5, "m()"],
+      [6, "go("],
+    ]);
+
     const state = EditorState.create({ doc: source, extensions: [java()] });
     const held = placeholderLenses(state);
     expect(held.map((l) => [state.doc.lineAt(l.pos).number - 1, state.sliceDoc(l.pos, l.pos + 3)])).toEqual([
@@ -1321,6 +1391,65 @@ describe("rows held for Java usages", () => {
     expect(lines(javaEditor(), true)).toEqual([]);
   });
 
+  it("shows usages on Java fields without showing author hints on them", async () => {
+    const fieldSource = [
+      "package p;",
+      "public class Client {",
+      "    private static final int TIMEOUT = 5000;",
+      '    private final String url = "/";',
+      "    public String getUrl() { return url; }",
+      "}",
+    ].join("\n");
+    useProject.setState({
+      settings: {
+        editor: {
+          inlay: {
+            codeVision: true,
+            codeVisionUsages: true,
+            codeVisionUsagesPosition: "right",
+            codeVisionAuthor: true,
+            codeVisionAuthorPosition: "right",
+          },
+        },
+      } as never,
+    });
+    const blame = { commit: "0".repeat(40), author: "Not Committed Yet", timeMs: 1, summary: "" };
+    ipc.vcsBlame.mockResolvedValue(ok(fieldSource.split("\n").map(() => blame)));
+    ipc.docOutline.mockResolvedValue(
+      ok([
+        {
+          ...nameAt("Client", "class", 1, 13),
+          children: [
+            nameAt("TIMEOUT", "constant", 2, 29),
+            nameAt("url", "field", 3, 25),
+            nameAt("getUrl", "method", 4, 18),
+          ],
+        },
+      ]),
+    );
+    ipc.lspReferences.mockImplementation(async (_id: number, _doc: number, at: { line: number }) =>
+      refs(at.line === 2 ? 1 : at.line === 3 ? 2 : 3),
+    );
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: fieldSource,
+        extensions: [java(), lspDoc.of(javaCtx), usagesLensExtension(), codeLensExtension],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    const byLine = view.state.facet(codeLenses).map((l) => [view.state.doc.lineAt(l.pos).number - 1, l.kind, l.title]);
+    expect(byLine).toEqual([
+      [1, "author", "new *"],
+      [1, "usages", "3 usages"],
+      [2, "usages", "1 usage"],
+      [3, "usages", "2 usages"],
+      [4, "author", "new *"],
+      [4, "usages", "3 usages"],
+    ]);
+  });
+
   it("holds top rows for the author when usages are placed at the end of the line", async () => {
     useProject.setState({
       settings: {
@@ -1353,6 +1482,27 @@ describe("rows held for Java usages", () => {
 });
 
 describe("fast open, viewport margin and scroll retention", () => {
+  it("prioritizes on-screen declarations over margin lines above the viewport", async () => {
+    ipc.docOutline.mockResolvedValue(ok(Array.from({ length: 80 }, (_, i) => item(`f_${i}`, "function", i))));
+    const extension = usagesLensExtension();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: Array.from({ length: 80 }, (_, i) => `fn f_${i}() {}`).join("\n"),
+        extensions: [lspDoc.of(ctx), extension],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    const viewport = vi.spyOn(view, "viewport", "get");
+    // Lines 20..54 (35 lines) are on screen; lines 10..19 (10 lines) are in the margin above.
+    viewport.mockReturnValue({ from: view.state.doc.line(21).from, to: view.state.doc.line(55).to });
+    await settle();
+    const askedLines = ipc.lspReferences.mock.calls.map((c) => c[2].line);
+    expect(askedLines).toHaveLength(40);
+    // Every on-screen line (20..54) is counted in this pass rather than starved by margin lines 10..19.
+    for (let line = 20; line <= 54; line++) expect(askedLines).toContain(line);
+  });
+
   it("keeps already-counted usages and whole-file authors when scrolling away and back without pre-counting off-screen targets", async () => {
     const blame = { commit: "0".repeat(40), author: "Not Committed Yet", timeMs: 1, summary: "" };
     ipc.vcsBlame.mockResolvedValue(ok(Array.from({ length: 200 }, () => blame)));
