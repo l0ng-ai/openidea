@@ -52,7 +52,6 @@ struct RemoteProbe {
 #[serde(rename_all = "camelCase")]
 struct RemoteByteRange {
     data: String,
-    total: u64,
 }
 
 struct CancelSignal {
@@ -251,7 +250,8 @@ async fn stream_remote_file(
     mut on_progress: impl FnMut(PhoneDownloadProgress),
 ) -> Reply<u64> {
     let probe: RemoteProbe = invoke_remote(peer, window, "fs_probe", json!({ "path": remote_path }), signal).await?;
-    let mut total = probe.size;
+    // What an application appends meanwhile, as to a log, is left out.
+    let total = probe.size;
     let mut file = tokio::fs::File::create(dest).await.map_err(|e| failure("io", e))?;
     let mut written = 0u64;
     let mut next_offset = 0u64;
@@ -286,14 +286,16 @@ async fn stream_remote_file(
         }
         file.write_all(&chunk).await.map_err(|e| failure("io", e))?;
         written += chunk.len() as u64;
-        total = range.total;
-        on_progress(PhoneDownloadProgress { done: written, total: total.max(written) });
-        if chunk.len() < expected_len as usize || written >= total {
+        on_progress(PhoneDownloadProgress { done: written, total });
+        if chunk.len() != expected_len as usize {
             break;
         }
         schedule(&mut in_flight, &mut next_offset, total);
     }
     drop(in_flight);
+    if written != total {
+        return Err(failure("io", "The file changed while it was being downloaded"));
+    }
     file.flush().await.map_err(|e| failure("io", e))?;
     drop(file);
     if signal.is_cancelled() {
@@ -455,6 +457,8 @@ mod tests {
         active_reads: AtomicUsize,
         max_concurrent_reads: AtomicUsize,
         fail_probe: Option<String>,
+        /// The size the probe reports, when the file changes after it.
+        probed_size: Option<u64>,
     }
 
     impl FakeFs {
@@ -467,6 +471,7 @@ mod tests {
                 active_reads: AtomicUsize::new(0),
                 max_concurrent_reads: AtomicUsize::new(0),
                 fail_probe: None,
+                probed_size: None,
             }
         }
     }
@@ -483,7 +488,8 @@ mod tests {
                     if let Some(err) = &self.fail_probe {
                         return Err((-32000, err.clone()));
                     }
-                    Ok(json!({ "size": self.content.len() as u64, "binary": true, "tooLarge": false }))
+                    let size = self.probed_size.unwrap_or(self.content.len() as u64);
+                    Ok(json!({ "size": size, "binary": true, "tooLarge": false }))
                 }
                 "fs_read_range" => {
                     self.reads.fetch_add(1, Ordering::SeqCst);
@@ -605,6 +611,20 @@ mod tests {
         assert_eq!(fs.reads.load(Ordering::SeqCst), 6);
         assert!(fs.max_concurrent_reads.load(Ordering::SeqCst) > 1);
         assert_eq!(std::fs::read(&dest).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_grows_is_cut_at_its_first_size_and_one_that_shrinks_fails() {
+        let payload = vec![7u8; CHUNK_SIZE as usize + 10];
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("app.log");
+        let signal = CancelSignal::new();
+        for (probed, expected) in [(100, Ok(100)), (CHUNK_SIZE as usize * 3, Err("io"))] {
+            let fs = Arc::new(FakeFs { probed_size: Some(probed as u64), ..FakeFs::new(payload.clone()) });
+            let (client, _server) = connected_peers(fs);
+            let result = stream_remote_file(&client, "phone:1", "/srv/app.log", &dest, &signal, |_| {}).await;
+            assert_eq!(result.map_err(|e| e.kind), expected);
+        }
     }
 
     #[tokio::test]
