@@ -175,6 +175,61 @@ describe("Convert for loop to comprehension", () => {
     );
   });
 
+  it("is not offered when code above the loop reads a loop target later", () => {
+    for (const code of [
+      "x = None\nfor row in rows:\n    print(x)\n    result = []\n    for ¦x in row:\n        result.append(x)\n",
+      "x = 1\nwhile x:\n    result = []\n    for ¦x in items:\n        result.append(x)\n",
+      "def last():\n    return x\nresult = []\nfor ¦x in items:\n    result.append(x)\nlast()\n",
+      "last = lambda: x\nresult = []\nfor ¦x in items:\n    result.append(x)\nlast()\n",
+      "def f():\n    global x\n    result = []\n    for ¦x in items:\n        result.append(x)\n",
+      "def f():\n    x = 0\n    def g():\n        nonlocal x\n        result = []\n        for ¦x in items:\n            result.append(x)\n    g()\n    return 1\n",
+    ])
+      expect(offered(code), code).toBe(false);
+  });
+
+  it("is offered when code above the loop has its own variable of that name", () => {
+    for (const code of [
+      "def f(x):\n    return x\nresult = []\nfor ¦x in items:\n    result.append(x)\n",
+      "for row in rows:\n    for x in row:\n        print(x)\n    result = []\n    for ¦x in row:\n        result.append(x)\n",
+      "for row in rows:\n    print([x for x in row])\n    result = []\n    for ¦x in row:\n        result.append(x)\n",
+      "def g():\n    return x\ndef f():\n    result = []\n    for ¦x in items:\n        result.append(x)\n",
+      "def f():\n    x = 0\n    def g():\n        nonlocal x\n        x += 1\n    g()\nresult = []\nfor ¦x in items:\n    result.append(x)\n",
+      "x = 0\nprint(x)\nresult = []\nfor ¦x in items:\n    result.append(x)\n",
+    ])
+      expect(offered(code), code).toBe(true);
+  });
+
+  it("is not offered when a clause reads a name that a later clause binds", () => {
+    for (const code of [
+      "result = []\nfor ¦x in xs:\n    for y in y:\n        result.append(y)\n",
+      "result = []\nfor ¦x in xs:\n    if y:\n        for y in x:\n            result.append(y)\n",
+    ])
+      expect(offered(code), code).toBe(false);
+    for (const iterable of ["sorted(x, key=len)", "sorted(x, key=lambda key: -key)", "[key for key in x]"])
+      expect(
+        offered(`result = []\nfor ¦x in xs:\n    for key in ${iterable}:\n        result.append(key)\n`),
+        iterable,
+      ).toBe(true);
+    for (const iterable of ["map(lambda: key, x)", "[key for key in key]", "sorted(x, key=key)"])
+      expect(
+        offered(`result = []\nfor ¦x in xs:\n    for key in ${iterable}:\n        result.append(key)\n`),
+        iterable,
+      ).toBe(false);
+    expect(convert("result = []\nfor ¦x in x:\n    for x in x:\n        result.append(x)\n", LIST)).toBe(
+      "result = [x for x in x for x in x]\n",
+    );
+  });
+
+  it("is not offered when the loop's body calls super() or locals()", () => {
+    const method = (iterable: string, item: string) =>
+      `class A(B):\n    def f(self):\n        result = []\n        for ¦x in ${iterable}:\n            result.append(${item})\n`;
+    for (const item of ["super().f(x)", "'%(x)s' % locals()", "vars( )", "len(dir())"])
+      expect(offered(method("items", item)), item).toBe(false);
+    for (const item of ["super(A, self).f(x)", "vars(x)", "self.locals()", "locals"])
+      expect(offered(method("items", item)), item).toBe(true);
+    expect(offered(method("super().f()", "x"))).toBe(true);
+  });
+
   it("checks for loop targets after the end of the loop's last line", () => {
     expect(offered("result = []\nfor ¦x in items:\n    result.append(x)\nx = 1\n")).toBe(false);
     expect(convert("result = []\nfor ¦x in items:\n    result.append(x)\nx_total = 1\n", LIST)).toBe(

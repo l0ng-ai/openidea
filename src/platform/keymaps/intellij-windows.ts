@@ -286,6 +286,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.lineSeparators.crLf": [],
   "file.lineSeparators.lf": [],
   "file.lineSeparators.cr": [],
+  "file.associateFileType": [],
   "editor.nextTab": ["Alt+Right"],
   "editor.prevTab": ["Alt+Left"],
   "editor.splitRight": [],
