@@ -94,11 +94,11 @@ function Harness({
   apply,
   scope = "global",
 }: {
-  page: string;
+  page?: string;
   apply?: () => Promise<boolean>;
   scope?: "global" | "project";
 }) {
-  const id = `plugins.example-helper.settings:${page}`;
+  const id = page ? `plugins.example-helper.settings:${page}` : "plugins.example-helper";
   const form = useSettingsFormFor(id, scope);
   const Component = useSettingsPages.getState().pages.get(id)!.component as ComponentType;
   return (
@@ -116,6 +116,42 @@ it("registers searchable child pages and removes all of them on unload", () => {
   expect(page.keywords).toEqual(expect.arrayContaining(["Provider", "Name", "Token limit", "Test"]));
   dispose();
   expect([...useSettingsPages.getState().pages.keys()].some((k) => k.startsWith("plugins.example-helper"))).toBe(false);
+});
+
+it("runs single-schema field and footer actions on the plugin node in project scope", async () => {
+  dispose();
+  dispose = projectSettings("example.helper", {
+    title: "Helper",
+    properties: [
+      { key: "enabled", title: "Enabled", type: "boolean", default: false },
+      { key: "server", title: "Server", type: "string", default: "", when: { key: "enabled", equals: true } },
+    ],
+    actions: [
+      { title: "Connect", command: "connect", key: "server" },
+      { title: "Reset credentials", command: "reset" },
+    ],
+  });
+  const pages = useSettingsPages.getState().pages;
+  expect([...pages.keys()].filter((id) => id.startsWith("plugins.example-helper"))).toEqual(["plugins.example-helper"]);
+  expect(pages.get("plugins.example-helper")!.keywords).toEqual(
+    expect.arrayContaining(["Connect", "Reset credentials"]),
+  );
+  const apply = vi.fn(async () => true);
+  render(<Harness scope="project" apply={apply} />);
+  expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+  const reset = screen.getByRole("button", { name: "Reset credentials" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+  const field = screen.getByRole("textbox", { name: "Server" }).closest("[data-setting-key]");
+  const connect = screen.getByRole("button", { name: "Connect" });
+  expect(field).toContainElement(connect);
+  expect(field).not.toContainElement(reset);
+  run.mockRejectedValueOnce(new Error("Offline"));
+  fireEvent.click(connect);
+  expect(field).toContainElement(await screen.findByRole("alert"));
+  expect(apply).toHaveBeenCalledBefore(run);
+  expect(run).toHaveBeenCalledWith("example.helper", "connect", null, null, [], "project");
+  fireEvent.click(reset);
+  await waitFor(() => expect(run).toHaveBeenCalledWith("example.helper", "reset", null, null, [], "project"));
 });
 
 it("orders child pages as the manifest lists them, not by title", () => {

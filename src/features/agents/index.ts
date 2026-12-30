@@ -604,7 +604,8 @@ export function activate(): () => void {
         category: "Agents",
         when: "agentInputAvailable",
         // In a task view it wins over the editor's Go to Line; elsewhere it yields wherever that applies.
-        keyWhen: "!popupOpen && (agentSessionFocus || !(textEditorActive && (editorFocus || !toolWindowFocus)))",
+        keyWhen:
+          "!popupOpen && (agentSessionFocus || (!diffEditorFocus && !(textEditorActive && (editorFocus || !toolWindowFocus))))",
         run: () => inputSession()?.focusInput?.(),
       },
       {

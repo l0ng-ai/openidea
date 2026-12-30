@@ -45,23 +45,42 @@
   user-select: none;
   cursor: grab;
 }
-.headerDrag[data-movable] {
-  opacity: 0.45;
+.columnDragging,
+.columnDragging * {
   cursor: grabbing;
+  user-select: none;
 }
-/* The column being dragged over shows where it lands: an accent line on its leading edge. */
-.headerDrop[data-movable],
-.headerDrop[data-movable] * {
-  cursor: grabbing;
+.columnDragging .rowNumber {
+  z-index: 3;
 }
-.headerDrop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background: var(--accent);
+.columnDragging .headerCell,
+.columnDragging .cell {
+  transition: transform var(--dur-fast) var(--ease);
+}
+.columnLeft {
+  transform: translateX(calc(-1 * var(--column-width)));
+}
+.columnRight {
+  transform: translateX(var(--column-width));
+}
+/* Lift the real cells so selection, formatting and virtualization stay in sync. */
+.columnDragging .columnLifted {
+  z-index: 2;
+  transform: translate3d(var(--column-offset, 0px), 0, 0);
+  transition: none;
+  box-shadow:
+    -5px 0 8px -5px var(--border-button),
+    5px 0 8px -5px var(--border-button);
+}
+.headerCell.columnLifted {
+  background: var(--bg-hover);
+  box-shadow: inset 0 -2px var(--accent);
+}
+:where(.cell.columnLifted) {
+  background: var(--bg-editor);
+}
+:where(.rowStripe, .rowCurrent) :where(.cell.columnLifted) {
+  background: var(--bg-current-line);
 }
 
 .sortable:hover {
@@ -498,6 +517,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.leftOutLabel {
+  composes: nodeLabel;
+  color: var(--fg-muted);
+}
+.boldLabel {
+  composes: nodeLabel;
+  font-weight: 600;
 }
 .sourceFolderDrop {
   background: var(--accent-soft);
@@ -1335,6 +1362,11 @@
 .quickDocLinks {
   display: flex;
   justify-content: flex-start;
+}
+
+/* Allow room for all three groups. The popup shrinks and scrolls in smaller windows. */
+.extractorList.extractorList {
+  max-height: calc(16 * var(--h-list-row));
 }
 
 /* Result views: grid + Record / Value / Aggregates panel. */

@@ -338,7 +338,7 @@ export function WindowGroupTabs() {
                 onClick={() => run(executeAction("window.closeTab", tab.label))}
               />
               <IconButton
-                icon="external-link"
+                icon="move-to-window"
                 size="small"
                 className={styles.detach}
                 title={tx`Move ${tab.name} to New Window`}

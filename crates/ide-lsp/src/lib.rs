@@ -3078,6 +3078,16 @@ impl LspManager {
     }
 
     // ---- features ----
+    /// Trigger characters the language servers for `doc` declare for completion, in order and once each.
+    pub async fn completion_triggers(&self, doc: DocId) -> IdeResult<Vec<String>> {
+        let (_snap, targets) = self.popup_targets(doc, "completion", |c| c.has("completionProvider")).await?;
+        let mut triggers = std::collections::BTreeSet::new();
+        for target in targets {
+            triggers.extend(target.caps().completion_triggers());
+        }
+        Ok(triggers.into_iter().collect())
+    }
+
     pub async fn completion(
         &self,
         doc: DocId,

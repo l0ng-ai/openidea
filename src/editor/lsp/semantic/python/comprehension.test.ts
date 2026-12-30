@@ -545,3 +545,108 @@ describe("Convert dictionary comprehension to for loop", () => {
       expect(convertWith(DICT, code), code).toBeNull();
   });
 });
+
+describe("Loop variables of a comprehension converted to a for loop", () => {
+  const COMP = "r = [x for x in ¦xs]";
+  const inFunction = (params: string, ...lines: string[]) =>
+    [`def f(${params}):`, ...lines.map((line) => `    ${line}`), ""].join("\n");
+
+  it("is not offered when the variable is read after the statement", () => {
+    for (const source of [
+      `x = 1\n${COMP}\nprint(x)\n`,
+      inFunction("x, xs", COMP, "return x, r"),
+      inFunction("x, xs", COMP, "x += 1"),
+      inFunction("x, xs", COMP, "return f'{x}'"),
+      inFunction("x, xs", COMP, "del x"),
+      inFunction("x, xs", COMP, "return [y for y in x]"),
+      inFunction("x, xs", COMP, "return [x for x in x]"),
+      inFunction("x, xs", COMP, "for x in x:", "    pass"),
+      inFunction("x, xs", COMP, "return g(x=x)"),
+      inFunction("x, xs", COMP, "def g(y=x):", "    return y"),
+      inFunction("k, d", "r = {k: v for k, v in ¦d}", "return r, k"),
+      inFunction("k, d", "r = {k for a in d for k in ¦a}", "return r, k"),
+    ])
+      expect(offered(source), source).toBe(false);
+  });
+
+  it("is not offered when only some paths give the variable a new value first", () => {
+    for (const lines of [
+      ["if r:", "    x = 1", "print(x)"],
+      ["for x in r:", "    pass", "print(x)"],
+      ["for x in r:", "    pass", "else:", "    print(x)"],
+      ["try:", "    x = g()", "except E:", "    print(x)"],
+      ["x: int", "print(x)"],
+      ["x = x + 1"],
+    ])
+      expect(offered(inFunction("x, xs", COMP, ...lines)), lines.join("\n")).toBe(false);
+  });
+
+  it("is not offered when a function or lambda that may run later reads the variable", () => {
+    expect(offered(`x = 1\ndef g():\n    return x\n${COMP}\n`)).toBe(false);
+    expect(offered(inFunction("x, xs", "g = lambda: x", COMP, "return g()"))).toBe(false);
+    expect(offered(inFunction("x, xs", COMP, "x = 2", "return lambda: x"))).toBe(false);
+  });
+
+  it("is not offered when a surrounding loop reads the variable again", () => {
+    expect(offered(inFunction("x, xs", "for i in xs:", "    print(x)", `    ${COMP}`))).toBe(false);
+    expect(offered(inFunction("x, xs", "while x:", `    ${COMP}`))).toBe(false);
+    expect(offered(inFunction("xs", "for x in xs:", "    while g():", "        print(x)", `        ${COMP}`))).toBe(
+      false,
+    );
+  });
+
+  it("is not offered when the loop would make an outer name local or rebind a global one", () => {
+    expect(offered(inFunction("xs", "print(x)", COMP))).toBe(false);
+    expect(offered(inFunction("", "r = [x for x in ¦x]"))).toBe(false);
+    expect(offered(inFunction("xs", "global x", COMP))).toBe(false);
+  });
+
+  it("is not offered directly in a class body", () => {
+    expect(offered(`class Color(Enum):\n    ${COMP}\n`)).toBe(false);
+    expect(offered(`class A:\n    if xs:\n        ${COMP}\n`)).toBe(false);
+    expect(offered(`class A:\n    def f(self, xs):\n        ${COMP}\n`)).toBe(true);
+  });
+
+  it("is not offered when the target would change from one item to the next", () => {
+    for (const statement of [
+      "d[x] = [x for x in ¦xs]",
+      "d[x].items = [x for x in ¦xs]",
+      "d[next(ids)] = [x for x in ¦xs]",
+      "d[k] = [x for x in ¦d.values()]",
+      "self.d[k] = {x for x in ¦self.d}",
+      "a[:] = [x for x in ¦xs]",
+      "a[1:n] = [x for x in ¦xs]",
+    ])
+      expect(offered(`${statement}\n`), statement).toBe(false);
+    expect(convert("self.d[k] = [x for x in ¦self.xs]\n")).toBe(
+      "self.d[k] = []\nfor x in self.xs:\n    self.d[k].append(x)\n",
+    );
+  });
+
+  it("is offered when every other use of the name has its own value", () => {
+    for (const lines of [
+      ["x = 1", "print(x)", COMP],
+      [COMP, "s = [x for x in r]"],
+      [COMP, "return any(x for x in r)"],
+      [COMP, "return sorted(r, key=lambda x: -x)"],
+      [COMP, "for x in r:", "    print(x)"],
+      [COMP, "x = 1", "if r:", "    print(x)"],
+      [COMP, "import x", "print(x)"],
+      [COMP, "with g() as x:", "    print(x)"],
+      [COMP, "try:", "    g()", "except E as x:", "    print(x)"],
+      [COMP, "match r:", "    case [x]:", "        print(x)"],
+      [COMP, "def g(x):", "    return x"],
+      [COMP, "def g():", "    x = 1", "    return x"],
+      [COMP, "return g(x=1), r.x"],
+      ["r = [(y := x) for x in ¦xs]", "return y"],
+      ["for x in xs:", "    print(x)", `    ${COMP}`],
+    ])
+      expect(offered(inFunction("xs", ...lines)), lines.join("\n")).toBe(true);
+    expect(offered(`def g(x):\n    return x\n${COMP}\n`)).toBe(true);
+    // A default value is evaluated outside the function, here the only thing in the file.
+    expect(offered(`def f(xs, n=x):\n    ${COMP}\n`)).toBe(true);
+    expect(offered(`def f(xs: x) -> x:\n    ${COMP}`)).toBe(true);
+    // Another function's variables are its own.
+    expect(offered(`def g():\n    x = 1\n    return x\ndef f(xs):\n    ${COMP}\n`)).toBe(true);
+  });
+});

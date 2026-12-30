@@ -202,8 +202,8 @@ async function parseFile(
         // oxlint-disable-next-line no-await-in-loop -- include globs expand in order
         const files = await includeFiles(pattern, baseDir, io);
         for (const file of files) {
-          // 1.1 包含文件按 OpenSSH 的顺序原地展开。
-          // oxlint-disable-next-line no-await-in-loop -- later entries override earlier ones
+          // Included files are read in place, in OpenSSH order.
+          // oxlint-disable-next-line no-await-in-loop -- the first value of a setting wins
           await parseFile(file, depth + 1, io, state, seen);
         }
       }

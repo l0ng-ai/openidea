@@ -258,6 +258,28 @@ describe("editable result grid", () => {
     ]);
   });
 
+  it("keeps the original key and field when editing a moved result column", async () => {
+    show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    await act(async () => render(<ResultsView />));
+    const headers = screen.getAllByRole("columnheader");
+    vi.spyOn(screen.getByRole("grid"), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 120));
+    fireEvent.mouseDown(headers[1]!, { button: 0, clientX: 175, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 60, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 60, clientY: 10 });
+    const cell = screen.getAllByRole("gridcell")[0]!;
+    expect(cell.textContent).toBe("Ann");
+    fireEvent.doubleClick(cell);
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value: "Bob" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+    });
+    expect(backend.applyEdits).toHaveBeenCalledWith("pg", "public", "users", [
+      { kind: "update", key: [{ column: "id", value: "1" }], values: [{ column: "name", value: "Bob" }] },
+    ]);
+  });
+
   it("makes a single-table select with its primary key editable and submits in one transaction", async () => {
     const tab = show("SELECT * FROM users WHERE id < 10", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));

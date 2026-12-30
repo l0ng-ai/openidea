@@ -1,0 +1,6 @@
+id = "ejs"
+name = "EJS"
+extensions = ["ejs"]
+block-comment = ["<%#", "%>"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "EJS"

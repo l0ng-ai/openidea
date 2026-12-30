@@ -120,19 +120,21 @@ const HEX6 = /^#[0-9a-f]{6}$/i;
 interface SettingsAction {
   title: string;
   command: string;
+  key?: string;
 }
-interface SettingsPage {
-  id: string;
-  title: string;
+interface SettingsContent {
   properties: SettingSchema[];
   actions?: SettingsAction[];
 }
+interface SettingsPage extends SettingsContent {
+  id: string;
+  title: string;
+}
 export type SettingsGroup = "plugins" | "languages" | "tools";
 
-export interface SettingsDecl {
+export interface SettingsDecl extends SettingsContent {
   title: string;
   group?: SettingsGroup | null;
-  properties: SettingSchema[];
   pages?: SettingsPage[];
   /** Set when options have icons (`settingIcon/…` assets); changes with their SVGs. */
   iconRevision?: string;
@@ -458,11 +460,13 @@ function SettingControl({
   pluginId,
   s,
   iconOf,
+  actions,
   highlighted = false,
 }: {
   pluginId: string;
   s: SettingSchema;
   iconOf: IconOf;
+  actions?: SettingsAction[];
   highlighted?: boolean;
 }) {
   const [invalid, setInvalid] = useState(false);
@@ -600,11 +604,16 @@ function SettingControl({
     ) : (
       <ValueControl s={s} value={draft ?? value} iconOf={iconOf} set={handleChange} />
     );
-  const example = s.example ? (
-    <span className={styles.example} data-style={s.example.style}>
-      {s.example.text}
-    </span>
-  ) : null;
+  const input = s.example ? (
+    <div className={styles.exampleRow}>
+      {control}
+      <span className={styles.example} data-style={s.example.style}>
+        {s.example.text}
+      </span>
+    </div>
+  ) : (
+    control
+  );
   return (
     <div
       className={highlighted ? `${styles.field} ${styles.fieldFocused}` : styles.field}
@@ -615,14 +624,13 @@ function SettingControl({
       }}
     >
       {s.type !== "boolean" && <span>{s.title}</span>}
-      {/* A sample sits in a second column, one row per setting, the way PyCharm previews a severity. */}
-      {example ? (
-        <div className={styles.exampleRow}>
-          {control}
-          {example}
+      {actions ? (
+        <div className={styles.actionRow}>
+          <div className={styles.actionInput}>{input}</div>
+          <ActionButtons pluginId={pluginId} actions={actions} />
         </div>
       ) : (
-        control
+        input
       )}
       {s.description && <div className={styles.description}>{s.description}</div>}
       {invalid && (
@@ -780,9 +788,9 @@ function PageAction({ pluginId, action }: { pluginId: string; action: SettingsAc
     }
   };
   return (
-    <div>
+    <div className={styles.pageAction}>
       <Button disabled={running} onClick={() => void run()}>
-        <>{action.title}</>
+        <span>{action.title}</span>
       </Button>
       {error && (
         <p role="alert" className={styles.error}>
@@ -793,7 +801,17 @@ function PageAction({ pluginId, action }: { pluginId: string; action: SettingsAc
   );
 }
 
-function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | "actions">) {
+function ActionButtons({ pluginId, actions }: { pluginId: string; actions: SettingsAction[] }) {
+  return actions.map((action, index) => <PageAction key={index} pluginId={pluginId} action={action} />);
+}
+
+function settingsPage(pluginId: string, page: SettingsContent) {
+  const byKey = new Map<string | undefined, SettingsAction[]>();
+  for (const action of page.actions ?? []) {
+    if (!byKey.has(action.key)) byKey.set(action.key, []);
+    byKey.get(action.key)!.push(action);
+  }
+  const footer = byKey.get(undefined);
   const conditional = page.properties.some((s) => s.when);
   return function PluginSettingsPage() {
     const pageRef = useRef<HTMLDivElement>(null);
@@ -846,22 +864,21 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
                 pluginId={pluginId}
                 s={s}
                 iconOf={icons ? (i) => icons.get(`${s.key}/${i}`) : NO_ICONS}
+                actions={byKey.get(s.key)}
                 highlighted={highlightedKey === s.key}
               />
             ))}
           </section>
         ))}
-        {!!page.actions?.length && (
-          <>
-            <p className={styles.description}>
-              <T>Running an action applies pending settings first.</T>
-            </p>
-            <div className={styles.buttons}>
-              {page.actions.map((a, index) => (
-                <PageAction key={index} pluginId={pluginId} action={a} />
-              ))}
-            </div>
-          </>
+        {page.actions?.some((action) => !shown || action.key === undefined || shown.has(action.key)) && (
+          <p className={styles.description}>
+            <T>Running an action applies pending settings first.</T>
+          </p>
+        )}
+        {footer && (
+          <div className={styles.buttons}>
+            <ActionButtons pluginId={pluginId} actions={footer} />
+          </div>
         )}
         <PluginSecrets pluginId={pluginId} />
       </div>
@@ -869,7 +886,7 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
   };
 }
 
-function keywords(page: Pick<SettingsPage, "properties" | "actions">): string[] {
+function keywords(page: SettingsContent): string[] {
   const fieldWords = (s: SettingSchema): string[] => [
     s.key,
     s.title,

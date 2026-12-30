@@ -75,8 +75,10 @@ import {
   equivalentStagingHunk,
   gotoChange,
   hasLinkedHistory,
+  hunkAtCaret,
   hunksInSelection,
   rollbackSelectedLines,
+  showChangeAtCaret,
   updateStagedLines,
   type GutterChangeTarget,
 } from "./gutter";
@@ -523,7 +525,8 @@ export function registerVcsActions(): () => void {
       title: "VCS Operations…",
       category: "Git",
       icon: "branch",
-      when: "projectOpen",
+      // Keys pressed in a text field, dialog or popup belong to it: Ctrl+V pastes there (#15220).
+      when: "projectOpen && !suspendEditorKeys",
       keywords: ["git", "quick list"],
       run: showOperations,
     },
@@ -1159,6 +1162,23 @@ export function registerVcsActions(): () => void {
       },
     },
     {
+      // The popup a click on the change marker opens, from the keyboard.
+      id: "vcs.showCurrentChange",
+      title: "Change Under Caret",
+      category: "Git",
+      // Linked files have changes outside a repository too; a focused diff is not the active editor.
+      when: "(vcsAvailable || (projectOpen && !gitDisabled)) && !diffEditorFocus && !embeddedEditorFocus",
+      keywords: ["show change", "gutter", "popup"],
+      enabled: () => {
+        const ed = activeEditor();
+        return !!ed && !!hunkAtCaret(ed.view);
+      },
+      run: () => {
+        const ed = activeEditor();
+        if (ed) showChangeAtCaret(ed.view, ed.ctx.path);
+      },
+    },
+    {
       id: "vcs.stageGutterChange",
       title: "Stage Change",
       category: "Git",
@@ -1237,7 +1257,6 @@ export function registerVcsActions(): () => void {
       id: "vcs.localHistory",
       title: "Show Local History",
       category: "Git",
-      icon: "clock",
       when: "projectOpen",
       run: ({ arg }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();

@@ -92,7 +92,7 @@ function dataSourceItems(): MenuItem[] {
       ],
     },
     { label: "Data Source from File…", icon: "folder", run: () => void sourceFromFile() },
-    { label: "Data Source from URL…", icon: "external-link", run: () => openDialog({ kind: "sourceUrl" }) },
+    { label: "Data Source from URL…", icon: "web", run: () => openDialog({ kind: "sourceUrl" }) },
     { label: "Import from Clipboard", icon: "paste", run: () => void sourceFromClipboard() },
   ];
 }
@@ -332,6 +332,8 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const t = tableOf(n);
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
+  // Nothing in the database stands behind these rows.
+  if (n.kind === "namespaces" || n.kind === "prefixGroup") return [refresh];
   const quickDoc = act("db.quickDoc", n);
   const rename = act("db.rename", n, {
     disabled: !(n.kind === "source" || (o && canRename(driver, o, sourceById(id)?.user))),

@@ -5,8 +5,10 @@
 
 mod android;
 pub(crate) mod fingerprint;
+pub use fingerprint::invalidate_linked_inputs;
 mod launch_resources;
 mod linked;
+mod linked_launch;
 mod modules;
 mod parse;
 mod single;

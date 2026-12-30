@@ -29,7 +29,7 @@ import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { getContext, type ContextKeys } from "@/platform/context";
-import { activeEditor, focusedCellEditor, focusedDiffPane } from "@/editor/api";
+import { activeEditor, focusedCellEditor, focusedDiffPane, revealDiffPosition } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import {
   resetSurfaceFontZoom,
@@ -198,7 +198,7 @@ import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
 import { showContextMenu } from "@/ui";
-import { openNavBarPopup } from "./view/NavBarPopup";
+import { openNavBarPopup } from "./view/navBarState";
 import {
   cachedStructureQueries,
   completeStatementStructural,
@@ -2046,8 +2046,13 @@ export function registerEditorActions(): () => void {
       id: "navigate.gotoLine",
       title: "Go to Line:Column…",
       category: "Navigate",
-      when: EDITOR_WHEN,
-      run: () => useGotoLine.setState({ open: true }),
+      when: `${EDITOR_WHEN} || diffEditorFocus`,
+      enabled: ({ ctx }) => !ctx.diffEditorFocus || !!focusedDiffPane(false)?.state.facet(revealDiffPosition),
+      run: ({ ctx }) => {
+        // Capture the pane before the dialog takes focus.
+        const pane = ctx.diffEditorFocus ? focusedDiffPane(false) : undefined;
+        if (pane !== null) useGotoLine.setState({ open: true, pane });
+      },
     },
     {
       id: "navigate.back",
@@ -2498,7 +2503,6 @@ export function registerEditorActions(): () => void {
       id: "editor.copyPathReference",
       title: "Copy Path/Reference…",
       category: "Edit",
-      icon: "copy",
       when: "textEditorActive",
       keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: ({ arg }) => withView((view, slot) => copyPathReferencePopup(view, slot, arg))(),
@@ -2535,6 +2539,7 @@ export function registerEditorActions(): () => void {
     {
       id: "file.save",
       title: "Save All",
+      icon: "save",
       category: "File",
       keywords: ["save"],
       // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.

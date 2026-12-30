@@ -474,7 +474,7 @@ export async function revertSelectedChanges(changes: readonly LogChange[], commi
         paths,
       );
       if (!patch.trim()) throw new Error(tx("Nothing to revert"));
-      return call(commands.vcsApplyPatch(changes[0]!.repo ?? currentRepoRoot(), patch, null));
+      return call(commands.vcsApplyPatch(changes[0]!.repo ?? currentRepoRoot(), patch, null, false));
     },
     { refresh: false },
   );
@@ -510,7 +510,7 @@ export async function applySelectedChanges(changes: readonly LogChange[]) {
       );
       const patch = patches.join("");
       if (!patch.trim()) throw new Error(tx("Nothing to apply"));
-      return call(commands.vcsApplyPatch(repo, patch, null));
+      return call(commands.vcsApplyPatch(repo, patch, null, false));
     },
     { refresh: false },
   );

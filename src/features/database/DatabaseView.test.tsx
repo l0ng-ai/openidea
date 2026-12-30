@@ -7,7 +7,18 @@ import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { detailsKey, disconnect, revealInTree, schemasKey, tablesKey, useDatabase } from "./store";
+import { useProject } from "@/platform/project";
+import {
+  detailsKey,
+  disconnect,
+  loadTables,
+  refresh,
+  revealInTree,
+  schemasKey,
+  selectInTree,
+  tablesKey,
+  useDatabase,
+} from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
@@ -30,8 +41,28 @@ vi.mock("@tanstack/react-virtual", () => ({
 
 let dispose: () => void;
 
+const VIEW_OPTIONS_KEY = "openidea.database.viewOptions";
+const DEFAULT_VIEW_OPTIONS = {
+  hiddenKinds: [],
+  groupNamespaces: false,
+  groupSchemaObjects: true,
+  groupObjectElements: true,
+  groupByPrefix: false,
+  separateProceduresAndFunctions: false,
+  naturalOrder: true,
+  sortSources: true,
+  showAllNamespaces: false,
+  showEmptyGroups: false,
+  showSingleLevels: true,
+  showTableComments: true,
+  showTableSizes: false,
+  commentsInsteadOfDetails: false,
+  showRefreshTime: false,
+  boldSources: false,
+};
+
 beforeEach(() => {
-  localStorage.removeItem("openidea.database.viewOptions");
+  localStorage.removeItem(VIEW_OPTIONS_KEY);
   setContext("projectOpen", true);
   dispose = registerDatabaseTreeActions();
   useDatabase.setState({
@@ -53,9 +84,10 @@ beforeEach(() => {
         sequences: [],
       },
     },
-    separateProceduresAndFunctions: false,
-    showTableComments: true,
-    showTableSizes: false,
+    ...DEFAULT_VIEW_OPTIONS,
+    selectedNode: null,
+    selectedNodes: [],
+    treeReveal: null,
     tableSizes: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
@@ -194,7 +226,7 @@ describe("routine grouping", () => {
     expect(tree.queryByText("procedures")).toBeNull();
     expect(tree.queryByText("functions")).toBeNull();
     fireEvent.mouseDown(tree.getAllByText("calculate")[1]!, { button: 0 });
-    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/routines/calculate(text)");
+    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/routines/calculate(text) function");
   });
 
   it("toggles through the action, persists the option, and restores the old expansion", async () => {
@@ -202,10 +234,9 @@ describe("routine grouping", () => {
     render(<DatabaseView />);
     const tree = within(screen.getByRole("tree", { name: "Data sources" }));
     await act(() => executeAction("db.separateProceduresAndFunctions"));
-    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual({
+      ...DEFAULT_VIEW_OPTIONS,
       separateProceduresAndFunctions: true,
-      showTableComments: true,
-      showTableSizes: false,
     });
     expect(tree.queryByText("routines")).toBeNull();
     const procedures = tree.getByText("procedures").closest('[role="treeitem"]')!;
@@ -215,15 +246,37 @@ describe("routine grouping", () => {
     fireEvent.mouseDown(functions.querySelector("[data-tree-toggle]")!, { button: 0 });
     expect(tree.getAllByText("calculate")).toHaveLength(2);
     fireEvent.mouseDown(tree.getAllByText("calculate")[1]!, { button: 0 });
-    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/functions/calculate(text)");
+    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/functions/calculate(text) function");
     await act(() => executeAction("db.separateProceduresAndFunctions"));
     expect(tree.getByText("routines").closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "true");
     expect(tree.getAllByText("calculate")).toHaveLength(2);
     expect(tree.getByText("refresh_data")).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
-      separateProceduresAndFunctions: false,
-      showTableComments: true,
-      showTableSizes: false,
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual(DEFAULT_VIEW_OPTIONS);
+  });
+
+  it("drops the function, not the procedure of the same name", async () => {
+    const routine = { name: "refresh", arguments: "", returns: null };
+    useDatabase.setState({
+      dialog: null,
+      sources: [{ id: "pg", name: "Shop", driver: "mysql" }],
+      objects: {
+        [tablesKey("pg", "public")]: {
+          routines: [
+            { ...routine, kind: "function" },
+            { ...routine, kind: "procedure" },
+          ],
+          packages: [],
+          sequences: [],
+        },
+      },
+    });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getAllByText("refresh")[0]!, { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "function", schema: "public", name: "refresh", arguments: "" }],
     });
   });
 
@@ -294,10 +347,9 @@ describe("table comments", () => {
     await act(() => executeAction("db.showTableComments"));
     expect(tree.queryByText("Customer orders")).toBeNull();
     expect(tree.getByText("orders").closest('[role="treeitem"]')).not.toHaveAttribute("title");
-    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
-      separateProceduresAndFunctions: false,
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual({
+      ...DEFAULT_VIEW_OPTIONS,
       showTableComments: false,
-      showTableSizes: false,
     });
   });
 });
@@ -474,7 +526,7 @@ describe("table sizes", () => {
       expect(row).toHaveTextContent("5 KiB · Customer orders");
       const dataLabel = driver === "postgres" ? "Data (including TOAST)" : "Data";
       expect(row).toHaveAttribute("title", `Customer orders\n${dataLabel} 4 KiB · Indexes 1 KiB`);
-      expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!).showTableSizes).toBe(true);
+      expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!).showTableSizes).toBe(true);
 
       await act(() => executeAction("db.showTableSizes"));
       expect(row).not.toHaveTextContent("5 KiB");
@@ -798,6 +850,7 @@ describe("data source colour", () => {
 describe("multi-selection", () => {
   it("keeps every selected node in tree order, not only the lead, for Show Diagram", () => {
     useDatabase.setState({
+      naturalOrder: false,
       tables: {
         [tablesKey("pg", "public")]: {
           status: "ok",
@@ -873,6 +926,882 @@ describe("foreign tables", () => {
     await waitFor(() => expect(selected()).toBe("pg/public/tables/orders/partitions/orders_2024"));
     await act(() => revealInTree("pg", "public", "customers", "foreignTable"));
     await waitFor(() => expect(selected()).toBe("pg/public/foreignTables/customers"));
+  });
+});
+
+describe("view options", () => {
+  /** The rows under the data source, indented by level: the label with its count or detail. */
+  const rows = () =>
+    within(screen.getByRole("tree", { name: "Data sources" }))
+      .getAllByRole("treeitem")
+      .flatMap((row) => {
+        const level = Number(row.getAttribute("aria-level"));
+        return level > 1 ? [`${"  ".repeat(level - 2)}${row.textContent}`] : [];
+      });
+  const table = (name: string) => ({ name, kind: "table" as const });
+  const tables = (...names: string[]) => ({
+    [tablesKey("pg", "public")]: { status: "ok" as const, value: names.map(table) },
+  });
+  const row = (text: string) => screen.getByText(text).closest('[role="treeitem"]')!;
+  const nextFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+
+  beforeEach(() => {
+    provideToolWindowService({ show: vi.fn() } as never);
+    useDatabase.setState({
+      dialog: null,
+      viewMenuOpen: false,
+      connected: new Set(["pg"]),
+      tables: tables("account_roles", "account_users", "customers"),
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sorts the objects of a schema by name and keeps the database's order without natural order", async () => {
+    const orders = "pg/public/tables/orders";
+    const column = { name: "total", dataType: "int8", nullable: false, default: null, primaryKey: false };
+    useDatabase.setState({
+      // In the order PostgreSQL returns them: upper case first, `orders_10` before `orders_2`.
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            ...["Returns", "customers", "orders"].map(table),
+            ...["orders_10", "orders_2"].map((name) => ({ ...table(name), parent: "public.orders" })),
+          ],
+        },
+      },
+      objects: {
+        [tablesKey("pg", "public")]: {
+          routines: [
+            { name: "order_total", kind: "function", arguments: "", returns: null },
+            { name: "close_order", kind: "procedure", arguments: "", returns: null },
+          ],
+          packages: [],
+          sequences: [],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: { columns: [column, { ...column, name: "id" }], indexes: [], foreignKeys: [], triggers: [] },
+        },
+      },
+      treeExpanded: new Set([
+        ...useDatabase.getState().treeExpanded,
+        "pg/public/routines",
+        orders,
+        `${orders}/columns`,
+        `${orders}/partitions`,
+      ]),
+    });
+    render(<DatabaseView />);
+    const columns = ["      columns2", "        totalint8", "        idint8", "      partitions2"];
+    expect(rows()).toEqual([
+      "public",
+      "  tables3",
+      "    customers",
+      "    orders",
+      ...columns,
+      "        orders_2",
+      "        orders_10",
+      "    Returns",
+      "  routines2",
+      "    close_order()",
+      "    order_total()",
+    ]);
+    await act(() => executeAction("db.naturalOrder"));
+    expect(rows()).toEqual([
+      "public",
+      "  tables3",
+      "    Returns",
+      "    customers",
+      "    orders",
+      ...columns,
+      "        orders_10",
+      "        orders_2",
+      "  routines2",
+      "    order_total()",
+      "    close_order()",
+    ]);
+  });
+
+  it("loads a value stored before the newer options with their defaults", async () => {
+    localStorage.setItem(
+      VIEW_OPTIONS_KEY,
+      '{"separateProceduresAndFunctions":true,"showTableComments":false,"showTableSizes":true}',
+    );
+    vi.resetModules();
+    const { useDatabase: restarted } = await import("./store");
+    expect(restarted.getState()).toMatchObject({
+      ...DEFAULT_VIEW_OPTIONS,
+      separateProceduresAndFunctions: true,
+      showTableComments: false,
+      showTableSizes: true,
+    });
+  });
+
+  it("opens the options from the toolbar and toggles the picked one", async () => {
+    render(<DatabaseView />);
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    const items = within(screen.getByRole("menu", { name: "View Options" })).getAllByRole("menuitemcheckbox");
+    expect(items.map((item) => [item.textContent, item.getAttribute("aria-checked")])).toEqual([
+      ["Databases and Schemas", "false"],
+      ["Schema Objects", "true"],
+      ["Object Elements", "true"],
+      ["Schema Objects by Prefix", "false"],
+      ["Separate Procedures and Functions", "false"],
+      ["Use Natural Order When Sorting", "true"],
+      ["Sort Folders and Data Sources", "true"],
+      ["All Namespaces", "false"],
+      ["Empty Groups", "false"],
+      ["Single-Object Levels", "true"],
+      ["Table Comments", "true"],
+      ["Table Sizes", "false"],
+      ["Comments Instead of Details", "false"],
+      ["Schema Refresh Time", "false"],
+      ["Bold Folders and Data Sources", "false"],
+    ]);
+    await act(async () => fireEvent.click(items[3]!));
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toEqual({
+      ...DEFAULT_VIEW_OPTIONS,
+      groupByPrefix: true,
+    });
+  });
+
+  it("keeps the selected procedure as the drop target when an option moves it to another folder", async () => {
+    useDatabase.setState({ treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]) });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("refresh_data"), { button: 0 });
+    await act(() => executeAction("db.separateProceduresAndFunctions"));
+    expect(rows()).toContain("  procedures1");
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "procedure", schema: "public", name: "refresh_data", arguments: "" }],
+    });
+  });
+
+  it("shows the rest of a name in its prefix group, and uses the full one everywhere else", async () => {
+    render(<DatabaseView />);
+    await act(() => executeAction("db.groupByPrefix"));
+    expect(rows().slice(1, 4)).toEqual(["  tables3", "    account_2", "    customers"]);
+    fireEvent.doubleClick(screen.getByText("account_"));
+    expect(rows().slice(2, 6)).toEqual(["    account_2", "      roles", "      users", "    customers"]);
+    expect(row("users")).toHaveAccessibleDescription("account_users");
+    fireEvent.mouseDown(screen.getByText("users"), { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "table", schema: "public", name: "account_users" }],
+    });
+  });
+
+  it("reads the tables again on Refresh of a prefix group", async () => {
+    vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+    const read = vi.spyOn(commands, "dbTables").mockResolvedValue({
+      status: "ok",
+      data: ["account_logins", "account_roles", "account_users"].map(table),
+    });
+    useDatabase.setState({ groupByPrefix: true });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_"), { button: 0 });
+    await act(() => executeAction("db.refresh"));
+    expect(read).toHaveBeenCalledWith("pg", "public");
+    expect(rows()[2]).toBe("    account_3");
+  });
+
+  it("does not drop a selected table that a new table put in a closed group", async () => {
+    useDatabase.setState({ groupByPrefix: true, tables: tables("account_users", "customers") });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0 });
+    act(() => useDatabase.setState({ tables: tables("account_roles", "account_users") }));
+    expect(rows()[2]).toBe("    account_2");
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toBeNull();
+    fireEvent.doubleClick(screen.getByText("account_"));
+    fireEvent.mouseDown(screen.getByText("users"), { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toMatchObject({ kind: "drop", objects: [{ name: "account_users" }] });
+  });
+
+  it("offers to drop the clicked table when another selected one is gone", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("customers"), { button: 0 });
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0, metaKey: true });
+    const customers = useDatabase.getState().selectedNodes.find((n) => n.key.endsWith("/customers"))!;
+    act(() => useDatabase.setState({ tables: tables("customers") }));
+    await act(() => executeAction("db.drop", [customers]));
+    expect(useDatabase.getState().dialog).toMatchObject({ kind: "drop", objects: [{ name: "customers" }] });
+  });
+
+  it("keeps the selected table when an option is switched while the tables are read", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0 });
+    const loaded = useDatabase.getState().tables;
+    const loading = Object.fromEntries(Object.keys(loaded).map((key) => [key, { status: "loading" as const }]));
+    act(() => useDatabase.setState({ tables: loading }));
+    await act(() => executeAction("db.groupByPrefix"));
+    await act(async () => useDatabase.setState({ tables: loaded }));
+    expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/account_users");
+    expect(row("users")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens the group of a table that is revealed", async () => {
+    useDatabase.setState({ groupByPrefix: true });
+    render(<DatabaseView />);
+    act(() => selectInTree(["pg", "pg/public", "pg/public/tables"], "pg/public/tables/account_users"));
+    await nextFrame();
+    expect(row("users")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps the selected tables, and selects the folder of a group that is gone, when an option is switched", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("account_users"), { button: 0 });
+    fireEvent.mouseDown(screen.getByText("customers"), { button: 0, metaKey: true });
+    const selected = () => useDatabase.getState().selectedNodes.map((node) => node.key);
+    await act(() => executeAction("db.groupByPrefix"));
+    expect(rows().slice(2, 6)).toEqual(["    account_2", "      roles", "      users", "    customers"]);
+    expect(selected()).toEqual(["pg/public/tables/account_users", "pg/public/tables/customers"]);
+
+    fireEvent.mouseDown(screen.getByText("account_"), { button: 0 });
+    await act(() => executeAction("db.groupByPrefix"));
+    expect(selected()).toEqual(["pg/public/tables"]);
+  });
+
+  it("hides the kinds unchecked in the menu, which stays open, and never drops a hidden table", async () => {
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("customers"), { button: 0 });
+    const eye = screen.getByRole("button", { name: "View Options" });
+    fireEvent.click(eye);
+    fireEvent.click(screen.getByText("Filter"));
+    await act(async () => fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Tables" })));
+    expect(screen.getByRole("menuitemcheckbox", { name: "Tables" })).toHaveAttribute("aria-checked", "false");
+    expect(rows()).toEqual(["public", "  routines3"]);
+    expect(eye).toHaveAttribute("aria-pressed", "true");
+    expect(JSON.parse(localStorage.getItem(VIEW_OPTIONS_KEY)!)).toMatchObject({ hiddenKinds: ["tables"] });
+    expect(useDatabase.getState().selectedNodes).toMatchObject([{ kind: "schema", schema: "public" }]);
+
+    await act(async () => fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Routines" })));
+    expect(rows()).toEqual(["public", "  Hidden by the filter"]);
+    await act(async () => fireEvent.click(screen.getByText("Show All")));
+    expect(rows()).toContain("    customers");
+    expect(eye).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("ignores stored kinds it does not know", async () => {
+    localStorage.setItem(VIEW_OPTIONS_KEY, '{"hiddenKinds":["views","triggers",1]}');
+    vi.resetModules();
+    const { useDatabase: restarted } = await import("./store");
+    expect(restarted.getState().hiddenKinds).toEqual(["views"]);
+  });
+
+  it("lists sources in their stored order when they are not sorted", async () => {
+    useDatabase.setState({
+      sources: ["Shop", "Archive"].map((name) => ({ id: name, name, driver: "sqlite" as const })),
+      folders: [
+        { id: "b", name: "Beta", order: 1, sources: [] },
+        { id: "a", name: "Alpha", order: 0, sources: [] },
+      ],
+    });
+    render(<DatabaseView />);
+    const names = () => screen.getAllByRole("treeitem").map((item) => item.textContent);
+    expect(names()).toEqual(["Alpha0", "Beta0", "Archive", "Shop", "Query Workspace"]);
+    await act(() => executeAction("db.sortSources"));
+    expect(names()).toEqual(["Beta0", "Alpha0", "Shop", "Archive", "Query Workspace"]);
+  });
+
+  it("lists the schemas that the selection leaves out with All Namespaces, and loads one like any other", async () => {
+    useDatabase.setState({
+      sources: [
+        {
+          id: "pg",
+          name: "PostgreSQL",
+          driver: "postgres",
+          options: { singleDatabase: true },
+          introspection: { allSchemas: false, schemas: ["public"] },
+        },
+      ],
+      schemas: { pg: { status: "ok", value: ["audit", "public"] } },
+      groupNamespaces: true,
+      treeExpanded: new Set(["pg", "pg/:schemas"]),
+    });
+    vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+    vi.spyOn(commands, "dbTables").mockResolvedValue({ status: "ok", data: [table("changes")] });
+    render(<DatabaseView />);
+    expect(rows()).toEqual(["schemas1", "  public"]);
+    await act(() => executeAction("db.showAllNamespaces"));
+    expect(rows()).toEqual(["schemas2", "  audit", "  public"]);
+    fireEvent.doubleClick(screen.getByText("audit"));
+    await waitFor(() => expect(rows()).toEqual(["schemas2", "  audit", "    tables1", "  public"]));
+  });
+
+  it("selects the source, not a database, when the selected databases folder is gone", async () => {
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Shop", driver: "postgres" }],
+      databases: { pg: { status: "ok", value: { names: ["reporting", "shop"], current: "shop" } } },
+      groupNamespaces: true,
+    });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("databases"), { button: 0 });
+    await act(() => executeAction("db.groupNamespaces"));
+    expect(rows()).toEqual(["reporting", "shop1 of 1"]);
+    expect(useDatabase.getState().selectedNodes).toMatchObject([{ kind: "source", key: "pg" }]);
+  });
+
+  it("selects the source, not the current database, when a selected DuckDB database is left out again", async () => {
+    useDatabase.setState({
+      sources: [
+        {
+          id: "duck",
+          name: "DuckDB",
+          driver: "jdbc",
+          vendor: "duckdb",
+          introspection: { allDatabases: false, databases: ["memory"] },
+        },
+      ],
+      databases: { duck: { status: "ok", value: { names: ["analytics", "memory"], current: "memory" } } },
+      showAllNamespaces: true,
+      treeExpanded: new Set(["duck"]),
+    });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(screen.getByText("analytics"), { button: 0 });
+    await act(() => executeAction("db.showAllNamespaces"));
+    expect(useDatabase.getState().selectedNodes).toMatchObject([{ kind: "source", key: "duck" }]);
+  });
+
+  describe("the folders and groups of a schema", () => {
+    const orders = "pg/public/tables/orders";
+    const column = (name: string, primaryKey = false) => ({
+      name,
+      dataType: "int8",
+      nullable: false,
+      default: null,
+      primaryKey,
+    });
+
+    beforeEach(() => {
+      useDatabase.setState({
+        // In the order PostgreSQL returns them: upper case first, `orders_10` before `orders_2`.
+        tables: {
+          [tablesKey("pg", "public")]: {
+            status: "ok",
+            value: [
+              { name: "Returns", kind: "table" },
+              { name: "customers", kind: "table" },
+              { name: "open_orders", kind: "view" },
+              { name: "orders", kind: "table" },
+              { name: "orders_10", kind: "table", parent: "public.orders" },
+              { name: "orders_2", kind: "table", parent: "public.orders" },
+            ],
+          },
+        },
+        objects: {
+          [tablesKey("pg", "public")]: {
+            routines: [
+              { name: "order_total", kind: "function", arguments: "", returns: null },
+              { name: "close_order", kind: "procedure", arguments: "", returns: null },
+            ],
+            packages: [],
+            sequences: [{ name: "orders_id_seq", dataType: "bigint" }],
+          },
+        },
+        details: {
+          [detailsKey("pg", "public", "orders")]: {
+            status: "ok",
+            value: {
+              columns: [column("id", true), column("customer_id")],
+              indexes: [{ name: "orders_pkey", unique: true, columns: ["id"] }],
+              foreignKeys: [],
+              triggers: [],
+            },
+          },
+        },
+        treeExpanded: new Set([
+          "pg",
+          "pg/public",
+          "pg/public/tables",
+          "pg/public/routines",
+          orders,
+          `${orders}/columns`,
+          `${orders}/partitions`,
+        ]),
+      });
+    });
+
+    const grouped = [
+      "    orders",
+      "      columns2",
+      "        idint8",
+      "        customer_idint8",
+      "      partitions2",
+      "        orders_2",
+      "        orders_10",
+      "      keys1",
+      "      indexes1",
+    ];
+    const others = ["  views1", "  routines2", "    close_order()", "    order_total()", "  sequences1"];
+
+    it.each([
+      ["the defaults", [], ["public", "  tables3", "    customers", ...grouped, "    Returns", ...others]],
+      [
+        "Schema Objects off",
+        ["db.groupSchemaObjects"],
+        [
+          "public",
+          "  customers",
+          ...grouped.map((row) => row.slice(2)),
+          "  Returns",
+          "  open_orders",
+          "  close_order()",
+          "  order_total()",
+          "  orders_id_seqbigint",
+        ],
+      ],
+      [
+        "Object Elements off",
+        ["db.groupObjectElements"],
+        [
+          "public",
+          "  tables3",
+          "    customers",
+          "    orders",
+          "      idint8",
+          "      customer_idint8",
+          "      orders_2",
+          "      orders_10",
+          "    Returns",
+          ...others,
+        ],
+      ],
+      [
+        "Empty Groups on",
+        ["db.showEmptyGroups"],
+        [
+          "public",
+          "  tables3",
+          "    customers",
+          ...grouped.slice(0, -1),
+          "      foreign keys",
+          "      indexes1",
+          "      checks",
+          "      triggers",
+          "    Returns",
+          "  foreign tables",
+          "  views1",
+          "  materialized views",
+          ...others.slice(1),
+        ],
+      ],
+      [
+        "Empty Groups on with both groupings off",
+        ["db.showEmptyGroups", "db.groupSchemaObjects", "db.groupObjectElements"],
+        [
+          "public",
+          "  customers",
+          "  orders",
+          "    idint8",
+          "    customer_idint8",
+          "    orders_2",
+          "    orders_10",
+          "  Returns",
+          "  open_orders",
+          "  close_order()",
+          "  order_total()",
+          "  orders_id_seqbigint",
+        ],
+      ],
+      [
+        "Databases and Schemas on",
+        ["db.groupNamespaces"],
+        [
+          "schemas1",
+          "  public",
+          ...["  tables3", "    customers", ...grouped, "    Returns", ...others].map((row) => `  ${row}`),
+        ],
+      ],
+      [
+        "Single-Object Levels off, which leaves a folder with one schema out too",
+        ["db.showSingleLevels", "db.groupNamespaces"],
+        ["  tables3", "    customers", ...grouped, "    Returns", ...others].map((row) => row.slice(2)),
+      ],
+    ] as [string, string[], string[]][])("lists the rows for %s", async (_name, actions, expected) => {
+      render(<DatabaseView />);
+      await act(async () => {
+        for (const action of actions) void executeAction(action);
+      });
+      expect(rows()).toEqual(expected);
+    });
+
+    it("shows only the empty folders and groups the driver can have", () => {
+      useDatabase.setState({
+        showEmptyGroups: true,
+        sources: [{ id: "lite", name: "SQLite", driver: "sqlite" }],
+        schemas: { lite: { status: "ok", value: ["main"] } },
+        tables: { [tablesKey("lite", "main")]: { status: "ok", value: [{ name: "open_orders", kind: "view" }] } },
+        details: {
+          [detailsKey("lite", "main", "open_orders")]: {
+            status: "ok",
+            value: { columns: [column("id")], indexes: [], foreignKeys: [], triggers: [] },
+          },
+        },
+        treeExpanded: new Set(["lite", "lite/main", "lite/main/views", "lite/main/views/open_orders"]),
+      });
+      render(<DatabaseView />);
+      expect(rows()).toEqual(["main", "  tables", "  views1", "    open_orders", "      columns1", "      triggers"]);
+      expect(screen.getByText("tables").closest('[role="treeitem"]')).not.toHaveAttribute("aria-expanded");
+    });
+
+    it("shows an empty partitions group on a partitioned table only", () => {
+      const details = { columns: [column("id")], indexes: [], foreignKeys: [], triggers: [] };
+      useDatabase.setState({
+        showEmptyGroups: true,
+        tables: {
+          [tablesKey("pg", "public")]: {
+            status: "ok",
+            value: [
+              { name: "customers", kind: "table" },
+              { name: "orders", kind: "table" },
+            ],
+          },
+        },
+        details: {
+          [detailsKey("pg", "public", "customers")]: { status: "ok", value: details },
+          [detailsKey("pg", "public", "orders")]: {
+            status: "ok",
+            value: { ...details, partitioning: "RANGE (created_at)" },
+          },
+        },
+        treeExpanded: new Set(["pg", "pg/public", "pg/public/tables", "pg/public/tables/customers", orders]),
+      });
+      render(<DatabaseView />);
+      const empty = ["      keys", "      foreign keys", "      indexes", "      checks", "      triggers"];
+      expect(rows().slice(0, 16)).toEqual([
+        "public",
+        "  tables2",
+        "    customers",
+        "      columns1",
+        ...empty,
+        "    orders",
+        "      columns1",
+        "      partitions",
+        ...empty.slice(0, 4),
+      ]);
+    });
+
+    it("shows no empty materialized views folder for DuckDB, which has none", () => {
+      const database = databaseKey("duck", "shop", true);
+      const schema = schemaNodeKey("duck", "main", "shop");
+      useDatabase.setState({
+        showEmptyGroups: true,
+        sources: [{ id: "duck", name: "DuckDB", driver: "jdbc", vendor: "duckdb" }],
+        databases: { duck: { status: "ok", value: { names: ["shop"], current: "shop" } } },
+        schemas: { [schemasKey("duck", "shop")]: { status: "ok", value: ["main"] } },
+        tables: { [tablesKey("duck", "main", "shop")]: { status: "ok", value: [{ name: "orders", kind: "table" }] } },
+        treeExpanded: new Set(["duck", database, schema]),
+      });
+      render(<DatabaseView />);
+      expect(rows()).toEqual(["shop1 of 1", "  main", "    tables1", "    views"]);
+    });
+
+    it("reveals a column with both groupings off, and the table of an element that is not listed", async () => {
+      useDatabase.setState({ groupSchemaObjects: false, groupObjectElements: false, treeExpanded: new Set() });
+      const active = tableInput("pg", "public", "orders");
+      provideEditorService({ activeInput: () => active } as never);
+      const disposeNavigation = installTableNavigation();
+      try {
+        render(<DatabaseView />);
+        await act(() => revealInTree("pg", "public", "orders", "table", "customer_id"));
+        await nextFrame();
+        expect(useDatabase.getState().selectedNode).toMatchObject({ kind: "column", column: { name: "customer_id" } });
+
+        act(() => selectInTree(["pg", "pg/public", "pg/public/tables", orders], `${orders}/indexes/orders_pkey`));
+        await nextFrame();
+        expect(useDatabase.getState().selectedNode).toMatchObject({ kind: "table", table: { name: "orders" } });
+
+        // The path above the editor has no folder either.
+        const labels = () => useEditorNavigation.getState().trail?.segments.map((segment) => segment.label);
+        expect(labels()).toEqual(["Database", "PostgreSQL", "public", "orders"]);
+        act(() => useDatabase.setState({ groupSchemaObjects: true }));
+        expect(labels()).toEqual(["Database", "PostgreSQL", "public", "tables", "orders"]);
+      } finally {
+        disposeNavigation();
+      }
+    });
+
+    it("keeps the selected tables when an option leaves them shown", async () => {
+      render(<DatabaseView />);
+      fireEvent.mouseDown(screen.getByText("customers"), { button: 0 });
+      fireEvent.mouseDown(screen.getByText("Returns"), { button: 0, metaKey: true });
+      await act(() => executeAction("db.groupSchemaObjects"));
+      const { selectedNode, selectedNodes } = useDatabase.getState();
+      expect(selectedNode?.key).toBe("pg/public/tables/Returns");
+      expect(selectedNodes.map((node) => node.key)).toEqual(["pg/public/tables/customers", "pg/public/tables/Returns"]);
+    });
+
+    it("selects the table when an option hides the selected index", async () => {
+      useDatabase.setState({ treeExpanded: new Set([...useDatabase.getState().treeExpanded, `${orders}/indexes`]) });
+      render(<DatabaseView />);
+      fireEvent.mouseDown(screen.getByText("orders_pkey"), { button: 0 });
+      expect(useDatabase.getState().selectedNode).toMatchObject({ kind: "index", index: { name: "orders_pkey" } });
+      await act(() => executeAction("db.groupObjectElements"));
+      expect(useDatabase.getState().selectedNodes).toMatchObject([{ kind: "table", table: { name: "orders" } }]);
+    });
+
+    it("keeps the selected column shown when the folders and groups are switched on", async () => {
+      useDatabase.setState({
+        groupSchemaObjects: false,
+        groupObjectElements: false,
+        treeExpanded: new Set(["pg", "pg/public", orders]),
+      });
+      render(<DatabaseView />);
+      fireEvent.mouseDown(screen.getByText("customer_id"), { button: 0 });
+      await act(() => executeAction("db.groupSchemaObjects"));
+      await act(() => executeAction("db.groupObjectElements"));
+      expect(rows().slice(0, 7)).toEqual([
+        "public",
+        "  tables3",
+        "    customers",
+        "    orders",
+        "      columns2",
+        "        idint8",
+        "        customer_idint8",
+      ]);
+      expect(useDatabase.getState().selectedNodes).toMatchObject([{ kind: "column", column: { name: "customer_id" } }]);
+    });
+  });
+
+  describe("with Single-Object Levels off", () => {
+    // The connection starts in a database that is not listed, so the only one has a connection of its own.
+    const databases = { ms: { status: "ok" as const, value: { names: ["shop"], current: "master" } } };
+    beforeEach(() => {
+      useDatabase.setState({
+        sources: [{ id: "ms", name: "SQL Server", driver: "sqlServer" }],
+        connected: new Set(["ms"]),
+        databases,
+        schemas: {},
+        tables: {},
+        objects: {},
+        showSingleLevels: false,
+        treeExpanded: new Set(["ms"]),
+      });
+      vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+      vi.spyOn(commands, "dbDisconnect").mockResolvedValue({ status: "ok", data: null });
+      vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["dbo"] });
+      vi.spyOn(commands, "dbTables").mockResolvedValue({ status: "ok", data: [table("orders")] });
+    });
+
+    it("loads and lists the rows of the only database and schema under the source", async () => {
+      render(<DatabaseView />, { reactStrictMode: true });
+      await waitFor(() => expect(rows()).toEqual(["tables1"]));
+      expect(commands.dbSchemas).toHaveBeenCalledTimes(1);
+      expect(commands.dbTables).toHaveBeenCalledTimes(1);
+      expect(commands.dbTables).toHaveBeenCalledWith("ms:shop", "dbo");
+
+      await act(() => executeAction("db.showSingleLevels"));
+      expect(rows()).toEqual(["shop1 of 1", "  dbo", "    tables1"]);
+    });
+
+    it("selects the source when the selected schema loses its row", async () => {
+      useDatabase.setState({
+        showSingleLevels: true,
+        schemas: { "ms:shop": { status: "ok", value: ["dbo"] } },
+        treeExpanded: new Set(["ms", databaseKey("ms", "shop")]),
+      });
+      render(<DatabaseView />);
+      fireEvent.mouseDown(screen.getByText("dbo"), { button: 0 });
+      await act(() => executeAction("db.showSingleLevels"));
+      expect(useDatabase.getState().selectedNode).toMatchObject({ kind: "source", key: "ms" });
+    });
+
+    it("leaves the folder around several schemas out too", () => {
+      useDatabase.setState({
+        sources: [{ id: "lite", name: "Archive", driver: "sqlite" }],
+        schemas: { lite: { status: "ok", value: ["main", "old"] } },
+        groupNamespaces: true,
+        treeExpanded: new Set(["lite"]),
+      });
+      render(<DatabaseView />);
+      expect(rows()).toEqual(["main", "old"]);
+    });
+
+    it("closes the source, and does not connect again, when its only database is disconnected", async () => {
+      render(<DatabaseView />);
+      await waitFor(() => expect(rows()).toEqual(["tables1"]));
+      const connects = vi.mocked(commands.dbConnect).mock.calls.length;
+      await act(() => disconnect("ms:shop"));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 5)));
+      expect(rows()).toEqual([]);
+      expect(commands.dbConnect).toHaveBeenCalledTimes(connects);
+    });
+
+    it("lists the rows again when the source is opened after Collapse All", async () => {
+      render(<DatabaseView />);
+      await waitFor(() => expect(rows()).toEqual(["tables1"]));
+      await act(() => executeAction("db.collapseAll"));
+      expect(rows()).toEqual([]);
+      await act(async () => fireEvent.doubleClick(screen.getByText("SQL Server")));
+      expect(rows()).toEqual(["tables1"]);
+    });
+
+    it("keeps the source open when its only database was closed while it had a row", async () => {
+      render(<DatabaseView />);
+      await waitFor(() => expect(rows()).toEqual(["tables1"]));
+      await act(() => executeAction("db.showSingleLevels"));
+      fireEvent.doubleClick(screen.getByText("shop"));
+      expect(rows()).toEqual(["shop1 of 1"]);
+      await act(() => executeAction("db.showSingleLevels"));
+      expect(rows()).toEqual(["tables1"]);
+    });
+
+    it("reads the tables of each schema once on Refresh when one database is slower", async () => {
+      useDatabase.setState({
+        databases: { ms: { status: "ok", value: { names: ["reporting", "shop"], current: "master" } } },
+        schemas: { "ms:shop": { status: "ok", value: ["dbo"] }, "ms:reporting": { status: "ok", value: ["dbo"] } },
+        tables: Object.fromEntries(
+          ["ms:shop", "ms:reporting"].map((id) => [
+            tablesKey(id, "dbo"),
+            { status: "ok" as const, value: [table("orders")] },
+          ]),
+        ),
+        treeExpanded: new Set(["ms", ...["shop", "reporting"].map((name) => databaseKey("ms", name))]),
+      });
+      vi.spyOn(commands, "dbDatabases").mockResolvedValue({
+        status: "ok",
+        data: { names: ["reporting", "shop"], current: "master" },
+      });
+      vi.mocked(commands.dbSchemas).mockImplementation(async (id) => {
+        if (id === "ms:reporting") await new Promise((resolve) => setTimeout(resolve, 20));
+        return { status: "ok", data: ["dbo"] };
+      });
+      render(<DatabaseView />);
+      await act(() => refresh("ms"));
+      expect(vi.mocked(commands.dbTables).mock.calls).toEqual([
+        ["ms:shop", "dbo"],
+        ["ms:reporting", "dbo"],
+      ]);
+    });
+
+    it("opens a closed source with the double-click that tries its only database again", async () => {
+      useDatabase.setState({
+        schemas: { "ms:shop": { status: "error", message: "connection lost" } },
+        treeExpanded: new Set(),
+      });
+      render(<DatabaseView />);
+      await act(async () => fireEvent.doubleClick(screen.getByText("SQL Server")));
+      await waitFor(() => expect(rows()).toEqual(["tables1"]));
+    });
+
+    it("tries the only database again when its connection failed", async () => {
+      vi.mocked(commands.dbConnect).mockResolvedValue({
+        status: "error",
+        error: { kind: "internal", message: "refused", data: null },
+      });
+      render(<DatabaseView />);
+      await waitFor(() => expect(rows()).toEqual(["Cannot connect"]));
+      expect(commands.dbConnect).toHaveBeenCalledTimes(1);
+      fireEvent.doubleClick(screen.getByText("SQL Server"));
+      await act(async () => {});
+      expect(commands.dbConnect).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe("details", () => {
+  const items = "pg/public/tables/order_items";
+  const tree = () => within(screen.getByRole("tree", { name: "Data sources" }));
+  const row = (text: string) => tree().getByText(text).closest('[role="treeitem"]')!;
+  const texts = () =>
+    tree()
+      .getAllByRole("treeitem")
+      .map((item) => item.textContent?.replace(/\d+ of \d+/, ""));
+
+  beforeEach(() => {
+    provideToolWindowService({ show: vi.fn() } as never);
+    useDatabase.setState({
+      dialog: null,
+      connected: new Set(["pg"]),
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [{ name: "order_items", kind: "table", comment: "What was bought" }],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "order_items")]: {
+          status: "ok",
+          value: {
+            columns: [
+              { name: "id", dataType: "int8", nullable: false, default: null, primaryKey: true },
+              {
+                name: "product_id",
+                dataType: "int8",
+                nullable: false,
+                default: null,
+                primaryKey: false,
+                comment: "The product",
+              },
+            ],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+          },
+        },
+      },
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables", items]),
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows comments instead of details, which the tooltip still has", async () => {
+    useDatabase.setState({
+      showTableComments: false,
+      treeExpanded: new Set([...useDatabase.getState().treeExpanded, `${items}/columns`, "pg/public/routines"]),
+    });
+    render(<DatabaseView />);
+    expect(texts()).toContain("product_idint8");
+    await act(() => executeAction("db.commentsInsteadOfDetails"));
+    expect(texts().slice(3)).toEqual([
+      "order_itemsWhat was bought",
+      "columns2",
+      "id",
+      "product_idThe product",
+      "keys1",
+      "routines3",
+      "calculate",
+      "calculate",
+      "refresh_data",
+      "Query Workspace",
+    ]);
+    expect(row("product_id")).toHaveAccessibleDescription("int8 · The product");
+    expect(row("refresh_data")).toHaveAccessibleDescription("()");
+  });
+
+  it("shows when a schema was last read, with the date once that is another day", async () => {
+    vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+    vi.spyOn(commands, "dbTables").mockResolvedValue({ status: "ok", data: [] });
+    vi.useFakeTimers({ now: new Date(2026, 10, 11, 9, 5), toFake: ["Date"] });
+    try {
+      useProject.setState({
+        settings: {
+          general: { dateFormat: { overrideSystem: true, pattern: "dd.MM.yyyy", use24Hour: true } },
+        } as never,
+      });
+      useDatabase.setState({ treeExpanded: new Set(["pg"]) });
+      render(<DatabaseView />);
+      await act(() => executeAction("db.showRefreshTime"));
+      expect(texts()[1]).toBe("public");
+      await act(() => loadTables("pg", "public"));
+      expect(texts()[1]).toBe("public09:05");
+      vi.setSystemTime(new Date(2026, 10, 12, 8, 0));
+      await act(async () => useDatabase.setState({ treeExpanded: new Set(["pg"]) }));
+      expect(texts()[1]).toBe("public11.11.2026 09:05");
+    } finally {
+      vi.useRealTimers();
+      useProject.setState({ settings: null });
+    }
   });
 });
 

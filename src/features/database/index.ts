@@ -462,6 +462,7 @@ export function activate(): () => void {
         executions: {},
         dialog: null,
         newMenuOpen: false,
+        viewMenuOpen: false,
         workspaceSettingsRequest: null,
       });
     }),

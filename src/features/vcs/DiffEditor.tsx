@@ -38,6 +38,7 @@ import {
   diffEditSideExtensions,
   diffSideExtensions,
   embeddedEditorExtensions,
+  revealDiffPosition,
   revisionSideExtensions,
   type DocumentAttachment,
   type WorkingCopyTarget,
@@ -1196,6 +1197,7 @@ function TwoPaneDiff({
         path: att?.path ?? path,
         fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
+      revealDiffPosition.of(revealPos),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
       wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
@@ -2320,7 +2322,7 @@ function TwoPaneDiff({
             {
               id: "openDiffWindow",
               label: "Show Diff in Separate Window",
-              icon: "external-link",
+              icon: "move-to-window",
               run: () => {
                 void Promise.resolve(indexDoc?.save())
                   .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))

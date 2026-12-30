@@ -884,12 +884,13 @@ fn maven_user_settings_in(root: &Path, dir: &Path, m: &ide_core::settings::Maven
 ///
 /// [`MavenConfig::local_repository_in`]: ide_core::maven_config::MavenConfig::local_repository_in
 pub fn project_maven_repository(root: &Path) -> Option<PathBuf> {
+    if is_gradle_build(root) { None } else { maven_options_repository(root) }
+}
+
+fn is_gradle_build(root: &Path) -> bool {
     // `pom.xml` is the first of them.
     let manifest = crate::libraries::JAVA_MANIFESTS.iter().find(|name| root.join(name).is_file());
-    if manifest.is_some_and(|name| *name != "pom.xml") {
-        return None;
-    }
-    maven_options_repository(root)
+    manifest.is_some_and(|name| *name != "pom.xml")
 }
 
 /// The local repository the options of a Maven run in `root` name.
@@ -899,8 +900,8 @@ fn maven_options_repository(root: &Path) -> Option<PathBuf> {
 }
 
 /// The Maven local repository: the one configured in Settings, else the one the project's Maven
-/// options name, else `<localRepository>` of the user `settings.xml` ([`maven_user_settings`]),
-/// else `~/.m2/repository` (Maven reads no other user settings then); `None` = Maven's default.
+/// options name, else the one the `settings.xml` files name ([`settings_repository`]);
+/// `None` = the default of the user ([`default_maven_repository`]).
 pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
     maven_local_repository_in(root, root, s)
 }
@@ -910,11 +911,28 @@ pub fn maven_local_repository_in(root: &Path, dir: &Path, s: &Settings) -> Optio
     let m = &s.languages.java.maven;
     // Another folder than `root` is known to be a Maven project's, also with a `pom-*.xml` beside a Gradle build.
     let own = || if dir == root { project_maven_repository(root) } else { maven_options_repository(dir) };
-    setting_path(root, &m.local_repository).or_else(own).or_else(|| {
-        let file = maven_user_settings_in(root, dir, m)?;
-        let home = crate::home_dir()?;
-        Some(settings_local_repository(&file, &home).unwrap_or_else(|| home.join(".m2").join("repository")))
-    })
+    setting_path(root, &m.local_repository)
+        .or_else(own)
+        .or_else(|| settings_repository(root, dir, s, &crate::home_dir()?))
+}
+
+/// `<localRepository>` as Maven merges its settings: the user `settings.xml`
+/// ([`maven_user_settings`], else `~/.m2/settings.xml`) wins over the installation's
+/// ([`maven_global_settings`]), which Gradle doesn't read. When neither names one, `~/.m2/repository`
+/// for the former user settings (Maven reads no others then) and `None` for the latter.
+pub(crate) fn settings_repository(root: &Path, dir: &Path, s: &Settings, home: &Path) -> Option<PathBuf> {
+    let installed = || {
+        let maven = dir != root || !is_gradle_build(root);
+        maven.then(|| maven_global_settings(root, s))?.and_then(|file| settings_local_repository(&file, home))
+    };
+    let m2 = home.join(".m2");
+    match maven_user_settings_in(root, dir, &s.languages.java.maven) {
+        Some(file) => {
+            Some(settings_local_repository(&file, home).or_else(installed).unwrap_or_else(|| m2.join("repository")))
+        }
+        None if settings_local_repository(&m2.join("settings.xml"), home).is_some() => None,
+        None => installed(),
+    }
 }
 
 /// The Gradle user home from settings, else GRADLE_USER_HOME, else ~/.gradle.

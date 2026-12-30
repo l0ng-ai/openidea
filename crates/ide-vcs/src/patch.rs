@@ -427,8 +427,51 @@ fn preview_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<Pat
         if let Some(base) = file.old_path.as_deref().unwrap_or(&file.path).strip_prefix(prefix) {
             file.missing_base = missing_patch_base(r.root(), file, base);
         }
+        file.exists = existing_target(r.root(), file, prefix).is_some();
     }
     Ok(files)
+}
+
+/// Where a file the patch creates is already on disk as a regular file.
+fn existing_target(root: &Path, file: &PatchFile, prefix: &str) -> Option<PathBuf> {
+    let path = Path::new(file.path.strip_prefix(prefix)?);
+    let target = root.join(path);
+    (file.kind == ChangeKind::Added
+        && valid_patch_path(path)
+        && std::fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()))
+    .then_some(target)
+}
+
+/// Files the patch creates that were already on disk, removed so the patch can create them.
+struct SetAside(Vec<(PathBuf, Vec<u8>, std::fs::Permissions)>);
+
+impl SetAside {
+    fn take(root: &Path, files: &[PatchFile], prefix: &str) -> IdeResult<Self> {
+        let mut set_aside = Self(Vec::new());
+        for target in files.iter().filter_map(|file| existing_target(root, file, prefix)) {
+            let taken = std::fs::read(&target).and_then(|contents| {
+                let permissions = std::fs::metadata(&target)?.permissions();
+                std::fs::remove_file(&target)?;
+                Ok((contents, permissions))
+            });
+            match taken {
+                Ok((contents, permissions)) => set_aside.0.push((target, contents, permissions)),
+                Err(error) => {
+                    set_aside.restore();
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(set_aside)
+    }
+
+    fn restore(&self) {
+        for (target, contents, permissions) in &self.0 {
+            if std::fs::write(target, contents).is_ok() {
+                let _ = std::fs::set_permissions(target, permissions.clone());
+            }
+        }
+    }
 }
 
 fn valid_patch_path(path: &Path) -> bool {
@@ -471,10 +514,10 @@ pub(crate) fn apply(r: &Repo, patch: &str) -> IdeResult<ApplyOutcome> {
 }
 
 /// Keep complete file sections, including rename metadata and binary payloads.
-pub(crate) fn apply_selected(r: &Repo, patch: &str, paths: &[String]) -> IdeResult<ApplyOutcome> {
+pub(crate) fn apply_selected(r: &Repo, patch: &str, paths: &[String], overwrite: bool) -> IdeResult<ApplyOutcome> {
     let patch = normalized(patch)?;
     let selected: String = selected_sections(&patch, Some(paths))?.into_iter().map(|(section, _)| section).collect();
-    apply_for_review(r, &selected, "")
+    if overwrite { apply_overwriting(r, &selected, "") } else { apply_for_review(r, &selected, "") }
 }
 
 fn selected_sections<'a>(patch: &'a str, paths: Option<&[String]>) -> IdeResult<Vec<(&'a str, PatchFile)>> {
@@ -513,9 +556,14 @@ impl ProjectPatchGroup {
         preview_with_prefix(r, &self.patch, &self.prefix)
     }
 
-    pub fn apply(&self, r: &Repo) -> IdeResult<ApplyOutcome> {
+    /// `overwrite` replaces the files the patch creates that are already on disk.
+    pub fn apply(&self, r: &Repo, overwrite: bool) -> IdeResult<ApplyOutcome> {
         let _scope = r.execution_scope();
-        let outcome = apply_for_review(r, &self.patch, &self.prefix)?;
+        let outcome = if overwrite {
+            apply_overwriting(r, &self.patch, &self.prefix)
+        } else {
+            apply_for_review(r, &self.patch, &self.prefix)
+        }?;
         let based = |paths: Vec<String>| paths.into_iter().map(|path| format!("{}{path}", self.prefix)).collect();
         Ok(ApplyOutcome { applied: based(outcome.applied), conflicts: based(outcome.conflicts) })
     }
@@ -611,6 +659,17 @@ pub(crate) fn apply_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResul
 
 pub(crate) fn apply_for_review(r: &Repo, patch: &str, prefix: &str) -> IdeResult<ApplyOutcome> {
     apply_patch(r, patch, prefix, true)
+}
+
+/// [`apply_for_review`], replacing the files the patch creates that are already on disk;
+/// they are put back when the patch does not apply.
+pub(crate) fn apply_overwriting(r: &Repo, patch: &str, prefix: &str) -> IdeResult<ApplyOutcome> {
+    let set_aside = SetAside::take(r.root(), &parse_patch(&normalized(patch)?), prefix)?;
+    let outcome = apply_patch(r, patch, prefix, true);
+    if outcome.is_err() {
+        set_aside.restore();
+    }
+    outcome
 }
 
 fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) -> IdeResult<ApplyOutcome> {
@@ -766,12 +825,16 @@ fn strip_prefix(p: &str) -> Option<String> {
     Some(p.strip_prefix("a/").or_else(|| p.strip_prefix("b/")).unwrap_or(&p).to_string())
 }
 
-/// Git leaves spaces unquoted. In `a/<path> b/<path>` only the middle separator
-/// can divide two identical paths, even if a directory name ends in " b".
+/// Git leaves spaces unquoted. Split at the midpoint for both `a/<path> b/<path>`
+/// and `--no-prefix` headers, even if a directory name ends in " b".
 fn same_path_header(rest: &str) -> Option<&str> {
     let (old, new) = rest.split_at_checked(rest.len() / 2)?;
+    let new = new.strip_prefix(' ')?;
+    if old == new {
+        return Some(old);
+    }
     let path = old.strip_prefix("a/")?;
-    (new.strip_prefix(" b/")? == path).then_some(path)
+    (new.strip_prefix("b/")? == path).then_some(path)
 }
 
 /// Files changed by a unified diff (git extended headers or plain `---`/`+++`).
@@ -791,6 +854,7 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
         binary: false,
         applies: true,
         missing_base: false,
+        exists: false,
     };
     for line in patch.lines() {
         if old_left > 0 || new_left > 0 {
@@ -816,7 +880,7 @@ pub(crate) fn parse_patch(patch: &str) -> Vec<PatchFile> {
             out.extend(cur.take());
             before_path = None;
             let path = same_path_header(rest)
-                .map(str::to_owned)
+                .map(git_path)
                 .or_else(|| rest.rsplit_once(" \"b/").map(|(_, b)| git_path(&format!("\"{b}"))))
                 .or_else(|| rest.rsplit_once(" b/").map(|(_, b)| b.to_string()))
                 .unwrap_or_else(|| rest.to_string());
@@ -1027,6 +1091,30 @@ diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@
         let files = parse_patch(patch);
         assert_eq!(files[0].path, "a é.txt");
         assert_eq!(files[0].old_path, None);
+    }
+
+    #[test]
+    fn reads_no_prefix_paths_when_no_destination_header_supplies_the_name() {
+        let patch = r#"diff --git gone file.txt gone file.txt
+deleted file mode 100644
+--- gone file.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git logo b/image.bin logo b/image.bin
+new file mode 100644
+Binary files /dev/null and logo b/image.bin differ
+diff --git "b/\303\251.sh" "b/\303\251.sh"
+old mode 100644
+new mode 100755
+"#;
+        let files = parse_patch(patch);
+        assert_eq!(
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["gone file.txt", "logo b/image.bin", "b/é.sh"]
+        );
+        assert_eq!(files[0].kind, ChangeKind::Deleted);
+        assert!(files[1].binary);
     }
 
     #[test]

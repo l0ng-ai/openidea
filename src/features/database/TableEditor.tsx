@@ -29,11 +29,11 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  copyFormatOf,
+  type ExtractorFormat,
   exportMenu,
   type DataPanel,
 } from "./DataView";
-import { tableTarget, type ExportData, type ExportFormat } from "./export";
+import { tableTarget, type ExportData } from "./export";
 import {
   buildRowEdits,
   colorVar,
@@ -160,7 +160,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [edits, setEdits] = useState<PendingEdits>(emptyEdits);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExportFormat>("csv");
+  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
   const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
@@ -843,7 +843,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={(e) => showExport({ x: e.clientX, y: e.clientY })}
         />
         <IconButton
-          icon="import"
+          icon="general-import"
           title="Import Data from File…"
           disabled={!rowsEditable}
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
@@ -1005,7 +1005,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
             panel={panel}
             onPanelChange={setPanel}
             onSelectedRowsChange={onSelectedRowsChange}
-            copyFormat={copyFormatOf(extractor)}
             columnReference={(column) =>
               columnReference(source?.driver ?? "sqlite", ref.schema, ref.table, column, ref.catalog)
             }

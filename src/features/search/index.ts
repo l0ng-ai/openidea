@@ -330,7 +330,6 @@ export function activate(): void | (() => void) {
             : []),
           {
             label: on ? "Delete Bookmark" : "Add Bookmark",
-            ...(on ? {} : { icon: "bookmark" as const }),
             shortcut: shortcutLabel("navigate.toggleBookmark"),
             run: () => void executeAction("navigate.toggleBookmark", { path, line }),
           },
@@ -352,7 +351,6 @@ export function activate(): void | (() => void) {
         return [
           {
             label: on ? "Remove Bookmark" : "Add Bookmark",
-            icon: "bookmark",
             run: () => void executeAction("bookmarks.toggleFileBookmark", { targets }),
           },
         ];
@@ -467,7 +465,6 @@ export function activate(): void | (() => void) {
         id: "find.inPath",
         title: "Find in Files…",
         category: "Find",
-        icon: "search",
         keywords: ["grep", "search in path"],
         when: "projectOpen",
         run: ({ arg, ctx }) => {
@@ -508,7 +505,6 @@ export function activate(): void | (() => void) {
         id: "find.replaceInPath",
         title: "Replace in Files…",
         category: "Find",
-        icon: "replace",
         when: "projectOpen",
         run: ({ arg, ctx }) => {
           closeAllPopups("find");

@@ -31,6 +31,7 @@ const ipc = vi.hoisted(() => ({
     termResize: vi.fn(),
     termIsBusy: vi.fn(),
     termWrite: vi.fn(),
+    termCompletions: vi.fn(),
     showSystemNotification: vi.fn(),
   },
 }));
@@ -170,6 +171,35 @@ describe("Run Highlighted Command", () => {
       await shell("\r$ \x1b[K");
       expect(await running).toBe(true);
       expect(execute).toHaveBeenCalledWith("pytest -q", { cwd: "/repo", env: { VIRTUAL_ENV: "/repo/.venv" } });
+      expect(session.hasRecognisedCommand).toBe(false);
+    } finally {
+      dispose();
+      session.dispose();
+    }
+  });
+
+  it("completes in cmd's folder, reading its syntax", async () => {
+    const execute = vi.fn(() => true);
+    const dispose = registerRunAnythingProvider({
+      id: "smart-test",
+      group: "Test",
+      items: () => [],
+      accepts: () => true,
+      execute,
+    });
+    const mark = (data: string) => `\x1b]133;${data}\x1b\\`;
+    const { session, shell } = await started(
+      `${mark("OpenIDEA;History;cmd;")}${mark("OpenIDEA;Cwd;C:\\My Repo")}C:\\My Repo>${mark("B")}`,
+    );
+    ipc.commands.termCompletions.mockResolvedValue([]);
+    try {
+      expect(session.state.cwd).toBe("C:/My Repo");
+      await shell("type src\\m");
+      expect(session.completion.open()).toBe(true);
+      expect(ipc.commands.termCompletions).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: "C:/My Repo", word: "src/m", command: false }),
+      );
+      // cmd has no key that empties its line for the IDE.
       expect(session.hasRecognisedCommand).toBe(false);
     } finally {
       dispose();

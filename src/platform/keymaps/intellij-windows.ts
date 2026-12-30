@@ -99,6 +99,8 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.inlineCompletion.next": ["Alt+]"],
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Ctrl+P"],
+  "code.previousMethodOverload": ["Ctrl+Up"],
+  "code.nextMethodOverload": ["Ctrl+Down"],
   "code.quickDocumentation": ["Ctrl+Q"],
   "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Ctrl+Shift+I"],
@@ -449,6 +451,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
+  "vcs.showCurrentChange": [],
   // After Next / Previous Change: these win the shared keys in a tool window.
   "toolwindow.resizeLeft": ["Ctrl+Alt+Shift+Left"],
   "toolwindow.resizeRight": ["Ctrl+Alt+Shift+Right"],

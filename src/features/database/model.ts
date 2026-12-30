@@ -16,6 +16,18 @@ import { DUCKDB_JDBC_PREFIX, blankSnowflake, vendorOf, vendorOfScheme } from "./
 
 export type Cell = string | null;
 
+const NUMERIC_TYPE = /int|num|dec|real|float|double|money|serial|^bit$|^fixed\b/i;
+const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
+/** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
+export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", but even digit-only labels are strings.
+  if (/^enum(?:8|16)?\b/i.test(type)) return false;
+  if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
+  const values = sample.filter((v): v is string => v !== null);
+  return values.length > 0 && values.every((v) => NUMBER.test(v));
+}
+
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const clean = (v: Cell) => {
@@ -736,4 +748,20 @@ export function schemaTreeRows(
       });
   }
   return out;
+}
+
+const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sortedLists = new WeakMap<object, unknown>();
+
+/**
+ * `list` by name, ignoring case, with `t2` before `t10`. The tree asks on every render and a
+ * schema can have thousands of tables, so each list is sorted once.
+ */
+export function inNaturalOrder<T extends { name: string }>(list: readonly T[]): readonly T[] {
+  let sorted = sortedLists.get(list) as readonly T[] | undefined;
+  if (!sorted) {
+    sorted = [...list].sort((a, b) => naturalOrder.compare(a.name, b.name));
+    sortedLists.set(list, sorted);
+  }
+  return sorted;
 }

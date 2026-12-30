@@ -372,7 +372,7 @@ export function TestTreeView({
         items.push({ label: "Diagnose with Agent", icon: "toolwindow-agents", run: () => void diagnose(node, name) });
       items.push({
         label: "Jump to Source",
-        icon: "external-link",
+        icon: "edit-source",
         shortcut: "F4",
         disabled: !located,
         run: () => jumpToSource(node),

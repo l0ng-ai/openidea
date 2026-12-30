@@ -233,17 +233,27 @@ export interface FrameRunConfig {
   subscribe(listener: (state: unknown) => void): () => void;
 }
 
-/** Where an overlay floats: one of nine anchors of the window, and its size in pixels. */
+/** The plugin view's rectangle in the IDE window content area and the IDE window's screen rectangle, in CSS pixels. */
+export interface ViewGeometry {
+  view: { x: number; y: number; width: number; height: number };
+  window: { x: number; y: number; width: number; height: number };
+  devicePixelRatio: number;
+}
+
+/** Where an overlay floats: one of nine anchors of the window, or custom window coordinates, and its size in pixels. */
 export interface OverlayPlacement {
   anchor: string;
   width: number;
   height: number;
+  /** Top-left window coordinates when `anchor` is `custom`. */
+  x?: number;
+  y?: number;
 }
 
 /** An overlay frame's placement, which its page reads and changes (`openidea.overlay`). */
 export interface FrameOverlay {
   get(): OverlayPlacement;
-  /** Applies what `args` names (anchor, width, height) and returns the placement; throws on invalid values. */
+  /** Applies what `args` names (anchor, x, y, width, height) and returns the placement; throws on invalid values. */
   place(args: Record<string, unknown>): OverlayPlacement;
 }
 
@@ -453,6 +463,17 @@ export function WebView({
   const post = useCallback((message: object, transfer: Transferable[] = []) => {
     postToFrame(frame.current, { tag: FRAME_TAG, ...message }, transfer);
   }, []);
+  const geometry = useCallback((): ViewGeometry | null => {
+    const iframe = frame.current;
+    if (!iframe) return null;
+    const rect = iframe.getBoundingClientRect();
+    const host = iframe.ownerDocument.defaultView ?? window;
+    return {
+      view: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      window: { x: host.screenX, y: host.screenY, width: host.outerWidth, height: host.outerHeight },
+      devicePixelRatio: host.devicePixelRatio,
+    };
+  }, []);
   useEffect(() => {
     const host = frame.current;
     if (host) return registerFontZoomSurface(host, (delta) => post({ fontZoomDelta: delta }));
@@ -472,6 +493,34 @@ export function WebView({
   useEffect(() => editor?.subscribe((event) => post(event)), [editor, post]);
   useEffect(() => runConfig?.subscribe((state) => post({ runConfig: state })), [runConfig, post]);
   useEffect(() => webTab?.subscribe((state) => post({ webTab: state })), [webTab, post]);
+
+  // The frame moves when docks, tabs, splits or the window change: tell listeners its new rectangle.
+  useEffect(() => {
+    const iframe = frame.current;
+    if (!iframe) return;
+    const ownerDoc = iframe.ownerDocument;
+    const ownerWindow = ownerDoc.defaultView ?? window;
+    let request = 0;
+    const send = () => {
+      request = 0;
+      const value = geometry();
+      if (value) post({ viewGeometry: value });
+    };
+    const schedule = () => {
+      if (!request) request = ownerWindow.requestAnimationFrame(send);
+    };
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    for (let node: HTMLElement | null = wrap.current; node; node = node.parentElement) resize?.observe(node);
+    ownerWindow.addEventListener("resize", schedule);
+    ownerDoc.addEventListener("scroll", schedule, true);
+    schedule();
+    return () => {
+      ownerWindow.cancelAnimationFrame(request);
+      resize?.disconnect();
+      ownerWindow.removeEventListener("resize", schedule);
+      ownerDoc.removeEventListener("scroll", schedule, true);
+    };
+  }, [geometry, post, page]);
 
   useEffect(() => {
     let dialog = false;
@@ -735,6 +784,11 @@ export function WebView({
           webTab.close();
           return [null];
         }
+        case "view.geometry": {
+          const value = geometry();
+          if (!value) throw new Error("this view is not ready");
+          return [value];
+        }
         case "saveFile":
         case "openFile": {
           // One dialog at a time per frame.
@@ -857,6 +911,7 @@ export function WebView({
     hasCode,
     post,
     page,
+    geometry,
   ]);
 
   useEffect(() => {
@@ -923,6 +978,8 @@ export function WebView({
       onLoad={() => {
         loadedPageRef.current = page;
         postTheme();
+        const value = geometry();
+        if (value) post({ viewGeometry: value });
         setLoadedPage(page);
       }}
     />

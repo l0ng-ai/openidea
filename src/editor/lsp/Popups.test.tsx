@@ -1338,6 +1338,21 @@ describe("reformat dialog", () => {
       rearrange: true,
     });
   });
+
+  it("offers Rearrange entries for a Java whole-file run", () => {
+    openPopup({
+      kind: "reformat",
+      title: "Reformat File",
+      hasSelection: false,
+      hasVcsChanges: false,
+      canOptimizeImports: true,
+      canRearrange: true,
+      initial: { selectionOnly: false, changedTextOnly: false, optimizeImports: false, rearrange: false },
+      onRun: vi.fn(),
+    });
+    render(<LspPopups />);
+    expect(screen.getByRole("checkbox", { name: "Rearrange entries" })).toBeEnabled();
+  });
 });
 
 describe("plugin rename policy dialog", () => {
