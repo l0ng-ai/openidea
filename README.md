@@ -131,6 +131,13 @@ Install language support, frameworks, tool windows, databases and themes from th
 
 Ask questions and share feedback on [Discord](https://discord.gg/AsZqMgxZm), or follow development on [X](https://x.com/l0ng_ai).
 
+<table>
+  <tr>
+    <td align="center" width="200"><img src=".github/assets/qq-group-qr.png" alt="QQ group QR code" width="150"><br><sub>QQ group 959996167</sub></td>
+    <td align="center" width="200"><img src=".github/assets/wechat-contact.png" alt="WeChat contact QR code" width="150"><br><sub>WeChat: add as a contact for a group invite</sub></td>
+  </tr>
+</table>
+
 ## Sponsors
 
 <table>
