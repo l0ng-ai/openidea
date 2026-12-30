@@ -163,6 +163,18 @@ pub fn run() {
             false
         },
     );
+    // Tauri loads the page again by itself, but says so nowhere.
+    #[cfg(target_os = "macos")]
+    let app = app.on_web_content_process_terminate(|webview| {
+        tracing::error!(
+            window = webview.label(),
+            recent_ipc = %ipc_trace::recent(),
+            "WebKit web content process stopped unexpectedly; loading the page again"
+        );
+        if let Err(error) = webview.reload() {
+            tracing::error!(window = webview.label(), %error, "cannot load the page again");
+        }
+    });
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
