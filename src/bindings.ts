@@ -2923,6 +2923,16 @@ export const commands = {
 	refactorPythonNotebookRename: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_notebook_rename", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
+	/**
+	 *  The folders in `path`, to complete the project directory while it is typed. `None` without an
+	 *  open connection to `target`: typing never connects, dials or asks for a password.
+	 *  A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+	 */
+	remoteBootstrapFolders: (target: RemoteTarget, path: string, request: RequestId) => typedError<{
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
+} | null, IdeError>(__TAURI_INVOKE("remote_bootstrap_folders", { target, path, request })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
 	/**  Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session. */
@@ -13883,6 +13893,13 @@ export type FoldRange = {
 	start_line: number,
 	end_line: number,
 	kind: FoldKind,
+};
+
+/**  What a host told about a directory. */
+export type Folders = {
+	names: string[],
+	/**  `false`: it didn't answer everything, so there may be others. */
+	complete: boolean,
 };
 
 export type FoldingOutlineVisibility = "hover" | "always";
