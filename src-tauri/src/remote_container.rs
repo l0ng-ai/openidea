@@ -173,10 +173,9 @@ pub(crate) async fn connect(
     if ide_workspace::devcontainer::find(&local).is_none() && config.trim().is_empty() {
         return Err(IdeError::not_found(format!("{} has no devcontainer.json", local.display())));
     }
-    let docker = ide_docker::docker_executable().ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
     progress(RemoteStage::Container, None);
     // The folder is bind-mounted: the daemon has to see this machine's files.
-    let is_local = tokio::task::spawn_blocking(|| ide_docker::endpoint_is_local(&ide_docker::DockerEndpoint::Default))
+    let (docker, is_local) = tokio::task::spawn_blocking(ide_docker::devcontainer_cli)
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     if !is_local {

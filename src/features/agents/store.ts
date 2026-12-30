@@ -2473,13 +2473,18 @@ export async function refreshSession(task: string) {
   }
 }
 
+let externalScanSeq = 0;
+
 export async function refreshExternalSessions(scope: SessionScope = useAgents.getState().externalScope) {
   const started = generation;
+  const seq = ++externalScanSeq;
   try {
     const external = await call(commands.agentExternalSessions(scope));
-    if (generation === started) useAgents.setState({ external, externalScope: scope, externalError: null });
+    if (generation === started && seq === externalScanSeq)
+      useAgents.setState({ external, externalScope: scope, externalError: null });
   } catch (e) {
-    if (generation === started) useAgents.setState({ externalError: e instanceof Error ? e.message : String(e) });
+    if (generation === started && seq === externalScanSeq)
+      useAgents.setState({ externalError: e instanceof Error ? e.message : String(e) });
   }
 }
 

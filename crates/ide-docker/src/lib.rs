@@ -7,6 +7,7 @@
 mod connection;
 mod engine;
 mod model;
+mod podman;
 mod process;
 mod registry;
 
@@ -14,6 +15,7 @@ pub use connection::*;
 pub use model::*;
 pub use registry::*;
 
+use ide_core::container::is_podman;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use process::Stream;
 use serde::{Deserialize, Serialize};
@@ -29,10 +31,41 @@ const QUICK: Duration = Duration::from_secs(20);
 /// Stop / restart wait for the container's grace period (10 s by default).
 const LIFECYCLE: Duration = Duration::from_secs(90);
 
+/// The container CLI for the default connection.
+pub fn docker_executable() -> Option<PathBuf> {
+    resolve(&DockerEndpoint::Default).cli
+}
+
+/// Resolve once per operation, including the parallel listings in a Services refresh.
+struct ResolvedEndpoint<'a> {
+    endpoint: &'a DockerEndpoint,
+    cli: Option<PathBuf>,
+}
+
+impl std::ops::Deref for ResolvedEndpoint<'_> {
+    type Target = DockerEndpoint;
+
+    fn deref(&self) -> &Self::Target {
+        self.endpoint
+    }
+}
+
+fn resolve(endpoint: &DockerEndpoint) -> ResolvedEndpoint<'_> {
+    let cli = docker_cli().map(|path| podman::alias(&path).unwrap_or(path)).or_else(|| {
+        // Preserve the direct Engine API for configured connections.
+        let configured = |key| ide_core::process::host_var_os(key).is_some_and(|s| !s.is_empty());
+        if *endpoint != DockerEndpoint::Default || configured("DOCKER_HOST") || configured("DOCKER_CONTEXT") {
+            return None;
+        }
+        podman::find()
+    });
+    ResolvedEndpoint { endpoint, cli }
+}
+
 /// Locates the docker executable. GUI apps on macOS start with a minimal `PATH`, so
 /// the login/reloaded `PATH` and usual install locations are probed after the lookup.
 /// Only a found path is cached, so installing Docker while the backend runs is picked up.
-pub fn docker_executable() -> Option<PathBuf> {
+fn docker_cli() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(explicit);
     }
@@ -80,7 +113,11 @@ pub fn docker_executable() -> Option<PathBuf> {
 /// lack the usual install locations), so `docker` / `docker compose` resolve.
 pub fn run_env(ep: &DockerEndpoint) -> std::collections::BTreeMap<String, String> {
     let mut env = ep.env_vars();
-    if let Some(dir) = docker_executable().as_deref().and_then(Path::parent) {
+    let Some(cli) = resolve(ep).cli else { return env };
+    if is_podman(&cli) {
+        env.insert("OPENIDEA_DOCKER".into(), cli.to_string_lossy().into_owned());
+    }
+    if let Some(dir) = cli.parent() {
         let current = ide_core::process::host_var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = vec![dir.to_path_buf()];
         dirs.extend(std::env::split_paths(&current).filter(|d| d != dir));
@@ -91,21 +128,43 @@ pub fn run_env(ep: &DockerEndpoint) -> std::collections::BTreeMap<String, String
     env
 }
 
-fn binary() -> IdeResult<PathBuf> {
-    docker_executable()
-        .ok_or_else(|| IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH"))
+/// The selected CLI and whether a dev container can bind-mount this workspace.
+pub fn devcontainer_cli() -> IdeResult<(PathBuf, bool)> {
+    let backend = resolve(&DockerEndpoint::Default);
+    let local = is_local(&backend)?;
+    Ok((backend.cli.ok_or_else(missing_cli)?, local))
 }
 
-fn command(ep: &DockerEndpoint, args: &[&str]) -> IdeResult<Command> {
-    let mut cmd = Command::new(binary()?);
+/// The CLI required for a run or a dev container.
+pub fn binary(ep: &DockerEndpoint) -> IdeResult<PathBuf> {
+    resolve(ep).cli.ok_or_else(missing_cli)
+}
+
+fn missing_cli() -> IdeError {
+    IdeError::unavailable(match podman::installed() {
+        None => "Docker or Podman executable not found on PATH",
+        Some(_) => {
+            "docker executable not found. Podman is installed, but the chosen connection, DOCKER_HOST, DOCKER_CONTEXT or a Docker socket comes first. Set OPENIDEA_DOCKER to Podman's full path to use it here"
+        }
+    })
+}
+
+fn command(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Command> {
+    let cli = ep.cli.as_deref().ok_or_else(missing_cli)?;
+    let mut cmd = Command::new(cli);
     ep.apply(&mut cmd);
-    cmd.args(args).env("DOCKER_CLI_HINTS", "false").env("NO_COLOR", "1");
+    let template = if is_podman(cli) { podman::template(args) } else { None };
+    cmd.args(args.iter().map(|&arg| match arg {
+        "{{json .}}" | INFO_FORMAT => template.unwrap_or(arg),
+        _ => arg,
+    }));
+    cmd.env("DOCKER_CLI_HINTS", "false").env("NO_COLOR", "1");
     tracing::debug!(?args, "docker");
     Ok(cmd)
 }
 
 /// Runs a docker command, mapping a non-zero exit to an error with docker's message.
-fn run(ep: &DockerEndpoint, args: &[&str], timeout: Duration) -> IdeResult<String> {
+fn run(ep: &ResolvedEndpoint<'_>, args: &[&str], timeout: Duration) -> IdeResult<String> {
     let out = process::run(command(ep, args)?, timeout, None)?;
     if out.success { Ok(out.stdout) } else { Err(failure(args, &out.stderr, &out.stdout)) }
 }
@@ -126,7 +185,7 @@ fn failure(args: &[&str], stderr: &str, stdout: &str) -> IdeError {
 
 /// Runs `docker` with `args` (a `ps` command) and lists its containers. Docker before 20.10
 /// rejects a template naming `State`, so it is asked again without it.
-fn list_containers(ep: &DockerEndpoint, args: &[&str]) -> IdeResult<Vec<DockerContainer>> {
+fn list_containers(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Vec<DockerContainer>> {
     let list = |format: &str| run(ep, &[args, &["--format", format]].concat(), QUICK);
     let out = match list(PS_FORMAT) {
         Err(e) if model::rejects_state_field(&e.message) => list(&model::ps_format_without_state()),
@@ -137,7 +196,11 @@ fn list_containers(ep: &DockerEndpoint, args: &[&str]) -> IdeResult<Vec<DockerCo
 
 /// Whether docker can be used right now.
 pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
-    if docker_executable().is_none()
+    availability_for(&resolve(ep))
+}
+
+fn availability_for(ep: &ResolvedEndpoint<'_>) -> DockerAvailability {
+    if ep.cli.is_none()
         && let Some(available) = engine::availability(ep, Duration::from_secs(15))
     {
         return available;
@@ -153,13 +216,14 @@ pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
 
 /// Availability plus containers, images, volumes and networks (listed in parallel).
 pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(listed) = engine::snapshot(ep, QUICK)
     {
         return listed;
     }
-    let availability = availability(ep);
-    let executable = docker_executable().map(|p| ide_core::ipc_path::to_ipc(&p));
+    let availability = availability_for(ep);
+    let executable = ep.cli.as_deref().map(ide_core::ipc_path::to_ipc);
     let mut snap = DockerSnapshot {
         availability,
         executable,
@@ -210,7 +274,8 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
 /// The containers (running or not) that carry every label in `labels`, each `key=value` (or
 /// just `key`): `docker ps --all --filter label=…`.
 pub fn containers(ep: &DockerEndpoint, labels: &[String]) -> IdeResult<Vec<DockerContainer>> {
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(listed) = engine::containers(ep, QUICK)
     {
         let has = |c: &DockerContainer, label: &String| match label.split_once('=') {
@@ -254,7 +319,8 @@ pub fn container_op(ep: &DockerEndpoint, ids: &[String], op: ContainerOp) -> Ide
     if ids.is_empty() {
         return Ok(());
     }
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(ran) = engine::container_op(ep, ids, op, LIFECYCLE)
     {
         return ran;
@@ -289,13 +355,19 @@ pub fn remove(ep: &DockerEndpoint, object: DockerObject, ids: &[String], force: 
     if ids.is_empty() {
         return Ok(());
     }
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(ran) = engine::remove(ep, object, ids, force, LIFECYCLE)
     {
         return ran;
     }
     let mut args = vec![object.noun(), "rm"];
-    if force && matches!(object, DockerObject::Container | DockerObject::Image | DockerObject::Volume) {
+    // Podman's `--force` also deletes the containers, running ones too, that use an image or volume.
+    let podman = ep.cli.as_deref().is_some_and(is_podman);
+    if force
+        && (object == DockerObject::Container
+            || !podman && matches!(object, DockerObject::Image | DockerObject::Volume))
+    {
         args.push("--force");
     }
     args.extend(ids.iter().map(String::as_str));
@@ -304,7 +376,8 @@ pub fn remove(ep: &DockerEndpoint, object: DockerObject, ids: &[String], force: 
 
 /// `docker inspect` of one object, pretty-printed.
 pub fn inspect(ep: &DockerEndpoint, object: DockerObject, id: &str) -> IdeResult<String> {
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(inspected) = engine::inspect(ep, object, id, QUICK)
     {
         return inspected;
@@ -328,7 +401,8 @@ fn check_id(id: &str) -> IdeResult<&str> {
 /// `docker image history --no-trunc --format '{{json .}}'` of one image.
 pub fn image_history(ep: &DockerEndpoint, id: &str) -> IdeResult<Vec<DockerImageLayer>> {
     let id = check_id(id)?;
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(layers) = engine::image_history(ep, id, QUICK)
     {
         return layers;
@@ -340,7 +414,8 @@ pub fn image_history(ep: &DockerEndpoint, id: &str) -> IdeResult<Vec<DockerImage
 /// `docker top <id>` of a running container.
 pub fn container_top(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerProcessList> {
     let id = check_id(id)?;
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(processes) = engine::container_top(ep, id, QUICK)
     {
         return processes;
@@ -352,6 +427,7 @@ pub fn container_top(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerProcessLi
 /// `docker stats --no-stream --no-trunc --format '{{json .}}' <id>` of a running container.
 pub fn container_stats(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContainerStats> {
     let id = check_id(id)?;
+    let ep = &resolve(ep);
     let out = run(ep, &["stats", "--no-stream", "--no-trunc", "--format", "{{json .}}", id], QUICK)?;
     parse_container_stats(&out).ok_or_else(|| IdeError::not_found("no container stats returned"))
 }
@@ -363,26 +439,26 @@ fn unix_now_ms() -> u64 {
 /// Resolves `ep` to a direct Docker Engine API socket/TCP address when reachable
 /// without TLS or named pipes, including `Default`/`Context` daemons such as
 /// Docker Desktop (`desktop-linux`), OrbStack, or Colima.
-fn resolve_engine_address(ep: &DockerEndpoint) -> Option<engine::Address> {
-    if std::env::var_os("OPENIDEA_DOCKER").is_some() {
+fn resolve_engine_address(ep: &ResolvedEndpoint<'_>) -> Option<engine::Address> {
+    if std::env::var_os("OPENIDEA_DOCKER").is_some() || ep.cli.as_deref().is_some_and(is_podman) {
         return None;
     }
-    match ep {
+    match ep.endpoint {
         DockerEndpoint::Socket { .. } | DockerEndpoint::Tcp { .. } => engine::address(ep),
         DockerEndpoint::Default => {
-            if docker_executable().is_none() {
+            if ep.cli.is_none() {
                 return engine::address(ep);
             }
             let url = default_daemon_url(
                 ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
                 ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
-                |name| context_host(&DockerEndpoint::Default, name),
+                |name| context_host(ep, name),
             )
             .ok()?;
             engine::address_from_url(&url).or_else(|| engine::address(ep))
         }
         DockerEndpoint::Context { name } => {
-            let url = context_host(&DockerEndpoint::Default, Some(name.trim())).ok()?;
+            let url = context_host(ep, Some(name.trim())).ok()?;
             engine::address_from_url(&url)
         }
         DockerEndpoint::Ssh { .. } => None,
@@ -399,6 +475,7 @@ pub fn stream_container_stats(
     on_sample: &dyn Fn(DockerContainerStatsSample),
 ) -> IdeResult<()> {
     let id = check_id(id)?;
+    let ep = &resolve(ep);
     if let Some(addr) = resolve_engine_address(ep) {
         let emitted = std::cell::Cell::new(false);
         let res = engine::container_stats_stream(&addr, id, QUICK, cancel, &|sample| {
@@ -408,7 +485,7 @@ pub fn stream_container_stats(
         match res {
             Ok(()) => return Ok(()),
             // If cancelled, or samples already streamed, or CLI is absent, propagate directly.
-            Err(e) if cancel.is_cancelled() || emitted.get() || docker_executable().is_none() => return Err(e),
+            Err(e) if cancel.is_cancelled() || emitted.get() || ep.cli.is_none() => return Err(e),
             Err(e) => {
                 tracing::debug!("direct Docker stats stream unavailable, falling back to CLI: {}", e.message);
             }
@@ -427,7 +504,8 @@ pub fn stream_container_stats(
 
 /// CPU and memory capacity of the Docker daemon / VM (`docker info`).
 pub fn host_resources(ep: &DockerEndpoint) -> IdeResult<DockerHostResources> {
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(res) = engine::info(ep, QUICK)
     {
         return res;
@@ -449,14 +527,7 @@ pub fn find_devcontainer(
     folder: &Path,
     config_path: Option<&Path>,
 ) -> IdeResult<Option<DockerContainer>> {
-    let containers = if docker_executable().is_none()
-        && let Some(list) = engine::containers(ep, QUICK)
-    {
-        list?
-    } else {
-        list_containers(ep, &["ps", "--all", "--no-trunc"])?
-    };
-    Ok(find_devcontainer_in(&containers, folder, config_path))
+    Ok(find_devcontainer_in(&containers(ep, &[])?, folder, config_path))
 }
 
 fn format_update_cpus(cpus: f64) -> String {
@@ -492,7 +563,8 @@ pub fn update_container_resources(ep: &DockerEndpoint, id: &str, update: &Docker
     if update.is_empty() {
         return Ok(());
     }
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(ran) = engine::update_container_resources(ep, id, update, QUICK)
     {
         return ran;
@@ -504,10 +576,15 @@ pub fn update_container_resources(ep: &DockerEndpoint, id: &str, update: &Docker
 
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).
 pub fn volume_sizes(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(sizes) = engine::volume_sizes(ep, QUICK)
     {
         return sizes;
+    }
+    // Podman only exposes aggregate usage with --format.
+    if ep.cli.as_deref().is_some_and(is_podman) {
+        return Ok(Default::default());
     }
     let out = run(ep, &["system", "df", "-v", "--format", "{{json .Volumes}}"], QUICK)?;
     Ok(parse_volume_sizes(&out))
@@ -571,7 +648,8 @@ fn stream_logs(
     cancel: &CancellationToken,
     on_line: &dyn Fn(DockerLogLine),
 ) -> IdeResult<()> {
-    if docker_executable().is_none()
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
         && let Some(streamed) = engine::logs(ep, id, tail, follow, timestamps, QUICK, cancel, on_line)
     {
         return streamed;
@@ -594,6 +672,7 @@ fn stream_logs(
 /// Follows `docker events` until it ends (daemon gone) or `cancel` fires.
 pub fn watch_events(ep: &DockerEndpoint, cancel: &CancellationToken, on_event: &dyn Fn(DockerEvent)) -> IdeResult<()> {
     let args = ["events", "--format", "{{json .}}"];
+    let ep = &resolve(ep);
     let (ok, stderr) = process::stream(command(ep, &args)?, cancel, &mut |stream, line| {
         if stream == Stream::Stdout
             && let Some(e) = parse_event(&line)
@@ -604,9 +683,29 @@ pub fn watch_events(ep: &DockerEndpoint, cancel: &CancellationToken, on_event: &
     if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
 }
 
+// Services resolves short references to Docker Hub. Podman's registry search list can differ.
+fn podman_reference(ep: &ResolvedEndpoint<'_>, image: &str) -> Option<String> {
+    if !ep.cli.as_deref().is_some_and(is_podman) {
+        return None;
+    }
+    match image.split_once('/') {
+        Some((host, _)) if host.contains('.') || host.contains(':') || host == "localhost" => None,
+        Some(_) => Some(format!("docker.io/{image}")),
+        None => Some(format!("docker.io/library/{image}")),
+    }
+}
+
+fn registry_config(cmd: &mut Command, dir: &Path) {
+    if is_podman(Path::new(cmd.get_program())) {
+        cmd.env("REGISTRY_AUTH_FILE", dir.join("auth.json"));
+    } else {
+        cmd.env("DOCKER_CONFIG", dir);
+    }
+}
+
 /// Runs a long docker command (pull, prune, compose…), streaming its output lines.
 fn run_streaming(
-    ep: &DockerEndpoint,
+    ep: &ResolvedEndpoint<'_>,
     config: Option<&Path>,
     args: &[&str],
     cancel: &CancellationToken,
@@ -615,7 +714,7 @@ fn run_streaming(
     on_output(format!("docker {}", args.join(" ")));
     let mut cmd = command(ep, args)?;
     if let Some(dir) = config {
-        cmd.env("DOCKER_CONFIG", dir);
+        registry_config(&mut cmd, dir);
     }
     let (ok, stderr) = process::stream(cmd, cancel, &mut |_, line| {
         if !line.trim().is_empty() {
@@ -639,13 +738,24 @@ pub fn pull(
     if reference.is_empty() || reference.starts_with('-') {
         return Err(IdeError::invalid("enter an image name, e.g. postgres:16"));
     }
+    let ep = &resolve(ep);
+    let qualified = podman_reference(ep, reference);
     let platform = platform.map(|p| format!("--platform={p}"));
-    let args: Vec<&str> = ["pull"].into_iter().chain(platform.as_deref()).chain([reference]).collect();
-    let Some(auth) = auth else { return run_streaming(ep, None, &args, cancel, on_output) };
+    let run = |config: Option<&Path>, reference: &str| {
+        let args: Vec<&str> = ["pull"].into_iter().chain(platform.as_deref()).chain([reference]).collect();
+        run_streaming(ep, config, &args, cancel, on_output)
+    };
+    let Some(auth) = auth else {
+        // Podman's own aliases first (`ubi9` is Red Hat's), Docker Hub for a name it can't resolve.
+        return match (run(None, reference), qualified) {
+            (Err(e), Some(hub)) if e.message.contains("short-name") => run(None, &hub),
+            (pulled, _) => pulled,
+        };
+    };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
     login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
-    run_streaming(ep, Some(&config.dir), &args, cancel, on_output)
+    run(Some(&config.dir), qualified.as_deref().unwrap_or(reference))
 }
 
 /// `docker push <target>`, tagging `source` as `target` first when they differ (IDEA's Push
@@ -663,7 +773,11 @@ pub fn push(
     if target.is_empty() || target.starts_with('-') || source.starts_with('-') {
         return Err(IdeError::invalid("enter the image to push, e.g. registry.example.com/team/app:1.0"));
     }
-    if !source.is_empty() && source != target {
+    let ep = &resolve(ep);
+    let qualified = podman_reference(ep, target);
+    let source = if source.is_empty() { target } else { source };
+    let target = qualified.as_deref().unwrap_or(target);
+    if source != target {
         run_streaming(ep, None, &["tag", source, target], cancel, on_output)?;
     }
     let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
@@ -677,12 +791,14 @@ pub fn push(
 /// stored in the user's docker config.
 pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
     let config = TempConfig::new()?;
+    let ep = &resolve(ep);
     login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
 }
 
 /// [`login`] with a cancellation signal (stops the docker CLI child when cancelled).
 pub fn login_cancellable(ep: &DockerEndpoint, auth: &RegistryAuth, cancel: &CancellationToken) -> IdeResult<String> {
     let config = TempConfig::new()?;
+    let ep = &resolve(ep);
     login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
 }
 
@@ -698,14 +814,15 @@ fn login_answer(out: process::Output) -> IdeResult<String> {
 /// and password on stdin and stores the result only in `config`. Without `auth`, it runs
 /// `docker login <registry>` with the user's own Docker configuration and stdin closed, so
 /// the Docker CLI uses its stored credentials or fails without prompting.
-pub(crate) fn login_in(
-    ep: &DockerEndpoint,
+fn login_in(
+    ep: &ResolvedEndpoint<'_>,
     config: Option<&Path>,
     address: &str,
     auth: Option<&RegistryAuth>,
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<process::Output> {
-    let host = registry_host(address);
+    let podman = ep.cli.as_deref().is_some_and(is_podman);
+    let host = if podman && address.trim().is_empty() { "docker.io".into() } else { registry_host(address) };
     if host.is_empty() || host.starts_with('-') {
         return Err(IdeError::invalid("the registry needs an address and a username"));
     }
@@ -718,7 +835,7 @@ pub(crate) fn login_in(
         }
         args.extend(["--username", user, "--password-stdin"]);
         // Docker Hub is the CLI's default server.
-        if host != "docker.io" {
+        if podman || host != "docker.io" {
             args.push(&host);
         }
         password = Some(auth.password.as_str());
@@ -727,7 +844,7 @@ pub(crate) fn login_in(
     }
     let mut cmd = command(ep, &args)?;
     if let Some(dir) = config {
-        cmd.env("DOCKER_CONFIG", dir);
+        registry_config(&mut cmd, dir);
     }
     process::run_with_input(cmd, QUICK, cancel, password)
 }
@@ -761,6 +878,14 @@ pub fn prune(
         PruneTarget::Networks => &["network", "prune", "--force"],
         PruneTarget::System => &["system", "prune", "--force"],
     };
+    let ep = &resolve(ep);
+    if target == PruneTarget::Volumes && ep.cli.as_deref().is_some_and(is_podman) {
+        // Podman prunes named volumes too: remove only the unused anonymous ones, as Docker does.
+        let format = "{{if .Anonymous}}{{.Name}}{{end}}";
+        let names = run(ep, &["volume", "ls", "--filter", "dangling=true", "--format", format], QUICK)?;
+        let args: Vec<&str> = ["volume", "rm"].into_iter().chain(names.split_whitespace()).collect();
+        return if args.len() > 2 { run_streaming(ep, None, &args, cancel, on_output) } else { Ok(()) };
+    }
     run_streaming(ep, None, args, cancel, on_output)
 }
 
@@ -804,6 +929,7 @@ pub fn compose_op(
         ComposeOp::Restart => "restart",
         ComposeOp::Down => "down",
     });
+    let ep = &resolve(ep);
     run_streaming(ep, None, &args, cancel, on_output)
 }
 
@@ -830,6 +956,7 @@ pub fn compose_scale(
 ) -> IdeResult<()> {
     let args = compose_scale_args(service, replicas)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ep = &resolve(ep);
     run_streaming(ep, None, &args, cancel, on_output)
 }
 
@@ -865,7 +992,12 @@ fn compose_scale_args(s: &ComposeService, replicas: u32) -> IdeResult<Vec<String
 /// is this machine's folder. The CLI's default daemon and a context are looked
 /// up (`DOCKER_CONTEXT`, then `DOCKER_HOST`, else the current context).
 pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
-    let url = match ep {
+    is_local(&resolve(ep))
+}
+
+fn is_local(ep: &ResolvedEndpoint<'_>) -> IdeResult<bool> {
+    let url = match ep.endpoint {
+        DockerEndpoint::Default if ep.cli.as_deref().is_some_and(is_podman) => return Ok(true),
         DockerEndpoint::Socket { path } => path.trim().to_owned(),
         DockerEndpoint::Tcp { host, .. } => {
             let host = host.trim();
@@ -874,9 +1006,9 @@ pub fn endpoint_is_local(ep: &DockerEndpoint) -> IdeResult<bool> {
         DockerEndpoint::Default => default_daemon_url(
             ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
             ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
-            |name| context_host(&DockerEndpoint::Default, name),
+            |name| context_host(ep, name),
         )?,
-        DockerEndpoint::Context { name } => context_host(&DockerEndpoint::Default, Some(name.trim()))?,
+        DockerEndpoint::Context { name } => context_host(ep, Some(name.trim()))?,
         DockerEndpoint::Ssh { .. } => return Ok(false),
     };
     Ok(daemon_url_is_local(&url))
@@ -898,10 +1030,12 @@ fn default_daemon_url(
 }
 
 /// The daemon URL of context `name` (the current one with `None`).
-fn context_host(ep: &DockerEndpoint, name: Option<&str>) -> IdeResult<String> {
+fn context_host(ep: &ResolvedEndpoint<'_>, name: Option<&str>) -> IdeResult<String> {
     let mut args = vec!["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
     args.extend(name);
-    Ok(run(ep, &args, QUICK)?.trim().to_owned())
+    // Inspect by name without adding a global --context flag to the command.
+    let default = ResolvedEndpoint { endpoint: &DockerEndpoint::Default, cli: ep.cli.clone() };
+    Ok(run(&default, &args, QUICK)?.trim().to_owned())
 }
 
 /// `unix://`, `npipe://`, a bare socket path and TCP on the loopback address are
@@ -931,6 +1065,7 @@ pub fn compose_config(ep: &DockerEndpoint, dir: &Path, files: &[String]) -> IdeR
         args.extend(["--file", f]);
     }
     args.extend(["config", "--format", "json"]);
+    let ep = &resolve(ep);
     let mut cmd = command(ep, &args)?;
     cmd.current_dir(dir);
     let out = process::run(cmd, QUICK, None)?;
@@ -947,6 +1082,7 @@ pub fn cli(
     cancel: Option<&CancellationToken>,
 ) -> IdeResult<String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ep = &resolve(ep);
     let mut cmd = command(ep, &args)?;
     if let Some(dir) = dir {
         cmd.current_dir(dir);
@@ -991,6 +1127,31 @@ mod local_tests {
         );
         assert!(push(&ep, "app:latest", " ", None, &cancel, &|_| {}).is_err());
         assert!(push(&ep, "app:latest", "--all-tags", None, &cancel, &|_| {}).is_err());
+        let podman = tmp.path().join("podman");
+        std::fs::rename(&fake, &podman).unwrap();
+        // SAFETY: the same test process as above, using only a recording script.
+        unsafe { std::env::set_var("OPENIDEA_DOCKER", &podman) };
+        std::fs::write(&log, "").unwrap();
+        let auth = RegistryAuth { address: "docker.io".into(), username: "test".into(), password: "dummy".into() };
+        pull(&ep, "alpine:3", None, Some(&auth), &cancel, &|_| {}).unwrap();
+        push(&ep, "local", "team/app:1", None, &cancel, &|_| {}).unwrap();
+        pull(&ep, "localhost:5000/app", None, None, &cancel, &|_| {}).unwrap();
+        login(&ep, &RegistryAuth { address: String::new(), ..auth }).unwrap();
+        remove(&ep, DockerObject::Image, &["app".into()], true).unwrap();
+        prune(&ep, PruneTarget::Volumes, &cancel, &|_| {}).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap().lines().collect::<Vec<_>>(),
+            [
+                "login --username test --password-stdin docker.io",
+                "pull docker.io/library/alpine:3",
+                "tag local docker.io/team/app:1",
+                "push docker.io/team/app:1",
+                "pull localhost:5000/app",
+                "login --username test --password-stdin docker.io",
+                "image rm app",
+                "volume ls --filter dangling=true --format {{if .Anonymous}}{{.Name}}{{end}}",
+            ]
+        );
     }
 
     #[test]

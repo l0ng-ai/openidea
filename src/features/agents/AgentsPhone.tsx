@@ -13,6 +13,7 @@ import { HomeEditor } from "./HomeEditor";
 import { SESSION_KIND, sessionKey } from "./model";
 import { PhoneTaskList, TaskMenuButton } from "./PhoneTaskList";
 import { PhoneSession } from "./phoneTasks";
+import type { FocusedSession } from "./sessionFocus";
 import { SessionEditor } from "./SessionEditor";
 import { closeInline, openHome, openTask, useAgents } from "./store";
 import styles from "./AgentsPhone.module.css";
@@ -41,6 +42,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [returned, setReturned] = useState<string | null>(null);
   const originTitle = useAgents((s) => (origin && typeof origin === "object" ? s.tasks.get(origin.task)?.title : null));
+  const sessionRef = useRef<FocusedSession>(null);
   const titleRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLButtonElement | null>(null);
   const detail = workspace ? `${workspace.name} · ${workspace.hostName}` : projectName;
@@ -126,7 +128,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
         </button>
       ),
       back,
-      actions: title ? <TaskMenuButton key={docked} id={docked} /> : null,
+      actions: title ? <TaskMenuButton key={docked} id={docked} onFind={() => sessionRef.current?.openFind()} /> : null,
     };
   }, [homeOpen, docked, title, tx, pick, picker, back, detail]);
   useToolWindowPageNav(nav);
@@ -167,6 +169,7 @@ function Workbench({ workspace }: { workspace: Workspace | null }) {
   ) : docked ? (
     <PhoneSession.Provider value={session}>
       <SessionEditor
+        ref={sessionRef}
         docked
         input={{ kind: SESSION_KIND, key: sessionKey(docked), data: { task: docked, title: title ?? undefined } }}
       />

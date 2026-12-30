@@ -11,11 +11,15 @@ OpenIDEA 以两种方式使用容器：
 
 查看、启动、停止和检查容器、镜像以及 Compose 服务，请用[服务](/zh/guide/services)工具窗口。
 
+只安装 Podman 也能使用开发容器、Docker 运行目标和容器中的解释器。
+两者都已安装时优先使用 Docker，也可以[设置 `OPENIDEA_DOCKER`](/zh/guide/services) 指定可执行文件。
+如果 Podman 无法解析镜像短名称，请使用完整名称，例如 `docker.io/library/python:3.12-alpine`。
+
 ## 开发容器
 
 ### 前提条件
 
-- 本机已安装 Docker，且当前 Docker 上下文的守护进程运行在本机。项目文件夹要绑定挂载进容器，所以其他机器上的守护进程不行。
+- 本机有可绑定挂载项目文件夹的 Docker 或 Podman 引擎。如果使用 Podman 虚拟机，请先启动它。
 - Dev Containers CLI（`devcontainer`）。可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI**（需要 Node.js），
   也可以自己把 `devcontainer` 放到 `PATH` 中。
 - 项目文件夹中有 `.devcontainer/devcontainer.json`、`.devcontainer.json` 或 `.devcontainer/<名称>/devcontainer.json`。
