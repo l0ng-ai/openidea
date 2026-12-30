@@ -126,7 +126,7 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
   - 函数别名，例如 `sizeof($a)` › **替换为 'count()'**；还有 `join` › `implode`、`chop` › `rtrim`、`is_integer`/`is_long` › `is_int`、`is_double` › `is_float`、`key_exists` › `array_key_exists`、`fputs` › `fwrite`、`strchr` › `strstr`、`pos` › `current` 等。
   - `$a ? $a : $b` › **替换为 '?:'** 得到 `$a ?: $b`，从 PHP 5.3 起，条件中不能有调用或其他副作用。
   - 多余的类型转换，例如 `(int) (int) $x` 和 `(int) 5` › **移除多余的类型转换**。
-  - 从不使用 `$this` 的 `function ($x) { … }` 和 `fn($x) => …` › **将闭包设为 static** 得到 `static function …`，从 PHP 5.4 起。包含其他文件的闭包不处理。默认关闭，因为 Pest 和 Laravel 等框架会将闭包绑定到对象；可在 **设置 › 编辑器 › 检查** 中打开。
+  - 从不使用 `$this` 的 `function ($x) { … }` 和 `fn($x) => …` › **将闭包设为 static** 得到 `static function …`，从 PHP 5.4 起。包含其他文件的闭包不处理；实例方法或属性钩子中的闭包，如果通过 `parent` 或父类名调用方法，或通过 `self`、`static` 或本类名调用本类未声明为 `static` 的方法，也不处理，因为这类调用可能需要 `$this`。默认关闭，因为 Pest 和 Laravel 等框架会将闭包绑定到对象；可在 **设置 › 编辑器 › 检查** 中打开。
   - `$a !== null ? $a->b() : null` 和 `$a === null ? null : $a->b` › **替换为 '?->'** 得到 `$a?->b()`，从 PHP 8.0 起。仅限严格比较，且 `$a` 中不能有调用或其他副作用。
   - `Closure::fromCallable('strlen')` › **替换为一等可调用语法** 得到 `strlen(...)`，从 PHP 8.1 起；也适用于 `'Foo::bar'`、`[$this, 'run']`、`[Foo::class, 'run']` 和 `['Foo', 'run']`。在有命名空间或 `use` 导入的文件中，取自字符串的名称会加上前导 `\`。
   - `implode($parts, ', ')`（PHP 8.0 移除的参数顺序）› **交换参数** 得到 `implode(', ', $parts)`；`join` 同理。
