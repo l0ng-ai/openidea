@@ -472,7 +472,12 @@ async function startConfig(arg: unknown) {
       notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
       return;
     }
-    const configs = (await call(commands.runConfigs())).filter((c) => c.debugAdapter);
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
+    if ((!autoDetectConfigurations || excludedConfigurationTypes.length) && getAction("run.chooseDebugConfig")) {
+      await executeAction("run.chooseDebugConfig");
+      return;
+    }
+    const configs = (await call(commands.runConfigs([]))).filter((c) => c.debugAdapter);
     if (!configs.length) {
       notifications().notify({
         group: "run",

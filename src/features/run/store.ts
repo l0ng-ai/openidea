@@ -315,6 +315,7 @@ function writeSelected(root: string, id: string | null) {
 }
 
 let loadConfigsSeq = 0;
+let retainedConfigsVersion = 0;
 
 export async function loadConfigs(): Promise<void> {
   if (useProject.getState().project?.trusted === false) return;
@@ -329,16 +330,33 @@ export async function loadConfigs(): Promise<void> {
     return;
   }
   try {
-    const [saved] = await Promise.all([call(commands.runConfigs()), loadRunTemplates()]);
+    const version = retainedConfigsVersion;
+    // Keep references, not copies of detected commands or their environment.
+    const retained = new Set([...readIds(RECENT_KEY, root), ...readIds(PINNED_KEY, root)]);
+    const keepDependencies = (c: RunConfig) => {
+      for (const id of c.compound ?? []) retained.add(id);
+      for (const task of c.beforeLaunch ?? []) {
+        if ((task.kind === "run" || task.kind === "build") && task.target) retained.add(task.target);
+      }
+    };
+    const temporary = readTemporary(root);
+    temporary.forEach(keepDependencies);
+    const [saved] = await Promise.all([call(commands.runConfigs([...retained])), loadRunTemplates()]);
     if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
     // Temporary configs survive reloads (and restarts) until saved or evicted; a saved one wins.
     // They are kept without what settings derived: today's toolchains apply to them, as to the others.
-    const kept = readTemporary(root).filter((t) => !saved.some((c) => c.id === t.id));
+    const kept = temporary.filter((t) => !saved.some((c) => c.id === t.id));
     const temps = kept.length ? await call(commands.runApplySettings(kept)).catch(() => kept) : kept;
     if (seq !== loadConfigsSeq || useProject.getState().project?.root !== root) return;
+    // A context run, a deletion or a pin may have changed what the pending request should keep.
+    if (version !== retainedConfigsVersion) return loadConfigs();
     const configs = [...saved, ...temps];
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
     if (useProject.getState().project?.unity) {
-      if (!configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
+      saved.forEach(keepDependencies);
+      const suggest = (kind: string, id: string) =>
+        retained.has(id) || (autoDetectConfigurations && !excludedConfigurationTypes.includes(kind));
+      if (suggest(UNITY_CONFIG_KIND, "unity-editor") && !configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
         let id = "unity-editor";
         while (configs.some((config) => config.id === id)) id += "-attach";
         configs.push({
@@ -354,12 +372,16 @@ export async function loadConfigs(): Promise<void> {
           debugAdapter: null,
         });
       }
-      if (!configs.some((config) => config.kind === UNITY_CONSOLE_KIND)) {
+      if (
+        suggest(UNITY_CONSOLE_KIND, UNITY_CONSOLE_ID) &&
+        !configs.some((config) => config.kind === UNITY_CONSOLE_KIND)
+      ) {
         let id = UNITY_CONSOLE_ID;
         while (configs.some((config) => config.id === id)) id += "-console";
         configs.push({ ...unityConsoleConfig(), id });
       }
       for (const mode of ["editMode", "playMode"] as const) {
+        if (!suggest(UNITY_TEST_KIND, unityTestConfigId(mode))) continue;
         if (configs.some((config) => config.kind === UNITY_TEST_KIND && unityTestMode(config) === mode)) continue;
         let id = unityTestConfigId(mode);
         while (configs.some((config) => config.id === id)) id += "-unity";
@@ -572,6 +594,7 @@ export function togglePinned(id: string) {
   const { pinned } = useRun.getState();
   const next = pinned.includes(id) ? pinned.filter((p) => p !== id) : [...pinned, id];
   useRun.setState({ pinned: next });
+  retainedConfigsVersion++;
   writeIds(PINNED_KEY, next);
 }
 
@@ -581,6 +604,7 @@ export function markRecent(id: string) {
   if (id === CURRENT_FILE || recent[0] === id) return;
   const next = [id, ...recent.filter((r) => r !== id)].slice(0, MAX_RECENT);
   useRun.setState({ recent: next });
+  retainedConfigsVersion++;
   writeIds(RECENT_KEY, next);
 }
 
@@ -650,6 +674,7 @@ export function persistTemporary() {
   if (!root) return;
   const { configs, temporary } = useRun.getState();
   const list = temporary.map((id) => configs.find((c) => c.id === id)).filter((c): c is RunConfig => !!c);
+  retainedConfigsVersion++;
   writeTemporary(root, list);
   // A rewrite still pending from an earlier call must not bring back what was removed since.
   const generation = ++persisting;
