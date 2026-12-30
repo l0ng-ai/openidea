@@ -594,9 +594,10 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
     let c = CancellationToken::new();
-    let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -644,7 +645,7 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
 
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "nothing else was written");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -671,9 +672,10 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
         .await?;
     assert_eq!(charsets.rows, vec![vec![Some("utf8mb4".into()), Some("utf8mb4".into())]]);
 
-    let table = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -685,7 +687,7 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
     db.execute_read_only_query("m", &payload, 1, &c).await?;
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
