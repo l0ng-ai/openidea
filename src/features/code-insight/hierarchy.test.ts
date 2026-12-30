@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallHierarchy, HierarchyItem, Location, OutlineItem, SymbolKind } from "@/bindings";
+import type {
+  CallHierarchy,
+  HierarchyItem,
+  LanguageInfo_Serialize,
+  Location,
+  OutlineItem,
+  SymbolKind,
+} from "@/bindings";
 import type { HierarchyNode } from "./hierarchy";
 
 const hint = vi.fn();
@@ -89,6 +96,18 @@ const library = [
   { path: "/lib/other.py", line: 0, col: 6, name: "BaseChatModel", bases: [] },
   { path: "/lib/other.py", line: 1, col: 6, name: "Wrong", bases: ["BaseChatModel"] },
 ];
+const langInfo = (id: string, servers: string[]): LanguageInfo_Serialize => ({
+  id,
+  name: id,
+  extensions: [],
+  uiMode: null,
+  lineComment: null,
+  blockComment: null,
+  indent: null,
+  languageServers: servers,
+});
+let fsLanguage = vi.fn(async (_path: string) => "java");
+let languages = vi.fn(async (): Promise<LanguageInfo_Serialize[]> => [langInfo("java", ["jdtls"])]);
 const fileClasses = vi.fn(async (path: string) => library.filter((c) => c.path === path));
 const relatedClasses = vi.fn(async (path: string, pos: { line: number }) =>
   library.some((c) => c.path === path && c.line === pos.line) ? library : [],
@@ -151,6 +170,8 @@ vi.mock("@/platform/ipc", async (orig) => {
     call: async <T>(p: Promise<T>) => p,
     commands: {
       ...real.commands,
+      fsLanguage: (path: string) => fsLanguage(path),
+      languages: () => languages(),
       docOutline: (doc: number) => docOutline(doc),
       cancelRequest,
       navPythonFileClasses: fileClasses,
@@ -479,9 +500,13 @@ describe("type hierarchy", () => {
   it("reports a failure when no language server is running for type hierarchy", async () => {
     const savedOutline = outline;
     const savedCaret = caret;
+    const savedFsLanguage = fsLanguage;
+    const savedLanguages = languages;
     const { IpcError } = await import("@/platform/ipc");
     outline = [];
     caret = { ...caret, path: "/p/Foo.java", line: 0, col: 6, word: "Foo" };
+    fsLanguage = vi.fn(async () => "java");
+    languages = vi.fn(async () => [langInfo("java", ["jdtls"]), langInfo("ignore", [])]);
     typeHierarchy.mockImplementation(() => {
       throw new IpcError({ kind: "unavailable", message: "no running language server supports type hierarchy" });
     });
@@ -496,6 +521,46 @@ describe("type hierarchy", () => {
     } finally {
       outline = savedOutline;
       caret = savedCaret;
+      fsLanguage = savedFsLanguage;
+      languages = savedLanguages;
+      typeHierarchy.mockReset();
+      typeHierarchy.mockImplementation(subtypesByLine);
+      resetHierarchy();
+    }
+  });
+
+  it("stays silent on a language with no language server configured, such as .gitignore", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const savedFsLanguage = fsLanguage;
+    const savedLanguages = languages;
+    const { IpcError } = await import("@/platform/ipc");
+    outline = [];
+    caret = { ...caret, path: "/p/.gitignore", line: 0, col: 2, word: "target" };
+    fsLanguage = vi.fn(async () => "ignore");
+    languages = vi.fn(async () => [langInfo("java", ["jdtls"]), langInfo("ignore", [])]);
+    typeHierarchy.mockClear();
+    typeHierarchy.mockImplementation(() => {
+      throw new IpcError({ kind: "unavailable", message: "no running language server supports type hierarchy" });
+    });
+    hint.mockClear();
+    reportError.mockClear();
+    show.mockClear();
+    try {
+      const before = useHierarchy.getState();
+      await showHierarchy("type");
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      expect(hint).not.toHaveBeenCalled();
+      expect(reportError).not.toHaveBeenCalled();
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
+      expect(useHierarchy.getState().tabs).toEqual(before.tabs);
+      expect(useHierarchy.getState().root).toBe(before.root);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      fsLanguage = savedFsLanguage;
+      languages = savedLanguages;
       typeHierarchy.mockReset();
       typeHierarchy.mockImplementation(subtypesByLine);
       resetHierarchy();

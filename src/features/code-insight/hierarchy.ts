@@ -611,8 +611,8 @@ type RootResult = "loaded" | "noTarget" | "failed" | "stale";
 
 /**
  * The document's language has no type-inheritance provider (e.g. TOML), so Ctrl+H is a no-op.
- * Deliberately excludes "no running language server supports type hierarchy": that means the
- * language server is not ready or failed, which is a real error the user must see.
+ * Deliberately excludes "no running language server supports type hierarchy": that can mean a
+ * configured language server is not ready or failed, which is a real error the user must see.
  */
 function noTypeProvider(e: unknown): boolean {
   return (
@@ -620,6 +620,29 @@ function noTypeProvider(e: unknown): boolean {
     e.kind === "unavailable" &&
     /doesn't support type hierarchy|does not support type hierarchy/i.test(e.message)
   );
+}
+
+/**
+ * A language with no language server configured at all (e.g. `.gitignore`) also has no type
+ * hierarchy, and the backend reports it with the same "no running language server" error as a
+ * server that is starting or failed. Only the former is a no-op; check the language's config
+ * to tell them apart.
+ */
+async function noTypeProviderFor(e: unknown, path: string): Promise<boolean> {
+  if (noTypeProvider(e)) return true;
+  if (
+    !(e instanceof IpcError) ||
+    e.kind !== "unavailable" ||
+    !/^no running language server supports type hierarchy$/i.test(e.message)
+  ) {
+    return false;
+  }
+  try {
+    const [id, langs] = await Promise.all([call(commands.fsLanguage(path)), commands.languages()]);
+    return !langs.find((l) => l.id === id)?.languageServers?.length;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -683,7 +706,8 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     const noTarget = noHierarchyTarget(e);
     // A language without a type provider is never a load failure, even on the enclosing-root
     // fallback path (non-quiet); a missing language server or document still is.
-    if ((s.mode === "type" && noTypeProvider(e)) || (quiet && noTarget)) return "noTarget";
+    if ((s.mode === "type" && (await noTypeProviderFor(e, openedAt(root).path))) || (quiet && noTarget))
+      return "noTarget";
     useHierarchy.setState((st) => ({ failed: new Set(st.failed).add(ROOT_ID) }));
     reportError(e);
     return noTarget ? "noTarget" : "failed";
@@ -1147,7 +1171,7 @@ async function prefetchTypeRoot(
   } catch (e) {
     if (stale()) return "failed";
     // No provider is a property of the document's language, not the caret: no enclosing-type retry.
-    if (noTypeProvider(e)) return "noTarget";
+    if (await noTypeProviderFor(e, openedAt(asked).path)) return "noTarget";
     if (!noHierarchyTarget(e)) return "failed";
     // Nothing at the caret: retry at the enclosing type declaration.
     const at = currentRange(rootPlace(asked));
@@ -1161,7 +1185,7 @@ async function prefetchTypeRoot(
       return enclosing;
     } catch (e2) {
       if (stale()) return "failed";
-      return noHierarchyTarget(e2) || noTypeProvider(e2) ? "noTarget" : "failed";
+      return noHierarchyTarget(e2) || (await noTypeProviderFor(e2, openedAt(enclosing).path)) ? "noTarget" : "failed";
     }
   }
 }
