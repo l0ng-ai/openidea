@@ -1,31 +1,30 @@
 <p align="center">
-  <a href="https://openidea.sh">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-      <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="80">
-    </picture>
-  </a>
-</p>
-
-<h3 align="center">One IDE. Every Stack. Anywhere.</h3>
-
-<p align="center">İstənilən texnologiya və istənilən maşın üçün açıq mənbəli full-stack IDE.</p>
-
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square" alt="Release"></a>
-  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="Apache 2.0"></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
+    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest">Yüklə</a> ·
-  <a href="https://openidea.sh/en/introduction">Sənədlər</a> ·
-  <a href="https://openidea.sh/plugins">Plaginlər</a> ·
-  <a href="https://openidea.sh/en/roadmap">Yol xəritəsi</a>
+  One IDE. Every Stack. Anywhere.
 </p>
 
 <p align="center">
-  <sub><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ru.md">Русский</a> · <a href="README.uk.md">Українська</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ar.md">العربية</a></sub>
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Yüklə</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh">Vebsayt</a>
+  &nbsp;·&nbsp;
+  <a href="https://openidea.sh/en/introduction">Sənədlər</a>
+  &nbsp;·&nbsp;
+  <a href="#performans">Performans</a>
+  &nbsp;·&nbsp;
+  <a href="#plaginlər">Plaginlər</a>
+  &nbsp;·&nbsp;
+  <a href="#i%CC%87cma">İcma</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
