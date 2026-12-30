@@ -182,10 +182,11 @@ impl Env<'_> {
     /// Values for `${…}` in activation conditions: the declaring POM's own properties, then the
     /// `-D` ones, then the JVM's; `${basedir}` is the project's.
     fn interpolation(&self, properties: &[(String, String)]) -> HashMap<String, String> {
-        let mut props: HashMap<String, String> = ["os.name", "os.arch", "user.home", "java.specification.version"]
-            .into_iter()
-            .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk)?)))
-            .collect();
+        let mut props: HashMap<String, String> =
+            ["os.name", "os.arch", "user.home", "java.specification.version", "file.separator", "path.separator"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk)?)))
+                .collect();
         self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
@@ -322,6 +323,8 @@ fn system_property(name: &str, jdk: Option<u32>) -> Option<String> {
     match name {
         "os.name" => Some(os_name().to_owned()),
         "os.arch" => Some(os_arch().to_owned()),
+        "file.separator" => Some(std::path::MAIN_SEPARATOR_STR.to_owned()),
+        "path.separator" => Some(if cfg!(windows) { ";" } else { ":" }.to_owned()),
         "user.home" => dirs::home_dir().map(|home| home.to_string_lossy().into_owned()),
         "java.specification.version" => {
             let version = jdk?;
@@ -354,6 +357,23 @@ mod tests {
             [("flavor", "x"), ("quick", "true"), ("mode", "a=b")].map(|(k, v)| (k.to_owned(), v.to_owned())),
         );
         assert_eq!(config.properties, properties);
+    }
+
+    #[test]
+    fn profile_activation_uses_jvm_separators_unless_overridden() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("marker"), "").unwrap();
+        let activation = ProfileActivation::default();
+        let config = MavenConfig::default();
+        let env = Env { activation: &activation, config: &config, basedir: dir.path(), packaging: "jar" };
+        let (file, path) = if cfg!(windows) { ("\\", ";") } else { ("/", ":") };
+        let path_condition = format!("<property><name>path.separator</name><value>{path}</value></property>");
+        assert!(holds(&env, &format!("<property><name>file.separator</name><value>{file}</value></property>")));
+        assert!(holds(&env, &path_condition));
+        assert!(holds(&env, "<file><exists>${basedir}${file.separator}marker</exists></file>"));
+
+        let override_config = MavenConfig::parse("-Dpath.separator=override");
+        assert!(!holds(&Env { config: &override_config, ..env }, &path_condition));
     }
 
     #[test]
