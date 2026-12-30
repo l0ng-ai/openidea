@@ -112,17 +112,17 @@ pub fn public_pom(
         if relative.contains("$") {
             return false;
         }
-        if !relative.is_empty() {
-            if let Some(dir) = path.parent() {
-                let relative = dir.join(relative);
-                let relative = if relative.is_dir() { relative.join("pom.xml") } else { relative };
-                match ide_core::canonicalize(&relative) {
-                    Ok(real) if real.starts_with(root) => candidates.push(real),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    // Do not read an external parent or guess its routing from
-                    // a cached copy; permission/other errors are unknown too.
-                    _ => return false,
-                }
+        if !relative.is_empty()
+            && let Some(dir) = path.parent()
+        {
+            let relative = dir.join(relative);
+            let relative = if relative.is_dir() { relative.join("pom.xml") } else { relative };
+            match ide_core::canonicalize(&relative) {
+                Ok(real) if real.starts_with(root) => candidates.push(real),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                // Do not read an external parent or guess its routing from
+                // a cached copy; permission/other errors are unknown too.
+                _ => return false,
             }
         }
         if let Some(repo) = repo {
