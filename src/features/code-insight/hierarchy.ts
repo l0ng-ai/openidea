@@ -38,6 +38,7 @@ import { currentRange, followEdits, resultAt, watchEdits, type ResultRange } fro
 import { getContext } from "@/platform/context";
 import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { projectViewFolders, projectViewSelection, toolWindowService } from "@/workbench/contributions";
+import { removeTask, upsertTaskSoon } from "@/workbench/tasks";
 import { basename } from "@/platform/project";
 import {
   caretContext,
@@ -1218,12 +1219,21 @@ async function selectedFileTarget(): Promise<{ c: CaretContext; asked: Hierarchy
 async function showTypeHierarchy(c: CaretContext, asked: HierarchyRoot, turn: number) {
   const s = useHierarchy.getState();
   const direction = s.mode === "type" ? s.direction : "outgoing";
-  const target = await prefetchTypeRoot(c, asked, direction);
+  // The tool window opens with the answer, which can take a while in a large project.
+  const task = { id: `type-hierarchy-${turn}`, title: tx("Type Hierarchy"), message: null, fraction: null };
+  upsertTaskSoon({ ...task, done: false });
+  const target = await prefetchTypeRoot(c, asked, direction).finally(() => {
+    upsertTaskSoon({ ...task, done: true });
+    removeTask(task.id);
+  });
   if (turn !== lastTurn || useHierarchy.getState().generation !== s.generation) {
     prefetchedAnswer = null;
     return;
   }
-  if (target === "noTarget") return;
+  if (target === "noTarget") {
+    hint("No type at the caret to show the hierarchy of");
+    return;
+  }
   openTab();
   useHierarchy.setState({ mode: "type", direction, root: target === "failed" ? asked : target });
   // IDEA opens the Hierarchy tool window once the target is known, then shows the tree.

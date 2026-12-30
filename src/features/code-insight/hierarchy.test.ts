@@ -417,7 +417,7 @@ describe("type hierarchy", () => {
     }
   });
 
-  it("stays silent with no type at the caret instead of opening an empty hierarchy", async () => {
+  it("says so with no type at the caret instead of opening an empty hierarchy", async () => {
     const savedOutline = outline;
     const savedTypeRoot = typeRoot;
     const savedCaret = caret;
@@ -433,7 +433,7 @@ describe("type hierarchy", () => {
     try {
       const before = useHierarchy.getState();
       await showHierarchy("type");
-      expect(hint).not.toHaveBeenCalled();
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
       expect(show).not.toHaveBeenCalled();
       expect(useHierarchy.getState().tabs).toEqual(before.tabs);
       expect(useHierarchy.getState().root).toBe(before.root);
@@ -445,7 +445,7 @@ describe("type hierarchy", () => {
     }
   });
 
-  it("stays silent when the language has no type-hierarchy provider", async () => {
+  it("says so when the language has no type-hierarchy provider", async () => {
     const savedOutline = outline;
     const savedCaret = caret;
     outline = [];
@@ -459,7 +459,7 @@ describe("type hierarchy", () => {
     try {
       const before = useHierarchy.getState();
       await showHierarchy("type");
-      expect(hint).not.toHaveBeenCalled();
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
       expect(show).not.toHaveBeenCalled();
       expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
       expect(useHierarchy.getState().tabs).toEqual(before.tabs);
@@ -529,7 +529,7 @@ describe("type hierarchy", () => {
     }
   });
 
-  it("stays silent on a language with no language server configured, such as .gitignore", async () => {
+  it("says so on a language with no language server configured, such as .gitignore", async () => {
     const savedOutline = outline;
     const savedCaret = caret;
     const savedFsLanguage = fsLanguage;
@@ -550,7 +550,7 @@ describe("type hierarchy", () => {
       const before = useHierarchy.getState();
       await showHierarchy("type");
       expect(typeHierarchy).toHaveBeenCalledTimes(1);
-      expect(hint).not.toHaveBeenCalled();
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
       expect(reportError).not.toHaveBeenCalled();
       expect(show).not.toHaveBeenCalled();
       expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
@@ -567,7 +567,7 @@ describe("type hierarchy", () => {
     }
   });
 
-  it("stays silent without retrying when an outline type has no hierarchy provider", async () => {
+  it("says so without retrying when an outline type has no hierarchy provider", async () => {
     const savedOutline = outline;
     const savedCaret = caret;
     const { IpcError } = await import("@/platform/ipc");
@@ -584,7 +584,7 @@ describe("type hierarchy", () => {
       const before = useHierarchy.getState();
       await showHierarchy("type");
       expect(typeHierarchy).toHaveBeenCalledTimes(1);
-      expect(hint).not.toHaveBeenCalled();
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
       expect(reportError).not.toHaveBeenCalled();
       expect(show).not.toHaveBeenCalled();
       expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
@@ -648,7 +648,7 @@ describe("type hierarchy", () => {
       hint.mockClear();
       show.mockClear();
       await showHierarchy("type");
-      expect(hint).not.toHaveBeenCalled();
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
       expect(show).not.toHaveBeenCalled();
       expect(useHierarchy.getState().root).toEqual(shown.root);
       expect(useHierarchy.getState().children).toBe(shown.children);
