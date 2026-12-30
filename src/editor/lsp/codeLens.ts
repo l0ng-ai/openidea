@@ -116,7 +116,18 @@ export interface LensTarget {
   /** 0-based lines of the whole declaration. */
   startLine: number;
   endLine: number;
+  /** Whether VCS Code Author (`authorLens`) applies here (types and callables, not member fields). */
+  author?: boolean;
 }
+
+const TYPE_CONTAINER_KINDS = new Set<SymbolKind>(["class", "interface", "struct", "enum", "trait"]);
+const MEMBER_LENS_KINDS = new Set<SymbolKind>(["field", "property", "constant", "enumMember"]);
+/**
+ * Languages where outline items nested under a class/rule are not member fields for Code Vision:
+ * stylesheet declarations under a selector (`kind: "class"`), Python `self.x` attributes attached
+ * from method bodies, and Dart's single-isolate analyzer where sequential field queries stall edits.
+ */
+const NO_MEMBER_LENS_LANGUAGES = new Set(["css", "scss", "less", "postcss", "python", "dart"]);
 
 /** Servers name callbacks and anonymous functions (`<function>`, `map() callback`); they have no usages. */
 const anonymous = (name: string) => /^<.*>$/.test(name) || / callback$/.test(name);
@@ -135,10 +146,19 @@ function anonymousPhp({ name, kind, selection_range }: OutlineItem, text: Text):
 /** Declarations worth a usages lens, in document order. Exported for tests. */
 export function lensTargets(items: readonly OutlineItem[], language: string, text: Text): LensTarget[] {
   const php = language === "php" || language === "blade";
+  const allowMembers = !NO_MEMBER_LENS_LANGUAGES.has(language);
   const out: LensTarget[] = [];
-  const walk = (list: readonly OutlineItem[]) => {
+  const walk = (list: readonly OutlineItem[], parentKind: SymbolKind | null) => {
     for (const it of list) {
-      if (LENS_KINDS.has(it.kind) && !anonymous(it.name) && !(php && anonymousPhp(it, text)))
+      const primary = LENS_KINDS.has(it.kind);
+      const member =
+        !primary &&
+        allowMembers &&
+        parentKind !== null &&
+        TYPE_CONTAINER_KINDS.has(parentKind) &&
+        MEMBER_LENS_KINDS.has(it.kind);
+      const skipAnon = anonymous(it.name) || (php && anonymousPhp(it, text));
+      if ((primary || member) && !skipAnon)
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
@@ -146,11 +166,12 @@ export function lensTargets(items: readonly OutlineItem[], language: string, tex
           col: it.selection_range.start.col + (/^[.#][\w-]/.test(it.name) ? 1 : 0),
           startLine: it.range.start.line,
           endLine: it.range.end.line,
+          author: primary,
         });
-      if (it.children.length) walk(it.children);
+      if (it.children.length) walk(it.children, skipAnon ? null : it.kind);
     }
   };
-  walk(items);
+  walk(items, null);
   const seen = new Set<number>();
   return out
     .sort((a, b) => a.line - b.line || a.col - b.col)
@@ -223,7 +244,10 @@ const usagesEnabled = () => editorPrefs().inlay.codeVision && editorPrefs().inla
  * bodies holding none worth one (a local class is no outline target). IDEA's Code Vision collects
  * its placeholders from the syntax tree the same way, before any count runs.
  */
-const PLACEHOLDER_SYNTAX: Record<string, { declarations: ReadonlySet<string>; bodies: ReadonlySet<string> }> = {
+const PLACEHOLDER_SYNTAX: Record<
+  string,
+  { declarations: ReadonlySet<string>; members: ReadonlySet<string>; bodies: ReadonlySet<string> }
+> = {
   java: {
     declarations: new Set([
       "ClassDeclaration",
@@ -235,7 +259,8 @@ const PLACEHOLDER_SYNTAX: Record<string, { declarations: ReadonlySet<string>; bo
       "ConstructorDeclaration",
       "CompactConstructorDeclaration",
     ]),
-    bodies: new Set(["Block", "ConstructorBody"]),
+    members: new Set(["FieldDeclaration", "ConstantDeclaration", "EnumConstant", "RecordComponent"]),
+    bodies: new Set(["Block", "ConstructorBody", "ObjectCreationExpression"]),
   },
 };
 
@@ -243,17 +268,23 @@ const PLACEHOLDER_SYNTAX: Record<string, { declarations: ReadonlySet<string>; bo
  * Placeholders for the usages lenses of the declarations the syntax tree has parsed so far, at
  * their names, so the rows are held from the editor's first frame. Exported for tests.
  */
-export function placeholderLenses(state: EditorState): CodeLens[] {
+export function placeholderLenses(state: EditorState, kind: CodeLens["kind"] = "usages"): CodeLens[] {
   const syntax = placeholderSyntax(state);
   if (!syntax) return [];
+  const includeMembers = kind === "usages";
   const title = usagesLabel(0);
   const out: CodeLens[] = [];
   syntaxTree(state).iterate({
     enter(node) {
       if (syntax.bodies.has(node.name)) return false;
-      if (!syntax.declarations.has(node.name)) return;
-      const name = node.node.getChild("Definition") ?? node.node.getChild("Identifier");
-      if (name) out.push({ pos: name.from, title, order: 10, kind: "usages", placeholder: true });
+      const isMember = includeMembers && syntax.members.has(node.name);
+      if (!isMember && !syntax.declarations.has(node.name)) return;
+      const name =
+        node.node.getChild("Definition") ??
+        node.node.getChild("Identifier") ??
+        node.node.getChild("VariableDeclarator")?.getChild("Definition");
+      if (name) out.push({ pos: name.from, title, order: 10, kind, placeholder: true });
+      if (isMember) return false;
     },
   });
   return out;
@@ -519,11 +550,17 @@ class UsagesLensPlugin {
         this.outline = { doc: text, items, targets: lensTargets(items, doc.language, text) };
       }
       const { from, to } = view.viewport;
-      const firstLine = Math.max(0, text.lineAt(from).number - 1 - MARGIN_LINES);
-      const lastLine = text.lineAt(to).number - 1 + MARGIN_LINES;
+      const viewFirst = text.lineAt(from).number - 1;
+      const viewLast = text.lineAt(to).number - 1;
+      const firstLine = Math.max(0, viewFirst - MARGIN_LINES);
+      const lastLine = viewLast + MARGIN_LINES;
+      const viewDistance = (t: LensTarget) =>
+        t.line < viewFirst ? viewFirst - t.line : t.line > viewLast ? t.line - viewLast : 0;
       const visible = this.outline.targets
         .filter((t) => t.line >= firstLine && t.line <= lastLine)
-        .slice(0, MAX_PER_PASS);
+        .sort((a, b) => viewDistance(a) - viewDistance(b) || a.line - b.line)
+        .slice(0, MAX_PER_PASS)
+        .sort((a, b) => a.line - b.line);
       const key = (t: LensTarget) => `${t.line}:${t.col}:${t.name}`;
       const todo = usages
         ? visible.filter(
@@ -620,7 +657,7 @@ class UsagesLensPlugin {
       }
       for (const t of visible) {
         const offset = posToOffset(text, { line: t.line, col: t.col });
-        const who = lines && authorSummary(lines, t.startLine, t.endLine);
+        const who = t.author !== false && lines ? authorSummary(lines, t.startLine, t.endLine) : null;
         if (who)
           lenses.push({
             pos: offset,
@@ -669,10 +706,11 @@ class UsagesLensPlugin {
       // Declarations this pass did not reach (off screen, or past its limit) keep their rows held
       // until a pass counts them: scrolling to them then does not move the code either.
       if (holdRows) {
+        const first = visible.length === MAX_PER_PASS ? visible[0]!.line : firstLine;
         const last = visible.length === MAX_PER_PASS ? visible[visible.length - 1]!.line : lastLine;
         for (const p of placeholderLenses(view.state)) {
           const line = text.lineAt(p.pos).number - 1;
-          if (line < firstLine || line > last) lenses.push(p);
+          if (line < first || line > last) lenses.push(p);
         }
       }
       const before = view.state.field(lensField);
