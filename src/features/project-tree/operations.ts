@@ -63,7 +63,11 @@ import { pathToCopy, type PathKind } from "@/platform/copyPath";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 export type { PathKind } from "@/platform/copyPath";
 
-const renameCopiedJavaType = lazyFunction(() => import("./javaCopy"), "renameCopiedJavaType");
+const renameJavaType = lazyFunction(() => import("./javaCopy"), "renameCopiedJavaType");
+/** Only a Java file has a type to rename: other copies don't load the parser. */
+const renameCopiedJavaType = async (from: string, to: string) => {
+  if (from.endsWith(".java") && to.endsWith(".java")) await renameJavaType(from, to);
+};
 
 /** Nodes that may be renamed, moved or deleted (not roots, groups, library sources or unavailable paths). */
 const mutable = (n: ProjectNode) =>
