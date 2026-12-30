@@ -420,6 +420,49 @@ describe("tools store", () => {
     expect(vue(vuePrimary, installed)).toMatchObject({ state: "ready", missing: [] });
   });
 
+  it("needs neither Vue server while the fallback serves Vue", () => {
+    const template = { ...sampleTools().find((t) => t.name === "vtsls")!, status: "missing" as const };
+    const chain = ["vue-language-server", "web-ls"];
+    const volar = { ...template, name: "vue-language-server", languages: ["Vue"], alternatives: chain };
+    const vtsls = {
+      ...template,
+      languages: ["TypeScript", "Vue"],
+      alternatives: ["vtsls", "web-ls", "typescript-language-server"],
+    };
+    const webLs = {
+      ...template,
+      name: "web-ls",
+      languages: ["Astro", "TypeScript", "Vue"],
+      alternatives: ["astro-ls", "web-ls"],
+    };
+    const vue = (...tools: ReturnType<typeof sampleTools>) => groupByLanguage(tools).find((e) => e.name === "Vue")!;
+    const installed = { ...webLs, status: "installed" as const };
+    expect(vue(volar, vtsls, installed)).toMatchObject({ state: "ready", missing: [] });
+    expect(vue(volar, vtsls, webLs)).toMatchObject({ state: "none", missing: [volar, vtsls] });
+    // The Vue server runs, so web-ls does not: it still needs vtsls.
+    expect(vue({ ...volar, status: "installed" }, vtsls, installed)).toMatchObject({ missing: [vtsls] });
+  });
+
+  it("counts a fallback several languages share, and suggests the server before it", () => {
+    const template = { ...sampleTools().find((t) => t.name === "vtsls")!, status: "missing" as const };
+    const scripts = ["vtsls", "web-ls", "typescript-language-server"];
+    const styles = ["vscode-css-language-server", "web-ls"];
+    const missing = [
+      { ...template, name: "web-ls", languages: ["Astro", "CSS", "TypeScript"], alternatives: ["astro-ls", "web-ls"] },
+      { ...template, languages: ["CSS", "TypeScript"], alternatives: scripts },
+      { ...template, name: scripts[2]!, languages: ["TypeScript"], alternatives: scripts },
+      { ...template, name: styles[0]!, languages: ["CSS"], alternatives: styles },
+    ];
+    const entries = (installed?: string) => {
+      const tools = missing.map((t) => (t.name === installed ? { ...t, status: "installed" as const } : t));
+      return Object.fromEntries(groupByLanguage(tools).map((e) => [e.name, e.missing.map((t) => t.name)]));
+    };
+    expect(entries()).toMatchObject({ TypeScript: ["vtsls"], CSS: [styles[0]] });
+    expect(entries("web-ls")).toMatchObject({ TypeScript: [], CSS: [] });
+    // vtsls only adds CSS Modules to the CSS server.
+    expect(entries("vtsls")).toMatchObject({ TypeScript: [], CSS: [styles[0]] });
+  });
+
   it("lists tools serving no language under Other Tools, last", () => {
     const cli = {
       ...sampleTools()[0]!,
@@ -641,6 +684,54 @@ describe("missing language server prompt", () => {
     });
     expect(notes).toHaveLength(0);
     off();
+  });
+
+  describe("with a fallback several languages share", () => {
+    const scripts = ["vtsls", "web-ls", "typescript-language-server"];
+    const setup = (installed: string[]) => {
+      const template = backend.tools.find((t) => t.name === "vtsls")!;
+      const server = (name: string, languages: string[], alternatives: string[]) => ({
+        ...template,
+        name,
+        languages,
+        alternatives,
+        status: installed.includes(name) ? ("installed" as const) : ("missing" as const),
+      });
+      backend.tools = [
+        server("vtsls", ["TypeScript", "Vue"], scripts),
+        server("typescript-language-server", ["TypeScript"], scripts),
+        server("vue-language-server", ["Vue"], ["vue-language-server", "web-ls"]),
+        // Its own list is the chain of the first language that has it.
+        server("web-ls", ["Astro", "TypeScript", "Vue"], ["astro-ls", "web-ls"]),
+        server("my-vue", ["Vue"], []),
+      ];
+    };
+    const report = async (...names: string[]) => {
+      const off = installMissingServerPrompts();
+      names.forEach((name, i) =>
+        emitLocalIdeEvent({ type: "languageServer", server: 40 + i, name, status: "missing", message: null }),
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      off();
+      return notes.map((n) => n.key);
+    };
+
+    it("offers only the server before it", async () => {
+      setup([]);
+      expect(await report("vtsls", "web-ls", "typescript-language-server")).toEqual([missingKey("vtsls")]);
+    });
+
+    it("stays silent while the fallback after it serves", async () => {
+      setup(["typescript-language-server"]);
+      expect(await report("vtsls", "web-ls")).toEqual([]);
+    });
+
+    it("stays silent about the Vue server while it serves Vue", async () => {
+      setup(["web-ls"]);
+      expect(await report("vue-language-server")).toEqual([]);
+    });
   });
 
   it("does not treat an installed TypeScript linter as a primary server", async () => {

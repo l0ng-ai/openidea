@@ -235,6 +235,26 @@ impl Smoke {
             }),
             ..common::host_config(&app)
         }));
+        if language == "web_ls" {
+            // Select the second choice even on hosts that have every primary server.
+            for name in [
+                "vtsls",
+                "vscode-html-language-server",
+                "vscode-css-language-server",
+                "vue-language-server",
+                "svelte-language-server",
+                "astro-ls",
+                "angular-language-server",
+            ] {
+                host.global_settings
+                    .set(
+                        ide_workspace::settings::SettingsScope::Global,
+                        &format!("languageServers.{name}.enabled"),
+                        false.into(),
+                    )
+                    .unwrap();
+            }
+        }
         if language == "java" {
             // The Java checks assert jdtls diagnostics, actions and restart events.
             host.global_settings
@@ -1039,12 +1059,187 @@ async fn typescript() {
     smoke("typescript", TYPESCRIPT).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("index.html", "<div title=\"\u{1f30d}\" class=\"panel\"></div>\n"),
+            ("style.css", ".panel { color: red; }\n"),
+        ],
+        Duration::from_secs(30),
+    )
+    .await;
+    let usage = at("index.html", "class=", "panel");
+    let rule = at("style.css", ".panel", "panel");
+    smoke.definition(usage, rule).await;
+    smoke.references(rule, &["index.html"]).await;
+    smoke.rename(usage, "card", &["index.html", "style.css"]).await;
+    smoke.doc("src/index.ts").await;
+    let servers = ops::lsp::lsp_servers(&smoke.host, WINDOW).unwrap();
+    assert_eq!(servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["web-ls"]);
+    smoke.run(&TYPESCRIPT).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_scripts_and_styles() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("src/App.vue", "<template><span /></template>\n"),
+            ("src/Counter.svelte", "<p>Hello</p>\n"),
+            ("src/Page.astro", "<p>Hello</p>\n"),
+            ("src/app.js", "const count = 42;\nconsole.log(count);\n"),
+            ("src/index.html", "<main>\n</main>\n"),
+            ("src/base.css", ".panel {\n  color: red;\n}\n"),
+            ("src/_theme.scss", "$gap: 4px;\n"),
+            ("src/app.scss", "@use './theme';\n.item { padding: theme.$gap; }\n"),
+            ("src/site.less", ".item { color: red; }\n"),
+            ("src/panel.tsx", "export const panelView = <p className=\"panel\" />;\n"),
+            ("src/card.jsx", "export const card = <div className=\"panel\" />;\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_scripts_and_styles");
+    for file in ["src/index.ts", "src/App.vue", "src/Counter.svelte", "src/Page.astro"] {
+        smoke.doc(file).await;
+    }
+    let count = at("src/app.js", "console.log", "count");
+    smoke.definition(count, at("src/app.js", "const count", "count")).await;
+    smoke.hover(count, "42").await;
+    smoke.completion(typed("src/app.js", "const count", "count."), "toFixed").await;
+    smoke.completion(typed("src/index.html", "<main>", "<di"), "div").await;
+    smoke.completion(typed("src/base.css", ".panel", "  col"), "color").await;
+    for file in ["src/base.css", "src/site.less"] {
+        smoke.hover(at(file, "color: red", "color"), "color").await;
+    }
+    smoke.definition(at("src/app.scss", "padding", "gap"), at("src/_theme.scss", "$gap", "gap")).await;
+    for file in ["src/panel.tsx", "src/card.jsx"] {
+        smoke.definition(at(file, "className", "panel"), at("src/base.css", ".panel", "panel")).await;
+    }
+    let servers = ops::lsp::lsp_servers(&smoke.host, WINDOW).unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "web-ls");
+    assert_eq!(servers[0].languages.len(), 11);
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_css_modules() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("src/a.module.css", ".title { color: red; }\n"),
+            ("src/b.module.css", ".title { color: blue; }\n"),
+            ("src/view.tsx", "import a from './a.module.css';\nimport b from './b.module.css';\nexport const names = [a.title, b.title];\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_css_modules");
+    let class = at("src/a.module.css", ".title", "title");
+    smoke.definition(at("src/view.tsx", "const names", "title"), class).await;
+    smoke.completion(typed("src/view.tsx", "import b", "const cls = a."), "title").await;
+    smoke.rename(class, "heading", &["src/a.module.css", "src/view.tsx"]).await;
+    assert!(smoke.doc("src/view.tsx").await.1.contains("[a.heading, b.title]"));
+    assert!(smoke.doc("src/b.module.css").await.1.starts_with(".title "));
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_components() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("src/App.vue", "<script setup lang=\"ts\">const count = 1;</script>\n<template>{{ count }}</template>\n"),
+            ("src/Counter.svelte", "<script lang=\"ts\">let count = 1;</script>\n<p>{count}</p>\n"),
+            ("src/Page.astro", "---\nconst count = 1;\n---\n<p>{count}</p>\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_components");
+    for (file, tag) in [("src/App.vue", "<template>"), ("src/Counter.svelte", "<p>"), ("src/Page.astro", "<p>")] {
+        let usage = at(file, tag, "count");
+        smoke.definition(usage, at(file, "count = 1", "count")).await;
+        smoke.rename(usage, "total", &[file]).await;
+        let text = smoke.doc(file).await.1;
+        assert_eq!(text.matches("total").count(), 2, "{file}: {text}");
+        assert!(!text.contains("count"), "{file}: {text}");
+    }
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_angular() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("package.json", r#"{"type":"module","dependencies":{"@angular/core":"^20.0.0"}}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"target":"ES2022","experimentalDecorators":true,
+                    "module":"ESNext","moduleResolution":"Bundler","strict":true}}"#,
+            ),
+            ("node_modules/@angular/core/package.json", r#"{"name":"@angular/core","types":"index.d.ts"}"#),
+            ("node_modules/@angular/core/index.d.ts", "export declare function Component(options: any): any;\n"),
+            ("src/user.component.ts", "import { Component } from '@angular/core';\n@Component({ templateUrl: './user.component.html' })\nexport class UserComponent { username = 'Ada'; }\n"),
+            ("src/user.component.html", "<p>{{ username }}</p>\n"),
+            ("src/tag.ts", "import { Component } from '@angular/core';\n@Component({ template: '<p>{{ label }}</p>' })\nexport class TagComponent { label = 'Tag'; }\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_angular");
+    smoke
+        .definition(
+            at("src/user.component.html", "<p>", "username"),
+            at("src/user.component.ts", "export class", "username"),
+        )
+        .await;
+    smoke.definition(at("src/tag.ts", "template:", "label"), at("src/tag.ts", "export class", "label")).await;
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_restart() {
+    restart_recovers("web_ls", TYPESCRIPT, "web-ls", "web_ls_restart").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_external_change() {
+    external_change("web_ls", TYPESCRIPT, "web_ls_external_change").await;
+}
+
 /// Code Style › TypeScript › Imports (#6072): each change reaches the running vtsls, and its
 /// auto-imports follow it: relative or path alias, `/index` or not, and excluded files and
 /// specifiers left out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript_import_style() {
+    check_typescript_import_style("typescript").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_import_style() {
+    check_typescript_import_style("web_ls").await;
+}
+
+async fn check_typescript_import_style(language: &'static str) {
     let checks = Checks {
         files: &[
             (
@@ -1064,10 +1259,12 @@ async fn typescript_import_style() {
             ("src/app/third.ts", "export const third = true;\n"),
             ("src/app/fourth.ts", "export const fourth = true;\n"),
             ("src/app/fifth.ts", "export const fifth = true;\n"),
+            ("src/app/sixth.ts", "export const sixth = true;\n"),
+            ("src/app/seventh.ts", "export const seventh = true;\n"),
         ],
         ..TYPESCRIPT
     };
-    let smoke = Smoke::start("typescript", &checks).await;
+    let smoke = Smoke::start(language, &checks).await.named(&format!("{language}_import_style"));
     let lsp = smoke.host.project(WINDOW).unwrap().lsp.clone();
     // Returns once vtsls has the change. A completion that runs before it fills tsserver's
     // module specifier cache for that file under the old preferences, and that cache is keyed
@@ -1107,6 +1304,13 @@ async fn typescript_import_style() {
     set("autoImportSpecifierExcludeRegexes", "[]").await;
     let alpha = typed("src/app/fifth.ts", "export const fifth", "alphaH");
     smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
+
+    // A pattern without a leading wildcard matches at any depth, one with `./` from the project.
+    for (pattern, file) in [("components/index.ts", "sixth"), ("./src/app/components/index.ts", "seventh")] {
+        set("autoImportFileExcludePatterns", &format!("[{pattern:?}]")).await;
+        let (file, line) = (format!("src/app/{file}.ts"), format!("export const {file}"));
+        smoke.not_offered(typed(file.leak(), line.leak(), "betaW"), "betaWidget", "betaWord").await;
+    }
 }
 
 /// Rename changes only the renamed side of an object shorthand (#14874), and still renames an
