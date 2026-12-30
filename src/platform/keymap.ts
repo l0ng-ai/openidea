@@ -245,6 +245,12 @@ function isClaimed(e: KeyboardEvent, stroke: string): boolean {
   return false;
 }
 
+/** Whether the target of `e` keeps the keystroke (Vim's Ctrl+W): shortcuts handled outside the dispatcher leave it alone too. */
+export function keyClaimed(e: KeyboardEvent): boolean {
+  const stroke = strokeOf(e);
+  return !!stroke && isClaimed(e, stroke);
+}
+
 type MenuShortcutMatch = (() => void) | "disabled" | "prefix";
 
 interface MenuShortcutScope {

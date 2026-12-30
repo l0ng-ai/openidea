@@ -1002,6 +1002,28 @@ describe("applying completions", () => {
       expect(view.state.selection.main.head).toBe(pos + "import X;val".length);
     });
 
+    for (const typed of ["", "iter"]) {
+      it(`${mode} removes the expression a postfix item expands when "${typed}" was typed after the request`, () => {
+        const { view, req, pos } = setup("  list.|", typed);
+        const at = (from: number, to: number) => ({ start: { line: 0, col: from }, end: { line: 0, col: to } });
+        const c = makeCompletion(
+          item({
+            label: "iter",
+            kind: "snippet",
+            insertText: "for (String ${1:item} : list) {}",
+            isSnippet: true,
+            replaceRange: at(pos, pos),
+            additionalEdits: [{ range: at(2, pos), new_text: "" }],
+          }),
+          req,
+        );
+        applyLspCompletion(view, c, pos, pos + typed.length, mode);
+        expect(view.state.doc.toString()).toBe("  for (String item : list) {}");
+        const { from, to } = view.state.selection.main;
+        expect(view.state.sliceDoc(from, to)).toBe("item");
+      });
+    }
+
     for (const shape of ["textEdit", "insertReplace", "noEdit"] as const) {
       for (const isSnippet of [false, true]) {
         it(`${mode} replaces a mixed-case prefix typed after a ${shape} request (snippet: ${isSnippet})`, () => {

@@ -30,7 +30,12 @@ import { holdSplash } from "@/platform/splash";
 import { featuresReady } from "@/platform/startupReadiness";
 import { releaseStartupSplash, startupLaunchHandlingInstalled } from "@/platform/startupSplash";
 import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
-import { chooseProjectWindow, openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import {
+  chooseProjectWindow,
+  openRemoteProject,
+  requestProjectWindow,
+  type ProjectWindowOverride,
+} from "@/workbench/projectWindow";
 import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
 import { showWorkspaceDialog } from "./workspaceDialogState";
@@ -157,7 +162,7 @@ export async function openPaths(
  */
 async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
+  return requestProjectWindow(path, newWindow, files, inTab);
 }
 
 /** The phone has one window: a project opens in it, as a recent project does there. */
@@ -244,7 +249,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
+    const outcome = await requestProjectWindow(path, false, files);
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch {
     if (await openHere(path, failed)) await openInEditor(files);
