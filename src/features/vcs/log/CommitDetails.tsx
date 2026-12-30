@@ -48,6 +48,7 @@ import {
   changesDiffData,
   filesUnder,
   flatFileNodes,
+  historyUpToHere,
   showChangesDiff,
   toLogChanges,
   useLogChanges,
@@ -782,6 +783,12 @@ export function changesMenu(changes: LogChange[], source?: { commit: Commit; tot
             disabled: !one?.after,
           } satisfies MenuItem,
         ]),
+    {
+      kind: "action",
+      action: "vcs.log.changes.showHistoryUpToHere",
+      arg: changes,
+      disabled: !historyUpToHere(changes),
+    },
     ...(contributed.length ? [{ kind: "separator" as const }, ...contributed] : []),
   ];
 }

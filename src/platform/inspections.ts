@@ -350,11 +350,17 @@ export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
 export const MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER = "markdown-pipe-in-code-span";
 export const MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION = "builtin:markdown-pipe-in-code-span";
 
+/** Markdown links to files with spaces in the address (`features/viewers/markdown/linkSpaces.ts`). */
+export const MARKDOWN_LINK_SPACES_PRODUCER = "markdown-link-spaces";
+export const MARKDOWN_LINK_SPACES_INSPECTION = "builtin:markdown-link-spaces";
+
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_PRODUCER = "markdown-duplicate-link-definition";
 export const MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION = "builtin:markdown-duplicate-link-definition";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER = "markdown-unresolved-link-label";
+export const MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION = "builtin:markdown-unresolved-link-label";
 
 /** Django template names in `{% extends %}` / `{% include %}` that resolve to no template (`features/django/templateInspections.ts`). */
 export const DJANGO_MISSING_TEMPLATE_PRODUCER = "django-missing-template";
@@ -1080,6 +1086,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: MARKDOWN_LINK_SPACES_INSPECTION,
+    producer: MARKDOWN_LINK_SPACES_PRODUCER,
+    name: "Links should not contain spaces",
+    group: "Markdown",
+    description:
+      "Reports links and images of a Markdown file whose address is a file path with spaces, such as '[Notes](some file.md)': Markdown shows them as text. Alt+Enter replaces the spaces with '%20'.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
     producer: MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER,
     name: "Unused link definition",
@@ -1094,6 +1109,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports link definitions in Markdown ([label]: address) whose label an earlier one has. The first one applies.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_UNRESOLVED_LINK_LABEL_INSPECTION,
+    producer: MARKDOWN_UNRESOLVED_LINK_LABEL_PRODUCER,
+    name: "Unresolved link label",
+    group: "Markdown",
+    description:
+      "Reports labels in Markdown links and images, such as [text][label], that no link definition ([label]: address) of the file has. They show as plain text. [label] without a text is reported only for images.",
     defaultLevel: "warning",
   },
   {

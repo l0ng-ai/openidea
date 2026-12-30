@@ -1,0 +1,143 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { ensureSyntaxTree } from "@codemirror/language";
+import { EditorView } from "@codemirror/view";
+import { toggleCase } from "./editing";
+import { languageDescriptionFor, loadSupport } from "./languages";
+import { documentLanguage } from "./renderedDocs";
+import { sqlBackslashEscapes } from "./stringClipboard";
+
+let view: EditorView | null = null;
+afterEach(() => {
+  view?.destroy();
+  view = null;
+});
+
+/** Toggle Case of `selected` (all of `code` by default) in a file of the language. */
+async function toggled(file: string, language: string, code: string, selected = code, dialect = false) {
+  const support = await loadSupport((await languageDescriptionFor(file))!);
+  const from = code.indexOf(selected);
+  const state = EditorState.create({
+    doc: code,
+    selection: { anchor: from, head: from + selected.length },
+    extensions: [support!, documentLanguage.of(language), sqlBackslashEscapes.of(() => dialect)],
+  });
+  ensureSyntaxTree(state, code.length, 5000);
+  view?.destroy();
+  view = new EditorView({ state });
+  toggleCase(view);
+  return view.state.doc.toString();
+}
+
+const raw = String.raw;
+
+describe("Toggle Case and escape sequences", () => {
+  it.each([
+    ["A.java", "java", raw`s = "a\nb\u00e9\\n";`, raw`S = "A\nB\u00e9\\N";`],
+    ["A.java", "java", 'x = """\n  a\\tb\n  """;', 'X = """\n  A\\tB\n  """;'],
+    ["a.kt", "kotlin", raw`s = "a\nb$x\tc"; c = '\n'`, raw`S = "A\nB$X\tC"; C = '\n'`],
+    ["a.cs", "csharp", raw`s = "a\nb"; i = $"{x}\tb";`, raw`S = "A\nB"; I = $"{X}\tB";`],
+    ["a.go", "go", raw`s = "a\nb\x1bc" + '\n'`, raw`S = "A\nB\x1bC" + '\n'`],
+    ["a.rs", "rust", raw`s = "a\nb"; c = '\n';`, raw`S = "A\nB"; C = '\n';`],
+    ["a.swift", "swift", raw`s = "a\nb\u{e9}c"`, raw`S = "A\nB\u{e9}C"`],
+    ["a.scala", "scala", raw`v = "a\nb"; w = s"$x\tb"`, raw`V = "A\nB"; W = S"$X\tB"`],
+    ["a.dart", "dart", raw`s = "a\nb"; t = 'a\tb';`, raw`S = "A\nB"; T = 'A\tB';`],
+    ["a.groovy", "groovy", raw`s = "a\nb"; t = 'a\tb'`, raw`S = "A\nB"; T = 'A\tB'`],
+    ["a.rb", "ruby", raw`s = "a\nb#{x}\tc"`, raw`S = "A\nB#{X}\tC"`],
+    ["a.sh", "shellscript", raw`printf 'a\nb' "c\td"`, raw`PRINTF 'A\nB' "C\tD"`],
+    ["a.json", "json", raw`{"a\nb": "c\u00e9d"}`, raw`{"A\nB": "C\u00e9D"}`],
+    ["a.yaml", "yaml", raw`a: "x\ny\x41"`, raw`A: "X\nY\x41"`],
+    ["a.toml", "toml", raw`a = "x\ny\u00e9"`, raw`A = "X\nY\u00e9"`],
+    ["a.properties", "properties", raw`a\u00e9b=x\ny`, raw`A\u00e9B=X\nY`],
+    ["a.lua", "lua", raw`s = "a\nb" t = 'c\td'`, raw`S = "A\nB" T = 'C\tD'`],
+    ["a.pl", "perl", raw`$s = "a\nb\x{e9}c";`, raw`$S = "A\nB\x{e9}C";`],
+    ["a.r", "r", raw`s <- "a\nb"`, raw`S <- "A\nB"`],
+    ["a.ps1", "powershell", '$s = "a`nb`u{e9}c"', '$S = "A`nB`u{e9}C"'],
+    ["a.erl", "erlang", raw`s() -> ["a\nb", $\n, 'c\td'].`, raw`S() -> ["A\nB", $\n, 'C\tD'].`],
+    ["a.yaml", "yaml", raw`"a\tb": "c\td"`, raw`"A\tB": "C\tD"`],
+    ["a.ml", "ocaml", raw`s = "a\nb"`, raw`S = "A\nB"`],
+    ["a.fs", "fsharp", raw`s = "a\nb"`, raw`S = "A\nB"`],
+    ["a.d", "d", raw`s = "a\nb";`, raw`S = "A\nB";`],
+    ["a.proto", "proto", raw`a = "x\ny";`, raw`A = "X\nY";`],
+    ["a.textproto", "textproto", raw`a: "x\ny"`, raw`A: "X\nY"`],
+    ["CMakeLists.txt", "cmake", raw`set(a "x\ny")`, raw`SET(A "X\nY")`],
+  ])("keeps them in %s (%s)", async (file, language, code, expected) => {
+    expect(await toggled(file, language, code)).toBe(expected);
+  });
+
+  it.each([
+    ["a.kt", "kotlin", raw`r = """c:\new"""`],
+    ["a.kt", "kotlin", 'r = """\n  c:\\new\n"""'],
+    ["a.cs", "csharp", raw`v = @"c:\new"; w = $@"c:\new"; r = """c:\new""";`],
+    ["a.cs", "csharp", 'v = @"\nc:\\new\n";'],
+    ["a.go", "go", "r = `c:\\new`"],
+    ["a.go", "go", "package a\n\n// language=sql\nvar q = `select 'c:\\new'`"],
+    ["a.rs", "rust", raw`x = r"c:\new"; y = r#"c:\new"#;`],
+    ["a.swift", "swift", raw`r = #"c:\new"#`],
+    ["a.scala", "scala", raw`r = """c:\new"""; q = raw"c:\new"`],
+    ["a.dart", "dart", raw`x = r'c:\new';`],
+    ["a.rb", "ruby", raw`t = 'c:\new'; u = %q(c:\new)`],
+    ["a.yaml", "yaml", raw`b: 'c:\new'`],
+    ["a.toml", "toml", raw`b = 'c:\new'`],
+    ["a.lua", "lua", raw`r = [[c:\new]]; cmd[[c:\new]]`],
+    ["a.pl", "perl", raw`$t = 'c:\new';`],
+    ["a.r", "r", raw`x <- r"(c:\new)"`],
+    ["a.ps1", "powershell", "$t = 'a`nb'"],
+    ["a.ml", "ocaml", raw`q = {|c:\new|}`],
+    ["a.fs", "fsharp", raw`v = @"c:\new"; t = """c:\new"""`],
+    ["a.d", "d", raw`x = r"c:\new";`],
+    ["a.dart", "dart", "x = f(\n  r'c:\\new',\n  r'c:\\new',\n);"],
+    ["a.swift", "swift", 'x = f(\n  #"c:\\new"#)'],
+  ])("converts raw strings whole in %s (%s): %s", async (file, language, code) => {
+    expect(await toggled(file, language, code)).toBe(code.toUpperCase());
+  });
+
+  it.each([
+    ["a.ps1", "powershell", "\"user '$($u.name)'`n\"", "\"USER '$($U.NAME)'`n\""],
+    ["a.ps1", "powershell", "$a = 1\n\"x\n'a`nb'\"", "$A = 1\n\"X\n'A`nB'\""],
+    ["a.ps1", "powershell", "$a = 1\n\"x,\n'a`nb'\"", "$A = 1\n\"X,\n'A`nB'\""],
+    ["a.cs", "csharp", raw`$"{name}@example.com\n"`, raw`$"{NAME}@EXAMPLE.COM\n"`],
+    ["a.dart", "dart", "x = r'a'\n'b\\tc';", "X = R'A'\n'B\\tC';"],
+    ["a.fs", "fsharp", '[@"a"\n $"b\\tc"]', '[@"A"\n $"B\\tC"]'],
+    ["a.rb", "ruby", raw`"#{x}'a\tb'"`, raw`"#{X}'A\tB'"`],
+  ])("keeps them where a part of a string looks raw in %s (%s): %s", async (file, language, code, expected) => {
+    expect(await toggled(file, language, code)).toBe(expected);
+  });
+
+  it("keeps the escapes of a string that holds another language", async () => {
+    const string = raw`"select 'a\tb' \n from c"`;
+    const code = `class A {\n  // language=sql\n  String q = ${string};\n}`;
+    expect(await toggled("A.java", "java", code, string)).toBe(code.replace(string, raw`"SELECT 'A\tB' \n FROM C"`));
+  });
+
+  it("converts a backslash outside strings, and plain text, as before", async () => {
+    expect(await toggled("a.java", "java", raw`// c:\new`)).toBe(raw`// C:\NEW`);
+    expect(await toggled("a.txt.java", "plaintext", raw`"a\nb"`)).toBe(raw`"A\NB"`);
+  });
+
+  it("reads backslashes in SQL strings only where the dialect or the E prefix does", async () => {
+    const code = raw`select 'a\nb'`;
+    expect(await toggled("a.sql", "sql", code)).toBe(raw`SELECT 'A\NB'`);
+    expect(await toggled("a.sql", "sql", code, code, true)).toBe(raw`SELECT 'A\nB'`);
+    expect(await toggled("a.sql", "sql", raw`select $$c:\new$$`, undefined, true)).toBe(raw`SELECT $$C:\NEW$$`);
+    expect(await toggled("a.sql", "sql", raw`select e'a\nb'`)).toBe(raw`SELECT E'A\nB'`);
+  });
+
+  it("keeps an escape that the selection starts or ends in", async () => {
+    const code = raw`s = "a\nbc\u00e9";`;
+    expect(await toggled("A.java", "java", code, "nbc")).toBe(raw`s = "a\nBC\u00e9";`);
+    expect(await toggled("A.java", "java", code, raw`bc\u00`)).toBe(raw`s = "a\nBC\u00e9";`);
+    // The backslash before the `n` belongs to the escape in front of it.
+    expect(await toggled("A.java", "java", raw`s = "\\nb";`, "nb")).toBe(raw`s = "\\NB";`);
+  });
+
+  it("reads a long run of backslashes from its start", async () => {
+    const run = "\\\\".repeat(100);
+    expect(await toggled("a.json", "json", `"${run}nb"`, "nb")).toBe(`"${run}NB"`);
+    expect(await toggled("a.json", "json", `"${run}\\nb"`, "nb")).toBe(`"${run}\\nB"`);
+  });
+
+  it("picks the direction without the letters of escapes", async () => {
+    expect(await toggled("A.java", "java", raw`"abc\u00AF"`)).toBe(raw`"ABC\u00AF"`);
+  });
+});

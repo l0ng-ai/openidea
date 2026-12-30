@@ -266,6 +266,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "file.lineSeparators.crLf": [],
   "file.lineSeparators.lf": [],
   "file.lineSeparators.cr": [],
+  "file.associateFileType": [],
   "editor.nextTab": ["Meta+Alt+Right", "Meta+Shift+]"],
   "editor.prevTab": ["Meta+Alt+Left", "Meta+Shift+["],
   "editor.goToTab1": ["Ctrl+1"],

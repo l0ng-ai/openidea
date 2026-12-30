@@ -415,6 +415,20 @@ fn file_history(
     Ok((ids, paths))
 }
 
+/// Whether `rel` is a folder in the commit `id`, or in its parents when it deleted `rel`; `None`
+/// when none of them has it. A history that starts at a commit goes by this: the index and the
+/// working tree may have another file, a folder or another spelling at the path by now. A file
+/// that the commit replaced with a folder counts as the file.
+fn folder_at_commit(repo: &gix::Repository, rel: &str, id: ObjectId) -> Option<bool> {
+    let commit = repo.find_commit(id).ok()?;
+    // A tree that can't be read (a submodule on the way, a shallow or partial clone) lacks the path.
+    let is_folder = |id: ObjectId| {
+        let tree = repo.try_find_object(id).ok()??.peel_to_tree().ok()?;
+        Some(tree.lookup_entry_by_path(Path::new(rel)).ok()??.mode().is_tree())
+    };
+    std::iter::once(id).chain(commit.parent_ids().map(|p| p.detach())).filter_map(is_folder).min()
+}
+
 /// `git log --format=%x00%H --name-status -z`: each commit with the status letter of its
 /// first change (none for a merge listed without changes).
 fn parse_name_status_log(text: &str) -> Vec<(ObjectId, Option<char>)> {
@@ -820,8 +834,23 @@ fn log_indexed_rows(
         .into_iter()
         .filter(|p| !p.is_empty())
         .collect();
+    let mut folder_at_start = None;
+    if q.follow
+        && let ([rev], [tip]) = (revs.as_slice(), tips.as_slice())
+        && ObjectId::from_hex(rev.as_bytes()).is_ok()
+        && range.is_none()
+        && ranges.is_empty()
+        && let [path] = q.path.iter().chain(&q.paths).collect::<Vec<_>>().as_slice()
+    {
+        let given = r.given_rel_path(path)?;
+        folder_at_start = folder_at_commit(&repo, &given, *tip);
+        if folder_at_start.is_some() {
+            paths = vec![given];
+        }
+    }
     // A staged rename's history is under the name HEAD has.
-    if let [path] = paths.as_mut_slice()
+    if folder_at_start.is_none()
+        && let [path] = paths.as_mut_slice()
         && let Some(committed) = r.committed_path(path)
     {
         *path = committed;
@@ -867,7 +896,7 @@ fn log_indexed_rows(
     let mut history_paths = HashMap::new();
     let path_ids = if paths.is_empty() {
         None
-    } else if q.follow && paths.len() == 1 && !r.root().join(&paths[0]).is_dir() {
+    } else if q.follow && paths.len() == 1 && !folder_at_start.unwrap_or_else(|| r.root().join(&paths[0]).is_dir()) {
         // Following renames is for a file: a directory gains files all the time, and each
         // creation would cut its history short.
         let (ids, at) = file_history(r, &scopes, &paths[0], q.first_parent, cancel)?;
