@@ -444,7 +444,7 @@ async function introduceField(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[]
   });
   const names = await nameSuggestions(p, expr, text, (name) => plan.taken.has(name));
   const planField = (all: boolean) => (name: string, state: EditorState) => {
-    const decl = fieldDeclaration(plan.receiver, name, text);
+    const decl = fieldDeclaration(plan.receiver, name, plan.valueText);
     const specs: ChangeSpec[] = [
       { from: plan.insertAt, insert: plan.prefix + decl.text + plan.suffix },
       { from: plan.exprFrom, to: plan.exprTo, insert: decl.reference },
