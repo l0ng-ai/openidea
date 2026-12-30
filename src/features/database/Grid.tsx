@@ -35,12 +35,13 @@ import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
   booleanLiterals,
   defaultLiteralOf,
-  displayedBoolean,
+  cellFormat,
+  displayedCell,
   enumValuesOfType,
   isBooleanType,
   NULL_INPUT,
   toBooleanLiteral,
-  writtenBoolean,
+  writtenCell,
   type BooleanLiterals,
 } from "./cellEditors";
 import {
@@ -466,7 +467,8 @@ export function Grid(props: GridProps) {
   );
   const booleanText = booleanLiterals(props.driver);
   /** The text shown for a value of column `c` (its stored value is what edits and SQL use). */
-  const shownValue = <T extends Cell>(c: number, v: T) => displayedBoolean(v, columns[c]!.type, props.driver);
+  const formats = useMemo(() => columns.map((c) => cellFormat(c.type, props.driver)), [columns, props.driver]);
+  const shownValue = <T extends Cell>(c: number, v: T) => (v === null ? v : (formats[c]?.(v) ?? v));
   useEffect(() => {
     const sampleRows = Math.min(rowCount, 50);
     const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => shownValue(ci, value(r, ci))));
@@ -692,14 +694,16 @@ export function Grid(props: GridProps) {
     }
     skipBlurCommit.current = true;
     const prev = value(editing.row, editing.col);
+    const { type } = columns[editing.col]!;
     // A textarea turns CRLF into LF; a value that used CRLF throughout keeps it.
     const text =
       prev && prev.includes("\r\n") && !/(^|[^\r])\n/.test(prev)
         ? editing.text.replace(/\r?\n/g, "\r\n")
-        : writtenBoolean(editing.text, columns[editing.col]!.type, props.driver);
-    if (text !== (prev ?? "") || prev === null) {
-      if (!(prev === null && text === "")) onEdit?.(editing.row, editing.col, text);
-    }
+        : writtenCell(editing.text, type, props.driver);
+    // The text it was opened with is no edit, also when the server spells the value in a way `writtenCell` does not.
+    const unchanged =
+      prev === null ? text === "" : text === prev || editing.text === displayedCell(prev, type, props.driver);
+    if (!unchanged) onEdit?.(editing.row, editing.col, text);
     setEditing(null);
     scrollRef.current?.focus();
   };
@@ -743,7 +747,7 @@ export function Grid(props: GridProps) {
     } = liveEditRef.current;
     if (row < 0 || row >= liveRows || col < 0 || col >= liveCols.length || liveRowState?.(row) === "deleted") return;
     if (!liveEditable && cell === null) return;
-    const text = displayedBoolean(cell, liveCols[col]!.type, props.driver) ?? "";
+    const text = displayedCell(cell, liveCols[col]!.type, props.driver) ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(liveCols[col]?.type ?? "", cell);
     setEditing({
@@ -1002,7 +1006,7 @@ export function Grid(props: GridProps) {
       if (insert.kind === "row") {
         columns.forEach((column, col) => {
           if (insert.values.has(column.name))
-            onEdit(top, col, writtenBoolean(insert.values.get(column.name)!, column.type, props.driver));
+            onEdit(top, col, writtenCell(insert.values.get(column.name)!, column.type, props.driver));
         });
         return;
       }
@@ -1015,7 +1019,7 @@ export function Grid(props: GridProps) {
         const row = top + dr,
           col = left + dc;
         if (row >= rowCount || col >= columns.length || props.rowState?.(row) === "deleted") return;
-        onEdit(row, col, writtenBoolean(cell, columns[col]!.type, props.driver));
+        onEdit(row, col, writtenCell(cell, columns[col]!.type, props.driver));
         bottom = Math.max(bottom, row);
         right = Math.max(right, col);
       }),

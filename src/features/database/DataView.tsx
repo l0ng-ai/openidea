@@ -66,7 +66,7 @@ import {
 } from "./resultView";
 import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
 import { hasLineBreak } from "./cellPreview";
-import { displayedBoolean, writtenBoolean } from "./cellEditors";
+import { cellFormat, displayedCell, writtenCell } from "./cellEditors";
 import {
   initialJsonText,
   isJsonColumn,
@@ -413,17 +413,14 @@ export function DataView(props: DataViewProps) {
 
   // The search bar and the side panel read a cell as the grid shows it.
   const { driver } = props;
-  // What each column shows for `t` and `f`, decided once: a search reads every loaded cell.
-  const shownLiterals = useMemo(
-    () => columns.map((c) => ({ t: displayedBoolean("t", c.type, driver), f: displayedBoolean("f", c.type, driver) })),
-    [columns, driver],
-  );
+  // Decided once per column: a search reads every loaded cell.
+  const formats = useMemo(() => columns.map((c) => cellFormat(c.type, driver)), [columns, driver]);
   const shownValue = useCallback(
     (row: number, col: number) => {
       const cell = value(row, col);
-      return cell === "t" || cell === "f" ? (shownLiterals[col]?.[cell] ?? cell) : cell;
+      return cell === null ? cell : (formats[col]?.(cell) ?? cell);
     },
-    [value, shownLiterals],
+    [value, formats],
   );
 
   // Search covers the loaded rows only (the page shown).
@@ -649,7 +646,7 @@ export function DataView(props: DataViewProps) {
           anchor={filterAt.anchor}
           column={columns[filterAt.col]?.name ?? ""}
           values={distinctValues(Math.min(rowCount, fixedRows), value, filterAt.col)}
-          shown={(v) => displayedBoolean(v, columns[filterAt.col]?.type ?? "", driver)}
+          shown={(v) => displayedCell(v, columns[filterAt.col]?.type ?? "", driver)}
           checked={filter.get(filterAt.col) ?? null}
           onToggle={(v, on) => setFilter((f) => toggleFilterValue(f, filterAt.col, v, on))}
           onClear={() =>
@@ -696,7 +693,7 @@ export function DataView(props: DataViewProps) {
                 !!activeRange &&
                 props.rowState?.(at(activeRange.lead.row)) !== "deleted"
               }
-              onEdit={(r, c, v) => props.onEdit?.(at(r), c, writtenBoolean(v, columns[c]?.type ?? "", driver))}
+              onEdit={(r, c, v) => props.onEdit?.(at(r), c, writtenCell(v, columns[c]?.type ?? "", driver))}
               onEditingChange={props.onEditingChange}
             />
           </SplitPanel>
@@ -996,7 +993,7 @@ function RecordField(props: {
   const c = props.column;
   const commit = () => {
     // A boolean spelled another way (`t`, `TRUE`) then reads as its cell does, also when it is the value already there.
-    const shown = displayedBoolean(writtenBoolean(text, c.type, props.driver), c.type, props.driver);
+    const shown = displayedCell(writtenCell(text, c.type, props.driver), c.type, props.driver);
     setText(shown);
     if (shown !== (props.cell ?? "") || (props.cell === null && shown !== "")) props.onCommit(shown);
   };
