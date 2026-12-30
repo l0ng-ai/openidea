@@ -3,7 +3,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
-import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { chooseGradleJvmAction, gradleJvmUnsuitable, translateGradleJvmHint } from "@/platform/buildToolRecovery";
 import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
@@ -313,7 +313,8 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
-  const hasSyncRun = useBuildSync((s) => s.run !== null);
+  const dir = "dir" in info ? info.dir : null;
+  const hasSync = useBuildSync((s) => s.run?.builds.some((b) => b.dir === dir));
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -321,7 +322,7 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
         <span className={styles.bannerText}>
           <T>Build files changed since the last reload</T>
         </span>
-        <Button size="small" variant="ghost" onClick={() => void syncTool(tool, "dir" in info ? info.dir : null)}>
+        <Button size="small" variant="ghost" onClick={() => void syncTool(tool, dir)}>
           {tool === "maven" ? "Load Maven Changes" : "Load Gradle Changes"}
         </Button>
       </div>
@@ -329,20 +330,19 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
   if (info.syncError) {
     const [jdkFix] = downloadJdkActions(info.syncError);
     const fixes = [
-      ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(tool === "gradle" && gradleJvmUnsuitable(info.syncError) ? [chooseGradleJvmAction()] : []),
       ...(jdkFix ? [jdkFix] : []),
-      // The whole failure, build by build, once this session synced.
-      ...(tool === "gradle" && hasSyncRun
-        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync") }]
+      ...(tool === "gradle" && hasSync
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) }]
         : []),
     ];
     return (
       <div
         className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
-        title={info.syncError}
+        title={translateGradleJvmHint(info.syncError)}
       >
         <Icon name="warning" size={16} />
-        <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
+        <span className={styles.bannerText}>{translateGradleJvmHint(info.syncError).split("\n")[0]}</span>
         {fixes.map((fix) => (
           <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
             {fix.label}

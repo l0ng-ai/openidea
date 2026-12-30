@@ -93,7 +93,8 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
 }
 
 /// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`; PostgreSQL
-/// adds the parent partitioned table of a declarative partition as `schema.name` (else `NULL`).
+/// also has `foreign table` and adds the parent partitioned table of a declarative partition as
+/// `schema.name` (else `NULL`).
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
@@ -120,7 +121,8 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
             quote_literal(driver, schema)
         ),
         DbDriver::Postgres => format!(
-            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
+            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' \
+             WHEN 'f' THEN 'foreign table' ELSE 'table' END, \
              obj_description(c.oid, 'pg_class'), \
              (SELECT np.nspname || '.' || pc.relname FROM pg_inherits i \
               JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace np ON np.oid = pc.relnamespace \
@@ -275,8 +277,9 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
 /// One row of a table's properties and, last, its comment; no row for a view. `None` for the
 /// engines whose tables have none the IDE reads.
 /// PostgreSQL: `owner, tablespace, access method, storage options (name=value per line),
-/// partition key, persistence (p/u/t)`. MySQL: `engine, the engines to choose from, row
-/// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
+/// partition key, persistence (p/u/t)`, and after the comment 1 for a foreign table.
+/// MySQL: `engine, the engines to choose from, row format, create options, 1 where a tablespace can
+/// be named`; [`mysql_ddl_properties`] has the rest.
 /// SQL Server: `filegroup, partition scheme (column), the lowest and the highest data compression
 /// of the partitions`, which differ when the partitions do; no row for a memory-optimized table.
 /// Oracle: `tablespace, partition key, Y for a temporary table, pctfree, initrans, data compression`,
@@ -291,11 +294,12 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              JOIN pg_tablespace dt ON dt.oid = d.dattablespace WHERE d.datname = current_database())), \
              am.amname, array_to_string(array_cat(c.reloptions, \
              (SELECT array_agg('toast.' || o) FROM unnest(tc.reloptions) o)), chr(10)), \
-             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class') \
+             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class'), \
+             CASE WHEN c.relkind = 'f' THEN 1 END \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid \
              LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
-             WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p')"
+             WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p', 'f')"
         )),
         // MariaDB parses `tablespace` and ignores it. `BLACKHOLE` and
         // `MRG_MYISAM` would discard the table's rows; the other two engines left out take no user tables.
@@ -465,7 +469,7 @@ fn schema_list(driver: DbDriver, names: &[&str]) -> String {
     names.iter().map(|name| quote_literal(driver, name)).collect::<Vec<_>>().join(", ")
 }
 
-/// Rows: `schema, table, kind (table/view), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
+/// Rows: `schema, table, kind (as in [`tables`]), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
 /// for SQL completion, grouped by table in column order.
 pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
     let (query, schema, order) = match driver {
@@ -495,7 +499,8 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
             "m.name, p.cid",
         ),
         DbDriver::Postgres => (
-            "SELECT n.nspname, c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, a.attname, \
+            "SELECT n.nspname, c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' \
+             WHEN 'f' THEN 'foreign table' ELSE 'table' END, a.attname, \
              format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary \
                AND a.attnum = ANY(i.indkey)) THEN 1 ELSE 0 END, \
@@ -930,16 +935,19 @@ pub fn postgres_relation(schema: &str, name: &str) -> String {
     )
 }
 
-/// Rows: `name, type, not null (0/1), expression, comment, identity, generated` of relation `oid`.
-/// On a partition, the not-null flag and expression describe overrides of the parent column.
+/// Rows: `name, type, not null (0/1), expression, comment, identity, generated, collation` of
+/// relation `oid`. On a partition, the not-null flag and expression describe overrides of the
+/// parent column.
 ///
 /// Read from `pg_attribute` with `format_type` rather than from `information_schema.columns`:
 /// that view reports `character varying` without the length, `numeric` without the precision,
 /// `ARRAY` for every array and `USER-DEFINED` for an enum, so a script built from it would not
 /// recreate the table. It also lists only the columns the current role holds privileges on.
+///
+/// Columns inherited from a parent table are left out: `INHERITS` brings them back.
 pub fn postgres_ddl_columns(oid: u32, partition: bool) -> String {
     // Generated clauses add their own parentheses. Keep the original deparser style for defaults.
-    let pretty = "(a.attgenerated::text = 's') IS TRUE";
+    let pretty = "(a.attgenerated::text IN ('s', 'v')) IS TRUE";
     let expression = format!("pg_get_expr(d.adbin, d.adrelid, {pretty})");
     let (not_null, expression, identity, parent_join) = if partition {
         let parent_expression = format!("pg_get_expr(pd.adbin, pd.adrelid, {pretty})");
@@ -956,11 +964,18 @@ pub fn postgres_ddl_columns(oid: u32, partition: bool) -> String {
     } else {
         ("a.attnotnull", expression, "a.attidentity::text", "")
     };
+    let local = if partition { "" } else { " AND a.attislocal" };
     format!(
         "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN {not_null} THEN 1 ELSE 0 END, \
-         {expression}, col_description(a.attrelid, a.attnum), {identity}, a.attgenerated::text FROM pg_attribute a \
+         {expression}, col_description(a.attrelid, a.attnum), {identity}, a.attgenerated::text, \
+         CASE WHEN a.attcollation <> t.typcollation THEN \
+         CASE WHEN con.nspname = 'pg_catalog' THEN quote_ident(co.collname) \
+         ELSE quote_ident(con.nspname) || '.' || quote_ident(co.collname) END END \
+         FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid \
+         LEFT JOIN pg_collation co ON co.oid = a.attcollation \
+         LEFT JOIN pg_namespace con ON con.oid = co.collnamespace \
          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum {parent_join} \
-         WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
+         WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped{local} ORDER BY a.attnum"
     )
 }
 
@@ -984,16 +999,56 @@ pub fn postgres_ddl_indexes(oid: u32, partition: bool) -> String {
     )
 }
 
-/// Rows: `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), grantable (0/1) of
-/// the privileges relation `oid` grants beyond its owner's. A relation whose ACL was never
-/// changed (`relacl` null) grants none.
+/// Rows: `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), grantable (0/1),
+/// column (empty for a table privilege) of the privileges relation `oid` grants beyond its
+/// owner's, on the table and on its columns. A relation whose ACL was never changed (`relacl`
+/// null) grants none.
 pub fn postgres_ddl_grants(oid: u32) -> String {
     format!(
-        "SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, \
-         string_agg(lower(a.privilege_type), ', ' ORDER BY a.privilege_type), \
-         CASE WHEN a.is_grantable THEN 1 ELSE 0 END \
+        "SELECT g.grantee, g.privileges, g.grantable, g.col \
+         FROM (SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END AS grantee, \
+         string_agg(lower(a.privilege_type), ', ' ORDER BY a.privilege_type) AS privileges, \
+         CASE WHEN a.is_grantable THEN 1 ELSE 0 END AS grantable, NULL::text AS col, 0 AS part \
          FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a \
-         WHERE c.oid = {oid} AND a.grantee <> c.relowner GROUP BY 1, 3 ORDER BY 1, 3"
+         WHERE c.oid = {oid} AND a.grantee <> c.relowner GROUP BY 1, 3 \
+         UNION ALL \
+         SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, \
+         string_agg(lower(a.privilege_type), ', ' ORDER BY a.privilege_type), \
+         CASE WHEN a.is_grantable THEN 1 ELSE 0 END, col.attname, 1 \
+         FROM pg_class c JOIN pg_attribute col ON col.attrelid = c.oid AND col.attacl IS NOT NULL \
+         AND NOT col.attisdropped CROSS JOIN LATERAL aclexplode(col.attacl) a \
+         WHERE c.oid = {oid} AND a.grantee <> c.relowner GROUP BY col.attname, 1, 3) g \
+         ORDER BY g.part, g.grantee, g.grantable, g.col"
+    )
+}
+
+/// Rows: `schema, table` of the parents of `oid` in `INHERITS` order. A declarative partition's
+/// parent is reported by [`postgres_relation`] instead (`partition of`).
+pub fn postgres_ddl_inherits(oid: u32) -> String {
+    format!(
+        "SELECT pn.nspname, p.relname FROM pg_inherits i \
+         JOIN pg_class c ON c.oid = i.inhrelid AND NOT c.relispartition \
+         JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace pn ON pn.oid = p.relnamespace \
+         WHERE i.inhrelid = {oid} ORDER BY i.inhseqno"
+    )
+}
+
+/// Rows of foreign table `oid`: `NULL, server, options` of the table, then `name, NULL, options` of each
+/// column that has any. Options are SQL already: `name 'value', …`.
+pub fn postgres_foreign_options(oid: u32) -> String {
+    let options = |array: &str| {
+        format!(
+            "(SELECT string_agg(quote_ident(option_name) || ' ' || quote_literal(option_value), ', ' \
+             ORDER BY option_name) FROM pg_options_to_table({array}))"
+        )
+    };
+    format!(
+        "SELECT NULL::text, s.srvname::text, {} FROM pg_foreign_table t \
+         JOIN pg_foreign_server s ON s.oid = t.ftserver WHERE t.ftrelid = {oid} \
+         UNION ALL SELECT a.attname::text, NULL, {} FROM pg_attribute a \
+         WHERE a.attrelid = {oid} AND a.attfdwoptions IS NOT NULL AND NOT a.attisdropped",
+        options("t.ftoptions"),
+        options("a.attfdwoptions")
     )
 }
 
@@ -1031,7 +1086,9 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE event_object_schema = {s} AND event_object_table = {t} ORDER BY 1"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT t.name, lower(te.type_desc), '' FROM sys.triggers t \
+            "SELECT t.name, CASE t.is_instead_of_trigger WHEN 1 THEN 'instead of' ELSE 'after' END, \
+             STUFF((SELECT ' or ' + lower(te.type_desc) FROM sys.trigger_events te \
+             WHERE te.object_id = t.object_id ORDER BY te.type FOR XML PATH('')), 1, 4, '') FROM sys.triggers t \
              WHERE OBJECT_SCHEMA_NAME(t.parent_id) = {s} AND OBJECT_NAME(t.parent_id) = {t} ORDER BY 1"
         ),
         DbDriver::Oracle => format!(
@@ -1161,7 +1218,7 @@ pub fn postgres_legacy(sql: &str) -> Option<String> {
         .replace("a.attidentity::text", "to_jsonb(a)->>'attidentity'")
         .replace("a.attgenerated::text", "to_jsonb(a)->>'attgenerated'")
         .replace("tgparentid = 0", "COALESCE(to_jsonb(t)->>'tgparentid', '0') = '0'")
-        .replace("c.relkind IN ('r', 'p')", "c.relkind = 'r'");
+        .replace("c.relkind IN ('r', 'p', 'f')", "c.relkind IN ('r', 'f')");
     (legacy != sql).then_some(legacy)
 }
 
@@ -1263,6 +1320,9 @@ pub fn object_ddl(driver: DbDriver, schema: &str, kind: crate::DbObjectKind, nam
             ),
             0,
         ),
+        (DbDriver::SqlServer, K::Function | K::Procedure | K::Trigger) => {
+            (format!("SELECT OBJECT_DEFINITION(OBJECT_ID(N{}))", quote_literal(driver, &target)), 0)
+        }
         (DbDriver::Postgres, K::Function | K::Procedure) => (
             format!(
                 "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
@@ -1320,6 +1380,8 @@ pub fn object_ddl(driver: DbDriver, schema: &str, kind: crate::DbObjectKind, nam
 pub struct DdlColumn {
     pub name: String,
     pub data_type: String,
+    /// `COLLATE …` identifier when it differs from the type's default collation.
+    pub collation: Option<String>,
     pub not_null: bool,
     pub value: Option<DdlColumnValue>,
     pub comment: Option<String>,
@@ -1330,6 +1392,7 @@ pub enum DdlColumnValue {
     IdentityByDefault,
     IdentityAlways,
     GeneratedStored(String),
+    GeneratedVirtual(String),
 }
 
 impl DdlColumnValue {
@@ -1338,6 +1401,7 @@ impl DdlColumnValue {
             (Some("d"), _) => Some(Self::IdentityByDefault),
             (Some("a"), _) => Some(Self::IdentityAlways),
             (_, Some("s")) => expression.map(Self::GeneratedStored),
+            (_, Some("v")) => expression.map(Self::GeneratedVirtual),
             (_, None | Some("")) => expression.map(Self::Default),
             _ => None,
         }
@@ -1347,8 +1411,20 @@ impl DdlColumnValue {
 #[derive(Default)]
 pub struct DdlTableOptions {
     pub unlogged: bool,
+    /// `INHERITS` parents as `(schema, table)`.
+    pub inherits: Vec<(String, String)>,
     pub partition_key: Option<String>,
     pub partition: Option<DdlPartition>,
+    pub foreign: Option<DdlForeign>,
+}
+
+/// What makes a table a foreign one. Options as [`postgres_foreign_options`] writes them.
+#[derive(Default)]
+pub struct DdlForeign {
+    pub server: String,
+    pub options: Option<String>,
+    /// `(column, options)`.
+    pub columns: Vec<(String, String)>,
 }
 
 pub struct DdlPartition {
@@ -1357,18 +1433,27 @@ pub struct DdlPartition {
     pub bound: String,
 }
 
+/// A privilege grant on a relation or on one of its columns.
+pub struct DdlGrant {
+    pub grantee: String,
+    pub privileges: String,
+    pub grantable: bool,
+    /// The column for a column privilege (`grant select (col) …`), `None` for the relation.
+    pub column: Option<String>,
+}
+
 /// What [`postgres_table_ddl`] adds after `create table` so the script rebuilds the table.
 #[derive(Default)]
 pub struct DdlExtras {
     pub comment: Option<String>,
     pub owner: Option<String>,
-    /// `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), with grant option.
-    pub grants: Vec<(String, String, bool)>,
+    pub grants: Vec<DdlGrant>,
     /// `CREATE TRIGGER …` statements.
     pub triggers: Vec<String>,
 }
 
-/// `create table` of a PostgreSQL table from its catalog (the server has no `SHOW CREATE`).
+/// `create table` or `create foreign table` of a PostgreSQL table from its catalog (the server has
+/// no `SHOW CREATE`).
 pub fn postgres_table_ddl(
     schema: &str,
     table: &str,
@@ -1380,6 +1465,8 @@ pub fn postgres_table_ddl(
 ) -> String {
     let d = DbDriver::Postgres;
     let partition = options.partition.as_ref();
+    let foreign = options.foreign.as_ref();
+    let what = if foreign.is_some() { "foreign table" } else { "table" };
     let mut items: Vec<String> = columns
         .iter()
         .filter(|c| partition.is_none() || c.not_null || c.value.is_some())
@@ -1388,12 +1475,19 @@ pub fn postgres_table_ddl(
             if partition.is_none() {
                 s.push(' ');
                 s.push_str(&c.data_type);
+                if let Some(collation) = &c.collation {
+                    s.push_str(&format!(" collate {collation}"));
+                }
+                if let Some((_, o)) = foreign.and_then(|f| f.columns.iter().find(|(name, _)| *name == c.name)) {
+                    s.push_str(&format!(" options ({o})"));
+                }
             }
             match &c.value {
                 Some(DdlColumnValue::Default(v)) => s.push_str(&format!(" default {v}")),
                 Some(DdlColumnValue::IdentityByDefault) => s.push_str(" generated by default as identity"),
                 Some(DdlColumnValue::IdentityAlways) => s.push_str(" generated always as identity"),
                 Some(DdlColumnValue::GeneratedStored(v)) => s.push_str(&format!(" generated always as ({v}) stored")),
+                Some(DdlColumnValue::GeneratedVirtual(v)) => s.push_str(&format!(" generated always as ({v}) virtual")),
                 None => {}
             }
             if c.not_null
@@ -1407,13 +1501,17 @@ pub fn postgres_table_ddl(
     items.extend(constraints.iter().map(|(name, def)| format!("    constraint {} {def}", quote_ident(d, name))));
     let target = qualified(d, schema, table);
     let persistence = if options.unlogged { "unlogged " } else { "" };
-    let mut out = format!("create {persistence}table {target}");
+    let mut out = format!("create {persistence}{what} {target}");
     if let Some(partition) = partition {
         let parent = qualified(d, &partition.parent_schema, &partition.parent_table);
         out.push_str(&format!(" partition of {parent}"));
     }
     if partition.is_none() || !items.is_empty() {
         out.push_str(&format!("\n(\n{}\n)", items.join(",\n")));
+    }
+    if !options.inherits.is_empty() {
+        let parents: Vec<String> = options.inherits.iter().map(|(schema, table)| qualified(d, schema, table)).collect();
+        out.push_str(&format!("\n    inherits ({})", parents.join(", ")));
     }
     if let Some(partition) = partition {
         out.push_str("\n    ");
@@ -1434,10 +1532,21 @@ pub fn postgres_table_ddl(
         let (method, expression) = key.split_at(key.find(' ').unwrap_or(key.len()));
         out.push_str(&format!("\n    partition by {}{expression}", method.to_ascii_lowercase()));
     }
+    if let Some(foreign) = foreign {
+        out.push_str(&format!("\n    server {}", quote_ident(d, &foreign.server)));
+        if let Some(o) = &foreign.options {
+            out.push_str(&format!("\n    options ({o})"));
+        }
+    }
     out.push_str(";\n");
+    // `partition of` takes no column options.
+    for (column, o) in foreign.filter(|_| partition.is_some()).iter().flat_map(|f| &f.columns) {
+        let column = quote_ident(d, column);
+        out.push_str(&format!("\nalter foreign table {target}\n    alter column {column} options ({o});\n"));
+    }
     // The order a script runs in: comments, owner and privileges, then indexes and triggers.
     if let Some(comment) = &extras.comment {
-        out.push_str(&format!("\ncomment on table {target} is {};\n", quote_literal(d, comment)));
+        out.push_str(&format!("\ncomment on {what} {target} is {};\n", quote_literal(d, comment)));
     }
     for c in columns {
         if let Some(comment) = &c.comment {
@@ -1446,14 +1555,26 @@ pub fn postgres_table_ddl(
         }
     }
     if let Some(owner) = &extras.owner {
-        out.push_str(&format!("\nalter table {target}\n    owner to {};\n", quote_ident(d, owner)));
+        out.push_str(&format!("\nalter {what} {target}\n    owner to {};\n", quote_ident(d, owner)));
     }
     if !extras.grants.is_empty() {
         out.push('\n');
     }
-    for (grantee, privileges, grantable) in &extras.grants {
-        let to = if grantee == "PUBLIC" { "public".to_owned() } else { quote_ident(d, grantee) };
-        let option = if *grantable { " with grant option" } else { "" };
+    for grant in &extras.grants {
+        let to = if grant.grantee == "PUBLIC" { "public".to_owned() } else { quote_ident(d, &grant.grantee) };
+        let option = if grant.grantable { " with grant option" } else { "" };
+        let privileges = match &grant.column {
+            Some(column) => {
+                let column = quote_ident(d, column);
+                grant
+                    .privileges
+                    .split(", ")
+                    .map(|privilege| format!("{privilege} ({column})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+            None => grant.privileges.clone(),
+        };
         out.push_str(&format!("grant {privileges} on {target} to {to}{option};\n"));
     }
     for statement in indexes.iter().chain(&extras.triggers) {
@@ -1967,10 +2088,18 @@ mod tests {
     #[test]
     fn postgres_ddl() {
         let cols = [
-            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, value: None, comment: None },
+            DdlColumn {
+                name: "id".into(),
+                data_type: "integer".into(),
+                collation: None,
+                not_null: true,
+                value: None,
+                comment: None,
+            },
             DdlColumn {
                 name: "name".into(),
                 data_type: "character varying(40)".into(),
+                collation: None,
                 not_null: false,
                 value: Some(DdlColumnValue::Default("'x'::character varying".into())),
                 comment: None,
@@ -2000,6 +2129,7 @@ mod tests {
         .map(|(name, data_type, not_null, identity, generated, expression)| DdlColumn {
             name: name.into(),
             data_type: data_type.into(),
+            collation: None,
             not_null,
             value: DdlColumnValue::from_catalog(Some(identity), Some(generated), expression.map(Into::into)),
             comment: None,
@@ -2019,11 +2149,101 @@ mod tests {
     }
 
     #[test]
+    fn postgres_ddl_renders_virtual_generated_column() {
+        let columns = [DdlColumn {
+            name: "total".into(),
+            data_type: "numeric".into(),
+            collation: None,
+            not_null: false,
+            value: DdlColumnValue::from_catalog(None, Some("v"), Some("price * 2".into())),
+            comment: None,
+        }];
+        assert_eq!(
+            postgres_table_ddl(
+                "public",
+                "orders",
+                &columns,
+                &[],
+                &[],
+                &DdlTableOptions::default(),
+                &DdlExtras::default()
+            ),
+            "create table \"public\".\"orders\"\n(\n    \"total\" numeric generated always as (price * 2) virtual\n);\n"
+        );
+    }
+
+    #[test]
+    fn postgres_ddl_renders_collation_inheritance_and_column_grants() {
+        let columns = [
+            DdlColumn {
+                name: "code".into(),
+                data_type: "text".into(),
+                collation: Some("\"C\"".into()),
+                not_null: false,
+                value: None,
+                comment: None,
+            },
+            DdlColumn {
+                name: "price".into(),
+                data_type: "numeric".into(),
+                collation: None,
+                not_null: false,
+                value: None,
+                comment: None,
+            },
+        ];
+        let options = DdlTableOptions { inherits: vec![("public".into(), "base".into())], ..Default::default() };
+        let extras = DdlExtras {
+            grants: vec![
+                DdlGrant { grantee: "PUBLIC".into(), privileges: "select".into(), grantable: false, column: None },
+                DdlGrant {
+                    grantee: "reader".into(),
+                    privileges: "insert, select".into(),
+                    grantable: true,
+                    column: Some("code".into()),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            postgres_table_ddl("public", "orders", &columns, &[], &[], &options, &extras),
+            concat!(
+                "create table \"public\".\"orders\"\n(\n",
+                "    \"code\" text collate \"C\",\n",
+                "    \"price\" numeric\n)\n",
+                "    inherits (\"public\".\"base\");\n",
+                "\ngrant select on \"public\".\"orders\" to public;\n",
+                "grant insert (\"code\"), select (\"code\") on \"public\".\"orders\" to \"reader\" with grant option;\n",
+            )
+        );
+    }
+
+    #[test]
+    fn postgres_ddl_queries_read_collation_inheritance_and_column_grants() {
+        let columns = postgres_ddl_columns(42, false);
+        assert!(columns.contains("a.attcollation <> t.typcollation"), "{columns}");
+        assert!(columns.contains("a.attislocal"), "{columns}");
+        let partition = postgres_ddl_columns(42, true);
+        assert!(!partition.contains("attislocal"), "{partition}");
+        let grants = postgres_ddl_grants(42);
+        assert!(grants.contains("aclexplode(col.attacl)") && grants.contains("col.attname"), "{grants}");
+        let inherits = postgres_ddl_inherits(42);
+        assert!(inherits.contains("pg_inherits") && inherits.contains("NOT c.relispartition"), "{inherits}");
+        assert!(inherits.contains("ORDER BY i.inhseqno"), "{inherits}");
+    }
+
+    #[test]
     fn postgres_ddl_renders_unlogged_partitioned_parent() {
-        let columns =
-            [DdlColumn { name: "Day".into(), data_type: "date".into(), not_null: true, value: None, comment: None }];
+        let columns = [DdlColumn {
+            name: "Day".into(),
+            data_type: "date".into(),
+            collation: None,
+            not_null: true,
+            value: None,
+            comment: None,
+        }];
         let options =
-            DdlTableOptions { unlogged: true, partition_key: Some("RANGE (\"Day\")".into()), partition: None };
+            DdlTableOptions { unlogged: true, partition_key: Some("RANGE (\"Day\")".into()), ..Default::default() };
         assert_eq!(
             postgres_table_ddl("public", "events", &columns, &[], &[], &options, &DdlExtras::default()),
             "create unlogged table \"public\".\"events\"\n(\n    \"Day\" date not null\n)\n    partition by range (\"Day\");\n"
@@ -2035,6 +2255,7 @@ mod tests {
         let columns = [DdlColumn {
             name: "region".into(),
             data_type: "text".into(),
+            collation: None,
             not_null: false,
             value: None,
             comment: None,
@@ -2063,12 +2284,64 @@ mod tests {
     }
 
     #[test]
+    fn postgres_ddl_renders_foreign_tables_and_their_partitions() {
+        let columns = [DdlColumn {
+            name: "id".into(),
+            data_type: "integer".into(),
+            collation: None,
+            not_null: true,
+            value: None,
+            comment: None,
+        }];
+        let foreign = || {
+            Some(DdlForeign {
+                server: "shop server".into(),
+                options: Some("table_name 'orders'".into()),
+                columns: vec![("id".into(), "column_name 'order_id'".into())],
+            })
+        };
+        let ddl = |options: &DdlTableOptions, comment: Option<String>| {
+            let extras = DdlExtras { comment, ..Default::default() };
+            postgres_table_ddl("remote", "orders", &columns, &[], &[], options, &extras)
+        };
+        assert_eq!(
+            ddl(&DdlTableOptions { foreign: foreign(), ..Default::default() }, Some("Orders".into())),
+            concat!(
+                "create foreign table \"remote\".\"orders\"\n(\n",
+                "    \"id\" integer options (column_name 'order_id') not null\n)\n",
+                "    server \"shop server\"\n    options (table_name 'orders');\n",
+                "\ncomment on foreign table \"remote\".\"orders\" is 'Orders';\n",
+            )
+        );
+        let partition =
+            DdlPartition { parent_schema: "public".into(), parent_table: "orders".into(), bound: "DEFAULT".into() };
+        assert_eq!(
+            ddl(&DdlTableOptions { foreign: foreign(), partition: Some(partition), ..Default::default() }, None),
+            concat!(
+                "create foreign table \"remote\".\"orders\" partition of \"public\".\"orders\"\n",
+                "(\n    \"id\" not null\n)\n    default\n",
+                "    server \"shop server\"\n    options (table_name 'orders');\n",
+                "\nalter foreign table \"remote\".\"orders\"\n",
+                "    alter column \"id\" options (column_name 'order_id');\n",
+            )
+        );
+    }
+
+    #[test]
     fn postgres_ddl_rebuilds_comments_owner_grants_and_triggers() {
         let cols = [
-            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, value: None, comment: None },
+            DdlColumn {
+                name: "id".into(),
+                data_type: "integer".into(),
+                collation: None,
+                not_null: true,
+                value: None,
+                comment: None,
+            },
             DdlColumn {
                 name: "note".into(),
                 data_type: "text".into(),
+                collation: None,
                 not_null: false,
                 value: None,
                 comment: Some("what's this".into()),
@@ -2077,7 +2350,15 @@ mod tests {
         let extras = DdlExtras {
             comment: Some("Orders".into()),
             owner: Some("app owner".into()),
-            grants: vec![("PUBLIC".into(), "select".into(), false), ("reader".into(), "insert, select".into(), true)],
+            grants: vec![
+                DdlGrant { grantee: "PUBLIC".into(), privileges: "select".into(), grantable: false, column: None },
+                DdlGrant {
+                    grantee: "reader".into(),
+                    privileges: "insert, select".into(),
+                    grantable: true,
+                    column: None,
+                },
+            ],
             triggers: vec![
                 "CREATE TRIGGER t_audit AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION audit()".into(),
             ],

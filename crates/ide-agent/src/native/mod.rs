@@ -90,11 +90,17 @@ where
     version
 }
 
-/// Runs `cmd`, killing the child and its process tree when the deadline is reached. Covers waiting
-/// for exit and reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
-/// The kill happens while this thread still owns the [`std::process::Child`], before wait reaps it.
 pub(crate) fn bounded_command_output(cmd: &mut std::process::Command) -> Option<std::process::Output> {
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    command_output_with_timeout(cmd, VERSION_PROBE_TIMEOUT)
+}
+
+/// The deadline covers both exit and reading the pipes. Kill the process tree while this thread
+/// still owns the [`std::process::Child`], before wait reaps it.
+pub(crate) fn command_output_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let deadline = Instant::now() + timeout;
     let mut child = cmd.spawn().ok()?;
     let stdout = read_child_pipe(child.stdout.take());
     let stderr = read_child_pipe(child.stderr.take());

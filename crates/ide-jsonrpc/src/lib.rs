@@ -284,6 +284,8 @@ enum Outgoing {
     Message(Vec<u8>),
     Reply(Vec<u8>),
     Flush(oneshot::Sender<()>),
+    /// Closes what the peer reads, after everything queued before it.
+    Close,
 }
 
 // Charge at least one slot per frame, and more for large replies. This bounds both
@@ -335,6 +337,8 @@ struct Inner {
     trace_payloads: bool,
     /// Set once the transport is gone; new requests fail fast.
     transport_closed: AtomicBool,
+    /// A write or flush made no progress for the configured timeout.
+    write_timed_out: AtomicBool,
     /// `None` while open; `Some(exit code)` once fully closed.
     closed: watch::Sender<Option<Option<i32>>>,
     /// Fired by [`Peer::kill`]; stops tasks and kills the child.
@@ -373,7 +377,7 @@ impl Inner {
         let permit = if let Some(slots) = &self.write_slots {
             let count = match &frame {
                 Outgoing::Message(body) | Outgoing::Reply(body) => body.len().div_ceil(SLOT_BYTES),
-                Outgoing::Flush(_) => 1,
+                Outgoing::Flush(_) | Outgoing::Close => 1,
             };
             // Called from synchronous event sinks. Never wait for a slow client or
             // silently drop part of its ordered event stream.
@@ -490,6 +494,7 @@ const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 ///
 /// Built by [`Peer::prepare_notify`] so a caller can serialise outside a lock
 /// and enqueue later with [`Peer::send_prepared`].
+#[derive(Clone)]
 pub struct PreparedNotify {
     body: Vec<u8>,
 }
@@ -564,7 +569,32 @@ impl Peer {
         on_stderr: Box<dyn Fn(String) + Send + Sync>,
     ) -> std::io::Result<Self> {
         let later = &[ide_core::process::NO_AUTO_PROXY];
-        Self::spawn_process(command, args, cwd, env, handler, on_stderr, Framing::ContentLength, later)
+        Self::spawn_process(command, args, cwd, env, handler, on_stderr, Framing::ContentLength, later, None)
+    }
+
+    /// [`spawn_without_auto_proxy`](Self::spawn_without_auto_proxy) that kills the process if a
+    /// write or flush makes no progress for `write_timeout`. The outbound queue stays unbounded.
+    pub fn spawn_without_auto_proxy_with_write_timeout(
+        command: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        handler: Arc<dyn Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+        write_timeout: std::time::Duration,
+    ) -> std::io::Result<Self> {
+        let later = &[ide_core::process::NO_AUTO_PROXY];
+        Self::spawn_process(
+            command,
+            args,
+            cwd,
+            env,
+            handler,
+            on_stderr,
+            Framing::ContentLength,
+            later,
+            Some(write_timeout),
+        )
     }
 
     /// [`spawn`](Self::spawn) with the given wire framing.
@@ -577,7 +607,32 @@ impl Peer {
         on_stderr: Box<dyn Fn(String) + Send + Sync>,
         framing: Framing,
     ) -> std::io::Result<Self> {
-        Self::spawn_process(command, args, cwd, env, handler, on_stderr, framing, &[])
+        Self::spawn_process(command, args, cwd, env, handler, on_stderr, framing, &[], None)
+    }
+
+    /// [`spawn`](Self::spawn) that kills the process if a write or flush makes no progress
+    /// for `write_timeout`. Unlike [`connect_bounded`](Self::connect_bounded), the outbound
+    /// queue stays unbounded.
+    pub fn spawn_with_write_timeout(
+        command: &str,
+        args: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        handler: Arc<dyn Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+        write_timeout: std::time::Duration,
+    ) -> std::io::Result<Self> {
+        Self::spawn_process(
+            command,
+            args,
+            cwd,
+            env,
+            handler,
+            on_stderr,
+            Framing::ContentLength,
+            &[],
+            Some(write_timeout),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -590,6 +645,7 @@ impl Peer {
         on_stderr: Box<dyn Fn(String) + Send + Sync>,
         framing: Framing,
         later: &[&str],
+        write_timeout: Option<std::time::Duration>,
     ) -> std::io::Result<Self> {
         use std::process::Stdio;
         // Windows resolves a bare name only as `.exe`; find the file a child
@@ -612,7 +668,18 @@ impl Peer {
         let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
 
         let on_output: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_stderr);
-        let peer = Self::start(stdout, stdin, handler, false, true, pid, framing, Some(on_output.clone()), None);
+        let peer = Self::start(
+            stdout,
+            stdin,
+            handler,
+            false,
+            true,
+            pid,
+            framing,
+            Some(on_output.clone()),
+            false,
+            write_timeout,
+        );
 
         let stderr_task = stderr.map(|stderr| {
             let name = command.to_owned();
@@ -675,6 +742,7 @@ impl Peer {
             Arc::new(AtomicU32::new(0)),
             Framing::ContentLength,
             None,
+            false,
             None,
         )
     }
@@ -699,6 +767,7 @@ impl Peer {
             Arc::new(AtomicU32::new(0)),
             Framing::ContentLength,
             Some(Arc::new(on_output)),
+            false,
             None,
         )
     }
@@ -709,7 +778,7 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, false, Arc::new(AtomicU32::new(0)), framing, None, None)
+        Self::start(reader, writer, handler, true, false, Arc::new(AtomicU32::new(0)), framing, None, false, None)
     }
 
     /// [`connect_framed`](Self::connect_framed) reporting the PID of a child process managed
@@ -725,7 +794,7 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::start(reader, writer, handler, true, false, pid, framing, None, None)
+        Self::start(reader, writer, handler, true, false, pid, framing, None, false, None)
     }
 
     /// [`Peer::connect`] over streams served by `child` (a server reached over a socket
@@ -743,7 +812,7 @@ impl Peer {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let pid = Arc::new(AtomicU32::new(child.id().unwrap_or(0)));
-        let peer = Self::start(reader, writer, handler, true, true, pid, Framing::ContentLength, None, None);
+        let peer = Self::start(reader, writer, handler, true, true, pid, Framing::ContentLength, None, false, None);
         peer.supervise(child, None);
         peer
     }
@@ -770,6 +839,7 @@ impl Peer {
             Arc::new(AtomicU32::new(0)),
             Framing::ContentLength,
             None,
+            true,
             Some(write_timeout),
         )
     }
@@ -784,6 +854,7 @@ impl Peer {
         pid: Arc<AtomicU32>,
         framing: Framing,
         on_noise: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        bound_queue: bool,
         write_timeout: Option<std::time::Duration>,
     ) -> Self
     where
@@ -794,11 +865,12 @@ impl Peer {
         let (closed, _) = watch::channel(None);
         let inner = Arc::new(Inner {
             out: out_tx,
-            write_slots: write_timeout.map(|_| Arc::new(tokio::sync::Semaphore::new(WRITE_SLOTS))),
+            write_slots: bound_queue.then(|| Arc::new(tokio::sync::Semaphore::new(WRITE_SLOTS))),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
             trace_payloads: handler.trace_payloads(),
             transport_closed: AtomicBool::new(false),
+            write_timed_out: AtomicBool::new(false),
             closed,
             kill: CancellationToken::new(),
             pid,
@@ -828,7 +900,7 @@ impl Peer {
                         break;
                     }
                     // Other peers never have more than one frame here: they write in queue order.
-                    if write_timeout.is_some() {
+                    if bound_queue {
                         while let Ok(frame) = out_rx.try_recv() {
                             queue.frames.push_back(frame);
                         }
@@ -840,6 +912,7 @@ impl Peer {
                             let _ = done.send(());
                             continue;
                         }
+                        Outgoing::Close => break,
                     };
                     let write = framing.write(&mut writer, &body, write_timeout);
                     let result = if write_timeout.is_some() {
@@ -851,9 +924,17 @@ impl Peer {
                         write.await
                     };
                     if let Err(e) = result {
-                        tracing::debug!("jsonrpc write failed: {e}");
-                        if let Some(inner) = weak.upgrade() {
-                            inner.close_transport();
+                        if e.kind() == std::io::ErrorKind::TimedOut {
+                            tracing::warn!("jsonrpc: the peer stopped reading its input");
+                            if let Some(inner) = weak.upgrade() {
+                                inner.write_timed_out.store(true, Ordering::Release);
+                                inner.close_transport();
+                            }
+                        } else {
+                            tracing::debug!("jsonrpc write failed: {e}");
+                            if let Some(inner) = weak.upgrade() {
+                                inner.close_transport();
+                            }
                         }
                         if write_timeout.is_some() {
                             kill.cancel();
@@ -1017,6 +1098,12 @@ impl Peer {
         self.inner.send_body(prepared.body)
     }
 
+    /// Closes what the peer reads, after everything queued so far: a server told to `exit`
+    /// may still be reading its input (clangd does) and only exits at its end.
+    pub fn close_input(&self) {
+        let _ = self.inner.enqueue(Outgoing::Close);
+    }
+
     /// Waits until previously queued messages have been written.
     pub async fn flush(&self) -> Result<(), RpcError> {
         let (tx, rx) = oneshot::channel();
@@ -1045,6 +1132,11 @@ impl Peer {
     /// Whether the transport is gone (requests fail with [`RpcError::Closed`]).
     pub fn is_closed(&self) -> bool {
         self.inner.transport_closed.load(Ordering::Acquire)
+    }
+
+    /// Whether a write or flush made no progress for the configured timeout.
+    pub fn stopped_reading(&self) -> bool {
+        self.inner.write_timed_out.load(Ordering::Acquire)
     }
 
     /// OS process id when this peer owns (or wraps) a local child process.

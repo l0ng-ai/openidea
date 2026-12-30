@@ -1,20 +1,19 @@
 /** IDEA caret commands that CodeMirror has no equivalent for: Split Line, Scroll to Center / Up / Down / Left / Right / Top / Bottom, Scroll Up / Down and Move if Necessary, Page Top / Bottom, code block, brace and paragraph navigation. */
 import { countColumn, EditorSelection, findColumn, type EditorState, type Transaction } from "@codemirror/state";
 import { EditorView, type Command } from "@codemirror/view";
-import { insertNewlineAndIndent } from "@codemirror/commands";
 import { matchBrackets, syntaxTree } from "@codemirror/language";
+import { newlineAndIndent } from "./newline";
 
 /** Split Line: break the line at each caret, indented, leaving the caret before the break. */
 export const splitLine: Command = (view) => {
   if (view.state.readOnly) return false;
-  const before = view.state.selection;
   let tr: Transaction | null = null;
-  insertNewlineAndIndent({ state: view.state, dispatch: (t) => (tr = t) });
+  newlineAndIndent({ state: view.state, dispatch: (t) => (tr = t) });
   if (!tr) return false;
-  const changes = (tr as Transaction).changes;
+  const { changes, newDoc, newSelection } = tr as Transaction;
   const selection = EditorSelection.create(
-    before.ranges.map((r) => EditorSelection.cursor(changes.mapPos(r.from, -1))),
-    before.mainIndex,
+    newSelection.ranges.map((r) => EditorSelection.cursor(newDoc.line(newDoc.lineAt(r.head).number - 1).to)),
+    newSelection.mainIndex,
   );
   view.dispatch({ changes, selection, scrollIntoView: true, userEvent: "input" });
   return true;

@@ -8,11 +8,13 @@ export function Spinner({
   className,
   label = "Loading",
   variant = "ring",
+  decorative = false,
 }: {
   size?: number;
   className?: string;
   label?: string;
   variant?: "ring" | "spokes";
+  decorative?: boolean;
 }) {
   const ref = useRef<SVGSVGElement>(null);
   useEffect(() => {
@@ -26,8 +28,9 @@ export function Spinner({
       width={size}
       height={size}
       viewBox={variant === "spokes" ? "0 0 16 16" : "0 0 24 24"}
-      role="status"
-      aria-label={label}
+      role={decorative ? undefined : "status"}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : label}
     >
       {variant === "spokes" ? (
         Array.from({ length: 8 }, (_, index) => (

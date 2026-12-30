@@ -167,6 +167,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   dimInactiveCode: true,
   /** Docstring markup format the Python editor highlights (`plain` disables tag parsing). */
   docstringFormat: "rest" as DocstringFormat,
+  /** Settings › Python › Docstrings: write the signature's annotations into the stub as type placeholders. */
+  docstringTypePlaceholders: false,
   /** Color Scheme › Language Defaults › Rainbow brackets. */
   rainbowBrackets: false,
   /** The bracket kinds rainbow brackets colour; angle: generics and markup tags. */
@@ -258,6 +260,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     fileHeader: true,
     imports: true,
     docComments: false,
+    methodBodies: false,
     goShortBlocks: true,
   },
   tabs: {
@@ -340,6 +343,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVisionInheritors: true,
     codeVisionNoUsages: true,
     codeVisionUsagesPosition: "top" as "top" | "right",
+    codeVisionInheritorsPosition: "top" as "top" | "right",
     codeVisionAuthorPosition: "top" as "top" | "right",
   },
   inlineCompletion: { enabled: true, onlyOnPause: false, pauseMs: 500, disabledLanguages: [] as string[] },
@@ -487,7 +491,7 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
   if (!DOCSTRING_FORMATS.includes(out.docstringFormat)) out.docstringFormat = "rest";
-  for (const k of ["codeVisionUsagesPosition", "codeVisionAuthorPosition"] as const)
+  for (const k of ["codeVisionUsagesPosition", "codeVisionInheritorsPosition", "codeVisionAuthorPosition"] as const)
     if (!["top", "right"].includes(out.inlay[k])) out.inlay[k] = "top";
   out.encodings.mappings = Object.fromEntries(
     Object.entries(out.encodings.mappings).filter(([, label]) => typeof label === "string"),

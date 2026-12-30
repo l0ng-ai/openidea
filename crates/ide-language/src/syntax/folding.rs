@@ -139,7 +139,7 @@ pub(super) fn folding(
         }
         if start == end {
             // Nothing else on a single line folds; only comments inside can (see `may_hold_fold_comment`).
-            return may_hold_fold_comment(kinds, &node, text);
+            return may_hold_fold_comment(kinds, &node, text, tokens);
         }
         if !node.is_named() {
             return true;
@@ -236,12 +236,14 @@ fn push(out: &mut Vec<FoldRange>, start: usize, end: usize, kind: FoldKind) {
 /// own-line comment (it must start where `node` starts) or a region marker
 /// (which counts wherever it is). Lets the walk skip most of the tree: a 2 MB
 /// file has ~800k nodes, nearly all of them on a single line.
-fn may_hold_fold_comment(kinds: &KindTable, node: &Node, text: &str) -> bool {
+fn may_hold_fold_comment(kinds: &KindTable, node: &Node, text: &str, tokens: &CommentTokens) -> bool {
     if node.child_count() == 0 {
         return false;
     }
     let bytes = text.as_bytes().get(node.start_byte()..node.end_byte()).unwrap_or_default();
-    if contains_ignore_case(bytes, b"region") || contains_ignore_case(bytes, b"editor-fold") {
+    if may_hold_region_marker(bytes, tokens)
+        && (contains_ignore_case(bytes, b"region") || contains_ignore_case(bytes, b"editor-fold"))
+    {
         return true;
     }
     if !own_line(text, node.start_byte(), node.start_position().column) {
@@ -258,6 +260,24 @@ fn may_hold_fold_comment(kinds: &KindTable, node: &Node, text: &str) -> bool {
         first = n.child(0);
     }
     false
+}
+
+/// A region marker must start with a configured comment opener, so `bytes` can
+/// only contain one when it holds the first byte of some opener. Falls back to
+/// `true` (scan as before) when no non-empty opener is configured.
+fn may_hold_region_marker(bytes: &[u8], tokens: &CommentTokens) -> bool {
+    let openers = [tokens.line.as_deref(), tokens.block.as_ref().map(|(open, _)| open.as_str())];
+    let mut configured = false;
+    for open in openers.into_iter().flatten() {
+        let Some(&first) = open.as_bytes().first() else {
+            return true;
+        };
+        configured = true;
+        if memchr::memchr(first, bytes).is_some() {
+            return true;
+        }
+    }
+    !configured
 }
 
 fn contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {

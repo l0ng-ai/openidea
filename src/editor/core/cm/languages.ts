@@ -36,6 +36,7 @@ import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
+import { goClosingBrace, goIndent } from "./goIndent";
 import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
@@ -429,6 +430,11 @@ const OWN_MODES = [
     extensions: ["svelte"],
     load: () => import("./svelte").then((m) => m.svelte()),
   }),
+  // Overrides the language-data Go mode, whose grammar misreads `for range x` and `a || b.c`.
+  LanguageDescription.of({
+    name: "Go",
+    load: () => import("./go").then((m) => m.go()),
+  }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
     name: "HTML",
@@ -802,6 +808,7 @@ const JSX_TAG_PAIRS = [
 const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]>[0]["props"]>> = {
   JSX: JSX_TAG_PAIRS,
   TSX: JSX_TAG_PAIRS,
+  Go: [goIndent],
   // The stock grammar continues only statements: a member's unfinished initializer stayed at the
   // member's column, where a local variable's goes one level deeper.
   Java: [indentNodeProp.add({ "FieldDeclaration ConstantDeclaration": javaMemberIndent })],
@@ -873,6 +880,9 @@ function bareExceptIndent(state: EditorState, pos: number): number | undefined {
   const line = state.doc.lineAt(pos);
   if (!/^\s*except:/.test(line.text)) return undefined;
   const own = line.text.search(/\S/);
+  // At column 0 no line above has a smaller indent (blank lines are -1, the rest >= 0), so the scan could only
+  // walk to line 1 and return undefined.
+  if (own <= 0) return undefined;
   for (let n = line.number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text;
     const indent = text.search(/\S/);
@@ -974,7 +984,7 @@ const cppAccessSpecifierIndent = [
 
 /** Extensions the stock modes lack, by CodeMirror language name. */
 const EXTRA_SUPPORT: Record<string, Extension[]> = {
-  Go: [goLiterals()],
+  Go: [goLiterals(), goClosingBrace],
   Java: [annotationIndent],
   Python: pythonDedent,
   C: [caseBodyIndent],

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
-import { TestResults } from "./results";
+import { nodeStatus, TestResults, type TestNode } from "./results";
+import type { TestStatus } from "./types";
 import { useBuildModel } from "@/platform/buildModel";
 import { phpunitParser } from "./phpunit";
 import {
@@ -37,6 +38,68 @@ describe("failedTestPaths", () => {
       { type: "result", path: ["b.test.ts", "ok"], status: "passed" },
     ]);
     expect(failedTestPaths(r)).toEqual([["a.test.ts", "subs"], ["b.test.ts"]]);
+  });
+
+  it("keeps tree order through nested suites and reports failed suites only without failed children", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["pkg"], status: "failed" },
+      { type: "result", path: ["pkg", "A", "passes"], status: "passed" },
+      { type: "result", path: ["pkg", "A", "fails"], status: "failed" },
+      { type: "result", path: ["pkg", "B", "one"], status: "failed" },
+      { type: "result", path: ["pkg", "B", "two"], status: "passed" },
+      { type: "result", path: ["pkg", "B", "three"], status: "failed" },
+      { type: "result", path: ["pkg", "C"], status: "failed" },
+      { type: "result", path: ["other"], status: "failed" },
+    ]);
+    expect(failedTestPaths(r)).toEqual([
+      ["pkg", "A", "fails"],
+      ["pkg", "B", "one"],
+      ["pkg", "B", "three"],
+      ["pkg", "C"],
+      ["other"],
+    ]);
+  });
+
+  it("memoises per call: repeated calls agree and later changes are reflected", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["suite", "a"], status: "failed" },
+      { type: "result", path: ["suite", "b"], status: "passed" },
+    ]);
+    const first = failedTestPaths(r);
+    expect(first).toEqual([["suite", "a"]]);
+    expect(failedTestPaths(r)).toEqual([["suite", "a"]]);
+    expect(failedTestPaths(r)).not.toBe(first);
+    r.apply([{ type: "result", path: ["suite", "b"], status: "failed" }]);
+    expect(failedTestPaths(r)).toEqual([
+      ["suite", "a"],
+      ["suite", "b"],
+    ]);
+  });
+
+  it("caches statuses and nulls in a shared nodeStatus memo", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["suite", "a"], status: "passed" },
+      { type: "result", path: ["suite", "b"], status: "failed" },
+    ]);
+    const memo = new Map<TestNode, TestStatus | null>();
+    const suite = r.get("suite")!;
+    const leafA = r.get(["suite", "a"].join("\u0000"))!;
+    expect(nodeStatus(suite, memo)).toBe("failed");
+    expect(memo.get(suite)).toBe("failed");
+    expect(nodeStatus(leafA, memo)).toBe("passed");
+    expect(memo.get(leafA)).toBe("passed");
+
+    // A memoised `null` is a hit, not a miss: the memo answers without looking at the node again.
+    const empty = r.node(["empty"]);
+    expect(nodeStatus(empty, memo)).toBeNull();
+    expect(memo.has(empty)).toBe(true);
+    expect(memo.get(empty)).toBeNull();
+    empty.own = "passed";
+    expect(nodeStatus(empty, memo)).toBeNull();
+    expect(nodeStatus(empty)).toBe("passed");
   });
 });
 

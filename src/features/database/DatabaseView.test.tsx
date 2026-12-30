@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler } from "react";
 import { DatabaseView } from "./DatabaseView";
@@ -7,7 +7,7 @@ import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { detailsKey, disconnect, schemasKey, tablesKey, useDatabase } from "./store";
+import { detailsKey, disconnect, revealInTree, schemasKey, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
@@ -780,6 +780,57 @@ describe("multi-selection", () => {
   });
 });
 
+describe("foreign tables", () => {
+  it("are listed in their own folder after the tables, and a foreign partition only under its table", async () => {
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "customers", kind: "foreignTable" },
+            { name: "order_summary", kind: "view" },
+            { name: "orders", kind: "table" },
+            { name: "orders_2024", kind: "foreignTable", parent: "public.orders" },
+          ],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: { columns: [], indexes: [], foreignKeys: [], triggers: [] },
+        },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/partitions",
+        "pg/public/foreignTables",
+      ]),
+    });
+    render(<DatabaseView />);
+    const rows = screen.getAllByRole("treeitem").map((row) => `${row.getAttribute("aria-level")} ${row.textContent}`);
+    expect(rows.slice(rows.indexOf("2 public"), rows.indexOf("3 views1"))).toEqual([
+      "2 public",
+      "3 tables1",
+      "4 orders",
+      "5 columns0",
+      "5 partitions1",
+      "6 orders_2024",
+      "3 foreign tables1",
+      "4 customers",
+    ]);
+
+    const selected = () => useDatabase.getState().selectedNode?.key;
+    await act(() => revealInTree("pg", "public", "orders_2024", "foreignTable"));
+    await waitFor(() => expect(selected()).toBe("pg/public/tables/orders/partitions/orders_2024"));
+    await act(() => revealInTree("pg", "public", "customers", "foreignTable"));
+    await waitFor(() => expect(selected()).toBe("pg/public/foreignTables/customers"));
+  });
+});
+
 describe("grouped partition navigation", () => {
   const emptyDetails = {
     columns: [{ name: "id", dataType: "integer", nullable: false, primaryKey: true, default: null }],
@@ -973,5 +1024,43 @@ describe("rendering", () => {
       }
     });
     expect(commits).toBe(0);
+  });
+});
+
+describe("double-clicking a data source whose connection failed", () => {
+  const source = () => within(screen.getByRole("tree", { name: "Data sources" })).getByText("PostgreSQL");
+  const spies = () => ({
+    connect: vi.spyOn(commands, "dbConnect"),
+    schemas: vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["public"] }),
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("connects again, once at a time, and folds as usual when connected", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } }, treeExpanded: new Set() });
+    const { connect } = spies();
+    let finish = () => {};
+    connect.mockReturnValue(new Promise((resolve) => (finish = () => resolve({ status: "ok", data: null }))));
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    fireEvent.doubleClick(source());
+    expect(connect).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await vi.waitFor(() => expect(useDatabase.getState().schemas.pg?.status).toBe("ok"));
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "true");
+    fireEvent.doubleClick(source());
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "false");
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be tried again after another failure", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } } });
+    const { connect } = spies();
+    connect.mockResolvedValue({ status: "error", error: { kind: "internal", message: "refused", data: null } });
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    expect(connect).toHaveBeenCalledTimes(2);
   });
 });

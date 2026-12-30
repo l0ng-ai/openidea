@@ -134,6 +134,21 @@ class DocsController {
     expect(byMethod(eps, "rename").paths).toEqual(["/api/users/{id}/name"]);
   });
 
+  it("resolves repeated constants in a mapping without following cycles", () => {
+    const [controller] = springControllers(`
+@RestController
+class Users {
+    static final String SEP = "/";
+    static final String ROOT = SEP + "users";
+    static final String CYCLE = Users.CYCLE;
+
+    @GetMapping(ROOT + SEP + "me") String profile() { return ""; }
+    @GetMapping(CYCLE) String cyclic() { return ""; }
+}`);
+    expect(byMethod(controller!.endpoints, "profile").paths).toEqual(["/users/me"]);
+    expect(byMethod(controller!.endpoints, "cyclic").paths).toEqual(["/"]);
+  });
+
   it("reads HTTP methods from shortcuts and RequestMapping#method", () => {
     expect(eps.map((e) => e.httpMethod)).toEqual(["GET", "GET", "POST", "PUT", "DELETE", "PATCH"]);
   });
@@ -404,6 +419,30 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("uses the last value of a repeated property within its document", () => {
+    const file =
+      "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
+    expect(hostFromConfig([parseProperties(file)])).toBe("http://localhost:9090");
+    for (const marker of ["#---", "!---"]) {
+      const config = parseProperties(file + `\n${marker}\nspring.config.activate.on-profile=dev\nserver.port=7000`);
+      expect(hostFromConfig([config])).toBe("http://localhost:9090");
+    }
+    expect(parseProperties("server.port=8000\n# note\n#---\nserver.port=9000").get("server.port")).toBe("9000");
+    expect(parseProperties("server.port=8000\n#---\n\n! note\nserver.port=9000").get("server.port")).toBe("9000");
+  });
+
+  it("only continues a properties line after an unescaped trailing backslash", () => {
+    const host = (suffix: string) => {
+      const text = [`workspace=cache${suffix}`, "server.port=9191", "server.servlet.context-path=/sto\\", "  re"].join(
+        "\r\n",
+      );
+      return hostFromConfig([parseProperties(text)]);
+    };
+    for (const n of [2, 4]) expect(host("\\".repeat(n))).toBe("http://localhost:9191/store");
+    for (const n of [1, 3]) expect(host("\\".repeat(n))).toBe("http://localhost:8080/store");
+    expect(host("\\ ")).toBe("http://localhost:9191/store");
+  });
+
   it("reads nested and flattened keys from YAML's first document", () => {
     const yml = parseYaml(
       'spring:\n  application:\n    name: demo # x\nserver:\n  port: ${PORT:8181}\n  servlet:\n    context-path: "/api"\n---\nserver:\n  port: 1\n',
@@ -432,6 +471,41 @@ describe("server address", () => {
     expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
     // The innermost placeholder has no default.
     expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
+  });
+
+  it("lets a profile clear the base context path without losing the inherited port", () => {
+    const base = parseProperties("server.port=9090\nserver.servlet.context-path=/api");
+    for (const profile of [
+      parseProperties("server.servlet.context-path="),
+      parseProperties("server.servlet.context-path=${CONTEXT_PATH:}"),
+      parseYaml('server:\n  servlet:\n    contextPath: ""'),
+    ]) {
+      expect(hostFromConfig([profile, base])).toBe("http://localhost:9090");
+    }
+    expect(hostFromConfig([parseProperties("server.port=9191"), base])).toBe("http://localhost:9191/api");
+  });
+
+  it("reads relaxed Spring Boot names before falling back to a lower-priority file", () => {
+    const base = parseProperties("server.port=8443\nserver.servlet.context-path=/base\n");
+    const profile = parseYaml(
+      "server:\n  servlet:\n    contextPath: /shop\n  ssl:\n    key_store: classpath:shop.p12\n",
+    );
+    expect(hostFromConfig([profile, base])).toBe("https://localhost:8443/shop");
+    expect(hostFromConfig([parseProperties("server.servlet.context_path=/api")])).toBe("http://localhost:8080/api");
+    expect(hostFromConfig([parseProperties("spring.webflux.basepath=/rx")])).toBe("http://localhost:8080/rx");
+    expect(hostFromConfig([parseProperties("server.servlet.context.path=/extra")])).toBe("http://localhost:8080");
+  });
+
+  it("binds Spring boolean values for server.ssl.enabled before inferring TLS from a key store", () => {
+    const keyStore = parseProperties("server.port=8443\nserver.ssl.key-store=classpath:server.p12");
+    for (const value of ["off", "No", "0"]) {
+      const profile = parseProperties(`server.ssl.enabled=${value}`);
+      expect(hostFromConfig([profile, keyStore])).toBe("http://localhost:8443");
+    }
+    for (const value of ["ON", "yes", "1"]) {
+      const config = parseYaml(`server:\n  ssl:\n    enabled: "${value}"`);
+      expect(hostFromConfig([config])).toBe("https://localhost:8080");
+    }
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {
@@ -468,6 +542,25 @@ describe("server address", () => {
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9100/api");
     delete files["/ws/api/src/main/resources/application-dev.yml"];
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000/api");
+  });
+
+  it("uses configured default profiles only when no profile is active", async () => {
+    const base = "/ws/src/main/resources/application";
+    const files: Record<string, string> = {
+      [`${base}.properties`]:
+        "server.port=7000\nserver.servlet.context-path=/api\nspring.profiles.default=local,team\n",
+      [`${base}-local.properties`]: "server.port=9000",
+      [`${base}-team.properties`]: "server.port=9100",
+      [`${base}-default.properties`]: "server.port=8000",
+      [`${base}-prod.properties`]: "server.port=9200",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const host = () => findHost("/ws/src/main/java/a/A.java", "/ws", fs);
+    expect(await host()).toBe("http://localhost:9100/api");
+    files[`${base}.properties`] += "spring.profiles.active=prod\n";
+    expect(await host()).toBe("http://localhost:9200/api");
+    delete files[`${base}-prod.properties`];
+    expect(await host()).toBe("http://localhost:7000/api");
   });
 });
 

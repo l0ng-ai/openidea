@@ -609,7 +609,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 362,
     projectScope: true,
-    keywords: ["debugpy", "python", "gevent", "subprocess"],
+    keywords: ["debugpy", "python", "gevent", "subprocess", "return values"],
     sections: [
       {
         options: [
@@ -623,6 +623,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.python.gevent",
             label: "Gevent compatible",
             hint: "Enable when debugging code that uses gevent monkey-patching.",
+          },
+          {
+            kind: "toggle",
+            key: "debugger.python.showReturnValues",
+            label: "Show return values",
+            hint: "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.",
           },
         ],
       },

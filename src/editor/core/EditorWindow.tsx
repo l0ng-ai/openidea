@@ -12,6 +12,7 @@ import { logError } from "@/platform/errorLog";
 import { t, tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { commands, type EditorLaunch } from "@/platform/ipc";
+import { keyClaimed } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
 import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
@@ -113,7 +114,7 @@ export function activateEditorWindow(parent: string): () => void {
   });
   const onCloseShortcut = (event: KeyboardEvent) => {
     if (isImeKey(event) || isPopupOpen()) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w" && !keyClaimed(event)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       void native.close();

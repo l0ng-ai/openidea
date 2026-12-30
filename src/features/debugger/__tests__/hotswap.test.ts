@@ -32,6 +32,7 @@ vi.mock("@/platform/javaLaunch", async (importOriginal) => ({
 }));
 
 const saveAll = vi.hoisted(() => vi.fn(async () => {}));
+const expire = vi.hoisted(() => vi.fn());
 const notes = vi.hoisted(
   () => [] as Array<{ level: string; title: string; body?: unknown; actions?: { label: string; run: () => void }[] }>,
 );
@@ -39,7 +40,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
   return {
     ...real,
-    notifications: () => ({ notify: (n: (typeof notes)[number]) => void notes.push(n) }),
+    notifications: () => ({ notify: (n: (typeof notes)[number]) => void notes.push(n), expire }),
     maybeEditorService: () => ({ saveAll }),
   };
 });
@@ -196,6 +197,60 @@ describe("HotSwap", () => {
     await reloadChangedClasses(true, { built: true, classFiles: ["/p/app/out/A.class"] });
     expect(resolveJavaLaunch).not.toHaveBeenCalled();
     expect(ipc.debugRedefineClasses).toHaveBeenCalledWith(1, [], ["/p/app/out/A.class"]);
+  });
+
+  it("reloads the application instead of redefining more classes than the adapter can answer for", async () => {
+    const s = analyzerSession();
+    s.launch = null;
+    s.runConfig = { ...s.runConfig!, kind: "tomcat", id: "tc" };
+    useDebug.setState({ sessions: { 1: s }, active: 1 });
+    const onStructuralChange = vi.fn(async () => {});
+    const classFiles = Array.from({ length: 201 }, (_, i) => `/out/C${i}.class`);
+    await reloadChangedClasses(true, {
+      configId: "tc",
+      built: true,
+      outputDirs: ["/out"],
+      classFiles,
+      onStructuralChange,
+    });
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(onStructuralChange).toHaveBeenCalledTimes(1);
+    expect(notes.at(-1)).toMatchObject({ level: "info", title: "Tomcat application reload requested" });
+  });
+
+  it("warns instead of waiting for a timeout when too many classes changed without a reload", async () => {
+    const s = analyzerSession();
+    s.launch = null;
+    s.runConfig = { ...s.runConfig!, kind: "tomcat", id: "tc" };
+    useDebug.setState({ sessions: { 1: s }, active: 1 });
+    const classFiles = Array.from({ length: 201 }, (_, i) => `/out/C${i}.class`);
+    await reloadChangedClasses(true, { configId: "tc", built: true, outputDirs: ["/out"], classFiles });
+    expect(ipc.debugRedefineClasses).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ level: "warning", title: "Too many classes changed for Hot Swap" });
+  });
+
+  it("reports an applied update instead of nothing to reload when only resources changed", async () => {
+    const s = analyzerSession();
+    s.launch = {
+      ...s.launch!,
+      extraJson: JSON.stringify({ projectRoot: "/p/app", outputDirs: ["/p/app/target/classes"] }),
+    };
+    useDebug.setState({ sessions: { 1: s }, active: 1 });
+    ipc.debugRedefineClasses.mockImplementation(() => ipc.ok({ changedClasses: [], errorMessage: null }));
+    await reloadChangedClasses(true, { built: true, updated: "notify" });
+    expect(notes.at(-1)).toMatchObject({ level: "info", title: "Application updated" });
+    notes.length = 0;
+    await reloadChangedClasses(true, { built: true, updated: "silent" });
+    expect(notes).toEqual([]);
+
+    // Without the outputs of the update it compiles: its progress doesn't stay.
+    s.launch = { ...s.launch!, extraJson: JSON.stringify({ projectRoot: "/p/app", outputDirs: [] }) };
+    useDebug.setState({ sessions: { 1: s }, active: 1 });
+    expire.mockClear();
+    await reloadChangedClasses(true, { built: true, updated: "silent" });
+    const progress = notes.at(-1) as { title: string; key?: string };
+    expect(progress.title).toBe("Compiling changed classes…");
+    expect(expire).toHaveBeenCalledExactlyOnceWith(progress.key);
   });
 
   it("reuses the synced files in an attached Tomcat session and hands a structural refusal back once", async () => {

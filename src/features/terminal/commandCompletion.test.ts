@@ -5,6 +5,7 @@ import type { TerminalSuggestion } from "@/bindings";
 import type { CompletionPopupMode } from "@/platform/workflowSettings";
 import { CommandCompletion } from "./commandCompletion";
 import type { ShellSyntax, TypedWord } from "./commandLine";
+import type { ShellCompletion } from "./powershellCompletion";
 import type { PromptEnd } from "./smartCommands";
 
 const file = (name: string): TerminalSuggestion => ({ name, kind: "file", description: null });
@@ -17,6 +18,7 @@ let completion: CommandCompletion;
 const send = vi.fn<(data: string) => void>();
 const history = vi.fn<(line: string) => Promise<string[] | null>>();
 const suggest = vi.fn<(word: TypedWord) => Promise<TerminalSuggestion[]>>();
+const ask = vi.fn<(line: string, mode: string) => Promise<ShellCompletion> | null>();
 
 const write = (data: string) => new Promise<void>((resolve) => term.write(data, resolve));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 90));
@@ -37,11 +39,13 @@ beforeEach(async () => {
   suggest.mockReset().mockResolvedValue([file("main.rs"), file("mod.rs")]);
   history.mockReset().mockResolvedValue([]);
   send.mockReset();
+  ask.mockReset().mockReturnValue(null);
   completion = new CommandCompletion(term, {
     prompt: () => prompt,
     syntax: () => syntax,
     mode: () => mode,
     suggest,
+    ask,
     history,
     send,
   });
@@ -194,5 +198,23 @@ describe("CommandCompletion", () => {
     expect(completion.getState()).toBeNull();
     await type(" --a");
     expect(names()).toEqual(["--all"]);
+  });
+
+  it("shows what a shell that completes the line itself offers, and past commands on the shortcut", async () => {
+    const item = { name: "-Recurse", kind: "argument" as const, description: null, input: "urse" };
+    ask.mockImplementation(async (line) => ({ line, typed: 4, items: [item] }));
+    history.mockResolvedValue(["ls -Rec -File"]);
+    await type("ls -Rec");
+    expect(ask).toHaveBeenLastCalledWith("ls -Rec", "parameters");
+    expect(names()).toEqual(["-Recurse"]);
+    expect(completion.getState()?.anchor).toEqual({ x: 5, y: 0 });
+    completion.accept(0);
+    expect(send).toHaveBeenCalledWith("urse");
+
+    completion.open();
+    await settle();
+    expect(ask).toHaveBeenLastCalledWith("ls -Rec", "shortcut");
+    expect(names()).toEqual(["-Recurse", "ls -Rec -File"]);
+    expect(suggest).not.toHaveBeenCalled();
   });
 });

@@ -22,6 +22,7 @@ export interface QueryParam {
 }
 
 export interface Endpoint {
+  framework: "Spring" | "JAX-RS" | "Micronaut";
   className: string;
   methodName: string;
   /** Offset of the method name (gutter line). */
@@ -166,10 +167,7 @@ export class Constants {
       if (v != null) return v;
     }
     const init = this.fields.get(last);
-    if (init && !seen.has(last)) {
-      seen.add(last);
-      return this.value(init, enums, seen);
-    }
+    if (init && !seen.has(last)) return this.value(init, enums, new Set([...seen, last]));
     if (!qualifier && !enums) {
       const v = this.external?.(undefined, last);
       if (v != null) return v;
@@ -327,6 +325,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;
   return {
+    framework: "Spring",
     className: cls.name,
     methodName: method.name,
     offset: method.nameStart,

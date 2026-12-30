@@ -255,9 +255,26 @@ fn interchangeable_servers_list_their_alternatives() {
     assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
     assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
-    assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());
-    assert!(find(&list, "rust-analyzer").alternatives.is_empty());
+}
+
+#[test]
+fn a_languages_main_server_is_replaced_by_its_fallbacks_only() {
+    let langs = langs();
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
+    let list = env.tools().list(&langs);
+    for name in ["angular-language-server", "vue-language-server", "yaml-language-server", "gopls", "clangd"] {
+        assert_eq!(find(&list, name).alternatives, [name]);
+    }
+    for l in &langs {
+        let Some(first) = l.language_servers.first() else { continue };
+        assert!(find(&list, &first.name).alternatives.contains(&first.name), "{} in {}", first.name, l.name);
+    }
+    // These only add to the servers before them.
+    for name in ["eslint", "oxlint", "biome", "stylelint", "tailwindcss-language-server", "laravel-lsp", "djlsp"] {
+        assert!(find(&list, name).alternatives.is_empty(), "{name}");
+    }
 }
 
 #[cfg(unix)]
@@ -444,6 +461,7 @@ fn install_joined_after_it_finished_returns_the_result() {
         version: Some("1.0".into()),
         install_method: None,
         can_install: true,
+        node_download: None,
         unavailable_reason: None,
         can_uninstall: true,
         install_hint: None,
@@ -478,6 +496,7 @@ fn joined_install_survives_a_full_event_queue() {
         version: Some("2.0".into()),
         install_method: None,
         can_install: true,
+        node_download: None,
         unavailable_reason: None,
         can_uninstall: true,
         install_hint: None,
@@ -541,6 +560,7 @@ fn joined_install_gets_the_result_when_finish_races_a_full_queue() {
         version: Some("3.0".into()),
         install_method: None,
         can_install: true,
+        node_download: None,
         unavailable_reason: None,
         can_uninstall: true,
         install_hint: None,
@@ -1864,6 +1884,47 @@ fn npm_tools_report_a_newer_registry_version() {
     assert!(offline.updates(&cancel).is_err());
 }
 
+/// The update check runs a few npm lookups at a time, and offline does not wait for the timeout once per round.
+#[cfg(unix)]
+#[test]
+fn npm_update_lookups_take_turns() {
+    let env = Env::new();
+    let sdk = env._tmp.path().join("node-sdk/bin");
+    env.script(&sdk, "node", "exit 0");
+    let mut installed = 0;
+    for spec in TOOLS {
+        if let Method::Npm { packages } = spec.method
+            && npm_name(packages[0]) == packages[0]
+        {
+            let dir = env.root.join("node_modules").join(packages[0]);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
+            installed += 1;
+        }
+    }
+    assert!(installed > 2 * NPM_LOOKUPS);
+    let log = env._tmp.path().join("log");
+    let npm = |body: &str| env.script(&sdk, "npm", &format!("echo start >> '{log}'\n{body}", log = log.display()));
+    let tools = env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    let cancel = CancellationToken::new();
+
+    npm(&format!("/bin/sleep 0.2; echo end >> '{}'; echo 2.0.0", log.display()));
+    assert_eq!(tools.updates(&cancel).unwrap().len(), installed);
+    let (mut running, mut most) = (0, 0);
+    for line in fs::read_to_string(&log).unwrap().lines() {
+        running = if line == "start" { running + 1 } else { running - 1 };
+        most = most.max(running);
+    }
+    assert!(most <= NPM_LOOKUPS, "{most} npm processes at once");
+
+    fs::remove_file(&log).unwrap();
+    npm("exec /bin/sleep 30");
+    let offline = Tools { npm_view_timeout: Duration::from_secs(1), ..tools };
+    assert!(offline.updates(&cancel).is_err());
+    let started = fs::read_to_string(&log).unwrap().lines().count();
+    assert!(started <= NPM_LOOKUPS, "{started} lookups waited for the timeout");
+}
+
 /// Tools › Download sources: a configured mirror serves a GitHub release the official host
 /// cannot, and the official host is kept as the fallback.
 #[cfg(unix)]
@@ -2591,4 +2652,152 @@ fn a_tool_busy_in_another_process_keeps_its_downloaded_update() {
     let _other = replace::lock_tool(&env.root, "marksman").unwrap();
     assert_eq!(reinstall_error(&env.tools(), "marksman").kind, ErrorKind::AlreadyExists);
     assert!(env.root.join(".updates/marksman/download").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn node_is_selected_per_tool_and_never_added_to_the_shared_path() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "echo v22.11.0");
+    env.script(&env.sys, "curl", "exit 1");
+    env.script(&env.sys, "pnpm", "exit 0");
+    let pyright = registry::find("pyright").unwrap();
+    let cli = registry::find("devcontainer").unwrap();
+    let tools = env.tools();
+    assert!(tools.for_tool(pyright).node_download.is_none());
+    assert!(tools.for_tool(cli).node_download.is_some());
+    let managed = env.root.join("node-runtime/bin");
+    env.script(&managed, "node", "echo v24.24.0");
+    env.script(&managed, "npm", "exit 0");
+    assert_eq!(tools.for_tool(cli).npm_manager().unwrap(), (managed.join("npm"), false));
+    assert_eq!(tools.for_tool(pyright).npm_manager().unwrap(), (env.sys.join("pnpm"), true));
+    let data = env.root.parent().unwrap();
+    assert!(!tools_bin_dirs(data).contains(&managed));
+    assert_eq!(
+        ide_core::tool_path::find_command("node", &path_with_tools(data, env.sys.as_os_str()), data),
+        Some(env.sys.join("node"))
+    );
+    let sdk = data.join("Selected SDK");
+    env.script(&sdk, "node", "echo v22.12.0");
+    env.script(&sdk, "npm", "exit 0");
+    let pinned = tools.with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    assert_eq!(pinned.for_tool(cli).npm_manager().unwrap(), (sdk.join("npm"), false));
+    let prefer = pinned.with_downloads(ToolDownloadSettings { prefer_managed_node: true, ..Default::default() });
+    assert_eq!(prefer.for_tool(cli).npm_manager().unwrap(), (managed.join("npm"), false));
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_node_tools_keep_their_interpreter_until_a_compatible_alternative_exists() {
+    let env = Env::new();
+    let data = env.root.parent().unwrap();
+    let private = env.root.join("node-runtime/bin");
+    let modules = env.root.join("node_modules");
+    let yaml = "yaml-language-server";
+    env.script(&env.sys, "node", "echo v20.19.0");
+    env.script(&env.sys, "pnpm", "exit 0");
+    env.script(&modules.join(".bin"), yaml, "exit 0");
+    env.script(&modules.join(".bin"), "devcontainer", "exit 0");
+    env.script(&env.sys, "custom-yaml", "exit 0");
+    let original = path_with_tools(data, env.sys.as_os_str());
+    let configure = |command: &str, prefer_managed_node| {
+        let mut cfg: ide_language::LanguageServerConfig = serde_json::from_value(serde_json::json!({
+            "name":yaml, "command":command
+        }))
+        .unwrap();
+        cfg.env.insert("PATH".into(), original.to_string_lossy().into_owned());
+        let downloads = ToolDownloadSettings { prefer_managed_node, ..Default::default() };
+        Tools::configure_node_server(data, &mut cfg, data, &downloads);
+        assert_eq!(cfg.launch_error, None);
+        std::env::split_paths(&cfg.env["PATH"]).next().unwrap()
+    };
+    let manifest = modules.join(yaml).join("package.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(&manifest, r#"{"engines":{"node":">=18"}}"#).unwrap();
+    let first = modules.join(".bin");
+    assert_eq!(configure(yaml, false), first);
+    assert_eq!(configure(yaml, true), first);
+    let cli = modules.join(".bin/devcontainer");
+    assert_eq!(env.tools().devcontainer_command(&cli).unwrap().get_program(), cli);
+    env.script(&private, "node", "echo v24.24.0");
+    assert_eq!(configure(yaml, false), first);
+    assert_eq!(configure(yaml, true), private);
+    fs::write(&manifest, r#"{"engines":{"node":"^22.13 || >=24"}}"#).unwrap();
+    assert_eq!(configure(yaml, false), private);
+    assert_eq!(configure("custom-yaml", false), first);
+    fs::write(&manifest, r#"{"engines":{"node":">=26"}}"#).unwrap();
+    assert_eq!(configure(yaml, false), first);
+}
+
+#[cfg(unix)]
+#[test]
+fn formatter_does_not_probe_node_on_each_use_and_offers_a_missing_runtime() {
+    let env = Env::new();
+    let package = env.root.join("node_modules/prettier");
+    env.script(&package, "prettier.cjs", "");
+    fs::write(package.join("package.json"), r#"{"bin":"prettier.cjs","engines":{"node":">=14"}}"#).unwrap();
+    let format = || env.tools().formatter_command("prettier", &env.root.join("sample.json"), None);
+    let log = env.root.join("probes");
+    env.script(&env.sys, "node", &format!("echo probe >> '{}'; echo v24.0.0", log.display()));
+    for _ in 0..3 {
+        assert_eq!(format().unwrap().get_program(), env.sys.join("node"));
+    }
+    assert!(!log.exists());
+    let private = env.root.join("node-runtime/bin");
+    env.script(&private, "node", "echo v24.24.0");
+    for _ in 0..3 {
+        assert_eq!(format().unwrap().get_program(), env.sys.join("node"));
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    env.script(&env.sys, "node", &format!("echo probe >> '{}'; exit 1", log.display()));
+    for _ in 0..3 {
+        assert_eq!(format().unwrap().get_program(), env.sys.join("node"));
+    }
+    assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
+    fs::remove_file(private.join("node")).unwrap();
+    fs::remove_file(env.sys.join("node")).unwrap();
+    assert_eq!(format().unwrap_err().data, IdeError::missing_tool("node-runtime").data);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pnpm_prefix_keeps_pnpm_when_upgrading_with_the_private_node() {
+    let env = Env::new();
+    let private = env.root.join("node-runtime/bin");
+    env.script(&env.sys, "node", "echo v20.19.0");
+    env.script(&env.sys, "pnpm", "exit 0");
+    env.script(&private, "node", "echo v24.24.0");
+    env.script(&private, "npm", "exit 1");
+    fs::write(env.root.join("pnpm-lock.yaml"), "").unwrap();
+    let tools = env.tools().for_tool(registry::find("yaml-language-server").unwrap());
+    assert_eq!(tools.npm_manager().unwrap(), (env.sys.join("pnpm"), true));
+    assert_eq!(std::env::split_paths(&tools.child_path).next().unwrap(), private);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_installation_suggests_a_node_upgrade() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "echo v20.19.0");
+    env.script(&env.sys, "npm", "exit 0");
+    let yaml = "yaml-language-server";
+    let tools = env.tools();
+    let info = || tools.info(yaml, &[]).unwrap();
+    // A host that cannot download Node keeps the same install path.
+    assert!(info().can_install && info().node_download.is_none());
+    env.script(&env.sys, "curl", "exit 1");
+    assert!(
+        matches!(info().node_download, Some(NodeDownload::Upgrade { found, required }) if found == "20.19.0" && required == ">=22.13")
+    );
+    let spec = registry::find(yaml).unwrap();
+    let removal = tools.for_operation(spec, false);
+    assert!(removal.node_download.is_none());
+    assert_eq!(removal.npm_manager().unwrap().0, env.sys.join("npm"));
+    env.script(&env.sys, "node", "exit 1");
+    assert!(env.tools().info(yaml, &[]).unwrap().node_download.is_none());
+    fs::remove_file(env.sys.join("node")).unwrap();
+    let private = env.root.join("node-runtime/bin");
+    env.script(&private, "node", "echo v22.11.0");
+    env.script(&private, "npm", "exit 0");
+    assert!(matches!(info().node_download, Some(NodeDownload::Upgrade {found, ..}) if found == "22.11.0"));
 }

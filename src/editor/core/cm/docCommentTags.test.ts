@@ -6,7 +6,7 @@ import { tags } from "@lezer/highlight";
 import { completedSyntaxState } from "@/test/syntax";
 import { docCommentMarkup, docCommentTag, docCommentTagValue, openideaHighlightStyle } from "./highlight";
 import { findLanguageDescription, loadSupport } from "./languages";
-import { docCommentTagRanges, docCommentTags } from "./docCommentTags";
+import { docCommentBodies, docCommentTagRanges, docCommentTags } from "./docCommentTags";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
@@ -162,6 +162,34 @@ describe("doc comment tags", () => {
           ["@param", "tag"],
           ["@returns", "tag"],
         ]);
+      }),
+    );
+  });
+
+  it("marks JSDoc in the scripts of components and HTML, not a style's comment (#14757)", async () => {
+    const doc = [
+      "<script>",
+      "/** @returns {string} the name */",
+      "/* @param plain */",
+      "</script>",
+      "<style>",
+      "/** @media notes */",
+      "</style>",
+    ].join("\n");
+    const cases = [
+      ["Vue", "/p/A.vue"],
+      ["Svelte", "/p/A.svelte"],
+      ["Astro", "/p/A.astro"],
+      ["HTML", "/p/a.html"],
+    ] as const;
+    await Promise.all(
+      cases.map(async ([language, path]) => {
+        const s = await state(language, path, doc);
+        expect(ranges(s, language), language).toEqual([["@returns", "tag"]]);
+        expect(
+          docCommentBodies(s, language, 0, s.doc.length).map((r) => s.sliceDoc(r.from, r.to)),
+          language,
+        ).toEqual(["/** @returns {string} the name */"]);
       }),
     );
   });

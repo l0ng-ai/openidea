@@ -327,6 +327,7 @@ Content-Type: application/json
             redirects: vec![],
             body: Some("{}".into()),
             size: 2.0,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: false,

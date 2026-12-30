@@ -188,19 +188,6 @@ function stringExceedsByteLimit(text: string, limit: number): boolean {
   return countUtf8BytesUntil(text, 0, limit) < 0;
 }
 
-/** Avoids materializing a large CodeMirror `Text` tree into a JS string. */
-function exceedsByteLimit(doc: Text, limit: number): boolean {
-  if (doc.length > limit) return true;
-  if (doc.length * 3 <= limit) return false;
-  let bytes = 0;
-  const iter = doc.iter();
-  while (!iter.next().done) {
-    bytes = countUtf8BytesUntil(iter.value, bytes, limit);
-    if (bytes < 0) return true;
-  }
-  return false;
-}
-
 /** Ranges touched since the last save (in current-document coordinates). */
 export class ModifiedRanges {
   ranges: Array<[number, number]> = [];
@@ -263,15 +250,42 @@ export function restoresVcsText(tr: Transaction | string): boolean {
 
 /** 0-based start lines of functions / methods in an outline (method separators). */
 export function methodLines(items: readonly OutlineItem[]): number[] {
-  const out: number[] = [];
+  return methodRanges(items)
+    .map((range) => range.start.line)
+    .sort((a, b) => a - b);
+}
+
+function methodRanges(items: readonly OutlineItem[]): OutlineItem["range"][] {
+  const out: OutlineItem["range"][] = [];
   const walk = (list: readonly OutlineItem[]) => {
     for (const it of list) {
-      if (it.kind === "function" || it.kind === "method" || it.kind === "constructor") out.push(it.range.start.line);
+      if (it.kind === "function" || it.kind === "method" || it.kind === "constructor") out.push(it.range);
       walk(it.children);
     }
   };
   walk(items);
-  return out.sort((a, b) => a - b);
+  return out;
+}
+
+/** The folds that hold the body of one of `methods`: the first one in a method that ends where it ends. */
+function methodBodies(
+  state: EditorState,
+  folds: readonly BackendFold[],
+  methods: readonly OutlineItem["range"][],
+): Set<BackendFold> {
+  const out = new Set<BackendFold>();
+  const byEnd = new Map<number, BackendFold[]>();
+  for (const fold of methods.length ? folds : []) {
+    if (fold.kind !== "region" || fold.custom) continue;
+    const same = byEnd.get(fold.endLine);
+    if (same) same.push(fold);
+    else byEnd.set(fold.endLine, [fold]);
+  }
+  for (const { start, end } of methods) {
+    const inside = (byEnd.get(end.line + 1) ?? []).filter((f) => state.doc.lineAt(f.from).number > start.line);
+    if (inside.length) out.add(inside.reduce((a, b) => (b.from < a.from ? b : a)));
+  }
+  return out;
 }
 
 /**
@@ -493,7 +507,7 @@ export class DocModel {
     const prevOverLimit = this.overInsightLimit;
     this.sync.resume(info);
     const limit = this.maxCodeInsightBytes();
-    const rebasedOverLimit = exceedsByteLimit(this.sync.localText, limit);
+    const rebasedOverLimit = this.sync.utf8Bytes > limit;
     if (info.large && !stringExceedsByteLimit(info.text, limit) && this.sync.localText.length === info.text.length) {
       this.overInsightLimit = rebasedOverLimit;
       this.openedLarge = true;
@@ -899,7 +913,7 @@ export class DocModel {
       this.overHeavyLimit = overHeavy;
       this.setHeavy();
     }
-    const overLimit = exceedsByteLimit(doc, this.maxCodeInsightBytes());
+    const overLimit = this.sync.utf8Bytes > this.maxCodeInsightBytes();
     this.overInsightLimit = overLimit;
     if (!this.large && overLimit && (!this.openedOverLimit || !prevOverLimit)) {
       this.setLarge(true);
@@ -993,7 +1007,7 @@ export class DocModel {
       for (const s of this.slots) s.reconfigure([setBackendFolds.of(folds.value)]);
       if (!this.initialFolds && this.slots.size) {
         this.initialFolds = true;
-        this.foldByDefault();
+        this.foldByDefault(outline.status === "fulfilled" ? outline.value : []);
       }
     }
     if (highlights.status === "fulfilled" && highlights.value) {
@@ -1037,11 +1051,12 @@ export class DocModel {
   }
 
   /** Code Folding › "Fold by default". */
-  private foldByDefault() {
+  private foldByDefault(outline: readonly OutlineItem[]) {
     const settings = this.settings();
     const f = prefsOf(settings).folding;
-    if (!f.fileHeader && !f.imports && !f.docComments && !f.goShortBlocks) return;
+    if (!f.fileHeader && !f.imports && !f.docComments && !f.methodBodies && !f.goShortBlocks) return;
     const margin = hardWrapAt(settings, this.info);
+    const methods = f.methodBodies ? methodRanges(outline) : [];
     for (const s of this.slots) {
       const state = s.currentState();
       const folds = state.field(backendFolds, false) ?? [];
@@ -1049,6 +1064,7 @@ export class DocModel {
       const info = this.info;
       const head = state.selection.main.head;
       const firstCode = firstCodeLine(state);
+      const bodies = methodBodies(state, folds, methods);
       const chosen = folds.filter((r) => {
         if (r.kind === "imports") return f.imports;
         if (r.kind === "compact")
@@ -1057,6 +1073,8 @@ export class DocModel {
             !state.selection.ranges.some(({ from, to }) => r.from < to && from < r.to) &&
             compactFoldFits(state, r, margin)
           );
+        // The body the caret was opened in stays unfolded.
+        if (bodies.has(r)) return !state.selection.ranges.some(({ from, to }) => r.from < to && from <= r.to);
         if (r.kind !== "comment") return false;
         // A file header must sit at the top AND start with a comment token.
         // Keeping the position check keeps ordinary doc comments further down

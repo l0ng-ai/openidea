@@ -532,6 +532,8 @@ async function executeBuild(
       title: summary,
       key: "build-finished",
       sticky: false,
+      // The result of a build the user started: nothing to turn off. A muted one stays muted.
+      suppressGroupAction: !meta.userInitiated,
       actions: offerOutput ? [{ label: "Show Build", run: () => toolWindowService().show("build", true) }] : undefined,
     });
     if (result.success) {

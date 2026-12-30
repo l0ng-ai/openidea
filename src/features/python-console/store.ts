@@ -258,7 +258,12 @@ export async function startConsole() {
       }
       // "system" chunks echo the command line, which is the driver's source here.
     };
-    const env = { ...(await djangoEnv(active)), ...(await flaskEnv(root)) };
+    const useIpython = useProject.getState().settings?.languages?.python?.useIpython ?? true;
+    const env = {
+      ...(await djangoEnv(active)),
+      ...(await flaskEnv(root)),
+      OPENIDEA_CONSOLE_IPYTHON: useIpython ? "1" : "0",
+    };
     const driver = await loadDriver();
     if (mine !== generation) return;
     const info = await call(commands.runStart(config(python, root, env, driver), channel, null));

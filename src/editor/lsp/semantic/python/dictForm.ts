@@ -5,7 +5,7 @@
 import { syntaxTree } from "@codemirror/language";
 import type { ChangeSpec, EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
@@ -71,23 +71,42 @@ function isBinding(state: EditorState, name: SyntaxNode): boolean {
   return false;
 }
 
-/** Whether the file gives the name `dict` a meaning of its own that could reach `node`. */
-function redefinesDict(state: EditorState, node: SyntaxNode): boolean {
-  const member = inClassBody(node);
-  let found = false;
-  syntaxTree(state).iterate({
+interface DictFacts {
+  parameter: boolean;
+  other: boolean;
+}
+
+const factsByTree = new WeakMap<Tree, DictFacts>();
+
+/** The whole-tree facts about bindings of `dict`, computed once per syntax tree. */
+function dictFacts(state: EditorState): DictFacts {
+  const tree = syntaxTree(state);
+  const cached = factsByTree.get(tree);
+  if (cached) return cached;
+  const facts: DictFacts = { parameter: false, other: false };
+  tree.iterate({
     enter: (ref) => {
-      if (found) return false;
       if (ref.name !== "VariableName" || ref.to - ref.from !== 4 || state.sliceDoc(ref.from, ref.to) !== "dict") return;
       const name = ref.node;
       if (!isBinding(state, name)) return;
-      const parameter = name.parent!.name === "ParamList";
-      const owner = /^(?:Function|Class)Definition$/.test(name.parent!.name) ? name.parent! : name;
-      // A member, such as pydantic's `def dict(self)`, is only visible directly in the class body.
-      found = parameter || member || !inClassBody(owner);
+      if (name.parent!.name === "ParamList") {
+        facts.parameter = true;
+      } else {
+        const owner = /^(?:Function|Class)Definition$/.test(name.parent!.name) ? name.parent! : name;
+        // A member, such as pydantic's `def dict(self)`, is only visible directly in the class body.
+        if (!inClassBody(owner)) facts.other = true;
+      }
+      if (facts.parameter && facts.other) return false;
     },
   });
-  return found;
+  factsByTree.set(tree, facts);
+  return facts;
+}
+
+/** Whether the file gives the name `dict` a meaning of its own that could reach `node`. */
+function redefinesDict(state: EditorState, node: SyntaxNode): boolean {
+  const facts = dictFacts(state);
+  return facts.parameter || inClassBody(node) || facts.other;
 }
 
 /** Whether Python renames the keyword argument `name` at `node`: `__a` in a class is `_Class__a`. */

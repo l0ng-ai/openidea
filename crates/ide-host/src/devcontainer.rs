@@ -3,12 +3,13 @@
 
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The Dev Containers CLI: the IDE-managed copy (Settings › Languages & Frameworks › Language Servers) or one on `PATH`.
-pub fn cli(data_dir: &Path) -> IdeResult<PathBuf> {
-    ide_tools::Tools::new(data_dir)
+pub fn cli(data_dir: &Path, downloads: ide_core::settings::ToolDownloadSettings) -> IdeResult<std::process::Command> {
+    let tools = ide_tools::Tools::new(data_dir).with_downloads(downloads);
+    let cli = tools
         .info("devcontainer", &[])
         .ok()
         .and_then(|t| t.path)
@@ -17,7 +18,8 @@ pub fn cli(data_dir: &Path) -> IdeResult<PathBuf> {
             IdeError::unavailable(
                 "The Dev Containers CLI is not installed. Install it in Settings › Languages & Frameworks › Language Servers.",
             )
-        })
+        })?;
+    tools.devcontainer_command(&cli)
 }
 
 /// The containers a window is attached to (Reopen in Container), by id. A container may be held

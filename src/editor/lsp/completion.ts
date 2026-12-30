@@ -429,7 +429,8 @@ export function applyLspCompletion(
   }
 
   const extra = textEditsToChanges(req.text, item.additionalEdits)
-    .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to), insert: c.insert }))
+    // A replaced range ending at the caret (a postfix template removes `expr.`) stays before what was typed since.
+    .map((c) => ({ from: mapOld(c.from), to: mapOld(c.to, c.to > c.from ? -1 : 1), insert: c.insert }))
     .filter((c) => c.to <= start || c.from >= end);
 
   const fstringChanges: { from: number; to: number; insert: string }[] = [];
@@ -1196,7 +1197,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const smartResult = await smartItems(list.items, expected, (item) => resolveItem(doc.doc, item), {
       typed,
       member: ctx.state.sliceDoc(from - 1, from) === ".",
-      mentioned: mentionedNames(ctx.state.doc.toString()),
+      mentioned: () => mentionedNames(ctx.state.doc.toString()),
       bases: (name) => bases.get(name) ?? [],
       aborted: () => ctx.aborted,
     });

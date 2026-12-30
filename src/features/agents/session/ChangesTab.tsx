@@ -32,7 +32,7 @@ import {
 } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import styles from "../Session.module.css";
 import compareStyles from "../ParallelComparison.module.css";
 import { setChangesOptions, useChangesOptions, type ChangesScope } from "../changesOptions";
@@ -59,6 +59,11 @@ import {
   type AgentDiffBaseScope,
   type AgentDiffComment,
 } from "../diffReviewComments";
+import {
+  buildRollbackOverlapWarning,
+  collectOverlappingSiblingTasks,
+  type RollbackSiblingTask,
+} from "../rollbackOverlap";
 import {
   claudeWorktreeLabel,
   isReadOnlyChange,
@@ -342,6 +347,43 @@ function jumpablePaths(rows: readonly ChangeRow[]): string[] {
   return out;
 }
 
+function rollbackOverlapTask(task: Pick<AgentTask, "id"> & Partial<RollbackSiblingTask>): RollbackSiblingTask {
+  const stored = useAgents.getState().tasks.get(task.id);
+  return {
+    id: task.id,
+    cwd: task.cwd ?? stored?.cwd ?? "",
+    title: task.title ?? stored?.title ?? task.id,
+    automation: task.automation ?? stored?.automation ?? null,
+  };
+}
+
+async function confirmTaskRollback(
+  task: Pick<AgentTask, "id"> & Partial<RollbackSiblingTask>,
+  relPaths: readonly string[],
+  body: ReactNode,
+): Promise<boolean> {
+  const overlapTask = rollbackOverlapTask(task);
+  const overlapping = await collectOverlappingSiblingTasks(
+    overlapTask,
+    relPaths,
+    useAgents.getState().tasks.values(),
+    (id) => call(commands.agentChanges(id, null)),
+  );
+  const overlapWarning = buildRollbackOverlapWarning(overlapping, relPaths.length);
+  return confirm({
+    title: "Rollback Changes",
+    message: (
+      <>
+        {body}
+        {overlapWarning ? <p>{overlapWarning}</p> : null}
+      </>
+    ),
+    ok: "Rollback",
+    icon: "warning",
+    ...(overlapping.length > 0 ? { focusCancel: true } : {}),
+  });
+}
+
 export function ChangesTab({ input }: { input: EditorInput }) {
   const id = (input.data as { task: string }).task;
   const task = useAgents((s) => s.tasks.get(id));
@@ -450,40 +492,38 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     if (!count || rollbackExpired) return;
     const dropping = grouped ? targetList.filter((c) => dropsEarlierEdits.includes(c.relPath)) : [];
     const droppingNames = dropping.map((c) => c.relPath).join(", ");
-    const ok = await confirm({
-      title: "Rollback Changes",
-      message: (
-        <>
-          <p>
-            {count === 1
-              ? tx`Roll back the changes to ${basename(targetList[0]!.path)}?`
-              : tx`Roll back the changes to ${count} files?`}
-          </p>
-          <p>
-            {scope === "turn"
-              ? tx(
-                  "They go back to how they were when the last turn started. Edits of yours made to them since then are lost too.",
-                )
-              : grouped
-                ? dropping.length
-                  ? tx("They go back to the last commit; changes made after it are lost.")
-                  : tx(
-                      "They go back to the last commit; changes made after it are lost. Uncommitted edits from before the task are kept.",
-                    )
-                : task.isolation === "worktree"
-                  ? tx("They go back to how they were when the task started, in the task's worktree.")
-                  : tx(
-                      "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
-                    )}
-          </p>
-          {dropping.length > 0 && (
-            <p>{tx`Edits from before the task that the last commit doesn't have are lost too: ${droppingNames}.`}</p>
-          )}
-        </>
-      ),
-      ok: "Rollback",
-      icon: "warning",
-    });
+    const relPathsForOverlap = targetList.map((c) => c.relPath);
+    const ok = await confirmTaskRollback(
+      task,
+      relPathsForOverlap,
+      <>
+        <p>
+          {count === 1
+            ? tx`Roll back the changes to ${basename(targetList[0]!.path)}?`
+            : tx`Roll back the changes to ${count} files?`}
+        </p>
+        <p>
+          {scope === "turn"
+            ? tx(
+                "They go back to how they were when the last turn started. Edits of yours made to them since then are lost too.",
+              )
+            : grouped
+              ? dropping.length
+                ? tx("They go back to the last commit; changes made after it are lost.")
+                : tx(
+                    "They go back to the last commit; changes made after it are lost. Uncommitted edits from before the task are kept.",
+                  )
+              : task.isolation === "worktree"
+                ? tx("They go back to how they were when the task started, in the task's worktree.")
+                : tx(
+                    "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
+                  )}
+        </p>
+        {dropping.length > 0 && (
+          <p>{tx`Edits from before the task that the last commit doesn't have are lost too: ${droppingNames}.`}</p>
+        )}
+      </>,
+    );
     if (!ok) return;
     try {
       const relPaths = explicit
@@ -1361,27 +1401,24 @@ export async function rollbackTaskFile(
 ): Promise<boolean> {
   const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
   if (!paths.length) return false;
-  const ok = await confirm({
-    title: "Rollback Changes",
-    message: (
-      <>
-        <p>
-          {paths.length === 1
-            ? tx`Roll back the changes to ${basename(paths[0]!)}?`
-            : tx`Roll back the changes to ${paths.length} files?`}
-        </p>
-        <p>
-          {task.isolation === "worktree"
-            ? tx("They go back to how they were when the task started, in the task's worktree.")
-            : tx(
-                "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
-              )}
-        </p>
-      </>
-    ),
-    ok: "Rollback",
-    icon: "warning",
-  });
+  const ok = await confirmTaskRollback(
+    task,
+    paths,
+    <>
+      <p>
+        {paths.length === 1
+          ? tx`Roll back the changes to ${basename(paths[0]!)}?`
+          : tx`Roll back the changes to ${paths.length} files?`}
+      </p>
+      <p>
+        {task.isolation === "worktree"
+          ? tx("They go back to how they were when the task started, in the task's worktree.")
+          : tx(
+              "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
+            )}
+      </p>
+    </>,
+  );
   if (!ok) return false;
   try {
     await rollbackChanges(task.id, paths, "sinceStart");

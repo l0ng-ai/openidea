@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -2880,6 +2881,90 @@ it("shows a decoration's display label and icon in place of the physical name", 
   expect(screen.queryByText("src")).not.toBeInTheDocument();
   act(() => setFileDecorations("test-label", new Map()));
   await waitFor(() => expect(row("src")).toBeTruthy());
+});
+
+it("re-sorts siblings when a label decoration is added, changed or removed", async () => {
+  fs = new MemoryFs(
+    {
+      "/w/acme/b.txt": "x",
+      "/w/acme/c.txt": "x",
+      "/w/acme/d.txt": "x",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const { rows } = setup();
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "d.txt"]));
+
+  // A label without `propagate` (like a database console) replaces the name and decides the order.
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/d.txt`, { label: "Alpha" }]])));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "Alpha", "b.txt", "c.txt"]));
+
+  // Changing the label re-sorts again.
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/d.txt`, { label: "Zulu" }]])));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "Zulu"]));
+
+  // Removing the label restores the physical order.
+  act(() => setFileDecorations("test-label", new Map()));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "d.txt"]));
+
+  // A suffix/error update that carries no label keeps the order.
+  act(() =>
+    setFileDecorations(
+      "test-suffix",
+      new Map([[`${ROOT}/b.txt`, { suffix: [{ text: "main" }], error: true, propagate: true }]]),
+    ),
+  );
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txtmain", "c.txt", "d.txt"]));
+  act(() => setFileDecorations("test-suffix", new Map()));
+});
+
+it("renders for label decorations but not for problems-only updates", async () => {
+  let commits = 0;
+  render(
+    <>
+      <Profiler id="project" onRender={() => commits++}>
+        <ProjectView />
+      </Profiler>
+      <MessagesHost />
+      <FileRefactorDialogHost />
+      <LspPopups />
+    </>,
+  );
+  const tree = screen.getByRole("tree", { name: "Project" });
+  const rows = () =>
+    within(tree)
+      .queryAllByRole("treeitem")
+      .map((r) => r.textContent);
+  await waitFor(() => expect(rows()).toContain("README.md"));
+  await act(async () => {});
+  commits = 0;
+
+  // The path is outside the tree so no row subscribes to it: only the view itself could render.
+  act(() =>
+    setFileDecorations(
+      "problems",
+      new Map([["/elsewhere/Other.kt", { error: true, propagate: true, tooltip: "1 error" }]]),
+    ),
+  );
+  expect(commits).toBe(0);
+
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/src`, { label: "Orders" }]])));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("Orders"));
+
+  commits = 0;
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/src`, { label: "Customers" }]])));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("Customers"));
+
+  commits = 0;
+  act(() => setFileDecorations("test-label", new Map()));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("src"));
+
+  act(() => setFileDecorations("problems", new Map()));
 });
 
 it("marks file and folder symlinks with the link arrow, leaving real folders and files alone", async () => {

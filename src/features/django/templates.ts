@@ -7,7 +7,7 @@
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { editorsFor, openEditorPaths, type EditorDocContext, type NavigationMatch } from "@/editor/api";
 import { invalidateNavigationProviders } from "@/editor/navigationProviders";
@@ -18,6 +18,7 @@ import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { streamSearch } from "@/platform/textSearch";
 import { callArgs, masks, position, type PyArg } from "./pyscan";
+import { templateText, templateTree } from "./templateSnapshot";
 import { projectUrlIndex, projectUrlNames } from "./urls";
 
 /** How deep an `extends` chain is followed. */
@@ -261,18 +262,18 @@ function parseTemplateUrlTag(tag: SyntaxNode, text: string): TemplateUrlTag {
 }
 
 /** The `extends`, `include`, `block` and `url` tags of a Django template, without parsing raw blocks. */
-export function parseDjangoTemplate(text: string): ParsedTemplate {
+export function parseDjangoTemplate(text: string, tree?: Tree): ParsedTemplate {
   // The parser has no whitespace-control tokens; blanking `-` in `{%-` and `-%}` keeps every offset.
-  const source =
-    text.includes("{%-") || text.includes("-%}") ? text.replaceAll("{%-", "{% ").replaceAll("-%}", " %}") : text;
-  const tree = djangoTemplateParser.parse(source);
+  const control = text.includes("{%-") || text.includes("-%}");
+  const source = control ? text.replaceAll("{%-", "{% ").replaceAll("-%}", " %}") : text;
+  const parsed = tree && !control ? tree : djangoTemplateParser.parse(source);
   let seenExtends = false;
   let extendsRef: TemplateReference | null = null;
   const includes: TemplateReference[] = [];
   const blocks: BlockDefinition[] = [];
   const urls: TemplateReference[] = [];
   const urlTags: TemplateUrlTag[] = [];
-  walk(tree.topNode, (node) => {
+  walk(parsed.topNode, (node) => {
     if (node.name === "Tag") {
       const tagName = node.getChild("TagName");
       const name = tagName ? nodeText(tagName, text) : null;
@@ -623,6 +624,18 @@ let dataUsed = false;
 /** Drops views and override answers; navigation is asked again only if a search answered it. */
 export function forgetTemplateData() {
   viewsCache.clear();
+  dropDescendants();
+}
+
+/**
+ * Drops override answers after an in-memory template content edit. View targets depend on Python
+ * sources and the template file list, not on template text, so the views cache stays.
+ */
+export function forgetTemplateContent() {
+  dropDescendants();
+}
+
+function dropDescendants() {
   descendantsCache.clear();
   if (!dataUsed) return;
   dataUsed = false;
@@ -637,9 +650,9 @@ interface ViewSearch {
 /** Python lines (`render`, `render_to_string`, `TemplateResponse`, `template_name`) rendering `path`. */
 export function templateViewTargets(path: string): Promise<TemplateTarget[]> {
   const targetPath = ipcPath(path);
+  dataUsed = true;
   const cached = viewsCache.get(targetPath);
   if (cached) return cached;
-  dataUsed = true;
   const read = computeViewTargets(targetPath).catch(() => ({ targets: [], complete: false }));
   const targets = read.then((result) => result.targets);
   viewsCache.set(targetPath, targets);
@@ -838,10 +851,27 @@ const within = (ref: TemplateReference, offset: number) => offset >= ref.from &&
 
 const urlTagAt = (info: ParsedTemplate, offset: number) => info.urls.find((ref) => within(ref, offset)) ?? null;
 
+const URL_TAG_HEAD = /^\{%-?\s*url(?![\w])/;
+const TEMPLATE_NAME_TAG_HEAD = /^\{%-?\s*(?:extends|include)(?![\w])/;
+
+/**
+ * Cheap gate before copying and parsing the document: the last `{%` on the caret's line must be
+ * unclosed and start a tag whose name matches `head`. Django's own template lexer matches tags
+ * with a single-line regex (no DOTALL), so a `{%` on an earlier line cannot open this tag; the
+ * grammar's `\s` only matched such invalid multi-line tags by accident. Comments and raw blocks
+ * are still rejected after the gate by `rawTemplateRegion`.
+ */
+function tagHeadAt(ctx: CompletionContext, head: RegExp): boolean {
+  const line = ctx.state.doc.lineAt(ctx.pos);
+  const before = ctx.state.sliceDoc(line.from, ctx.pos);
+  const start = before.lastIndexOf("{%");
+  return start >= 0 && !before.includes("%}", start) && head.test(before.slice(start));
+}
+
 /** Whether `offset` is inside a `{# … #}` comment or the raw content of `{% comment %}` / `{% verbatim %}`. */
-function rawTemplateRegion(text: string, offset: number): boolean {
+function rawTemplateRegion(text: string, offset: number, tree?: Tree): boolean {
   let inside = false;
-  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+  walk((tree ?? djangoTemplateParser.parse(text)).topNode, (node) => {
     if (
       (node.name === "Comment" || node.name === "CommentBody" || node.name === "VerbatimBody") &&
       node.from <= offset &&
@@ -853,13 +883,13 @@ function rawTemplateRegion(text: string, offset: number): boolean {
 }
 
 /** A quoted `{% url %}` name still being typed, before the tag or its quote closes. */
-function inProgressUrlRef(text: string, offset: number): TemplateReference | null {
+function inProgressUrlRef(text: string, offset: number, tree?: Tree): TemplateReference | null {
   const start = text.lastIndexOf("{%", offset - 1);
   if (start < 0) return null;
   const head = text.slice(start, offset);
   if (head.includes("%}")) return null;
   const match = /^\{%\s*url(?![\w])\s*(['"])([^'"\\\r\n]*)$/.exec(head);
-  if (!match || rawTemplateRegion(text, offset)) return null;
+  if (!match || rawTemplateRegion(text, offset, tree)) return null;
   const name = match[2]!;
   const from = offset - name.length;
   const at = position(text, from);
@@ -873,11 +903,15 @@ function relativePath(path: string): string {
 
 /** URL names of the project in the first quoted argument of `{% url %}`. */
 export async function djangoTemplateUrlCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
-  const text = ctx.state.doc.toString();
-  const parsed = urlTagAt(parseDjangoTemplate(text), ctx.pos);
+  if (ctx.aborted || !tagHeadAt(ctx, URL_TAG_HEAD)) return null;
+  const text = templateText(ctx.state.doc);
+  const tree = templateTree(ctx.state.doc);
+  const parsed = urlTagAt(parseDjangoTemplate(text, tree), ctx.pos);
   // A quote the parser left open can swallow the tag's `%}` or later lines; read the tag up to the caret.
   const ref =
-    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name) ? parsed : inProgressUrlRef(text, ctx.pos);
+    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name)
+      ? parsed
+      : inProgressUrlRef(text, ctx.pos, tree);
   if (!ref) return null;
   const names = await projectUrlNames();
   if (ctx.aborted || !names.length) return null;
@@ -909,13 +943,13 @@ interface UrlArgumentCompletion {
 }
 
 /** The `{% url %}` tag around `offset` when the caret is in its arguments, after the quoted URL name. */
-function urlArgumentCompletionAt(text: string, offset: number): UrlArgumentCompletion | null {
+function urlArgumentCompletionAt(text: string, offset: number, tree?: Tree): UrlArgumentCompletion | null {
   const start = text.lastIndexOf("{%", offset - 1);
   if (start < 0) return null;
   const head = text.slice(start, offset);
   if (head.includes("%}")) return null;
   const open = /^\{%-?\s*url(?![\w])\s+/.exec(head);
-  if (!open || rawTemplateRegion(text, offset)) return null;
+  if (!open || rawTemplateRegion(text, offset, tree)) return null;
   let i = open[0].length;
   const quote = head[i];
   if (quote !== "'" && quote !== '"') return null;
@@ -995,7 +1029,9 @@ function urlArgumentCompletionAt(text: string, offset: number): UrlArgumentCompl
 
 /** Route parameter names of the quoted `{% url %}` name as `name=` keyword arguments after it. */
 export async function djangoTemplateUrlArgumentCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
-  const at = urlArgumentCompletionAt(ctx.state.doc.toString(), ctx.pos);
+  if (ctx.aborted || !tagHeadAt(ctx, URL_TAG_HEAD)) return null;
+  const text = templateText(ctx.state.doc);
+  const at = urlArgumentCompletionAt(text, ctx.pos, templateTree(ctx.state.doc));
   if (!at) return null;
   const index = await projectUrlIndex();
   if (ctx.aborted || !index.names.length) return null;
@@ -1024,9 +1060,9 @@ export function djangoTemplateUrlArgumentCompletionExtension(doc: EditorDocConte
 }
 
 /** Whether text before `offset` has an `extends` tag, outside comments and raw blocks. */
-function hasExtendsTagBefore(text: string, offset: number): boolean {
+function hasExtendsTagBefore(text: string, offset: number, tree?: Tree): boolean {
   let found = false;
-  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+  walk((tree ?? djangoTemplateParser.parse(text)).topNode, (node) => {
     if (found || node.name !== "Tag" || node.from >= offset) return;
     const tagName = node.getChild("TagName");
     if (tagName && nodeText(tagName, text) === "extends") found = true;
@@ -1035,14 +1071,14 @@ function hasExtendsTagBefore(text: string, offset: number): boolean {
 }
 
 /** A quoted `{% extends %}` or `{% include %}` name still being typed, before the tag or its quote closes. */
-function inProgressTemplateRef(text: string, offset: number): TemplateReference | null {
+function inProgressTemplateRef(text: string, offset: number, tree?: Tree): TemplateReference | null {
   const start = text.lastIndexOf("{%", offset - 1);
   if (start < 0) return null;
   const head = text.slice(start, offset);
   if (head.includes("%}")) return null;
   const match = /^\{%\s*(extends|include)(?![\w])\s*(['"])([^'"\\\r\n]*)$/.exec(head);
-  if (!match || rawTemplateRegion(text, offset)) return null;
-  if (match[1] === "extends" && hasExtendsTagBefore(text, start)) return null;
+  if (!match || rawTemplateRegion(text, offset, tree)) return null;
+  if (match[1] === "extends" && hasExtendsTagBefore(text, start, tree)) return null;
   const name = match[3]!;
   const from = offset - name.length;
   const at = position(text, from);
@@ -1050,12 +1086,14 @@ function inProgressTemplateRef(text: string, offset: number): TemplateReference 
 }
 
 /** The `extends` or `include` template name under `offset`, including one still being typed. */
-export function templateNameRefAt(text: string, offset: number): TemplateReference | null {
+export function templateNameRefAt(text: string, offset: number, tree?: Tree): TemplateReference | null {
   if (!text.includes("extends") && !text.includes("include")) return null;
-  const info = parseDjangoTemplate(text);
+  const info = parseDjangoTemplate(text, tree);
   const parsed = [info.extends, ...info.includes].find((ref) => ref !== null && within(ref, offset)) ?? null;
   const ref =
-    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name) ? parsed : inProgressTemplateRef(text, offset);
+    parsed && !parsed.name.includes("%}") && !/[\r\n]/.test(parsed.name)
+      ? parsed
+      : inProgressTemplateRef(text, offset, tree);
   if (!ref) return null;
   if (ref.name && !isTemplateName(ref.name)) return null;
   return ref;
@@ -1064,7 +1102,9 @@ export function templateNameRefAt(text: string, offset: number): TemplateReferen
 /** Template names in the first quoted argument of `{% extends %}` and `{% include %}`. */
 export function djangoTemplateNameCompletion(path: string) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
-    const ref = templateNameRefAt(ctx.state.doc.toString(), ctx.pos);
+    if (ctx.aborted || !tagHeadAt(ctx, TEMPLATE_NAME_TAG_HEAD)) return null;
+    const text = templateText(ctx.state.doc);
+    const ref = templateNameRefAt(text, ctx.pos, templateTree(ctx.state.doc));
     if (!ref) return null;
     const files = await templateFiles();
     if (ctx.aborted) return null;

@@ -5,7 +5,9 @@
  * just the suggestion's lines of that file (a partial commit of its hunks). The thread is
  * resolved afterwards when the viewer may. Progress shows in the tool window's banner.
  */
+import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { logConsole } from "@/features/vcs/ops";
 import { useVcs } from "@/features/vcs/store";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -62,6 +64,7 @@ export async function applySuggestion(
             partial: [{ path: abs, hunks }],
           },
           nextRequestId(),
+          new Channel<string>((text) => logConsole("out", text)),
         ),
       );
     }

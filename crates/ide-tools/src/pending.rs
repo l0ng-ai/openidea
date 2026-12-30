@@ -3,7 +3,7 @@
 //! which then takes them instead of downloading.
 
 use crate::registry::{self, Method, ToolSpec};
-use crate::{Emit, InstallEvent, InstallGuard, ToolUpdate, Tools, fetch_verified, sources};
+use crate::{Emit, InstallEvent, InstallGuard, ToolUpdate, Tools, sources};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -111,7 +111,7 @@ impl Tools {
         }
         emit(InstallEvent::Line { text: format!("Downloading {} ({})", dl.name, dl.url) });
         std::fs::create_dir_all(&dir)?;
-        let result = fetch_verified(&self.downloads, &http, &dl, &dir, cancel, emit);
+        let result = self.fetch_archive(&http, &dl, &dir, cancel, emit);
         let downloaded = result.and_then(|archive| {
             Ok(DownloadedUpdate {
                 version: dl.version,

@@ -484,6 +484,23 @@ fn outline_python_lists_attributes_assigned_on_self() {
 }
 
 #[test]
+fn outline_python_without_classes_keeps_utf16_ranges() {
+    let src = "# 😀 é\ncafé = 1\n\ndef run(value):\n    total = value\n    return total\n";
+    let items = syntax().outline(&lang("python"), src);
+    assert_eq!(
+        items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
+        [(SymbolKind::Variable, "café"), (SymbolKind::Function, "run")]
+    );
+    let variable = &items[0];
+    assert_eq!(variable.range, ide_core::Range::new(Pos::new(1, 0), Pos::new(1, 8)));
+    assert_eq!(variable.selection_range, ide_core::Range::new(Pos::new(1, 0), Pos::new(1, 4)));
+    let run = &items[1];
+    assert_eq!(run.range.start, Pos::new(3, 0));
+    assert_eq!(run.selection_range, ide_core::Range::new(Pos::new(3, 4), Pos::new(3, 7)));
+    assert!(run.children.is_empty());
+}
+
+#[test]
 fn outline_go() {
     let src = r#"package main
 
@@ -1467,6 +1484,21 @@ fn folding_xml_custom_regions() {
         let text = format!("<project>\n  {start}\n  <name>demo</name>\n  {end}\n</project>\n");
         assert!(folds("xml", &text).contains(&(1, 3, FoldKind::Region)), "{text}");
     }
+}
+
+#[test]
+fn folding_python_inline_region_marker_in_single_line_node() {
+    let src = "x = 1  # region R\ny = 2\n# endregion\n";
+    assert_eq!(folds("python", src), vec![(0, 2, FoldKind::Region)]);
+}
+
+#[test]
+fn folding_single_line_nodes_without_comments_are_unchanged() {
+    let src = "x = a.b.c(d, e, f)\ny = [1, 2, 3]\n";
+    let found = folds("python", src);
+    assert!(found.is_empty(), "no-comment single-line nodes must not fold: {found:?}");
+    let src = "x = 1  # one\n# two\n# three\ny = 2\n";
+    assert_eq!(folds("python", src), vec![(1, 2, FoldKind::Comment)]);
 }
 
 #[test]
