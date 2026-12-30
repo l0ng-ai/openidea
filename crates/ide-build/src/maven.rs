@@ -6413,6 +6413,30 @@ mod tests {
     }
 
     #[test]
+    fn profile_files_use_the_multi_module_directory_above_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let app = root.join("app");
+        write(root, ".mvn/maven.config", "");
+        write(
+            &app,
+            "pom.xml",
+            r#"<project><artifactId>app</artifactId><packaging>pom</packaging><profiles>
+              <profile><id>extra</id><activation><file>
+                <exists>${maven.multiModuleProjectDirectory}/enable-extra</exists>
+              </file></activation><modules><module>extra</module></modules></profile>
+            </profiles></project>"#,
+        );
+        write(&app, "extra/pom.xml", "<project><artifactId>extra</artifactId></project>");
+        let extra = ide_core::canonicalize(app.join("extra")).unwrap();
+        let members = || reactor_member_dirs(&app, &ProfileActivation::default());
+        assert!(!members().contains(&extra));
+        write(root, "enable-extra", "");
+        assert!(members().contains(&extra));
+        assert_eq!(load_with_repo(&app, None).projects[0].modules, ["extra/pom.xml"]);
+    }
+
+    #[test]
     fn the_compiler_plugin_decides_the_java_level_before_the_properties() {
         let tmp = tempfile::tempdir().unwrap();
         let plugins = |config: &str| {
