@@ -336,6 +336,7 @@ export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
+export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -1029,6 +1030,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "EditorConfig",
     description:
       "Reports 'root' in a section of .editorconfig, where it has no effect: it belongs above the first section. Alt+Enter moves it to the top of the file.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-duplicate-section",
+    producer: EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
+    name: "Duplicate section",
+    group: "EditorConfig",
+    description:
+      "Reports sections of .editorconfig with the same file pattern. Alt+Enter merges two of them when no file gets another value from it.",
     defaultLevel: "warning",
   },
   {
