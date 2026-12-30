@@ -16950,5 +16950,12 @@
   "Plugin “{name}” was disabled": "插件“{name}”已被禁用",
   "Plugin “{name}” crashed": "插件“{name}”已崩溃",
   "{name} {version} failed to start ({reason}); version {restored} was restored.": "{name} {version} 启动失败（{reason}）；已恢复至版本 {restored}。",
-  "{reason}\nIt restarts the next time it is needed.": "{reason}\n下次需要时将自动重启。"
+  "{reason}\nIt restarts the next time it is needed.": "{reason}\n下次需要时将自动重启。",
+  "Import SSH hosts": "导入 SSH 主机",
+  "Import from ~/.ssh/config": "从 ~/.ssh/config 导入",
+  "No hosts found in ~/.ssh/config.": "在 ~/.ssh/config 中未找到主机。",
+  "Hosts in ~/.ssh/config": "~/.ssh/config 中的主机",
+  "Already imported": "已导入",
+  "Import selected": "导入所选",
+  "SSH host {alias} is no longer available.": "SSH 主机 {alias} 已不可用。"
 }

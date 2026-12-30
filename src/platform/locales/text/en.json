@@ -10230,5 +10230,12 @@
   "Plugin “{name}” was disabled": "Plugin “{name}” was disabled",
   "Plugin “{name}” crashed": "Plugin “{name}” crashed",
   "{name} {version} failed to start ({reason}); version {restored} was restored.": "{name} {version} failed to start ({reason}); version {restored} was restored.",
-  "{reason}\nIt restarts the next time it is needed.": "{reason}\nIt restarts the next time it is needed."
+  "{reason}\nIt restarts the next time it is needed.": "{reason}\nIt restarts the next time it is needed.",
+  "Import SSH hosts": "Import SSH hosts",
+  "Import from ~/.ssh/config": "Import from ~/.ssh/config",
+  "No hosts found in ~/.ssh/config.": "No hosts found in ~/.ssh/config.",
+  "Hosts in ~/.ssh/config": "Hosts in ~/.ssh/config",
+  "Already imported": "Already imported",
+  "Import selected": "Import selected",
+  "SSH host {alias} is no longer available.": "SSH host {alias} is no longer available."
 }
