@@ -434,6 +434,7 @@ describe("postfix templates that compare the expression", () => {
     go: "package a\nfunc f() {\n",
     kotlin: "fun f() {\n",
     csharp: "class A { void F() {\n",
+    rust: "fn f() {\n",
   };
   /** The first line of the template expanded on the widest expression. */
   const head = async (language: string, code: string) => {
@@ -472,6 +473,99 @@ describe("postfix templates that compare the expression", () => {
     ["csharp", "await F().null", "if (await F() == null)"],
   ])("%s: %s", async (language, code, expected) => {
     expect(await head(language, code)).toBe(expected);
+  });
+
+  // Without them the literal's `{` starts the block.
+  it.each([
+    ["go", "T{1}.ok().if", "if (T{1}.ok()) {"],
+    ["go", "T{1}.ok().else", "if !(T{1}.ok()) {"],
+    ["go", "&pkg.T{1}.p.nn", "if (&pkg.T{1}.p) != nil {"],
+    ["go", "f(x) == Box[int]{1}.if", "if (f(x) == Box[int]{1}) {"],
+    ["go", "T{1}.items.for", "for _, v := range (T{1}.items) {"],
+    ["go", "T{1}.n.fori", "for i := 0; i < (T{1}.n); i++ {"],
+    ["go", "[]int{1, 2}.for", "for _, v := range []int{1, 2} {"],
+    ["go", "map[string][]Box[int]{}.forr", "for i, v := range map[string][]Box[int]{} {"],
+    ["go", "struct{ X bool }{true}.X.if", "if struct{ X bool }{true}.X {"],
+    ["go", "func() bool { return true }().if", "if func() bool { return true }() {"],
+    ["go", "f(T{1}, '{').if", "if f(T{1}, '{') {"],
+    ["go", "xs[T{1}.i].if", "if xs[T{1}.i] {"],
+    ["go", "T{1}.ok().return", "return T{1}.ok()"],
+    ["go", "[]byte(s)[0] < T{1}.n.if", "if ([]byte(s)[0] < T{1}.n) {"],
+    ["go", "[]int(xs)[0]*T{1}.n.fori", "for i := 0; i < ([]int(xs)[0]*T{1}.n); i++ {"],
+    ["go", "func() []*T { return nil }().for", "for _, v := range func() []*T { return nil }() {"],
+    ["go", "[]<-chan int{}.for", "for _, v := range []<-chan int{} {"],
+    ["rust", "P { x: 1 }.is_ok().if", "if (P { x: 1 }.is_ok()) {"],
+    ["rust", "P { x: 1 }.is_ok().else", "if !(P { x: 1 }.is_ok()) {"],
+    ["rust", "a::P::<u8> { x: 1 }.kind().match", "match (a::P::<u8> { x: 1 }.kind()) {"],
+    ["rust", "a == P { x: 1 }.while", "while (a == P { x: 1 }) {"],
+    ["rust", "P { x: 1 }.get().iflet", "if let Some(item) = (P { x: 1 }.get()) {"],
+    ["rust", "P { x: 1 }.items.for", "for item in (P { x: 1 }.items) {"],
+    ["rust", "vec![P { x: 1 }].for", "for item in vec![P { x: 1 }] {"],
+    ["rust", "unsafe { ok() }.if", "if unsafe { ok() } {"],
+    ["rust", "match a { _ => b }.if", "if match a { _ => b } {"],
+    ["rust", "P { x: 1 }.let", "let x = P { x: 1 };"],
+  ])("a literal in a block's header, %s: %s", async (language, code, expected) => {
+    expect((await head(language, code))!.replace(/^let \w+/, "let x")).toBe(expected);
+  });
+
+  it.each([
+    ["go", "[]int{1, 2}.len", "len([]int{1, 2})"],
+    ["go", 'n := map[string]*T{"a": t}.len', 'n := len(map[string]*T{"a": t})'],
+    ["go", "[]byte(s).len", "len([]byte(s))"],
+    ["go", "call([]T{a}.len", "call(len([]T{a})"],
+    ["go", "func() []int { return nil }().len", "len(func() []int { return nil }())"],
+    ["rust", "P { x: 1 }.some", "Some(P { x: 1 })"],
+    ["rust", "let a = a::P { x: 1 }.build().ok", "let a = Ok(a::P { x: 1 }.build())"],
+    ["rust", "P { x: 1 }.ref", "&P { x: 1 }"],
+    ["rust", "let a = match b { _ => 1 }.some", "let a = Some(match b { _ => 1 })"],
+    ["rust", "let a = unsafe { f() }.dbg", "let a = dbg!(unsafe { f() })"],
+    ["rust", "let a = <T as D>::f().some", "let a = Some(<T as D>::f())"],
+    ["rust", "0..n.ref", "&(0..n)"],
+    ["rust", "f(|x| { x }).some", "Some(f(|x| { x }))"],
+    ["rust", "v.map(|x| { x }.b().some", "v.map(|x| Some({ x }.b())"],
+    ["rust", 'println!("{}", a::P { x: 1 }.some', 'println!("{}", Some(a::P { x: 1 })'],
+    ["rust", "vec![P { x: 1 }.build().ok", "vec![Ok(P { x: 1 }.build())"],
+    ["rust", "vec![$crate::a::_P { x: 1 }.some", "vec![Some($crate::a::_P { x: 1 })"],
+    ["rust", "vec![::a::P { x: 1 }.some", "vec![Some(::a::P { x: 1 })"],
+    ["rust", "vec![a > P { x: 1 }.some", "vec![a > Some(P { x: 1 })"],
+    ["rust", "vec![a > { b }.some", "vec![a > Some({ b })"],
+    ["rust", "vec![return { b }.some", "vec![return Some({ b })"],
+  ])("takes the whole expression, %s: %s", async (language, code, expected) => {
+    expect(await head(language, code)).toBe(expected);
+  });
+
+  // The tree has only tokens there.
+  it.each([
+    "match a { _ => 1 }",
+    "match f(a) { _ => 1 }",
+    "match A { _ => 1 }",
+    "unsafe { f() }",
+    "fooP { x: 1 }",
+    "<T as D>::P { x: 1 }",
+    "P::<u8>::A { x: 1 }",
+    "P::<u8> { x: 1 }",
+    "|x| -> P { x }",
+  ])("offers nothing in a macro for %s", async (code) => {
+    const v = await editor("rust", `fn f() {\n    vec![${code}.some`);
+    expect(expandPostfixAtCaret(v)).toBe(false);
+  });
+
+  it("puts a literal in the header of the user's own template in parentheses", async () => {
+    updatePostfixSettings({
+      custom: [{ id: "custom.go.a", group: "go", key: "ifr", description: "", body: "if $EXPR$ { return $END$ }" }],
+    });
+    try {
+      expect(await head("go", "T{1}.ok().ifr")).toBe("if (T{1}.ok()) { return  }");
+    } finally {
+      updatePostfixSettings({ custom: [] });
+    }
+  });
+
+  it("takes a struct literal of several lines", async () => {
+    const v = await editor("rust", "fn f() {\n    P {\n        x: 1,\n    }.some");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("fn f() {\n    Some(P {\n        x: 1,\n    })");
   });
 });
 
