@@ -26,6 +26,7 @@ const editor = vi.hoisted(() => ({
 
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({ openTabs: () => [] }),
   maybeEditorService: () => ({
     activeInput: () => editor.active,
     onActiveInputChange: (listener: typeof editor.listener) => {
@@ -128,10 +129,11 @@ beforeEach(() => {
     organize: { groups: [], groupOf: {}, pinned: [] },
     organizeRoot: null,
     docked: null,
+    dockedTabs: [],
     homeOpen: false,
     sessionLocation: "editor",
   });
-  dispose = registerActions(taskActions);
+  dispose = registerActions([...taskActions, { id: "agents.newTask", title: "New Agent Task", run: vi.fn() }]);
 });
 afterEach(() => {
   dispose();
@@ -247,6 +249,44 @@ describe("Agents selection", () => {
 });
 
 describe("Agents docked view", () => {
+  it("switches and closes conversation tabs without opening files or removing tasks", () => {
+    useAgents.setState({ sessionLocation: "toolWindow", docked: "one", dockedTabs: ["one", "two"] });
+    setup();
+    const tabs = within(screen.getByRole("tablist", { name: "Agent sessions" }));
+    const one = tabs.getByRole("tab", { name: "one" });
+    const two = tabs.getByRole("tab", { name: "two" });
+    expect(one).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(two);
+    expect(two).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByTestId("docked-session")).toHaveLength(1);
+    fireEvent.keyDown(two, { key: "ArrowLeft" });
+    expect(one).toHaveFocus();
+    fireEvent.keyDown(one, { key: "Delete" });
+    expect(two).toHaveFocus();
+    expect(two).toHaveAttribute("aria-selected", "true");
+    expect(one).not.toBeInTheDocument();
+    expect(openTask).not.toHaveBeenCalled();
+    fireEvent.click(tabs.getByRole("button", { name: "Close Tab" }));
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(row("one")).toBeVisible();
+    expect(row("two")).toBeVisible();
+    expect(deleteTask).not.toHaveBeenCalled();
+    expect(archiveTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps New Task and history after the tabs and updates tab titles in place", () => {
+    useAgents.setState({ sessionLocation: "toolWindow", docked: "one", dockedTabs: ["one"] });
+    setup();
+    const tab = screen.getByRole("tab", { name: "one" });
+    const history = screen.getByRole("button", { name: "Agent sessions" });
+    expect(history).toHaveAttribute("data-tooltip", "Agent Session History");
+    const create = screen.getByRole("button", { name: "New Agent Task" });
+    expect(tab.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(create.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => useAgents.setState({ tasks: new Map([["one", { ...task("one"), title: "Debug" }]]) }));
+    expect(screen.getByRole("tab", { name: "Debug" })).toBe(tab);
+  });
+
   it("opens session history on demand and closes it after switching tasks", () => {
     useAgents.setState({ docked: "one" });
     setup();
