@@ -34,9 +34,11 @@ describe("YAML scalar value colours", () => {
     expect(textsOfClass(view, yamlClass)).not.toContain("port");
   });
 
-  it("keeps the default editor text colour in the dark and light built-in themes", () => {
+  it("keeps the default editor text colour in every built-in theme", () => {
     const css = readFileSync("src/styles/tokens.css", "utf8");
     const defaults = css.match(/--syn-yaml-value:\s*var\(--fg-editor\);/g) ?? [];
-    expect(defaults).toHaveLength(2);
+    // Islands Dark and Light, High Contrast and the palette themes.
+    expect(css.match(/--syn-yaml-value:/g)).toHaveLength(defaults.length);
+    expect(defaults).toHaveLength(4);
   });
 });
