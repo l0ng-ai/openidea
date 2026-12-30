@@ -1131,6 +1131,7 @@ html[data-os="windows"] {
 
   --syn-keyword: #e8a885;
   --syn-string: #8ccc94;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #e3e4e8;
   --syn-function: #7cc0ff;
   --syn-function-call: #e3e4e8;
@@ -1564,6 +1565,7 @@ html[data-os="windows"] {
   --traffic-glyph: #4d0000;
   --syn-keyword: var(--palette-keyword);
   --syn-string: var(--palette-green);
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: var(--palette-type);
   --syn-function: var(--palette-blue);
   --syn-function-call: var(--palette-blue);
