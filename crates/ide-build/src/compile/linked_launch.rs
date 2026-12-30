@@ -10,10 +10,8 @@ struct Publication {
     inputs: String,
     outputs: String,
     manifest: String,
-    #[serde(default)]
-    input_detail: Option<LaunchFingerprint>,
-    #[serde(default)]
-    output_detail: Option<LaunchFingerprint>,
+    input_detail: LaunchFingerprint,
+    output_detail: LaunchFingerprint,
 }
 
 /// A removed classifier or a changed classes directory must invalidate an otherwise fresh package.
@@ -68,7 +66,7 @@ pub(super) fn delegated_package(
     let hash = fingerprint::linked_hash(&(root, selected))?;
     let path = ide_core::private_temp::dir("maven-launch")?.join(format!("publication-{hash}.json"));
     let repo = maven::local_repository_for(&top.options);
-    let record = cached_package(
+    cached_package(
         root,
         &path,
         kind,
@@ -80,8 +78,7 @@ pub(super) fn delegated_package(
             })
         },
         package,
-    )?;
-    Ok((record.manifest, format!("{}-{}", record.inputs, record.outputs)))
+    )
 }
 
 /// Validate both sides of a publication before allowing a Maven invocation to be skipped.
@@ -92,7 +89,7 @@ fn cached_package(
     cancel: &CancellationToken,
     inputs: impl Fn() -> Option<LaunchFingerprint>,
     package: impl FnOnce(bool) -> IdeResult<String>,
-) -> IdeResult<Publication> {
+) -> IdeResult<(String, String)> {
     let before = inputs();
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
@@ -105,44 +102,26 @@ fn cached_package(
     // Match the normal launch behavior: deletes or edits preserving a
     // timestamp may leave stale outputs in Maven. A normal edit uses package
     // without clean, keeping the compiler's incremental state.
-    let removed_or_restamped = before
-        .as_ref()
-        .zip(previous.as_ref())
-        .and_then(|(current, record)| record.input_detail.as_ref().map(|old| (current, old)))
-        .is_some_and(|(current, old)| old.has_removed_input(current) || !old.mtime_preserved_edits(current).is_empty());
+    let removed_or_restamped = before.as_ref().zip(previous.as_ref()).is_some_and(|(current, record)| {
+        let old = &record.input_detail;
+        old.has_removed_input(current) || !old.mtime_preserved_edits(current).is_empty()
+    });
     if kind == BuildKind::Build {
         match (&before, previous) {
-            (Some(input), Some(mut record)) => {
-                if !record.input_detail.as_ref().is_some_and(|old| old.same_linked_inputs(input)) {
-                    let differences = record
-                        .input_detail
-                        .as_ref()
-                        .map(|old| old.linked_differences(input))
-                        .unwrap_or_else(|| vec!["previous cache format".into()]);
+            (Some(input), Some(record)) => {
+                if &record.input_detail != input {
+                    let differences = record.input_detail.linked_differences(input);
                     tracing::info!(cache = %path.display(), ?differences, "Linked Maven package cache miss: inputs changed");
                 } else if record.manifest.is_empty() {
                     tracing::info!(cache = %path.display(), "Linked Maven package cache miss: empty publication");
                 } else {
                     match output_stamp(root, &record.manifest, cancel) {
-                        Ok(output) if record.output_detail.as_ref() == Some(&output) => {
-                            if record.input_detail.as_ref() != Some(input) {
-                                // Only discarded, unreferenced Windows session keys differed.
-                                // Preserve the publication identity for downstream cache reuse.
-                                record.input_detail = Some(input.clone());
-                                if let Err(error) = save_record(path, &record) {
-                                    tracing::warn!(%error, "Could not migrate linked Maven cache");
-                                }
-                                tracing::info!(cache = %path.display(), "Migrated linked Maven session fingerprint without rebuilding");
-                            }
+                        Ok(output) if record.output_detail == output => {
                             tracing::info!(cache = %path.display(), "Linked Maven packages are up to date");
-                            return Ok(record);
+                            return Ok((record.manifest, format!("{}-{}", record.inputs, record.outputs)));
                         }
                         Ok(output) => {
-                            let differences = record
-                                .output_detail
-                                .as_ref()
-                                .map(|old| old.linked_differences(&output))
-                                .unwrap_or_else(|| vec!["previous cache format".into()]);
+                            let differences = record.output_detail.linked_differences(&output);
                             tracing::info!(cache = %path.display(), ?differences, "Linked Maven package cache miss: outputs changed");
                         }
                         Err(error) => {
@@ -172,24 +151,18 @@ fn cached_package(
             inputs: input.linked_digest()?,
             outputs: output.linked_digest()?,
             manifest,
-            input_detail: Some(input),
-            output_detail: Some(output),
+            input_detail: input,
+            output_detail: output,
         };
         if let Err(error) = save_record(path, &record) {
             tracing::warn!(%error, "Could not save linked Maven package cache");
         }
-        return Ok(record);
+        return Ok((record.manifest, format!("{}-{}", record.inputs, record.outputs)));
     }
     // If a producer changed during compilation, never reuse the consumer snapshot either.
     let unique = tempfile::NamedTempFile::new()?;
     let nonce = blake3::hash(unique.path().to_string_lossy().as_bytes());
-    Ok(Publication {
-        inputs: nonce.to_string(),
-        outputs: String::new(),
-        manifest,
-        input_detail: None,
-        output_detail: None,
-    })
+    Ok((manifest, format!("{nonce}-")))
 }
 
 #[cfg(test)]
@@ -265,6 +238,19 @@ mod tests {
         fs::write(&path, "{").unwrap();
         launch(BuildKind::Build, "changed");
         assert_eq!(count.get(), 7);
+
+        let complete: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut missing_input = complete.clone();
+        missing_input.as_object_mut().unwrap().remove("input_detail").unwrap();
+        fs::write(&path, missing_input.to_string()).unwrap();
+        launch(BuildKind::Build, "changed");
+        assert_eq!(count.get(), 8);
+
+        let mut missing_output = complete;
+        missing_output.as_object_mut().unwrap().remove("output_detail").unwrap();
+        fs::write(&path, missing_output.to_string()).unwrap();
+        launch(BuildKind::Build, "changed");
+        assert_eq!(count.get(), 9);
     }
 
     #[test]
@@ -327,7 +313,7 @@ mod tests {
             let plan = BuildPlan { system: BuildSystem::Maven, title: String::new(), steps: vec![step] };
             let cancel = CancellationToken::new();
             let path = dir.join("cache/api.json");
-            let record = cached_package(
+            let (manifest, _) = cached_package(
                 &root,
                 &path,
                 BuildKind::Build,
@@ -342,7 +328,7 @@ mod tests {
             )
             .unwrap();
             assert!(path.exists());
-            assert!(record.manifest.contains("example:api:1\tjar\t"));
+            assert!(manifest.contains("example:api:1\tjar\t"));
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -367,80 +353,6 @@ mod tests {
                 .unwrap();
             assert!(status.success());
         }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn linked_launch_migrates_session_only_legacy_fingerprint_without_repackaging() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let path = root.join("cache.json");
-        let jar = root.join("api.jar");
-        let cancel = CancellationToken::new();
-        let old = LaunchFingerprint::new(
-            serde_json::json!({
-                "Maven model": "model",
-                "environment step 1: SESSIONNAME": "desktop",
-                "environment step 1: EFC_1234_5678": "session",
-                "environment step 1: JAVA_HOME": "jdk"
-            })
-            .to_string(),
-            BTreeMap::new(),
-        );
-        let current = LaunchFingerprint::new(
-            serde_json::json!({
-                "Windows session environment filter": "v1",
-                "Maven model": "model",
-                "environment step 1: JAVA_HOME": "jdk"
-            })
-            .to_string(),
-            BTreeMap::new(),
-        );
-        cached_package(
-            root,
-            &path,
-            BuildKind::Build,
-            &cancel,
-            || Some(old.clone()),
-            |_| {
-                fs::write(&jar, "artifact").unwrap();
-                Ok(format!("g:a:1\tjar\t\t{}\n", jar.display()))
-            },
-        )
-        .unwrap();
-        cached_package(
-            root,
-            &path,
-            BuildKind::Build,
-            &cancel,
-            || Some(current.clone()),
-            |_| panic!("session-only migration must not package unchanged outputs"),
-        )
-        .unwrap();
-        let saved: Publication = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved.input_detail, Some(current.clone()));
-        let changed = LaunchFingerprint::new(
-            serde_json::json!({
-                "Windows session environment filter": "v1",
-                "Maven model": "model",
-                "environment step 1: JAVA_HOME": "different jdk"
-            })
-            .to_string(),
-            BTreeMap::new(),
-        );
-        assert!(!current.same_linked_inputs(&changed));
-        // Explicit/referenced same-named variables must not be discarded.
-        let declared_changed = LaunchFingerprint::new(
-            serde_json::json!({
-                "Windows session environment filter": "v1",
-                "Maven model": "model",
-                "environment step 1: SESSIONNAME": "new declared value",
-                "environment step 1: JAVA_HOME": "jdk"
-            })
-            .to_string(),
-            BTreeMap::new(),
-        );
-        assert!(!old.same_linked_inputs(&declared_changed));
     }
 
     #[test]

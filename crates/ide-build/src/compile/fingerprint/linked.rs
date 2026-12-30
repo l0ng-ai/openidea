@@ -59,9 +59,6 @@ pub(in crate::compile) fn linked_inputs(
         ("Maven model".to_owned(), linked_hash(&model)?),
         ("Maven command".to_owned(), linked_hash(&steps)?),
     ]);
-    if cfg!(windows) && declared.is_some() {
-        parts.insert("Windows session environment filter".into(), "v1".into());
-    }
     for (i, step) in plan.steps.iter().enumerate() {
         // These are the same host overlays the subprocess receives. Explicit
         // step values win (case-insensitively on Windows), so a shadowed value
@@ -202,42 +199,6 @@ pub(in crate::compile) fn linked_hash<T: Serialize + ?Sized>(value: &T) -> IdeRe
 impl LaunchFingerprint {
     pub(crate) fn linked_digest(&self) -> IdeResult<String> {
         linked_hash(self)
-    }
-
-    /// A v2 record from before session filtering can be reused only when
-    /// every file and every retained parameter exactly matches. This avoids
-    /// another expensive package merely to migrate the environment keys.
-    pub(in crate::compile) fn same_linked_inputs(&self, current: &Self) -> bool {
-        if self == current {
-            return true;
-        }
-        if !cfg!(windows) || self.version != current.version || self.files != current.files {
-            return false;
-        }
-        let (Ok(mut old), Ok(mut new)) = (
-            serde_json::from_str::<BTreeMap<String, String>>(&self.parameters),
-            serde_json::from_str::<BTreeMap<String, String>>(&current.parameters),
-        ) else {
-            return false;
-        };
-        // Only migrate a record if the new scan positively identified the
-        // session filter, never when the configuration could not be inspected.
-        let marker = "Windows session environment filter";
-        if new.get(marker).map(String::as_str) != Some("v1") {
-            return false;
-        }
-        if !old.contains_key(marker) {
-            new.remove(marker);
-        }
-        old.retain(|key, _| {
-            if new.contains_key(key) {
-                return true;
-            }
-            !key.strip_prefix("environment step ")
-                .and_then(|part| part.split_once(": "))
-                .is_some_and(|(_, name)| windows_session_environment(name))
-        });
-        old == new
     }
 
     /// Names of changed components, not their values. Limit the log rather than
