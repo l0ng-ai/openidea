@@ -451,6 +451,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
+  "vcs.showCurrentChange": [],
   // After Next / Previous Change: these win the shared keys in a tool window.
   "toolwindow.resizeLeft": ["Ctrl+Alt+Shift+Left"],
   "toolwindow.resizeRight": ["Ctrl+Alt+Shift+Right"],
