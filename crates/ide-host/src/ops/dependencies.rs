@@ -412,6 +412,21 @@ fn gradle_versions(
     Ok(Vec::new())
 }
 
+/// Check each project npmrc from the manifest directory to the workspace root.
+/// A nested workspace can have its own routing, so even a warm public cache
+/// must not supply versions for packages configured to use another registry.
+fn npm_public_lookup_allowed(root: &Path, manifest: &Path, package: &str) -> bool {
+    if !manifest.starts_with(root) {
+        return false;
+    }
+    manifest.ancestors().skip(1).take_while(|dir| dir.starts_with(root)).all(|dir| {
+        match std::fs::read_to_string(dir.join(".npmrc")) {
+            Ok(text) => !npm::has_non_public_registry(&text, package),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
+}
+
 struct NpmRegistry;
 impl DependencyVersionSource for NpmRegistry {
     fn id(&self) -> &'static str {
@@ -706,6 +721,9 @@ pub async fn dependency_versions(
                 let Some(dependency) = offset.and_then(|offset| npm::dependency_at(&snap.text, offset)) else {
                     return Ok(Vec::new());
                 };
+                if !npm_public_lookup_allowed(&project.root, snap.path.as_ref(), &dependency.package) {
+                    return Ok(Vec::new());
+                }
                 let versions = cache.versions(&NpmRegistry, &dependency.package, &cancel)?;
                 return Ok(vec![DependencyVersions { dependency, versions, update: None }]);
             }
@@ -1191,6 +1209,37 @@ localRepository = "{}"
         // Inspections (no offset) and positions outside a version ask nothing.
         assert!(dependency_versions(&host, "main", info.id, None, RequestId(421)).await.unwrap().is_empty());
         assert!(dependency_versions(&host, "main", info.id, Some(2), RequestId(422)).await.unwrap().is_empty());
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn package_json_skips_public_versions_for_project_registry_routes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let member = root.join("packages/member");
+        std::fs::create_dir_all(&member).unwrap();
+        let text = r#"{"dependencies":{"@private/synthetic":"^1","@public/synthetic":"^2"}}"#;
+        let path = member.join("package.json");
+        std::fs::write(&path, text).unwrap();
+        std::fs::write(root.join(".npmrc"), "@private:registry=https://packages.invalid/\n").unwrap();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        // Seed both public cache entries so a regression fails locally without network traffic.
+        for package in ["@private/synthetic", "@public/synthetic"] {
+            host.dependency_versions.versions(&CachedNpm, package, &CancellationToken::new()).unwrap();
+        }
+        let private = text.find("^1").unwrap() as u32;
+        let public = text.find("^2").unwrap() as u32;
+        assert!(dependency_versions(&host, "main", info.id, Some(private), RequestId(440)).await.unwrap().is_empty());
+        let found = dependency_versions(&host, "main", info.id, Some(public), RequestId(441)).await.unwrap();
+        assert_eq!(found[0].dependency.package, "@public/synthetic");
+        std::fs::write(member.join(".npmrc"), "registry=https://packages.invalid/\n").unwrap();
+        assert!(dependency_versions(&host, "main", info.id, Some(public), RequestId(442)).await.unwrap().is_empty());
+        // An unreadable/malformed encoding is not permission to send a name elsewhere.
+        std::fs::write(member.join(".npmrc"), [0xff]).unwrap();
+        assert!(dependency_versions(&host, "main", info.id, Some(public), RequestId(443)).await.unwrap().is_empty());
         host.close_project("main");
     }
 
