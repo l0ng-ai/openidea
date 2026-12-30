@@ -1235,8 +1235,8 @@ pub(super) struct Shared {
     pub net_hosts_session_only: AtomicBool,
     session_net_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Setting-derived approvals kept for the session only (remote hosts),
-    /// plugin → `net:setting:` grant → its approved host.
-    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
+    /// plugin → `net:setting:` grant → its approved hosts.
+    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, BTreeSet<String>>>>,
     /// Setting-derived folder approvals kept for the session only (remote hosts),
     /// plugin → `fs.read:setting:` grant → its approved folder path.
     pub(super) session_setting_fs_paths: Mutex<HashMap<String, BTreeMap<String, String>>>,
@@ -1329,19 +1329,22 @@ pub(super) fn setting_fs_path(value: &str) -> Result<Option<String>, String> {
     ide_extension::valid_fs_setting_path(trimmed).map(Some)
 }
 
-/// The host a setting value names: a bare host, or a URL the user pasted
-/// (`https://jira.corp.example/`), checked with the manifest host rules — a `*`
-/// is refused. `Ok(None)` when the value is empty (the setting is cleared).
-pub(super) fn setting_host(value: &str) -> Result<Option<String>, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(None);
-    }
-    let host =
-        if value.contains("://") { ide_plugin::net_host(value)? } else { value.trim_end_matches('.').to_owned() };
-    ide_extension::manifest_host(&host)
-        .map(Some)
-        .map_err(|_| format!("{value:?} is not a host (example.com) or a URL (https://example.com/)"))
+/// Reject the whole list on error. Report only the item number, not a URL
+/// that could include credentials. Empty input clears the setting.
+pub(super) fn setting_hosts(value: &str) -> Result<BTreeSet<String>, String> {
+    value
+        .split_whitespace()
+        .enumerate()
+        .map(|(index, item)| {
+            let host = if item.contains("://") {
+                ide_plugin::net_host(item)
+            } else {
+                Ok(item.trim_end_matches('.').to_owned())
+            };
+            host.and_then(|h| ide_extension::manifest_host(&h))
+                .map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))
+        })
+        .collect()
 }
 
 /// Log tabs a plugin's code may have open in one window; opening more forgets
@@ -2613,25 +2616,36 @@ impl PluginApi {
         if derived.is_empty() {
             return Vec::new();
         }
-        let ledger = self.shared.ledger.lock();
-        let grant = ledger.get(subject).filter(|g| g.confirmed);
-        let session = self.shared.session_setting_hosts.lock().get(self.id()).cloned().unwrap_or_default();
-        derived
-            .into_iter()
-            .map(|cap| {
-                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_host(&v).ok()).flatten();
-                let record = grant.and_then(|g| g.setting_hosts.get(&cap.to_string())).map(String::as_str);
-                let session_host = session.get(&cap.to_string()).map(String::as_str);
-                // An approval covers requests only while the setting still holds it.
-                let approved = [record, session_host]
-                    .into_iter()
-                    .flatten()
-                    .find(|host| current.as_deref() == Some(host))
-                    .map(str::to_owned);
-                let pending = current.filter(|host| approved.as_deref() != Some(host));
-                (cap, approved, pending)
-            })
-            .collect()
+        let mut rows = Vec::new();
+        for cap in derived {
+            let current =
+                self.setting_value(&setting_key(&cap)).and_then(|v| setting_hosts(&v).ok()).unwrap_or_default();
+            let key = cap.to_string();
+            let mut ledger = self.shared.ledger.lock();
+            // Prune as soon as a changed setting is observed, even outside Settings.
+            if ledger.retain_setting_hosts(subject, &cap, &current)
+                && let Err(error) = ledger.save()
+            {
+                tracing::warn!("saving plugin grants: {error}");
+            }
+            let record = ledger.get(subject).filter(|g| g.confirmed).and_then(|g| g.setting_hosts.get(&key));
+            let mut sessions = self.shared.session_setting_hosts.lock();
+            let session = sessions.get_mut(self.id()).and_then(|hosts| hosts.get_mut(&key)).map(|hosts| {
+                hosts.retain(|host| current.contains(host));
+                &*hosts
+            });
+            if current.is_empty() {
+                rows.push((cap.clone(), None, None));
+            }
+            for host in current {
+                if record.is_some_and(|set| set.contains(&host)) || session.is_some_and(|set| set.contains(&host)) {
+                    rows.push((cap.clone(), Some(host), None));
+                } else {
+                    rows.push((cap.clone(), None, Some(host)));
+                }
+            }
+        }
+        rows
     }
 
     /// The plugin's `fs.read:setting:` grants whose folder path is approved, each with the
@@ -4865,6 +4879,14 @@ impl HostApi for PluginApi {
         let _ = self.shared.websockets.disconnect(self.id(), connection);
     }
 
+    fn setting_network_grants(&self, subject: &Subject, scope: &[Capability]) -> Vec<Capability> {
+        self.approved_setting_hosts(subject)
+            .into_iter()
+            .filter(|(cap, _)| scope.contains(cap))
+            .map(|(_, host)| host)
+            .collect()
+    }
+
     /// The `net:ask` answer: a host the user allowed with "always" is
     /// remembered in the ledger (no dialog again, background included); a new
     /// host is asked about in `client`'s window when there is one. Dismissal
@@ -4888,8 +4910,10 @@ impl HostApi for PluginApi {
         // dialog (#3809).
         if self.pkg.manifest.capabilities.all().any(|cap| {
             matches!(cap, Capability::NetSetting { http: false, key: _ })
-                && self.setting_value(&setting_key(cap)).and_then(|v| setting_host(&v).ok()).flatten().as_deref()
-                    == Some(host.as_str())
+                && self
+                    .setting_value(&setting_key(cap))
+                    .and_then(|v| setting_hosts(&v).ok())
+                    .is_some_and(|hosts| hosts.contains(host.as_str()))
         }) {
             return Ok(None);
         }

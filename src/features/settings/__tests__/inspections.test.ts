@@ -229,10 +229,12 @@ describe("inspections tree", () => {
     ]);
     expect(find(tree, "group:RegExp")!.children.map((n) => n.id)).toEqual([
       "builtin:regexp-duplicate-alternation-branch",
+      "builtin:regexp-repeated-space",
       "builtin:regexp-duplicate-character-in-class",
       "builtin:regexp-suspicious-back-reference",
       "builtin:regexp-single-char-alternation",
       "builtin:regexp-unnecessary-non-capturing-group",
+      "builtin:regexp-unexpected-anchor",
     ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
       "builtin:html-required-alt-attribute",

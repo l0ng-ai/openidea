@@ -1,6 +1,14 @@
 /** What the tree's view options list: the folders and groups a database can have, and its levels. */
 import type { DbDriver, DbServerObjectKind, DbTableKind } from "@/platform/ipc";
-import { OTHER_FOLDERS, type DbNode, type Folder, type Group, type NamespaceNode, type ObjectScope } from "./nodes";
+import {
+  OTHER_FOLDERS,
+  type DbNode,
+  type Folder,
+  type Group,
+  type NamespaceNode,
+  type ObjectKind,
+  type ObjectScope,
+} from "./nodes";
 
 /** The kinds of objects that belong to no schema: the label of their folder, and the icon of each. */
 export const SERVER_OBJECT_KINDS: Record<DbServerObjectKind, { label: string; icon: string }> = {
@@ -117,3 +125,10 @@ export const onlyNamespace = (level: readonly DbNode[] | undefined): NamespaceNo
   const listed = level?.filter(isNamespace) ?? [];
   return listed.length === 1 ? listed[0]! : null;
 };
+
+/** Whether the tree can list objects of `kind` for a data source of `driver`. */
+export function canListKind(driver: DbDriver, kind: ObjectKind): boolean {
+  if (kind === "server" || kind === "database") return serverObjectKinds(driver, kind).length > 0;
+  // Some JDBC drivers report foreign tables. *Empty Groups* leaves the folder out, as most have none.
+  return canHaveFolder(driver, kind) || (driver === "jdbc" && kind === "foreignTables");
+}

@@ -65,6 +65,7 @@ const OTHER_ACTIONS = [
   "vcs.showDiff",
   "vcs.compareWithBranch",
   "vcs.compareWithRevision",
+  "vcs.compareWithLatest",
   "vcs.showCurrentRevision",
   "vcs.rollback",
   "vcs.push",

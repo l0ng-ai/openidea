@@ -113,7 +113,7 @@ The tree shows data source › database (PostgreSQL) › schema › `tables`, `f
 
 **View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
 
-- **Filter**: choose the kinds of objects to list, for example only tables and views. A partition is listed under its table, so it is hidden with it. **Server Objects** and **Database Objects** are the objects that belong to no schema; with both unchecked, they are not read either. While some kinds are hidden, the eye button is highlighted and **Filter** has a check mark; **Show All** brings them back.
+- **Filter**: choose the kinds of objects to list, for example only tables and views. The menu has the kinds that the databases of your data sources can have, and those that are hidden. A partition is listed under its table, so it is hidden with it. **Server Objects** and **Database Objects** are the objects that belong to no schema; with both unchecked, they are not read either. While some kinds are hidden, the eye button is highlighted and **Filter** has a check mark; **Show All** brings them back.
 - **Databases and Schemas**: lists the databases of a data source in a `databases` folder, and the schemas of a database in a `schemas` folder.
 - **Server and Database Objects**: the objects that belong to no schema, such as roles, tablespaces, extensions and logins, are in **Server Objects** after the databases and in **Database Objects** after the schemas (PostgreSQL, MySQL, SQL Server and Oracle). Turn it off to list their folders directly. The objects are read when you open one of the two nodes, or with the option off one of the folders. Folders that turn out to be empty, or that your login may not read, are then left out.
 - **Schema Objects**: turn it off to list tables, views, routines and the rest directly under the schema.
@@ -157,6 +157,7 @@ Drag one or more column rows into a text editor: their names are inserted at the
 | Drop…                                      | `Delete` or `⌘⌫` | `Delete`           |
 | Copy Reference                             | `⌘⌥⇧C`           | `Ctrl+Alt+Shift+C` |
 | Duplicate (data source)                    | `⌘D`             | `Ctrl+D`           |
+| Compare Structure… (schemas)               | `⌘D`             | `Ctrl+D`           |
 | Generate DDL to Clipboard                  | `⌘⌥⇧G`           | `Ctrl+Alt+Shift+G` |
 | Generate DDL to Query Console              | `⌘⌥⇧B`           | `Ctrl+Alt+Shift+B` |
 | Diagrams › Show Diagram                    | `⌘⌥⇧U`           | `Ctrl+Alt+Shift+U` |
@@ -165,6 +166,8 @@ Drag one or more column rows into a text editor: their names are inserted at the
 These keys work while the Database tree has focus. The context menu also has **Truncate…**, **Run SQL Script…** (runs every statement of a `.sql` file), **Import Data from File…**, **Go to Referenced Table** (on foreign keys), SQL templates (select, insert, update, delete) and **Remove Data Source…**.
 
 **Diagrams › Show Diagram** opens an ER diagram of the selected tables, or of every table of a selected schema (up to 50), in an editor tab; **Show Diagram Popup** shows it over the window. Columns carry key icons and `UK` (unique key) / `IX` (index) markers, and the foreign keys between the shown tables are drawn as links (dashed when the column is nullable). Drag tables to arrange them (`⌘`/`Ctrl`/`Shift`-click selects several), drag the background or scroll to pan, and zoom with `⌘`/`Ctrl`+wheel or the toolbar. A table's chevron collapses it to its header; its context menu hides it or jumps to it in the Database tree (also double-click, `Enter` or `F4`). The arrangement, hidden and collapsed tables are remembered for that set of tables; **Apply Layout** lays them out again, and **Export to Image…** saves a PNG or SVG.
+
+**Compare Structure…** (also a button in the toolbar) compares the tables, columns, indexes and foreign keys of two schemas, of one data source or two, and writes the SQL that makes the target match the source. Select both schemas to compare them at once: the one you select last is the target. With one selected, it is the source and you pick the target. Nothing is run: copy the script or open it in a query console of the target. JDBC and MongoDB data sources can't be compared.
 
 **Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. A PostgreSQL foreign table has no keys or indexes to add. ClickHouse tables can't be modified this way.
 

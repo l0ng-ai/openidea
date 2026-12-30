@@ -78,6 +78,14 @@ Blank and comment-only lines take no breakpoint. By default line breakpoints can
 
 In the Breakpoints dialog the same options are available, plus **Remove once hit**, which makes the breakpoint temporary. Which of these work depends on the adapter: conditions, hit counts and log messages are DAP features that most, but not all, adapters support.
 
+### Dependent breakpoints
+
+To stop somewhere only after another breakpoint was hit, select the breakpoint in the Breakpoints dialog and choose the other one under **Disable until hitting the following breakpoint**. Until then it is shown as a dashed circle and the debugger skips it. With **Disable again** it waits for the other breakpoint anew after each hit of its own; with **Leave enabled** it stays on until debugging ends. When no program is being debugged any more, all of them wait again.
+
+Both have to be line breakpoints, and the one waited for has to suspend the program: adapters don't report hits of a breakpoint with **Suspend** off. For the same reason a dependent breakpoint with **Suspend** off always stays enabled after the hit. Stepping onto a breakpoint's line counts only if the adapter reports that stop as a breakpoint. Sessions that run at the same time share the state.
+
+When a dependent breakpoint is turned on or off, the debugger gets all breakpoints of its file again, and an adapter may then start their hit counts over.
+
 ### Other breakpoint kinds
 
 | Kind                      | How to add it                                                                                                                                                                                  |

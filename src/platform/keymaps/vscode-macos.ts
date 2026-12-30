@@ -618,6 +618,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.newTable": [],
   "db.newColumn": [],
   "db.copyReference": ["Meta+Alt+Shift+C"],
+  "db.compareSchemas": [],
   "db.duplicateSource": [],
   "db.ddlToClipboard": [],
   "db.ddlToConsole": [],
