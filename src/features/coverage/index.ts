@@ -3,14 +3,14 @@
  * configuration under its runtime's coverage tool, then shows the report in
  * the Coverage tool window, as editor gutter stripes and as project tree badges.
  */
-import { lazyComponent } from "@/ui";
-import { registerEditorContribution } from "@/editor/api";
+import { lazyComponent, lazyWhen } from "@/ui";
+import { activeEditor, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { registerOverlay, registerRunExecutor, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { coverageExecutor } from "./executor";
 import { GenerateReportOverlay, closeGenerateReport, openGenerateReport } from "./GenerateReportDialog";
-import { coverageGutter } from "./gutter";
+import { coverageGutter, stepCoverageMark, useCoveragePopup } from "./gutter";
 import { ManageReportsOverlay, closeManageReports, importReport, openManageReports } from "./reports";
 import { resetCoverage, setCoverageVisible, syncCoverageViews, useCoverage } from "./store";
 import { useCoverageHeaderMenu } from "./viewOptions";
@@ -18,6 +18,15 @@ import { useCoverageHeaderMenu } from "./viewOptions";
 const CoverageHeaderActions = lazyComponent(() => import("./CoverageView").then((m) => m.CoverageHeaderActions));
 const CoverageTabs = lazyComponent(() => import("./CoverageView").then((m) => m.CoverageTabs));
 const CoverageView = lazyComponent(() => import("./CoverageView").then((m) => m.CoverageView));
+const CoveragePopup = lazyWhen(
+  () => useCoveragePopup((s) => s.target !== null),
+  () => import("./CoveragePopup").then((m) => m.CoveragePopup),
+);
+
+function gotoMark(dir: 1 | -1) {
+  const view = activeEditor()?.view;
+  if (view) stepCoverageMark(view, dir);
+}
 
 export function activate(): () => void {
   const disposers: Array<() => void> = [
@@ -38,6 +47,7 @@ export function activate(): () => void {
     syncCoverageViews(),
     registerOverlay({ id: "coverage.manageReports", component: ManageReportsOverlay }),
     registerOverlay({ id: "coverage.generateReport", component: GenerateReportOverlay }),
+    registerOverlay({ id: "coverage.popup", component: CoveragePopup }),
     registerActions([
       {
         id: "run.coverage",
@@ -90,6 +100,26 @@ export function activate(): () => void {
         when: "coverageSuites",
         keywords: ["coverage", "html", "export"],
         run: () => openGenerateReport(),
+      },
+      {
+        id: "coverage.nextMark",
+        title: "Next Coverage Mark",
+        description: "Go to the next line whose coverage differs from the line at the caret",
+        category: "Run",
+        icon: "arrow-down",
+        when: "coverageVisible",
+        keywords: ["coverage", "uncovered"],
+        run: () => gotoMark(1),
+      },
+      {
+        id: "coverage.previousMark",
+        title: "Previous Coverage Mark",
+        description: "Go to the previous line whose coverage differs from the line at the caret",
+        category: "Run",
+        icon: "arrow-up",
+        when: "coverageVisible",
+        keywords: ["coverage", "uncovered"],
+        run: () => gotoMark(-1),
       },
       {
         id: "coverage.hide",

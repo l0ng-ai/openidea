@@ -13,6 +13,7 @@ import {
   JAVA_MISSORTED_MODIFIERS_INSPECTION,
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
+  HTML_DUPLICATE_ID_INSPECTION,
   HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
   JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
@@ -21,6 +22,7 @@ import {
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
   JS_STRING_CONCATENATION_INSPECTION,
   MARKDOWN_HEADER_SPACE_INSPECTION,
+  MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION,
   MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION,
   MARKDOWN_OUTDATED_TOC_INSPECTION,
   MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
@@ -67,6 +69,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["MavenDuplicateDependenciesInspection", MAVEN_DUPLICATE_DEPENDENCIES_INSPECTION],
   ["MarkdownOutdatedTableOfContents", MARKDOWN_OUTDATED_TOC_INSPECTION],
   ["MarkdownMissingHeaderSpace", MARKDOWN_HEADER_SPACE_INSPECTION],
+  ["MarkdownTablePipeInCodeSpan", MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION],
   ["MarkdownUnusedLinkDefinition", MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION],
   ["MarkdownDuplicateLinkDefinition", MARKDOWN_DUPLICATE_LINK_DEFINITION_INSPECTION],
   ["HtmlRequiredAltAttribute", HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION],
@@ -79,6 +82,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["HtmlRequiredTitleElement", HTML_REQUIRED_TITLE_ELEMENT_INSPECTION],
   // This short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
   ["CheckEmptyScriptTag", HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION],
+  ["XmlDuplicatedId", HTML_DUPLICATE_ID_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
   ["PhpUnnecessaryDoubleQuotesInspection", PHP_UNNECESSARY_DOUBLE_QUOTES_INSPECTION],
   // Its short name already ends in "Inspection", which the `${suppressId}Inspection` mapping below would double.

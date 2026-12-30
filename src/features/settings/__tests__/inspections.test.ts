@@ -233,6 +233,7 @@ describe("inspections tree", () => {
       "builtin:html-extra-closing-tag",
       "builtin:html-required-title-element",
       "builtin:html-empty-self-closing-tag",
+      "builtin:html-duplicate-id",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([

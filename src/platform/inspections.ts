@@ -336,6 +336,7 @@ export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
+export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -344,6 +345,10 @@ export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
 /** Markdown headings without a space after `#` (`features/viewers/markdown/headerSpace.ts`). */
 export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
 export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
+
+/** Markdown table cells cut inside a code span (`features/viewers/markdown/pipeInCodeSpan.ts`). */
+export const MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER = "markdown-pipe-in-code-span";
+export const MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION = "builtin:markdown-pipe-in-code-span";
 
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
@@ -582,6 +587,10 @@ export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-tit
 /** JetBrains' "Empty tag" inspection (`features/analysis/htmlEmptySelfClosingTag.ts`). */
 export const HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER = "html-empty-self-closing-tag";
 export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-closing-tag";
+
+/** IDEA's "Duplicate 'id' attribute" inspection in HTML files (`features/analysis/htmlDuplicateId.ts`). */
+export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
+export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1035,6 +1044,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:editorconfig-duplicate-section",
+    producer: EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
+    name: "Duplicate section",
+    group: "EditorConfig",
+    description:
+      "Reports sections of .editorconfig with the same file pattern. Alt+Enter merges two of them when no file gets another value from it.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1050,6 +1068,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports text such as '##Title' at the start of a Markdown paragraph: without a space after '#' it is not a heading. A number after '#', as in '#12', is not reported. Alt+Enter inserts the space.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION,
+    producer: MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER,
+    name: "Unescaped pipe in code span",
+    group: "Markdown",
+    description:
+      "Reports code spans in a Markdown table with an unescaped '|', such as `a|b`: it starts a new cell there too. In the header, it keeps the table from showing. Alt+Enter escapes it.",
     defaultLevel: "warning",
   },
   {
@@ -1713,6 +1740,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
     defaultLevel: "warning",
+  },
+  {
+    id: HTML_DUPLICATE_ID_INSPECTION,
+    suppressId: "XmlDuplicatedId",
+    producer: HTML_DUPLICATE_ID_PRODUCER,
+    name: "Duplicate 'id' attribute",
+    group: "HTML",
+    description:
+      "Reports each id that more than one element of an HTML file has. The content of a <template> or <noscript> element and of a Thymeleaf fragment is checked on its own. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}}, ids filled in by a template, and elements shown on a condition (v-if, *ngIf, th:if) with their content are left alone.",
+    defaultLevel: "error",
   },
   {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
