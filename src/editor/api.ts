@@ -377,6 +377,12 @@ export function focusedCellEditor(): EditorView | null {
   return focusedCell;
 }
 
+/** Reveal a position in a diff pane, expanding any collapsed unchanged lines around it. */
+type RevealDiffPosition = (view: EditorView, pos: number) => void;
+export const revealDiffPosition = Facet.define<RevealDiffPosition, RevealDiffPosition | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 /**
  * The text pane that has focus in a diff or merge editor, or a preview (`embeddedEditorFocus`)
  * (`editable`: only one that can be edited). Text actions that need nothing but the view run
