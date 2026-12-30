@@ -5,6 +5,7 @@ import { activateEditorWindow, EditorWindow } from "./editor/core/EditorWindow";
 import { installLocaleSync } from "./features/app/locale";
 import { installMenuBridge } from "./features/app/menuBridge";
 import { trackRuntimeSettings } from "./features/settings/runtime";
+import { activate as vim } from "./features/vim";
 import { installKeyboardDispatcher } from "./platform/keymap";
 import { activateList } from "./windowBoot";
 import { registerOverlay } from "./workbench/contributions";
@@ -18,6 +19,7 @@ export function bootEditorWindow(parent: string): ComponentType {
   activateList("editor window", [
     ["locale", installLocaleSync],
     ["settings", trackRuntimeSettings],
+    ["vim", vim],
     ["menu", installMenuBridge],
     ["editor", editor],
     ["agents", agents],
