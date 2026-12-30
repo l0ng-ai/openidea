@@ -67,7 +67,8 @@ function deferred() {
   return { promise, resolve };
 }
 
-function setup(files: Record<string, string>, settings = {}) {
+function setup(files: Record<string, string>, given = {}) {
+  const settings = { files: { ensureFinalNewline: true }, ...given };
   _resetLanguages();
   const backend: MemoryBackend = createMemoryBackend(files);
   const scheduled: Array<() => void> = [];
@@ -1765,6 +1766,21 @@ describe("save cleanup", () => {
     ]);
   });
 
+  it("leaves a missing final line break alone unless it is asked for (#13634)", async () => {
+    const { backend, manager } = setup({ "/p/a.yml": "a: 1\nb: 2" }, { files: {} });
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.yml");
+      slot = new EditorSlot(model, "t1", host);
+      slot.dispatchLocal({ changes: { from: 4, insert: "0" }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.yml")).toBe("a: 10\nb: 2");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
   it("undoes the added final line break together with the edit before it (#14221)", async () => {
     const { backend, manager } = setup({ "/p/a.txt": "a\nb\n" });
     const parent = document.createElement("div");
@@ -1786,6 +1802,63 @@ describe("save cleanup", () => {
 
       expect(redo(view)).toBe(true);
       expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps the original end of a file without a final line break when a saved edit is undone (#15223)", async () => {
+    const path = "/p/a.txt";
+    const { backend, manager } = setup({ [path]: "a\nb" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    const saved: string[] = [];
+    const off = onEditorEvent((e) => {
+      if (e.type === "docSaved" && e.path === path) saved.push(e.path);
+    });
+    try {
+      const model = await manager.acquire(path);
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 3, insert: "X" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get(path)).toBe("a\nbX\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb");
+      await model.save("auto");
+      expect(backend.files.get(path)).toBe("a\nb");
+      expect(model.getMeta().dirty).toBe(false);
+      expect(useDocMeta.getState()[path]?.dirty).toBe(false);
+      // The VCS store refreshes the saved path from this event.
+      expect(saved).toEqual([path, path]);
+    } finally {
+      off();
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("does not strip trailing spaces again after undoing the saved edit that touched them (#15223)", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a   \nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 6 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.txt")).toBe("ax\nb\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+      // Caret off line 1, so its trailing spaces are not protected from trimming.
+      view.dispatch({ selection: { anchor: 6 } });
+      await model.save("auto");
+      expect(backend.files.get("/p/a.txt")).toBe("a   \nb\n");
+      expect(model.getMeta().dirty).toBe(false);
     } finally {
       slot?.dispose();
       manager.stop();

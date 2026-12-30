@@ -35,6 +35,11 @@ describe("data source SSH configuration", () => {
     expect(sshTunnelReady({ ...inline, config: "gone" }, configs)).toBe(false);
   });
 
+  it("does not ask for a database password in password file mode", () => {
+    expect(connectRemedy("permissionDenied", "authentication failed", { auth: "pgpass" })).toBeNull();
+    expect(connectRemedy("permissionDenied", "SSH password required", { auth: "pgpass" })).toBe("sshSecret");
+  });
+
   it("classifies auth failures by the configuration's authentication", () => {
     const msg = "SSH authentication failed for me@box:2222";
     expect(connectRemedy("permissionDenied", msg, { ssh: inline })).toBeNull();

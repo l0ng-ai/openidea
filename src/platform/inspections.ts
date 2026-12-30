@@ -350,6 +350,10 @@ export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
 export const MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER = "markdown-pipe-in-code-span";
 export const MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION = "builtin:markdown-pipe-in-code-span";
 
+/** Markdown links to files with spaces in the address (`features/viewers/markdown/linkSpaces.ts`). */
+export const MARKDOWN_LINK_SPACES_PRODUCER = "markdown-link-spaces";
+export const MARKDOWN_LINK_SPACES_INSPECTION = "builtin:markdown-link-spaces";
+
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
@@ -1080,6 +1084,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: MARKDOWN_LINK_SPACES_INSPECTION,
+    producer: MARKDOWN_LINK_SPACES_PRODUCER,
+    name: "Links should not contain spaces",
+    group: "Markdown",
+    description:
+      "Reports links and images of a Markdown file whose address is a file path with spaces, such as '[Notes](some file.md)': Markdown shows them as text. Alt+Enter replaces the spaces with '%20'.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION,
     producer: MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER,
     name: "Unused link definition",
@@ -1776,6 +1789,20 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
 const BUILTIN_BY_PRODUCER = new Map(BUILTIN_INSPECTIONS.map((b) => [b.producer, b]));
 const BUILTIN_BY_ID = new Map(BUILTIN_INSPECTIONS.map((b) => [b.id, b]));
 
+/**
+ * Default levels for language-server diagnostic codes that should not open at
+ * the level the server reports. A profile's severity override still wins.
+ */
+const SERVER_CODE_DEFAULT_LEVELS: Readonly<Record<string, InspectionLevel>> = {
+  // marksman's "Link to non-existent document": missing `[[notes]]` targets are common.
+  "lsp:marksman:2": "warning",
+};
+
+/** Default level of inspection `id`, or `undefined` when it uses the reported level. */
+export function defaultLevelOf(id: string): InspectionLevel | undefined {
+  return BUILTIN_BY_ID.get(id)?.defaultLevel ?? SERVER_CODE_DEFAULT_LEVELS[id];
+}
+
 /** Whether inspection `id` is on when a profile doesn't say. */
 export function enabledByDefault(id: string): boolean {
   return BUILTIN_BY_ID.get(id)?.defaultEnabled ?? true;
@@ -1848,12 +1875,13 @@ export function applyProfile<D extends Diagnostic>(
   let changed = false;
   const out: D[] = [];
   for (const d of items) {
-    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
+    const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
+    const code = codeId ? profile[codeId] : undefined;
     if (code?.enabled === false) {
       changed = true;
       continue;
     }
-    const level = code?.severity ?? own?.severity ?? fallback;
+    const level = code?.severity ?? own?.severity ?? (codeId && defaultLevelOf(codeId)) ?? fallback;
     const severity = level ? levelSeverity(level) : d.severity;
     if (level === "typo") {
       changed = true;
@@ -1898,8 +1926,9 @@ export function applyProfileSeverity<D extends Diagnostic>(
   let changed = false;
   const out: D[] = [];
   for (const d of items) {
-    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
-    const level = code?.severity ?? own?.severity ?? fallback;
+    const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
+    const code = codeId ? profile[codeId] : undefined;
+    const level = code?.severity ?? own?.severity ?? (codeId && defaultLevelOf(codeId)) ?? fallback;
     const severity = level ? levelSeverity(level) : d.severity;
     if (level === "typo") {
       changed = true;

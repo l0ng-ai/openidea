@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction, getAction, isActionEnabled, registerAction, registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
+import { usePlatform } from "@/platform/platformInfo";
 import { provideNotificationService } from "@/workbench/contributions";
 import { resolveMenuItems } from "@/ui/Menu";
 import { branchMenu, inRepo, mergedBranchMenu } from "../branchMenu";
-import { copyBranchNameActions } from "../copyBranchName";
+import { branchNameOfRow, copyBranchNameActions, isCopyBranchShortcut, textSelectedIn } from "../copyBranchName";
 import { useVcs } from "../store";
 
 const writeText = vi.fn(async (_text: string) => undefined);
@@ -110,5 +111,34 @@ describe("Copy Branch Name", () => {
     writeText.mockClear();
     await executeAction("vcs.copySelectedBranchName", ["feature/a", "feature/b", "feature/a"]);
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("feature/a\nfeature/b"));
+  });
+
+  it("recognizes the copy shortcut per platform and only branch rows", () => {
+    const os = usePlatform.getState().os;
+    const key = { key: "c", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
+    try {
+      usePlatform.setState({ os: "windows" });
+      expect(isCopyBranchShortcut({ ...key, ctrlKey: true })).toBe(true);
+      expect(isCopyBranchShortcut({ ...key, key: "C", ctrlKey: true })).toBe(true);
+      expect(isCopyBranchShortcut({ ...key, metaKey: true })).toBe(false);
+      expect(isCopyBranchShortcut({ ...key, ctrlKey: true, shiftKey: true })).toBe(false);
+      expect(isCopyBranchShortcut({ ...key, ctrlKey: true, altKey: true })).toBe(false);
+      usePlatform.setState({ os: "macos" });
+      expect(isCopyBranchShortcut({ ...key, metaKey: true })).toBe(true);
+      expect(isCopyBranchShortcut({ ...key, ctrlKey: true })).toBe(false);
+    } finally {
+      usePlatform.setState({ os });
+    }
+    expect(branchNameOfRow({ type: "branch", branch: { name: "develop" } })).toBe("develop");
+    expect(branchNameOfRow({ type: "common", branch: { name: "origin/main" } })).toBe("origin/main");
+    expect(branchNameOfRow({ type: "group" })).toBeNull();
+    expect(branchNameOfRow({ type: "repo" })).toBeNull();
+    expect(branchNameOfRow({ type: "tag" })).toBeNull();
+    expect(branchNameOfRow(undefined)).toBeNull();
+    const input = document.createElement("input");
+    expect(textSelectedIn(input)).toBe(false);
+    input.value = "develop";
+    input.setSelectionRange(0, 3);
+    expect(textSelectedIn(input)).toBe(true);
   });
 });

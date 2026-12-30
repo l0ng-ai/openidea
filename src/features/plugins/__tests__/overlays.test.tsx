@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { PluginInfo } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { useContributions } from "@/workbench/contributions";
@@ -180,6 +180,8 @@ describe("an overlay's frame", () => {
     expect([box.dataset.v, box.dataset.h]).toEqual(["bottom", "right"]);
     expect([box.style.width, box.style.height]).toEqual(["260px", "140px"]);
     expect(box.dataset.interactive).toBe("true");
+    fireEvent.load(frame);
+    expect(document.activeElement).toBe(input);
     dispose();
     input.remove();
   });

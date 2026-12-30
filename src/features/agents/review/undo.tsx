@@ -9,19 +9,16 @@ import { call, commands } from "@/platform/ipc";
 import { relativePath, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { holdingCaretLine, place, setReview, type ReviewHunk } from "./hunks";
+import { holdingCaretLine, place, reviewField, setReview, type ReviewHunk } from "./hunks";
 import { planAfter } from "./navigation";
-import { queuedFile } from "./store";
-import { agentWorking } from "./working";
+import { loadReview, queuedFile } from "./store";
 
 const warn = (title: string, body?: string) => notifications().notify({ level: "warning", title, body });
 const failed = (e: unknown) =>
   warn("Couldn't undo the agent's changes", (e as { message?: string }).message ?? String(e));
 
-function refused(): boolean {
-  if (!agentWorking()) return false;
-  warn("An agent is working in this project: stop it to undo its changes");
-  return true;
+function matches(a: ReviewHunk, b: ReviewHunk) {
+  return a.from === b.from && a.to === b.to && a.oldText === b.oldText && a.newText === b.newText;
 }
 
 /**
@@ -30,9 +27,15 @@ function refused(): boolean {
  */
 export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk?: ReviewHunk): Promise<void> {
   const file = queuedFile(ctx.path);
-  if (!file || view.state.readOnly || refused()) return;
+  if (!file || file.pending || view.state.readOnly) return;
+  const { doc } = view.state;
+  const { revision, hunks, since, external } = view.state.field(reviewField);
   // Without the agent there was no file: only the backend can delete it.
   if (file.newFile) {
+    if (revision !== file.revision) {
+      warn("This change is no longer the same; review it again");
+      return;
+    }
     const after = planAfter(view, ctx.path);
     // Answering the confirmation is part of this Undo.
     if (await undoFiles([file], false, after.restart)) await after.go();
@@ -42,11 +45,21 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
   const after = planAfter(view, ctx.path, hunk);
   try {
     await whenSynced(view);
-    const { doc } = view.state;
-    // What is pending now, not what was last drawn.
     // Asked by the buffer's own path, which it is saved by: a folder replaced by a link may
     // lead it to another file by now.
     const answer = await call(commands.agentReviewHunks(ctx.path));
+    const current = queuedFile(ctx.path);
+    if (
+      !current ||
+      current.pending ||
+      current.newFile ||
+      current.path !== file.path ||
+      current.revision > answer.revision ||
+      view.state.readOnly
+    ) {
+      warn("This change is no longer the same; review it again");
+      return;
+    }
     const inPlace = answer.path === file.path;
     // Hunks of another text than the buffer's would replace the wrong lines.
     const same = inPlace && view.state.doc === doc && answer.text === doc.toString();
@@ -58,12 +71,13 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
       return;
     }
     const fresh = same ? answer.hunks.map((h) => place(h, doc)) : [];
-    const chosen = hunk
-      ? fresh.filter(
-          (h) => h.from === hunk.from && h.to === hunk.to && h.oldText === hunk.oldText && h.newText === hunk.newText,
-        )
-      : fresh;
-    if (answer.pending || !chosen.length) {
+    // Typing beside a hunk advances the revision before the next debounced answer.
+    // Accept that only if every displayed hunk still matches at its mapped position.
+    const allMatch = fresh.length === hunks.length && fresh.every((h, i) => matches(h, hunks[i]!));
+    const localEdit = since && !external && allMatch;
+    const chosen = hunk ? [hunk] : hunks;
+    const shown = hunk ? fresh.some((h) => matches(h, hunk)) : allMatch;
+    if (answer.pending || (answer.revision !== revision && !localEdit) || !shown || !chosen.length) {
       if (same) view.dispatch({ effects: setReview.of(answer) });
       warn("This change is no longer the same; review it again");
       return;
@@ -78,16 +92,19 @@ export async function undoInEditor(view: EditorView, ctx: EditorDocContext, hunk
       after.accept();
     };
     // Holding the caret's line would take back the move to the next hunk.
-    if (after.here) {
-      revert();
-      await after.go(chosen.reduce((shift, h) => shift + h.oldText.length - (h.to - h.from), 0));
-    } else holdingCaretLine(view, revert);
+    if (after.here) revert();
+    else holdingCaretLine(view, revert);
     if (!unsaved) {
       await whenSynced(view);
       // Written as it is: no save participant may reformat the lines beside the hunk.
-      await call(commands.docAutosave(ctx.doc));
+      if (!(await call(commands.docAutosave(ctx.doc)))) {
+        warn(
+          "The file was changed or deleted on disk after you edited it. Save it, or load the changes from disk, then try again.",
+        );
+        return;
+      }
     }
-    if (!after.here) await after.go();
+    await after.go(chosen.reduce((shift, h) => shift + h.oldText.length - (h.to - h.from), 0));
   } catch (e) {
     failed(e);
   } finally {
@@ -138,7 +155,7 @@ export async function undoFiles(
   all = false,
   confirmedByUser?: () => void,
 ): Promise<boolean> {
-  if (!files.length || refused()) return false;
+  if (!files.length) return false;
   if (all || files.some((f) => f.newFile)) {
     // Named by what it does: "Undo" beside "Cancel" reads as the same word in some languages.
     const deletesOnly = files.every((f) => f.newFile);
@@ -165,6 +182,7 @@ export async function undoFiles(
     return true;
   } catch (e) {
     failed(e);
+    await loadReview();
     return false;
   }
 }

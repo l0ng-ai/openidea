@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import type { DbNode } from "./nodes";
@@ -47,7 +47,7 @@ describe("a foreign table's menu", () => {
   });
 });
 
-describe("the menu of a group that a view option adds", () => {
+describe("the menu of a row with nothing in the database behind it", () => {
   const schema = { kind: "schema" as const, key: "pg/public", id: "pg", schema: "public" };
   const table = {
     kind: "table" as const,
@@ -57,6 +57,7 @@ describe("the menu of a group that a view option adds", () => {
     table: { name: "order_items", kind: "table" as const },
   };
   const groups: [string, DbNode][] = [
+    ["query files", { kind: "queryFiles", key: "pg/:files", id: "pg", files: ["/work/a.sql"] }],
     [
       "databases and schemas",
       { kind: "namespaces", key: "pg/:schemas", id: "pg", label: "schemas", members: [schema] },
@@ -72,7 +73,45 @@ describe("the menu of a group that a view option adds", () => {
         members: [table],
       },
     ],
+    ["server objects", { kind: "serverObjects", key: "pg/:server", id: "pg", scope: "server" }],
+    [
+      "one kind of server objects",
+      { kind: "serverFolder", key: "pg/:server/role", id: "pg", objectKind: "role", objects: [], empty: true },
+    ],
   ];
+
+  it("copies the name of a server object, and has nothing that writes SQL for it", () => {
+    const role: DbNode = {
+      kind: "serverObject",
+      key: "pg/:server/role/Report Reader",
+      id: "pg",
+      objectKind: "role",
+      object: { name: "Report Reader" },
+    };
+    expect(nodeMenu(role)).toEqual([
+      { kind: "action", action: "db.copyReference", label: "Copy Name", arg: role },
+      { kind: "action", action: "db.refresh", arg: role },
+    ]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    void getAction("db.copyReference")!.run({ arg: role } as never);
+    vi.unstubAllGlobals();
+    expect(writeText).toHaveBeenCalledWith("Report Reader");
+  });
+
+  it("copies the paths of the selected query files", () => {
+    const file = (path: string): DbNode => ({ kind: "queryFile", key: `pg/:files/${path}`, id: "pg", path });
+    const [first, second] = [file("/work/a.sql"), file("/work/b.sql")];
+    expect(nodeMenu(first!, [first!, second!])).toEqual([
+      {
+        kind: "action",
+        action: "project.copyPath",
+        label: "Copy Path",
+        arg: { kind: "absolute", paths: ["/work/a.sql", "/work/b.sql"] },
+      },
+      { kind: "action", action: "db.refresh", arg: first },
+    ]);
+  });
 
   it.each(groups)("only refreshes %s", (_name, node) => {
     expect(nodeMenu(node)).toEqual([{ kind: "action", action: "db.refresh", arg: node }]);

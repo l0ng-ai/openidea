@@ -49,7 +49,8 @@ const TUPLE_PUNCTUATION = new Set(["(", ")", ",", "*", "**"]);
 /** Parents in which removing an `and`/`or` group would bind differently. */
 const AND_OR_UNSAFE_PARENTS = new Set(["UnaryExpression", "AwaitExpression", "MemberExpression", "CallExpression"]);
 const INTEGER_LITERAL = /^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*)$/;
-const WORD = /[A-Za-z0-9_]/;
+/** Characters that would merge with a keyword or name next to them; identifiers may be non-ASCII. */
+const WORD = /[A-Za-z0-9_\u0080-\uffff]/;
 
 export interface RedundantParenthesesOptions {
   ignorePercOperator?: boolean;
@@ -203,9 +204,23 @@ function isParenthesizedAndOr(expr: SyntaxNode): boolean {
   );
 }
 
-function unsafeAndOrParent(parent: SyntaxNode): boolean {
+function unsafeAndOrGroup(node: SyntaxNode, expr: SyntaxNode, parent: SyntaxNode): boolean {
   if (AND_OR_UNSAFE_PARENTS.has(parent.name) || parent.name === "Decorator") return true;
-  if (parent.name === "BinaryExpression") return !hasChild(parent, "and") && !hasChild(parent, "or");
+  // Unlike in a call, unpacking in a display takes no bare `and`/`or`: `[*((a) or (b))]`.
+  if (parent.name !== "ArgList" && /^\*\*?$/.test(node.prevSibling?.name ?? "")) return true;
+  if (parent.name !== "BinaryExpression") return false;
+  // `and` binds tighter than `or`: `((a) or (b)) and c` needs its parentheses.
+  if (hasChild(parent, "and") ? hasChild(expr, "or") : !hasChild(parent, "or")) return true;
+  // The parser reads `not (…) or c` as `not ((…) or c)`, so the `not` is above the whole expression.
+  let first = parent;
+  while (first.parent?.name === "BinaryExpression" && first.parent.from === node.from) first = first.parent;
+  return node.from === first.from && first.prevSibling?.name === "not";
+}
+
+/** Whether `node` is in an f-string field such as `{(x)=}`, which prints its own source. */
+function isSelfDocumented(node: SyntaxNode): boolean {
+  for (let up = node.parent; up; up = up.parent)
+    if (up.name === "FormatReplacement" && hasChild(up, "FormatSelfDoc")) return true;
   return false;
 }
 
@@ -234,6 +249,8 @@ function visitParenthesized(
   // PyCharm reports the inner expression of a double parenthesis instead of the outer node.
   if (!parent || parent.name === PARENTHESIZED) return;
   if (hasNewline(node, doc) || hasComment(node) || hasError(node)) return;
+  // `(x): int` annotates without declaring `x`.
+  if (node.nextSibling?.name === "TypeDef" || isSelfDocumented(node)) return;
   const expr = parenthesizedContent(node);
   const deepest = innermost(node);
   if (!expr || !deepest) return;
@@ -271,7 +288,7 @@ function visitParenthesized(
     return;
   }
   if (expr.name === "BinaryExpression") {
-    if (unsafeAndOrParent(parent)) return;
+    if (unsafeAndOrGroup(node, expr, parent)) return;
     if (!isParenthesizedAndOr(expr)) return;
     report(node, flattenedText(node, doc), doc, out);
     return;
@@ -291,7 +308,8 @@ function visitTuple(
   if (hasNewline(node, doc) || hasComment(node) || hasError(node)) return;
   if (parent.name !== "ReturnStatement" && hasChild(parent, "from")) return;
   if (hasChild(parent, ",")) return;
-  if (tupleElementCount(node) === 1 || hasError(parent)) return;
+  // `return ()` returns an empty tuple, a bare `return` returns None.
+  if (tupleElementCount(node) < 2 || hasError(parent) || isSelfDocumented(node)) return;
   report(node, tupleContent(node, doc), doc, out);
 }
 

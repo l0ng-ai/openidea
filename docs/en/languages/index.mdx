@@ -16,7 +16,7 @@ Each open file gets its language from the definitions, checked in this order:
 5. The first line: a shebang such as `#!/usr/bin/env python3`, or a pattern such as `<?php`.
 6. Otherwise the file is plain text.
 
-You can add or remove file name patterns per language in **Settings › Editor › File Types** (**Recognized File Types**).
+You can add or remove file name patterns per language in **Settings › Editor › File Types** (**Recognized File Types**). For a file whose name none of them recognizes, **Associate with File Type…** in the same context menus (or in Find Action, for the open file) adds a pattern without opening Settings: pick one of the suggested patterns, such as `*.ext`, or type your own, then choose the file type. The pattern applies to all projects.
 
 For a format the IDE does not know, add your own file type there, in the Global scope, with **Add File Type…**: its file name patterns, line and block comment delimiters, and up to four groups of keywords, each with its own color. Double-click a type you added, or use **Edit File Type…**, to change it. Quoted strings and numbers are highlighted too, and the comment actions use its delimiters. Such a type has no outline or code intelligence.
 
