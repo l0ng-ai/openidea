@@ -7,6 +7,7 @@
 //! never `lsp-types`, so the IPC surface stays stable.
 
 mod angular;
+mod angular_rename;
 mod arduino;
 mod blade;
 mod caps;
@@ -91,6 +92,7 @@ pub use server::NotificationHold;
 pub use server_log::set_server_log_dir;
 pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
+use angular_rename::Templates;
 use caps::{ServerCaps, SyncKind};
 use convert::{Conv, lsp_range};
 use futures::future::join_all;
@@ -5179,6 +5181,7 @@ impl LspManager {
     /// server's analysis scope that mention the name are opened for the request.
     /// Every server that can rename there does: the Angular server adds the
     /// templates to vtsls's edit, whose own edits win where both change the same text.
+    /// Where it can't, see [`angular_rename`].
     pub async fn rename(
         &self,
         doc: DocId,
@@ -5187,11 +5190,21 @@ impl LspManager {
         cancel: CancellationToken,
     ) -> IdeResult<Renamed> {
         let (snap, targets) = self.doc_targets(doc, "rename", |c| c.has("renameProvider")).await?;
-        let renaming = self.rename_targets(&snap, &targets, pos).await;
-        let edits = join_all(renaming.into_iter().map(|t| self.rename_on(&snap, t, pos, &new_name, &cancel))).await;
+        // What the servers are asked about; any of it that changes until their answers are in voids them.
+        let texts = angular_rename::beside_typescript(&snap, &targets, pos).then(|| Arc::new(self.open_texts()));
+        let (renaming, mut templates) = self.rename_targets(&snap, &targets, pos).await;
+        let edits = join_all(renaming.iter().map(|t| self.rename_on(&snap, t, pos, &new_name, &cancel))).await;
         let mut out = Outcome::new();
         let mut incomplete = None;
-        for edit in edits {
+        for (t, edit) in renaming.iter().zip(edits) {
+            // The Angular server may refuse only now, with an empty edit.
+            if texts.is_some() && t.server.name == angular::SERVER {
+                match &edit {
+                    Ok(renamed) if renamed.edit.files.is_empty() => templates = Templates::Refused(t),
+                    Ok(_) => {}
+                    Err(_) => templates = Templates::Unchecked,
+                }
+            }
             match edit {
                 Ok(renamed) => {
                     incomplete = incomplete.or(renamed.incomplete);
@@ -5200,32 +5213,70 @@ impl LspManager {
                         None => out.value = Some(renamed.edit),
                     }
                 }
+                // The Angular server's edit alone would leave the TypeScript usages behind.
+                Err(e) if texts.is_some() && t.server.name != angular::SERVER => return Err(e),
                 Err(e) => out.fail(e),
             }
         }
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        Ok(Renamed { preview: false, edit: out.finish(WorkspaceEdit::default())?, incomplete })
+        let mut edit = out.finish(WorkspaceEdit::default())?;
+        let left_out = !matches!(templates, Templates::Covered) && !edit.files.is_empty();
+        let checked = if left_out && self.may_be_in_templates(&snap, &targets, pos, &cancel).await {
+            match (templates, &texts) {
+                (Templates::Refused(t), Some(texts)) => {
+                    self.rename_in_templates(&snap, t, pos, &new_name, &mut edit, texts.clone(), &cancel).await?
+                }
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if texts.is_some_and(|texts| self.changed_since(&texts, &edit)) {
+            return Err(IdeError::new(ErrorKind::OutOfSync, "a file changed while computing rename; request it again"));
+        }
+        if !checked {
+            incomplete = incomplete.or(Some(ReferencesIncomplete::ServerFailed));
+        }
+        Ok(Renamed { preview: false, edit, incomplete })
     }
 
     /// The servers that can rename at `pos`, the first one when none can (a
-    /// single one is asked without `prepareRename`).
-    async fn rename_targets<'t>(&self, snap: &DocSnap, targets: &'t [Target], pos: Pos) -> Vec<&'t Target> {
+    /// single one is asked without `prepareRename`), and who renames the templates.
+    async fn rename_targets<'t>(
+        &self,
+        snap: &DocSnap,
+        targets: &'t [Target],
+        pos: Pos,
+    ) -> (Vec<&'t Target>, Templates<'t>) {
+        let mut templates = Templates::Covered;
         if targets.len() > 1 {
             let prepared = join_all(targets.iter().map(|t| self.prepare_rename_on(snap, t, pos))).await;
+            if angular_rename::beside_typescript(snap, targets, pos)
+                && let Some((t, r)) = targets.iter().zip(&prepared).find(|(t, _)| t.server.name == angular::SERVER)
+            {
+                templates = match r {
+                    Ok(Some(_)) => Templates::Covered,
+                    Ok(None) => Templates::Refused(t),
+                    Err(_) => Templates::Unchecked,
+                };
+            }
             let able: Vec<&Target> =
                 targets.iter().zip(prepared).filter(|(_, r)| matches!(r, Ok(Some(_)))).map(|(t, _)| t).collect();
             // CSS Modules Kit (vtsls) renames a class in the stylesheet and its scripts; the CSS
             // server's own edit replaces the whole selector (`.button`) and would drop the dot.
             if able.iter().any(|t| t.server.name == "vtsls") {
-                return able.into_iter().filter(|t| t.server.name != CSS_SERVER).collect();
+                return (able.into_iter().filter(|t| t.server.name != CSS_SERVER).collect(), templates);
             }
             if !able.is_empty() {
-                return able;
+                return (able, templates);
             }
         }
-        vec![&targets[0]]
+        (vec![&targets[0]], templates)
     }
 
     async fn rename_on(
