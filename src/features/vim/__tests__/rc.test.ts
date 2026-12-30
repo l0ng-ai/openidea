@@ -407,6 +407,7 @@ describe(":action ids", () => {
       "editor.unsplit",
       "editor.splitDown",
       "welcome.recentProjects",
+      "run.showRunningList",
       "vcs.update",
       "vcs.pull",
       "vcs.merge",
