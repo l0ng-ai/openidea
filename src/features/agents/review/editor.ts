@@ -22,7 +22,7 @@ import { holdingCaretLine, hunkAtCaret, reviewField, setControls, setReview } fr
 import { keepInEditor } from "./keep";
 import { arrive, arriveKept, isArriving } from "./navigation";
 import { reviewPanel } from "./panel";
-import { queuedFile, queuePath, setRealPath, useReview } from "./store";
+import { queuedElsewhere, queuedFile, queuePath, setRealPath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import { agentWorking } from "./working";
 import { hunkWords } from "./words";
@@ -64,7 +64,7 @@ class ReviewFetcher implements PluginValue {
     this.unsubscribe = useReview.subscribe((s, prev) => {
       const next = queuedFile(path, s.files);
       const last = queuedFile(path, prev.files);
-      if (next?.pending !== last?.pending) this.controls();
+      if (s.files !== prev.files) this.controls();
       if (next?.revision === last?.revision) return;
       // The user's own typing changes the revision too: it must not cut the pause short.
       this.schedule(Math.max(30, this.editedAt + EDIT_DELAY - Date.now()));
@@ -72,10 +72,17 @@ class ReviewFetcher implements PluginValue {
   }
 
   private controls() {
-    const next = { working: agentWorking(), pending: !!queuedFile(this.path)?.pending };
-    const now = this.view.state.field(reviewField).controls;
-    if (next.working !== now.working || next.pending !== now.pending)
-      this.view.dispatch({ effects: setControls.of(next) });
+    const next = {
+      working: agentWorking(),
+      pending: !!queuedFile(this.path)?.pending,
+      elsewhere: queuedElsewhere(this.path),
+    };
+    const { controls: now, hunks } = this.view.state.field(reviewField);
+    if (next.working === now.working && next.pending === now.pending && next.elsewhere === now.elsewhere) return;
+    const apply = () => this.view.dispatch({ effects: setControls.of(next) });
+    // The bar of a file without changes comes and goes with the others in the queue.
+    if (next.elsewhere !== now.elsewhere && !hunks.length && !isArriving(this.path)) holdingCaretLine(this.view, apply);
+    else apply();
   }
 
   /** Whether the shortcuts of a hunk have one to act on: in the focused editor, at the caret. */

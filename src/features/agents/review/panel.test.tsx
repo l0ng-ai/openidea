@@ -1,8 +1,10 @@
 import { EditorView } from "@codemirror/view";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reviewContext } from "./context";
 import { setReview, reviewField } from "./hunks";
 import { reviewPanel } from "./panel";
+import { receiveReview, resetReview } from "./store";
 
 vi.mock("@/platform/keymap", async (original) => ({
   ...(await original<typeof import("@/platform/keymap")>()),
@@ -17,6 +19,7 @@ let view: EditorView;
 
 afterEach(() => {
   view.destroy();
+  resetReview();
 });
 
 async function keepFileButton() {
@@ -42,5 +45,48 @@ describe("Keep File on the bar", () => {
     const button = await keepFileButton();
     expect(button.querySelector("kbd")?.textContent).toBe("⌥⇧S");
     expect(button.dataset.tooltipShortcut).toBe("⌥⇧S");
+  });
+});
+
+const queued = (path: string, hunks = 1) => ({
+  path,
+  revision: 1,
+  hunks,
+  newFile: false,
+  pending: false,
+  unconfirmed: false,
+});
+
+describe("the bar of a file without changes", () => {
+  async function open(...queue: ReturnType<typeof queued>[]) {
+    receiveReview(queue);
+    await act(async () => {
+      const extensions = [reviewContext.of(ctx), reviewField, reviewPanel(ctx)];
+      view = new EditorView({ doc: "mine\n", extensions, parent: document.body });
+    });
+    return view.dom.querySelector("[data-agent-review-bar]");
+  }
+
+  it("has only the way to the next file, and counts the files that wait", async () => {
+    const bar = await open(queued("/p/b.ts", 2), queued("/p/c.ts"), queued("/p/empty.ts", 0));
+    expect([...bar!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Next File"]);
+    expect(bar!.textContent).toContain("2 files with agent changes");
+  });
+
+  it("holds back while the changes of this very file are on their way", async () => {
+    expect((await open(queued("/p/b.ts")))!.innerHTML).not.toMatch(/late/);
+    view.destroy();
+    expect((await open(queued(ctx.path), queued("/p/b.ts")))!.innerHTML).toMatch(/late/);
+  });
+
+  it("is there from the first frame, and not when only this file or nothing waits", async () => {
+    expect(await open()).toBeNull();
+    view.destroy();
+    expect(await open(queued(ctx.path))).toBeNull();
+    view.destroy();
+    receiveReview([queued("/p/b.ts")]);
+    // Before anything is dispatched, so the text is not pushed down later.
+    view = new EditorView({ extensions: [reviewContext.of(ctx), reviewField, reviewPanel(ctx)] });
+    expect(view.dom.querySelector(".cm-panels-top")).not.toBeNull();
   });
 });

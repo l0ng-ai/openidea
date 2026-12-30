@@ -9,11 +9,16 @@
  * problems appear), so the lines' right padding follows its measured width
  * through `--cm-corner-inset` (`theme.ts`), the way the fixed line padding
  * already reserves room for the overview lane.
+ *
+ * It also keeps the corner at the top of the text: panels above the text (a query console's
+ * bar, the agent review's) would cover it at the top of the editor.
  */
-import { type EditorView, ViewPlugin } from "@codemirror/view";
+import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 /** Space between the corner's left edge and the end of a line. */
 const CORNER_GAP = 4;
+/** Space between the top of the text area and the corner, as `editorCorner()` sets it. */
+const CORNER_TOP = 4;
 
 /** Width changes of the corner that matter: `getBoundingClientRect()` is fractional. */
 const round = (width: number) => Math.ceil(width);
@@ -32,6 +37,7 @@ class CornerInset {
     if (corner === this.corner) return;
     this.observer?.disconnect();
     this.corner = corner;
+    this.place();
     if (typeof ResizeObserver === "undefined") return;
     // The widget's content grows and shrinks (diagnostic counts, Review Mode).
     this.observer = new ResizeObserver(() => this.measure());
@@ -39,9 +45,21 @@ class CornerInset {
     this.measure();
   }
 
-  update() {
+  update(u: ViewUpdate) {
     // The corner is created lazily, possibly after this plugin: catch it on the next update.
     if (!this.corner) this.sync();
+    if (u.geometryChanged) this.place();
+  }
+
+  /** Below the panels at the top, which come and go. */
+  private place() {
+    this.view.requestMeasure({
+      key: this,
+      read: (view) => view.scrollDOM.offsetTop,
+      write: (top) => {
+        if (this.corner) this.corner.style.top = `${top + CORNER_TOP}px`;
+      },
+    });
   }
 
   private sync() {

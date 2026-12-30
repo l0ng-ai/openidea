@@ -19,8 +19,10 @@ import {
 import type { LineHunk } from "@/bindings";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { tx } from "@/platform/i18n";
+import { reviewContext } from "./context";
 import { HunkButtons } from "./hunkButtons";
 import { RemovedLines } from "./removedLines";
+import { queuedElsewhere } from "./store";
 
 export interface ReviewHunk extends LineHunk {
   /** Offsets in the current document; equal for a pure deletion. */
@@ -49,6 +51,8 @@ export interface Controls {
   working: boolean;
   /** A change of this file still waits to learn who made it. */
   pending: boolean;
+  /** Another file of the queue has changes to go to. */
+  elsewhere: boolean;
 }
 
 export const setControls = StateEffect.define<Controls>();
@@ -60,7 +64,7 @@ const EMPTY: ReviewState = {
   hunks: [],
   since: null,
   current: -1,
-  controls: { working: false, pending: false },
+  controls: { working: false, pending: false, elsewhere: false },
   blocks: Decoration.none,
 };
 
@@ -136,7 +140,11 @@ function lineBars({ hunks, current }: ReviewState, doc: Text): RangeSet<GutterMa
 }
 
 export const reviewField = StateField.define<ReviewState>({
-  create: () => EMPTY,
+  // Known from the start: a bar that came a moment after the text would push it down.
+  create: (state) => {
+    const path = state.facet(reviewContext)?.path;
+    return path && queuedElsewhere(path) ? { ...EMPTY, controls: { ...EMPTY.controls, elsewhere: true } } : EMPTY;
+  },
   update(value, tr) {
     let { controls } = value;
     for (const effect of tr.effects) if (effect.is(setControls)) controls = effect.value;
@@ -178,14 +186,24 @@ export const reviewField = StateField.define<ReviewState>({
 
 /**
  * Dispatches a change of the review with the caret's line, the one being worked on, staying
- * where it is on screen: rows above it come and go. Off screen, the view keeps its own place.
+ * where it is on screen: rows above it come and go. With the caret off screen the text the user
+ * reads stays instead, but for a file shown from its top, whose first line no bar may cover.
  */
 export function holdingCaretLine(view: EditorView, dispatch: () => void) {
   const screenTop = () => view.coordsAtPos(view.state.selection.main.head)?.top;
   const pane = view.scrollDOM.getBoundingClientRect();
   const before = screenTop();
   dispatch();
-  if (before === undefined || before < pane.top || before >= pane.bottom) return;
+  if (before === undefined || before < pane.top || before >= pane.bottom) {
+    if (view.scrollDOM.scrollTop > 0)
+      view.requestMeasure({
+        read: () => view.scrollDOM.getBoundingClientRect().top - pane.top,
+        write: (moved) => {
+          if (moved) view.scrollDOM.scrollTop += moved;
+        },
+      });
+    return;
+  }
   view.requestMeasure({
     read: () => ({ after: screenTop(), top: view.scrollDOM.getBoundingClientRect().top }),
     // The panel takes from the pane's top: a line it would cover moves down with the pane instead.
