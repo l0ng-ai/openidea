@@ -26,7 +26,7 @@ import {
   smartTypeCompletion,
 } from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
-import { triggerSignatureHelp } from "./signature";
+import { hasOverloads, SIGNATURE_OVERLOADS, switchOverload, triggerSignatureHelp } from "./signature";
 import { externalDocumentation, quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
@@ -456,6 +456,20 @@ const reformatWith = (id: string, title: string, tool: ExternalFormatter, keywor
   return alsoInDiff(editorAction(id, title, "Code", run, { keywords }), formatInDiff(run), fileOrReadOnly(true));
 };
 
+/** Only while parameter info lists several signatures: its keys do something else otherwise. */
+const overloadAction = (id: string, title: string, dir: 1 | -1) => {
+  const run = (v: EditorView) => switchOverload(v, dir);
+  return alsoInDiff(
+    editorAction(id, title, "Code", run, {
+      when: `${EDITOR_WHEN} && ${SIGNATURE_OVERLOADS}`,
+      keyWhen: SIGNATURE_OVERLOADS,
+      keywords: ["parameter info", "signature"],
+    }),
+    run,
+    hasOverloads,
+  );
+};
+
 export function registerLspActions(): () => void {
   return registerActions([
     alsoInDiff(
@@ -483,6 +497,8 @@ export function registerLspActions(): () => void {
       (v) => triggerSignatureHelp(v, true),
       editableDiffDoc,
     ),
+    overloadAction("code.previousMethodOverload", "Previous Method Overload", -1),
+    overloadAction("code.nextMethodOverload", "Next Method Overload", 1),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
       keywords: ["javadoc", "docs", "hover"],
     }),
