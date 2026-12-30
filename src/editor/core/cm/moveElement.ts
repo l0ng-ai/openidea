@@ -227,6 +227,48 @@ function startsInComment(state: EditorState, from: number): boolean {
   return from > 0 && NOT_LIST.test(syntaxTree(state).resolveInner(from - 1, 1).name);
 }
 
+/** Whether `node` is a Python comprehension, or the arguments that are a generator: `f(a for a, b in c)`. */
+function isComprehension(node: SyntaxNode): boolean {
+  return /Comprehension/.test(node.name) || (node.name === "ArgList" && !!node.getChild("for"));
+}
+
+/**
+ * The comma list without brackets that `node` has at `pos`: the parameters of a Python lambda or a Rust closure,
+ * the targets of a comprehension (`for a, b in c`), the Go names that share a type (`a, b int`).
+ */
+function ownList(node: SyntaxNode, pos: number): { from: number; to: number } | null {
+  let first = node.firstChild;
+  let last = node.lastChild;
+  if (isComprehension(node)) {
+    first = node.getChildren("for").findLast((child) => child.to <= pos)?.nextSibling ?? null;
+    last = node.getChildren("in").find((child) => first && child.from > first.from)?.prevSibling ?? null;
+  } else if (node.name === "ParamList" && node.parent?.name === "ClosureExpression") {
+    // Without the `|` on both sides.
+    first = first?.nextSibling ?? null;
+    last = last?.prevSibling ?? null;
+  } else if (node.name === "Parameter" || node.name === "TypeParam") {
+    last = node.getChildren(",").at(-1)?.nextSibling ?? null;
+    while (last && COMMENT.test(last.name)) last = last.nextSibling;
+  } else if (node.name !== "ParamList" || node.parent?.name !== "LambdaExpression") return null;
+  if (!first || !last || pos < first.from || pos > last.to) return null;
+  const list = { from: first.from, to: last.to };
+  return node.getChildren(",").some((comma) => comma.from > list.from && comma.to <= list.to) ? list : null;
+}
+
+/** The innermost list without brackets around `pos`, or null. */
+function enclosingOwnList(state: EditorState, pos: number): { from: number; to: number } | null {
+  let found: { from: number; to: number } | null = null;
+  for (const side of [-1, 1] as const) {
+    for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, side); node; node = node.parent) {
+      const list = ownList(node, pos);
+      if (!list) continue;
+      if (!found || list.from > found.from) found = list;
+      break;
+    }
+  }
+  return found;
+}
+
 /** The trimmed top-level elements between `from` and `to`. */
 export function listElements(state: EditorState, from: number, to: number): { from: number; to: number }[] {
   const inComment = startsInComment(state, from);
@@ -243,6 +285,10 @@ export function listElements(state: EditorState, from: number, to: number): { fr
   };
   scanTopLevel(state, from, to, (c, pos) => {
     if (c !== ",") return;
+    const parent = syntaxTree(state).resolveInner(pos, 1).parent;
+    const own = parent && parent.from >= from ? ownList(parent, pos) : null;
+    // A comma between the parameters of a lambda belongs to the element that the lambda is in.
+    if (own && (own.from > from || own.to < to)) return;
     push(pos);
     start = pos + 1;
   });
@@ -315,6 +361,7 @@ function listRange(state: EditorState, open: number, close: number, pos: number)
   if (node.name === bracket && node.parent) node = node.parent;
   if (node.from === open && CODE_NODE.test(node.name) && !isObject(state, node))
     return declaredValues(state, node, pos);
+  if (isComprehension(node)) return null;
   const name = state.facet(language)?.name ?? "";
   const head = headOf(state, open);
   const loop = bracket === "(" && /\bfor(?:each)?(?:\s+await)?\s*$/.test(head);
@@ -352,6 +399,9 @@ export function elementSwap(
   let items: { from: number; to: number }[] = [];
   for (let at = pos, depth = 0; items.length < 2; depth++) {
     const list = depth < 16 ? enclosingList(state, at) : null;
+    const own = enclosingOwnList(state, at);
+    if (own && own.from > (list?.[0] ?? -1)) items = listElements(state, own.from, own.to);
+    if (items.length > 1) break;
     if (!list) return null;
     const range = listRange(state, list[0], list[1], at);
     items = range ? listElements(state, ...range) : [];
