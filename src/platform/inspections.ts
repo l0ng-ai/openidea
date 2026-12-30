@@ -447,6 +447,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
 export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
 export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
+/** IDEA's empty branch in alternation inspection (`editor/lsp/semantic/javascript/emptyAlternationBranch.ts`). */
+export const REGEXP_EMPTY_ALTERNATION_BRANCH_PRODUCER = "regexp-empty-alternation-branch";
+export const REGEXP_EMPTY_ALTERNATION_BRANCH_INSPECTION = "builtin:regexp-empty-alternation-branch";
 /** IDEA's consecutive spaces inspection (`editor/lsp/semantic/javascript/repeatedSpace.ts`). */
 export const REGEXP_REPEATED_SPACE_PRODUCER = "regexp-repeated-space";
 export const REGEXP_REPEATED_SPACE_INSPECTION = "builtin:regexp-repeated-space";
@@ -1357,6 +1360,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports a branch that repeats an earlier one in a regular expression literal in JavaScript and TypeScript, such as the second alpha in /alpha|bravo|alpha/. It can never match anything the first one doesn't. Alt+Enter removes it. Branches with a capturing group are left alone, because removing one would renumber the groups after it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_EMPTY_ALTERNATION_BRANCH_INSPECTION,
+    suppressId: "RegExpEmptyAlternationBranch",
+    producer: REGEXP_EMPTY_ALTERNATION_BRANCH_PRODUCER,
+    name: "Empty branch in alternation",
+    group: "RegExp",
+    description:
+      "Reports an empty branch in an alternation in a regular expression literal in JavaScript and TypeScript, such as the one in /(alpha||bravo)/. It matches the empty string, which is usually not what is meant. Alt+Enter removes it. A single empty branch at the start or the end of an alternation is not reported.",
     defaultLevel: "warning",
   },
   {
