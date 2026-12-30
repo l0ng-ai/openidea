@@ -1483,8 +1483,12 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
             await jumpToChangeSources(targets);
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
-            if (!node) return;
             const owner = (e.target as Element).closest("[data-changes-tree]");
+            if (!node) {
+              // Below the rows; the staging area has no change lists.
+              if (!staging) showContextMenu(e, [{ kind: "action", action: "vcs.changelist.new" }], { owner });
+              return;
+            }
             if (node.type === "group" && node.changelist) {
               showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
