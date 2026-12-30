@@ -1824,6 +1824,8 @@ fn maven_launch_refreshes_legacy_defaults_but_keeps_user_overrides() {
     for args in [
         vec!["-s", "own-settings.xml", "-Dmaven.repo.local=own-repo", "test"],
         vec!["--settings=own-settings.xml", "-D", "maven.repo.local=own-repo", "test"],
+        vec!["--settings=own-settings.xml", "--define", "maven.repo.local=own-repo", "test"],
+        vec!["--settings=own-settings.xml", "--define=maven.repo.local=own-repo", "test"],
     ] {
         let mut config = run("maven", "mvn", &args);
         config.detected = false;

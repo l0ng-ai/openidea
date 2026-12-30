@@ -22,7 +22,9 @@ import {
 } from "@codemirror/state";
 import { setSearchQuery } from "@codemirror/search";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { foldedRanges, foldState, syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, foldedRanges, foldState, highlightingFor, syntaxTree } from "@codemirror/language";
+import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
@@ -240,6 +242,36 @@ const NOT_FOUND: Record<GotoKind, string> = {
   implementation: "No implementations found",
   typeDefinition: "Cannot find type declaration",
 };
+
+const KEYWORD_HIGHLIGHTER = tagHighlighter([{ tag: t.keyword, class: "tok-keyword" }]);
+
+/**
+ * IDEA: Go to Declaration on a keyword (`if`, `return`, …) stays quiet when nothing is found.
+ * Reads both the backend tree-sitter highlights and the Lezer syntax tree, so the request is
+ * still sent and only the "cannot find" message is suppressed.
+ */
+function isKeywordAt(view: EditorView, offset: number): boolean {
+  const word = navigationWord(view, offset);
+  if (!word) return false;
+  const keywordClass = highlightingFor(view.state, [t.keyword]) ?? "tok-keyword";
+  const backend = view.state.field(syntaxHighlightField, false);
+  let keyword = false;
+  backend?.between(word.from, word.to, (_from, _to, mark) => {
+    if (mark.spec.class === keywordClass) keyword = true;
+  });
+  if (keyword) return true;
+  const tree = ensureSyntaxTree(view.state, word.to, 50) ?? syntaxTree(view.state);
+  highlightTree(
+    tree,
+    KEYWORD_HIGHLIGHTER,
+    () => {
+      keyword = true;
+    },
+    word.from,
+    word.to,
+  );
+  return keyword;
+}
 
 const TITLES: Record<GotoKind, string> = {
   definition: "Choose Declaration",
@@ -1255,16 +1287,19 @@ async function gotoResolved(
         return;
       }
     }
-    // The server only checks this file's syntax: say why instead of just "not found".
-    const reason = serverDown ? null : outsideProjectReason(doc.path);
-    showHint(
-      view,
-      serverDown
-        ? `${NOT_FOUND[kind]}: no language server is running for this file`
-        : reason
-          ? `${tx(NOT_FOUND[kind])}. ${tx(reason)}`
-          : NOT_FOUND[kind],
-    );
+    // IDEA stays quiet on a keyword with no declaration; other words and operators still report it.
+    if (!isKeywordAt(view, offset)) {
+      // The server only checks this file's syntax: say why instead of just "not found".
+      const reason = serverDown ? null : outsideProjectReason(doc.path);
+      showHint(
+        view,
+        serverDown
+          ? `${NOT_FOUND[kind]}: no language server is running for this file`
+          : reason
+            ? `${tx(NOT_FOUND[kind])}. ${tx(reason)}`
+            : NOT_FOUND[kind],
+      );
+    }
     return;
   }
   // TypeScript answers `{ name }` with the variable and, when the object's type is inferred from it

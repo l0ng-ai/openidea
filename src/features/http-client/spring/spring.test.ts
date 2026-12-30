@@ -134,6 +134,21 @@ class DocsController {
     expect(byMethod(eps, "rename").paths).toEqual(["/api/users/{id}/name"]);
   });
 
+  it("resolves repeated constants in a mapping without following cycles", () => {
+    const [controller] = springControllers(`
+@RestController
+class Users {
+    static final String SEP = "/";
+    static final String ROOT = SEP + "users";
+    static final String CYCLE = Users.CYCLE;
+
+    @GetMapping(ROOT + SEP + "me") String profile() { return ""; }
+    @GetMapping(CYCLE) String cyclic() { return ""; }
+}`);
+    expect(byMethod(controller!.endpoints, "profile").paths).toEqual(["/users/me"]);
+    expect(byMethod(controller!.endpoints, "cyclic").paths).toEqual(["/"]);
+  });
+
   it("reads HTTP methods from shortcuts and RequestMapping#method", () => {
     expect(eps.map((e) => e.httpMethod)).toEqual(["GET", "GET", "POST", "PUT", "DELETE", "PATCH"]);
   });
@@ -402,6 +417,18 @@ describe("server address", () => {
       "# comment\nserver.port=9090\nserver.servlet.context-path = /shop/\nspring.application.name: demo\n",
     );
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
+  });
+
+  it("uses the last value of a repeated property within its document", () => {
+    const file =
+      "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
+    expect(hostFromConfig([parseProperties(file)])).toBe("http://localhost:9090");
+    for (const marker of ["#---", "!---"]) {
+      const config = parseProperties(file + `\n${marker}\nspring.config.activate.on-profile=dev\nserver.port=7000`);
+      expect(hostFromConfig([config])).toBe("http://localhost:9090");
+    }
+    expect(parseProperties("server.port=8000\n# note\n#---\nserver.port=9000").get("server.port")).toBe("9000");
+    expect(parseProperties("server.port=8000\n#---\n\n! note\nserver.port=9000").get("server.port")).toBe("9000");
   });
 
   it("only continues a properties line after an unescaped trailing backslash", () => {

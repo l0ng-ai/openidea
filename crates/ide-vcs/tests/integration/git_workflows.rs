@@ -2853,6 +2853,23 @@ fn patch_diff_reads_the_local_and_patched_versions_without_writing_the_repositor
 }
 
 #[test]
+fn selected_patch_stops_at_the_next_file_after_an_empty_context_line() {
+    let fx = Fixture::new();
+    fx.write("one.txt", "head\n\nold\n");
+    fx.write("two.txt", "old\n");
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1,3 +1,3 @@\n head\n\n-old\n+new\n\
+                 --- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let outcome = repo.apply_selected_patch(patch, &["one.txt".into()]).unwrap();
+    assert_eq!(fx.read("one.txt"), "head\n\nnew\n");
+    assert_eq!(fx.read("two.txt"), "old\n");
+    assert_eq!(outcome.applied, ["one.txt"]);
+    repo.apply_selected_patch(patch, &["two.txt".into()]).unwrap();
+    assert_eq!(fx.read("two.txt"), "new\n");
+}
+
+#[test]
 fn applying_selected_patch_files_keeps_renames_and_binary_data() {
     let fx = Fixture::new();
     let from = "before [1].txt";

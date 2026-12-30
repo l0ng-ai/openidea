@@ -306,10 +306,11 @@ pub(crate) fn sections(patch: &str) -> Vec<(&str, PatchFile)> {
         let mut lines = patch.split_inclusive('\n').peekable();
         while let Some(line) = lines.next() {
             if old > 0 || new > 0 {
-                match line.as_bytes().first() {
-                    Some(b'-') => old = old.saturating_sub(1),
-                    Some(b'+') => new = new.saturating_sub(1),
-                    Some(b' ') => {
+                match line.as_bytes() {
+                    [b'-', ..] => old = old.saturating_sub(1),
+                    [b'+', ..] => new = new.saturating_sub(1),
+                    // Git also accepts an empty context line without the leading space.
+                    [b' ', ..] | b"\n" | b"\r\n" => {
                         old = old.saturating_sub(1);
                         new = new.saturating_sub(1);
                     }

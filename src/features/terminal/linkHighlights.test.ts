@@ -225,6 +225,38 @@ describe("terminal link highlights", () => {
     expect(xtermLinksAt(term, 2, () => {})).toBeUndefined();
   });
 
+  it.each([0, 2])("joins a URL the program broke into rows itself, indented by %d", async (indent) => {
+    const term = createTerm(20, 8);
+    const links = installLinkHighlights(term, () => "#112233");
+    const url = "https://a.dev/login?state=4c51e9f7-4ceae85b61bf&v=2";
+    const width = 20 - 2 * indent;
+    const parts = url.match(new RegExp(`.{1,${width}}`, "g"))!;
+    const pad = " ".repeat(indent);
+    await write(term, ["Sign in:", "", ...parts.map((part) => pad + part), "", "Waiting"].join("\r\n"));
+    const opened: string[] = [];
+    parts.forEach((_, i) => {
+      const [link, ...more] = xtermLinksAt(term, 3 + i, (l) => opened.push(l.text)) ?? [];
+      expect(more).toEqual([]);
+      link!.activate({} as MouseEvent, "");
+    });
+    expect(opened).toEqual(parts.map(() => url));
+    links.update();
+    expect(live()).toEqual(parts.map((part, i) => ({ line: 2 + i, x: indent, width: part.length, fg: "#112233" })));
+  });
+
+  it("keeps a URL apart from the rows around it when it doesn't fill its row", async () => {
+    const term = createTerm(20, 8);
+    await write(term, "https://a.dev/login\r\nwaiting\r\nhttps://b.dev/1234567\r\nhttps://c.dev");
+    const texts = [1, 2, 3, 4, 5].map((y) => xtermLinksAt(term, y, () => {})?.map((l) => l.text));
+    expect(texts).toEqual([
+      ["https://a.dev/login"],
+      undefined,
+      ["https://b.dev/1234567"],
+      ["https://b.dev/1234567"],
+      ["https://c.dev"],
+    ]);
+  });
+
   it("highlights each row of a wrapped URL", async () => {
     const term = createTerm(20, 6);
     const links = installLinkHighlights(term, () => "#112233");

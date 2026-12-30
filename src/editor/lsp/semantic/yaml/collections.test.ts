@@ -89,6 +89,13 @@ describe("YAML Expand collection", () => {
     expect(expand("--- {a: 1^}\n--- 2\n")).toBe("---\na: 1\n--- 2\n");
   });
 
+  it("quotes keys that would start or end a document in column zero", () => {
+    expect(expand("{--- title: ^one, ... summary: two, ---plain: three}\n")).toBe(
+      '"--- title": one\n"... summary": two\n---plain: three\n',
+    );
+    expect(expandAll("^{... section: {--- note: ok}}\n")).toBe('"... section":\n  --- note: ok\n');
+  });
+
   it("reads pairs without braces, bare keys, empty values and trailing commas", () => {
     expect(expand("a: [^b: 1, c,]\n")).toBe("a:\n  - b: 1\n  - c\n");
     expect(expand('a: {^b, c: , "d":1}\n')).toBe('a:\n  b:\n  c:\n  "d": 1\n');
