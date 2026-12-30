@@ -1,4 +1,4 @@
-import type { Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, openFromTree, test } from "./fixtures";
 
 async function popupBox(popup: Locator) {
@@ -7,13 +7,19 @@ async function popupBox(popup: Locator) {
   return (await popup.boundingBox())!;
 }
 
+async function openFromTab(page: Page) {
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await tabs.getByRole("tab", { name: "build.gradle.kts" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy Path/Reference…" }).click();
+}
+
 test("Copy Path/Reference keeps its preview and shortcut visible and can be resized", async ({
   workbench: page,
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  const editor = await openFromTree(page, "build.gradle.kts");
-  await editor.locator(".cm-content").press("Meta+Shift+C");
+  await openFromTree(page, "build.gradle.kts");
+  await openFromTab(page);
 
   const popup = page.getByRole("dialog", { name: "Copy Path/Reference…" });
   const absolute = popup.getByRole("option", { name: /^Absolute Path(?! with)/ });
@@ -67,32 +73,31 @@ test("Copy Path/Reference… in the Project view previews what each row copies",
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("build.gradle.kts");
 });
 
-test("Copy Path/Reference… in the active editor stays at a fixed top-centre position", async ({ workbench: page }) => {
+test("Copy Path/Reference… on the active tab opens at the top centre, wherever the caret is", async ({
+  workbench: page,
+}) => {
   const editor = await openFromTree(page, "build.gradle.kts");
   const popup = page.getByRole("dialog", { name: "Copy Path/Reference…" });
-  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "build.gradle.kts" });
-  const lines = editor.locator(".cm-line");
+  const boxAtLine = async (line: number) => {
+    await editor
+      .locator(".cm-line")
+      .nth(line - 1)
+      .click();
+    await openFromTab(page);
+    await expect(
+      popup.getByRole("option", { name: /^Absolute Path with line number/ }).locator(`[title$=":${line}"]`),
+    ).toBeVisible();
+    const box = await popupBox(popup);
+    await page.keyboard.press("Escape");
+    await expect(popup).toBeHidden();
+    return box;
+  };
 
-  await lines.nth(1).click();
-  await tab.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Copy Path/Reference…" }).click();
-  await expect(
-    popup.getByRole("option", { name: /^Absolute Path with line number/ }).locator('[title$=":2"]'),
-  ).toBeVisible();
-  const fromMenu = await popupBox(popup);
-  await page.keyboard.press("Escape");
-  await expect(popup).toBeHidden();
-
-  await lines.nth(17).click();
-  await editor.locator(".cm-content").press("Meta+Shift+C");
-  await expect(
-    popup.getByRole("option", { name: /^Absolute Path with line number/ }).locator('[title$=":18"]'),
-  ).toBeVisible();
-  const fromShortcut = await popupBox(popup);
-
+  const first = await boxAtLine(2);
+  const second = await boxAtLine(18);
   const { width, height } = page.viewportSize()!;
-  expect(Math.abs(fromShortcut.x - fromMenu.x)).toBeLessThanOrEqual(1);
-  expect(Math.abs(fromShortcut.y - fromMenu.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(fromMenu.x + fromMenu.width / 2 - width / 2)).toBeLessThanOrEqual(1);
-  expect(fromMenu.y).toBeLessThan(height / 3);
+  expect(Math.abs(second.x - first.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(second.y - first.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(first.x + first.width / 2 - width / 2)).toBeLessThanOrEqual(1);
+  expect(first.y).toBeLessThan(height / 3);
 });
