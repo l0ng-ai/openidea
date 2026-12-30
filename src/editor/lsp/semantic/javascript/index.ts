@@ -11,6 +11,7 @@ import { arrowFunctionBracesFixes, arrowFunctionBracesIntentions } from "./arrow
 import { conditionalIntentions } from "./conditional";
 import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
+import { duplicateAlternationBranchFixes, duplicateAlternationBranchIntentions } from "./duplicateAlternationBranch";
 import { elseIfBracesIntentions } from "./elseIfBraces";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
@@ -273,12 +274,14 @@ const javascriptSemantics: LanguageSemantics = {
     ...quotePropertyNamesIntentions(view),
     ...operatorAssignmentIntentions(view),
     ...arrowFunctionBracesIntentions(view),
+    ...duplicateAlternationBranchIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
     ...operatorAssignmentFixes(view, from, to),
     ...arrowFunctionBracesFixes(view, from, to),
     ...stringConcatenationFixes(view, from, to),
+    ...duplicateAlternationBranchFixes(view, from, to),
   ],
 };
 

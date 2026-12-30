@@ -49,6 +49,7 @@ import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctio
 import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
 import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
 import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
+import { duplicateAlternationBranchExtension } from "./semantic/javascript/duplicateAlternationBranch";
 import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
 import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
 import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
@@ -174,6 +175,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
           operatorAssignmentExtension(),
           arrowFunctionBracesExtension(),
           stringConcatenationExtension(),
+          duplicateAlternationBranchExtension(),
         ]
       : []),
     ...(ctx.language === "java"
