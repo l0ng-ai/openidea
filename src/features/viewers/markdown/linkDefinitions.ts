@@ -1,11 +1,12 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import type { Text } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
 import { walkTokens, type Tokens } from "marked";
 import { frontMatter, markdownTokens } from "./render";
 
-/** A `[label]: address` that no link uses, or that repeats an earlier one. */
+/** A `[label]: address` that no link uses, or that repeats an earlier one, or a link's label without a definition. */
 export interface LinkDefinitionProblem {
-  kind: "unused" | "duplicate";
+  kind: "unused" | "duplicate" | "unresolved";
   /** The label, without its brackets. */
   from: number;
   to: number;
@@ -14,10 +15,19 @@ export interface LinkDefinitionProblem {
 /** What the preview compares: spaces around a label count. */
 const normalized = (label: string) => label.replace(/\s+/g, " ").toLowerCase();
 
-/** The labels the preview knows a definition of, and those its links and images refer to. */
-function labelsOf(text: string): { defined: Set<string>; referenced: Set<string> } {
+interface Labels {
+  /** Those the preview knows a definition of. */
+  defined: Set<string>;
+  /** Those its links and images refer to. */
+  linked: Set<string>;
+  /** `linked`, and what stands in brackets in math. */
+  referenced: Set<string>;
+}
+
+function labelsOf(text: string): Labels {
   const defined = new Set<string>();
   const referenced = new Set<string>();
+  const linked = new Set<string>();
   const tokens = Array.from(markdownTokens(text), ({ token }) => token);
   walkTokens(tokens, (token) => {
     if (token.type === "def") defined.add((token as Tokens.Def).tag);
@@ -32,19 +42,56 @@ function labelsOf(text: string): { defined: Set<string>; referenced: Set<string>
     do open = raw.lastIndexOf("[", open - 1);
     while (raw[open - 1] === "\\");
     // GitHub, unlike the preview, ignores spaces around a label.
-    referenced.add(normalized(raw.slice(open + 1, end)).trim());
+    const label = normalized(raw.slice(open + 1, end)).trim();
+    referenced.add(label);
+    linked.add(label);
   });
-  return { defined, referenced };
+  return { defined, linked, referenced };
+}
+
+/** The preview's parser takes seconds on a paragraph, heading or table cell with many thousands of brackets. */
+const MAX_BRACKETS = 1000;
+
+/** The label an image or a `[text][label]` link refers to, without its brackets. A lone `[label]` may be plain text. */
+function explicitLabel(node: SyntaxNode, text: string): { from: number; to: number } | null {
+  const [open, close, inline] = node.getChildren("LinkMark");
+  // `[a][b][c]` and `[a][b](c)` are a link after the text `[a]` when `b` has no definition.
+  if (!open || !close || inline || /[[(]/.test(text.charAt(node.to))) return null;
+  const label = node.getChild("LinkLabel");
+  if (label && label.to - label.from > 2) return { from: label.from + 1, to: label.to - 1 };
+  return node.name === "Image" ? { from: open.to, to: close.from } : null;
 }
 
 export function linkDefinitionProblems(doc: Text): LinkDefinitionProblem[] {
   const text = doc.toString();
   const start = doc.line(Math.min((frontMatter(text)?.lines ?? 0) + 1, doc.lines)).from;
+  const body = text.slice(start);
   const problems: LinkDefinitionProblem[] = [];
   const seen = new Set<string>();
-  let labels: ReturnType<typeof labelsOf> | undefined;
-  markdownLanguage.parser.parse(text.slice(start)).iterate({
+  /** Labels of links and images, by their place in `body`. */
+  const uses: { from: number; to: number; label: string }[] = [];
+  let tooLong = false;
+  let labels: Labels | undefined;
+  markdownLanguage.parser.parse(body).iterate({
     enter: ({ name, node }) => {
+      if (/^(?:Paragraph|TableCell|(?:ATX|Setext)Heading\d)$/.test(name))
+        tooLong ||= body.slice(node.from, node.to).split("[").length > MAX_BRACKETS;
+      if (name === "Link" || name === "Image") {
+        const span = explicitLabel(node, body);
+        // In a quote the label's next line starts with `>`, in a table a pipe has a backslash.
+        const label =
+          span &&
+          normalized(
+            body
+              .slice(span.from, span.to)
+              .replace(/\n[\s>]*/g, " ")
+              .replace(/\\\|/g, "|"),
+          );
+        // `[text][^1]` is text before a footnote.
+        if (span && label && /^(?!\s*(?:\^|$))(?:\\[^]|[^\\[\]])+$/.test(label)) uses.push({ ...span, label });
+        // The description of an image is plain text.
+        return name === "Link";
+      }
       if (name !== "LinkReference") return;
       const [bracketed, address] = [node.getChild("LinkLabel"), node.getChild("URL")];
       if (!bracketed || !address) return false;
@@ -63,6 +110,23 @@ export function linkDefinitionProblems(doc: Text): LinkDefinitionProblem[] {
       seen.add(label);
       return false;
     },
+  });
+  if (!uses.length || tooLong) return problems;
+  labels ??= labelsOf(text);
+  const known = new Set(Array.from(labels.defined, (label) => label.trim()));
+  const missing = uses.filter(({ label }) => !known.has(label.trim())).sort((a, b) => a.from - b.from);
+  if (!missing.length) return problems;
+  // Math and the like is not a link to the preview even with a definition: give each label one of its own.
+  const probe = (i: number) => `unresolved label ${i}`;
+  let probed = missing.map((_, i) => `[${probe(i)}]: #\n`).join("") + "\n";
+  let end = 0;
+  missing.forEach(({ from, to }, i) => {
+    probed += body.slice(end, from) + probe(i);
+    end = to;
+  });
+  const { linked } = labelsOf(probed + body.slice(end));
+  missing.forEach(({ from, to }, i) => {
+    if (linked.has(probe(i))) problems.push({ kind: "unresolved", from: start + from, to: start + to });
   });
   return problems;
 }

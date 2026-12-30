@@ -55,6 +55,11 @@ pub trait KeyPassphrases: Send + Sync {
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool);
 }
 
+/// Recheck a caller's permission after resolving aliases or waiting for credentials.
+pub trait DestinationReview: Send + Sync {
+    fn check_host<'a>(&'a self, host: &'a str) -> Pin<Box<dyn Future<Output = IdeResult<()>> + Send + 'a>>;
+}
+
 /// Time spent waiting for the user's answer, which the connect timeout leaves out.
 #[derive(Default)]
 struct UserWait(Mutex<(Option<Instant>, Duration)>);
@@ -219,10 +224,20 @@ impl Session {
         files: &SshFiles,
         keys: Option<&dyn KeyPassphrases>,
     ) -> Result<Session, ConnectError> {
+        Self::connect_reviewed(target, secret, files, keys, None).await
+    }
+
+    pub(crate) async fn connect_reviewed(
+        target: &SshTarget,
+        secret: Option<&str>,
+        files: &SshFiles,
+        keys: Option<&dyn KeyPassphrases>,
+        review: Option<&dyn DestinationReview>,
+    ) -> Result<Session, ConnectError> {
         let host = format!("{}:{}", target.host, target.port.unwrap_or(22));
         let waited = UserWait::default();
         let start = Instant::now();
-        let work = Self::connect_inner(target, secret, files, keys, &waited);
+        let work = Self::connect_inner(target, secret, files, keys, &waited, review);
         tokio::pin!(work);
         loop {
             let tick = waited.deadline(start).unwrap_or_else(|| Instant::now() + Duration::from_millis(500));
@@ -247,6 +262,7 @@ impl Session {
         files: &SshFiles,
         keys: Option<&dyn KeyPassphrases>,
         waited: &UserWait,
+        review: Option<&dyn DestinationReview>,
     ) -> Result<Session, ConnectError> {
         // Resolving may run `Match exec` commands from the config.
         let hops = {
@@ -255,10 +271,15 @@ impl Session {
                 .await
                 .map_err(|e| io(format!("cannot read the SSH config: {e}")))??
         };
+        // Match exec and config edits can change the final host since the desktop review.
+        let last = hops.last().expect("at least one hop");
         let mut sessions: Vec<Handle<Client>> = Vec::new();
         let mut remote_forwards = Arc::default();
         for (i, hop) in hops.iter().enumerate() {
-            let last = i == hops.len() - 1;
+            if let Some(review) = review {
+                review.check_host(&last.host).await?;
+            }
+            let final_hop = i == hops.len() - 1;
             let (mut handle, forwards) = match sessions.last() {
                 None => connect_first_hop(hop, target.proxy.as_ref(), &files.known_hosts).await?,
                 Some(prev) => {
@@ -270,7 +291,10 @@ impl Session {
                 }
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
-            let mode = if last { target.auth } else { SshAuth::OpenSsh };
+            if let Some(review) = review {
+                review.check_host(&last.host).await?;
+            }
+            let mode = if final_hop { target.auth } else { SshAuth::OpenSsh };
             let mut auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
             if let client::AuthResult::Failure { partial_success: true, remaining_methods } = &auth
                 && remaining_methods.contains(&russh::MethodKind::Password)
@@ -282,6 +306,9 @@ impl Session {
                     ))
                 })?;
                 let (password, _) = waited.answer(question).await.ok_or_else(IdeError::cancelled)?;
+                if let Some(review) = review {
+                    review.check_host(&last.host).await?;
+                }
                 auth = handle.authenticate_password(&hop.user, password).await.map_err(|e| io(e.to_string()))?;
                 if !auth.success() {
                     return Err(denied(format!("SSH server password rejected for {}", hop.label())).into());
@@ -294,7 +321,6 @@ impl Session {
             remote_forwards = forwards;
         }
         let handle = sessions.pop().expect("at least one hop");
-        let last = hops.last().expect("at least one hop");
         Ok(Session {
             handle,
             _jumps: sessions,

@@ -11,6 +11,9 @@ import type {
   DbRoutineInfo,
   DbSchemaObject,
   DbSequenceInfo,
+  DbServerObject,
+  DbServerObjectKind,
+  DbServerObjects,
   DbTableInfo,
   DbTableKind,
   DbTriggerInfo,
@@ -18,7 +21,19 @@ import type {
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
 
-export type Group = "columns" | "partitions" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
+export type Group =
+  | "columns"
+  | "partitions"
+  | "keys"
+  | "foreignKeys"
+  /** *Virtual Objects*: relations saved with the data source, not in the database. */
+  | "virtualForeignKeys"
+  | "indexes"
+  | "checks"
+  | "triggers";
+
+/** Whose objects without a schema: the server's, or those of one of its databases. */
+export type ObjectScope = keyof DbServerObjects;
 
 /** Schema folders; routines can optionally be separated into procedures and functions. */
 export type Folder =
@@ -65,7 +80,7 @@ export const FOLDER_LABELS: Record<Folder, string> = {
   fileFormats: "file formats",
 };
 
-/** The kinds of schema objects, by the folder that lists them: what *Filter* offers, in the tree's order. */
+/** What *Filter* offers: the kinds of schema objects, by the folder that lists them, and the objects without a schema. */
 export const OBJECT_KINDS = [
   "tables",
   "foreignTables",
@@ -79,7 +94,9 @@ export const OBJECT_KINDS = [
   "tasks",
   "pipes",
   "fileFormats",
-] as const satisfies readonly Folder[];
+  "server",
+  "database",
+] as const satisfies readonly (Folder | ObjectScope)[];
 
 export type ObjectKind = (typeof OBJECT_KINDS)[number];
 
@@ -152,10 +169,26 @@ export type DbNode =
   | ({ kind: "group"; key: string; group: Group; empty?: boolean } & TableRef)
   | ({ kind: "column"; key: string; column: DbColumnInfo; foreignKey: boolean } & TableRef)
   | ({ kind: "key"; key: string; columns: string[] } & TableRef)
-  | ({ kind: "foreignKey"; key: string; fk: DbForeignKey } & TableRef)
+  | ({ kind: "foreignKey"; key: string; fk: DbForeignKey; virtual?: boolean } & TableRef)
   | ({ kind: "index"; key: string; index: DbIndexInfo } & TableRef)
   | ({ kind: "check"; key: string; check: DbCheckInfo } & TableRef)
   | ({ kind: "trigger"; key: string; trigger: DbTriggerInfo } & TableRef)
+  /** *Server and Database Objects*: the folders of the objects without a schema that target `id` lists. */
+  | { kind: "serverObjects"; key: string; id: string; scope: ObjectScope }
+  | {
+      kind: "serverFolder";
+      key: string;
+      id: string;
+      objectKind: DbServerObjectKind;
+      /** Absent until they are read, which opening the folder does. */
+      objects?: readonly DbServerObject[];
+      empty: boolean;
+    }
+  | { kind: "serverObject"; key: string; id: string; objectKind: DbServerObjectKind; object: DbServerObject }
+  /** *Query Files*: the consoles and SQL files of data source `id`. */
+  | { kind: "queryFiles"; key: string; id: string; files: readonly string[] }
+  /** `id`: the connection target the file runs on. */
+  | { kind: "queryFile"; key: string; id: string; path: string }
   | { kind: "message"; key: string; text: string; error?: boolean };
 
 export function objectName(n: ObjectNode): string {

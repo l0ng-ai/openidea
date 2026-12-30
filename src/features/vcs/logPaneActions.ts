@@ -25,6 +25,7 @@ import {
   compareChangesWithLocal,
   getFromRevision,
   historyFileChanges,
+  historyUpToHere,
   openChangeSource,
   revertSelectedChanges,
   showChangesDiff,
@@ -32,7 +33,7 @@ import {
   type LogChange,
 } from "./logChanges";
 import { logOptions } from "./logOptions";
-import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
+import { goToRef, openLogTab, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
 import { commitKey } from "./multiRoot";
 import { openRevisionFile } from "./revisionInput";
 import { currentRepoRoot, focusRepo } from "./store";
@@ -399,6 +400,23 @@ function logPaneActions(): Action[] {
       when: VCS,
       hidden: true,
       run: ({ arg }) => void revertSelectedChanges(changesArg(arg), useLogChanges.getState().commits),
+    },
+    {
+      id: "vcs.log.changes.showHistoryUpToHere",
+      title: "History Up to Here",
+      description: "Show the history of the selected file up to the selected commit",
+      category: "Git Log",
+      when: LOG,
+      hidden: true,
+      keymap: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => !!historyUpToHere(changesArg(arg)),
+      run: ({ arg }) => {
+        const file = historyUpToHere(changesArg(arg));
+        if (!file) return;
+        openLogTab("history", file.path, "toolWindow", undefined, undefined, file.revision);
+        toolWindowService().show("git", true);
+      },
     },
     {
       id: "vcs.log.changes.groupByDirectory",

@@ -22,6 +22,7 @@ import {
   type DiffData,
 } from "./diffInput";
 import type { FileTreeNode } from "./fileTree";
+import { logPathRepository } from "./logStore";
 import { baseName } from "./model";
 import { errorMessage, readWorkingText, runOp, saveAll, writeFileText } from "./ops";
 import { currentRepoRoot, useVcs, vcsKindOf } from "./store";
@@ -286,6 +287,19 @@ export const useLogChanges = create<LogChangesState>(() => ({ commits: [], all: 
 export function changesArg(arg: unknown): LogChange[] {
   if (Array.isArray(arg)) return arg as LogChange[];
   return useLogChanges.getState().selected;
+}
+
+/** The file and commit History Up to Here starts at; null when it can't list them. */
+export function historyUpToHere(changes: readonly LogChange[]): { path: string; revision: string } | null {
+  const [change] = changes;
+  const repo = change?.repo ?? currentRepoRoot();
+  if (!change || changes.length > 1 || !repo || vcsKindOf(repo) !== "git") return null;
+  const path = repositoryPath(repo, change.path);
+  // A submodule's own log doesn't have this repository's commits.
+  const owner = logPathRepository(path, useVcs.getState().roots);
+  // The combined changes of several commits don't tell which one deleted a file.
+  if (change.statsTo === EMPTY_TREE || (owner && owner !== repo)) return null;
+  return { path, revision: change.statsTo };
 }
 
 /**

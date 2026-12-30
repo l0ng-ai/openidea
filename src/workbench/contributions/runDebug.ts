@@ -425,6 +425,8 @@ export interface DebugRunSession {
   rerun: (() => void) | null;
   stop: () => void;
   resume: () => void;
+  /** Selects the session in the Debug tool window and focuses it. */
+  show: () => void;
 }
 
 /** Configured debugger roots retained by the debugger, including finished output. */

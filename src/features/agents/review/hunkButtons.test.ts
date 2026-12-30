@@ -166,22 +166,18 @@ describe("the buttons under a hunk", () => {
     expect(named("Keep")).toHaveLength(1);
   });
 
-  it("disable Undo while an agent works, and say why", async () => {
-    await open();
-    useAgents.setState({ tasks: new Map([["t", { isolation: "local", status: "running" } as AgentTask]]) });
-    expect(named("Undo").map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
-    // Keep writes nothing: the agent at work is no reason to hold it.
-    expect(named("Keep").map((b) => b.getAttribute("aria-disabled"))).toEqual([null, null]);
-    named("Keep")[0]!.click();
-    await vi.advanceTimersByTimeAsync(10);
-    expect(backend.agentReviewKeep).toHaveBeenCalled();
-    expect(buttons()[0]!.dataset.tooltip).toContain("stop it to undo");
-    buttons()[0]!.click();
-    await vi.advanceTimersByTimeAsync(10);
-    expect(view.state.doc.toString()).toBe(AGENT);
-    useAgents.setState({ tasks: new Map() });
-    expect(buttons()[0]!.getAttribute("aria-disabled")).toBeNull();
-  });
+  it.each([{ status: "running" }, { status: "ready", background: [{ id: "build" }] }])(
+    "allow Undo and Keep with a $status local agent",
+    async (task) => {
+      await open();
+      useAgents.setState({ tasks: new Map([["t", { isolation: "local", ...task } as AgentTask]]) });
+      expect(buttons().every((button) => !button.hasAttribute("aria-disabled"))).toBe(true);
+      expect(named("Undo")[0]!.dataset.tooltip).toBe("Undo Agent Change");
+      named("Undo")[0]!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(view.state.doc.toString()).toBe("one\ntwo\nthree\nagent four\nfive\n");
+    },
+  );
 
   it("hide while a change waits for its author", async () => {
     await open();

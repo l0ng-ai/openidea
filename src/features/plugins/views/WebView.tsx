@@ -923,14 +923,21 @@ export function WebView({
   }, [fileDropEnabled, shown, overlay, page, post]);
 
   // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
-  // the page loaded, so typing reaches the page (and the field it focuses) without a click.
+  // the page loaded, so typing reaches the page (and the field it focuses) without a click. It
+  // takes it again once the page is loaded: WebView2 can drop a focus given before the navigation
+  // finished, leaving the keyboard on the workbench body until the user clicks.
   const framed = page !== null && "url" in page;
+  const focusDialogFrame = useCallback(
+    (f: HTMLIFrameElement | null) => {
+      if (!pluginDialog || pluginDialog.takesFocus === false || !f) return;
+      const body = f.closest<HTMLElement>("[data-dialog-body]");
+      if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
+    },
+    [pluginDialog],
+  );
   useEffect(() => {
-    const f = frame.current;
-    if (!pluginDialog || pluginDialog.takesFocus === false || !framed || !f) return;
-    const body = f.closest<HTMLElement>("[data-dialog-body]");
-    if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
-  }, [pluginDialog, framed]);
+    if (framed) focusDialogFrame(frame.current);
+  }, [focusDialogFrame, framed]);
 
   // An overlay floats over the workbench: no spinner or error card in its place.
   if (overlay && (!page || "error" in page)) return null;
@@ -981,6 +988,7 @@ export function WebView({
         const value = geometry();
         if (value) post({ viewGeometry: value });
         setLoadedPage(page);
+        focusDialogFrame(frame.current);
       }}
     />
   );
