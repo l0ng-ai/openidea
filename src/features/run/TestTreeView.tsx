@@ -608,6 +608,7 @@ export function TestTreeView({
               run: () => setExporting(true),
             },
             { kind: "action", action: "run.importTestResults" },
+            { kind: "action", action: "run.testHistory" },
             { kind: "separator" },
             ...(rerunAutomatically?.delayed
               ? [
