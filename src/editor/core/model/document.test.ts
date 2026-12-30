@@ -30,6 +30,7 @@ import {
   useDocMeta,
 } from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
+import { utf8Length } from "../sync/DocSync";
 import { formatOptionsOf } from "@/editor/lsp/format";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
 
@@ -2175,6 +2176,54 @@ describe("dynamic large-file transitions", () => {
       expect(model.ctx().large).toBeUndefined();
       expect(model.getMeta().banner).toBeNull();
       expect(model.language).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("toggles large at the exact UTF-8 byte limit for multi-byte text", async () => {
+    const path = "/p/multibyte.txt";
+    const limit = 1024 * 1024;
+    const base = "é".repeat(500_000); // 1,000,000 UTF-8 bytes: inside the byte-scan band (limit / 3, limit]
+    const { manager, frame } = setup({ [path]: base }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(utf8Length(base));
+      expect(model.sync.utf8Bytes).toBeLessThanOrEqual(limit);
+      expect(model.ctx().large).toBeUndefined();
+
+      const room = limit - utf8Length(base);
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "é".repeat(room / 2) },
+        userEvent: "input.type",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit);
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "é" },
+        userEvent: "input.paste",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit + 2);
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+
+      view.dispatch({
+        changes: { from: view.state.doc.length - 1, to: view.state.doc.length },
+        userEvent: "delete",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit);
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
     } finally {
       slot.dispose();
       manager.releaseProjectDocuments();

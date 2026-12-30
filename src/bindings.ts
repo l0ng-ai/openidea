@@ -11104,6 +11104,8 @@ export type DbStatementOutcome = {
 };
 
 export type DbTableDetails = {
+	/**  Whether it is a [`DbTableKind::ForeignTable`], for a caller that has no table list. */
+	foreignTable?: boolean,
 	/**  The table's comment; `None` when it has none, or the engine keeps no comments. */
 	comment?: string | null,
 	columns: DbColumnInfo[],
@@ -11168,7 +11170,7 @@ export type DbTableInfo = {
 	parent?: string | null,
 };
 
-export type DbTableKind = "table" | "view" | "materializedView";
+export type DbTableKind = "table" | "foreignTable" | "view" | "materializedView";
 
 export type DbTablePage = {
 	result: DbQueryResult,

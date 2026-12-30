@@ -57,13 +57,24 @@ const targetsField = StateField.define<PlacedTarget[]>({
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setTargets)) return e.value;
     if (!tr.docChanged || !value.length) return value;
+    const seen = new Set<number>();
     const out: PlacedTarget[] = [];
+    let same = true;
     for (const t of value) {
       const line = tr.state.doc.lineAt(mapLineStart(tr, t.pos));
-      if (out.some((o) => o.pos === line.from)) continue;
-      out.push({ ...t, pos: line.from, line: line.number - 1 });
+      if (seen.has(line.from)) {
+        same = false;
+        continue;
+      }
+      seen.add(line.from);
+      if (line.from === t.pos && line.number - 1 === t.line) {
+        out.push(t);
+      } else {
+        same = false;
+        out.push({ ...t, pos: line.from, line: line.number - 1 });
+      }
     }
-    return out;
+    return same ? value : out;
   },
 });
 

@@ -188,19 +188,6 @@ function stringExceedsByteLimit(text: string, limit: number): boolean {
   return countUtf8BytesUntil(text, 0, limit) < 0;
 }
 
-/** Avoids materializing a large CodeMirror `Text` tree into a JS string. */
-function exceedsByteLimit(doc: Text, limit: number): boolean {
-  if (doc.length > limit) return true;
-  if (doc.length * 3 <= limit) return false;
-  let bytes = 0;
-  const iter = doc.iter();
-  while (!iter.next().done) {
-    bytes = countUtf8BytesUntil(iter.value, bytes, limit);
-    if (bytes < 0) return true;
-  }
-  return false;
-}
-
 /** Ranges touched since the last save (in current-document coordinates). */
 export class ModifiedRanges {
   ranges: Array<[number, number]> = [];
@@ -520,7 +507,7 @@ export class DocModel {
     const prevOverLimit = this.overInsightLimit;
     this.sync.resume(info);
     const limit = this.maxCodeInsightBytes();
-    const rebasedOverLimit = exceedsByteLimit(this.sync.localText, limit);
+    const rebasedOverLimit = this.sync.utf8Bytes > limit;
     if (info.large && !stringExceedsByteLimit(info.text, limit) && this.sync.localText.length === info.text.length) {
       this.overInsightLimit = rebasedOverLimit;
       this.openedLarge = true;
@@ -926,7 +913,7 @@ export class DocModel {
       this.overHeavyLimit = overHeavy;
       this.setHeavy();
     }
-    const overLimit = exceedsByteLimit(doc, this.maxCodeInsightBytes());
+    const overLimit = this.sync.utf8Bytes > this.maxCodeInsightBytes();
     this.overInsightLimit = overLimit;
     if (!this.large && overLimit && (!this.openedOverLimit || !prevOverLimit)) {
       this.setLarge(true);

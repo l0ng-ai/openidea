@@ -494,6 +494,7 @@ const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 ///
 /// Built by [`Peer::prepare_notify`] so a caller can serialise outside a lock
 /// and enqueue later with [`Peer::send_prepared`].
+#[derive(Clone)]
 pub struct PreparedNotify {
     body: Vec<u8>,
 }

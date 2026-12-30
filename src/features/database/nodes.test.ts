@@ -9,8 +9,9 @@ describe("schema folders", () => {
     expect(routineFolder("function", true)).toBe("functions");
   });
 
-  it("keeps tables, views and materialized views apart", () => {
+  it("keeps tables, foreign tables, views and materialized views apart", () => {
     expect(tableFolder("table")).toBe("tables");
+    expect(tableFolder("foreignTable")).toBe("foreignTables");
     expect(tableFolder("view")).toBe("views");
     expect(tableFolder("materializedView")).toBe("materializedViews");
   });

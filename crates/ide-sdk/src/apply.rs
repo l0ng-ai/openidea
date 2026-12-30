@@ -1639,6 +1639,26 @@ pub fn configure_java_analyzer_exclusions(cfg: &mut LanguageServerConfig, folder
     settings[KEY] = Value::Array(all);
 }
 
+/// Has java-analyzer wrap lines at `columns`, the Hard wrap at set for Java, where neither the server's
+/// own options nor the file's `.editorconfig` name a width. Unset, it wraps nothing, so the general
+/// Hard wrap at isn't passed.
+pub fn configure_java_analyzer_hard_wrap(cfg: &mut LanguageServerConfig, columns: Option<u32>) {
+    if cfg.name != "java-analyzer" || cfg.settings.as_ref().is_some_and(|s| !s.is_object()) {
+        return;
+    }
+    let Some(columns) = columns else { return };
+    let options = cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok());
+    // It trims the names and reads them in any case, as in `.editorconfig`.
+    let names_width = |own: &Value| {
+        let format = own.get("format").and_then(Value::as_object);
+        format.is_some_and(|format| format.keys().any(|key| key.trim().eq_ignore_ascii_case("max_line_length")))
+    };
+    if cfg.settings.as_ref().is_some_and(names_width) || options.as_ref().is_some_and(names_width) {
+        return;
+    }
+    merge(cfg.settings.get_or_insert_with(|| json!({})), json!({ "format": { "max_line_length": columns } }));
+}
+
 /// Folders below `root` with a Maven or Gradle build file. java-analyzer gives a library only to
 /// the module a request names (a parent's submodules don't inherit it), so each one is named.
 fn build_module_dirs(root: &Path) -> Vec<PathBuf> {

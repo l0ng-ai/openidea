@@ -220,16 +220,48 @@ describe("changes left out of a commit (#1539)", () => {
       expect(inclusion()).toEqual([undefined, false, false]);
     });
 
-    it("keeps the message, author and blocks for a retry when another repository's commit fails", async () => {
-      useVcs.setState({ repo: "/p/nested", roots: ["/p", "/p/nested"], status: [file, other] });
-      useCommit.setState({ author: "A <a@example.com>" });
-      commit.mockImplementation((root: string) =>
-        root === "/p" ? Promise.resolve({ status: "ok", data: "commit1" }) : Promise.reject(new Error("hook")),
-      );
-      expect(await commitChanges()).toBeUndefined();
-      expect(commit).toHaveBeenCalledTimes(2);
-      expect(useCommit.getState()).toMatchObject({ message: "Commit 5 of 20", author: "A <a@example.com>" });
-      expect(inclusion()).toEqual(["hunks", true, false]);
+    describe("with a commit that stopped at a later repository (#14968)", () => {
+      const hookFails = (root: string) =>
+        root === "/p" ? Promise.resolve({ status: "ok", data: "commit1" }) : Promise.reject(new Error("hook"));
+      const committedRoots = () => commit.mock.calls.map(([root]) => root as string);
+
+      beforeEach(() => {
+        useVcs.setState({ repo: "/p/nested", roots: ["/p", "/p/nested"], status: [file, other] });
+        useCommit.setState({ author: "A <a@example.com>" });
+        commit.mockImplementation(hookFails);
+      });
+
+      it.each([false, true])("retries only the remaining repository, with Amend %s", async (amend) => {
+        useCommit.setState({ amend });
+        expect(await commitChanges()).toBeUndefined();
+        expect(committedRoots()).toEqual(["/p", "/p/nested"]);
+        expect(useCommit.getState()).toMatchObject({ message: "Commit 5 of 20", author: "A <a@example.com>", amend });
+        expect(inclusion()).toEqual(["none", false, false]);
+
+        // The block left out is edited meanwhile, and the hook refuses once more.
+        useVcs.setState({ status: [{ ...file }, other] });
+        expect(await commitChanges()).toBeUndefined();
+        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: "commit2" }));
+        expect(await commitChanges()).toHaveLength(1);
+        expect(committedRoots()).toEqual(["/p", "/p/nested", "/p/nested", "/p/nested"]);
+        expect(commit.mock.calls.at(-1)?.[2]).toMatchObject({ amend, stage: [other.path], partial: [] });
+        expect(inclusion()).toEqual(["none", false, false]);
+      });
+
+      it("commits a block that is checked again for the retry", async () => {
+        await commitChanges();
+        useCommit.setState((s) => ({ checks: new Map(s.checks).set(file.path, "all") }));
+        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: "commit2" }));
+        expect(await commitChanges()).toHaveLength(2);
+        expect(committedRoots()).toEqual(["/p", "/p/nested", "/p", "/p/nested"]);
+      });
+
+      it("keeps the selection when nothing was committed", async () => {
+        commit.mockImplementation(() => Promise.reject(new Error("hook")));
+        await commitChanges();
+        expect(committedRoots()).toEqual(["/p"]);
+        expect(inclusion()).toEqual(["hunks", true, false]);
+      });
     });
   });
 });

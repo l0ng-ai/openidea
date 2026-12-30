@@ -14,7 +14,7 @@ import { useRun } from "./store";
 import { MAX_SCAN, detectRunTargets, zigTargets } from "./targets";
 import { phpunitParser, rubyParser, zigParser, jsParser, type TestOutputParser } from "./testing";
 import { TestResults } from "./testing/results";
-import { clearTestStates, recordTestStates } from "./testing/states";
+import { clearTestStates, recordTestStates, testState } from "./testing/states";
 
 const { isTauri, runCargoTargets, cancelRequest } = vi.hoisted(() => ({
   isTauri: vi.fn(() => false),
@@ -39,6 +39,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("./inheritedMain", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./inheritedMain")>();
   return { ...actual, unresolvedCandidates: vi.fn(() => []) };
+});
+
+vi.mock("./testing/states", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./testing/states")>();
+  return { ...actual, testState: vi.fn(actual.testState) };
 });
 
 const ROOT = "/work/app";
@@ -366,6 +371,38 @@ describe("runGutter", () => {
       await expect.poll(label).toBe("Run test 'test_adds'");
     } finally {
       view.destroy();
+    }
+  });
+
+  it("keeps the gutter markers cached across edits that leave every target on its line", async () => {
+    const path = `${ROOT}/test_math.py`;
+    const doc = "def test_adds():\n    assert 1 + 1 == 2\n\ndef test_subs():\n    assert 2 - 1 == 1\n";
+    const view = new EditorView({
+      doc,
+      parent: document.body,
+      extensions: [iconAreaExtension, runGutter({ doc: 1, path, language: "python", uiMode: null, readOnly: false })],
+    });
+    const icons = () =>
+      [...view.dom.querySelectorAll('[role="button"][aria-label^="Run"] svg')].map((i) => i.getAttribute("data-icon"));
+    try {
+      await expect.poll(icons).toEqual(["gutter-run", "gutter-run"]);
+      const results = new TestResults();
+      results.apply([
+        { type: "result", path: ["test_math.py", "test_adds"], status: "passed" },
+        { type: "result", path: ["test_math.py", "test_subs"], status: "failed" },
+      ]);
+      recordTestStates(results);
+      await expect.poll(icons).toEqual(["gutter-run-passed", "gutter-run-failed"]);
+      vi.mocked(testState).mockClear();
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "    pass" } });
+      expect(vi.mocked(testState)).not.toHaveBeenCalled();
+      expect(icons()).toEqual(["gutter-run-passed", "gutter-run-failed"]);
+      view.dispatch({ changes: { from: 0, insert: "\n" } });
+      expect(vi.mocked(testState)).toHaveBeenCalled();
+      await expect.poll(icons).toEqual(["gutter-run-passed", "gutter-run-failed"]);
+    } finally {
+      view.destroy();
+      clearTestStates();
     }
   });
 
