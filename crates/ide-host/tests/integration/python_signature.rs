@@ -1063,3 +1063,24 @@ fn subclasses_with_another_or_an_unclear_constructor_are_left_alone() {
         assert_eq!(run(class), want, "{class}");
     }
 }
+
+#[test]
+#[ignore = "needs rope"]
+fn imports_from_a_file_with_a_syntax_error_do_not_stop_the_change() {
+    let legacy = "print 'x'\n";
+    let user = "from legacy import Mixin\nfrom m import E\n\n\nclass F(Mixin, E):\n    pass\n\n\nF(1, 2)\nE(1, 2)\n";
+    let m = "class E:\n    def __init__(self, a, b):\n        pass\n";
+    let warnings = check(
+        &[("legacy.py", legacy), ("m.py", m), ("u.py", user)],
+        change("m.py", "def __init__", "__init__", "__init__", vec![("self", "", 0), ("b", "", 2), ("a", "", 1)]),
+        &[("m.py", &m.replace("a, b", "b, a")), ("u.py", &user.replace("\nE(1, 2)", "\nE(2, 1)"))],
+    );
+    assert!(warnings.iter().any(|w| w.contains("constructor of 'F'")), "{warnings:?}");
+    let m = "from legacy import X\n\n\ndef f(a, b=X):\n    pass\n";
+    let warnings = check(
+        &[("legacy.py", legacy), ("m.py", m), ("u.py", "from legacy import X\nfrom m import f\n\nf(1)\n")],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "", 1)]),
+        &[("m.py", &m.replace("b=X", "b"))],
+    );
+    assert!(warnings.iter().any(|w| w.starts_with("u.py:4:")), "{warnings:?}");
+}

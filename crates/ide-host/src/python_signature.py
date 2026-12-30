@@ -21,7 +21,7 @@ import tokenize
 
 from rope.base import evaluate, libutils, pynames, pyobjects
 from rope.base.change import ChangeContents
-from rope.base.exceptions import AttributeNotFoundError, RopeError
+from rope.base.exceptions import RopeError
 from rope.base.project import Project
 from rope.base.resources import File
 from rope.refactor import occurrences
@@ -580,7 +580,7 @@ def imported(pyname):
             break
         try:
             pyname = pyname.imported_module.get_object()[pyname.imported_name]
-        except AttributeNotFoundError:  # not a module rope can read
+        except RopeError:  # not a module rope can read
             break
     return pyname
 
@@ -612,8 +612,11 @@ def base_classes(pyclass):
     for node in pyclass.get_ast().bases:
         while isinstance(node, ast.Subscript):  # `Base[int]`
             node = node.value
-        found = evaluate.eval_node(pyclass.parent.get_scope(), node)
-        found = found and found.get_object()
+        try:
+            found = evaluate.eval_node(pyclass.parent.get_scope(), node)
+            found = found and found.get_object()
+        except RopeError:  # imported from a file with a syntax error
+            found = None
         out.append((ast.unparse(node).split(".")[-1], found if isinstance(found, pyobjects.PyClass) else None))
     return out
 
@@ -1057,14 +1060,18 @@ def change(req):
                     if message not in warnings:
                         warnings.append(message)
 
+            shapes = {}  # path -> {line of a def: its parameters}
+
             def other_override(pyname):
                 """Whether a call reaches an override that keeps its own parameter list."""
                 func = pyname and pyname.get_object()
                 if not isinstance(func, pyobjects.PyFunction) or func is cs.pyname.get_object():
                     return False
                 file = func.get_module().get_resource()
-                defs, _ = defs_by_name_offset(Src(file.read()))
-                return any(v[0].node.lineno == func.get_ast().lineno and shape(v[0]) != same_shape for v in defs.values())
+                if file.real_path not in shapes:
+                    found, _ = defs_by_name_offset(Src(file.read()))
+                    shapes[file.real_path] = {v[0].node.lineno: shape(v[0]) for v in found.values()}
+                return shapes[file.real_path].get(func.get_ast().lineno, same_shape) != same_shape
 
             for file, line in site_values:
                 used_as_value(file, line)
@@ -1161,7 +1168,10 @@ def change(req):
                     if name not in bound_names(tree) and name not in module.builtin_names:
                         if not any(isinstance(n, ast.ImportFrom) and n.names[0].name == "*" for n in tree.body):
                             return False
-                    return same_name(module.lookup(name), def_module.lookup(name))
+                    try:
+                        return same_name(module.lookup(name), def_module.lookup(name))
+                    except RopeError:
+                        return False
 
                 def rewrite(node, is_ctor, receiver_is_class):
                     where = f"{rel(req, resource.real_path)}:{node.lineno}"
