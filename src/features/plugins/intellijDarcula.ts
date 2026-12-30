@@ -74,6 +74,7 @@ export const DARCULA_TOKENS: Readonly<Record<string, string>> = {
   "--syn-number": "#6897bb",
   "--syn-punct": "#a9b7c6",
   "--syn-string": "#6a8759",
+  "--syn-yaml-value": "#a9b7c6",
   "--syn-escape": "#cc7832",
   "--diff-conflict": "#45302b",
   "--diff-conflict-stripe": "#8f5247",
