@@ -45,14 +45,12 @@ pub struct TauriSink {
     pub window: Option<String>,
 }
 
-/// Events buffered for one batch flush: per window in arrival order, plus the ones that go
-/// to every window. Shared by every sink of the process: sinks come and go (remote
-/// development builds one per event), and their events must land in one queue so they keep
-/// their order and batch together.
+/// The queued events in arrival order, across every kind of destination: the events a window
+/// hears reach it in the order they were emitted, whether they were addressed to it alone or
+/// to every window.
 #[derive(Default)]
 struct PendingBatch {
-    jsons: HashMap<String, Vec<Arc<str>>>,
-    broadcast: Vec<Arc<str>>,
+    events: Vec<(Destinations, Arc<str>)>,
     /// Serialised bytes queued, to flush a large batch without waiting for the window.
     bytes: usize,
     /// Whether a flush task is scheduled.
@@ -61,8 +59,15 @@ struct PendingBatch {
 
 impl PendingBatch {
     fn len(&self) -> usize {
-        self.broadcast.len() + self.jsons.values().map(Vec::len).sum::<usize>()
+        self.events.len()
     }
+}
+
+/// The destinations of one queued event: the project's window plus its document followers
+/// (`owner` hears last, its failure is the one logged), or every window.
+enum Destinations {
+    EveryWindow,
+    Windows { owner: String, peers: Vec<String> },
 }
 
 /// The process's queued events ([`PendingBatch`]).
@@ -71,34 +76,32 @@ static PENDING: LazyLock<Mutex<PendingBatch>> = LazyLock::new(|| Mutex::new(Pend
 /// batch before its older one.
 static SEND_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-/// How long an event waits for company before one WebView message carries the batch: every
-/// message costs the renderer a compiled script (Tauri delivers each payload as an eval'd
-/// script on WebKit), and hundreds of small events — a sync's task updates, an agent's
-/// stream, a burst of notifications — inflate the renderer's heap, which WebKit never
-/// shrinks again for an idle page (#14379). About one frame; UI showing progress repaints
-/// on the frame after its last event either way.
+/// How long a burst event waits for company before one WebView message carries the batch:
+/// every message costs the renderer a compiled script (Tauri delivers each payload as an
+/// eval'd script on WebKit), and hundreds of small events — a sync's task updates, a
+/// diagnostics storm — inflate the renderer's heap, which WebKit never shrinks again for
+/// an idle page (#14379). About one frame; UI showing progress repaints on the frame
+/// after its last event either way.
 const BATCH_WINDOW: Duration = Duration::from_millis(32);
 /// Buffered events past which a batch flushes without waiting for [`BATCH_WINDOW`].
 const MAX_BATCH_EVENTS: usize = 256;
 /// Buffered payload bytes past which a batch flushes without waiting for [`BATCH_WINDOW`].
 const MAX_BATCH_BYTES: usize = 1024 * 1024;
-/// Placeholder window of the broadcast queue in a drained batch.
-const BROADCAST_WINDOW: &str = "*";
 
-/// Where an event goes: named windows, or every window (`app.emit`).
+/// The events that arrive in bursts and carry nothing a command's caller waits to read:
+/// progress bars and diagnostics repaint on the frame after the last of a burst either way,
+/// so the whole burst rides one message. Everything else keeps the old behaviour — sent at
+/// once, after the queue drains, so it cannot lag behind the commands around it, and cannot
+/// jump ahead of the queued bursts either (#14740 review).
+fn batches(event: &IdeEvent) -> bool {
+    matches!(event, IdeEvent::Task { .. } | IdeEvent::Diagnostics { .. })
+}
+
+/// Where an event goes: the windows that hear it. A window event goes to its project's
+/// window and its document followers; a broadcast goes to every window.
 enum Recipients {
     Windows { owner: String, peers: Vec<String> },
     Broadcast,
-}
-
-/// What `emit` does with the batch after queuing an event.
-enum PendingState {
-    /// A flush task was armed for [`BATCH_WINDOW`] from now.
-    Schedule,
-    /// The batch hit a cap and flushes right away.
-    FlushNow,
-    /// A flush is already pending; the event waits for it.
-    Wait,
 }
 
 /// The windows `event` goes to: the sink's window plus its document peers, or every
@@ -133,25 +136,44 @@ fn recipients(app: &AppHandle, window: Option<&str>, event: &IdeEvent) -> Recipi
     }
 }
 
+/// The windows a queued event is delivered to. Broadcasts expand here, at delivery, so
+/// they reach the windows that exist now; sorted, so the flush order doesn't depend on
+/// `webview_windows`' iteration order.
+fn window_labels(app: &AppHandle, destinations: &Destinations) -> Vec<String> {
+    match destinations {
+        Destinations::EveryWindow => {
+            let mut labels: Vec<String> = app.webview_windows().into_keys().collect();
+            labels.sort();
+            labels
+        }
+        Destinations::Windows { owner, peers } => {
+            let mut labels = peers.clone();
+            labels.push(owner.clone());
+            labels
+        }
+    }
+}
+
 /// Sends the pending batch: one payload per window, its events joined into a JSON array
-/// in arrival order (a lone event stays a bare object); the broadcast queue goes to
-/// every window through one `emit_str`.
+/// in arrival order (a lone event stays a bare object). Every payload goes to its window
+/// directly, so a broadcast that was queued between two of a window's events reaches it
+/// between them.
 fn flush_batch(app: &AppHandle) {
     let _send = SEND_LOCK.lock();
-    let payloads = {
+    let entries = {
         let mut batch = PENDING.lock();
         batch.scheduled = false;
         batch.bytes = 0;
-        let PendingBatch { jsons, broadcast, .. } = &mut *batch;
-        drain_batch(jsons, broadcast)
+        batch
+            .events
+            .drain(..)
+            .flat_map(|(destinations, json)| {
+                window_labels(app, &destinations).into_iter().map(move |window| (window, Arc::clone(&json)))
+            })
+            .collect::<Vec<_>>()
     };
-    for (window, payload) in payloads {
-        let result = if window == BROADCAST_WINDOW {
-            app.emit_str(IDE_EVENT, payload)
-        } else {
-            app.emit_str_to(&window, IDE_EVENT, payload)
-        };
-        if let Err(e) = result {
+    for (window, payload) in payloads_per_window(entries) {
+        if let Err(e) = app.emit_str_to(&window, IDE_EVENT, payload) {
             tracing::warn!("failed to emit ide events: {e}");
         }
     }
@@ -164,16 +186,24 @@ pub fn flush_pending_events(app: &AppHandle) {
     }
 }
 
-/// Joins each window's queued event payloads into one JSON array (a lone event stays a bare
-/// object) and drains the queues; the broadcast queue comes back as [`BROADCAST_WINDOW`].
-fn drain_batch(jsons: &mut HashMap<String, Vec<Arc<str>>>, broadcast: &mut Vec<Arc<str>>) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> =
-        jsons.drain().map(|(window, queue)| (window, joined_payload(&queue))).collect();
-    if !broadcast.is_empty() {
-        out.push((BROADCAST_WINDOW.to_owned(), joined_payload(broadcast)));
-        broadcast.clear();
+/// One flush's events grouped per hearing window, in arrival order: each window's events
+/// joined into one payload, windows in the order their first event arrived.
+fn payloads_per_window(entries: Vec<(String, Arc<str>)>) -> Vec<(String, String)> {
+    let mut order: Vec<String> = Vec::new();
+    let mut queues: HashMap<String, Vec<Arc<str>>> = HashMap::new();
+    for (window, json) in entries {
+        if !queues.contains_key(&window) {
+            order.push(window.clone());
+        }
+        queues.entry(window).or_default().push(json);
     }
-    out
+    order
+        .into_iter()
+        .map(|window| {
+            let queue = &queues[&window];
+            (window.clone(), joined_payload(queue))
+        })
+        .collect()
 }
 
 /// One window's queued events as the payload to send: one event as-is, several as an array.
@@ -191,6 +221,26 @@ fn joined_payload(queue: &[Arc<str>]) -> String {
             }
             joined.push(']');
             joined
+        }
+    }
+}
+
+/// Sends one event straight to its windows — the old fan-out, on an already serialised
+/// payload (peers' failures ignored: a window may be closing; the owner's is logged).
+fn send_now(app: &AppHandle, recipients: Recipients, json: &str) {
+    match recipients {
+        Recipients::Broadcast => {
+            if let Err(e) = app.emit_str(IDE_EVENT, json.to_string()) {
+                tracing::warn!("failed to emit ide event: {e}");
+            }
+        }
+        Recipients::Windows { owner, peers } => {
+            for peer in peers {
+                let _ = app.emit_str_to(&peer, IDE_EVENT, json.to_string());
+            }
+            if let Err(e) = app.emit_str_to(&owner, IDE_EVENT, json.to_string()) {
+                tracing::warn!("failed to emit ide event: {e}");
+            }
         }
     }
 }
@@ -262,20 +312,24 @@ impl EventSink for TauriSink {
             }
         };
         crate::ipc_trace::note_event(&json);
+        if !batches(&event) {
+            // Sent at once, after the queue drains: a state event must not lag behind the
+            // commands around it, and must not jump ahead of the queued bursts either.
+            if !PENDING.lock().events.is_empty() {
+                flush_batch(&self.app);
+            }
+            send_now(&self.app, recipients(&self.app, self.window.as_deref(), &event), &json);
+            return;
+        }
         let json_len = json.len();
-        let route = recipients(&self.app, self.window.as_deref(), &event);
+        let destinations = match recipients(&self.app, self.window.as_deref(), &event) {
+            Recipients::Broadcast => Destinations::EveryWindow,
+            Recipients::Windows { owner, peers } => Destinations::Windows { owner, peers },
+        };
         let mut pending_state = PendingState::Wait;
         {
             let mut batch = PENDING.lock();
-            match route {
-                Recipients::Windows { owner, peers } => {
-                    batch.jsons.entry(owner).or_default().push(json.clone());
-                    for peer in peers {
-                        batch.jsons.entry(peer).or_default().push(json.clone());
-                    }
-                }
-                Recipients::Broadcast => batch.broadcast.push(json),
-            }
+            batch.events.push((destinations, json));
             batch.bytes += json_len;
             if batch.len() >= MAX_BATCH_EVENTS || batch.bytes >= MAX_BATCH_BYTES {
                 batch.scheduled = false;
@@ -300,10 +354,20 @@ impl EventSink for TauriSink {
     }
 }
 
+/// What `emit` does with the batch after queuing an event.
+enum PendingState {
+    /// A flush task was armed for [`BATCH_WINDOW`] from now.
+    Schedule,
+    /// The batch hit a cap and flushes right away.
+    FlushNow,
+    /// A flush is already pending; the event waits for it.
+    Wait,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ide_core::{Diagnostic, IpcPath, Pos, Range, Severity};
+    use ide_core::{Diagnostic, IpcPath, Pos, Range, Severity, TaskId};
 
     #[test]
     fn a_breakpoint_asks_for_attention_in_its_own_project_window() {
@@ -329,6 +393,17 @@ mod tests {
         }
     }
 
+    fn task(message: &str, done: bool) -> IdeEvent {
+        IdeEvent::Task {
+            id: TaskId(1),
+            title: "Indexing".into(),
+            message: Some(message.into()),
+            fraction: Some(if done { 1.0 } else { 0.5 }),
+            done,
+            cancellable: !done,
+        }
+    }
+
     #[test]
     fn the_settings_window_hears_of_the_android_sdk_and_trust_only() {
         let root = || IpcPath::from("/p");
@@ -340,37 +415,49 @@ mod tests {
     }
 
     #[test]
-    fn a_batched_drain_joins_a_windows_events_into_one_array_payload() {
-        let mut jsons = HashMap::from([(
-            "main".to_owned(),
-            vec![Arc::<str>::from(r#"{"a":1}"#), Arc::<str>::from(r#"{"b":2}"#), Arc::<str>::from(r#"{"c":3}"#)],
-        )]);
-        let mut broadcast = vec![Arc::<str>::from(r#"{"d":4}"#)];
-        let payloads = drain_batch(&mut jsons, &mut broadcast);
+    fn only_the_burst_events_queue() {
+        assert!(batches(&task("indexing", false)));
+        assert!(batches(&diagnostics("/p/a.rs", "rust-analyzer", "unused")));
+        // State a command's caller can read, prompts and project settings stay immediate.
+        assert!(!batches(&IdeEvent::AndroidSdkChanged { root: IpcPath::from("/p") }));
+        assert!(!batches(&IdeEvent::VcsChanged { root: IpcPath::from("/p") }));
+        assert!(!batches(&IdeEvent::ProjectTrustChanged { root: IpcPath::from("/p"), trusted: true }));
+    }
+
+    #[test]
+    fn a_mixed_batch_reaches_each_window_in_arrival_order() {
+        // A broadcast queued between two of a window's events reaches that window between
+        // them: every window's stream is the events it hears, in emission order. The
+        // broadcasts are expanded to concrete windows before this point.
+        let entries = vec![
+            ("main".to_owned(), Arc::<str>::from(r#"{"a":1}"#)),
+            ("main".to_owned(), Arc::<str>::from(r#"{"b":2}"#)),
+            ("main".to_owned(), Arc::<str>::from(r#"{"c":3}"#)),
+            ("p2".to_owned(), Arc::<str>::from(r#"{"d":4}"#)),
+            ("p2".to_owned(), Arc::<str>::from(r#"{"e":5}"#)),
+        ];
         assert_eq!(
-            payloads,
+            payloads_per_window(entries),
             vec![
                 ("main".to_owned(), r#"[{"a":1},{"b":2},{"c":3}]"#.to_owned()),
-                ("*".to_owned(), r#"{"d":4}"#.to_owned()),
+                ("p2".to_owned(), r#"[{"d":4},{"e":5}]"#.to_owned()),
             ]
         );
-        assert!(jsons.is_empty() && broadcast.is_empty());
     }
 
     #[test]
-    fn a_lone_event_drains_as_a_bare_payload() {
-        let mut jsons = HashMap::from([("project-1".to_owned(), vec![Arc::<str>::from(r#"{"a":1}"#)])]);
-        let payloads = drain_batch(&mut jsons, &mut Vec::new());
-        assert_eq!(payloads, vec![("project-1".to_owned(), r#"{"a":1}"#.to_owned())]);
+    fn a_lone_event_payload_stays_bare() {
+        let entries = vec![("project-1".to_owned(), Arc::<str>::from(r#"{"a":1}"#))];
+        assert_eq!(payloads_per_window(entries), vec![("project-1".to_owned(), r#"{"a":1}"#.to_owned())]);
     }
 
     #[test]
-    fn a_drained_batch_keeps_the_arrival_order_of_a_windows_events() {
+    fn a_windows_events_keep_their_arrival_order_in_the_payload() {
         let queued: Vec<Arc<str>> = (0..10).map(|i| Arc::<str>::from(format!(r#"{{"i":{i}}}"#).as_str())).collect();
-        let mut jsons = HashMap::from([("main".to_owned(), queued.clone())]);
-        let payloads = drain_batch(&mut jsons, &mut Vec::new());
-        let (_, payload) = payloads.into_iter().next().unwrap();
+        let entries: Vec<(String, Arc<str>)> =
+            queued.iter().map(|json| ("main".to_owned(), Arc::clone(json))).collect();
+        let payloads = payloads_per_window(entries);
         let expected = format!("[{}]", queued.iter().map(|json| &**json).collect::<Vec<_>>().join(","));
-        assert_eq!(payload, expected);
+        assert_eq!(payloads, vec![("main".to_owned(), expected)]);
     }
 }
