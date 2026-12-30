@@ -266,6 +266,13 @@ export function schemaObjectOf(
   return null;
 }
 
+/** Whether Go to DDL can open something for `n`. It cannot for tables of an attached DuckDB database (`catalog`). */
+export function hasDdl(n: DbNode): boolean {
+  if (schemaObjectOf(n)) return true;
+  const table = tableOf(n);
+  return !!table && table.catalog === undefined;
+}
+
 /** The schema object a node stands for (Rename, Drop, Copy Reference). */
 export function objectOf(n: DbNode): DbObjectRef | null {
   switch (n.kind) {

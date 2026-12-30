@@ -23,6 +23,7 @@ import {
   useDatabase,
 } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
+import type { DbNode } from "./nodes";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
 import {
@@ -1055,6 +1056,48 @@ describe("view options", () => {
     });
   });
 
+  it("enables the toolbar's DDL button for each row Go to DDL can open", () => {
+    const table = { id: "pg", schema: "public", table: "orders" };
+    const rows: DbNode[] = [
+      { kind: "source", key: "pg", source: { id: "pg", name: "PostgreSQL", driver: "postgres" } },
+      { kind: "schema", key: "pg/public", id: "pg", schema: "public" },
+      {
+        kind: "routine",
+        key: "pg/public/routines/calculate",
+        id: "pg",
+        schema: "public",
+        routine: { name: "calculate", kind: "function", arguments: "", returns: "integer" },
+      },
+      {
+        kind: "index",
+        key: "pg/public/tables/orders/indexes/orders_pkey",
+        ...table,
+        index: { name: "orders_pkey", unique: true, columns: ["id"] },
+      } as DbNode,
+      {
+        kind: "table",
+        key: "pg/archive/public/tables/orders",
+        id: "pg",
+        catalog: "archive",
+        schema: "public",
+        table: { name: "orders", kind: "table" },
+      },
+    ];
+    render(<DatabaseView />);
+    const button = screen.getByRole("button", { name: "Go to DDL" });
+    const enabled = rows.map((node) => {
+      act(() => useDatabase.setState({ selectedNode: node, selectedNodes: [node] }));
+      return [node.kind, !button.hasAttribute("disabled")];
+    });
+    expect(enabled).toEqual([
+      ["source", false],
+      ["schema", false],
+      ["routine", true],
+      ["index", true],
+      ["table", false],
+    ]);
+  });
+
   it("opens the options from the toolbar and toggles the picked one", async () => {
     render(<DatabaseView />);
     fireEvent.click(screen.getByRole("button", { name: "View Options" }));
@@ -1207,6 +1250,32 @@ describe("view options", () => {
     await act(async () => fireEvent.click(screen.getByText("Show All")));
     expect(rows()).toContain("    customers");
     expect(eye).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("lists the kinds the data sources can have, and the hidden ones", () => {
+    useDatabase.setState({
+      sources: [
+        { id: "pg", name: "PostgreSQL", driver: "postgres" },
+        { id: "lite", name: "SQLite", driver: "sqlite" },
+      ],
+      hiddenKinds: ["packages"],
+    });
+    render(<DatabaseView />);
+    fireEvent.click(screen.getByRole("button", { name: "View Options" }));
+    const options = screen.getAllByRole("menuitemcheckbox").length;
+    fireEvent.click(screen.getByText("Filter"));
+    const kinds = screen.getAllByRole("menuitemcheckbox").slice(options);
+    expect(kinds.map((item) => item.textContent)).toEqual([
+      "Tables",
+      "Foreign Tables",
+      "Views",
+      "Materialized Views",
+      "Routines",
+      "Packages",
+      "Sequences",
+      "Server Objects",
+      "Database Objects",
+    ]);
   });
 
   it("ignores stored kinds it does not know", async () => {

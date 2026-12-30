@@ -67,12 +67,12 @@ const ESCAPES: Record<string, string> = {
 };
 
 /**
- * A string value as its text (the View popup): a quoted literal (`"a\nb"`, Python's `'a'`)
+ * A string value as its text (the View popup): a quoted literal (`"a\nb"`, Python's `'a'`, a backtick one of js-debug)
  * loses its quotes and has its escapes resolved, so line breaks show as lines. Anything
  * else, or a literal the adapter cut short, is returned as it came.
  */
 export function stringText(value: string): string {
-  const m = /^(["'])([\s\S]*)\1$/.exec(value);
+  const m = /^(["'`])([\s\S]*)\1$/.exec(value);
   if (!m) return value;
   return m[2]!.replace(/\\(u\{[0-9a-fA-F]+\}|U[0-9a-fA-F]{8}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (all, e: string) => {
     if (/^[Uux]/.test(e)) {

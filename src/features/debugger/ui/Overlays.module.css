@@ -150,6 +150,10 @@
   background: transparent;
   border: 1.5px solid var(--danger);
 }
+.bpDot[data-look="waiting"] {
+  background: transparent;
+  border: 1.5px dashed var(--danger);
+}
 .bpDot[data-look="unverified"] {
   background: var(--fg-gutter);
 }

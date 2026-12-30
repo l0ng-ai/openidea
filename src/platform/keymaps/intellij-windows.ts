@@ -624,6 +624,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.newTable": [],
   "db.newColumn": [],
   "db.copyReference": ["Ctrl+Alt+Shift+C"],
+  // Ctrl+D duplicates a data source and compares what else is selected: the later binding is tried first.
+  "db.compareSchemas": ["Ctrl+D"],
   "db.duplicateSource": ["Ctrl+D"],
   "db.ddlToClipboard": ["Ctrl+Alt+Shift+G"],
   "db.ddlToConsole": ["Ctrl+Alt+Shift+B"],

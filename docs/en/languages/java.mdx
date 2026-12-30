@@ -121,7 +121,7 @@ In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the b
 
 ## Rearrange Code
 
-**Rearrange Code** (Find Action, or the Code menu) orders each Java class's constructors, static methods, instance methods, then nested types, keeping the original order within each group. Fields and initializer blocks stay where they are and form boundaries, so members only move within the runs between them. A declaration moves with its annotations, Javadoc and directly attached comments. Standalone comments also stay in place and form boundaries. Running the action again makes no further changes. **Reformat File** offers **Rearrange entries** for a whole-file run, and the **Actions on Save › Rearrange code** setting applies it when enabled.
+**Rearrange Code** (Find Action, or the Code menu) orders each Java class's constructors, static methods, instance methods, then nested types, keeping the original order within each group. Fields and initializer blocks stay where they are and form boundaries, so members only move within the runs between them. A declaration moves with its annotations, Javadoc and directly attached comments. Standalone comments also stay in place and form boundaries. A class with `// region` markers or comments that turn a tool off and on among its members (`// @formatter:off`, `// CHECKSTYLE:OFF`) is left as it is. Running the action again makes no further changes. **Reformat File** offers **Rearrange entries** for a whole-file run, and the **Actions on Save › Rearrange code** setting applies it when enabled.
 
 ## Markdown documentation comments
 

@@ -1,7 +1,7 @@
 /**
  * Inspections of `.editorconfig`: values the IDE does not read, properties a later line of the
- * same section overrides, `root` inside a section, sections with the same file pattern, and patterns
- * with stray spaces. Lines are read as `ide-workspace::editorconfig` reads them.
+ * same section or a section for the same files overrides, properties that repeat the value of an earlier
+ * section, `root` inside a section, sections with the same file pattern, and patterns with stray spaces. Lines are read as `ide-workspace::editorconfig` reads them.
  */
 import type { ChangeSpec, Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
@@ -19,12 +19,15 @@ import {
   EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
   EDITORCONFIG_INVALID_VALUE_PRODUCER,
   EDITORCONFIG_MISPLACED_ROOT_PRODUCER,
+  EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+  EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
   EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
   inspectionProfile,
   producerInspectionId,
 } from "@/platform/inspections";
 import { basename } from "@/platform/project";
 import { FLAG, PROPERTIES } from "./completion";
+import { covers, disjoint, parsePattern } from "./patterns";
 
 const DELAY_MS = 300;
 const PRODUCERS = [
@@ -33,6 +36,8 @@ const PRODUCERS = [
   EDITORCONFIG_MISPLACED_ROOT_PRODUCER,
   EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
   EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+  EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+  EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
 ];
 
 interface Property {
@@ -253,6 +258,59 @@ function spacesInPatterns(doc: Text, all: Block[]): Problem[] {
   });
 }
 
+/**
+ * Properties that change nothing because of another section: a later one for the same files (or more)
+ * sets them again, or an earlier one gives those files the same value already.
+ */
+function propertiesOfOtherSections(all: Block[]): Problem[] {
+  // The IDE reads what follows a header it can't read as part of the section above it.
+  if (all.some((b) => b.line && b.pattern === null)) return [];
+  const sections = all.slice(1).map((b) => ({
+    pattern: parsePattern(b.pattern!),
+    properties: b.properties,
+    // Of a property set twice the last one applies.
+    values: new Map(b.properties.map((p) => [p.key, p])),
+  }));
+  return sections.flatMap(({ pattern, properties, values }, i) =>
+    [...values.values()].flatMap((p): Problem[] => {
+      // Without a value it is still being typed.
+      if (p.key === "root" || !p.value) return [];
+      const problem = { from: p.from, to: p.nameTo, line: p.line, fix: "remove" as const };
+      const winner = sections
+        .slice(i + 1)
+        .find((s) => s.values.get(p.key)?.value && covers(s.pattern, pattern))
+        ?.values.get(p.key);
+      if (winner)
+        return [
+          {
+            ...problem,
+            producer: EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+            message: tx`'${p.name}' has no effect: the section with line ${winner.line} sets it again for the same files`,
+          },
+        ];
+      // Without its last line a property set twice would get the value of the first one.
+      if (properties.some((other) => other.key === p.key && other !== p)) return [];
+      for (const earlier of sections.slice(0, i).reverse()) {
+        const other = earlier.values.get(p.key);
+        if (!other || disjoint(earlier.pattern, pattern)) continue;
+        // Some of the files can have another value before this one.
+        if (other.value !== p.value) return [];
+        if (!covers(earlier.pattern, pattern)) continue;
+        // For two sections with the same files the earlier property is the one reported.
+        if (covers(pattern, earlier.pattern)) return [];
+        return [
+          {
+            ...problem,
+            producer: EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
+            message: tx`'${p.name}' already has this value for these files from line ${other.line}`,
+          },
+        ];
+      }
+      return [];
+    }),
+  );
+}
+
 function valid(key: string, value: string, inSection: boolean): boolean {
   const word = value.toLowerCase();
   if (!inSection) return FLAG.includes(word);
@@ -317,7 +375,12 @@ export function editorConfigProblems(doc: Text): Problem[] {
       });
     }
   });
-  return [...problems, ...spacesInPatterns(doc, all), ...duplicateSections(doc, all)];
+  return [
+    ...problems,
+    ...propertiesOfOtherSections(all),
+    ...spacesInPatterns(doc, all),
+    ...duplicateSections(doc, all),
+  ];
 }
 
 /** How many editors show each file: its diagnostics go away with the last one. */
