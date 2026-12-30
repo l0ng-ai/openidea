@@ -601,3 +601,21 @@ async fn external_changes_in_a_deployment_folder_inside_the_project_are_left_out
     assert!(uploaded.is_file());
     assert!(service.on_external(&settings, &root, &[uploaded]).await.is_none());
 }
+
+#[tokio::test]
+async fn deployment_ignore_protects_remote_only_directories_and_their_parents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    let cached = target.join("app/src/cache/data");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "keep").unwrap();
+    std::fs::create_dir_all(root.join(".openidea")).unwrap();
+    std::fs::write(root.join(".openidea/deployignore"), "cache/\n").unwrap();
+    let settings = settings(&target);
+    let service = service(tmp.path());
+    let paths = [root.join("src/cache"), root.join("src")];
+    let report = service.delete_remote(&settings, &root, Some("local"), &paths).await.unwrap();
+    assert_eq!(report.skipped, 2);
+    assert_eq!(std::fs::read_to_string(cached).unwrap(), "keep");
+}
