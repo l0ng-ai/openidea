@@ -932,6 +932,9 @@ function flush(sessionId: string) {
   bump(sessionId);
 }
 
+/** Prints a line of the IDE's own in the run's console. */
+export const printNote = (sessionId: string, text: string) => enqueue(sessionId, { kind: "system", text });
+
 function enqueue(sessionId: string, chunk: OutputChunk) {
   const rt = runtimes.get(sessionId);
   if (!rt) return;
