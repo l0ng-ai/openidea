@@ -1,3 +1,4 @@
+use ide_core::remote_settings::{DeploymentProject, DeploymentScope, DeploymentServer, DeploymentSettings};
 use ide_core::settings::{ProjectStructureSettings, Settings};
 use ide_core::{IdeError, IdeResult, project_dir};
 use parking_lot::{Mutex, RwLock};
@@ -464,6 +465,78 @@ fn user_layer(file: &Path, text: Option<&str>, warnings: &mut Vec<SettingsWarnin
     (merged, settings)
 }
 
+/// Resolve the default against the list it was chosen from. Before per-server scope, even a
+/// default group inherited from the user file could only reach servers in the project list.
+fn merge_deployment(d: &mut DeploymentSettings, global: &DeploymentSettings, own: impl Fn(&str) -> bool) {
+    fn label(s: &DeploymentServer) -> &str {
+        let name = s.name.trim();
+        if name.is_empty() { s.id.trim() } else { name }
+    }
+
+    let own_servers = own("servers");
+    let count = if own_servers { d.servers.len() } else { 0 };
+    if own_servers {
+        for g in &global.servers {
+            // The old editor could copy global rows into the project, including their ids.
+            if !d.servers[..count]
+                .iter()
+                .any(|s| (!s.id.trim().is_empty() && s.id.trim() == g.id.trim()) || label(s) == label(g))
+            {
+                d.servers.push(g.clone());
+            }
+        }
+    }
+    let (local, visible) = d.servers.split_at(count);
+    let in_project = |id: &String| local.iter().any(|s| s.id == *id);
+    let in_global = |id: &String| visible.iter().any(|s| s.id == *id);
+    if !own("defaultServer") {
+        d.default_scope = None;
+    }
+    let id = &d.default_server;
+    let saved_groups = own("groups").then(|| d.groups.clone());
+    if own_servers || d.default_scope == Some(DeploymentScope::Project) {
+        for group in &mut d.groups {
+            group.servers.retain(in_project);
+        }
+    }
+    if !own("groups") {
+        // Only an old inherited default can refer to a group in the other file.
+        d.groups.retain(|g| {
+            own_servers && d.default_scope.is_none() && g.id == *id && (!g.servers.is_empty() || in_project(id))
+        });
+    }
+    d.project = Some(DeploymentProject {
+        server_count: count as u32,
+        groups: saved_groups.unwrap_or_else(|| d.groups.clone()),
+        default_server: own("defaultServer").then(|| id.clone()),
+    });
+
+    let project_group = d.groups.iter().any(|g| g.id == *id);
+    let global_group = global.groups.iter().any(|g| g.id == *id);
+    // An explicit choice belongs to one file. An older default can reach only the old list.
+    let valid = match d.default_scope {
+        Some(DeploymentScope::Global) => !project_group && !in_project(id) && (in_global(id) || global_group),
+        Some(DeploymentScope::Project) => in_project(id) || project_group,
+        None => {
+            project_group
+                || if own_servers { in_project(id) } else { in_global(id) || (!own("groups") && global_group) }
+        }
+    };
+    for g in &global.groups {
+        if !in_project(&g.id)
+            && !(own("groups") && in_global(&g.id) && d.default_scope.is_none())
+            && !d.groups.iter().any(|p| p.id == g.id)
+        {
+            let mut group = g.clone();
+            group.servers.retain(in_global);
+            d.groups.push(group);
+        }
+    }
+    if !valid {
+        d.default_server.clear();
+    }
+}
+
 /// The effective settings of the project whose settings file is `project_file` (none: the user's
 /// alone), merged onto `user`.
 fn project_settings(
@@ -474,7 +547,27 @@ fn project_settings(
 ) -> Settings {
     let below = &user.0;
     let layer = project_file.zip(text).and_then(|(file, text)| Some((file, parse_layer_text(file, text)?)));
-    let merged = layer.and_then(|(file, layer)| load_layer(file, SettingsScope::Project, below, layer, warnings));
+    let merged = layer.and_then(|(file, layer)| {
+        let keys = layer
+            .get("deployment")
+            .and_then(Json::as_object)
+            .map(|m| ["servers", "groups", "defaultServer"].map(|k| m.contains_key(k).then_some(k)));
+        let (json, mut settings) = load_layer(file, SettingsScope::Project, below, layer, warnings)?;
+        if let Some(keys) = keys {
+            let own = |key: &str| {
+                keys.contains(&Some(key))
+                    && !warnings
+                        .iter()
+                        .filter(|w| w.scope == SettingsScope::Project)
+                        .flat_map(|w| &w.invalid)
+                        .any(|i| i.path == ["deployment", key])
+            };
+            let empty = DeploymentSettings::default();
+            let global = user.1.as_ref().map_or(&empty, |s| &s.deployment);
+            merge_deployment(&mut settings.deployment, global, own);
+        }
+        Some((json, settings))
+    });
     let mut settings = match (merged, user) {
         (Some((_, settings)), _) => settings,
         (None, std::borrow::Cow::Owned((_, Some(settings)))) => settings,
@@ -482,6 +575,9 @@ fn project_settings(
         (None, std::borrow::Cow::Owned((below, None))) => serde_json::from_value(below).unwrap_or_default(),
         (None, std::borrow::Cow::Borrowed((below, None))) => serde::Deserialize::deserialize(below).unwrap_or_default(),
     };
+    if project_file.is_some() {
+        settings.deployment.project.get_or_insert_default();
+    }
     if let Some(root) = project_file.and_then(Path::parent).and_then(Path::parent)
         && let Ok(Some(workspace)) = crate::workspace::Workspace::load(root)
         && workspace.is_container(root)
@@ -689,6 +785,10 @@ fn set_in_document(doc: &mut DocumentMut, segments: &[&str], value: Option<toml_
     }
 }
 
+/// Each write reads the file, changes one key and writes it back: two at once would drop
+/// one of them. Every store of the process shares the global file, so the lock is global.
+static WRITES: Mutex<()> = Mutex::new(());
+
 impl SettingsStore {
     pub fn load(config_dir: &Path, project_root: Option<&Path>) -> Self {
         let store = Self {
@@ -805,6 +905,15 @@ impl SettingsStore {
         parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))
     }
 
+    /// Refresh both layers before Apply, even when only the (unwatched) user file changed.
+    /// A missing file is fine, an unreadable one must not look like an empty server list.
+    pub fn reload_checked(&self) -> IdeResult<(Settings, Settings)> {
+        let _writing = WRITES.lock();
+        self.global_layer()?;
+        self.project_layer()?;
+        Ok((self.effective(), self.reload()))
+    }
+
     /// Whether the project's own file sets the dotted `key`, also to the value it would have anyway.
     pub fn project_has(&self, key: &str) -> IdeResult<bool> {
         let layer = self.project_layer()?;
@@ -852,9 +961,6 @@ impl SettingsStore {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
         reject_sensitive_otlp_header_write(segments, &value)?;
-        // Each write reads the file, changes one key and writes it back: two at once would drop
-        // one of them. Every store of the process shares the global file, so the lock is global.
-        static WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
         let _writing = WRITES.lock();
         let defaults = defaults_json();
         let mut cursor = &defaults;
@@ -980,6 +1086,8 @@ impl SettingsStore {
     /// valid TOML, or is ignored as a whole, keeps the previous settings in effect and is the error.
     pub fn reload_project_file(&self) -> Result<Option<(Settings, Settings)>, String> {
         let Some(file) = self.project_file.as_deref() else { return Ok(None) };
+        // Between writing the file and taking it over, this store's own write looks like another's.
+        let _writing = WRITES.lock();
         let text = read_layer_text(file);
         if *self.project_text.read() == text {
             return Ok(None);
@@ -1906,6 +2014,72 @@ mod tests {
         assert!(store.set_contribution("bazel", ProjectStructureSettings::default()));
         assert_eq!(store.effective().project_structure.source_roots, Vec::<String>::new());
         assert_eq!(store.effective().editor.tab_size, 5);
+    }
+
+    #[test]
+    fn deployment_servers_merge_without_copying_or_retargeting() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let global = config.path().join("settings.toml");
+        let local = project.path().join(".openidea/settings.toml");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        let user = r#"[deployment]
+defaultServer = "prod"
+autoUpload = "always"
+servers = [{ id = "prod", name = "Production" }, { id = "preview", name = "Preview" }]
+"#;
+        let shared = r#"[deployment]
+servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
+"#;
+        std::fs::write(&global, user).unwrap();
+        std::fs::write(&local, shared).unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let ids = |settings: Settings| settings.deployment.servers.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let effective = store.effective();
+        assert_eq!(effective.deployment.project.as_ref().unwrap().server_count, 1);
+        assert!(effective.deployment.default_server.is_empty());
+        assert_eq!(store.reload_checked().unwrap().1.deployment, effective.deployment);
+        assert_eq!(ids(effective), ["dev", "prod"]);
+        assert_eq!(ids(store.layer(SettingsScope::Project)), ["dev"]);
+        assert_eq!(ids(store.layer(SettingsScope::Global)), ["prod", "preview"]);
+        assert_eq!(ids(SettingsStore::load(config.path(), None).effective()), ["prod", "preview"]);
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), shared);
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), user);
+
+        let renamed = json!([{ "id": "dev", "name": "QA", "sshConfig": "ci" }]);
+        let saved = store.set(SettingsScope::Project, "deployment.servers", renamed).unwrap();
+        assert_eq!(ids(saved), ["dev", "prod", "preview"]);
+        assert_eq!(ids(store.layer(SettingsScope::Project)), ["dev"]);
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), user);
+        std::fs::write(&global, user.replace("defaultServer = \"prod\"", "defaultServer = \"\"")).unwrap();
+        std::fs::write(&local, "[deployment]\nautoUpload = \"sometimes\"").unwrap();
+        let (_, refreshed) = store.reload_checked().unwrap();
+        assert!(refreshed.deployment.default_server.is_empty());
+        assert_eq!(store.effective(), refreshed);
+        std::fs::write(&local, "[deployment").unwrap();
+        assert!(store.reload_checked().unwrap_err().to_string().contains("settings.toml"));
+        assert_eq!(store.effective(), refreshed);
+    }
+
+    #[test]
+    fn deployment_group_keeps_its_previous_upload_targets() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let global = json!({
+            "servers": [{"id": "a", "name": "One"}, {"id": "b", "name": "Two"}],
+            "groups": [{"id": "both", "servers": ["a", "b"]}],
+            "defaultServer": "both"
+        });
+        store.set(SettingsScope::Global, "deployment", global).unwrap();
+        let servers = json!([{"id": "a", "name": "Copied and renamed"}]);
+        let merged = store.set(SettingsScope::Project, "deployment.servers", servers).unwrap().deployment;
+        assert_eq!(merged.servers.len(), 2);
+        assert_eq!(merged.groups[0].servers, ["a"]);
+        assert_eq!(merged.default_server, "both");
+        let inherited = store.set(SettingsScope::Project, "deployment.servers", Json::Null).unwrap().deployment;
+        assert_eq!(inherited.groups[0].servers, ["a", "b"]);
+        assert_eq!(inherited.project.unwrap().server_count, 0);
     }
 
     #[test]
