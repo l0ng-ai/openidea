@@ -166,13 +166,14 @@ function setup() {
 it("removes the redundant Automations header button and opens Agent Settings from the gear", () => {
   const settings = vi.fn();
   const unregister = registerActions([{ id: "file.settings", title: "Settings…", run: settings }]);
+  vi.spyOn(actions, "executeActionFrom");
   try {
     const { container } = render(<AgentsHeaderActions />);
     expect(container.querySelectorAll("button")).toHaveLength(2);
     const gear = screen.getByRole("button", { name: "Agent Settings" });
     expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
     fireEvent.click(gear);
-    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+    expect(actions.executeActionFrom).toHaveBeenCalledWith("toolbar", "file.settings", REGISTRY_PAGE);
   } finally {
     unregister();
   }
