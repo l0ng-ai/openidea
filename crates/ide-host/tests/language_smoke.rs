@@ -236,9 +236,24 @@ impl Smoke {
             ..common::host_config(&app)
         }));
         if language == "web_ls" {
-            std::fs::create_dir_all(root.join(".openidea")).unwrap();
-            let settings = root.join(".openidea/settings.toml");
-            std::fs::write(settings, "[languageServers.web-ls]\ncommand = 'web-ls'\n").unwrap();
+            // Select the second choice even on hosts that have every primary server.
+            for name in [
+                "vtsls",
+                "vscode-html-language-server",
+                "vscode-css-language-server",
+                "vue-language-server",
+                "svelte-language-server",
+                "astro-ls",
+                "angular-language-server",
+            ] {
+                host.global_settings
+                    .set(
+                        ide_workspace::settings::SettingsScope::Global,
+                        &format!("languageServers.{name}.enabled"),
+                        false.into(),
+                    )
+                    .unwrap();
+            }
         }
         if language == "java" {
             // The Java checks assert jdtls diagnostics, actions and restart events.

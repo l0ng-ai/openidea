@@ -1898,43 +1898,41 @@ fn persisting_a_maven_goal_keeps_explicit_options_equal_to_the_defaults() {
 }
 
 #[test]
-fn web_ls_is_opt_in_and_leaves_linters_and_fallbacks_available() {
+fn web_ls_follows_the_primary_and_respects_existing_settings() {
     use crate::apply::{language_servers, with_custom_servers};
     let mut langs = ide_language::LanguageRegistry::load(None).unwrap().all();
     let mut settings = Settings::default();
-    let ts = langs.iter().find(|l| l.id.as_str() == "typescript").unwrap();
-    assert_eq!(language_servers("typescript", &ts.language_servers, &settings), ts.language_servers);
-
-    settings.language_servers.entry("web-ls".into()).or_default().command = "web-ls".into();
-    with_custom_servers(&mut langs, &settings);
-    let mut count = 0;
     for lang in &langs {
         let id = lang.id.as_str();
+        let primary = match id {
+            "typescript" | "typescriptreact" | "javascript" | "javascriptreact" => "vtsls",
+            "html" => "vscode-html-language-server",
+            "css" | "scss" | "less" => "vscode-css-language-server",
+            "vue" => "vue-language-server",
+            "svelte" => "svelte-language-server",
+            "astro" => "astro-ls",
+            _ => continue,
+        };
         let servers = language_servers(id, &lang.language_servers, &settings);
-        let Some(web) = servers.iter().find(|s| s.name == "web-ls") else { continue };
-        count += 1;
-        assert_eq!(web, &servers[0], "{id}");
+        let i = servers.iter().position(|s| s.name == primary).unwrap();
+        let web = &servers[i + 1];
+        assert_eq!(web.name, "web-ls", "{id}");
+        assert!(web.fallback && !servers[i].fallback, "{id}");
         assert_eq!(web.args, ["--stdio"]);
-        assert_eq!(servers.iter().filter(|s| s.name == "web-ls").count(), 1);
-        let remaining: Vec<_> =
-            servers.iter().skip(1).filter(|s| !web.replaces.contains(&s.name)).map(|s| s.name.as_str()).collect();
-        assert!(
-            remaining.iter().all(|name| matches!(
-                *name,
-                "eslint" | "oxlint" | "biome" | "stylelint" | "tailwindcss-language-server"
-            )),
-            "{id}: {remaining:?}"
-        );
-        assert!(remaining.contains(&"eslint") || remaining.contains(&"stylelint"), "{id}");
-        assert!(servers.iter().skip(1).any(|s| web.replaces.contains(&s.name)), "{id}");
+        assert!(servers.iter().any(|s| matches!(s.name.as_str(), "eslint" | "stylelint")), "{id}");
     }
-    assert_eq!(count, 11);
-    let web = settings.language_servers.get_mut("web-ls").unwrap();
+    let web = settings.language_servers.entry("web-ls".into()).or_default();
+    web.command = "web-ls".into();
     web.languages = vec!["vue".into()];
-    assert!(language_servers("typescript", &[], &settings).is_empty());
-    assert_eq!(language_servers("vue", &[], &settings)[0].name, "web-ls");
+    with_custom_servers(&mut langs, &settings);
+    let names = |id: &str, settings: &Settings| {
+        let lang = langs.iter().find(|l| l.id.as_str() == id).unwrap();
+        language_servers(id, &lang.language_servers, settings).into_iter().map(|s| s.name).collect::<Vec<_>>()
+    };
+    assert!(!names("typescript", &settings).iter().any(|n| n == "web-ls"));
+    assert_eq!(names("vue", &settings).iter().filter(|n| *n == "web-ls").count(), 1);
     settings.language_servers.get_mut("web-ls").unwrap().enabled = false;
-    assert!(language_servers("vue", &[], &settings).is_empty());
+    assert!(!names("vue", &settings).iter().any(|n| n == "web-ls"));
 }
 
 #[test]
