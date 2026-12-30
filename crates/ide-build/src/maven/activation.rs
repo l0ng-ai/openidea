@@ -194,11 +194,24 @@ impl Env<'_> {
         props
     }
 
+    /// Record resolved ranges for sync with the same properties used before profiles are active.
+    pub(super) fn matching_jdks(&self, pom: &super::RawPom) -> impl Iterator<Item = String> {
+        let mut props = None;
+        pom.profiles.iter().filter_map(move |profile| {
+            let spec = profile.activation.jdk.as_deref()?;
+            let spec = interpolate(spec, props.get_or_insert_with(|| self.interpolation(&pom.properties)));
+            jdk_matches(&spec, self.activation.jdk).then_some(spec)
+        })
+    }
+
     /// Since Maven 3.2.2 every condition present has to hold, and one at least has to be present.
     fn holds(&self, a: &Activation, props: &HashMap<String, String>, files: &mut Vec<PathBuf>) -> bool {
         let jdk = self.activation.jdk;
         let results = [
-            a.jdk.as_ref().map(|spec| jdk.is_some() && (spec.is_empty() || jdk_matches(spec, jdk))),
+            a.jdk.as_ref().map(|spec| {
+                let spec = interpolate(spec, props);
+                jdk.is_some() && (spec.is_empty() || jdk_matches(&spec, jdk))
+            }),
             a.os.as_ref().map(|os| os_matches(os, props)),
             a.property.as_ref().map(|p| self.property_matches(p, props)),
             a.file.as_ref().map(|f| self.file_matches(f, props, files)),
