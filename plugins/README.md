@@ -3341,15 +3341,16 @@ A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` settin
 the plugin's own schema instead of a host; `net.http:setting:<key>` is the same
 over plain HTTP. The key is checked at install like the other manifest checks, and
 the manifest declares `engines.openidea = "^1.18"`. When the user applies the
-setting's value in Settings, a dialog names the plugin, the setting and the host —
-which may be a bare host or a URL — and states plainly that a `net.http:` connection
+setting's value in Settings, separate bare hosts or HTTP(S) URLs with whitespace
+(spaces or newlines). An invalid item rejects the whole value. Each transport's
+dialog lists the distinct pending hosts and states plainly that a `net.http:` connection
 is unencrypted. **Deny is the default**: only an explicit approval materializes the
 host, which then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant —
 all ports, no subdomains, `*` refused, redirects unchanged. A value that reaches the
 plugin any other way (a hand-edited settings file, a project settings file, a value
 written by the plugin itself) is not approved: the plugin's permissions show the host
-as pending with an **Approve** action. Changing the setting replaces the approval only
-after the user confirms it; clearing the setting removes it. The approved hosts are
+as pending with an **Approve** action. Reordering addresses or editing paths retains approvals.
+Removing a host drops its approval; adding it back requires new consent. The approved hosts are
 listed next to the `net:ask` ones and revocable. Unattended calls to a pending or
 revoked host return `denied` without a dialog, like `net:ask`; on remote hosts the
 approval is kept for the session only.
