@@ -416,6 +416,7 @@ describe(":action ids", () => {
       "vcs.unstash",
       "vcs.resolveConflicts",
       "vcs.copyBranchName",
+      "vcs.log.changes.showHistoryUpToHere",
       "navigate.selectInProjectView",
       "project.copyFileName",
       "project.copyRelativePath",
