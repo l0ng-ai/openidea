@@ -1073,6 +1073,12 @@ export const commands = {
 	debugThreads: (session: DebugSessionId) => typedError<ThreadInfo[], IdeError>(__TAURI_INVOKE("debug_threads", { session })),
 	debugUnityProcesses: () => typedError<AttachableProcess[], IdeError>(__TAURI_INVOKE("debug_unity_processes")),
 	debugVariables: (session: DebugSessionId, reference: number) => typedError<Variable_Serialize[], IdeError>(__TAURI_INVOKE("debug_variables", { session, reference })),
+	/**
+	 *  Waits (cancellable through `request`) until the JVM a build tool starts listens for a debugger
+	 *  on loopback `port`; returns the loopback port to attach to, or null when the JVM on that port
+	 *  is connected already.
+	 */
+	debugWaitForJvm: (request: RequestId, port: number) => typedError<number | null, IdeError>(__TAURI_INVOKE("debug_wait_for_jvm", { request, port })),
 	dependencyVersions: (doc: DocId, offset: number | null, request: RequestId) => typedError<DependencyVersions[], IdeError>(__TAURI_INVOKE("dependency_versions", { doc, offset, request })),
 	deployCompare: (path: IpcPath, server: string | null, request: RequestId) => typedError<SyncEntry[], IdeError>(__TAURI_INVOKE("deploy_compare", { path, server, request })),
 	deployCoverage: (paths: IpcPath[]) => typedError<DeploymentCoverage[], IdeError>(__TAURI_INVOKE("deploy_coverage", { paths })),
