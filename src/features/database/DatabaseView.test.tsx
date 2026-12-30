@@ -139,6 +139,51 @@ it("keeps Show Only Matches active when selecting a matching table", () => {
   expect(within(tree).getByText("customers")).toBeInTheDocument();
 });
 
+it("keeps Show Only Matches when the second matching table is expanded from the keyboard", () => {
+  const tableDetails = {
+    columns: [{ name: "id", dataType: "integer", nullable: false, primaryKey: true, default: null }],
+    indexes: [],
+    foreignKeys: [],
+    triggers: [],
+  };
+  useDatabase.setState({
+    schemas: { lite: { status: "ok", value: ["main"] } },
+    sources: [{ id: "lite", name: "SQLite", driver: "sqlite" }],
+    tables: {
+      [tablesKey("lite", "main")]: {
+        status: "ok",
+        value: [
+          { name: "task", kind: "table" },
+          { name: "task_comment", kind: "table" },
+          { name: "task_file", kind: "table" },
+          { name: "orders", kind: "table" },
+        ],
+      },
+    },
+    details: {
+      [detailsKey("lite", "main", "task_comment")]: { status: "ok", value: tableDetails },
+    },
+    treeExpanded: new Set(["lite", "lite/main", "lite/main/tables"]),
+  });
+  render(<DatabaseView />);
+  const tree = screen.getByRole("tree", { name: "Data sources" });
+  for (const key of "task") fireEvent.keyDown(tree, { key });
+  fireEvent.click(screen.getByRole("button", { name: "Show Only Matches" }));
+  expect(within(tree).queryByText("orders")).toBeNull();
+  // The first match is the lead after typing; move to the second one and expand it.
+  fireEvent.keyDown(tree, { key: "ArrowDown" });
+  fireEvent.keyDown(tree, { key: "ArrowRight" });
+  const columns = within(tree).getByText("columns").closest('[role="treeitem"]')! as HTMLElement;
+  expect(screen.getByRole("status")).toHaveTextContent("task");
+  expect(within(tree).queryByText("orders")).toBeNull();
+  // Opening the columns group from the keyboard reveals them and keeps the filter.
+  fireEvent.mouseDown(columns, { button: 0 });
+  fireEvent.keyDown(tree, { key: "ArrowRight" });
+  expect(within(tree).getByText("id")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("task");
+  expect(within(tree).queryByText("orders")).toBeNull();
+});
+
 describe("routine grouping", () => {
   it("keeps an existing expanded routines folder and both overloads by default", () => {
     render(<DatabaseView />);
