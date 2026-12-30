@@ -526,8 +526,9 @@ class UsagesLensPlugin {
       this.heldUntil = 0;
       this.refresh(INITIAL_DELAY_MS);
     });
-    // Counts computed while the server was indexing may be incomplete.
-    this.offReady = onLspRefresh("codeLens", () => this.invalidate(INITIAL_DELAY_MS));
+    // Counts computed while the server was indexing may be incomplete. Counting can itself make a server
+    // send this, so these keep the longer delay.
+    this.offReady = onLspRefresh("codeLens", () => this.invalidate());
     this.offSettled = onServerSettled(() => {
       if (!this.incomplete.size) return;
       this.incomplete.clear();
