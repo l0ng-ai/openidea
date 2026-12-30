@@ -1231,7 +1231,7 @@ export interface LatexPairsOptions {
   brackets: boolean;
 }
 
-/** Typing the math delimiters of LaTeX (#15141): `$`, `\(` and `\[`. */
+/** Typing the math delimiters of LaTeX: `$`, `\(` and `\[`. */
 export function latexSmartPairs(options: LatexPairsOptions): Extension[] {
   if (!options.quotes && !options.brackets) return [];
   const input = Prec.highest(
@@ -1258,11 +1258,22 @@ export function latexSmartPairs(options: LatexPairsOptions): Extension[] {
   return [input, backspace];
 }
 
+/** Whether an unescaped `$` earlier on the line still waits for its closing one. */
+function latexMathOpen(state: EditorState, pos: number): boolean {
+  const line = state.doc.lineAt(pos);
+  let open = false;
+  for (let i = line.from; i < pos; i++) {
+    const ch = line.text[i - line.from];
+    if (ch === "\\") i++;
+    else if (ch === "$") open = !open;
+  }
+  return open;
+}
+
 /** `$`: wraps a selection, steps over a `$` or pairs `$…$` where LaTeX reads math. */
 function latexDollar(view: EditorView): boolean {
   const { state } = view;
   const { ranges } = state.selection;
-  // 1.1 注释、verbatim 和内联代码里按普通字符处理。
   if (ranges.some((r) => latexRawAt(state, r.from) || backslashesBefore(state, r.from) % 2 === 1)) return false;
   const transaction = state.changeByRange((range) => {
     if (!range.empty) {
@@ -1275,14 +1286,14 @@ function latexDollar(view: EditorView): boolean {
       };
     }
     const next = state.sliceDoc(range.head, range.head + 1);
-    // 1.2 跳过已有的闭合 `$`：再按一次 `$` 或输入 `$$` 不产生多余的一对。
+    // Over the closing `$`, so typing `$$` leaves `$$`.
     if (next === "$")
       return {
         changes: { from: range.head, to: range.head + 1, insert: "$" },
         range: EditorSelection.cursor(range.head + 1),
       };
-    // 1.3 只在空位、空白或闭合括号前补全一对 `$…$`。
-    const pair = !next || /\s/.test(next) || /[)\]}]/.test(next);
+    // Before text it opens math that is there already; after an unclosed `$` it closes it.
+    const pair = (!next || /[\s)\]}]/.test(next)) && !latexMathOpen(state, range.head);
     return {
       changes: { from: range.head, insert: pair ? "$$" : "$" },
       range: EditorSelection.cursor(range.head + 1),
@@ -1329,7 +1340,7 @@ function latexCloser(view: EditorView, closer: string): boolean {
   )
     return false;
   const transaction = state.changeByRange((range) => ({
-    // 1.1 去掉刚输入的 `\`，光标移到已有闭合符之后。
+    // The backslash typed just now goes; the caret lands after the closer.
     changes: { from: range.head - 1, to: range.head, insert: "" },
     range: EditorSelection.cursor(range.head + 1),
   }));

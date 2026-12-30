@@ -76,6 +76,11 @@ describe("LaTeX math delimiter pairing", () => {
   it("pairs $ and steps over the closing $, so typing $$ leaves $$", async () => {
     expect(await typed("|", "$")).toBe("$|$");
     expect(await typed("|", "$$")).toBe("$$|");
+    expect(await typed("|", "$x$ and $y$")).toBe("$x$ and $y$|");
+  });
+
+  it("closes an unclosed $ with one", async () => {
+    expect(await typed("costs \\$5 and $x|", "$")).toBe("costs \\$5 and $x$|");
   });
 
   it("pairs \\( and \\[ and steps over a manually typed closer", async () => {

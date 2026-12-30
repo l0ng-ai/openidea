@@ -1255,7 +1255,6 @@ export function pairingExtension(o: {
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket), imeBrackets);
-  // 1.1 LaTeX 数学定界符配对只作用于 LaTeX 文件 (#15141)。
   if (o.language === "latex") out.push(...latexSmartPairs({ quotes: k.pairQuotes, brackets: k.pairBrackets }));
   return out;
 }
