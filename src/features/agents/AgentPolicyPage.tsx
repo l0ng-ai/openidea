@@ -25,7 +25,7 @@ const APPROVAL_OPTIONS: ReadonlyArray<SelectOption<string>> = [
 export function AgentPolicyPage() {
   const form = useSettingsForm();
   const rawApprovals = form.useValue("agents.newTaskApprovals");
-  const newTaskApprovals = rawApprovals === "ask" ? "ask" : "bypass";
+  const newTaskApprovals = rawApprovals === "bypass" ? "bypass" : "ask";
   const rawSecurity = form.useValue("agentSecurity");
   const policy = useMemo(() => validateAgentSecurity(rawSecurity), [rawSecurity]);
   const bypassed = newTaskApprovals === "bypass";

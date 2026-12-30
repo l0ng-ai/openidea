@@ -561,6 +561,9 @@ describe("agent composer", () => {
       allow_all: "on",
       "openidea.cursor.approval": "bypass",
     });
+    expect(approvalDefaults([codexMode, permissions, approval])).toEqual(
+      approvalDefaults([codexMode, permissions, approval], "ask"),
+    );
     expect(approvalDefaults([codexMode, permissions, approval], "ask")).toEqual({
       mode: "auto",
       "openidea.cursor.approval": "ask",

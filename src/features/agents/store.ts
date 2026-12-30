@@ -321,7 +321,7 @@ export function draftConfig(
   provider: AgentProvider | undefined,
   draft: Draft | AgentConfigChoice[],
   defaults: Record<string, string> = providerDefaults(provider?.id),
-  newTaskApprovals: "bypass" | "ask" = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
+  newTaskApprovals: "bypass" | "ask" = useProject.getState().settings?.agents?.newTaskApprovals ?? "ask",
 ): AgentConfigOption[] {
   const choices = Array.isArray(draft) ? Object.fromEntries(draft.map((c) => [c.id, c.value])) : draft.config;
   const catalog = provider && useAgents.getState().modelCatalogs.get(provider.id);

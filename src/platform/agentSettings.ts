@@ -36,7 +36,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   sendWith: "enter",
   whileRunning: "queue",
   attachOpenFile: true,
-  newTaskApprovals: "bypass",
+  newTaskApprovals: "ask",
   reviewEdits: false,
   networkRetryWindow: "1h",
   resumeInterrupted: "ask",

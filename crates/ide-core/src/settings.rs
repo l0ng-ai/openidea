@@ -264,7 +264,7 @@ impl Default for AgentSettings {
             send_with: SendKey::Enter,
             while_running: WhileRunning::Queue,
             attach_open_file: true,
-            new_task_approvals: NewTaskApprovals::Bypass,
+            new_task_approvals: NewTaskApprovals::default(),
             review_edits: false,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
@@ -715,9 +715,9 @@ pub enum WhileRunning {
 #[serde(rename_all = "camelCase")]
 pub enum NewTaskApprovals {
     /// The agent's mode that approves everything without asking, when it has one.
-    #[default]
     Bypass,
     /// A mode in which the agent asks before edits and commands.
+    #[default]
     Ask,
 }
 

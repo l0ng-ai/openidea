@@ -1070,7 +1070,7 @@ impl Shared {
             config::add_client_options(&spec, &mut config);
         }
         let hook = self.new_task_approvals.read().clone();
-        if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
+        if hook.map(|approvals| approvals()).unwrap_or_default() == ide_core::settings::NewTaskApprovals::Ask {
             config::ask_for_approvals(&mut config);
         } else {
             config::apply_bypass_approvals(&mut config);
@@ -3570,13 +3570,7 @@ impl AgentManager {
         let mut wanted = req.config;
         let mut config = self.shared.session_config(&spec.id, &wanted);
         if let Some(meta) = &automation_meta {
-            let interactive = self
-                .shared
-                .new_task_approvals
-                .read()
-                .as_ref()
-                .map(|h| h())
-                .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+            let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
             let mode = Some(meta.permissions.unwrap_or_default());
             config::clamp_automation_permissions(spec.base_id(), mode, interactive, &mut config, &mut wanted);
         }
@@ -9479,13 +9473,7 @@ impl Task {
         mode: Option<automation::AutomationPermissionMode>,
         extra_choices: &[AgentConfigChoice],
     ) -> IdeResult<()> {
-        let interactive = self
-            .shared
-            .new_task_approvals
-            .read()
-            .as_ref()
-            .map(|h| h())
-            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
         let base = {
             let provider = self.state.lock().task.provider.clone();
             self.shared.base_id(&provider)
@@ -12215,13 +12203,7 @@ impl Task {
             (options, wanted, ceiling_active, effective_perm_mode, is_judge)
         };
         config::add_client_options(&spec, &mut options);
-        let interactive = self
-            .shared
-            .new_task_approvals
-            .read()
-            .as_ref()
-            .map(|h| h())
-            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
         if is_judge {
             let mut scratch = options.clone();
             config::apply_judge_read_only(&base_id, &mut scratch, &mut wanted);

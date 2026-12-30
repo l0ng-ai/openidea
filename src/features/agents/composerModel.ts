@@ -1066,7 +1066,7 @@ export function askApprovalDefaults(config: readonly AgentConfigOption[]): Recor
 /** Effective approval overrides from `agents.newTaskApprovals` (`"bypass"` or `"ask"`), by option id. */
 export function approvalDefaults(
   config: readonly AgentConfigOption[],
-  newTaskApprovals: "bypass" | "ask" = "bypass",
+  newTaskApprovals: "bypass" | "ask" = "ask",
 ): Record<string, string> {
   return newTaskApprovals === "ask" ? askApprovalDefaults(config) : bypassDefaults(config);
 }

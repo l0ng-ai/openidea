@@ -1567,23 +1567,21 @@ impl AgentManager {
         {
             choices.push(AgentConfigChoice { id: option.id.clone(), value: effort.to_owned() });
         }
+        let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
+        let coordinator_bypasses = crate::config::bypass_approvals(&coordinator.config);
         if provider == coordinator.provider {
             for option in coordinator.config.iter().filter(|o| crate::config::is_approval_option(o)) {
                 if let Some(value) = &option.current {
                     choices.push(AgentConfigChoice { id: option.id.clone(), value: value.clone() });
                 }
             }
-            return choices;
+            // Preserve an explicit coordinator mode, unless bypass exceeds the global ceiling.
+            if !coordinator_bypasses || interactive == ide_core::settings::NewTaskApprovals::Bypass {
+                return choices;
+            }
         }
         let Some(spec) = self.shared.spec(provider) else { return choices };
-        let interactive = self
-            .shared
-            .new_task_approvals
-            .read()
-            .as_ref()
-            .map(|h| h())
-            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
-        let mode = if crate::config::bypass_approvals(&coordinator.config) {
+        let mode = if coordinator_bypasses {
             crate::automation::AutomationPermissionMode::AllowAll
         } else {
             crate::automation::AutomationPermissionMode::Default

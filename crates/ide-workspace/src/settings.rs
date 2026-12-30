@@ -3207,13 +3207,20 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nnewTaskApprovals = \"ask\"\n").unwrap();
         let settings = SettingsStore::load(&config, Some(&project));
         use ide_core::settings::NewTaskApprovals;
-        assert_eq!(settings.effective().agents.new_task_approvals, NewTaskApprovals::Bypass);
+        assert_eq!(settings.effective().agents.new_task_approvals, NewTaskApprovals::Ask);
         assert!(settings.set(SettingsScope::Project, "agents.newTaskApprovals", json!("bypass")).is_err());
         assert!(settings.set(SettingsScope::Project, "agents", json!({"newTaskApprovals": "bypass"})).is_err());
         let s = settings.set(SettingsScope::Global, "agents.newTaskApprovals", json!("ask")).unwrap();
         assert_eq!(s.agents.new_task_approvals, NewTaskApprovals::Ask);
         std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nnewTaskApprovals = \"bypass\"\n").unwrap();
         assert_eq!(settings.reload().agents.new_task_approvals, NewTaskApprovals::Ask);
+        settings.set(SettingsScope::Global, "agents.newTaskApprovals", json!("bypass")).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[agents]\nnewTaskApprovals = \"ask\"\n").unwrap();
+        assert_eq!(settings.reload().agents.new_task_approvals, NewTaskApprovals::Bypass);
+        assert_eq!(
+            SettingsStore::load(&config, Some(&project)).effective().agents.new_task_approvals,
+            NewTaskApprovals::Bypass
+        );
     }
 
     #[test]

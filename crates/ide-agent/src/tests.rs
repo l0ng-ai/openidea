@@ -17004,6 +17004,48 @@ async fn swarm_sessions_only_expose_board_tools_and_expire_with_the_member() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn new_task_approval_defaults_and_swarm_ceiling_preserve_explicit_bypass() {
+    use ide_core::settings::NewTaskApprovals;
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{"value": "default", "name": "Default"}, {"value": "bypassPermissions", "name": "Bypass"}]
+    })];
+    let mgr = Arc::new(manager(tmp.path(), agent));
+    mgr.start_swarms();
+    let coordinator = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            swarm: true,
+            config: vec![AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let seat = coordinator.swarm.as_ref().unwrap();
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&coordinator.id).unwrap().config));
+    // Cached options for ordinary new tasks ask, but do not rewrite the running coordinator.
+    assert!(!config::bypass_approvals(&mgr.shared.known_config("claude")));
+    let add = |name| json!({ "action": "add", "members": [{ "name": name, "brief": "again" }] });
+    mgr.swarm_tool(&coordinator.id, "swarm", add("ask-member")).await.unwrap();
+    let member = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &member, AgentStatus::Ready).await;
+    assert!(!config::bypass_approvals(&mgr.task_snapshot(&member).unwrap().config));
+
+    mgr.set_new_task_approvals_hook(Arc::new(|| NewTaskApprovals::Bypass));
+    assert!(config::bypass_approvals(&mgr.shared.known_config("claude")));
+    mgr.swarm_tool(&coordinator.id, "swarm", add("bypass-member")).await.unwrap();
+    let member = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[2].task.clone().unwrap();
+    wait_for(&mgr, &member, AgentStatus::Ready).await;
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&member).unwrap().config));
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&coordinator.id).unwrap().config));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     use crate::swarm::{COORDINATOR_GUIDE, SwarmState, SwarmWorkspace};
     let tmp = tempfile::tempdir().unwrap();
