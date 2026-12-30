@@ -58,6 +58,7 @@ import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
 import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
+import { applyCreateTypeQuickFix } from "./javaCreateClass";
 import { tx, txPart } from "@/platform/i18n";
 
 const codeActionBackoff = featureBackoff();
@@ -365,6 +366,7 @@ export async function applyCodeAction(view: EditorView, action: EditorQuickFix) 
     showHint(view, action.disabledReason);
     return;
   }
+  if (await applyCreateTypeQuickFix(view, doc, action)) return;
   const client = !action.edit && action.command ? clientCommands.get(action.command.command) : undefined;
   if (client && (await client(view, action.command!.arguments.map(parseArgument), action))) return;
   const before = view.state.doc;
