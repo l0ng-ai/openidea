@@ -10,6 +10,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { hasError } from "./deMorgan";
+import { loopVariablesClash } from "./loopVariables";
 
 function endsWithLineBreak(state: EditorState, node: SyntaxNode): boolean {
   // A node ending at the start of a line ends on a line break, which counts as one position
@@ -93,6 +94,9 @@ function changesFor(state: EditorState, tree: Tree, node: SyntaxNode): ChangeSpe
   // Malformed code, `async def` (where `yield from` is a syntax error), or a comment
   // inside the loop must still refuse the rewrite before any change is built.
   if (hasError(node) || inAsyncFunction(node) || hasComment(node)) return null;
+
+  // `yield from` leaves the loop variable unset.
+  if (loopVariablesClash(state, node, node, new Set([target]), tree.length)) return null;
 
   const sources = children.slice(inIndex + 1, bodyIndex);
   if (!sources.length) return null;

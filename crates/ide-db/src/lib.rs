@@ -158,6 +158,59 @@ pub struct SchemaObject {
     pub detail: String,
 }
 
+/// The kinds of objects that belong to no schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbServerObjectKind {
+    AccessMethod,
+    Cast,
+    Collation,
+    EventTrigger,
+    Extension,
+    ForeignDataWrapper,
+    ForeignServer,
+    Language,
+    LinkedServer,
+    Login,
+    Publication,
+    Role,
+    ServerRole,
+    Tablespace,
+    User,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbServerObject")]
+pub struct ServerObject {
+    pub name: String,
+    /// An extension's version, a foreign server's wrapper, an event trigger's event.
+    #[serde(default)]
+    #[specta(optional)]
+    pub detail: Option<String>,
+}
+
+/// The objects of one kind, by name; empty when there are none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbServerObjectGroup")]
+pub struct ServerObjectGroup {
+    pub kind: DbServerObjectKind,
+    pub objects: Vec<ServerObject>,
+}
+
+/// The objects that belong to no schema. A kind the database doesn't have, or the login may not
+/// read, is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbServerObjects")]
+pub struct ServerObjects {
+    /// The server's: the same for each of its databases.
+    pub server: Vec<ServerObjectGroup>,
+    /// Those of the database the target connects to.
+    pub database: Vec<ServerObjectGroup>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbTableInfo")]
@@ -2001,6 +2054,34 @@ impl DbManager {
             Err(e) => tracing::warn!("table properties: {}", e.message),
         }
         Ok(details)
+    }
+
+    /// The server's and the current database's objects that belong to no schema (roles, extensions…);
+    /// both lists are empty on the engines [`sql::server_objects`] doesn't cover.
+    pub async fn server_objects(&self, id: &str) -> IdeResult<ServerObjects> {
+        let pool = self.pool(id).await?;
+        let read = async |queries: &'static [(DbServerObjectKind, &'static str)]| {
+            let groups = queries.iter().map(async |&(kind, q)| match pool.rows(q, MAX_META_ROWS).await {
+                Ok(rows) => {
+                    let objects = rows.into_iter().filter_map(|r| {
+                        let mut it = r.into_iter();
+                        Some(ServerObject { name: it.next().flatten()?, detail: it.next().flatten() })
+                    });
+                    Ok(Some(ServerObjectGroup { kind, objects: objects.collect() }))
+                }
+                // The server's answer: this login may not read the catalog, or this version has none.
+                Err(e) if e.kind == ErrorKind::InvalidInput => {
+                    tracing::warn!("{kind:?} objects: {}", e.message);
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            });
+            let groups = futures::future::try_join_all(groups).await?;
+            Ok::<_, IdeError>(groups.into_iter().flatten().collect())
+        };
+        let [server, database] = sql::server_objects(pool.driver());
+        let (server, database) = futures::try_join!(read(server), read(database))?;
+        Ok(ServerObjects { server, database })
     }
 
     /// The object privileges granted on `table`; empty, without a query, on the engines

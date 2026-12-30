@@ -32,6 +32,7 @@ import {
   followFileMoves,
   hasBookmark,
   isBookmarkThere,
+  linesOf,
   loadBookmarks,
   openBookmark,
   pathBookmarkAt,
@@ -179,6 +180,28 @@ async function jumpBookmark(dir: 1 | -1) {
     if (useBookmarks.getState().scope !== scope) return;
     if (there) return void openLocation(b.path, { line: b.line, col: 0 });
   }
+}
+
+/** The line of the next bookmark in the active editor's file, going round at its end as IDEA does. */
+function bookmarkLineInEditor(dir: 1 | -1): { path: string; line: number } | null {
+  const at = caretLine();
+  const handle = activeEditor();
+  if (!at || !handle) return null;
+  // The file may have got shorter while nothing watched it.
+  const { lines: count } = handle.view.state.doc;
+  const there = useBookmarks.getState().items.filter((b) => !b.lost && b.line < count);
+  const lines = linesOf(there, at.path);
+  const line =
+    dir === 1
+      ? (lines.find((l) => l > at.line) ?? lines[0])
+      : (lines.findLast((l) => l < at.line) ?? lines[lines.length - 1]);
+  // The tab's own path: a file opened through a link has the bookmarks of the file it leads to.
+  return line === undefined || line === at.line ? null : { path: handle.tabPath ?? at.path, line };
+}
+
+function jumpBookmarkInEditor(dir: 1 | -1) {
+  const next = bookmarkLineInEditor(dir);
+  if (next) return openLocation(next.path, { line: next.line, col: 0 });
 }
 
 const useEverywhereOpen = () => useSearchEverywhere((s) => s.open);
@@ -669,6 +692,22 @@ export function activate(): void | (() => void) {
         category: "Bookmarks",
         when: "projectOpen",
         run: () => jumpBookmark(-1),
+      },
+      {
+        id: "navigate.nextBookmarkInEditor",
+        title: "Next Line Bookmark in Editor",
+        category: "Bookmarks",
+        when: "projectOpen",
+        enabled: () => !!bookmarkLineInEditor(1),
+        run: () => jumpBookmarkInEditor(1),
+      },
+      {
+        id: "navigate.prevBookmarkInEditor",
+        title: "Previous Line Bookmark in Editor",
+        category: "Bookmarks",
+        when: "projectOpen",
+        enabled: () => !!bookmarkLineInEditor(-1),
+        run: () => jumpBookmarkInEditor(-1),
       },
     ]),
   ];
