@@ -55,6 +55,7 @@ Other facts:
 ## Evidence on Hand
 
 - Benchmark figures and method: `README.md`, `docs/en/introduction.mdx` (with the comparison table), `perf/compare`. The conditions are stated with it: freqtrade, warm caches, median of 5 runs, Windows 11, 32-core AMD.
+- Demo video linked from `README.md`.
 - No testimonials, customer logos or user counts exist. Do not fabricate them.
 
 ## Product Principles
