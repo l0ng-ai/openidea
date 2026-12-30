@@ -39,6 +39,10 @@ They are listed under **Scratches** in the Project view, where you can open, ren
 
 Because a scratch file is outside every project, some language servers give it only syntax checks; completion and navigation may be limited. A banner at the top of the editor says so when the server reports it.
 
+### Change the language of a scratch
+
+Right-click the scratch in the Project view, or its editor tab, and choose **Change Language**. Type to filter the list and press `↵` / `Enter`. A scratch whose extension matches its language is renamed: `scratch.txt` becomes `scratch.py`, or `scratch_1.py` when that name is taken. **Undo** in the notification renames it back. The name stays, and the file opens as the chosen language as with **Override File Type**, when the extension doesn't match the current language, or when the new name would not open as the chosen one.
+
 ### Scratch buffers
 
 Run **New Scratch Buffer** from **Find Action** (`⇧⌘A` / `Ctrl+Shift+A`). It has no default shortcut. The action cycles through five plain-text files, `buffer1.txt` through `buffer5.txt`, then returns to `buffer1.txt`. It creates a file only when that buffer is missing; an existing buffer opens again with its contents unchanged. There is no language chooser.

@@ -1,7 +1,7 @@
 /**
  * Inspections of `.editorconfig`: values the IDE does not read, properties a later line of the
- * same section overrides, `root` inside a section, and sections with the same file pattern. Lines are
- * read as `ide-workspace::editorconfig` reads them.
+ * same section overrides, `root` inside a section, sections with the same file pattern, and patterns
+ * with stray spaces. Lines are read as `ide-workspace::editorconfig` reads them.
  */
 import type { ChangeSpec, Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
@@ -19,6 +19,7 @@ import {
   EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
   EDITORCONFIG_INVALID_VALUE_PRODUCER,
   EDITORCONFIG_MISPLACED_ROOT_PRODUCER,
+  EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
   inspectionProfile,
   producerInspectionId,
 } from "@/platform/inspections";
@@ -31,6 +32,7 @@ const PRODUCERS = [
   EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER,
   EDITORCONFIG_MISPLACED_ROOT_PRODUCER,
   EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
+  EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
 ];
 
 interface Property {
@@ -61,8 +63,8 @@ export interface Problem {
   from: number;
   to: number;
   line: number;
-  fix?: "remove" | "moveToTop" | "merge";
-  /** The edit of the `merge` fix. */
+  fix?: "remove" | "moveToTop" | "merge" | "removeSpaces";
+  /** The edit of the `merge` and `removeSpaces` fixes. */
   changes?: ChangeSpec;
 }
 
@@ -203,6 +205,54 @@ function duplicateSections(doc: Text, all: Block[]): Problem[] {
   );
 }
 
+/**
+ * The spaces around the alternatives of `{js, ts}`, as offsets in the pattern. A space inside a name
+ * (`{My File.txt,b}`), an escaped one and an alternative not typed yet (`{js, }`) are left out.
+ */
+function straySpaces(pattern: string): { from: number; to: number }[] {
+  const tokens = [...pattern.matchAll(/\\.|\[(?:[!^]?\]|[!^]?[^\]!^]|[!^][!^])[^\]]*\]|\s+|[^\\[{},\s]+|./g)];
+  const out: { from: number; to: number }[] = [];
+  const groups: { spaces: typeof out; list: boolean }[] = [];
+  for (const [i, { 0: token, index }] of tokens.entries()) {
+    // The IDE does not read a pattern with an unclosed class, nothing to escape or a brace too many.
+    if (token === "[" || token === "\\" || (token === "}" && !groups.length)) return [];
+    if (token === "{") groups.push({ spaces: [], list: false });
+    const group = groups.at(-1);
+    if (!group) continue;
+    if (token === ",") group.list = true;
+    else if (token === "}") {
+      // Without a comma the braces are not a list.
+      if (group.list) out.push(...group.spaces);
+      groups.pop();
+    } else if (!token.trim()) {
+      const first = /^[{,]$/.test(tokens[i - 1]![0]);
+      const last = /^[,}]$/.test(tokens[i + 1]?.[0] ?? "");
+      if (first !== last) group.spaces.push({ from: index, to: index + token.length });
+    }
+  }
+  return groups.length ? [] : out;
+}
+
+function spacesInPatterns(doc: Text, all: Block[]): Problem[] {
+  return all.flatMap(({ line, pattern }) => {
+    if (pattern === null) return [];
+    const { from: start, text } = doc.line(line);
+    const from = start + text.indexOf("[");
+    const to = start + text.trimEnd().length;
+    const spaces = straySpaces(doc.sliceString(from + 1, to - 1));
+    if (!spaces.length) return [];
+    return {
+      producer: EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+      message: tx("The spaces between the alternatives are read as part of the file names"),
+      from,
+      to,
+      line,
+      fix: "removeSpaces",
+      changes: spaces.map((s) => ({ from: from + 1 + s.from, to: from + 1 + s.to })),
+    };
+  });
+}
+
 function valid(key: string, value: string, inSection: boolean): boolean {
   const word = value.toLowerCase();
   if (!inSection) return FLAG.includes(word);
@@ -267,7 +317,7 @@ export function editorConfigProblems(doc: Text): Problem[] {
       });
     }
   });
-  return [...problems, ...duplicateSections(doc, all)];
+  return [...problems, ...spacesInPatterns(doc, all), ...duplicateSections(doc, all)];
 }
 
 /** How many editors show each file: its diagnostics go away with the last one. */
@@ -323,6 +373,7 @@ function lineRemoval(doc: Text, number: number): { from: number; to: number } {
 
 function fixLabel(fix: Problem["fix"]): string {
   if (fix === "merge") return tx("Merge duplicate sections");
+  if (fix === "removeSpaces") return tx("Remove spaces");
   return fix === "moveToTop" ? tx("Move to the top of the file") : tx("Remove property");
 }
 
