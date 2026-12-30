@@ -674,13 +674,15 @@ pub fn table_foreign_keys(driver: DbDriver, schema: &str, table: &str) -> String
              JOIN pg_attribute ta ON ta.attrelid = tc.oid AND ta.attnum = con.confkey[k.ord] \
              WHERE con.contype = 'f' AND sn.nspname = {s} AND sc.relname = {t} ORDER BY 3, k.ord"
         ),
+        // MySQL 5 and MariaDB open every table of the server for a catalog table whose own schema
+        // and table columns aren't compared with literals; a join condition doesn't count.
         DbDriver::Mysql => format!(
             "SELECT k.table_schema, k.table_name, k.constraint_name, k.column_name, \
              k.referenced_table_schema, k.referenced_table_name, k.referenced_column_name, r.delete_rule, r.update_rule \
              FROM information_schema.key_column_usage k \
-             JOIN information_schema.referential_constraints r ON r.constraint_schema = k.constraint_schema \
-             AND r.table_name = k.table_name AND r.constraint_name = k.constraint_name \
+             JOIN information_schema.referential_constraints r ON r.constraint_name = k.constraint_name \
              WHERE k.referenced_table_name IS NOT NULL AND k.table_schema = {s} AND k.table_name = {t} \
+             AND r.constraint_schema = {s} AND r.table_name = {t} \
              ORDER BY k.constraint_name, k.ordinal_position"
         ),
         DbDriver::SqlServer => format!(
@@ -1115,8 +1117,9 @@ pub fn checks(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
         DbDriver::Mysql => Some(format!(
             "SELECT c.constraint_name, c.check_clause FROM information_schema.table_constraints tc \
              JOIN information_schema.check_constraints c ON c.constraint_schema = tc.constraint_schema \
-             AND c.constraint_name = tc.constraint_name /*M! AND c.table_name = tc.table_name */ \
-             WHERE tc.constraint_type = 'CHECK' AND tc.table_schema = {s} AND tc.table_name = {t} ORDER BY 1"
+             AND c.constraint_name = tc.constraint_name \
+             WHERE tc.constraint_type = 'CHECK' AND tc.table_schema = {s} AND tc.table_name = {t} \
+             AND c.constraint_schema = {s} /*M! AND c.table_name = {t} */ ORDER BY 1"
         )),
         DbDriver::SqlServer => Some(format!(
             "SELECT name, definition FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N{}) ORDER BY 1",
@@ -2067,6 +2070,19 @@ mod tests {
         // Single-schema (SQLite) and not-yet-supported drivers: no dropdown, no switch.
         assert_eq!(use_schema(DbDriver::Sqlite, "main"), None);
         assert_eq!(use_schema(DbDriver::Clickhouse, "default"), None);
+    }
+
+    #[test]
+    fn mysql_catalog_joins_name_the_table_on_both_sides() {
+        let keys = table_foreign_keys(DbDriver::Mysql, "shop", "orders");
+        for alias in ["k.table", "r.constraint"] {
+            assert!(keys.contains(&format!("{alias}_schema = 'shop'")), "{keys}");
+        }
+        for alias in ["k", "r"] {
+            assert!(keys.contains(&format!("{alias}.table_name = 'orders'")), "{keys}");
+        }
+        let checks = checks(DbDriver::Mysql, "shop", "orders").unwrap();
+        assert!(checks.contains("c.constraint_schema = 'shop' /*M! AND c.table_name = 'orders' */"), "{checks}");
     }
 
     #[test]
