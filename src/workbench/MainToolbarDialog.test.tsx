@@ -2,6 +2,8 @@ import { StrictMode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions } from "@/platform/actions";
+import { setLocale } from "@/platform/i18n";
+import { registerTitleItem } from "./contributions";
 
 const io = vi.hoisted(() => ({
   open: vi.fn<() => Promise<string | null>>(),
@@ -12,7 +14,8 @@ vi.mock("./mainToolbar", async (original) => ({
   ...(await original<typeof import("./mainToolbar")>()),
   readIconFile: io.read,
 }));
-const { MainToolbarDialogHost, showCustomizeToolbar } = await import("./MainToolbarDialog");
+const { CustomizeDialog, MainToolbarDialogHost, showCustomizeToolbar } = await import("./customizeToolbar");
+await CustomizeDialog.preload();
 
 const rowIcon = (list: HTMLElement, text: string) =>
   within(list).getByText(text).parentElement!.querySelector("svg")!.innerHTML;
@@ -56,6 +59,31 @@ describe("Customize Main Toolbar", () => {
     fireEvent.click(within(picker).getByText("Iconless Test Action"), { detail: 2 });
     return { left: screen.getByRole("listbox", { name: "Left group" }), ...icons };
   }
+
+  it("offers a widget left out of the default toolbar once, in place of the action it runs", () => {
+    const offAction = registerActions([{ id: "test.listen", title: "Listen Test Action", run: () => {} }]);
+    const offWidget = registerTitleItem({
+      id: "test.listenWidget",
+      title: "Listen Test Widget",
+      align: "right",
+      priority: 0,
+      defaultVisible: false,
+      action: "test.listen",
+      component: () => null,
+    });
+    try {
+      render(<MainToolbarDialogHost />);
+      act(() => showCustomizeToolbar());
+      expect(screen.queryByText("Listen Test Widget")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Add…" }));
+      const picker = screen.getByRole("listbox", { name: "Actions and widgets to add" });
+      expect(within(picker).getByText("Listen Test Widget")).toBeTruthy();
+      expect(within(picker).queryByText("Listen Test Action")).toBeNull();
+    } finally {
+      offWidget();
+      offAction();
+    }
+  });
 
   it("offers visible actions that have no icon of their own", () => {
     const { left } = open();
@@ -196,5 +224,84 @@ describe("Customize Main Toolbar", () => {
     expect(
       within(screen.getByRole("listbox", { name: "Actions and widgets to add" })).queryByText("Separator"),
     ).toBeNull();
+  });
+
+  it("localizes widgets, group labels, and picker search in Chinese", async () => {
+    const cleanups: Array<() => void> = [];
+    cleanups.push(
+      registerTitleItem({
+        id: "build.project",
+        align: "right",
+        priority: -1,
+        title: "Build Project",
+        component: () => null,
+      }),
+      registerTitleItem({ id: "run.widget", align: "right", priority: 0, title: "Run Widget", component: () => null }),
+      registerTitleItem({
+        id: "agents.newTask",
+        align: "right",
+        priority: 10,
+        title: "New Agent Task",
+        component: () => null,
+      }),
+      registerActions([
+        { id: "navigate.searchEverywhere", title: "Search Everywhere", category: "Navigate", run: () => {} },
+        { id: "plugin.verbatim", title: "Widget", category: "Tools", verbatim: true, run: () => {} },
+      ]),
+    );
+    await act(() => setLocale("zh"));
+    try {
+      render(
+        <StrictMode>
+          <MainToolbarDialogHost />
+        </StrictMode>,
+      );
+      act(() => showCustomizeToolbar());
+
+      const dialog = screen.getByRole("dialog", { name: "自定义主工具栏" });
+      expect(within(dialog).getByRole("region", { name: "左侧" })).toBeTruthy();
+      expect(within(dialog).getByRole("region", { name: "居中" })).toBeTruthy();
+      expect(within(dialog).getByRole("region", { name: "右侧" })).toBeTruthy();
+
+      const left = within(dialog).getByRole("listbox", { name: "左侧组" });
+      const right = within(dialog).getByRole("listbox", { name: "右侧组" });
+      expect(within(left).getByText("项目微件")).toBeTruthy();
+      expect(within(left).getByText("VCS 微件")).toBeTruthy();
+      expect(within(right).getByText("构建项目")).toBeTruthy();
+      expect(within(right).getByText("运行微件")).toBeTruthy();
+      expect(within(right).getByText("新建 Agent 任务")).toBeTruthy();
+      expect(within(right).getByText("随处搜索")).toBeTruthy();
+
+      // Removing a widget puts it in Add… with localized title and "微件" detail, searchable in Chinese and English.
+      fireEvent.click(within(dialog).getByRole("button", { name: "移除" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "添加…" }));
+      const picker = within(dialog).getByRole("listbox", { name: "要添加的操作和微件" });
+      expect(within(picker).getByText("项目微件")).toBeTruthy();
+      expect(within(picker).getByText("微件")).toBeTruthy();
+      // Verbatim plugin actions keep their raw title without catalog translation.
+      expect(within(picker).getByText("Widget")).toBeTruthy();
+
+      const filter = within(dialog).getByRole("textbox", { name: "搜索操作" });
+      fireEvent.change(filter, { target: { value: "项目" } });
+      expect(within(picker).getByText("项目微件")).toBeTruthy();
+      fireEvent.change(filter, { target: { value: "Project Widget" } });
+      expect(within(picker).getByText("项目微件")).toBeTruthy();
+      fireEvent.change(filter, { target: { value: "Widget" } });
+      fireEvent.click(within(picker).getByText("Widget"), { detail: 2 });
+      expect(within(left).getByText("Widget")).toBeTruthy();
+
+      // Choose Action Icon localizes common icons and matches both Chinese and English queries.
+      fireEvent.click(within(dialog).getByRole("button", { name: "编辑图标…" }));
+      const iconDialog = screen.getByRole("dialog", { name: "选择操作图标" });
+      const iconSearch = within(iconDialog).getByRole("combobox", { name: "搜索图标" });
+      expect(within(iconDialog).getByText("默认图标")).toBeTruthy();
+      fireEvent.change(iconSearch, { target: { value: "查找" } });
+      expect(within(iconDialog).getByText("查找")).toBeTruthy();
+      fireEvent.change(iconSearch, { target: { value: "Default icon" } });
+      expect(within(iconDialog).getByText("默认图标")).toBeTruthy();
+    } finally {
+      cleanups.forEach((d) => d());
+      await act(() => setLocale("en"));
+    }
   });
 });

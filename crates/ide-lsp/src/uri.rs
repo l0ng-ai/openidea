@@ -40,10 +40,6 @@ const LOOSE: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
-/// Fields of LSP messages whose value is a URI.
-const URI_FIELDS: [&str; 9] =
-    ["uri", "targetUri", "newUri", "oldUri", "baseUri", "scopeUri", "rootUri", "target", "href"];
-
 /// Percent-encodes the characters URIs don't allow in the `file:` URIs of `value`: the URI
 /// fields and the keys of a workspace edit's `changes`. Eclipse's jdtls sends a path as is
 /// (`file:///H:/项目/…`), which `lsp_types::Uri` rejects, failing the whole response. Java's own
@@ -51,11 +47,21 @@ const URI_FIELDS: [&str; 9] =
 /// strings stay as sent: an edit's `newText` may well start with `file:` (YAML, `.env`).
 pub fn encode_loose_file_uris(value: &mut Value) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(encode_loose_file_uris),
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                if item.is_object() || item.is_array() {
+                    encode_loose_file_uris(item);
+                }
+            }
+        }
         Value::Object(map) => {
             for (key, value) in map.iter_mut() {
+                // Opaque payloads must survive resolve/execute round trips unchanged.
+                if matches!(key.as_str(), "data" | "arguments") {
+                    continue;
+                }
                 match value {
-                    Value::String(s) if URI_FIELDS.contains(&key.as_str()) => {
+                    Value::String(s) if is_uri_field(key) => {
                         if let Some(encoded) = encode_loose(s) {
                             *s = encoded;
                         }
@@ -69,12 +75,18 @@ pub fn encode_loose_file_uris(value: &mut Value) {
                         }
                         changes.values_mut().for_each(encode_loose_file_uris);
                     }
-                    _ => encode_loose_file_uris(value),
+                    Value::Object(_) | Value::Array(_) => encode_loose_file_uris(value),
+                    _ => {}
                 }
             }
         }
         _ => {}
     }
+}
+
+/// Fields of LSP messages whose value is a URI.
+fn is_uri_field(key: &str) -> bool {
+    matches!(key, "uri" | "targetUri" | "newUri" | "oldUri" | "baseUri" | "scopeUri" | "rootUri" | "target" | "href")
 }
 
 fn encode_loose(s: &str) -> Option<String> {
@@ -219,6 +231,23 @@ mod tests {
         let mut d = serde_json::json!({ "codeDescription": { "href": "file:///tmp/help files/rule.html" } });
         encode_loose_file_uris(&mut d);
         assert_eq!(d["codeDescription"]["href"], "file:///tmp/help%20files/rule.html");
+    }
+
+    #[test]
+    fn opaque_payloads_are_left_as_sent() {
+        // Semantic token `data` and command `arguments` are opaque; sibling URI fields and
+        // containers under other keys are still encoded.
+        let data = serde_json::json!([0, 0, 5, 1, "file:///待编码/data", { "uri": "file:///待编码/nested" }]);
+        let arguments = serde_json::json!({ "uri": "file:///待编码/x" });
+        let mut v = serde_json::json!({
+            "result": { "uri": "file:/tmp/a b/Svc.java", "data": data.clone(), "arguments": arguments.clone() },
+            "edit": { "documentChanges": [{ "textDocument": { "uri": "file:/tmp/a b/B.java" } }] }
+        });
+        encode_loose_file_uris(&mut v);
+        assert_eq!(v["result"]["uri"], "file:///tmp/a%20b/Svc.java");
+        assert_eq!(v["result"]["data"], data);
+        assert_eq!(v["result"]["arguments"], arguments);
+        assert_eq!(v["edit"]["documentChanges"][0]["textDocument"]["uri"], "file:///tmp/a%20b/B.java");
     }
 
     #[cfg(unix)]

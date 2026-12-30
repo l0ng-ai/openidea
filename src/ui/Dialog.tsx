@@ -254,6 +254,8 @@ export interface DialogProps {
   maxHeight?: number;
   /** Size to open at, such as one remembered from `onResized`; kept inside the window. */
   initialSize?: { w: number; h: number } | null;
+  /** Programmatic resize (e.g. a plugin dialog calling `openidea.dialog.resize`). */
+  requestedSize?: { w: number; h: number } | null;
   /** The size a resize ended at. */
   onResized?: (size: { w: number; h: number }) => void;
   /**
@@ -384,6 +386,7 @@ function DialogInner({
   minHeight,
   maxHeight,
   initialSize,
+  requestedSize,
   onResized,
   position = "center",
   popup: asPopup = false,
@@ -451,6 +454,16 @@ function DialogInner({
       ? { w: Math.min(initialSize.w, window.innerWidth - 24), h: Math.min(initialSize.h, window.innerHeight - 24) }
       : null,
   );
+  const [prevRequestedSize, setPrevRequestedSize] = useState(requestedSize);
+  if (requestedSize !== prevRequestedSize) {
+    setPrevRequestedSize(requestedSize);
+    if (resizable && requestedSize && typeof window !== "undefined") {
+      setSize({
+        w: Math.min(requestedSize.w, window.innerWidth - 24),
+        h: Math.min(requestedSize.h, window.innerHeight - 24),
+      });
+    }
+  }
 
   const fittedInitialRef = useRef(false);
   useLayoutEffect(() => {

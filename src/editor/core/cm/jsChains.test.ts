@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { ensureSyntaxTree, indentOnInput, indentUnit } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { indentOnInput, indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
+import { parsedState } from "@/test/parsedState";
 import { findLanguageDescription, loadSupport } from "./languages";
 
 const views: EditorView[] = [];
@@ -13,7 +13,7 @@ async function open(file: string, text: string, unit = "  "): Promise<EditorView
   const support = (await loadSupport(findLanguageDescription(file.includes(".") ? null : file, file)!))!;
   const head = text.indexOf("|");
   const view = new EditorView({
-    state: EditorState.create({
+    state: parsedState({
       doc: text.replace("|", ""),
       selection: { anchor: head },
       extensions: [support, indentUnit.of(unit), indentOnInput()],
@@ -21,7 +21,6 @@ async function open(file: string, text: string, unit = "  "): Promise<EditorView
     parent: document.body,
   });
   views.push(view);
-  ensureSyntaxTree(view.state, view.state.doc.length, 5000);
   return view;
 }
 

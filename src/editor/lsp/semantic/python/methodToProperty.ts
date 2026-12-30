@@ -56,6 +56,17 @@ interface ParsedFile {
   tree: Tree;
 }
 
+/** Method plans per document snapshot, keyed by the method's `def` offset. */
+const plans = new WeakMap<Text, Map<number, MethodPlan | null>>();
+/** Each document snapshot's lines, so repeated lookups share them (and `members.ts`'s cache hits). */
+const linesByDoc = new WeakMap<Text, string[]>();
+
+function docLines(doc: Text): string[] {
+  let lines = linesByDoc.get(doc);
+  if (!lines) linesByDoc.set(doc, (lines = doc.toJSON()));
+  return lines;
+}
+
 export function pythonMethodToPropertyIntentions(view: EditorView): ContributedIntention[] {
   if (!eligibleMethod(view)) return [];
   return [
@@ -81,6 +92,15 @@ function methodPlan(state: EditorState, pos: number): MethodPlan | null {
   if (tree.length < state.doc.length) return null;
   const fn = methodNodeAt(tree, state.doc, pos);
   if (!fn) return null;
+  let byOffset = plans.get(state.doc);
+  if (byOffset?.has(fn.from)) return byOffset.get(fn.from)!;
+  const plan = planMethod(state, fn);
+  if (!byOffset) plans.set(state.doc, (byOffset = new Map<number, MethodPlan | null>()));
+  byOffset.set(fn.from, plan);
+  return plan;
+}
+
+function planMethod(state: EditorState, fn: SyntaxNode): MethodPlan | null {
   const body = fn.parent;
   if (!body || body.name !== "Body") return null;
   const cls = body.parent;
@@ -218,7 +238,7 @@ function hasOtherMember(
   name: string,
   lineNumber: number,
 ): boolean {
-  const lines = state.doc.toJSON();
+  const lines = docLines(state.doc);
   const header = enclosingClass(lines, lineNumber, true);
   if (header !== null && classMembers(lines, header).filter((member) => member.name === name).length > 1) return true;
   const body = cls.getChild("Body");

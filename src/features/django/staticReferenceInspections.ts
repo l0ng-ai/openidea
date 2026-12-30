@@ -6,6 +6,7 @@
  */
 import type { Extension, Text } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
+import type { Tree } from "@lezer/common";
 import { offsetsToRange, type EditorDocContext } from "@/editor/api";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
@@ -27,6 +28,7 @@ import {
   staticRefs,
   type StaticReference,
 } from "./staticFiles";
+import { templateText, templateTree } from "./templateSnapshot";
 
 /** Larger templates are not parsed after each edit. */
 const MAX_LENGTH = 200_000;
@@ -49,9 +51,9 @@ function staticReferencePath(name: string): string | null {
 }
 
 /** Quoted `{% static %}` paths in `text` that name a relative static file, in source order. */
-export function staticReferenceCandidates(text: string): StaticReference[] {
+export function staticReferenceCandidates(text: string, tree?: Tree): StaticReference[] {
   const out: StaticReference[] = [];
-  for (const ref of staticRefs(text)) {
+  for (const ref of staticRefs(text, tree)) {
     // An unclosed string still being typed has no quote at the end of its name.
     if (text[ref.to] !== ref.quote) continue;
     if (ref.name.includes("%}") || /[\r\n]/.test(ref.name) || ref.name.includes("{{") || ref.name.includes("{%"))
@@ -68,9 +70,10 @@ export async function unresolvedStaticReferences(
   roots: readonly string[],
   exists: (path: string) => Promise<boolean> = staticFileExists,
   hasFolder: (path: string) => Promise<boolean> = staticFolderExists,
+  tree?: Tree,
 ): Promise<UnresolvedStaticReference[]> {
   if (!roots.length) return [];
-  const candidates = staticReferenceCandidates(text);
+  const candidates = staticReferenceCandidates(text, tree);
   if (!candidates.length) return [];
   const checked = new Map<string, Promise<boolean>>();
   const resolves = (relative: string) => {
@@ -145,12 +148,19 @@ export function staticReferenceInspectionExtension(ctx: EditorDocContext): Exten
       const enabled = inspectionProfile()[DJANGO_UNRESOLVED_STATIC_REFERENCE_INSPECTION]?.enabled !== false;
       let found: UnresolvedStaticReference[] = [];
       if (enabled && doc.length <= MAX_LENGTH) {
-        const text = doc.toString();
+        const text = templateText(doc);
         if (text.includes("static")) {
           const roots = await projectStaticRoots();
           if (destroyed || current !== generation || view.state.doc !== doc) return;
           // The static folders may still be loading or unreadable: report nothing rather than every reference missing.
-          if (roots.length) found = await unresolvedStaticReferences(text, roots);
+          if (roots.length)
+            found = await unresolvedStaticReferences(
+              text,
+              roots,
+              staticFileExists,
+              staticFolderExists,
+              templateTree(doc),
+            );
         }
       }
       if (destroyed || current !== generation || view.state.doc !== doc) return;

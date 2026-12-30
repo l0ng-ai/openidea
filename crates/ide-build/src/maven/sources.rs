@@ -19,11 +19,19 @@ pub struct Artifact {
     binary: PathBuf,
 }
 
-fn valid_part(part: &str) -> bool {
+fn valid_component(part: &str, punctuation: &str) -> bool {
     !part.is_empty()
         && part != "."
         && part != ".."
-        && part.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        && part.chars().all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
+}
+
+fn valid_part(part: &str) -> bool {
+    valid_component(part, "_.-")
+}
+
+fn valid_version(version: &str) -> bool {
+    valid_component(version, "_.-+")
 }
 
 fn modified_file(path: &Path) -> Option<SystemTime> {
@@ -68,7 +76,10 @@ pub fn artifact(jar: &Path, repository: &Path) -> Option<Artifact> {
     }
     let n = parts.len();
     let (name, version, file) = (parts[n - 3], parts[n - 2], parts[n - 1]);
-    if !parts[..n - 1].iter().all(|s| valid_part(s)) || file != format!("{name}-{version}.jar") {
+    if !parts[..n - 2].iter().all(|s| valid_part(s))
+        || !valid_version(version)
+        || file != format!("{name}-{version}.jar")
+    {
         return None;
     }
     Some(Artifact {
@@ -107,7 +118,7 @@ pub fn download_attachment(
         || !valid_part(group)
         || !group.split('.').all(valid_part)
         || !valid_part(name)
-        || !valid_part(version)
+        || !valid_version(version)
     {
         return Err(IdeError::invalid("invalid Maven artifact coordinates"));
     }
@@ -280,7 +291,7 @@ pub fn cached_snapshots<'a>(
                 continue;
             }
             dependencies.extend(&dep.children);
-            let Some(version) = dep.version.as_deref().filter(|v| v.ends_with("-SNAPSHOT") && valid_part(v)) else {
+            let Some(version) = dep.version.as_deref().filter(|v| v.ends_with("-SNAPSHOT") && valid_version(v)) else {
                 continue;
             };
             if dep.scope == "system"
@@ -359,6 +370,7 @@ mod tests {
                 ("org/apache/commons", "commons-lang3", "3.17.0"),
                 ("com/example", "example-lib", "1.0-SNAPSHOT"),
                 ("single", "lib", "1.0.0-rc.1"),
+                ("org/example", "demo", "1.2.3+build.4"),
             ] {
                 let repository = Path::new(repository);
                 let dir = repository.join(group).join(name).join(version);
@@ -380,6 +392,7 @@ mod tests {
             "/m2/repository/g/a/1/other.jar",
             "/m2/repository/g/a/../a-1.jar",
             "/m2/repository/g/a/1/a-1.pom",
+            "/m2/repository/g/a+b/1/a+b-1.jar",
             "/m2/repository/g/a-1.jar",
             "/gradle/caches/modules-2/files-2.1/g/a/1/hash/a-1.jar",
         ] {
@@ -445,6 +458,7 @@ mod tests {
                     omitted,
                     dependency("missing", "1-SNAPSHOT", false),
                     dependency("release", "1", true),
+                    dependency("metadata", "1+build.4-SNAPSHOT", true),
                 ],
                 ..Default::default()
             },
@@ -455,7 +469,7 @@ mod tests {
             .map(|(owner, artifact)| (owner, artifact.name))
             .collect();
         found.sort();
-        assert_eq!(found, [(0, "direct".into()), (0, "transitive".into())]);
+        assert_eq!(found, [(0, "direct".into()), (0, "metadata".into()), (0, "transitive".into())]);
     }
 
     #[cfg(unix)]
@@ -495,6 +509,24 @@ mod tests {
             download(dir.path(), &MavenProject::default(), &artifact, &repository, &CancellationToken::new()).unwrap(),
             Some(path)
         );
+    }
+
+    #[test]
+    fn cached_attachments_keep_the_plus_in_the_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repository");
+        let project = MavenProject::default();
+        let cancel = CancellationToken::new();
+        let version = "1.2.3+build.4";
+        let folder = repo.join("org/example/demo").join(version);
+        fs::create_dir_all(&folder).unwrap();
+        for classifier in ["sources", "javadoc"] {
+            let file = folder.join(format!("demo-{version}-{classifier}.jar"));
+            fs::write(&file, b"cached").unwrap();
+            let found =
+                download_attachment(dir.path(), &project, "org.example", "demo", version, classifier, &repo, &cancel);
+            assert_eq!(found.unwrap(), Some(file));
+        }
     }
 
     #[test]

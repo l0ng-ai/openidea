@@ -123,6 +123,7 @@ describe("dictionary creation", () => {
 
   it("stops at a comment inside the literal or between statements", () => {
     expect(check("d = {'a': 1,  # c\n     'b': 2}\nd['c'] = 3\n")).toEqual([]);
+    expect(check("d = {'a': f(1  # c\n)}\nd['b'] = 2\n")).toEqual([]);
     expect(check("d = {}\n# c\nd['a'] = 1\n")).toEqual([]);
     expect(check("d = {}  # c\nd['a'] = 1\n")).toEqual([]);
   });
@@ -162,6 +163,10 @@ describe("dictionary creation", () => {
     expect(check("d = {}\nd['a'] = \n")).toEqual([]);
     expect(check("d = {}\nd['a'\n")).toEqual([]);
     expect(check("d = {}\nd['a'] = 1 + \n")).toEqual([]);
+  });
+
+  it("stops at an error nested inside a literal entry", () => {
+    expect(check("d = {'a': f(1 2)}\nd['b'] = 2\n")).toEqual([]);
   });
 });
 

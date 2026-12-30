@@ -121,27 +121,64 @@ function openBlockAt(text: string, offset: number): string | null {
   return stack.length ? stack[stack.length - 1]! : null;
 }
 
+interface CachedBase {
+  /** The text the blocks were parsed from. */
+  text: string;
+  info: ParsedTemplate;
+}
+/** Base templates parsed before, keyed by path; reused while their text is unchanged. */
+const bases = new Map<string, CachedBase>();
+/** Texts read from disk, by path; never the unsaved text of an open editor. */
+const diskTexts = new Map<string, string>();
+/** Counts the clears: a read started before one may hold the text from before the change. */
+let diskGeneration = 0;
+
+/** Drops the cached base templates; called when template files change on disk. */
+export function forgetTemplateBlocks() {
+  diskGeneration++;
+  bases.clear();
+  diskTexts.clear();
+}
+
+function parsedBase(path: string, text: string): ParsedTemplate {
+  const cached = bases.get(path);
+  if (cached && cached.text === text) return cached.info;
+  const info = parseDjangoTemplate(text);
+  bases.set(path, { text, info });
+  return info;
+}
+
 async function readTemplateTexts(paths: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const disk: string[] = [];
   for (const path of new Set(paths)) {
     const open = editorsFor(path)[0];
-    if (open) out.set(path, open.view.state.doc.toString());
-    else disk.push(path);
+    if (open) {
+      out.set(path, open.view.state.doc.toString());
+      continue;
+    }
+    const cached = diskTexts.get(path);
+    if (cached === undefined) disk.push(path);
+    else out.set(path, cached);
   }
   if (!disk.length) return out;
+  const generation = diskGeneration;
+  const read = (path: string, text: string) => {
+    out.set(path, text);
+    if (generation === diskGeneration) diskTexts.set(path, text);
+  };
   const batch = await call(commands.fsReadTexts(disk)).catch(() => null);
   if (Array.isArray(batch)) {
     disk.forEach((path, i) => {
       const text = batch[i];
-      if (typeof text === "string") out.set(path, text);
+      if (typeof text === "string") read(path, text);
     });
     return out;
   }
   const single = await Promise.all(disk.map((path) => call(commands.fsReadText(path)).catch(() => null)));
   disk.forEach((path, i) => {
     const text = single[i];
-    if (typeof text === "string") out.set(path, text);
+    if (typeof text === "string") read(path, text);
   });
   return out;
 }
@@ -180,7 +217,7 @@ async function baseBlocks(
     for (const candidate of candidates) {
       const text = texts.get(candidate);
       if (text === undefined) continue;
-      const baseInfo = parseDjangoTemplate(text);
+      const baseInfo = parsedBase(candidate, text);
       for (const block of baseInfo.blocks) {
         if (taken.has(block.name)) continue;
         taken.add(block.name);
@@ -195,6 +232,9 @@ async function baseBlocks(
 
 /** Block names in `{% block %}` from the extends chain, and the open block's name in `{% endblock %}`. */
 export async function djangoTemplateBlockCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
+  const line = ctx.state.doc.lineAt(ctx.pos);
+  const before = ctx.state.sliceDoc(line.from, ctx.pos);
+  if (!before.includes("{%")) return null;
   const text = ctx.state.doc.toString();
   const tag = inProgressBlockTag(text, ctx.pos);
   if (!tag) return null;

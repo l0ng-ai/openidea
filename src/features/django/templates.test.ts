@@ -45,6 +45,7 @@ vi.mock("./pyscan", async (importOriginal) => {
 });
 
 import type { EditorDocContext } from "@/editor/api";
+import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { forgetTemplates, templateFiles, templateNavigation } from "@/editor/templateResolution";
 import {
   blockLineMark,
@@ -52,8 +53,10 @@ import {
   djangoTemplateNameCompletion,
   djangoTemplateNameCompletionExtension,
   djangoTemplateNavigation,
+  djangoTemplateUrlArgumentCompletion,
   djangoTemplateUrlCompletion,
   djangoTemplateUrlCompletionExtension,
+  forgetTemplateContent,
   forgetTemplateData,
   parseDjangoTemplate,
   pythonTemplateMarks,
@@ -64,6 +67,7 @@ import {
   viewLineMark,
 } from "./templates";
 import { masks } from "./pyscan";
+import { templateTree } from "./templateSnapshot";
 import { forgetUrlNames } from "./urls";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -223,6 +227,42 @@ describe("parseDjangoTemplate", () => {
     expect(parseDjangoTemplate(double).urls).toEqual([
       { name: "", from: atDouble, to: atDouble, line: 0, col: atDouble },
     ]);
+  });
+
+  it("uses a passed tree without parsing again when there is no whitespace control", () => {
+    const doc = EditorState.create({ doc: TEMPLATE }).doc;
+    const tree = templateTree(doc);
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      const shared = parseDjangoTemplate(TEMPLATE, tree);
+      expect(parse).not.toHaveBeenCalled();
+      const fresh = parseDjangoTemplate(TEMPLATE);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(shared).toEqual(fresh);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("still parses the blanked source when a template has whitespace control and a tree is passed", () => {
+    const text =
+      '{%- extends "shop/base.html" -%}\n{%- block content -%}{%- include "shop/nav.html" -%}{%- endblock -%}';
+    const doc = EditorState.create({ doc: text }).doc;
+    const tree = templateTree(doc);
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      const shared = parseDjangoTemplate(text, tree);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).not.toContain("{%-");
+      expect(parse.mock.calls[0]?.[0]).not.toContain("-%}");
+      const fresh = parseDjangoTemplate(text);
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(shared).toEqual(fresh);
+      expect(shared.extends?.name).toBe("shop/base.html");
+      expect(shared.includes.map((ref) => ref.name)).toEqual(["shop/nav.html"]);
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 
@@ -521,6 +561,21 @@ def blog_products(request):
     expect(state.search).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps view answers when template content is forgotten", async () => {
+    await templateViewTargets(TEMPLATE);
+    await templateViewTargets(TEMPLATE);
+    expect(state.search).toHaveBeenCalledTimes(2);
+    forgetTemplateContent();
+    expect(state.invalidate).toHaveBeenCalledTimes(1);
+    await templateViewTargets(TEMPLATE);
+    expect(state.search).toHaveBeenCalledTimes(2);
+    forgetTemplateContent();
+    expect(state.invalidate).toHaveBeenCalledTimes(2);
+    forgetTemplateData();
+    await templateViewTargets(TEMPLATE);
+    expect(state.search).toHaveBeenCalledTimes(3);
+  });
+
   it("also looks in open editors not returned by the search", async () => {
     const openViews = `def open_view(request):\n    return render(request, "shop/product_list.html")`;
     state.search.mockImplementation(async () => summary());
@@ -662,6 +717,16 @@ describe("block navigation", () => {
     await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
     expect(state.search).toHaveBeenCalledTimes(searches);
     forgetTemplateData();
+    expect(state.invalidate).toHaveBeenCalledTimes(1);
+    await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
+    expect(state.search.mock.calls.length).toBeGreaterThan(searches);
+  });
+
+  it("forgets override searches when template content is forgotten", async () => {
+    await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
+    const searches = state.search.mock.calls.length;
+    expect(searches).toBeGreaterThan(0);
+    forgetTemplateContent();
     expect(state.invalidate).toHaveBeenCalledTimes(1);
     await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
     expect(state.search.mock.calls.length).toBeGreaterThan(searches);
@@ -832,6 +897,66 @@ urlpatterns = [path("items/", views.items, name="item")]
     const insideTag = await complete(`${missingQuote.slice(0, beforeEnd)}|${missingQuote.slice(beforeEnd)}`);
     expect(insideTag?.from).toBe(missingQuote.indexOf("shop:pr"));
     expect(insideTag?.to).toBe(beforeEnd);
+  });
+
+  it("keeps completing whitespace-control tags and tags after a closed tag on the same line", async () => {
+    const trimmedDoc = "{%- url 'shop:pr' -%}";
+    const trimmed = await complete("{%- url 'shop:pr|' -%}");
+    expect(trimmed?.from).toBe(trimmedDoc.indexOf("shop:pr"));
+    expect(trimmed?.to).toBe(trimmedDoc.indexOf("shop:pr") + "shop:pr".length);
+    expect(trimmed?.options.map((o) => o.label).sort()).toEqual(NAMES);
+
+    const sameLineDoc = "{% load static %}{% url 'shop:pr' %}";
+    const sameLine = await complete("{% load static %}{% url 'shop:pr|' %}");
+    expect(sameLine?.from).toBe(sameLineDoc.indexOf("shop:pr"));
+    expect(sameLine?.to).toBe(sameLineDoc.indexOf("shop:pr") + "shop:pr".length);
+    expect(sameLine?.options.map((o) => o.label).sort()).toEqual(NAMES);
+  });
+
+  it("does not parse the document when the caret's line has no open url tag", async () => {
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      expect(await complete('<div class="shop|/item.html"></div>')).toBeNull();
+      expect(await complete("{% include 'shop:pr|' %}")).toBeNull();
+      expect(await complete("{% if 'shop:pr|' %}")).toBeNull();
+      expect(await complete("{% url 'home' %}|")).toBeNull();
+      expect(await complete("{% url 'home' %} shop:pr|")).toBeNull();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("returns nothing for an aborted query without parsing", async () => {
+    const doc = "{% url 'shop:pr' %}";
+    const ctx = new CompletionContext(EditorState.create({ doc }), doc.indexOf("shop:pr") + 2, true);
+    (ctx as unknown as { abortListeners: null }).abortListeners = null;
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      expect(await djangoTemplateUrlCompletion(ctx)).toBeNull();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("gates URL argument completion on the url tag head", async () => {
+    const argument = (marked: string) => {
+      const pos = marked.indexOf("|");
+      const doc = marked.slice(0, pos) + marked.slice(pos + 1);
+      return djangoTemplateUrlArgumentCompletion(new CompletionContext(EditorState.create({ doc }), pos, true));
+    };
+    const sameLine = await argument("{% load static %}{% url 'shop:product' | %}");
+    expect(sameLine?.options.map((o) => o.label)).toEqual(["slug="]);
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      expect(await argument("{% include 'shop:product' | %}")).toBeNull();
+      expect(await argument("{% if 'shop:product' | %}")).toBeNull();
+      expect(await argument("{% url 'shop:product' %} |")).toBeNull();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("does not fire outside the first quoted argument or in raw blocks", async () => {
@@ -1012,6 +1137,53 @@ describe("Django template name completion", () => {
     expect(insideTag?.from).toBe(missingQuote.indexOf("shop/item"));
     expect(insideTag?.to).toBe(beforeEnd);
     expect(labels(insideTag)).toEqual(NAMES);
+  });
+
+  it("keeps completing whitespace-control tags and tags after a closed tag on the same line", async () => {
+    const trimmedDoc = '{%- extends "base.html" -%}';
+    const trimmed = await complete('{%- extends "base|.html" -%}');
+    expect(trimmed?.from).toBe(trimmedDoc.indexOf("base.html"));
+    expect(trimmed?.to).toBe(trimmedDoc.indexOf("base.html") + "base.html".length);
+    expect(labels(trimmed)).toEqual(NAMES);
+
+    const includeDoc = "{%- include 'shop/item.html' -%}";
+    const include = await complete("{%- include 'shop/it|em.html' -%}");
+    expect(include?.from).toBe(includeDoc.indexOf("shop/item.html"));
+    expect(include?.to).toBe(includeDoc.indexOf("shop/item.html") + "shop/item.html".length);
+    expect(labels(include)).toEqual(NAMES);
+
+    const sameLineDoc = '{% load static %}{% include "shop/item.html" %}';
+    const sameLine = await complete('{% load static %}{% include "shop/it|em.html" %}');
+    expect(sameLine?.from).toBe(sameLineDoc.indexOf("shop/item.html"));
+    expect(sameLine?.to).toBe(sameLineDoc.indexOf("shop/item.html") + "shop/item.html".length);
+    expect(labels(sameLine)).toEqual(NAMES);
+  });
+
+  it("does not parse the document when the caret's line has no open extends or include tag", async () => {
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      expect(await complete("{% url 'base|' %}")).toBeNull();
+      expect(await complete("{% if 'base|' %}")).toBeNull();
+      expect(await complete('{% extends "base.html" %}|')).toBeNull();
+      expect(await complete('{% extends "base.html" %} base|')).toBeNull();
+      expect(await complete('<div class="shop|/item.html"></div>')).toBeNull();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("returns nothing for an aborted query without parsing", async () => {
+    const doc = '{% extends "base.html" %}';
+    const ctx = new CompletionContext(EditorState.create({ doc }), doc.indexOf("base.html") + 2, true);
+    (ctx as unknown as { abortListeners: null }).abortListeners = null;
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      expect(await djangoTemplateNameCompletion(TEMPLATE_PATH)(ctx)).toBeNull();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("completes only the first quoted argument and the first extends tag", async () => {

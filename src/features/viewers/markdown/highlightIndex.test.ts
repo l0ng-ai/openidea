@@ -20,6 +20,14 @@ const query: LiveMarkdownFind = {
   currentMatchIndex: 0,
 };
 
+function rangeText(range: AbstractRange): string {
+  if (range instanceof Range) return range.toString();
+  const live = document.createRange();
+  live.setStart(range.startContainer, range.startOffset);
+  live.setEnd(range.endContainer, range.endOffset);
+  return live.toString();
+}
+
 function preview(html: string) {
   const root = document.createElement("div");
   root.innerHTML = html;
@@ -52,7 +60,7 @@ describe("preview text index", () => {
     root.innerHTML = '<div data-line="0"><p>new token</p></div>';
     invalidatePreviewIndex(root);
     const current = findPreviewMatches(root, query).current;
-    expect(current?.toString()).toBe("token");
+    expect(rangeText(current!)).toBe("token");
     expect(current?.startContainer).not.toBe(old?.startContainer);
     expect(root.contains(current!.startContainer)).toBe(true);
   });
@@ -70,14 +78,14 @@ describe("preview text index", () => {
   it("advances zero-width Unicode regexes by a complete code point", () => {
     const root = preview("😀token");
     expect(findMatchesInNode(root, { ...query, search: "(?=.)|token", regexp: true })).toEqual([]);
-    expect(
-      findMatchesInNode(root, { ...query, search: "(?=😀)|token", regexp: true }).map((r) => r.toString()),
-    ).toEqual(["token"]);
+    expect(findMatchesInNode(root, { ...query, search: "(?=😀)|token", regexp: true }).map(rangeText)).toEqual([
+      "token",
+    ]);
   });
 
   it("recognises astral letters at whole-word boundaries", () => {
     const root = preview("𐐀token token𐐀 token");
-    expect(findMatchesInNode(root, { ...query, wholeWord: true }).map((r) => r.toString())).toEqual(["token"]);
+    expect(findMatchesInNode(root, { ...query, wholeWord: true }).map(rangeText)).toEqual(["token"]);
   });
 
   it("registers highlights only while a preview has matches, including across split panes", () => {

@@ -254,6 +254,7 @@ pub(crate) fn fields(provider: Provider, values: &Values, cancel: &CancellationT
             Ok(quarkus_fields(&streams, &extensions))
         }
         Provider::DotnetNew => crate::dotnet_new::fields(values, cancel),
+        Provider::MavenArchetype => crate::maven_archetype::fields(values, cancel),
         Provider::Micronaut => {
             let options = get_json(&format!("{MICRONAUT}/select-options"), "application/json", cancel)?;
             let features =
@@ -295,6 +296,8 @@ pub(crate) fn download_url(provider: Provider, values: &Values) -> String {
     match provider {
         // Created by the generator's `dotnet new` step; nothing to download.
         Provider::DotnetNew => String::new(),
+        // Created by the generator's `mvn archetype:generate` step; nothing to download.
+        Provider::MavenArchetype => String::new(),
         Provider::SpringInitializr => {
             let deps = selected(values).join(",");
             format!(

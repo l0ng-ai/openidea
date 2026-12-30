@@ -106,6 +106,10 @@ describe("PHPStan inspections", () => {
       "builtin:php-alias-function",
       "builtin:php-short-ternary",
       "builtin:php-redundant-cast",
+      "builtin:php-static-closure",
+      "builtin:php-nullsafe",
+      "builtin:php-first-class-callable",
+      "builtin:php-implode-order",
       "builtin:php-unnecessary-else-branch",
       "builtin:php-switch-match",
     ]);
@@ -190,6 +194,10 @@ describe("inspections tree", () => {
       "builtin:python-decorator-outside-class",
       "builtin:python-default-argument",
       "builtin:python-division-by-zero",
+      "builtin:python-set-function-to-literal",
+      "builtin:python-broad-exception",
+      "builtin:python-property-definition",
+      "builtin:python-duplicate-dict-keys",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
@@ -252,16 +260,35 @@ describe("inspections tree", () => {
   it("derives tri-state checkboxes and toggles whole subtrees", () => {
     const python = find(tree, "group:Python")!;
     const ruff = find(tree, "Python/lsp:ruff")!;
-    let o = setEnabled({}, find(tree, "Python/lsp:ruff:F401")!, false);
+    const f401 = find(tree, "Python/lsp:ruff:F401")!;
+    const e501 = find(tree, "Python/lsp:ruff:E501")!;
+    let o = setEnabled({}, f401, false, tree);
     expect(o).toEqual({ "lsp:ruff:F401": { enabled: false } });
     expect(checkState(o, ruff)).toBe("mixed");
     expect(checkState(o, python)).toBe("mixed");
-    o = setEnabled(o, ruff, false);
+    o = setEnabled(o, ruff, false, tree);
     expect(checkState(o, ruff)).toBe("off");
-    o = setEnabled(o, python, true);
+    expect(checkState(o, f401)).toBe("off");
+    expect(checkState(o, e501)).toBe("off");
+    // A child without its own override is still off while its parent producer is disabled.
+    expect(checkState({ "lsp:ruff": { enabled: false } }, f401)).toBe("off");
+    // Re-enabling one child code under a disabled server re-enables the server while keeping siblings off.
+    o = setEnabled({ "lsp:ruff": { enabled: false } }, f401, true, tree);
+    expect(o).toEqual({ "lsp:ruff:E501": { enabled: false } });
+    expect(checkState(o, ruff)).toBe("mixed");
+    expect(checkState(o, f401)).toBe("on");
+    expect(checkState(o, e501)).toBe("off");
+    o = setEnabled(o, python, true, tree);
     // The Python group has an inspection that is off by default, so turning it on records that one.
     expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
     expect(checkState(o, python)).toBe("on");
+  });
+
+  it("drops a built-in inspection's severity override when set back to its default level", () => {
+    let o = setLevel({}, "builtin:spelling", "warning");
+    expect(o).toEqual({ "builtin:spelling": { severity: "warning" } });
+    o = setLevel(o, "builtin:spelling", "typo");
+    expect(o).toEqual({});
   });
 
   it("keeps an inspection that is off by default off until turned on", () => {

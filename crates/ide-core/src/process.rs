@@ -237,9 +237,39 @@ pub async fn prepare_tool_async(
 
 /// cmd.exe drops an inherited variable longer than this outright.
 const CMD_ENV_LIMIT: usize = 8191;
+/// Margin kept below [`CMD_ENV_LIMIT`] so child launchers (`npm`, `pnpm`, `yarn`, `bun`,
+/// virtualenvs) can prepend `node_modules/.bin` and similar entries before invoking `cmd.exe`.
+#[cfg(any(windows, test))]
+const CMD_ENV_HEADROOM: usize = 512;
+#[cfg(any(windows, test))]
+const CMD_RUN_LIMIT: usize = CMD_ENV_LIMIT - CMD_ENV_HEADROOM;
 
 pub fn exceeds_windows_cmd_limit(path: &OsStr) -> bool {
     path_width(path) > CMD_ENV_LIMIT
+}
+
+#[cfg(windows)]
+static MANAGED_BINS: std::sync::OnceLock<std::collections::HashSet<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Record the local tool directories added at startup, including future installs.
+#[cfg(windows)]
+pub fn register_managed_bins(dirs: Vec<std::path::PathBuf>) {
+    let _ = MANAGED_BINS.set(
+        dirs.into_iter()
+            .filter(|dir| dir.is_absolute() && !dir.as_os_str().to_string_lossy().starts_with(r"\\"))
+            .collect(),
+    );
+}
+
+/// Keep placeholders on the IDE's PATH for discovery, but check them at each launch.
+/// Even below cmd's limit, npm may push PATH over it by prepending local bin directories.
+#[cfg(any(windows, test))]
+fn child_search_path(path: &OsStr) -> OsString {
+    #[cfg(windows)]
+    if let Some(bins) = MANAGED_BINS.get() {
+        return filter_path(path, |dir| !bins.contains(dir) || dir.is_dir());
+    }
+    deduplicate_path(path)
 }
 
 fn path_width(path: &OsStr) -> usize {
@@ -293,15 +323,15 @@ fn windows_run_path_with(
     shorten: impl Fn(&Path) -> Option<std::path::PathBuf>,
     exists: impl Fn(&Path) -> bool,
 ) -> Option<OsString> {
-    let deduped = deduplicate_path(path);
-    if !exceeds_windows_cmd_limit(&deduped) {
+    let deduped = child_search_path(path);
+    if path_width(&deduped) <= CMD_RUN_LIMIT {
         return (deduped != path).then_some(deduped);
     }
     // Network shares are kept unchecked: probing one can take long.
     let unc = |dir: &Path| dir.as_os_str().to_string_lossy().starts_with(r"\\");
     let present = std::env::split_paths(&deduped).filter(|dir| !dir.is_absolute() || unc(dir) || exists(dir));
     let pruned = std::env::join_paths(present).unwrap_or_else(|_| deduped.clone());
-    let compact = compact_path_list(&pruned, CMD_ENV_LIMIT, shorten).unwrap_or(pruned);
+    let compact = compact_path_list(&pruned, CMD_RUN_LIMIT, shorten).unwrap_or(pruned);
     if exceeds_windows_cmd_limit(&compact) {
         tracing::warn!(
             path_length = path_width(&compact),
@@ -329,9 +359,9 @@ fn windows_child_path_with(
         .is_some_and(|name| name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd"));
     let is_batch =
         program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-    let deduped = deduplicate_path(path);
+    let deduped = child_search_path(path);
     let compact = if is_cmd || is_batch {
-        let compact = compact_path_list(&deduped, CMD_ENV_LIMIT, shorten).unwrap_or(deduped);
+        let compact = compact_path_list(&deduped, CMD_RUN_LIMIT, shorten).unwrap_or(deduped);
         if exceeds_windows_cmd_limit(&compact) {
             tracing::warn!(
                 executable = %program.display(),
@@ -1361,16 +1391,20 @@ fn normalized_path_entry(dir: &Path, fold_case: bool) -> OsString {
 /// Retains the first spelling of each directory in search order. Case variants are kept
 /// because even on Windows a directory can contain distinct names that differ only in case.
 pub fn deduplicate_path(path: &OsStr) -> OsString {
+    filter_path(path, |_| true)
+}
+
+fn filter_path(path: &OsStr, keep: impl Fn(&Path) -> bool) -> OsString {
     let mut seen = std::collections::HashSet::new();
-    let mut duplicate = false;
+    let mut changed = false;
     let dirs: Vec<_> = std::env::split_paths(path)
         .filter(|dir| {
-            let first = seen.insert(normalized_path_entry(dir, false));
-            duplicate |= !first;
-            first
+            let retain = seen.insert(normalized_path_entry(dir, false)) && keep(dir);
+            changed |= !retain;
+            retain
         })
         .collect();
-    if duplicate { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
+    if changed { std::env::join_paths(dirs).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() }
 }
 
 /// `old` → `fresh` applied to this process's `PATH`-like list `process`: entries that
@@ -1996,6 +2030,68 @@ mod tests {
         );
         let fits = std::env::join_paths([&present[0], &missing[0]]).unwrap();
         assert_eq!(windows_run_path_with(&fits, no_alias, |_| panic!("not over the limit")), None);
+    }
+
+    #[test]
+    fn a_run_path_near_the_cmd_limit_leaves_headroom_for_npm_scripts() {
+        let root = tempfile::tempdir().unwrap();
+        let present = root.path().join("present");
+        std::fs::create_dir(&present).unwrap();
+        let mut entries = vec![present.clone()];
+        // Just below cmd.exe's 8,191-character limit (like #14649's 8,165-character Run PATH):
+        // npm prepending ~200 characters of `node_modules/.bin` pushes it past 8,191.
+        for i in 0..200 {
+            let next = root.path().join(format!("{}-{i:03}", "missing".repeat(10)));
+            let mut candidate = entries.clone();
+            candidate.push(next.clone());
+            if path_width(&std::env::join_paths(&candidate).unwrap()) > CMD_ENV_LIMIT {
+                break;
+            }
+            entries = candidate;
+        }
+        let path = std::env::join_paths(&entries).unwrap();
+        assert!(path_width(&path) > CMD_ENV_LIMIT - 200 && !exceeds_windows_cmd_limit(&path));
+        let npm_expanded = |p: &OsStr| {
+            let local_bin = root.path().join("a".repeat(180)).join("node_modules").join(".bin");
+            std::env::join_paths(std::iter::once(local_bin).chain(std::env::split_paths(p))).unwrap()
+        };
+        assert!(exceeds_windows_cmd_limit(&npm_expanded(&path)));
+
+        let compacted = windows_run_path_with(&path, |_| None, |d| d.is_dir()).expect("pruned for headroom");
+        assert_eq!(compacted, std::env::join_paths([&present]).unwrap());
+        assert!(!exceeds_windows_cmd_limit(&npm_expanded(&compacted)));
+
+        // When every entry exists, 8.3 aliases still free headroom below 8,191.
+        let short_root = root.path().join("s");
+        let shorten =
+            |d: &Path| Some(short_root.join(d.file_name()?.to_string_lossy().chars().take(6).collect::<String>()));
+        let aliased = windows_run_path_with(&path, shorten, |_| true).expect("compacted via 8.3 aliases");
+        assert!(!exceeds_windows_cmd_limit(&npm_expanded(&aliased)));
+    }
+
+    #[test]
+    fn a_batch_child_near_the_cmd_limit_compacts_to_leave_headroom() {
+        let root = tempfile::tempdir().unwrap();
+        let mut entries = Vec::new();
+        for i in 0..200 {
+            let next = root.path().join(format!("{}-{i:03}", "tool".repeat(18)));
+            let mut candidate = entries.clone();
+            candidate.push(next);
+            if path_width(&std::env::join_paths(&candidate).unwrap()) > CMD_ENV_LIMIT {
+                break;
+            }
+            entries = candidate;
+        }
+        let path = std::env::join_paths(&entries).unwrap();
+        assert!(path_width(&path) > CMD_ENV_LIMIT - 200 && !exceeds_windows_cmd_limit(&path));
+        let short_root = root.path().join("s");
+        let shorten =
+            |d: &Path| Some(short_root.join(d.file_name()?.to_string_lossy().chars().take(6).collect::<String>()));
+        let compacted = windows_child_path_with(Path::new("npm.cmd"), &path, shorten).expect("compacted for npm.cmd");
+        let local_bin = root.path().join("a".repeat(180)).join("node_modules").join(".bin");
+        let expanded =
+            std::env::join_paths(std::iter::once(local_bin).chain(std::env::split_paths(&compacted))).unwrap();
+        assert!(!exceeds_windows_cmd_limit(&expanded));
     }
 
     #[cfg(windows)]

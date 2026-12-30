@@ -260,6 +260,17 @@ describe("Convert for loop to comprehension", () => {
       expect(offered(code), code).toBe(false);
   });
 
+  it("is not offered when the loop has a syntax error", () => {
+    for (const code of [
+      "result = []\nfor ¦x in items:\nresult.append(x)\n",
+      "result = []\nfor ¦x in items\n    result.append(x)\n",
+      "result = []\nfor ¦x in items +:\n    result.append(x)\n",
+      "result = []\nfor ¦x in items:\n    result.append(x 1)\n",
+      "result = []\nfor ¦x in items:\n    if x +:\n        result.append(x)\n",
+    ])
+      expect(offered(code), code).toBe(false);
+  });
+
   it("is not offered in a class body, where comprehensions see a different scope", () => {
     expect(offered("class C:\n    result = []\n    for ¦x in items:\n        result.append(x)\n")).toBe(false);
     expect(

@@ -7,6 +7,7 @@ import { create } from "zustand";
 import type { UnrealProjectInfo, UnityProjectInfo } from "@/bindings";
 import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
+import { isLibraryPath } from "@/editor/api";
 import { withDocument } from "@/editor/lsp/files";
 import { fromBase64 } from "@/platform/base64";
 import { IpcError } from "@/platform/ipc";
@@ -38,12 +39,12 @@ import {
   type ProjectViewPaneId,
 } from "@/workbench/projectViewPanes";
 import { editorPrefs } from "@/platform/editorSettings";
-import { validateProjectStructure } from "@/platform/languageSettings";
+import { libraryClassEntry, validateProjectStructure } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { webResourceRoots } from "@/platform/projectFacets";
 import { isConfiguredLibraryDirectory } from "./addLibrary";
-import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
+import { ipcPath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { projectLocation } from "@/platform/remote";
 import {
   DEFAULT_TREE_OPTIONS,
@@ -96,7 +97,16 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
-import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, type PackageKind } from "./paths";
+import {
+  ancestorsWithin,
+  insideAnyOf,
+  isInside,
+  isSameOrInside,
+  joinPath,
+  nameOf,
+  parentOf,
+  type PackageKind,
+} from "./paths";
 
 export interface ViewOptions extends TreeOptions {
   showUnityMetaWarnings: boolean;
@@ -409,6 +419,7 @@ const withAllFiles = <T extends ProjectViewRootEntry>(entry: T): T => {
   const all: T = { ...entry, ...(entry.children && { children: entry.children.map(withAllFiles) }) };
   delete all.excludeNames;
   delete all.includeNames;
+  delete all.includePrefixes;
   return all;
 };
 
@@ -1780,9 +1791,19 @@ type RevealTarget =
 
 function excludedInFolder(
   path: string,
-  folder: { path?: string; excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  folder: {
+    path?: string;
+    excludeNames?: readonly string[];
+    includeNames?: readonly string[];
+    includePrefixes?: readonly string[];
+  },
 ): boolean {
-  if ((!folder.excludeNames?.length && !folder.includeNames) || !folder.path || path === folder.path) return false;
+  if (
+    (!folder.excludeNames?.length && !folder.includeNames && !folder.includePrefixes) ||
+    !folder.path ||
+    path === folder.path
+  )
+    return false;
   const first = path.slice(folder.path.length + 1).split("/")[0];
   return !!first && !entryListsName(folder, first);
 }
@@ -2342,13 +2363,14 @@ function memberRootOf(path: string): string | null {
 
 /** The contributed folder (scratches, a library root…) containing `path`, if any. */
 function extraRootOf(path: string, folders: readonly ExtraRoot[]): string | null {
-  for (const r of folders) if (r.path !== undefined && isSameOrInside(path, r.path)) return r.path;
+  for (const r of folders)
+    if (r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r)) return r.path;
   return null;
 }
 
 const inScratches = (path: string) =>
   projectViewRoots(useProjectViewRoots.getState().roots).some(
-    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path),
+    (r) => isScratchRoot(r) && r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
   );
 
 /** A scratch the Project pane leaves out (Show Scratches and Consoles off); ones inside the project stay. */
@@ -2374,7 +2396,9 @@ export function modeShows(path: string, mode = get().mode): boolean {
         return false;
       if (state.root && unityViewRootFor(state.root, path)) return true;
       const contributed = paneViewRoots(state, projectViewRoots(useProjectViewRoots.getState().roots));
-      return extraFolders(contributed).some((r) => r.path !== undefined && isSameOrInside(path, r.path));
+      return extraFolders(contributed).some(
+        (r) => r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
+      );
     }
     case "unreal":
       return !!state.unreal && unrealPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
@@ -2408,14 +2432,31 @@ export function modeShows(path: string, mode = get().mode): boolean {
 
 /** Whether `path` lies in read-only library sources, an archive or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path) || isArchiveEntryPath(path)) return true;
+  if (isGroupKey(path) || isArchivePath(path)) return true;
   if (isLibKey(path)) {
     const node = currentModel().byKey.get(path);
     return node ? !!node.readOnly : true;
   }
   if (isPathUnavailable(path, get().unavailableRoots)) return true;
-  return extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
-    (r) => r.readOnly && r.path !== undefined && isSameOrInside(path, r.path),
+  const root = get().root;
+  const configured = root ? validateProjectStructure(useProject.getState().settings?.projectStructure).libraries : [];
+  if (
+    extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
+      (r) =>
+        r.readOnly &&
+        r.path !== undefined &&
+        isSameOrInside(path, r.path) &&
+        !(root && isSameOrInside(r.path, root) && isConfiguredLibraryDirectory(r.path, root, configured)),
+    )
+  )
+    return true;
+  if (!isLibraryPath(path)) return false;
+  if (!root || !configured.length || !isSameOrInside(path, root)) return true;
+  return !configured.some((lib) =>
+    lib.classes.some((raw) => {
+      const entry = libraryClassEntry(raw, root);
+      return !!entry && !!entry.path && isSameOrInside(path, joinPath(root, entry.path));
+    }),
   );
 }
 

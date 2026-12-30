@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   menu: vi.fn(),
   openUrl: vi.fn(),
   active: null as string | null,
+  activeChange: undefined as (() => void) | undefined,
 }));
 vi.mock("@/platform/openUrl", () => ({ openExternalUrl: mocks.openUrl }));
 // The context menu host is not mounted here: pick menu items by label instead.
@@ -44,7 +45,15 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/contributions")>()),
-  editorService: () => ({ activePath: () => mocks.active, onActiveInputChange: () => () => {} }),
+  editorService: () => ({
+    activePath: () => mocks.active,
+    onActiveInputChange: (listener: () => void) => {
+      mocks.activeChange = listener;
+      return () => {
+        mocks.activeChange = undefined;
+      };
+    },
+  }),
 }));
 
 const { useProject } = await import("@/platform/project");
@@ -80,6 +89,10 @@ function open(interpreter = "") {
   });
   render(<PackagesView />);
 }
+const activate = (path: string) => {
+  mocks.active = path;
+  act(() => mocks.activeChange?.());
+};
 // The list selects a row on mouse down.
 const select = (row: HTMLElement) => fireEvent.mouseDown(row);
 const search = (text: string) =>
@@ -96,6 +109,7 @@ beforeEach(() => {
   mocks.container.mockResolvedValue(ok(null));
   mocks.index.mockResolvedValue(ok(null));
   mocks.active = null;
+  mocks.activeChange = undefined;
   unregisterLibraries = registerAction({
     id: "libraries.reload",
     title: "Reload External Libraries",
@@ -270,6 +284,85 @@ describe("Python Packages", () => {
     open();
     expect(await screen.findByText("backend/.venv/bin/python")).toBeInTheDocument();
     expect(mocks.effective).toHaveBeenCalledWith("/p/backend");
+  });
+
+  it("keeps the same interpreter and list when the active file moves to another folder", async () => {
+    let resolveTools: (value: unknown) => void = () => {};
+    mocks.active = "/p/backend/app.py";
+    mocks.effective.mockImplementation((folder: string) => {
+      if (folder === "/p/tools") return new Promise((resolve) => (resolveTools = resolve));
+      if (folder === "/p/frontend") return Promise.resolve(ok("/p/frontend/.venv/bin/python"));
+      return Promise.resolve(ok("/p/.venv/bin/python"));
+    });
+    open();
+    await screen.findByText("urllib3");
+    await screen.findByTitle("Upgrade available: 2.34.2");
+    expect(mocks.packages.mock.calls.filter((c) => c[1] === false)).toHaveLength(1);
+    expect(mocks.packages.mock.calls.filter((c) => c[1] === true)).toHaveLength(1);
+
+    // Another folder whose interpreter is not known yet: the shown one stays.
+    activate("/p/tools/tool.py");
+    expect(mocks.effective).toHaveBeenLastCalledWith("/p/tools");
+    expect(screen.getByText("urllib3")).toBeInTheDocument();
+    await act(async () => {
+      resolveTools(ok("/p/.venv/bin/python"));
+      await Promise.resolve();
+    });
+    // Same interpreter: nothing is queried again and the list stays rendered.
+    expect(screen.getByText(".venv/bin/python")).toBeInTheDocument();
+    expect(screen.getByText("urllib3")).toBeInTheDocument();
+    expect(mocks.packages.mock.calls.filter((c) => c[1] === false)).toHaveLength(1);
+    expect(mocks.packages.mock.calls.filter((c) => c[1] === true)).toHaveLength(1);
+
+    // Another interpreter: the list and the outdated check run again.
+    activate("/p/frontend/main.tsx");
+    expect(await screen.findByText("frontend/.venv/bin/python")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.packages.mock.calls.filter((c) => c[1] === false)).toHaveLength(2));
+    await waitFor(() => expect(mocks.packages.mock.calls.filter((c) => c[1] === true)).toHaveLength(2));
+    expect(mocks.packages).toHaveBeenCalledWith("/p/frontend/.venv/bin/python", false, expect.anything());
+    expect(mocks.packages).toHaveBeenCalledWith("/p/frontend/.venv/bin/python", true, expect.anything());
+    expect(screen.getByText("urllib3")).toBeInTheDocument();
+  });
+
+  it("drops the old interpreter as soon as the project or its setting changes", async () => {
+    let resolveSetting: (value: unknown) => void = () => {};
+    open();
+    await screen.findByText("urllib3");
+    expect(screen.getByText(".venv/bin/python")).toBeInTheDocument();
+
+    // A new setting: the old interpreter is gone before the new one resolves.
+    mocks.effective.mockImplementation(() => new Promise((resolve) => (resolveSetting = resolve)));
+    act(() => {
+      useProject.setState({ settings: { languages: { python: { interpreter: "/other/python" } } } as never });
+    });
+    expect(mocks.effective).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(".venv/bin/python")).toBeNull();
+    expect(screen.queryByText("urllib3")).toBeNull();
+    await act(async () => {
+      resolveSetting(ok("/p/other/.venv/bin/python"));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("other/.venv/bin/python")).toBeInTheDocument();
+    expect(await screen.findByText("urllib3")).toBeInTheDocument();
+
+    // A new project root: likewise.
+    mocks.effective.mockImplementationOnce(() => new Promise(() => {}));
+    act(() => {
+      useProject.setState({ project: { root: "/q" } as ProjectInfo });
+    });
+    expect(screen.queryByText("other/.venv/bin/python")).toBeNull();
+    expect(screen.queryByText("urllib3")).toBeNull();
+  });
+
+  it("does not keep the previous interpreter when another folder's interpreter cannot be resolved", async () => {
+    mocks.active = "/p/backend/app.py";
+    open();
+    await screen.findByText("urllib3");
+    expect(screen.getByText(".venv/bin/python")).toBeInTheDocument();
+    mocks.effective.mockRejectedValue(new Error("Cannot resolve interpreter"));
+    activate("/p/tools/tool.py");
+    expect(await screen.findByText("No Python interpreter")).toBeInTheDocument();
+    expect(screen.queryByText(".venv/bin/python")).toBeNull();
   });
 
   it("reloads the list after a failed pip run, which may have installed part of it", async () => {

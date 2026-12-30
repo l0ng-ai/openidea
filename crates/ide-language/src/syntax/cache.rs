@@ -6,19 +6,19 @@
 //! parse instead of a full one.
 
 use super::{
-    Grammar, MAX_PARSE_BYTES, ParsedTree, SpellingRegion, Syntax, SyntaxHighlights, TreeError, outline,
+    Grammar, MAX_PARSE_BYTES, ParsedTree, PythonFacts, SpellingRegion, Syntax, SyntaxHighlights, TreeError, outline,
     parse_cancellable, selection,
 };
 use crate::FoldRange;
 use ide_core::{DocId, LanguageId, OutlineItem, Range};
 use ide_text::ByteEdit;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tree_sitter::{InputEdit, Point, Tree};
 
 /// At most this many trees are kept; the least recently used are dropped.
@@ -46,6 +46,8 @@ struct Entry {
     lang: LanguageId,
     /// Version of the document the tree (after `edit`s) describes.
     version: u32,
+    /// Serializes cache-miss parses of this version; `edit` replaces it for the new version.
+    gate: Arc<Mutex<()>>,
     tree: Option<Tree>,
     /// `tree` was edited since its last parse and must be re-parsed before use.
     stale: bool,
@@ -92,6 +94,36 @@ pub struct SyntaxCache {
     full: AtomicU64,
 }
 
+/// The cached tree of `version` in `lang`, whether it is up to date, whether it
+/// was parsed from scratch, and the entry's parse gate when the entry is at
+/// that version in that language; a miss is `(None, false, false, None)`.
+fn lookup(
+    entry: &Option<Arc<Mutex<Entry>>>,
+    version: u32,
+    lang: &LanguageId,
+) -> (Option<Tree>, bool, bool, Option<Arc<Mutex<()>>>) {
+    let Some(entry) = entry else { return (None, false, false, None) };
+    let mut e = entry.lock();
+    e.last_used = Instant::now();
+    if e.version == version && e.lang == *lang {
+        (e.tree.clone(), !e.stale, e.scratch, Some(Arc::clone(&e.gate)))
+    } else {
+        (None, false, false, None)
+    }
+}
+
+/// Waits for `gate`, giving up once `cancelled` returns true.
+fn wait_for_gate<'a>(gate: &'a Mutex<()>, cancelled: &dyn Fn() -> bool) -> Result<MutexGuard<'a, ()>, TreeError> {
+    loop {
+        if cancelled() {
+            return Err(TreeError::Cancelled);
+        }
+        if let Some(guard) = gate.try_lock_for(Duration::from_millis(10)) {
+            return Ok(guard);
+        }
+    }
+}
+
 fn point(p: ide_text::BytePoint) -> Point {
     Point { row: p.row, column: p.col }
 }
@@ -127,6 +159,7 @@ impl SyntaxCache {
         let entry = Entry {
             lang: lang.clone(),
             version,
+            gate: Arc::new(Mutex::new(())),
             tree: None,
             stale: false,
             scratch: false,
@@ -139,8 +172,8 @@ impl SyntaxCache {
 
     /// Applies the byte edits that took the document to `version`.
     pub fn edit(&self, doc: DocId, version: u32, edits: &[ByteEdit]) {
-        let Some(slot) = self.entries.lock().get(&doc).cloned() else { return };
-        let mut e = slot.lock();
+        let Some(entry) = self.entries.lock().get(&doc).cloned() else { return };
+        let mut e = entry.lock();
         if e.version.wrapping_add(1) != version {
             // Missed an edit: the tree cannot be trusted any more.
             e.tree = None;
@@ -150,7 +183,11 @@ impl SyntaxCache {
             }
             e.stale |= !edits.is_empty();
         }
-        e.version = version;
+        if e.version != version {
+            // The gate belongs to the new version.
+            e.gate = Arc::new(Mutex::new(()));
+            e.version = version;
+        }
     }
 
     pub fn close(&self, doc: DocId) {
@@ -159,11 +196,11 @@ impl SyntaxCache {
 
     /// Drops every cached tree (documents stay tracked). Returns how many were dropped.
     pub fn clear(&self) -> usize {
-        let slots: Vec<_> = self.entries.lock().values().cloned().collect();
-        slots
+        let entries: Vec<_> = self.entries.lock().values().cloned().collect();
+        entries
             .iter()
-            .filter(|s| {
-                let mut e = s.lock();
+            .filter(|entry| {
+                let mut e = entry.lock();
                 e.text_bytes = 0;
                 e.memo = Memo::default();
                 e.tree.take().is_some()
@@ -172,16 +209,16 @@ impl SyntaxCache {
     }
 
     pub fn stats(&self) -> SyntaxCacheStats {
-        let slots: Vec<_> = self.entries.lock().values().cloned().collect();
+        let entries: Vec<_> = self.entries.lock().values().cloned().collect();
         let mut stats = SyntaxCacheStats {
-            documents: slots.len() as u32,
+            documents: entries.len() as u32,
             hits: self.hits.load(Ordering::Relaxed),
             incremental_parses: self.incremental.load(Ordering::Relaxed),
             full_parses: self.full.load(Ordering::Relaxed),
             ..Default::default()
         };
-        for s in &slots {
-            let e = s.lock();
+        for entry in &entries {
+            let e = entry.lock();
             if e.tree.is_some() {
                 stats.trees += 1;
                 stats.tree_text_bytes += e.text_bytes as u64;
@@ -214,6 +251,15 @@ impl SyntaxCache {
                 .or_else(|| self.syntax.builtin_outline(lang, text))
             },
         )
+    }
+
+    /// Python class facts from the cached tree, like [`Self::outline`]: an edit costs an
+    /// incremental re-parse instead of a full one.
+    pub fn python_facts(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> PythonFacts {
+        self.with_tree(doc, lang, version, text, |g, tree, text| {
+            (g.spec.name == "python").then(|| super::python_facts::extract(tree, text))
+        })
+        .unwrap_or_default()
     }
 
     /// The memoized folding ranges, shared like [`Self::outline`].
@@ -333,25 +379,55 @@ impl SyntaxCache {
         if scratch || !tree.root_node().has_error() {
             return super::literals::spelling_regions(g.spec.name, &tree, text, cancelled);
         }
-        let tree = parse_cancellable(&g.language, text, None, cancelled)?;
-        self.full.fetch_add(1, Ordering::Relaxed);
-        if let Some(slot) = self.entries.lock().get(&doc).cloned() {
-            let mut e = slot.lock();
-            if e.version == version && e.lang == *lang {
-                // Results memoized from the replaced tree may lack what this one has.
-                e.tree = Some(tree.clone());
-                e.stale = false;
-                e.scratch = true;
-                e.memo = Memo::default();
+        // The replacement parse takes the version's parse gate like `tree_for`:
+        // a concurrent query may already have stored a tree from scratch.
+        let tree = loop {
+            let entry = self.entries.lock().get(&doc).cloned();
+            let (old, fresh, scratch, gate) = lookup(&entry, version, lang);
+            if fresh
+                && scratch
+                && let Some(tree) = old
+            {
+                break tree;
             }
-        }
+            let _guard = match &gate {
+                Some(gate) => {
+                    let guard = wait_for_gate(gate, cancelled)?;
+                    let (old, fresh, scratch, current_gate) = lookup(&entry, version, lang);
+                    if !current_gate.is_some_and(|current| Arc::ptr_eq(&current, gate)) {
+                        continue;
+                    }
+                    if fresh
+                        && scratch
+                        && let Some(tree) = old
+                    {
+                        break tree;
+                    }
+                    Some(guard)
+                }
+                None => None,
+            };
+            let tree = parse_cancellable(&g.language, text, None, cancelled)?;
+            self.full.fetch_add(1, Ordering::Relaxed);
+            if let Some(entry) = &entry {
+                let mut e = entry.lock();
+                if e.version == version && e.lang == *lang {
+                    // Results memoized from the replaced tree may lack what this one has.
+                    e.tree = Some(tree.clone());
+                    e.stale = false;
+                    e.scratch = true;
+                    e.memo = Memo::default();
+                }
+            }
+            break tree;
+        };
         super::literals::spelling_regions(g.spec.name, &tree, text, cancelled)
     }
 
     /// Drops the tree of `doc` at `version` when `drop` says so.
     fn drop_tree_if(&self, doc: DocId, lang: &LanguageId, version: u32, drop: impl FnOnce(&Entry) -> bool) {
-        let Some(slot) = self.entries.lock().get(&doc).cloned() else { return };
-        let mut e = slot.lock();
+        let Some(entry) = self.entries.lock().get(&doc).cloned() else { return };
+        let mut e = entry.lock();
         if e.version == version && e.lang == *lang && drop(&e) {
             e.tree = None;
             e.stale = false;
@@ -391,8 +467,11 @@ impl SyntaxCache {
     /// was parsed from scratch.
     ///
     /// The entry lock is never held while parsing, so edits (which arrive on
-    /// the typing path) never wait for a parse. A tree parsed for a version
-    /// that was superseded meanwhile is used for this answer but not stored.
+    /// the typing path) never wait for a parse. Cache-miss parses of one
+    /// version are serialized by that version's parse gate, so concurrent
+    /// queries for the same version parse it once; `edit`, `open` and `close`
+    /// never take that gate. A tree parsed for a version that was superseded
+    /// meanwhile is used for this answer but not stored.
     fn tree_for(
         &self,
         doc: DocId,
@@ -405,58 +484,64 @@ impl SyntaxCache {
         if text.len() > MAX_PARSE_BYTES {
             return Err(TreeError::TooLarge);
         }
-        let slot = self.entries.lock().get(&doc).cloned();
-        let (old, fresh, scratch) = match &slot {
-            Some(slot) => {
-                let mut e = slot.lock();
-                e.last_used = Instant::now();
-                if e.version == version && e.lang == *lang {
-                    (e.tree.clone(), !e.stale, e.scratch)
-                } else {
-                    (None, false, false)
-                }
-            }
-            None => (None, false, false),
-        };
-        let tree = match old {
-            Some(tree) if fresh => {
+        loop {
+            let entry = self.entries.lock().get(&doc).cloned();
+            let (old, fresh, scratch, gate) = lookup(&entry, version, lang);
+            if fresh && let Some(tree) = old {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                (tree, scratch)
+                return Ok((g, tree, scratch));
             }
-            old => {
-                let counter = if old.is_some() { &self.incremental } else { &self.full };
-                let tree = parse_cancellable(&g.language, text, old.as_ref(), cancelled)?;
-                counter.fetch_add(1, Ordering::Relaxed);
-                let scratch = old.is_none();
-                if let Some(slot) = &slot {
-                    let mut e = slot.lock();
-                    if e.version == version {
-                        e.tree = Some(tree.clone());
-                        e.stale = false;
-                        e.scratch = scratch;
-                        e.lang = lang.clone();
-                        e.text_bytes = text.len();
-                        drop(e);
-                        // Only a stored tree makes room: an untracked document keeps none.
-                        self.evict(doc);
+            // Hits never take the gate; a query for a superseded or untracked
+            // version parses at once without one.
+            let (old, _guard) = match &gate {
+                Some(gate) => {
+                    let guard = wait_for_gate(gate, cancelled)?;
+                    let (old, fresh, scratch, current_gate) = lookup(&entry, version, lang);
+                    if !current_gate.is_some_and(|current| Arc::ptr_eq(&current, gate)) {
+                        continue;
                     }
+                    let old = match old {
+                        Some(tree) if fresh => {
+                            self.hits.fetch_add(1, Ordering::Relaxed);
+                            return Ok((g, tree, scratch));
+                        }
+                        old => old,
+                    };
+                    (old, Some(guard))
                 }
-                (tree, scratch)
+                None => (None, None),
+            };
+            let counter = if old.is_some() { &self.incremental } else { &self.full };
+            let tree = parse_cancellable(&g.language, text, old.as_ref(), cancelled)?;
+            counter.fetch_add(1, Ordering::Relaxed);
+            let scratch = old.is_none();
+            if let Some(entry) = &entry {
+                let mut e = entry.lock();
+                if e.version == version {
+                    e.tree = Some(tree.clone());
+                    e.stale = false;
+                    e.scratch = scratch;
+                    e.lang = lang.clone();
+                    e.text_bytes = text.len();
+                    drop(e);
+                    // Only a stored tree makes room: an untracked document keeps none.
+                    self.evict(doc);
+                }
             }
-        };
-        Ok((g, tree.0, tree.1))
+            return Ok((g, tree, scratch));
+        }
     }
 
     /// Keeps at most [`MAX_CACHED_TREES`] trees, never evicting `keep`.
     fn evict(&self, keep: DocId) {
-        let slots: Vec<(DocId, Arc<Mutex<Entry>>)> =
-            self.entries.lock().iter().map(|(id, s)| (*id, s.clone())).collect();
-        let mut with_tree: Vec<(Instant, DocId, &Arc<Mutex<Entry>>)> = slots
+        let entries: Vec<(DocId, Arc<Mutex<Entry>>)> =
+            self.entries.lock().iter().map(|(id, e)| (*id, e.clone())).collect();
+        let mut with_tree: Vec<(Instant, DocId, &Arc<Mutex<Entry>>)> = entries
             .iter()
             .filter(|(id, _)| *id != keep)
-            .filter_map(|(id, s)| {
-                let e = s.lock();
-                e.tree.is_some().then_some((e.last_used, *id, s))
+            .filter_map(|(id, entry)| {
+                let e = entry.lock();
+                e.tree.is_some().then_some((e.last_used, *id, entry))
             })
             .collect();
         let limit = MAX_CACHED_TREES.saturating_sub(1);
@@ -465,8 +550,8 @@ impl SyntaxCache {
         }
         with_tree.sort_by_key(|(t, _, _)| *t);
         let excess = with_tree.len() - limit;
-        for (_, _, s) in with_tree.into_iter().take(excess) {
-            let mut e = s.lock();
+        for (_, _, entry) in with_tree.into_iter().take(excess) {
+            let mut e = entry.lock();
             e.tree = None;
             e.text_bytes = 0;
             e.memo = Memo::default();
@@ -479,6 +564,7 @@ mod tests {
     use super::*;
     use ide_core::{ChangeSet, TextChange};
     use ide_text::Document;
+    use std::sync::atomic::AtomicUsize;
 
     fn cache() -> SyntaxCache {
         SyntaxCache::new(Arc::new(Syntax::new()))
@@ -542,6 +628,54 @@ mod tests {
         assert_eq!(stats.incremental_parses, 60);
         assert!(stats.hits >= 120);
         assert_eq!((stats.documents, stats.trees), (1, 1));
+    }
+
+    #[test]
+    fn python_facts_match_full_parse_through_edits() {
+        let python = LanguageId::new("python");
+        let src = "class Base(ABC):\n    pass\n\nclass Child(Base):\n    def __init__(self, x):\n        self.x = x\n\n    def run(self):\n        return self.x\n";
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new(src);
+        cache.open(id, &python, doc.version());
+        let check = |doc: &Document, round: &str| {
+            let text = doc.text();
+            let cached = cache.python_facts(id, &python, doc.version(), &text);
+            assert_eq!(cached, cache.syntax().python_facts(&python, &text), "{round}");
+        };
+        let first = cache.python_facts(id, &python, doc.version(), &doc.text());
+        assert_eq!(first.classes.len(), 2);
+        assert_eq!(first.classes[1].bases, ["Base"]);
+        assert_eq!(first.classes[1].methods.len(), 2);
+        assert_eq!(first.classes[1].attributes, ["x"]);
+        check(&doc, "open");
+
+        // Each edit changes the facts and keeps the module parseable.
+        let extra = "class Extra(pkg.Mixin):\n    pass\n\n";
+        let edits = edit(&mut doc, 0, 0, extra);
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "prepend class");
+        let end = doc.len_utf16();
+        let edits = edit(&mut doc, end, end, "\n    def stop(self):\n        self.stopped = True\n");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "add method");
+        let at = doc.text().find("    def run(self):\n").unwrap() as u32;
+        let edits = edit(&mut doc, at, at, "    # noinspection ALL\n");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "add suppression");
+        let end = doc.len_utf16();
+        let edits = edit(&mut doc, end, end, "\ndef helper():\n    Base = 1\n");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "add shadowing");
+        let edits = edit(&mut doc, 0, extra.len() as u32, "");
+        cache.edit(id, doc.version(), &edits);
+        check(&doc, "remove class");
+
+        let stats = cache.stats();
+        assert_eq!(stats.full_parses, 1, "{stats:?}");
+        assert_eq!(stats.incremental_parses, 5, "{stats:?}");
+        // A non-Python language has no facts.
+        assert_eq!(cache.python_facts(DocId::next(), &rust(), 0, "class C {}"), PythonFacts::default());
     }
 
     #[test]
@@ -754,5 +888,167 @@ mod tests {
         let hits = stats.hits;
         cache.outline(*ids.last().unwrap(), &rust(), 0, SRC);
         assert_eq!(cache.stats().hits, hits + 1);
+    }
+
+    #[test]
+    fn concurrent_queries_parse_a_version_once() {
+        let cache = Arc::new(cache());
+        let id = DocId::next();
+        let src = SRC.repeat(2000);
+        let mut doc = Document::new(&src);
+        cache.open(id, &rust(), doc.version());
+        let run = |text: &str, version: u32| {
+            let expected_outline = cache.syntax().outline(&rust(), text);
+            let expected_folding = cache.syntax().folding(&rust(), text);
+            let barrier = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let mut outlines = Vec::new();
+                let mut foldings = Vec::new();
+                for _ in 0..4 {
+                    let cache = Arc::clone(&cache);
+                    let lang = rust();
+                    let barrier = &barrier;
+                    outlines.push(scope.spawn(move || {
+                        let _ = barrier.wait();
+                        cache.outline(id, &lang, version, text)
+                    }));
+                }
+                for _ in 0..4 {
+                    let cache = Arc::clone(&cache);
+                    let lang = rust();
+                    let barrier = &barrier;
+                    foldings.push(scope.spawn(move || {
+                        let _ = barrier.wait();
+                        cache.folding(id, &lang, version, text)
+                    }));
+                }
+                for handle in outlines {
+                    assert_eq!(handle.join().unwrap().as_ref(), &expected_outline);
+                }
+                for handle in foldings {
+                    assert_eq!(handle.join().unwrap().as_ref(), &expected_folding);
+                }
+            });
+        };
+
+        let text = doc.text();
+        let before = cache.stats();
+        run(&text, doc.version());
+        let after = cache.stats();
+        assert_eq!(after.full_parses - before.full_parses, 1, "{after:?}");
+        assert_eq!(after.incremental_parses - before.incremental_parses, 0, "{after:?}");
+        assert_eq!(after.hits - before.hits, 7, "{after:?}");
+
+        // After an edit the same burst does a single incremental parse.
+        let edits = edit(&mut doc, 0, 0, "fn added() {}\n");
+        cache.edit(id, doc.version(), &edits);
+        let text = doc.text();
+        let before = cache.stats();
+        run(&text, doc.version());
+        let after = cache.stats();
+        assert_eq!(after.full_parses - before.full_parses, 0, "{after:?}");
+        assert_eq!(after.incremental_parses - before.incremental_parses, 1, "{after:?}");
+        assert_eq!(after.hits - before.hits, 7, "{after:?}");
+    }
+
+    #[test]
+    fn query_for_new_version_runs_while_old_version_gate_is_held() {
+        let cache = Arc::new(cache());
+        let id = DocId::next();
+        let mut doc = Document::new(SRC);
+        cache.open(id, &rust(), doc.version());
+        let entry = cache.entries.lock().get(&id).cloned().unwrap();
+        let old_gate = Arc::clone(&entry.lock().gate);
+        let old_guard = old_gate.lock();
+        let edits = edit(&mut doc, 0, 0, "fn added() {}\n");
+        cache.edit(id, doc.version(), &edits);
+        let new_gate = Arc::clone(&entry.lock().gate);
+        assert!(!Arc::ptr_eq(&old_gate, &new_gate));
+
+        let text = doc.text();
+        let version = doc.version();
+        let expected = cache.syntax().outline(&rust(), &text);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_cache = Arc::clone(&cache);
+        let worker_text = text.clone();
+        let worker_lang = rust();
+        let handle = std::thread::spawn(move || {
+            let outline = worker_cache.outline(id, &worker_lang, version, &worker_text);
+            tx.send(outline).unwrap();
+        });
+        let received = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(old_guard);
+        handle.join().unwrap();
+        let outline = received.expect("query for the new version waited for the old version's gate");
+        assert_eq!(outline.as_ref(), &expected);
+    }
+
+    #[test]
+    fn cancelled_waiter_returns_before_the_gate_is_released() {
+        let cache = Arc::new(cache());
+        let id = DocId::next();
+        let doc = Document::new(SRC);
+        cache.open(id, &rust(), 0);
+        let text = doc.text();
+        let entry = cache.entries.lock().get(&id).cloned().unwrap();
+        let gate = Arc::clone(&entry.lock().gate);
+        let guard = gate.lock();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_cache = Arc::clone(&cache);
+        let worker_text = text.clone();
+        let worker_lang = rust();
+        let worker_calls = Arc::clone(&calls);
+        let handle = std::thread::spawn(move || {
+            let cancelled = || worker_calls.fetch_add(1, Ordering::Relaxed) > 0;
+            let result = worker_cache.with_parsed(id, &worker_lang, 0, &worker_text, &cancelled, |_| ());
+            tx.send(result).unwrap();
+        });
+        let received = rx.recv_timeout(std::time::Duration::from_secs(2));
+        drop(guard);
+        handle.join().unwrap();
+        let result = received.expect("cancelled waiter did not return while the gate was held");
+        assert_eq!(result, Err(TreeError::Cancelled));
+        assert_eq!(cache.stats().full_parses, 0, "cancelled waiter must not parse");
+        let outline = cache.outline(id, &rust(), 0, &text);
+        assert_eq!(outline.as_ref(), &cache.syntax().outline(&rust(), &text));
+    }
+
+    #[test]
+    fn cancelled_parse_releases_the_parse_gate() {
+        let rust_cache = cache();
+        let id = DocId::next();
+        let src = SRC.repeat(2000);
+        let doc = Document::new(&src);
+        rust_cache.open(id, &rust(), doc.version());
+        let text = doc.text();
+        assert_eq!(rust_cache.spelling_regions(id, &rust(), 0, &text, &|| true), Err(TreeError::Cancelled));
+        // A gate leaked on the cancelled parse would deadlock this query.
+        let outline = rust_cache.outline(id, &rust(), 0, &text);
+        assert_eq!(outline.as_ref(), &rust_cache.syntax().outline(&rust(), &text));
+        assert_eq!(rust_cache.stats().full_parses, 1);
+
+        // The replacement parse in spelling_regions releases the gate on cancellation too.
+        let java = LanguageId::new("java");
+        let java_cache = cache();
+        let id = DocId::next();
+        let member =
+            "    /** Returns the vaule. */\n    String nmae(int cuont) { return \"teh \\\"x\\\"\"; } // trailng\n";
+        let src = format!("class Biig {{\n{}\n    int x;\n}}\n", member.repeat(2000));
+        let mut doc = Document::new(&src);
+        java_cache.open(id, &java, 0);
+        // Parses from scratch; a non-Python document keeps the tree but no facts.
+        java_cache.python_facts(id, &java, 0, &doc.text());
+        let at = doc.text().find("int x;").unwrap() as u32;
+        let edits = edit(&mut doc, at, at, " = ;");
+        java_cache.edit(id, doc.version(), &edits);
+        let text = doc.text();
+        // Incremental parse: the tree keeps the error, so spelling_regions replaces it.
+        java_cache.python_facts(id, &java, doc.version(), &text);
+        assert_eq!(java_cache.spelling_regions(id, &java, doc.version(), &text, &|| true), Err(TreeError::Cancelled));
+        assert_eq!(
+            java_cache.spelling_regions(id, &java, doc.version(), &text, &|| false).unwrap(),
+            java_cache.syntax().spelling_regions(&java, &text).unwrap()
+        );
     }
 }

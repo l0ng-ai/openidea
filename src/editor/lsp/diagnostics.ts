@@ -131,6 +131,11 @@ export function diagnosticsFor(path: string): Diagnostic[] {
   return [...sources].flatMap(([source, items]) => applyProfile(profile, source, items));
 }
 
+/** Diagnostics stored for `path` under `source`, before the profile is applied. */
+export function storedDiagnosticsFor(path: string, source: string): readonly Diagnostic[] {
+  return byPath.get(path)?.get(source) ?? [];
+}
+
 /** Inspections reporting a problem at `pos` of `path` (profile applied), most severe first. */
 export function inspectionsAt(path: string, doc: Text, pos: number): InspectionRef[] {
   const sources = byPath.get(path);

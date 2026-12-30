@@ -1,4 +1,4 @@
-package openidea:plugin@1.27.0;
+package openidea:plugin@1.28.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -122,7 +122,7 @@ interface view-types {
 
 /// What a plugin's code can ask of its views.
 interface views {
-    use types.{error};
+    use types.{error, range};
     use detail-types.{process-log};
     use process.{command};
 
@@ -216,6 +216,13 @@ interface views {
     /// A dialog declared `modeless = true` can also be revealed from a background
     /// event. The desktop delivers it to one window when available (API 1.24).
     reveal: func(view: string) -> result<_, error>;
+    /// Opens a declared `popup = true` dialog anchored to `range` in `path`
+    /// when that file's editor is visible in the invoking window, or moves it
+    /// there if already open (API 1.28). Falls back to the default centred
+    /// popup when no visible editor shows `path` or `range` is out of bounds.
+    /// Interactive calls from a window only; returns `invalid` for tool
+    /// windows and non-popup dialogs.
+    reveal-at: func(view: string, path: string, range: range) -> result<_, error>;
     /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
     set-badge: func(view: string, badge: option<string>) -> result<_, error>;
     /// Sends a message to the script of a view's `html` body: from a command

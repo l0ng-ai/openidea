@@ -555,7 +555,10 @@
   display: none;
 }
 .window:hover .headerActions,
-.window:focus-within .headerActions,
+.window:focus-within .headerActions {
+  opacity: 1;
+}
+/* On its own: an engine without `:has()` drops the whole rule, with every selector in its list. */
 .headerActions:has([aria-expanded="true"]) {
   opacity: 1;
 }
