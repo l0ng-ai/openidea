@@ -71,6 +71,7 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
       built: true,
       classFiles: info.writtenClasses,
       ...(info.outputDirs.length && { outputDirs: info.outputDirs }),
+      updated: "notify",
     }))
   )
     return;
@@ -142,7 +143,14 @@ export async function updateApplication(
         notifications().notify({ group: "run", level: "info", title: tx("Tomcat application reload requested") });
       };
       if (mode === "classes" && debugging) {
-        if (synced && synced.reload && !automatic) {
+        if (synced && synced.classFiles.length === 0) {
+          // Only resources changed, or a class was removed: there is nothing to redefine.
+          // Asking HotSwap with an empty list makes it scan the module's outputs instead and
+          // pick up every class an earlier build wrote, which Tomcat can only apply by
+          // reloading the webapp.
+          if (synced.reload && !automatic) await reload();
+          else if (!automatic) notifications().notify({ group: "run", level: "info", title: "Application updated" });
+        } else if (synced && synced.reload && !automatic) {
           // A class was added or removed, or a resource inside a dependency module's archive
           // changed: HotSwap cannot apply it, so reload the webapp. A frame deactivation never
           // restarts the webapp under the user, and applies the changed classes it can.
@@ -154,15 +162,22 @@ export async function updateApplication(
             getAction("debug.reloadChangedClasses") &&
             (await executeAction("debug.reloadChangedClasses", {
               configId: session.config.id,
-              ...(synced && { built: true, classFiles: synced.classFiles, outputDirs: synced.outputDirs }),
+              ...(synced && {
+                built: true,
+                classFiles: synced.classFiles,
+                outputDirs: synced.outputDirs,
+                updated: automatic ? "silent" : "notify",
+              }),
               ...(!automatic && { onStructuralChange: reloadWebapp }),
             }));
           if (!dispatched && !automatic) await reload();
         }
-      } else if (mode === "resources" && debugging && synced && synced.reload) {
-        // A resource inside a dependency module's archive changed: the running class loader keeps
-        // serving the old archive until the webapp reloads. A frame deactivation never restarts
-        // the webapp under the user.
+      } else if (synced && synced.reload) {
+        // The deployment changed in a way the running app cannot pick up by itself: a class was
+        // added or removed, or an archive was rewritten. Without HotSwap (a resource update in
+        // debug, or a run started without the debugger) the class loader keeps serving the old
+        // archive until the webapp reloads. A frame deactivation never restarts the webapp under
+        // the user.
         if (!automatic) await reload();
       } else {
         notifications().notify({ group: "run", level: "info", title: "Application updated" });

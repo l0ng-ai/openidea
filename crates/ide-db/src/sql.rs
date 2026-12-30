@@ -93,7 +93,8 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
 }
 
 /// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`; PostgreSQL
-/// adds the parent partitioned table of a declarative partition as `schema.name` (else `NULL`).
+/// also has `foreign table` and adds the parent partitioned table of a declarative partition as
+/// `schema.name` (else `NULL`).
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
         DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
@@ -120,7 +121,8 @@ pub fn tables(driver: DbDriver, schema: &str) -> String {
             quote_literal(driver, schema)
         ),
         DbDriver::Postgres => format!(
-            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
+            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' \
+             WHEN 'f' THEN 'foreign table' ELSE 'table' END, \
              obj_description(c.oid, 'pg_class'), \
              (SELECT np.nspname || '.' || pc.relname FROM pg_inherits i \
               JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace np ON np.oid = pc.relnamespace \
@@ -275,8 +277,9 @@ pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<Stri
 /// One row of a table's properties and, last, its comment; no row for a view. `None` for the
 /// engines whose tables have none the IDE reads.
 /// PostgreSQL: `owner, tablespace, access method, storage options (name=value per line),
-/// partition key, persistence (p/u/t)`. MySQL: `engine, the engines to choose from, row
-/// format, create options, 1 where a tablespace can be named`; [`mysql_ddl_properties`] has the rest.
+/// partition key, persistence (p/u/t)`, and after the comment 1 for a foreign table.
+/// MySQL: `engine, the engines to choose from, row format, create options, 1 where a tablespace can
+/// be named`; [`mysql_ddl_properties`] has the rest.
 /// SQL Server: `filegroup, partition scheme (column), the lowest and the highest data compression
 /// of the partitions`, which differ when the partitions do; no row for a memory-optimized table.
 /// Oracle: `tablespace, partition key, Y for a temporary table, pctfree, initrans, data compression`,
@@ -291,11 +294,12 @@ pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<S
              JOIN pg_tablespace dt ON dt.oid = d.dattablespace WHERE d.datname = current_database())), \
              am.amname, array_to_string(array_cat(c.reloptions, \
              (SELECT array_agg('toast.' || o) FROM unnest(tc.reloptions) o)), chr(10)), \
-             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class') \
+             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class'), \
+             CASE WHEN c.relkind = 'f' THEN 1 END \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid \
              LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
-             WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p')"
+             WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p', 'f')"
         )),
         // MariaDB parses `tablespace` and ignores it. `BLACKHOLE` and
         // `MRG_MYISAM` would discard the table's rows; the other two engines left out take no user tables.
@@ -465,7 +469,7 @@ fn schema_list(driver: DbDriver, names: &[&str]) -> String {
     names.iter().map(|name| quote_literal(driver, name)).collect::<Vec<_>>().join(", ")
 }
 
-/// Rows: `schema, table, kind (table/view), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
+/// Rows: `schema, table, kind (as in [`tables`]), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
 /// for SQL completion, grouped by table in column order.
 pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
     let (query, schema, order) = match driver {
@@ -495,7 +499,8 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
             "m.name, p.cid",
         ),
         DbDriver::Postgres => (
-            "SELECT n.nspname, c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, a.attname, \
+            "SELECT n.nspname, c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' \
+             WHEN 'f' THEN 'foreign table' ELSE 'table' END, a.attname, \
              format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary \
                AND a.attnum = ANY(i.indkey)) THEN 1 ELSE 0 END, \
@@ -997,6 +1002,25 @@ pub fn postgres_ddl_grants(oid: u32) -> String {
     )
 }
 
+/// Rows of foreign table `oid`: `NULL, server, options` of the table, then `name, NULL, options` of each
+/// column that has any. Options are SQL already: `name 'value', …`.
+pub fn postgres_foreign_options(oid: u32) -> String {
+    let options = |array: &str| {
+        format!(
+            "(SELECT string_agg(quote_ident(option_name) || ' ' || quote_literal(option_value), ', ' \
+             ORDER BY option_name) FROM pg_options_to_table({array}))"
+        )
+    };
+    format!(
+        "SELECT NULL::text, s.srvname::text, {} FROM pg_foreign_table t \
+         JOIN pg_foreign_server s ON s.oid = t.ftserver WHERE t.ftrelid = {oid} \
+         UNION ALL SELECT a.attname::text, NULL, {} FROM pg_attribute a \
+         WHERE a.attrelid = {oid} AND a.attfdwoptions IS NOT NULL AND NOT a.attisdropped",
+        options("t.ftoptions"),
+        options("a.attfdwoptions")
+    )
+}
+
 /// Rows: `CREATE TRIGGER …` of the user triggers of relation `oid`.
 pub fn postgres_ddl_triggers(oid: u32, partition: bool) -> String {
     let local = if partition { " AND tgparentid = 0" } else { "" };
@@ -1031,7 +1055,9 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE event_object_schema = {s} AND event_object_table = {t} ORDER BY 1"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT t.name, lower(te.type_desc), '' FROM sys.triggers t \
+            "SELECT t.name, CASE t.is_instead_of_trigger WHEN 1 THEN 'instead of' ELSE 'after' END, \
+             STUFF((SELECT ' or ' + lower(te.type_desc) FROM sys.trigger_events te \
+             WHERE te.object_id = t.object_id ORDER BY te.type FOR XML PATH('')), 1, 4, '') FROM sys.triggers t \
              WHERE OBJECT_SCHEMA_NAME(t.parent_id) = {s} AND OBJECT_NAME(t.parent_id) = {t} ORDER BY 1"
         ),
         DbDriver::Oracle => format!(
@@ -1161,7 +1187,7 @@ pub fn postgres_legacy(sql: &str) -> Option<String> {
         .replace("a.attidentity::text", "to_jsonb(a)->>'attidentity'")
         .replace("a.attgenerated::text", "to_jsonb(a)->>'attgenerated'")
         .replace("tgparentid = 0", "COALESCE(to_jsonb(t)->>'tgparentid', '0') = '0'")
-        .replace("c.relkind IN ('r', 'p')", "c.relkind = 'r'");
+        .replace("c.relkind IN ('r', 'p', 'f')", "c.relkind IN ('r', 'f')");
     (legacy != sql).then_some(legacy)
 }
 
@@ -1263,6 +1289,9 @@ pub fn object_ddl(driver: DbDriver, schema: &str, kind: crate::DbObjectKind, nam
             ),
             0,
         ),
+        (DbDriver::SqlServer, K::Function | K::Procedure | K::Trigger) => {
+            (format!("SELECT OBJECT_DEFINITION(OBJECT_ID(N{}))", quote_literal(driver, &target)), 0)
+        }
         (DbDriver::Postgres, K::Function | K::Procedure) => (
             format!(
                 "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
@@ -1349,6 +1378,16 @@ pub struct DdlTableOptions {
     pub unlogged: bool,
     pub partition_key: Option<String>,
     pub partition: Option<DdlPartition>,
+    pub foreign: Option<DdlForeign>,
+}
+
+/// What makes a table a foreign one. Options as [`postgres_foreign_options`] writes them.
+#[derive(Default)]
+pub struct DdlForeign {
+    pub server: String,
+    pub options: Option<String>,
+    /// `(column, options)`.
+    pub columns: Vec<(String, String)>,
 }
 
 pub struct DdlPartition {
@@ -1368,7 +1407,8 @@ pub struct DdlExtras {
     pub triggers: Vec<String>,
 }
 
-/// `create table` of a PostgreSQL table from its catalog (the server has no `SHOW CREATE`).
+/// `create table` or `create foreign table` of a PostgreSQL table from its catalog (the server has
+/// no `SHOW CREATE`).
 pub fn postgres_table_ddl(
     schema: &str,
     table: &str,
@@ -1380,6 +1420,8 @@ pub fn postgres_table_ddl(
 ) -> String {
     let d = DbDriver::Postgres;
     let partition = options.partition.as_ref();
+    let foreign = options.foreign.as_ref();
+    let what = if foreign.is_some() { "foreign table" } else { "table" };
     let mut items: Vec<String> = columns
         .iter()
         .filter(|c| partition.is_none() || c.not_null || c.value.is_some())
@@ -1388,6 +1430,9 @@ pub fn postgres_table_ddl(
             if partition.is_none() {
                 s.push(' ');
                 s.push_str(&c.data_type);
+                if let Some((_, o)) = foreign.and_then(|f| f.columns.iter().find(|(name, _)| *name == c.name)) {
+                    s.push_str(&format!(" options ({o})"));
+                }
             }
             match &c.value {
                 Some(DdlColumnValue::Default(v)) => s.push_str(&format!(" default {v}")),
@@ -1407,7 +1452,7 @@ pub fn postgres_table_ddl(
     items.extend(constraints.iter().map(|(name, def)| format!("    constraint {} {def}", quote_ident(d, name))));
     let target = qualified(d, schema, table);
     let persistence = if options.unlogged { "unlogged " } else { "" };
-    let mut out = format!("create {persistence}table {target}");
+    let mut out = format!("create {persistence}{what} {target}");
     if let Some(partition) = partition {
         let parent = qualified(d, &partition.parent_schema, &partition.parent_table);
         out.push_str(&format!(" partition of {parent}"));
@@ -1434,10 +1479,21 @@ pub fn postgres_table_ddl(
         let (method, expression) = key.split_at(key.find(' ').unwrap_or(key.len()));
         out.push_str(&format!("\n    partition by {}{expression}", method.to_ascii_lowercase()));
     }
+    if let Some(foreign) = foreign {
+        out.push_str(&format!("\n    server {}", quote_ident(d, &foreign.server)));
+        if let Some(o) = &foreign.options {
+            out.push_str(&format!("\n    options ({o})"));
+        }
+    }
     out.push_str(";\n");
+    // `partition of` takes no column options.
+    for (column, o) in foreign.filter(|_| partition.is_some()).iter().flat_map(|f| &f.columns) {
+        let column = quote_ident(d, column);
+        out.push_str(&format!("\nalter foreign table {target}\n    alter column {column} options ({o});\n"));
+    }
     // The order a script runs in: comments, owner and privileges, then indexes and triggers.
     if let Some(comment) = &extras.comment {
-        out.push_str(&format!("\ncomment on table {target} is {};\n", quote_literal(d, comment)));
+        out.push_str(&format!("\ncomment on {what} {target} is {};\n", quote_literal(d, comment)));
     }
     for c in columns {
         if let Some(comment) = &c.comment {
@@ -1446,7 +1502,7 @@ pub fn postgres_table_ddl(
         }
     }
     if let Some(owner) = &extras.owner {
-        out.push_str(&format!("\nalter table {target}\n    owner to {};\n", quote_ident(d, owner)));
+        out.push_str(&format!("\nalter {what} {target}\n    owner to {};\n", quote_ident(d, owner)));
     }
     if !extras.grants.is_empty() {
         out.push('\n');
@@ -2023,7 +2079,7 @@ mod tests {
         let columns =
             [DdlColumn { name: "Day".into(), data_type: "date".into(), not_null: true, value: None, comment: None }];
         let options =
-            DdlTableOptions { unlogged: true, partition_key: Some("RANGE (\"Day\")".into()), partition: None };
+            DdlTableOptions { unlogged: true, partition_key: Some("RANGE (\"Day\")".into()), ..Default::default() };
         assert_eq!(
             postgres_table_ddl("public", "events", &columns, &[], &[], &options, &DdlExtras::default()),
             "create unlogged table \"public\".\"events\"\n(\n    \"Day\" date not null\n)\n    partition by range (\"Day\");\n"
@@ -2060,6 +2116,44 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn postgres_ddl_renders_foreign_tables_and_their_partitions() {
+        let columns =
+            [DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, value: None, comment: None }];
+        let foreign = || {
+            Some(DdlForeign {
+                server: "shop server".into(),
+                options: Some("table_name 'orders'".into()),
+                columns: vec![("id".into(), "column_name 'order_id'".into())],
+            })
+        };
+        let ddl = |options: &DdlTableOptions, comment: Option<String>| {
+            let extras = DdlExtras { comment, ..Default::default() };
+            postgres_table_ddl("remote", "orders", &columns, &[], &[], options, &extras)
+        };
+        assert_eq!(
+            ddl(&DdlTableOptions { foreign: foreign(), ..Default::default() }, Some("Orders".into())),
+            concat!(
+                "create foreign table \"remote\".\"orders\"\n(\n",
+                "    \"id\" integer options (column_name 'order_id') not null\n)\n",
+                "    server \"shop server\"\n    options (table_name 'orders');\n",
+                "\ncomment on foreign table \"remote\".\"orders\" is 'Orders';\n",
+            )
+        );
+        let partition =
+            DdlPartition { parent_schema: "public".into(), parent_table: "orders".into(), bound: "DEFAULT".into() };
+        assert_eq!(
+            ddl(&DdlTableOptions { foreign: foreign(), partition: Some(partition), ..Default::default() }, None),
+            concat!(
+                "create foreign table \"remote\".\"orders\" partition of \"public\".\"orders\"\n",
+                "(\n    \"id\" not null\n)\n    default\n",
+                "    server \"shop server\"\n    options (table_name 'orders');\n",
+                "\nalter foreign table \"remote\".\"orders\"\n",
+                "    alter column \"id\" options (column_name 'order_id');\n",
+            )
+        );
     }
 
     #[test]

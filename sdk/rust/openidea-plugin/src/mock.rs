@@ -46,6 +46,14 @@ pub struct PickAtCall {
     pub keys: Vec<String>,
 }
 
+/// An anchored `reveal-at` call recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealViewAtCall {
+    pub view: String,
+    pub path: String,
+    pub range: Range,
+}
+
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
@@ -162,6 +170,7 @@ struct State {
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
     pick_at_calls: Vec<PickAtCall>,
+    reveal_view_at_calls: Vec<RevealViewAtCall>,
     message_calls: Vec<MessageCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
@@ -306,6 +315,7 @@ struct State {
     lsp_references: BTreeMap<(String, String, u32, u32), Vec<Location>>,
     lsp_hovers: BTreeMap<(String, String, u32, u32), String>,
     lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
+    mcp_tools_changes: usize,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
     plugin_apis: BTreeMap<(String, String), Result<String, Error>>,
@@ -931,8 +941,9 @@ impl MockHost {
     }
 
     /// The answer the next [`crate::host::pick`], [`crate::host::input`],
-    /// [`crate::host::confirm`] or [`crate::host::message`] gets: the chosen keys,
-    /// the text (one element), anything for OK, or `None` for dismissed.
+    /// [`crate::host::confirm`], [`crate::host::message`] or
+    /// [`crate::host::read_key`] gets: the chosen keys, the text (one element),
+    /// the pressed key (one element), anything for OK, or `None` for dismissed.
     /// Unscripted prompts are dismissed.
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
@@ -947,6 +958,11 @@ impl MockHost {
     /// Views brought forward with [`crate::host::reveal_view`], in order.
     pub fn revealed_views(&self) -> Vec<String> {
         self.state.borrow().revealed_views.clone()
+    }
+
+    /// Anchored `reveal-at` calls recorded by [`crate::host::reveal_view_at`], in order.
+    pub fn reveal_view_at_calls(&self) -> Vec<RevealViewAtCall> {
+        self.state.borrow().reveal_view_at_calls.clone()
     }
 
     /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
@@ -1268,6 +1284,11 @@ impl MockHost {
     pub fn project(&self) -> crate::Project {
         self.invocation().project().expect("the mock has a project")
     }
+    /// Number of runtime tool list changes sent to the host.
+    pub fn mcp_tools_changes(&self) -> usize {
+        self.state.borrow().mcp_tools_changes
+    }
+
     /// Configures only argv discovery; the mock has no token or URL.
     pub fn set_mcp_stdio_command(&self, command: Option<Vec<String>>) {
         self.state.borrow_mut().mcp_stdio = command;
@@ -1962,6 +1983,11 @@ pub mod current {
         Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        with(|s| require(s, "events.input"))?;
+        Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
+    }
+
     pub fn confirm(_title: &str, _body: &str) -> Result<bool, Error> {
         Ok(with(|s| s.answers.pop_front().flatten()).is_some())
     }
@@ -1976,6 +2002,22 @@ pub mod current {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         with(|s| s.revealed_views.push(view.to_owned()));
+        Ok(())
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        let b = path.as_bytes();
+        let absolute = path.starts_with('/')
+            || path.starts_with("\\\\")
+            || (b.first().is_some_and(u8::is_ascii_alphabetic)
+                && b.get(1) == Some(&b':')
+                && matches!(b.get(2), Some(b'/' | b'\\')));
+        if !absolute || path.len() > 8192 || path.chars().any(char::is_control) {
+            return Err(Error::Invalid("expected an absolute UI path of at most 8192 bytes".into()));
+        }
+        with(|s| {
+            s.reveal_view_at_calls.push(RevealViewAtCall { view: view.to_owned(), path: path.to_owned(), range });
+        });
         Ok(())
     }
 
@@ -4357,6 +4399,10 @@ pub mod current {
             Ok(())
         })
     }
+    pub fn mcp_tools_changed() {
+        with(|s| s.mcp_tools_changes += 1);
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         with(|s| s.mcp_stdio.clone())
     }
@@ -5432,6 +5478,10 @@ mod tests {
         assert_eq!(host::input_multiline("Notes", None).unwrap().as_deref(), Some("a\nb"));
         mock.answer_next_prompt(None);
         assert_eq!(host::input_multiline("Notes", None).unwrap(), None);
+        mock.answer_next_prompt(Some(&["ArrowUp"]));
+        assert_eq!(host::read_key().unwrap().as_deref(), Some("ArrowUp"));
+        mock.answer_next_prompt(None);
+        assert_eq!(host::read_key().unwrap(), None);
         mock.answer_next_prompt(Some(&[]));
         assert!(host::confirm("Sure?", "Really").unwrap());
         mock.answer_next_prompt(None);
@@ -5657,6 +5707,7 @@ mod tests {
         assert_eq!(editor.apply_edits(1, &[]), Err(Error::Denied("editor.write".into())));
         assert_eq!(host::storage::get("k"), Err(Error::Denied("storage".into())));
         assert_eq!(host::subscribe(EventKind::ActionPerformed), Err(Error::Denied("events.input".into())));
+        assert_eq!(host::read_key(), Err(Error::Denied("events.input".into())));
         assert_eq!(mock.invocation().project().unwrap().vcs_remotes(), Err(Error::Denied("vcs.read".into())));
         assert_eq!(host::copy_to_clipboard("x"), Err(Error::Denied("clipboard".into())));
     }

@@ -205,13 +205,14 @@ pub(crate) fn pull_args(
     Ok(args)
 }
 
-/// Parses `git worktree list --porcelain`.
+/// Parses `git worktree list --porcelain` with or without `-z`.
 pub(crate) fn parse_worktrees(text: &str) -> Vec<Worktree> {
+    let (record, field) = if text.contains('\0') { ("\0\0", '\0') } else { ("\n\n", '\n') };
     let mut out: Vec<Worktree> = Vec::new();
-    for block in text.split("\n\n") {
+    for block in text.split(record) {
         let mut wt: Option<Worktree> = None;
         let mut bare = false;
-        for line in block.lines() {
+        for line in block.split(field) {
             let (key, value) = line.split_once(' ').unwrap_or((line, ""));
             match key {
                 "worktree" => {
@@ -369,7 +370,14 @@ impl Repo {
     /// Working trees of the repository, the main one first.
     pub fn worktrees(&self) -> IdeResult<Vec<Worktree>> {
         let _scope = self.execution_scope();
-        let out = run(self.root(), &["worktree", "list", "--porcelain"], None)?;
+        // A newline is legal in a worktree path. Older Git rejects `-z` with a usage error.
+        let args = ["worktree", "list", "--porcelain", "-z"];
+        let out = cli::run_raw(self.root(), &args, None)?;
+        let out = match out.code {
+            Some(0) => out,
+            Some(129) => run(self.root(), &args[..3], None)?,
+            _ => return Err(cli::failure(&args, &out.stderr, &out.stdout, out.code)),
+        };
         let mut trees = parse_worktrees(&out.stdout_str());
         if let Some(main) = trees.first_mut().filter(|main| main.head.is_some()) {
             if let Some(path) = self.main_worktree_checkout(&main.path) {
@@ -511,6 +519,7 @@ mod tests {
     fn parses_worktree_list() {
         let text = "worktree /repo\nHEAD 1111\nbranch refs/heads/main\n\nworktree /wt/fix\nHEAD 2222\ndetached\nlocked\n\nworktree /wt/gone\nHEAD 3333\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n";
         let wts = parse_worktrees(text);
+        assert_eq!(parse_worktrees(&text.replace('\n', "\0")), wts);
         assert_eq!(wts.len(), 3);
         assert!(wts[0].main && wts[0].branch.as_deref() == Some("main"));
         assert!(!wts[1].main && wts[1].branch.is_none() && wts[1].locked);

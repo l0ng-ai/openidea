@@ -7,7 +7,7 @@
 import { Chunk } from "@codemirror/merge";
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { bandAt, docOffset, extent, scrollViewTo, transferY } from "./diffScroll";
+import { bandAt, docOffset, extent, scrollViewTo, syncedWheel, transferY } from "./diffScroll";
 import { ideaDiffConfig } from "./diffOptions";
 
 export type MergePane = "ours" | "result" | "theirs";
@@ -139,6 +139,7 @@ export function syncMergeScroll(views: Record<MergePane, EditorView>, navigation
 
   const offs = PANES.map((pane) => {
     const el = views[pane].scrollDOM;
+    const synced = syncedWheel(views[pane]);
     // A scroll event doesn't say which way it went: compare with the last one.
     let last = { top: el.scrollTop, left: el.scrollLeft };
     const onScroll = () => {
@@ -159,7 +160,12 @@ export function syncMergeScroll(views: Record<MergePane, EditorView>, navigation
       } else if (!echo) follow(pane);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
+    el.addEventListener("wheel", synced.scroll, synced.listener);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", synced.scroll);
+      synced.stop();
+    };
   });
   return () => offs.forEach((off) => off());
 }

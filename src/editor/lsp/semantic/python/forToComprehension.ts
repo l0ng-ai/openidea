@@ -3,7 +3,6 @@
  * (`result = []` with `result.append(expr)`, `set()` with `add`, or `{}` with item assignment)
  * becomes one comprehension assignment.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -12,6 +11,7 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
+import { pythonSyntax } from "./syntax";
 
 type Kind = "list" | "set" | "dict";
 type Clause = { kind: "for"; target: string; iterable: string } | { kind: "if"; condition: string };
@@ -103,36 +103,31 @@ function collectTarget(state: EditorState, node: SyntaxNode, out: string[]): boo
 }
 
 function initOf(state: EditorState, statement: SyntaxNode): Init | null {
-  if (statement.name !== "AssignStatement" || hasSyntaxError(statement)) return null;
+  if (statement.name !== "AssignStatement") return null;
   const parts = childrenOf(statement);
   if (parts.length !== 3) return null;
   const [target, assign, value] = parts;
   if (!target || target.name !== "VariableName" || assign?.name !== "AssignOp" || !value) return null;
   const name = state.sliceDoc(target.from, target.to);
   const valueParts = childrenOf(value);
+  let kind: Kind | null = null;
   if (value.name === "ArrayExpression") {
-    if (valueParts.length === 2 && valueParts[0]?.name === "[" && valueParts[1]?.name === "]")
-      return { name, kind: "list" };
-    return null;
-  }
-  if (value.name === "DictionaryExpression") {
-    if (valueParts.length === 2 && valueParts[0]?.name === "{" && valueParts[1]?.name === "}")
-      return { name, kind: "dict" };
-    return null;
-  }
-  if (value.name === "CallExpression") {
+    if (valueParts.length === 2 && valueParts[0]?.name === "[" && valueParts[1]?.name === "]") kind = "list";
+  } else if (value.name === "DictionaryExpression") {
+    if (valueParts.length === 2 && valueParts[0]?.name === "{" && valueParts[1]?.name === "}") kind = "dict";
+  } else if (value.name === "CallExpression") {
     const callee = value.firstChild;
     const args = value.getChild("ArgList");
-    if (!callee || callee.name !== "VariableName" || !args) return null;
-    if (state.sliceDoc(callee.from, callee.to) !== "set") return null;
-    const argParts = childrenOf(args);
-    if (argParts.length === 2 && argParts[0]?.name === "(" && argParts[1]?.name === ")") return { name, kind: "set" };
+    if (callee && callee.name === "VariableName" && args && state.sliceDoc(callee.from, callee.to) === "set") {
+      const argParts = childrenOf(args);
+      if (argParts.length === 2 && argParts[0]?.name === "(" && argParts[1]?.name === ")") kind = "set";
+    }
   }
-  return null;
+  if (!kind || hasSyntaxError(statement)) return null;
+  return { name, kind };
 }
 
 function parseForHeader(state: EditorState, node: SyntaxNode, name: string): Header | null {
-  if (hasSyntaxError(node)) return null;
   const parts = childrenOf(node);
   if (parts[0]?.name !== "for") return null;
   const inIndex = parts.findIndex((part) => part.name === "in");
@@ -160,7 +155,6 @@ function parseForHeader(state: EditorState, node: SyntaxNode, name: string): Hea
 }
 
 function parseIfHeader(state: EditorState, node: SyntaxNode, name: string): Header | null {
-  if (hasSyntaxError(node)) return null;
   const parts = childrenOf(node).filter((part) => !COMMENT.has(part.name));
   if (parts.length !== 3 || parts[0]?.name !== "if" || parts[2]?.name !== "Body") return null;
   const conditionNode = parts[1]!;
@@ -218,7 +212,6 @@ function parseDictItem(state: EditorState, node: SyntaxNode, name: string): Item
 }
 
 function parseItem(state: EditorState, node: SyntaxNode, name: string, kind: Kind): Item | null {
-  if (hasSyntaxError(node)) return null;
   if (kind === "dict") return parseDictItem(state, node, name);
   if (node.name !== "ExpressionStatement") return null;
   const parts = childrenOf(node);
@@ -312,7 +305,6 @@ function usedAfter(state: EditorState, from: number, targets: string[]): boolean
 }
 
 function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null {
-  if (hasSyntaxError(loop) || blockedInLoop(loop)) return null;
   // The rest of a long file may not be parsed yet.
   if (loop.to >= tree.length && tree.length < state.doc.length) return null;
   const initStmt = loop.prevSibling;
@@ -329,6 +321,7 @@ function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null 
   if (state.doc.lineAt(Math.max(initStmt.from, initStmt.to - 1)).number !== initLine.number) return null;
   if (!/^[ \t]*$/.test(state.sliceDoc(initStmt.to, initLine.to))) return null;
   if (inClassScope(loop)) return null;
+  if (hasSyntaxError(loop) || blockedInLoop(loop)) return null;
 
   const parsed = parseChain(state, loop, init.name, init.kind);
   if (!parsed) return null;
@@ -368,7 +361,7 @@ function planAt(view: EditorView): Plan | null {
   const doc = docOf(view);
   const { empty, head } = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty) return null;
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   for (const loop of loopsAt(state, tree, head)) {
     const plan = planFor(state, tree, loop);
     if (plan) return plan;

@@ -46,8 +46,9 @@ import {
 } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
+import { insideAnyOf } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { requestLibrarySourceOrigin } from "@/platform/libraryOrigin";
+import { isExtractedJdkSource, requestLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { gutterIconMarkup } from "@/ui";
 import {
   MARKER_ICONS,
@@ -110,7 +111,7 @@ let watching = false;
  * passes until a file changes on disk or a server settles: their text is the disk's. Asked
  * again, each pass opened and closed every such file on the server, once per pause in typing.
  */
-const closedFileAnswers = new Map<string, unknown>();
+const closedFileAnswers = new Map<string, { path: string; answer: unknown }>();
 let closedFileGeneration = 0;
 const MAX_CLOSED_FILE_ANSWERS = 256;
 
@@ -119,13 +120,31 @@ function forgetClosedFileAnswers() {
   closedFileGeneration++;
 }
 
+/**
+ * Forgets what the change of `paths` may have outdated: all but the JDK's classes, and those too when
+ * their files changed, as an answer holds positions in other files. Opening `Object.java` on
+ * java-analyzer and closing it again drops its usage counts, so every change of any file made it
+ * count the open document's usages anew.
+ */
+function forgetChangedFileAnswers(paths: readonly string[]) {
+  const changed = insideAnyOf(paths);
+  if (
+    paths.some(isExtractedJdkSource) ||
+    [...closedFileAnswers.values()].some(({ path }) => isExtractedJdkSource(path) && changed(path))
+  )
+    return forgetClosedFileAnswers();
+  for (const [key, { path }] of closedFileAnswers) if (!isExtractedJdkSource(path)) closedFileAnswers.delete(key);
+  closedFileGeneration++;
+}
+
 function askClosedFile<T>(key: string, path: string, ask: () => Promise<T>): Promise<T> {
   if (editorsFor(path).length) return ask();
-  if (closedFileAnswers.has(key)) return Promise.resolve(closedFileAnswers.get(key) as T);
+  const known = closedFileAnswers.get(key);
+  if (known) return Promise.resolve(known.answer as T);
   const generation = closedFileGeneration;
   return ask().then((answer) => {
     if (generation === closedFileGeneration && !editorsFor(path).length) {
-      closedFileAnswers.set(key, answer);
+      closedFileAnswers.set(key, { path, answer });
       if (closedFileAnswers.size > MAX_CLOSED_FILE_ANSWERS)
         closedFileAnswers.delete(closedFileAnswers.keys().next().value!);
     }
@@ -164,16 +183,17 @@ export function watchChanges() {
   if (watching) return;
   watching = true;
   onIdeEvent("fsChanged", (e) => {
-    if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
+    const paths = [...e.created, ...e.modified, ...e.removed];
+    if (!affectsMarkers(paths)) return;
     const written = onlyWritten(e);
     // Python answers come from the graph, which has the edited classes only once they are saved.
     const saved = written && !isPythonFile(written) ? docMarkers.get(written) : undefined;
     const current = saved?.changes === changes;
     changes++;
     if (saved && current) saved.changes = changes;
-    forgetClosedFileAnswers();
+    forgetChangedFileAnswers(paths);
     // A save of open documents patches their entries instead of refetching the whole graph.
-    updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
+    updateInheritanceGraphForChanged(paths);
     // A class added, moved or removed changes the targets and tooltips of the open
     // documents: re-render them instead of waiting for an edit or a settling server.
     for (const plugin of live) if (viewStale(plugin.view)) plugin.refreshSoon();
@@ -313,6 +333,8 @@ export interface MarkerCache {
   unsupportedGotos: Set<GotoKind>;
   /** A request was withdrawn or failed: a save or a focus runs the pass again. */
   incomplete?: boolean;
+  /** The last inheritors lookup `fillSharedMarkers` queued; never rejects. */
+  filling?: Promise<void>;
 }
 
 export const emptyCache = (): MarkerCache => ({
@@ -572,6 +594,34 @@ export async function fillMarkers(
       entry(c).supers = rustSupersMarker(c, targets, files, required);
     }),
   );
+}
+
+const INHERITORS: ReadonlySet<MarkerGroup> = new Set<MarkerGroup>(["inheritors"]);
+const SUPERS: ReadonlySet<MarkerGroup> = new Set<MarkerGroup>(["supers"]);
+
+/**
+ * `fillMarkers` for the passes that share a document's `cache` (the gutter's and the implementations
+ * lens's): their inheritors lookups take turns, batch by batch, and each asks only what the ones before
+ * left missing (all of it when they were cancelled or failed). Super methods keep nobody waiting.
+ */
+export async function fillSharedMarkers(
+  path: string,
+  candidates: readonly MarkerCandidate[],
+  groups: ReadonlySet<MarkerGroup>,
+  deps: MarkerDeps,
+  cache: MarkerCache,
+): Promise<void> {
+  if (groups.has("inheritors")) {
+    const previous = cache.filling;
+    const lookup = (async () => {
+      await previous;
+      if (deps.wanted?.() !== false) await fillMarkers(path, candidates, INHERITORS, deps, cache);
+    })();
+    cache.filling = lookup.catch(() => {});
+    await lookup;
+    if (deps.wanted?.() === false) return;
+  }
+  if (groups.has("supers")) await fillMarkers(path, candidates, SUPERS, deps, cache);
 }
 
 /** Whether one of the trait methods at `targets` is required (declared without a body), by its trait file's outline. */
@@ -1012,7 +1062,7 @@ class MarkersPlugin {
       // Other documents' markers may depend on this one.
       changes++;
       const ctx = docOf(u.view);
-      if (ctx?.language === "python") invalidatePythonImports(ctx.path);
+      if (ctx?.language === "python") invalidatePythonImports(ctx.path, u.startState.doc, u.state.doc);
       // A running pass stops before its next request instead of waiting for the debounce.
       this.generation++;
       this.cancelRequest();
@@ -1072,7 +1122,7 @@ class MarkersPlugin {
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
-        await fillMarkers(
+        await fillSharedMarkers(
           ctx.path,
           batch,
           groups,

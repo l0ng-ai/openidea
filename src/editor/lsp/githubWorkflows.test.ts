@@ -145,10 +145,14 @@ describe("uses: in the repository", () => {
   it("never looks on a network share the workflow is not on", async () => {
     const line = "- uses: ./../oth|er/x";
     expect(await follow(line, "//server/share/.github/workflows/ci.yml")).toMatchObject({ kind: "missing" });
-    expect(await follow("- uses: ./../../\\evil\\sha|re\\x.yml", "C:/r/.github/workflows/ci.yml")).toMatchObject({
+    expect(fsEntryKind).not.toHaveBeenCalled();
+
+    const driveWorkflow = "C:/r/.github/workflows/ci.yml";
+    expect(await follow("- uses: ./../../\\evil\\sha|re\\x.yml", driveWorkflow)).toMatchObject({
       kind: "missing",
     });
-    expect(fsEntryKind).not.toHaveBeenCalled();
+    expect(fsEntryKind.mock.calls.map(([path]) => path).every((path) => path.startsWith("C:/"))).toBe(true);
+    fsEntryKind.mockClear();
 
     await follow("- uses: ./set|up", "//server/share/r/action.yml");
     expect(fsEntryKind.mock.calls.map(([path]) => path)).toEqual(["//server/share/r/.git", "//server/share/.git"]);

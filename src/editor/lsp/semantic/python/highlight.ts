@@ -196,8 +196,8 @@ function kindForNode(node: SyntaxNode, doc: Text, info: SymbolInfo): PythonSymbo
       name !== "self" &&
       name !== "cls" &&
       !name.startsWith("_") &&
-      !info.isParameterUsed(owner, name) &&
-      checksUnusedParameters(owner, doc)
+      checksUnusedParameters(owner, doc) &&
+      !info.isParameterUsed(owner, name)
     )
       return "unusedParameter";
   }
@@ -518,7 +518,7 @@ export function pythonSymbolKinds(tree: Tree, doc: Text): Map<string, PythonSymb
 class WindowSymbols implements SymbolInfo {
   private readonly bindings = new Map<string, Map<string, PythonSymbolKind>>();
   private readonly used = new Map<string, Set<string>>();
-  private readonly selfAttrs = new Map<string, boolean>();
+  private readonly selfAttrs = new Map<string, Set<string>>();
   private globalIndex: { classes: Map<string, SyntaxNode>; properties: Set<string> } | undefined = undefined;
 
   constructor(
@@ -555,24 +555,31 @@ class WindowSymbols implements SymbolInfo {
   }
 
   hasSelfAttr(owner: SyntaxNode, name: string): boolean {
-    const key = `${this.key(owner)}:${name}`;
+    return this.selfAttrsFor(owner).has(name);
+  }
+
+  /** Every `self.<attr>` assigned in `owner`'s methods (nested classes excluded), collected in one walk. */
+  private selfAttrsFor(owner: SyntaxNode): Set<string> {
+    const key = this.key(owner);
     const cached = this.selfAttrs.get(key);
-    if (cached !== undefined) return cached;
-    const scan = (node: SyntaxNode): boolean => {
+    if (cached) return cached;
+    const names = new Set<string>();
+    this.selfAttrs.set(key, names);
+    const scan = (node: SyntaxNode): void => {
       for (let child = node.firstChild; child; child = child.nextSibling) {
         if (child.name === "ClassDefinition") continue;
         if (child.name === "AssignStatement" || child.name === "UpdateStatement") {
           const stop = child.name === "AssignStatement" ? "AssignOp" : "UpdateOp";
-          for (const target of assignmentTargets(child, stop))
-            if (selfPropertyName(target, this.doc) === name) return true;
+          for (const target of assignmentTargets(child, stop)) {
+            const property = selfPropertyName(target, this.doc);
+            if (property !== undefined) names.add(property);
+          }
         }
-        if (scan(child)) return true;
+        scan(child);
       }
-      return false;
     };
-    const found = scan(owner);
-    this.selfAttrs.set(key, found);
-    return found;
+    scan(owner);
+    return names;
   }
 
   kindFor(node: SyntaxNode): PythonSymbolKind | undefined {
@@ -813,34 +820,35 @@ function syntaxNodeRanges(
     if (from < node.to) ranges.push({ from, to: node.to, className, source: "syntax" });
     return false;
   }
-  const text = doc.sliceString(node.from, node.to);
   let style: string | undefined;
   let className: string | undefined;
+  let docstringText: string | undefined;
   if (["(", ")"].includes(node.name)) style = "python-parentheses";
   else if (["[", "]"].includes(node.name)) style = "python-brackets";
   else if (["{", "}"].includes(node.name)) style = "python-braces";
   else if (node.name === "VariableName") {
     const symbol = symbolFor(node);
     if (symbol === "typeParameter" || symbol === "unusedParameter") className = pythonSymbolClasses(symbol);
-    else if (node.parent?.name === "FunctionDefinition") {
-      if (symbol === "property") className = pythonSymbolClasses(symbol);
-      else
-        style = /^__.*__$/.test(text)
-          ? "python-predefined-definition"
-          : enclosingFunction(node.parent.parent)
-            ? "python-nested"
-            : "python-definition";
-    } else if (hasAncestor(node, "TypeDef") && !BUILTIN_TYPES.has(text)) style = "python-annotation";
-    else if ((text === "self" || text === "cls") && enclosingFunction(node.parent)) style = "self";
-    else if (node.parent?.name === "ArgList" && node.nextSibling?.name === "AssignOp") style = "python-keyword-arg";
-  } else if (node.name === "PropertyName" && /^__.*__$/.test(text)) style = "python-predefined-usage";
-  else if (
-    node.name === "PropertyName" &&
-    node.parent?.name === "MemberExpression" &&
-    node.parent.parent?.name === "CallExpression"
-  )
-    style = "python-method-call";
-  else if (node.name === "String") {
+    else {
+      const text = doc.sliceString(node.from, node.to);
+      if (node.parent?.name === "FunctionDefinition") {
+        if (symbol === "property") className = pythonSymbolClasses(symbol);
+        else
+          style = /^__.*__$/.test(text)
+            ? "python-predefined-definition"
+            : enclosingFunction(node.parent.parent)
+              ? "python-nested"
+              : "python-definition";
+      } else if (hasAncestor(node, "TypeDef") && !BUILTIN_TYPES.has(text)) style = "python-annotation";
+      else if ((text === "self" || text === "cls") && enclosingFunction(node.parent)) style = "self";
+      else if (node.parent?.name === "ArgList" && node.nextSibling?.name === "AssignOp") style = "python-keyword-arg";
+    }
+  } else if (node.name === "PropertyName") {
+    const text = doc.sliceString(node.from, node.to);
+    if (/^__.*__$/.test(text)) style = "python-predefined-usage";
+    else if (node.parent?.name === "MemberExpression" && node.parent.parent?.name === "CallExpression")
+      style = "python-method-call";
+  } else if (node.name === "String") {
     const statement = node.parent;
     const body = statement?.parent;
     let first = body ? firstStatements.get(body.from) : undefined;
@@ -857,14 +865,18 @@ function syntaxNodeRanges(
       first === statement.from &&
       (body?.name === "Script" ||
         (body?.name === "Body" && ["FunctionDefinition", "ClassDefinition"].includes(body.parent?.name ?? "")));
-    if (docstring && !/^[rubf]*[bf][rubf]*['"]/i.test(text)) style = "python-docstring";
-    else if (/^[rub]*b[rub]*['"]/i.test(text)) style = "python-bytes";
+    const head = doc.sliceString(node.from, Math.min(node.to, node.from + 5));
+    const prefix = /['"]/.test(head) ? head : doc.sliceString(node.from, node.to);
+    if (docstring && !/^[rubf]*[bf][rubf]*['"]/i.test(prefix)) style = "python-docstring";
+    else if (/^[rub]*b[rub]*['"]/i.test(prefix)) style = "python-bytes";
+    if (style === "python-docstring" && format !== "plain")
+      docstringText = prefix.length === node.to - node.from ? prefix : doc.sliceString(node.from, node.to);
   } else if (node.name === "Escape") style = "python-escape";
   else if (node.name === "type" && node.parent?.name === "TypeDefinition") style = "keyword";
   if (style) className = `cm-sem-${style}`;
   if (className) ranges.push({ from: node.from, to: node.to, className, source: "syntax" });
   if (style === "python-docstring") {
-    docstringMarkup(node, doc, format, ranges);
+    docstringMarkup(node, doc, format, ranges, docstringText);
     return true;
   }
   return false;
@@ -1059,9 +1071,15 @@ function numpyDocstring(text: string, base: number, push: DocstringPush) {
 }
 
 /** Marks tags and keywords inside a docstring per the configured markup format. */
-export function docstringMarkup(node: SyntaxNode, doc: Text, format: string, ranges: SemanticRange[]): void {
+export function docstringMarkup(
+  node: SyntaxNode,
+  doc: Text,
+  format: string,
+  ranges: SemanticRange[],
+  preSliced?: string,
+): void {
   if (format === "plain") return;
-  const literal = doc.sliceString(node.from, node.to);
+  const literal = preSliced ?? doc.sliceString(node.from, node.to);
   const opening = /^[ru]?("""|'''|"|')/i.exec(literal);
   if (!opening) return;
   const base = node.from + opening[0].length;

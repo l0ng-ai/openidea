@@ -6,7 +6,7 @@ import { languageListChanged } from "@/platform/languageList";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { PageContext } from "../components/context";
-import { DEFAULT_SETTINGS } from "../model/schema";
+import { DEFAULT_SETTINGS, validateSettings } from "../model/schema";
 import { openSettings, stagedValue, useSettingsDialog } from "../model/staging";
 import { InspectionsPage } from "../pages/editor/InspectionsBody";
 
@@ -102,5 +102,61 @@ describe("Inspections profile menu", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Restore Defaults" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Group filter" })).toHaveTextContent("All groups"));
     expect(screen.getByText("Rust")).toBeInTheDocument();
+  });
+
+  it("includes custom profiles' stored overrides in the inspection tree", async () => {
+    mocks.languages.mockResolvedValue([language("Python", ["ruff"])]);
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.inspections.profile = "ide:strict";
+    settings.inspections.ideProfiles = {
+      strict: {
+        name: "Strict",
+        overrides: { "lsp:ruff:E501": { enabled: false }, "lsp:custom-ls": { severity: "error" } },
+      },
+    };
+    useProject.setState({ settings, project: null });
+    openSettings("editor.inspections");
+    renderPage();
+
+    await screen.findByText("Python");
+    expect(screen.getByText("Other")).toBeInTheDocument();
+    // Searching expands the tree to reveal the custom profile's per-code override.
+    fireEvent.change(screen.getByRole("textbox", { name: "Search inspections" }), { target: { value: "E501" } });
+    expect(await screen.findByText("E501")).toBeInTheDocument();
+  });
+
+  it("shows a built-in inspection's default severity and clears the override when restored", async () => {
+    renderPage();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search inspections" }), { target: { value: "Typo" } });
+    fireEvent.mouseDown(await screen.findByRole("treeitem", { name: /Typo/ }));
+
+    const severity = await screen.findByRole("button", { name: "Severity" });
+    expect(severity).toHaveTextContent("Typo");
+
+    fireEvent.click(severity);
+    fireEvent.click(await screen.findByRole("option", { name: "Warning" }));
+    expect(severity).toHaveTextContent("Warning");
+    expect(stagedValue(useSettingsDialog.getState(), "global", "inspections.default")).toEqual({
+      "builtin:spelling": { severity: "warning" },
+    });
+
+    fireEvent.click(severity);
+    fireEvent.click(await screen.findByRole("option", { name: "Typo" }));
+    expect(severity).toHaveTextContent("Typo");
+    expect(stagedValue(useSettingsDialog.getState(), "global", "inspections.default")).toEqual({});
+  });
+
+  it("stages the active profile under global scope in Settings for New Projects", async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.inspections.ideProfiles = { strict: { name: "Strict", overrides: {} } };
+    useProject.setState({ settings, project: { root: "/proj" } as never });
+    openSettings("editor.inspections", { newProjects: true, globalBase: validateSettings(settings) });
+    renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspection profile" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Strict/ }));
+
+    expect(stagedValue(useSettingsDialog.getState(), "global", "inspections.profile")).toBe("ide:strict");
+    expect(useSettingsDialog.getState().staged["project|inspections.profile"]).toBeUndefined();
   });
 });

@@ -5,7 +5,7 @@
  * `pass` stubs, overrides call `super()`, at the end of the class body.
  */
 import { indentUnit } from "@codemirror/language";
-import type { ChangeSpec } from "@codemirror/state";
+import type { ChangeSpec, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { commands } from "@/platform/ipc";
 import type { ContributedIntention } from "@/editor/api";
@@ -26,6 +26,15 @@ const PARAM = new RegExp(`^(\\*{0,2})(${ID})`, "u");
 
 export const indentOf = (line: string) => line.length - line.trimStart().length;
 export const isPython = (view: EditorView) => docOf(view)?.uiMode === "Python";
+
+const lineCache = new WeakMap<Text, readonly string[]>();
+
+/** The document's lines, materialized once per `Text` snapshot. */
+function docLines(doc: Text): readonly string[] {
+  let lines = lineCache.get(doc);
+  if (!lines) lineCache.set(doc, (lines = doc.toJSON()));
+  return lines;
+}
 
 /**
  * 1-based number of the class header line enclosing `line` (or on it); null unless it has bases
@@ -251,7 +260,7 @@ async function abstractMembersOfBases(view: EditorView, header: number): Promise
   const out = new Map<string, PythonMember>();
   // Bases resolve independently; merge in declaration order so the first base declaring a name still wins.
   const perBase = await Promise.all(
-    classBases(view.state.doc.toJSON(), header).map(async (base) => {
+    classBases(docLines(view.state.doc), header).map(async (base) => {
       const pos = { line: base.line, col: base.col };
       const [loc] = await lspRequest(() => commands.lspGoto(doc.doc, pos, "definition", true));
       if (!loc) return [];
@@ -268,7 +277,8 @@ async function abstractMembersOfBases(view: EditorView, header: number): Promise
 /** ⌃I / the intention: stubs for the abstract methods of the bases the class lacks. */
 export async function implementPythonAbstractMethods(view: EditorView): Promise<boolean> {
   if (!isPython(view)) return false;
-  const lines = view.state.doc.toJSON();
+  const text = view.state.doc;
+  const lines = docLines(text);
   const header = enclosingClass(lines, view.state.doc.lineAt(view.state.selection.main.head).number);
   if (!header) return false;
   let abstract: PythonMember[];
@@ -278,8 +288,7 @@ export async function implementPythonAbstractMethods(view: EditorView): Promise<
     reportLspError(view, e, true);
     return true;
   }
-  const state = view.state;
-  if (state.doc.toJSON().join("\n") !== lines.join("\n")) return true;
+  if (!view.state.doc.eq(text)) return true;
   const own = new Set(classMembers(lines, header).map((m) => m.name));
   const missing = abstract.filter((m) => !own.has(m.name));
   if (!missing.length) {
@@ -411,7 +420,7 @@ async function ancestors(view: EditorView, header: number): Promise<PythonBase[]
     lines: readonly string[];
     header: number;
     module: string | null;
-  }> = [{ key: root, path: null, lines: view.state.doc.toJSON(), header, module: "" }];
+  }> = [{ key: root, path: null, lines: docLines(view.state.doc), header, module: "" }];
   const found = new Map<string, PythonBase>();
   const parents = new Map<string, string[]>();
   while (queue.length && found.size < MAX_ANCESTORS) {
@@ -597,7 +606,8 @@ export function overrideChoices(
 /** ⌃O: the base classes' methods the class does not define, chosen in a dialog, as overrides calling `super()`. */
 export async function overridePythonMethods(view: EditorView): Promise<boolean> {
   if (!isPython(view)) return false;
-  const lines = view.state.doc.toJSON();
+  const text = view.state.doc;
+  const lines = docLines(text);
   const header = enclosingClass(lines, view.state.doc.lineAt(view.state.selection.main.head).number, true);
   if (!header) return false;
   let found: PythonBase[];
@@ -626,7 +636,7 @@ export async function overridePythonMethods(view: EditorView): Promise<boolean> 
     }),
   });
   if (!ids?.length) return true;
-  if (view.state.doc.toJSON().join("\n") !== lines.join("\n")) return true;
+  if (!view.state.doc.eq(text)) return true;
   const chosen = ids.map((id) => choices[Number(id)]!);
   const current = topLevelBindings(lines);
   const imports = new Set<string>();
@@ -648,7 +658,7 @@ export async function overridePythonMethods(view: EditorView): Promise<boolean> 
 export function pythonMemberIntentions(view: EditorView): ContributedIntention[] {
   if (!isPython(view)) return [];
   const line = view.state.doc.lineAt(view.state.selection.main.head);
-  if (!CLASS.test(line.text) || !classBases(view.state.doc.toJSON(), line.number).length) return [];
+  if (!CLASS.test(line.text) || !classBases(docLines(view.state.doc), line.number).length) return [];
   return [
     {
       id: "python.implementAbstract",

@@ -394,6 +394,57 @@ async fn sqlserver_foreign_keys_and_checks_are_listed_dropped_and_added() {
     run(&["DROP TABLE oi_keys.orders", "DROP TABLE oi_keys.pairs", "DROP SCHEMA oi_keys"]).await;
 }
 
+/// A table's triggers are listed with when they fire and on which statements, and Go to DDL reads
+/// the definition of a trigger, a procedure and a function.
+#[tokio::test]
+async fn sqlserver_triggers_are_listed_and_definitions_are_read() {
+    use ide_db::DbObjectKind as Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_triggers_{}", std::process::id());
+    let run = async |statements: &[&str]| {
+        for s in statements {
+            db.execute("s", &s.replace("oi_triggers", &schema), 10, &c).await.unwrap();
+        }
+    };
+    run(&[
+        "CREATE SCHEMA oi_triggers",
+        "CREATE TABLE oi_triggers.orders (id int PRIMARY KEY)",
+        "CREATE TRIGGER oi_triggers.log_change ON oi_triggers.orders AFTER DELETE, INSERT, UPDATE AS RETURN",
+        "CREATE TRIGGER oi_triggers.no_delete ON oi_triggers.orders INSTEAD OF DELETE AS RETURN",
+        "CREATE PROCEDURE oi_triggers.[close]]order's] AS SELECT 1",
+        "CREATE FUNCTION oi_triggers.one() RETURNS int AS BEGIN RETURN 1 END",
+    ])
+    .await;
+    let details = db.table_details("s", &schema, "orders").await.unwrap();
+    let triggers: Vec<_> =
+        details.triggers.iter().map(|t| (t.name.as_str(), t.timing.as_str(), t.events.as_str())).collect();
+    assert_eq!(
+        triggers,
+        [("log_change", "after", "insert or update or delete"), ("no_delete", "instead of", "delete")]
+    );
+    for (kind, name, ddl) in [
+        (
+            Kind::Trigger,
+            "no_delete",
+            "CREATE TRIGGER oi_triggers.no_delete ON oi_triggers.orders INSTEAD OF DELETE AS RETURN;\n",
+        ),
+        (Kind::Procedure, "close]order's", "CREATE PROCEDURE oi_triggers.[close]]order's] AS SELECT 1;\n"),
+        (Kind::Function, "one", "CREATE FUNCTION oi_triggers.one() RETURNS int AS BEGIN RETURN 1 END;\n"),
+    ] {
+        let read = db.object_ddl("s", &schema, kind, name).await.unwrap();
+        assert_eq!(read, ddl.replace("oi_triggers", &schema));
+    }
+    run(&[
+        "DROP TABLE oi_triggers.orders",
+        "DROP PROCEDURE oi_triggers.[close]]order's]",
+        "DROP FUNCTION oi_triggers.one",
+        "DROP SCHEMA oi_triggers",
+    ])
+    .await;
+}
+
 /// Modify Table's column changes: the type is read as `alter column` needs it back, and the
 /// statements the dialog generates keep the length, collation and default.
 #[tokio::test]

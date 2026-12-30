@@ -76,8 +76,9 @@ function useInterpreter() {
   const setting = useProject((s) => s.settings?.languages?.python?.interpreter ?? "");
   const near = useActiveFolder();
   const container = setting.trim().startsWith("target:");
-  const key = `${root}\n${setting}\n${near}`;
-  const [local, setLocal] = useState<{ key: string; python: string | null } | null>(null);
+  const base = `${root}\n${setting}`;
+  const key = `${base}\n${near}`;
+  const [local, setLocal] = useState<{ base: string; key: string; python: string | null } | null>(null);
   const [snapshot, setSnapshot] = useState<{
     key: string;
     packages: PythonPackage[];
@@ -86,37 +87,43 @@ function useInterpreter() {
   } | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!root) return;
+    if (!root || !container) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    if (container) {
-      const load = () =>
-        call(commands.sdkContainerPython()).then(
-          (info) => {
-            if (!live) return;
-            setSnapshot({ key, packages: info?.packages ?? [], updating: !!info?.updating, error: null });
-            if (info?.updating) timer = setTimeout(load, 2000);
-          },
-          (e: unknown) => live && setSnapshot({ key, packages: [], updating: false, error: message(e) }),
-        );
-      void load();
-    } else {
-      call(commands.sdkPythonEffective(near)).then(
-        (python) => live && setLocal({ key, python }),
-        () => live && setLocal({ key, python: null }),
+    const load = () =>
+      call(commands.sdkContainerPython()).then(
+        (info) => {
+          if (!live) return;
+          setSnapshot({ key: base, packages: info?.packages ?? [], updating: !!info?.updating, error: null });
+          if (info?.updating) timer = setTimeout(load, 2000);
+        },
+        (e: unknown) => live && setSnapshot({ key: base, packages: [], updating: false, error: message(e) }),
       );
-    }
+    void load();
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [root, container, near, key, tick]);
+  }, [root, container, base, tick]);
+  useEffect(() => {
+    if (!root || container) return;
+    let live = true;
+    call(commands.sdkPythonEffective(near)).then(
+      (python) => live && setLocal({ base, key, python }),
+      () => live && setLocal({ base, key, python: null }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [root, container, base, key, near, tick]);
+  const current = !container && local?.base === base ? local : null;
   return {
     root,
     container,
-    python: !container && local?.key === key ? local.python : null,
-    snapshot: container && snapshot?.key === key ? snapshot : null,
-    resolved: container ? snapshot?.key === key : local?.key === key,
+    // While another folder's interpreter is being resolved, the one already shown stays.
+    python: current ? current.python : null,
+    snapshot: container && snapshot?.key === base ? snapshot : null,
+    resolved: container ? snapshot?.key === base : !!current && (current.key === key || current.python !== null),
     retry: () => setTick((t) => t + 1),
   };
 }

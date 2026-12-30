@@ -218,6 +218,8 @@ function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefine
   switch (objects[0]?.kind) {
     case "table":
       return tx`Drop ${count} Tables…`;
+    case "foreignTable":
+      return tx`Drop ${count} Foreign Tables…`;
     case "view":
       return tx`Drop ${count} Views…`;
     case "materializedView":
@@ -451,7 +453,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sqlScripts(n, false),
         ...(n.kind === "schema" ? [act("db.compareSchemas", n)] : []),
         ...importExport(dumpItems(n, true)),
-        ...(n.kind === "schema" || ["tables", "views", "materializedViews"].includes(n.folder) ? [diagrams(n)] : []),
+        ...(n.kind === "schema" || ["tables", "foreignTables", "views", "materializedViews"].includes(n.folder)
+          ? [diagrams(n)]
+          : []),
         ...(n.kind === "schema" ? [sep, drop] : []),
       ];
     case "table":

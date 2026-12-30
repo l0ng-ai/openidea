@@ -155,13 +155,18 @@ export function buildInspectionTree(
   return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Built-in default severity of inspection `id`, or `undefined` when it uses the server's own severity. */
+export function defaultSeverityOf(id: string): InspectionLevel | undefined {
+  return BUILTIN_INSPECTIONS.find((b) => b.id === id)?.defaultLevel;
+}
+
 /** Severity of inspection `id`: its override, else its built-in default, else `inherited` (its producer's). */
 export function inspectionSeverity(
   o: ProfileOverrides,
   id: string,
   inherited?: InspectionLevel,
 ): InspectionLevel | undefined {
-  return o[id]?.severity ?? BUILTIN_INSPECTIONS.find((b) => b.id === id)?.defaultLevel ?? inherited;
+  return o[id]?.severity ?? defaultSeverityOf(id) ?? inherited;
 }
 
 export type SeverityFilter = "all" | "reported" | InspectionLevel;
@@ -216,12 +221,24 @@ export function reconcileGroupFilter(nodes: readonly InspectionNode[], group: st
   return group && nodes.some((n) => n.name === group) ? group : "";
 }
 
+/** Producer inspection id for a per-code inspection (`lsp:<producer>:<code>` or `<byCodeBuiltin>:<code>`). */
+function parentInspectionId(id: string): string | null {
+  const lsp = /^lsp:(plugin:[^:]+|[^:]+):(.+)$/.exec(id);
+  if (lsp) return `lsp:${lsp[1]!}`;
+  const builtin = BUILTIN_INSPECTIONS.find((b) => b.byCode && id.startsWith(`${b.id}:`));
+  return builtin ? builtin.id : null;
+}
+
 /** Inspection ids of a node and its descendants. */
 export function inspectionIds(node: InspectionNode): string[] {
   return [...(node.id ? [node.id] : []), ...node.children.flatMap(inspectionIds)];
 }
 
-export const isEnabled = (o: ProfileOverrides, id: string) => o[id]?.enabled ?? enabledByDefault(id);
+export const isEnabled = (o: ProfileOverrides, id: string): boolean => {
+  const parent = parentInspectionId(id);
+  if (parent && !isEnabled(o, parent)) return false;
+  return o[id]?.enabled ?? enabledByDefault(id);
+};
 
 export type CheckState = "on" | "off" | "mixed";
 
@@ -234,6 +251,15 @@ export function checkState(o: ProfileOverrides, node: InspectionNode): CheckStat
   return on === 0 ? "off" : "mixed";
 }
 
+function findNodeById(nodes: readonly InspectionNode[], id: string): InspectionNode | undefined {
+  for (const n of nodes) {
+    if (n.id === id) return n;
+    const hit = findNodeById(n.children, id);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 function withOverride(o: ProfileOverrides, id: string, patch: Partial<InspectionOverride>): ProfileOverrides {
   const next: Record<string, InspectionOverride> = { ...o };
   const entry: InspectionOverride = { ...o[id], ...patch };
@@ -243,17 +269,43 @@ function withOverride(o: ProfileOverrides, id: string, patch: Partial<Inspection
   return next;
 }
 
-/** Turns a node and all its descendants on or off; an inspection back at its default drops the override. */
-export function setEnabled(o: ProfileOverrides, node: InspectionNode, enabled: boolean): ProfileOverrides {
+/**
+ * Turns a node and all its descendants on or off; an inspection back at its default drops the override.
+ * Enabling a per-code child under a disabled producer re-enables the producer while keeping its other
+ * known codes disabled, so the tree checkbox becomes mixed and `applyProfile` reports the enabled code.
+ */
+export function setEnabled(
+  o: ProfileOverrides,
+  node: InspectionNode,
+  enabled: boolean,
+  tree?: readonly InspectionNode[],
+): ProfileOverrides {
+  let next = o;
+  if (enabled && node.id) {
+    const parent = parentInspectionId(node.id);
+    if (parent && !isEnabled(next, parent)) {
+      next = withOverride(next, parent, { enabled: true === enabledByDefault(parent) ? undefined : true });
+      const parentNode = tree ? findNodeById(tree, parent) : undefined;
+      for (const sibling of parentNode?.children ?? []) {
+        if (!sibling.id || sibling.id === node.id) continue;
+        if (next[sibling.id]?.enabled !== false) {
+          next = withOverride(next, sibling.id, {
+            enabled: false === enabledByDefault(sibling.id) ? undefined : false,
+          });
+        }
+      }
+    }
+  }
   return inspectionIds(node).reduce(
     (acc, id) => withOverride(acc, id, { enabled: enabled === enabledByDefault(id) ? undefined : enabled }),
-    o,
+    next,
   );
 }
 
-/** `undefined` restores the default ("As reported"). */
+/** `undefined` (or a built-in inspection's own default level) restores the default. */
 export function setLevel(o: ProfileOverrides, id: string, level: InspectionLevel | undefined): ProfileOverrides {
-  return withOverride(o, id, { severity: level });
+  const effective = level !== undefined && level === defaultSeverityOf(id) ? undefined : level;
+  return withOverride(o, id, { severity: effective });
 }
 
 /** Sets option `key` of inspection `id` (dropped again when back to its default). */

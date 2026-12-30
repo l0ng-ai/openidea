@@ -36,6 +36,7 @@ const backend = vi.hoisted(() => ({
   applyEdits: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
+  loadSources: vi.fn(async () => {}),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -64,10 +65,10 @@ vi.mock("./store", async (original) => {
     openDdl: backend.openDdl,
     prefetchDdl: vi.fn(),
     loadCompletion: vi.fn(),
-    useDatabase: {
-      ...actual.useDatabase,
+    loadSources: backend.loadSources,
+    useDatabase: Object.assign((select: never) => actual.useDatabase(select), actual.useDatabase, {
       getState: () => ({ ...actual.useDatabase.getState(), completion: backend.completion }),
-    },
+    }),
   };
 });
 
@@ -1314,6 +1315,80 @@ describe("go to related rows (#9089)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
     expect(await screen.findAllByRole("menuitem", { name: "orders (id)" })).toHaveLength(1);
     expect(screen.getAllByRole("menuitem", { name: "orders (customer_id)" })).toHaveLength(1);
+  });
+
+  it("reads the data sources, and with them the virtual foreign keys, for a tab restored before them", async () => {
+    backend.page.mockResolvedValue({ status: "ok", data: orders });
+    backend.loadSources.mockClear();
+    render(<TableEditor input={tableInput("source", "public", "orders")} />);
+    await screen.findByRole("gridcell", { name: "42" });
+    expect(backend.loadSources).toHaveBeenCalledOnce();
+  });
+
+  it("follows virtual foreign keys in both directions", async () => {
+    backend.driver = "postgres";
+    const key = (table: string, column: string, refTable: string) => ({
+      schema: "public",
+      table,
+      columns: [column],
+      refSchema: "public",
+      refTable,
+      refColumns: ["id"],
+    });
+    const column = (name: string) => ({
+      name,
+      dataType: "int4",
+      nullable: true,
+      primaryKey: false,
+      hasDefault: false,
+      comment: null,
+    });
+    const model = (name: string, ...columns: string[]) => ({
+      schema: "public",
+      name,
+      kind: "table",
+      columns: columns.map(column),
+    });
+    backend.completion = {
+      source: {
+        defaultSchema: "public",
+        tables: [model("orders", "id", "customer_id"), model("customers", "id"), model("invoices", "id", "order_id")],
+        foreignKeys: [],
+      },
+    };
+    backend.page.mockResolvedValue({
+      status: "ok",
+      data: { ...orders, details: { ...orders.details, foreignKeys: [] } },
+    });
+    useDatabase.setState({
+      sources: [
+        {
+          id: "source",
+          virtualForeignKeys: [
+            key("orders", "customer_id", "customers"),
+            key("orders", "customer_id", "dropped"),
+            key("invoices", "order_id", "orders"),
+          ],
+        },
+      ],
+    });
+    try {
+      render(
+        <>
+          <TableEditor input={tableInput("source", "public", "orders")} />
+          <ContextMenuHost />
+        </>,
+      );
+      const cell = await screen.findByRole("gridcell", { name: "42" });
+      fireEvent.mouseDown(cell, { button: 0 });
+      fireEvent.contextMenu(cell);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Go to Related Rows" }));
+      expect(await screen.findByRole("menuitem", { name: "customers (id)" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "invoices (order_id)" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "dropped (id)" })).toBeNull();
+    } finally {
+      useDatabase.setState({ sources: [] });
+    }
   });
 
   it("opens related rows at the selected cell with the assigned shortcut and navigates by keyboard", async () => {

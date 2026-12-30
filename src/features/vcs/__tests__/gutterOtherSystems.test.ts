@@ -32,7 +32,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { getAction, isActionEnabled } from "@/platform/actions";
-import { commands } from "@/platform/ipc";
+import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { getFileDecoration, setFileDecorations } from "@/workbench/contributions";
 import {
@@ -114,6 +114,167 @@ it("keeps the staging gutter empty when an ordinary Git file has no index entry"
   }
 });
 
+it("recognizes an excluded link below a registered root without a child status", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  useProject.setState({
+    project: { root: "/p" } as never,
+    settings: { projectStructure: { excluded: ["linked"] } } as never,
+  });
+  useVcs.setState({ available: true, roots: ["/p"] });
+  const { view, close } = openEditor(path);
+  try {
+    await vi.advanceTimersByTimeAsync(40);
+    expect(editorHunks(view.state)).toHaveLength(1);
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+    expect(useVcs.getState().status).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
+it("refreshes a linked diff on refocus after an external commit without clearing errors", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  useProject.setState({ project: { root: "/p" } as never });
+  const { view, close } = openEditor(path);
+  setFileDecorations("problems", new Map([[path, { error: true, propagate: true }]]));
+  try {
+    await vi.advanceTimersByTimeAsync(40);
+    view.focus();
+    await vi.advanceTimersByTimeAsync(350);
+    expect(view.hasFocus).toBe(true);
+    view.contentDOM.blur();
+    await vi.advanceTimersByTimeAsync(350);
+    expect(view.hasFocus).toBe(false);
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+    vi.spyOn(commands, "vcsLineHunks").mockResolvedValue({ status: "ok", data: [] });
+    view.focus();
+    await vi.advanceTimersByTimeAsync(350);
+    expect(view.hasFocus).toBe(true);
+    expect(editorHunks(view.state)).toHaveLength(0);
+    expect(getFileDecoration(path)?.color).toBeUndefined();
+    expect(getFileDecoration(path)?.error).toBe(true);
+    expect(calls.filter((c) => c.startsWith("history:"))).toHaveLength(1);
+  } finally {
+    close();
+    setFileDecorations("problems", new Map());
+  }
+});
+
+it("checks the saved file on a quick close and ignores a late result after reopening", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  useProject.setState({ project: { root: "/p" } as never });
+  const hunks = vi.spyOn(commands, "vcsLineHunks").mockResolvedValueOnce({ status: "ok", data: [] });
+  const editor = openEditor(path);
+  await vi.advanceTimersByTimeAsync(40);
+  expect(getFileDecoration(path)).toBeUndefined();
+  editor.view.dispatch({ changes: { from: 0, insert: "edit " } });
+  editor.close();
+  _emitEditorEvent({ type: "docClosed", doc: 1, path });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+
+  let finish!: () => void;
+  hunks.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ status: "ok", data: [] });
+      }),
+  );
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(hunks).toHaveBeenCalledTimes(3);
+  _emitEditorEvent({ type: "docOpened", doc: 2, path, language: "text" });
+  finish();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(hunks).toHaveBeenCalledTimes(3);
+});
+
+it.each(["vcsLinkedFileHasHistory", "vcsLineHunks"] as const)(
+  "keeps the last known change when %s fails for a closed link",
+  async (command) => {
+    vi.useFakeTimers();
+    const path = "/p/linked/notes.txt";
+    useProject.setState({ project: { root: "/p" } as never });
+    const editor = openEditor(path);
+    await vi.advanceTimersByTimeAsync(40);
+    editor.close();
+    vi.spyOn(commands, command).mockRejectedValueOnce(new Error("temporarily unavailable"));
+    _emitEditorEvent({ type: "docClosed", doc: 1, path });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+    vi.spyOn(commands, "vcsLineHunks").mockResolvedValueOnce({ status: "ok", data: [] });
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getFileDecoration(path)).toBeUndefined();
+  },
+);
+
+it("retains a linked change across a failed editor refresh and close", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  useProject.setState({ project: { root: "/p" } as never });
+  const editor = openEditor(path);
+  await vi.advanceTimersByTimeAsync(40);
+  const hunks = vi.spyOn(commands, "vcsLineHunks").mockRejectedValueOnce(new Error("unavailable"));
+  editor.view.focus();
+  await vi.advanceTimersByTimeAsync(350);
+  editor.close();
+  expect(hunks).toHaveBeenCalledTimes(1);
+  expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+  _emitEditorEvent({ type: "docClosed", doc: 1, path });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(hunks).toHaveBeenCalledTimes(2);
+  expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+});
+
+it("distinguishes an inaccessible closed target from a missing one", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  useProject.setState({ project: { root: "/p" } as never });
+  const editor = openEditor(path);
+  await vi.advanceTimersByTimeAsync(40);
+  editor.close();
+  vi.spyOn(commands, "vcsLinkedFileHasHistory").mockResolvedValue({ status: "ok", data: false });
+  vi.spyOn(commands, "fsEntryKind")
+    .mockRejectedValueOnce({ kind: "permissionDenied" })
+    .mockRejectedValueOnce({ kind: "notFound" });
+  _emitEditorEvent({ type: "docClosed", doc: 1, path });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(getFileDecoration(path)).toBeUndefined();
+});
+
+it("rechecks a closed link when the watcher reports only its parent directory", async () => {
+  vi.useFakeTimers();
+  const path = "/p/linked/notes.txt";
+  useProject.setState({ project: { root: "/p" } as never });
+  const editor = openEditor(path);
+  await vi.advanceTimersByTimeAsync(40);
+  editor.close();
+  _emitEditorEvent({ type: "docClosed", doc: 1, path });
+  await vi.advanceTimersByTimeAsync(500);
+  const history = vi.spyOn(commands, "vcsLinkedFileHasHistory").mockResolvedValueOnce({ status: "ok", data: false });
+  vi.spyOn(commands, "fsEntryKind").mockRejectedValueOnce({ kind: "notFound" });
+  const removed = (dir: string) =>
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [dir], ignoreRules: [] });
+  removed("/p/link");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(history).not.toHaveBeenCalled();
+  expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+  removed("/p/linked");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(history).toHaveBeenCalledWith(path);
+  expect(getFileDecoration(path)).toBeUndefined();
+});
+
 it("decorates a changed linked document without adding it to the project's changes", async () => {
   vi.useFakeTimers();
   const path = "/p/linked/notes.txt";
@@ -144,7 +305,23 @@ it("decorates a changed linked document without adding it to the project's chang
     setFileDecorations("vcs", new Map());
     expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
     _emitEditorEvent({ type: "docClosed", doc: 1, path });
-    expect(getFileDecoration(folder)).toEqual({ error: true });
+    setFileDecorations("problems", new Map());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+    expect(getFileDecoration(folder)).toEqual({ color: "var(--vcs-modified)" });
+    expect(useVcs.getState().status).toEqual([]);
+
+    // The target was committed while the IDE was in the background.
+    vi.mocked(commands.vcsLineHunks).mockResolvedValueOnce({ status: "ok", data: [] });
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getFileDecoration(path)).toBeUndefined();
+    expect(getFileDecoration(folder)).toBeUndefined();
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(getFileDecoration(path)?.color).toBe("var(--vcs-modified)");
+    useProject.setState({ project: null });
+    expect(getFileDecoration(path)).toBeUndefined();
   } finally {
     close();
     setFileDecorations("problems", new Map());

@@ -48,7 +48,7 @@ describe("changes left out of a commit (#1539)", () => {
     localStorage.clear();
     unstage.mockClear();
     stage.mockClear();
-    commit.mockClear();
+    commit.mockReset().mockImplementation(() => Promise.resolve({ status: "ok", data: "commit1" }));
     useVcs.setState({
       available: false,
       root: "/p",
@@ -148,5 +148,120 @@ describe("changes left out of a commit (#1539)", () => {
       },
     ]);
     expect(useCommit.getState().excludedHunkLines.size).toBe(0);
+  });
+
+  describe("in a file committed only in part (#14846)", () => {
+    const file = files[0]!;
+    const edited = [1, 3, 5];
+    const lines = Array.from({ length: 7 }, (_, i) => `line ${i}`);
+    const disk = lines.map((line, i) => `${line}${edited.includes(i) ? " EDIT" : ""}\n`).join("");
+    const hunks = edited.map((line) => ({
+      kind: "modified" as const,
+      start: line,
+      lines: 1,
+      oldStart: line,
+      oldLines: 1,
+      oldText: `${lines[line]}\n`,
+    }));
+    const second = hunkKeys(disk, hunks)[1]!;
+    const other: FileStatus = { ...files[1]!, path: "/p/nested/other.ts", relPath: "other.ts" };
+    const inclusion = () => {
+      const { checks, excludedHunks, excludedHunkLines } = useCommit.getState();
+      return [checks.get(file.path), excludedHunks.has(file.path), excludedHunkLines.has(file.path)];
+    };
+
+    beforeEach(() => {
+      fileAt.mockResolvedValue({ status: "ok", data: `${lines.join("\n")}\n` });
+      readText.mockResolvedValue({ status: "ok", data: disk });
+      diffHunks.mockResolvedValue(hunks);
+      useVcs.setState({ status: [file] });
+      useCommit.setState({
+        checks: new Map([[file.path, "hunks"]]),
+        excludedHunks: new Map([[file.path, new Set([second])]]),
+      });
+    });
+
+    it.each([false, true])("keeps the block left out unchecked, with Amend %s", async (amend) => {
+      useCommit.setState({ amend });
+      expect(await commitChanges()).toHaveLength(1);
+      expect(commit.mock.calls[0]?.[2].partial[0].hunks).toHaveLength(2);
+      expect(inclusion()).toEqual(["none", false, false]);
+
+      // Nothing is checked any more: a second Commit takes nothing.
+      useCommit.setState({ message: "Again", amend: false });
+      expect(await commitChanges()).toBeUndefined();
+      expect(commit).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the lines left out unchecked", async () => {
+      useCommit.setState({
+        excludedHunks: new Map(),
+        excludedHunkLines: new Map([
+          [file.path, new Map([[second, { old: new Set([0]), current: new Set<number>() }]])],
+        ]),
+      });
+      expect(await commitChanges()).toHaveLength(1);
+      expect(inclusion()).toEqual(["none", false, false]);
+    });
+
+    it("starts over when the blocks left out are gone and the whole file was committed", async () => {
+      useCommit.setState({ excludedHunks: new Map([[file.path, new Set(["gone"])]]) });
+      expect(await commitChanges()).toHaveLength(1);
+      expect(commit.mock.calls[0]?.[2].stage).toEqual([file.path]);
+      expect(inclusion()).toEqual([undefined, false, false]);
+    });
+
+    it("starts over when the file was checked again while it was committed", async () => {
+      commit.mockImplementationOnce(() => {
+        useCommit.setState({ checks: new Map([[file.path, "all"]]), excludedHunks: new Map() });
+        return Promise.resolve({ status: "ok", data: "commit1" });
+      });
+      expect(await commitChanges()).toHaveLength(1);
+      expect(inclusion()).toEqual([undefined, false, false]);
+    });
+
+    describe("with a commit that stopped at a later repository (#14968)", () => {
+      const hookFails = (root: string) =>
+        root === "/p" ? Promise.resolve({ status: "ok", data: "commit1" }) : Promise.reject(new Error("hook"));
+      const committedRoots = () => commit.mock.calls.map(([root]) => root as string);
+
+      beforeEach(() => {
+        useVcs.setState({ repo: "/p/nested", roots: ["/p", "/p/nested"], status: [file, other] });
+        useCommit.setState({ author: "A <a@example.com>" });
+        commit.mockImplementation(hookFails);
+      });
+
+      it.each([false, true])("retries only the remaining repository, with Amend %s", async (amend) => {
+        useCommit.setState({ amend });
+        expect(await commitChanges()).toBeUndefined();
+        expect(committedRoots()).toEqual(["/p", "/p/nested"]);
+        expect(useCommit.getState()).toMatchObject({ message: "Commit 5 of 20", author: "A <a@example.com>", amend });
+        expect(inclusion()).toEqual(["none", false, false]);
+
+        // The block left out is edited meanwhile, and the hook refuses once more.
+        useVcs.setState({ status: [{ ...file }, other] });
+        expect(await commitChanges()).toBeUndefined();
+        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: "commit2" }));
+        expect(await commitChanges()).toHaveLength(1);
+        expect(committedRoots()).toEqual(["/p", "/p/nested", "/p/nested", "/p/nested"]);
+        expect(commit.mock.calls.at(-1)?.[2]).toMatchObject({ amend, stage: [other.path], partial: [] });
+        expect(inclusion()).toEqual(["none", false, false]);
+      });
+
+      it("commits a block that is checked again for the retry", async () => {
+        await commitChanges();
+        useCommit.setState((s) => ({ checks: new Map(s.checks).set(file.path, "all") }));
+        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: "commit2" }));
+        expect(await commitChanges()).toHaveLength(2);
+        expect(committedRoots()).toEqual(["/p", "/p/nested", "/p", "/p/nested"]);
+      });
+
+      it("keeps the selection when nothing was committed", async () => {
+        commit.mockImplementation(() => Promise.reject(new Error("hook")));
+        await commitChanges();
+        expect(committedRoots()).toEqual(["/p"]);
+        expect(inclusion()).toEqual(["hunks", true, false]);
+      });
+    });
   });
 });

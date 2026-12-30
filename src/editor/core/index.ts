@@ -147,7 +147,7 @@ export function activate(): void | (() => void) {
     registerOverlay({ id: "editor.pasteHistory", component: PasteHistoryDialogHost }),
     registerOverlay({ id: "editor.navigationBar", component: NavBarPopup }),
     installClipboardTracking(),
-    installEmbeddedDocumentHost((path, doc) => ctrl.adoptDocument(path, doc)),
+    installEmbeddedDocumentHost((path, doc, selection) => ctrl.adoptDocument(path, doc, selection)),
     registerStatusItem({
       id: "editor.breadcrumbs",
       align: "left",

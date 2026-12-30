@@ -57,6 +57,7 @@ import {
   useChangelists,
 } from "./changelists";
 import { ChangelistNamePicker } from "./changelistsUi";
+import { buildFileTree, dirKeys, type FileTreeNode } from "./fileTree";
 import { groupOf, renamedFromPath } from "./changes";
 import { repositoryPath } from "./repositoryPaths";
 import { useStagingArea } from "./staging";
@@ -549,6 +550,7 @@ function PatchFileRow({
   checked,
   onChange,
   onChooseBase,
+  showDirectory = true,
 }: {
   file: PatchFile;
   placement?: PatchPlacement;
@@ -557,6 +559,8 @@ function PatchFileRow({
   checked: boolean;
   onChange: () => void;
   onChooseBase: (owner: HTMLElement) => void;
+  /** `false` under a directory row, which already shows the folder. */
+  showDirectory?: boolean;
 }) {
   const t = useTx();
   const { path } = file;
@@ -595,10 +599,10 @@ function PatchFileRow({
           {placement?.error
             ? t(placement.error)
             : placement?.target
-              ? displayPath(dirName(placement.target), projectRoot)
+              ? showDirectory && displayPath(dirName(placement.target), projectRoot)
               : file.oldPath
                 ? t`from ${file.oldPath}`
-                : dirName(file.path)}
+                : showDirectory && dirName(file.path)}
         </span>
       </span>
       {(file.missingBase || (placement?.error && hasDirectoryMatches)) && (
@@ -621,6 +625,61 @@ function PatchFileRow({
         ) : !file.applies ? (
           <Icon name="warning" size={14} label="Does not apply cleanly" />
         ) : null}
+      </span>
+    </span>
+  );
+}
+
+type PatchNode = FileTreeNode<PatchFile>;
+
+const GROUP_KEY = "openidea.vcs.applyPatch.groupByDirectory";
+
+function readGroupByDirectory(): boolean {
+  try {
+    return localStorage.getItem(GROUP_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** A file row keeps its path as its key either way, so selection and mappings stay by path. */
+const nodeKey = (node: PatchNode) => (node.file ? node.file.path : node.key);
+
+/** Every patch file at or below `node`. */
+function filesUnder(node: PatchNode, out: PatchFile[] = []): PatchFile[] {
+  if (node.file) out.push(node.file);
+  for (const child of node.children) filesUnder(child, out);
+  return out;
+}
+
+/** A directory row of Apply Patch grouped by directory: its files' checkbox and how many there are. */
+function PatchDirectoryRow({
+  node,
+  included,
+  available,
+  onChange,
+}: {
+  node: PatchNode;
+  included: number;
+  available: number;
+  onChange: (include: boolean) => void;
+}) {
+  const t = useTx();
+  const { name: path, count } = node;
+  return (
+    <span className={styles.fileTreeRow}>
+      <Checkbox
+        tabIndex={-1}
+        aria-label={t`Include ${path}`}
+        checked={available > 0 && included === available}
+        indeterminate={included > 0 && included < available}
+        disabled={!available}
+        onChange={onChange}
+      />
+      <Icon name="folder" size={14} />
+      <span className={previewStyles.filePath}>
+        <span className={previewStyles.fileName}>{path}</span>
+        <span className={styles.fileDir}>{count === 1 ? t`${count} file` : t`${count} files`}</span>
       </span>
     </span>
   );
@@ -735,6 +794,40 @@ function ApplyPatchDialog({
   }, [preview]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState<ReadonlySet<string>>(() => new Set());
+  const [byDirectory, setByDirectory] = useState(readGroupByDirectory);
+  const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
+  const [leadKey, setLeadKey] = useState<string | null>(null);
+  const toggleGrouping = () => {
+    setByDirectory((on) => {
+      try {
+        localStorage.setItem(GROUP_KEY, String(!on));
+      } catch {
+        // Not remembered.
+      }
+      return !on;
+    });
+  };
+  // Grouped by where each file lands: a mapped file under its new folder.
+  const nodes = useMemo<PatchNode[]>(() => {
+    if (!files) return [];
+    if (!byDirectory) return files.map((file) => ({ key: file.path, name: file.path, file, children: [], count: 1 }));
+    const shown = (file: PatchFile) => {
+      const target = placements.get(file.path)?.target;
+      return target ? displayPath(target, root) : file.path;
+    };
+    return buildFileTree(files, shown);
+  }, [byDirectory, files, placements, root]);
+  const nodeByKey = useMemo(() => {
+    const map = new Map<string, PatchNode>();
+    const visit = (list: readonly PatchNode[]) => {
+      for (const node of list) {
+        map.set(nodeKey(node), node);
+        visit(node.children);
+      }
+    };
+    visit(nodes);
+    return map;
+  }, [nodes]);
   const fileList = useRef<HTMLElement>(null);
   const activeFile = files?.find((file) => file.path === activePath) ?? files?.[0];
   const showDiff = useCallback(
@@ -899,9 +992,26 @@ function ApplyPatchDialog({
       },
     ];
   };
+  // A selected directory stands for every file below it.
   const selectedFiles = (keys: ReadonlySet<string>, fallback?: PatchFile) => {
-    const rows = files?.filter((file) => keys.has(file.path)) ?? [];
+    const paths = new Set<string>();
+    for (const key of keys) {
+      const node = nodeByKey.get(key);
+      if (node) for (const file of filesUnder(node)) paths.add(file.path);
+    }
+    const rows = files?.filter((file) => paths.has(file.path)) ?? [];
     return rows.length ? rows : fallback ? [fallback] : [];
+  };
+  const isAvailable = (file: PatchFile) => !file.missingBase && !placements.get(file.path)?.error;
+  const includeAll = (rows: readonly PatchFile[], include: boolean) => {
+    setExcluded((current) => {
+      const next = new Set(current);
+      for (const { path } of rows) {
+        if (include) next.delete(path);
+        else next.add(path);
+      }
+      return next;
+    });
   };
   const run = async () => {
     if (!selected || !validList) return;
@@ -1033,6 +1143,22 @@ function ApplyPatchDialog({
           ref={fileList}
           className={previewStyles.files}
           onKeyDown={(event) => {
+            const lead = leadKey === null ? undefined : nodeByKey.get(leadKey);
+            if (
+              lead &&
+              !lead.file &&
+              event.key === " " &&
+              event.target === event.currentTarget.querySelector('[role="tree"]')
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              const below = filesUnder(lead).filter(isAvailable);
+              includeAll(
+                below,
+                below.some((f) => excluded.has(f.path)),
+              );
+              return;
+            }
             if (
               event.key !== " " ||
               event.target !== event.currentTarget.querySelector('[role="tree"]') ||
@@ -1079,6 +1205,13 @@ function ApplyPatchDialog({
                   showContextMenu({ x, y }, mappingItems(rows), { owner: event.currentTarget });
                 }}
               />
+              <IconButton
+                icon="group-by"
+                title="Group by Directory"
+                size="small"
+                pressed={byDirectory}
+                onClick={toggleGrouping}
+              />
             </div>
             {files && (
               <span className={previewStyles.stats}>
@@ -1099,40 +1232,60 @@ function ApplyPatchDialog({
               <Spinner size={14} />
             </div>
           ) : (
-            <Tree
-              roots={files}
-              getKey={(f) => f.path}
-              getLabel={(f) => placements.get(f.path)?.target ?? f.path}
-              getChildren={() => undefined}
-              isExpandable={() => false}
+            <Tree<PatchNode>
+              roots={nodes}
+              getKey={nodeKey}
+              getLabel={(node) => (node.file ? (placements.get(node.file.path)?.target ?? node.file.path) : node.name)}
+              getChildren={(node) => (node.file ? undefined : node.children)}
+              isExpandable={(node) => !node.file}
+              expanded={expanded ?? new Set(dirKeys(nodes))}
+              onExpandedChange={(next) => setExpanded(next)}
               multiSelect
               selected={highlighted}
-              onSelectionChange={(keys, file) => {
+              onSelectionChange={(keys, node) => {
                 setHighlighted(keys);
-                setActivePath(file?.path ?? null);
+                setLeadKey(node ? nodeKey(node) : null);
+                if (!node || node.file) setActivePath(node?.file?.path ?? null);
               }}
-              onActivate={(file) => {
+              onActivate={(node) => {
+                const file = node.file;
+                if (!file) return;
                 if (needsDirectory(file)) chooseMissing(file);
                 else showDiff(file);
               }}
-              onContextMenu={(file, keys, event) => {
-                const rows = selectedFiles(keys, file ?? undefined);
+              onContextMenu={(node, keys, event) => {
+                const rows = selectedFiles(keys, node?.file ?? undefined);
                 if (rows.length) showContextMenu(event, mappingItems(rows));
               }}
               aria-label="Patch files"
               className={previewStyles.tree}
               empty={<T>No changes</T>}
-              renderNode={(file) => (
-                <PatchFileRow
-                  file={file}
-                  placement={placements.get(file.path)}
-                  projectRoot={root}
-                  hasDirectoryMatches={directoryMatches.has(file.path)}
-                  checked={!excluded.has(file.path) && !file.missingBase && !placements.get(file.path)?.error}
-                  onChange={() => toggle(file)}
-                  onChooseBase={(owner) => chooseMissing(file, owner)}
-                />
-              )}
+              renderNode={(node) => {
+                const file = node.file;
+                if (!file) {
+                  const below = filesUnder(node).filter(isAvailable);
+                  return (
+                    <PatchDirectoryRow
+                      node={node}
+                      available={below.length}
+                      included={below.filter((f) => !excluded.has(f.path)).length}
+                      onChange={(include) => includeAll(below, include)}
+                    />
+                  );
+                }
+                return (
+                  <PatchFileRow
+                    file={file}
+                    placement={placements.get(file.path)}
+                    projectRoot={root}
+                    hasDirectoryMatches={directoryMatches.has(file.path)}
+                    checked={!excluded.has(file.path) && isAvailable(file)}
+                    onChange={() => toggle(file)}
+                    onChooseBase={(owner) => chooseMissing(file, owner)}
+                    showDirectory={!byDirectory}
+                  />
+                );
+              }}
             />
           )}
           {failing > 0 && (

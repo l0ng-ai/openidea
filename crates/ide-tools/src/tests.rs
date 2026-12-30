@@ -255,9 +255,26 @@ fn interchangeable_servers_list_their_alternatives() {
     assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
     assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
-    assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());
-    assert!(find(&list, "rust-analyzer").alternatives.is_empty());
+}
+
+#[test]
+fn a_languages_main_server_is_replaced_by_its_fallbacks_only() {
+    let langs = langs();
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
+    let list = env.tools().list(&langs);
+    for name in ["angular-language-server", "vue-language-server", "yaml-language-server", "gopls", "clangd"] {
+        assert_eq!(find(&list, name).alternatives, [name]);
+    }
+    for l in &langs {
+        let Some(first) = l.language_servers.first() else { continue };
+        assert!(find(&list, &first.name).alternatives.contains(&first.name), "{} in {}", first.name, l.name);
+    }
+    // These only add to the servers before them.
+    for name in ["eslint", "oxlint", "biome", "stylelint", "tailwindcss-language-server", "laravel-lsp", "djlsp"] {
+        assert!(find(&list, name).alternatives.is_empty(), "{name}");
+    }
 }
 
 #[cfg(unix)]
@@ -1862,6 +1879,47 @@ fn npm_tools_report_a_newer_registry_version() {
     env.script(&sdk, "npm", "exit 1");
     let offline = env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
     assert!(offline.updates(&cancel).is_err());
+}
+
+/// The update check runs a few npm lookups at a time, and offline does not wait for the timeout once per round.
+#[cfg(unix)]
+#[test]
+fn npm_update_lookups_take_turns() {
+    let env = Env::new();
+    let sdk = env._tmp.path().join("node-sdk/bin");
+    env.script(&sdk, "node", "exit 0");
+    let mut installed = 0;
+    for spec in TOOLS {
+        if let Method::Npm { packages } = spec.method
+            && npm_name(packages[0]) == packages[0]
+        {
+            let dir = env.root.join("node_modules").join(packages[0]);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
+            installed += 1;
+        }
+    }
+    assert!(installed > 2 * NPM_LOOKUPS);
+    let log = env._tmp.path().join("log");
+    let npm = |body: &str| env.script(&sdk, "npm", &format!("echo start >> '{log}'\n{body}", log = log.display()));
+    let tools = env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new());
+    let cancel = CancellationToken::new();
+
+    npm(&format!("/bin/sleep 0.2; echo end >> '{}'; echo 2.0.0", log.display()));
+    assert_eq!(tools.updates(&cancel).unwrap().len(), installed);
+    let (mut running, mut most) = (0, 0);
+    for line in fs::read_to_string(&log).unwrap().lines() {
+        running = if line == "start" { running + 1 } else { running - 1 };
+        most = most.max(running);
+    }
+    assert!(most <= NPM_LOOKUPS, "{most} npm processes at once");
+
+    fs::remove_file(&log).unwrap();
+    npm("exec /bin/sleep 30");
+    let offline = Tools { npm_view_timeout: Duration::from_secs(1), ..tools };
+    assert!(offline.updates(&cancel).is_err());
+    let started = fs::read_to_string(&log).unwrap().lines().count();
+    assert!(started <= NPM_LOOKUPS, "{started} lookups waited for the timeout");
 }
 
 /// Tools › Download sources: a configured mirror serves a GitHub release the official host

@@ -1,7 +1,8 @@
 import { CompletionContext } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
+import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 
 const state = vi.hoisted(() => ({
   root: null as string | null,
@@ -42,7 +43,9 @@ import {
   djangoStaticNavigation,
   forgetStaticFiles,
   isStaticFilesChange,
+  staticRefs,
 } from "./staticFiles";
+import { templateTree } from "./templateSnapshot";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 
@@ -115,6 +118,14 @@ const context: EditorDocContext = {
   readOnly: false,
   virtual: false,
 };
+
+describe("staticRefs", () => {
+  it("gives the same references with a pre-parsed tree", () => {
+    const text = `{% static 'img/a.png' %}\n{# {% static 'ignored.png' %} #}\n{% static "css/site.css" as sheet %}`;
+    const doc = EditorState.create({ doc: text }).doc;
+    expect(staticRefs(text, templateTree(doc))).toEqual(staticRefs(text));
+  });
+});
 
 describe("Django static path completion", () => {
   it("offers the static roots' top-level entries inside empty quotes", async () => {
@@ -241,6 +252,62 @@ describe("Django static path completion", () => {
     expect(await complete('{% verbatim %}{% static "img/a|" %}{% endverbatim %}')).toBeNull();
     expect(await complete("{# {% static 'img/a|' %} #}")).toBeNull();
     expect(await complete("{% comment %}{% static 'img/a|")).toBeNull();
+  });
+
+  it("does not copy or parse the document when the caret's line has no open static tag", async () => {
+    const toString = vi.spyOn(Text.prototype, "toString");
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      expect(await complete("<div>{% block content %}\n<p>hel|lo</p>{% endblock %}</div>")).toBeNull();
+      expect(await complete("{% static 'img/a.png' %}\n<p>hel|lo</p>")).toBeNull();
+      expect(await complete("{% static 'img/a.png' %} |")).toBeNull();
+      expect(await complete("{% static 'img/a.png' %} {% block | %}")).toBeNull();
+      expect(await complete("{% include 'img/a|' %}")).toBeNull();
+      expect(await complete("{% static_path 'img/a|' %}")).toBeNull();
+      expect(toString).not.toHaveBeenCalled();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      toString.mockRestore();
+      parse.mockRestore();
+    }
+  });
+
+  it("returns null without copying the document for an aborted query", async () => {
+    const doc = "{% static 'img/a' %}";
+    const pos = doc.indexOf("img/a") + 3;
+    const ctx = new CompletionContext(EditorState.create({ doc }), pos, true);
+    (ctx as unknown as { abortListeners: null }).abortListeners = null;
+    const toString = vi.spyOn(Text.prototype, "toString");
+    try {
+      expect(await djangoStaticCompletion(ctx)).toBeNull();
+      expect(toString).not.toHaveBeenCalled();
+    } finally {
+      toString.mockRestore();
+    }
+  });
+
+  it("completes an unclosed static tag inside the document", async () => {
+    const unclosed = "{% static 'img/a";
+    const result = await complete(`${unclosed}|\n<p>after</p>`);
+    expect(result?.from).toBe(unclosed.indexOf("img/a"));
+    expect(result?.to).toBe(unclosed.length);
+    expect(result?.options.map((option) => option.label)).toEqual(["img/a.png"]);
+  });
+
+  it("finds the tag after a closed tag on the same line and follows single-line TagEnd", async () => {
+    const doc = "{% load static %}{% static 'img/a' %}";
+    const sameLine = await complete("{% load static %}{% static 'img/a|' %}");
+    expect(sameLine?.from).toBe(doc.indexOf("img/a"));
+    expect(sameLine?.to).toBe(doc.indexOf("img/a") + "img/a".length);
+    expect(sameLine?.options.map((option) => option.label)).toEqual(["img/a.png"]);
+
+    // A TagEnd on a later line is still the same tag; the gate only sees the caret's line prefix.
+    const laterEnd = await complete("{% static 'img/a|'\n%}");
+    expect(laterEnd?.options.map((option) => option.label)).toEqual(["img/a.png"]);
+
+    // Django's lexer matches tags on one line only, so a tag opened on an earlier line is not one.
+    expect(await complete("{% static\n'img/a|' %}")).toBeNull();
+    expect(await complete("{%\nstatic 'img/a|' %}")).toBeNull();
   });
 
   it("attaches only to editable Django Template documents", () => {

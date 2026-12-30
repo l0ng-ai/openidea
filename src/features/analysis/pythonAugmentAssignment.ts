@@ -25,6 +25,7 @@ import {
   type ProfileOverrides,
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { nodesNamed } from "./pythonNodes";
 import { isSuppressed, suppressControls } from "./pythonSuppression";
 import {
   latestSyntaxFacts,
@@ -52,29 +53,17 @@ export interface AugmentAssignmentFinding {
   targetEnd: number;
 }
 
-function hasError(node: SyntaxNode): boolean {
-  let error = node.type.isError;
-  if (!error)
-    node.cursor().iterate((n) => {
-      if (n.type.isError) {
-        error = true;
-        return false;
-      }
-      return true;
-    });
-  return error;
-}
-
-function hasComment(node: SyntaxNode): boolean {
-  let found = false;
+function hasErrorOrComment(node: SyntaxNode): boolean {
+  if (node.type.isError || node.name === "Comment") return true;
+  let bad = false;
   node.cursor().iterate((n) => {
-    if (n.name === "Comment") {
-      found = true;
+    if (n.type.isError || n.name === "Comment") {
+      bad = true;
       return false;
     }
     return true;
   });
-  return found;
+  return bad;
 }
 
 function childrenOf(node: SyntaxNode): SyntaxNode[] {
@@ -97,7 +86,6 @@ function isLiteral(node: SyntaxNode): boolean {
 }
 
 function findingForAssignment(node: SyntaxNode, doc: Text): AugmentAssignmentFinding | null {
-  if (hasError(node) || hasComment(node)) return null;
   const parts = childrenOf(node);
   if (parts.length !== 3) return null;
   const [targetNode, assignOp, value] = parts;
@@ -105,7 +93,7 @@ function findingForAssignment(node: SyntaxNode, doc: Text): AugmentAssignmentFin
     return null;
   if (doc.sliceString(assignOp!.from, assignOp!.to) !== "=") return null;
   if (!sameLine(doc, targetNode!.to, assignOp!.from) || !sameLine(doc, assignOp!.to, value!.from)) return null;
-  if (hasError(value!) || hasComment(value!)) return null;
+  if (hasErrorOrComment(node)) return null;
   const binaryParts = childrenOf(value!);
   if (binaryParts.length !== 3) return null;
   const [left, operatorNode, right] = binaryParts;
@@ -139,13 +127,10 @@ export function augmentAssignmentFindings(state: EditorState, tree?: Tree): Augm
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: AugmentAssignmentFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "AssignStatement") return;
-      const finding = findingForAssignment(ref.node, doc);
-      if (finding) out.push(finding);
-    },
-  });
+  for (const node of nodesNamed(tree, "AssignStatement")) {
+    const finding = findingForAssignment(node, doc);
+    if (finding) out.push(finding);
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

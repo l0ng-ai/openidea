@@ -2,7 +2,9 @@
 //! `OPENIDEA_TEST_POSTGRES=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, QueryResult};
+use ide_db::{
+    ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, DbTableKind, QueryResult,
+};
 
 fn server() -> Option<(String, u16, String, String)> {
     endpoint("OPENIDEA_TEST_POSTGRES")
@@ -249,6 +251,97 @@ async fn tables_name_the_parent_of_a_declarative_partition() -> IdeResult<()> {
     // A plain INHERITS child is not a declarative partition.
     assert_eq!(parent("inherited").as_deref(), None);
     db.execute("p", &format!("DROP SCHEMA {qualified} CASCADE"), 1, &c).await?;
+    Ok(())
+}
+
+/// Foreign tables are listed as their own kind, and their DDL creates the same foreign table again.
+#[tokio::test]
+async fn foreign_tables_have_their_own_kind_and_runnable_ddl() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for sql in [
+        "DROP SCHEMA IF EXISTS oi_foreign CASCADE",
+        "DROP SERVER IF EXISTS oi_foreign CASCADE",
+        "CREATE EXTENSION IF NOT EXISTS postgres_fdw",
+        "CREATE SERVER oi_foreign FOREIGN DATA WRAPPER postgres_fdw",
+        "CREATE SCHEMA oi_foreign",
+        "CREATE TABLE oi_foreign.orders (id integer, note text) PARTITION BY RANGE (id)",
+        "CREATE FOREIGN TABLE oi_foreign.orders_2024 PARTITION OF oi_foreign.orders FOR VALUES FROM (1) TO (9) \
+         SERVER oi_foreign OPTIONS (table_name 'orders')",
+        "ALTER FOREIGN TABLE oi_foreign.orders_2024 ALTER COLUMN note OPTIONS (column_name 'order note')",
+        "CREATE FOREIGN TABLE oi_foreign.customers (id integer OPTIONS (column_name 'customer''s \\ id'), \
+         name varchar(40) DEFAULT 'x', CONSTRAINT positive CHECK (id > 0)) \
+         SERVER oi_foreign OPTIONS (table_name 'customers', schema_name 'public')",
+        "COMMENT ON FOREIGN TABLE oi_foreign.customers IS 'Shared customers'",
+    ] {
+        db.execute("p", sql, 1, &c).await?;
+    }
+    let tables = db.tables("p", "oi_foreign").await?;
+    let listed: Vec<_> = tables.iter().map(|t| (t.name.as_str(), t.kind, t.parent.as_deref())).collect();
+    assert_eq!(
+        listed,
+        [
+            ("customers", DbTableKind::ForeignTable, None),
+            ("orders", DbTableKind::Table, None),
+            ("orders_2024", DbTableKind::ForeignTable, Some("oi_foreign.orders")),
+        ]
+    );
+    let model = db.completion("p").await?;
+    let completed = |name: &str| model.tables.iter().find(|t| t.schema == "oi_foreign" && t.name == name).unwrap().kind;
+    assert_eq!((completed("customers"), completed("orders")), (DbTableKind::ForeignTable, DbTableKind::Table));
+
+    let owner = db.execute("p", "SELECT current_user", 1, &c).await?.rows[0][0].clone().unwrap();
+    // It has an owner and a comment, and none of a table's storage.
+    let details = db.table_details("p", "oi_foreign", "customers").await?;
+    assert!(details.foreign_table);
+    assert!(!db.table_details("p", "oi_foreign", "orders").await?.foreign_table);
+    assert_eq!(
+        (details.owner.as_deref(), details.comment.as_deref()),
+        (Some(owner.as_str()), Some("Shared customers"))
+    );
+    assert_eq!((details.tablespace, details.storage_options, details.persistence), (None, None, None));
+
+    let customers = format!(
+        r#"create foreign table "oi_foreign"."customers"
+(
+    "id" integer options (column_name E'customer''s \\ id'),
+    "name" character varying(40) default 'x'::character varying,
+    constraint "positive" CHECK (id > 0)
+)
+    server "oi_foreign"
+    options (schema_name 'public', table_name 'customers');
+
+comment on foreign table "oi_foreign"."customers" is 'Shared customers';
+
+alter foreign table "oi_foreign"."customers"
+    owner to "{owner}";
+"#
+    );
+    let partition = format!(
+        r#"create foreign table "oi_foreign"."orders_2024" partition of "oi_foreign"."orders"
+    for values from (1) to (9)
+    server "oi_foreign"
+    options (table_name 'orders');
+
+alter foreign table "oi_foreign"."orders_2024"
+    alter column "note" options (column_name 'order note');
+
+alter foreign table "oi_foreign"."orders_2024"
+    owner to "{owner}";
+"#
+    );
+    for (name, expected) in [("customers", customers), ("orders_2024", partition)] {
+        assert_eq!(db.ddl("p", "oi_foreign", name).await?, expected);
+        db.execute("p", &format!("drop foreign table oi_foreign.{name}"), 1, &c).await?;
+        for statement in ide_db::split::split(&expected, DbDriver::Postgres) {
+            db.execute("p", &statement.text, 1, &c).await?;
+        }
+        assert_eq!(db.ddl("p", "oi_foreign", name).await?, expected);
+    }
+    for sql in ["DROP SCHEMA oi_foreign CASCADE", "DROP SERVER oi_foreign"] {
+        db.execute("p", sql, 1, &c).await?;
+    }
     Ok(())
 }
 
