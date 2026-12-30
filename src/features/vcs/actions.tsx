@@ -509,7 +509,8 @@ export function registerVcsActions(): () => void {
       title: "VCS Operations…",
       category: "Git",
       icon: "branch",
-      when: "projectOpen",
+      // 1.1 文本字段、对话框或弹层里按键属于该控件，Ctrl+V 等应交给它自己处理 (#15220)。
+      when: "projectOpen && !suspendEditorKeys",
       keywords: ["git", "quick list"],
       run: showOperations,
     },
