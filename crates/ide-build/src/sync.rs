@@ -132,6 +132,25 @@ struct CachedMavenProject {
 /// the run, for a later sync to use ([`SyncOptions::changed_only`]).
 type MavenResult = (String, Vec<CachedMavenProject>, Vec<Vec<MavenDependency>>);
 
+/// A dependency of a Maven project whose POM Maven found nowhere. Maven only warns about it and
+/// goes on without the dependency's own dependencies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingPom {
+    /// `groupId:artifactId:version`.
+    pub dependency: String,
+    /// Names of the projects that use it.
+    pub modules: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedMissingPom {
+    #[serde(flatten)]
+    pom: MissingPom,
+    /// Where the local repository keeps the artifact itself, which can be published without a POM.
+    file: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct MavenCache {
     /// Bumped whenever what the cache holds stops matching what the model would be
@@ -143,6 +162,8 @@ struct MavenCache {
     at_ms: f64,
     error: Option<String>,
     projects: Vec<CachedMavenProject>,
+    #[serde(default)]
+    missing_poms: Vec<CachedMissingPom>,
     /// The trees list omitted occurrences (`-Dverbose`); older caches are reloaded.
     #[serde(default)]
     verbose: bool,
@@ -623,6 +644,74 @@ fn check_run(
     }
 }
 
+/// The dependencies the projects in `trees` use whose POM a run that printed `text` didn't find.
+/// `name` names a project by its key.
+fn missing_poms(
+    text: &str,
+    trees: &[(String, Vec<MavenDependency>)],
+    repo: Option<&Path>,
+    name: impl Fn(&str) -> String,
+) -> Vec<CachedMissingPom> {
+    // `[WARNING] The POM for g:a:jar:1 is missing, no dependency information available`
+    let warned: HashSet<String> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[WARNING] The POM for ")?.split_once(" is missing"))
+        .filter_map(|(artifact, _)| {
+            let (group, rest) = artifact.split_once(':')?;
+            Some(format!("{group}:{}:{}", rest.split(':').next()?, rest.rsplit(':').next()?))
+        })
+        .collect();
+    let mut missing: Vec<CachedMissingPom> = Vec::new();
+    if warned.is_empty() {
+        return missing;
+    }
+    for (key, tree) in trees {
+        let mut pending: Vec<_> = tree.iter().rev().collect();
+        while let Some(dep) = pending.pop() {
+            pending.extend(dep.children.iter().rev());
+            let dependency = coordinates(dep);
+            if !dep.resolved() || !warned.contains(&dependency) {
+                continue;
+            }
+            let module = name(key);
+            if let Some(known) = missing.iter_mut().find(|m| m.pom.dependency == dependency) {
+                if !known.pom.modules.contains(&module) {
+                    known.pom.modules.push(module);
+                }
+                continue;
+            }
+            let (version, classifier) = (dep.version.as_deref().unwrap_or_default(), dep.classifier.as_deref());
+            let file = repo.and_then(|repo| {
+                maven::artifact_file(repo, &dep.group_id, &dep.artifact_id, version, &dep.kind, classifier)
+            });
+            missing.push(CachedMissingPom { pom: MissingPom { dependency, modules: vec![module] }, file });
+        }
+    }
+    missing
+}
+
+/// Leaves out the missing POMs of the model's own projects: one that was never installed is read
+/// from its sources.
+pub fn drop_own_missing_poms(model: &mut MavenModel) {
+    if model.missing_poms.is_empty() {
+        return;
+    }
+    let own: HashSet<String> = model.projects.iter().map(|p| format!("{}:{}", p.key(), p.version)).collect();
+    model.missing_poms.retain(|missing| !own.contains(&missing.dependency));
+}
+
+/// `text` without the user names and passwords of its URLs.
+fn without_credentials(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let url = part.split(|c: char| c.is_whitespace()).next().unwrap_or_default();
+        out.push_str("://");
+        out.push_str(&part[url.rfind('@').map_or(0, |at| at + 1)..]);
+    }
+    out
+}
+
 fn coordinates(dep: &MavenDependency) -> String {
     format!("{}:{}:{}", dep.group_id, dep.artifact_id, dep.version.as_deref().unwrap_or("?"))
 }
@@ -639,6 +728,10 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
+    // Checked now: the Java language server can have downloaded the artifact since.
+    let missing = cache.missing_poms.into_iter().filter(|m| !m.file.as_ref().is_some_and(|file| file.is_file()));
+    model.missing_poms = missing.map(|m| m.pom).collect();
+    drop_own_missing_poms(model);
     // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
     model.untracked_inputs |= cache.option_hash.is_none();
     // Another JDK can switch profiles of the same build files.
@@ -831,6 +924,8 @@ pub(crate) fn error_summary(output: &Output) -> String {
         return summary;
     }
     let mut general: Vec<&str> = Vec::new();
+    // Maven's line naming the POM that the next errors are about; the errors lead.
+    let mut project = None;
     for raw in text.lines() {
         let trimmed = raw.trim_start();
         let is_gradle_progress = trimmed.starts_with("> Task ")
@@ -846,8 +941,11 @@ pub(crate) fn error_summary(output: &Output) -> String {
         if !keep {
             continue;
         }
-        let cleaned =
-            trimmed.strip_prefix("[ERROR]").or_else(|| trimmed.strip_prefix("[error]")).unwrap_or(trimmed).trim();
+        let mut cleaned = trimmed.strip_prefix("[error]").unwrap_or(trimmed).trim();
+        // Maven repeats the mark on the errors of a POM it can't read.
+        while let Some(rest) = cleaned.strip_prefix("[ERROR]") {
+            cleaned = rest.trim();
+        }
         if cleaned.is_empty()
             || cleaned.starts_with("Re-run Maven")
             || cleaned.starts_with("To see the full stack trace")
@@ -857,13 +955,21 @@ pub(crate) fn error_summary(output: &Output) -> String {
             || cleaned.starts_with("For more information about the errors")
             || cleaned.starts_with("-> [Help ")
             || cleaned.starts_with("[Help ")
+            // Headings of the errors in the POMs.
+            || cleaned.starts_with("Some problems were encountered while processing the POMs")
+            || cleaned.starts_with("The build could not read ")
             // sbt's interactive retry prompt when project loading fails.
             || cleaned.starts_with("(r)etry")
         {
             continue;
         }
+        if cleaned.starts_with("The project ") && (cleaned.ends_with(" error") || cleaned.ends_with(" errors")) {
+            project = Some(cleaned);
+            continue;
+        }
         if !general.contains(&cleaned) {
             general.push(cleaned);
+            general.extend(project.take());
             if general.len() >= 20 {
                 break;
             }
@@ -1241,6 +1347,9 @@ pub fn sync_maven_skipping(
             Ok((reactor, inputs)) => check_run(reactor, &trees, &out.text, &model.projects).map(|()| inputs),
             Err(why) => Err((*why).to_owned()),
         };
+        cache.missing_poms.extend(missing_poms(&out.text, &trees, repo.as_deref(), |key| {
+            own.iter().find(|p| p.key() == key).map_or_else(|| key.to_owned(), |p| p.display_name.clone())
+        }));
         let mut unlinked_trees = Vec::new();
         // Modules whose effective POM could not be written still get their tree.
         for (key, tree) in trees {
@@ -1258,7 +1367,7 @@ pub fn sync_maven_skipping(
             }
         }
         if !out.success {
-            errors.push(error_summary(&out));
+            errors.push(without_credentials(&error_summary(&out)));
         } else if let Some(note) = truncation_note(&out) {
             errors.push(note);
         } else {
@@ -2554,6 +2663,15 @@ printf '@openidea-model\t%s\n' '{app}'
         let text = "[INFO] root ... SUCCESS [  0.001 s]\n[ERROR] lib ........ FAILURE [  0.040 s]\n[ERROR] BUILD FAILURE\n\
                     [ERROR] Plugin x:y:1 could not be resolved: -> [Help 1]\n[ERROR] [Help 1] http://x\n";
         assert_eq!(error_summary(&out(text, false)), "Plugin x:y:1 could not be resolved: -> [Help 1]");
+        let text = "[ERROR] [ERROR] Some problems were encountered while processing the POMs:\n\
+                    [FATAL] Non-parseable POM /p/a/pom.xml: end tag\n @ \n\
+                    [ERROR] The build could not read 1 project -> [Help 1]\n[ERROR]   \n\
+                    [ERROR]   The project  (/p/a/pom.xml) has 1 error\n\
+                    [ERROR]     Non-parseable POM /p/a/pom.xml: end tag @ line 9 -> [Help 2]\n";
+        assert_eq!(
+            error_summary(&out(text, false)),
+            "Non-parseable POM /p/a/pom.xml: end tag @ line 9 -> [Help 2]\nThe project  (/p/a/pom.xml) has 1 error"
+        );
         assert_eq!(error_summary(&out("one\nlast line\n\n", false)), "last line");
         let missing_jar = "错误: 找不到或无法加载主类 org.gradle.wrapper.GradleWrapperMain\n";
         assert!(error_summary(&out(missing_jar, false)).starts_with("gradle/wrapper/gradle-wrapper.jar is missing"));
@@ -2893,6 +3011,94 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         side.pom("a", "<name>changed</name>");
         assert_eq!(side.sync(), ["a"]);
         assert_eq!(side.sync(), ["a"]);
+    }
+
+    #[cfg(unix)]
+    const NO_POM: &str = "is missing, no dependency information available'";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sync_names_the_dependency_whose_pom_is_missing() {
+        let side = SideBySide::new(&["a", "b"]);
+        side.write("p/a/dep", "x:lib:jar:9:compile");
+        side.write("p/a/hook", &format!("echo '[WARNING] The POM for x:lib:jar:9 {NO_POM}"));
+        assert_eq!(side.sync(), ["a", "b"]);
+        let model = side.check();
+        let missing = MissingPom { dependency: "x:lib:9".into(), modules: vec!["a".into()] };
+        assert_eq!(model.missing_poms, [missing]);
+        // The rest is as after any sync that worked.
+        assert!(model.sync_error.is_none());
+        assert_eq!(model.projects[0].dependencies[0].artifact_id, "lib");
+        assert_eq!(model.projects[1].dependencies[0].artifact_id, "b");
+        side.pom("b", "<name>changed</name>");
+        assert_eq!(side.sync(), ["a", "b"], "a can't be kept, as before");
+        assert_eq!(side.sync(), ["a"]);
+        // Published without a POM: nothing is wrong once the artifact is there, without another sync.
+        side.write("repo/x/lib/9/lib-9.jar", "");
+        assert!(side.check().missing_poms.is_empty());
+        // Corrected.
+        std::fs::remove_file(side.tmp.path().join("repo/x/lib/9/lib-9.jar")).unwrap();
+        assert_eq!(side.check().missing_poms.len(), 1);
+        std::fs::remove_file(side.root().join("a/hook")).unwrap();
+        side.depend("a", "lib", "1");
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_pom_that_changes_nothing_is_not_named() {
+        // The version that lost to another one.
+        let side = SideBySide::new(&["a"]);
+        side.write("p/a/dep", "(x:lib:jar:9:compile - omitted for conflict with 1)");
+        side.write("p/a/hook", &format!("echo '[WARNING] The POM for x:lib:jar:9 {NO_POM}"));
+        side.sync();
+        let model = side.check();
+        assert!(!model.projects[0].dependencies[0].resolved());
+        assert!(model.missing_poms.is_empty());
+        // A project beside it that was never installed.
+        let side = SideBySide::new(&["a", "b"]);
+        side.write("p/a/dep", "g:b:jar:1:compile");
+        side.write("p/a/hook", &format!("echo '[WARNING] The POM for g:b:jar:1 {NO_POM}"));
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
+    }
+
+    #[test]
+    fn missing_poms_list_every_project_once() {
+        let dep = |version: &str| MavenDependency {
+            group_id: "x".into(),
+            artifact_id: "lib".into(),
+            version: Some(version.into()),
+            kind: "jar".into(),
+            ..Default::default()
+        };
+        let parent = MavenDependency { children: vec![dep("9"), dep("9")], ..dep("1") };
+        let trees = [("g:a".to_owned(), vec![parent]), ("g:b".to_owned(), vec![dep("9")])];
+        let text = "[WARNING] The POM for x:lib:jar:tests:9 is missing, no dependency information available\n\
+                    [WARNING] The POM for x:lib:jar:1 is invalid, transitive dependencies (if any) will not be available\n";
+        let missing = missing_poms(text, &trees, None, str::to_owned);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(
+            missing[0].pom,
+            MissingPom { dependency: "x:lib:9".into(), modules: vec!["g:a".into(), "g:b".into()] }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sync_does_not_repeat_the_password_of_a_repository() {
+        let side = SideBySide::new(&["a"]);
+        side.write("p/a/fail", "");
+        side.write(
+            "p/a/hook",
+            "echo '[ERROR] Could not transfer artifact x:lib:pom:9 from/to corp (https://me:p@ss/w@repo.corp/maven): 401'",
+        );
+        side.sync();
+        assert_eq!(
+            side.check().sync_error.unwrap(),
+            "Could not transfer artifact x:lib:pom:9 from/to corp (https://repo.corp/maven): 401"
+        );
     }
 
     #[cfg(unix)]

@@ -7061,6 +7061,8 @@
   "Maven project could not be configured": "无法配置 Maven 项目",
   "Maven projects": "Maven 项目",
   "Maven sync finished with errors": "Maven 同步完成，但有错误",
+  "Maven sync finished with warnings": "Maven 同步完成，但有警告",
+  "Missing POM: {dependency} ({projects})": "缺少 POM：{dependency}（{projects}）",
   "Maven wrapper, else mvn on PATH": "Maven wrapper，否则使用 PATH 中的 mvn",
   "Max": "最大值",
   "Maximize": "最大化",

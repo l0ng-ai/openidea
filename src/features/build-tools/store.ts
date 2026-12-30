@@ -39,6 +39,7 @@ import {
   mavenGoalConfig,
   mavenPomAtPath,
   mavenProjectKey,
+  missingPomLines,
   profileKey,
   profilesList,
   type GradleRunOptions,
@@ -1115,13 +1116,22 @@ async function runSyncTool(
     if (buildSaveSeq > syncedSaveSeq) void readModel(true);
     const failures = tool === "gradle" ? next.gradle?.filter((g) => g.syncError) : undefined;
     const error = tool === "maven" ? next.maven?.syncError : failures?.map((g) => g.syncError).join("\n");
+    const missing = tool === "maven" && next.maven ? missingPomLines(next.maven) : [];
     failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
         level: "warning",
         title: tool === "maven" ? "Maven sync finished with errors" : "Gradle sync failed",
-        ...withShowInBuild(tool, buildToolRecovery(error), failures?.[0]?.dir),
+        ...withShowInBuild(tool, buildToolRecovery([error, ...missing].join("\n")), failures?.[0]?.dir),
+        key: `build-sync-${tool}`,
+      });
+    else if (missing.length)
+      notifications().notify({
+        group: "run",
+        level: "warning",
+        title: "Maven sync finished with warnings",
+        body: missing.join("\n"),
         key: `build-sync-${tool}`,
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
