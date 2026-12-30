@@ -46,6 +46,7 @@ import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
   FOLDER_LABELS,
   OBJECT_KINDS,
+  hasDdl,
   nodeSchema,
   nodeTarget,
   objectName,
@@ -1391,7 +1392,7 @@ function DatabaseToolbar() {
         type="button"
         className={styles.textTool}
         aria-label={tx("Go to DDL")}
-        disabled={!table || !sql}
+        disabled={!node || !hasDdl(node) || !sql}
         onClick={() => void executeAction("db.goToDdl")}
         {...tooltipAttrs("Go to DDL", shortcutLabel("db.goToDdl"))}
       >
