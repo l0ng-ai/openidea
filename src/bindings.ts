@@ -2352,6 +2352,11 @@ export const commands = {
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
 	/**  Every Laravel / Symfony route source of the project, for the request-path index. */
 	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
+	/**
+	 *  macOS: shows an open panel on `window` that lists hidden files and answers with the chosen path
+	 *  itself, not the target of a symbolic link. `None` when the user cancels.
+	 */
+	pickLink: (options: PickLinkOptions) => typedError<string | null, IdeError>(__TAURI_INVOKE("pick_link", { options })),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
 	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
 	/**  An activation event from the UI: `kind` is `language`, `file` (project-relative path) or `view`. */
@@ -19402,6 +19407,12 @@ export type PickItem = {
 	key: string,
 	label: string,
 	description: string | null,
+};
+
+export type PickLinkOptions = {
+	title: string | null,
+	defaultPath: string | null,
+	directory: boolean,
 };
 
 /**  Only the window owning a search picker may drive its session. */
