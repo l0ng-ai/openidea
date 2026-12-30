@@ -84,6 +84,66 @@ function inlinedSelection(doc: string, selected: string) {
 }
 
 describe("Python Inline Variable planner", () => {
+  it.each([
+    ["keeps the generator's own names", "|x = 1\nprint(x, sum(x for x in y))\n", "print(1, sum(x for x in y))\n"],
+    [
+      "tells the element and a later clause from the first iterable",
+      "|x = [1]\nprint(sum(x for x in x if x), x)\n",
+      "print(sum(x for x in [1] if x), [1])\n",
+    ],
+    ["keeps tuple targets", "|k = 1\nprint(k, dict((k, v) for k, v in y))\n", "print(1, dict((k, v) for k, v in y))\n"],
+    [
+      "replaces a use in the element and condition",
+      "|x = 1\nany(a > x for a in y if x)\n",
+      "any(a > 1 for a in y if 1)\n",
+    ],
+    ["replaces a use in the first iterable", "|x = b\nsum(a for a in x)\n", "sum(a for a in b)\n"],
+    ["wraps a conditional iterable", "|x = p if q else r\nsum(a for a in x)\n", "sum(a for a in (p if q else r))\n"],
+    [
+      "wraps a conditional condition",
+      "|x = p if q else r\nsum(a for a in b if x)\n",
+      "sum(a for a in b if (p if q else r))\n",
+    ],
+    ["reads the first iterable outside", "|x = a + b\nprint(sum(a for a in x))\n", "print(sum(a for a in a + b))\n"],
+    [
+      "tells the initializer's own names from the generator's",
+      "|x = sum(a for a in b)\nany(a > x for a in y)\n",
+      "any(a > sum(a for a in b) for a in y)\n",
+    ],
+  ])("generator argument: %s", (_name, marked, text) => {
+    expect(inlined(marked).text).toBe(text);
+  });
+
+  it.each([
+    ["element", "|x = a + 1\nany(x > a for a in y)\n"],
+    ["second iterable", "|x = a.items\nlist(b for a in y for b in x)\n"],
+    ["lambda body", "|x = lambda: a\nany(x() for a in y)\n"],
+    ["yield", "def f():\n    |x = yield\n    any(x > a for a in y)\n"],
+    ["await", "async def f():\n    |x = await g()\n    any(x > a for a in y)\n"],
+  ])("refuses when a generator argument would take over a name of the initializer: %s", (_name, marked) => {
+    expect(pythonInlinePlan(caretState(marked))).toBeNull();
+  });
+
+  it("replaces a use in the first iterable of a list comprehension, which is evaluated outside of it", () => {
+    expect(inlined("|x = a + b\ny = [a for a in x]\n").text).toBe("y = [a for a in a + b]\n");
+    expect(pythonInlinePlan(caretState("|x = b\ny = [a for c in d for a in x]\n"))).toBeNull();
+  });
+
+  it.each(["sum(a for a in x)", "[a for a in x]", "[a for a in f(x)]", "f(a > x for a in y)"])(
+    "refuses to put a := into a comprehension: %s",
+    (use) => {
+      expect(pythonInlinePlan(caretState(`|x = (n := g())\n${use}\n`))).toBeNull();
+      expect(pythonInlinePlan(caretState(`|x = g(n := 1)\n${use}\n`))).toBeNull();
+    },
+  );
+
+  it("wraps an unpacked value in a yield", () => {
+    expect(inlined("def f():\n    |x = a or b\n    yield *x, c\n").text).toBe("def f():\n    yield *(a or b), c\n");
+    expect(inlined("def f():\n    |x = a or b\n    y = yield *x, c\n").text).toBe(
+      "def f():\n    y = yield *(a or b), c\n",
+    );
+  });
+
   it("inlines a local variable and replaces every later reference", () => {
     const result = inlined("def f():\n    |x = price + 2\n    total = x * 3\n    print(x)\n");
     expect(result.plan).toMatchObject({ name: "x", scope: "function", uses: 2 });
@@ -400,6 +460,38 @@ describe("Python Inline Variable ownership and document checks", () => {
       "Cannot perform refactoring. Other files could not be searched for 'value'",
     );
     expect(unknown.state.doc.toString()).toBe("value = 1\nprint(value)\n");
+  });
+
+  /** A file the parser does not finish in one go, with a use of `x` at its end. */
+  function longFile() {
+    const body = "def f(a, b):\n    return a[b] + 'abc' * 3\n".repeat(20_000);
+    const extensions = [python, lspDoc.of(ctx)];
+    const view = new EditorView({ state: EditorState.create({ doc: `x = 1\n${body}print(x)\n`, extensions }) });
+    views.push(view);
+    return { view, body };
+  }
+
+  it("replaces uses at the end of a long file that is not parsed yet", async () => {
+    const { view, body } = longFile();
+    expect(await inlinePythonVariable(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`${body}print(1)\n`);
+  });
+
+  it("leaves a file without a parser to the caller", async () => {
+    const state = EditorState.create({ doc: "x = 1\nprint(x)\n", extensions: [lspDoc.of(ctx)] });
+    const view = new EditorView({ state });
+    views.push(view);
+    expect(await inlinePythonVariable(view)).toBe(false);
+  });
+
+  it("changes nothing when the text changes while a long file is parsed", async () => {
+    const { view } = longFile();
+    const done = inlinePythonVariable(view);
+    view.dispatch({ changes: { from: 0, insert: "\n" } });
+    const text = view.state.doc.toString();
+    expect(await done).toBe(true);
+    expect(view.state.doc.toString()).toBe(text);
+    expect(showHint).toHaveBeenCalledWith(view, expect.stringContaining("The file changed meanwhile"));
   });
 
   it("does not search other files for a local variable", async () => {
