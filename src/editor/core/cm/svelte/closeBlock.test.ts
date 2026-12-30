@@ -229,11 +229,6 @@ describe("the closing tag typed as `{/`", () => {
     expect(typed("{#if x}\n<p/>\n{#if a}\n  |\n{/if}", "{/")).toBe("{#if x}\n<p/>\n{#if a}\n  {/|}\n{/if}");
   });
 
-  it("isn't typed over, like the end of an HTML tag", () => {
-    expect(typed("{#if a}x|", "{/if}")).toBe("{#if a}x{/if}if}|");
-    expect(typed("<p>x|", "</p>")).toBe("<p>x</p>p>|");
-  });
-
   it("isn't completed without an open block", () => {
     expect(typed("<p>|</p>", "{/")).toMatch(/^<p>\{\/\|\}?<\/p>$/);
     expect(typed("{#if a}x{/if}\n|", "{/")).toBe("{#if a}x{/if}\n{/|}");

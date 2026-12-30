@@ -109,7 +109,14 @@ DuckDB 的各个控制台共享同一个数据库，包括内存数据库。SQLi
 
 ## 浏览数据库
 
-树的结构为 数据源 › 数据库（PostgreSQL）› 架构 › `tables`、`foreign tables`（PostgreSQL，或会报告外部表的 JDBC 驱动）、`views`、`materialized views`、`routines`、`sequences`。表下面有 `columns`、`keys`、`foreign keys`、`indexes` 和 `triggers`。节点在展开时才加载。在工具窗口的选项菜单中打开 **分别显示过程和函数** 可以把 `routines` 拆开；**显示表注释** 在表名后显示灰色单行注释。
+树的结构为 数据源 › 数据库（PostgreSQL）› 架构 › `tables`、`foreign tables`（PostgreSQL，或会报告外部表的 JDBC 驱动）、`views`、`materialized views`、`routines`、`sequences`。表下面有 `columns`、`keys`、`foreign keys`、`indexes` 和 `triggers`。节点在展开时才加载。
+
+**视图选项**（工具栏上的眼睛按钮）决定树中显示的内容。工具窗口的选项菜单中也有 **分别显示过程和函数**、**显示表注释** 和 **显示表大小**。
+
+- **按前缀分组架构对象**：把同一文件夹中名称开头相同（到第一个 `_`、`-` 或 `$` 为止）的对象归为一组。`account_roles` 和 `account_users` 在 `account_` 下显示为 `roles` 和 `users`；工具提示、搜索、SQL 和标签页仍使用完整名称。
+- **分别显示过程和函数**：把 `routines` 拆开。
+- **排序时使用自然顺序**：按名称排列架构中的对象，忽略大小写，`t2` 排在 `t10` 前。关闭后保持数据库返回的顺序。列始终按表中的顺序显示。
+- **表注释** 和 **表大小**：在名称后以灰色显示表和列的注释，以及 PostgreSQL 和 MySQL 中表的大小。
 
 用 `Shift` 或 `⌘`/`Ctrl` 选择多个数据源后，可以一次刷新、停用或删除；右键菜单会显示操作数量。
 

@@ -63,6 +63,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   ExternalDocumentation: "code.externalDocumentation",
   QuickImplementations: "code.quickDefinition",
   ParameterInfo: "code.parameterInfo",
+  MethodOverloadSwitchUp: "code.previousMethodOverload",
+  MethodOverloadSwitchDown: "code.nextMethodOverload",
   CodeCompletion: "code.completion",
   SmartTypeCompletion: "code.smartTypeCompletion",
   EditorChooseLookupItemReplace: "editor.chooseLookupItemReplace",

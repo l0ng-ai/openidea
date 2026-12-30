@@ -1,6 +1,7 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { blendConsoleBlack, buildTheme, readTerminalTheme } from "./theme";
-import { windowsPtyOptions } from "./windowsPty";
+import type { Terminal } from "@xterm/xterm";
+import { windowsPtyOptions, withoutConsoleBlack } from "./windowsPty";
 import { usePlatform } from "@/platform/platformInfo";
 import { useRemote } from "@/platform/remote";
 
@@ -42,4 +43,30 @@ it("blends the ANSI black only for terminals of a local Windows", () => {
     session: { os: "linux", host: "test", root: "/repo", target: { kind: "ssh", config: "test" }, commands: [] },
   });
   expect(readTerminalTheme().black).toBe("#000000");
+});
+
+describe("the console black of Windows 10's PowerShell (#15280)", () => {
+  const term = (background: string, type = "normal") =>
+    ({ buffer: { active: { type } }, options: { theme: { background } } }) as unknown as Terminal;
+  const typed = "PS C:\\> \x1b[37;40m123\x1b[40m ..\x1b[m";
+
+  it("is left out on a light terminal", () => {
+    usePlatform.setState({ os: "windows", windowsBuildNumber: 19044 });
+    const light = term("#ffffff");
+    expect(withoutConsoleBlack(light, typed)).toBe("PS C:\\> \x1b[37;49m123\x1b[49m ..\x1b[m");
+    // 40 in the 256 colour palette and in an RGB colour; other sequences and text.
+    const others = "\x1b[38;5;40m\x1b[48;5;40;1m\x1b[48;2;40;40;40m\x1b[4;30;47m\x1b[40C 40m";
+    expect(withoutConsoleBlack(light, others)).toBe(others);
+    expect(withoutConsoleBlack(light, "\x1b[38;5;40;40m")).toBe("\x1b[38;5;40;49m");
+  });
+
+  it("stays on dark terminals, in full-screen programs, on Windows 11 and elsewhere", () => {
+    usePlatform.setState({ os: "windows", windowsBuildNumber: 19044 });
+    expect(withoutConsoleBlack(term("#191a1c"), typed)).toBe(typed);
+    expect(withoutConsoleBlack(term("#ffffff", "alternate"), typed)).toBe(typed);
+    usePlatform.setState({ windowsBuildNumber: 22631 });
+    expect(withoutConsoleBlack(term("#ffffff"), typed)).toBe(typed);
+    usePlatform.setState({ os: "linux", windowsBuildNumber: null });
+    expect(withoutConsoleBlack(term("#ffffff"), typed)).toBe(typed);
+  });
 });

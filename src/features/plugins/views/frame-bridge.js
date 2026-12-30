@@ -345,10 +345,10 @@
 
   /** Where the overlay floats over the window. */
   const overlayApi = Object.freeze({
-    /** `{ anchor, width, height }`: one of nine anchors (`top-left` … `bottom-right`) and the size in pixels. */
+    /** `{ anchor, width, height, x?, y? }`: one of nine anchors or `custom`, and the size in pixels. */
     get: () => call("overlay.get"),
-    /** Moves or resizes the overlay (any of `anchor`, `width`, `height`; sizes 40–800, within the window); resolves with `get()`. */
-    place: ({ anchor, width, height } = {}) => call("overlay.place", { anchor, width, height }),
+    /** Moves or resizes the overlay (any of `anchor`, `x`, `y`, `width`, `height`; sizes 40–800, within the window); resolves with `get()`. */
+    place: ({ anchor, x, y, width, height } = {}) => call("overlay.place", { anchor, x, y, width, height }),
   });
 
   /** The run configuration being edited (`[[contributes.runConfigTypes]]`). */

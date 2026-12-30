@@ -599,6 +599,7 @@ lsp_code_actions                             trusted_file       project_host bin
 lsp_code_lens                                trusted_file       project_host bindings async
 lsp_color_presentations                      trusted_file       project_host bindings async
 lsp_completion                               trusted_file       project_host bindings async
+lsp_completion_triggers                      trusted_file       project_host bindings async
 lsp_doc_comment_stub                         trusted_file       project_host bindings async
 lsp_document_colors                          trusted_file       project_host bindings async
 lsp_document_highlights                      trusted_file       project_host bindings async

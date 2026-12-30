@@ -566,6 +566,7 @@ const ICONS = {
   "db-sort-dropdown": "openidea/database/sortDropdown",
   "db-filter-dropdown": "openidea/database/filterDropdown",
   "db-folder": "openidea/database/folder",
+  "db-prefix-group": "openidea/database/prefixGroup",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",
   "db-disconnect": "openidea/database/disconnect",
@@ -1563,7 +1564,7 @@ const NAME_PATTERNS: readonly (readonly [RegExp, IconName])[] = [
 const EXT_ICONS = table({
   "file-python": "py pyi pyw pyx pxd",
   "file-jupyter": "ipynb",
-  "file-js": "js mjs cjs",
+  "file-js": "js mjs cjs ejs",
   "file-jsx": "jsx",
   "file-ts": "ts mts cts",
   "file-tsx": "tsx",
