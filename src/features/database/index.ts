@@ -49,6 +49,7 @@ import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
 import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { offerProjectDataSources } from "./projectDataSources";
+import { watchQueryFiles } from "./queryFiles";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { TABLE_KIND, tableLoadCancel, tableTitle, type TableRef } from "./tableInput";
 import { installTableNavigation } from "./tableNavigation";
@@ -494,6 +495,7 @@ export function activate(): () => void {
     ),
     watchConsoleSessions(),
     watchIdleConnections(),
+    watchQueryFiles(),
     installTableEditorFocus(),
     installTableNavigation(),
     installValueEditorActions(),

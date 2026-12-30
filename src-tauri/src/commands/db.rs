@@ -116,6 +116,31 @@ pub async fn db_server_version(window: Window, state: State<'_, AppState>, id: S
     ide_host::ops::db::server_version(&state.host, window.label(), &id).await
 }
 
+/// Show the resolved SSH host and existing local permissions without reading any secrets.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn db_pgpass_review(
+    window: Window,
+    state: State<'_, AppState>,
+    source: ide_db::DataSource,
+) -> IdeResult<(Option<String>, bool, bool)> {
+    state.host.project(window.label())?.db.pgpass_review(&source).await
+}
+
+/// Allows the local PostgreSQL password file for the destination reviewed in the dialog.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn db_approve_pgpass(
+    window: Window,
+    state: State<'_, AppState>,
+    source: ide_db::DataSource,
+    reviewed_host: Option<String>,
+) -> IdeResult<()> {
+    state.host.project(window.label())?.db.approve_pgpass(&source, reviewed_host.as_deref()).await
+}
+
 /// Records the exact helper and destination reviewed in the local data-source dialog.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -152,6 +177,8 @@ pub async fn db_test_external_tunnel(
 
 ide_command::desktop_domain!(
     db_approve_external_tunnel,
+    db_approve_pgpass,
+    db_pgpass_review,
     db_test_external_tunnel,
     db_dump_info,
     db_export_file,

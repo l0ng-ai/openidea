@@ -566,6 +566,7 @@ const ICONS = {
   "db-sort-dropdown": "openidea/database/sortDropdown",
   "db-filter-dropdown": "openidea/database/filterDropdown",
   "db-folder": "openidea/database/folder",
+  "db-virtual-folder": "openidea/database/virtualFolder",
   "db-prefix-group": "openidea/database/prefixGroup",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",

@@ -126,6 +126,8 @@ const VIEW_OPTIONS = {
   showAllNamespaces: false,
   showEmptyGroups: false,
   showSingleLevels: true,
+  showVirtualObjects: true,
+  showQueryFiles: true,
   showTableComments: true,
   showTableSizes: false,
   commentsInsteadOfDetails: false,

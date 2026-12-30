@@ -120,6 +120,12 @@ describe("redundant parentheses", () => {
     expect(check("def f():\n    return (\n        x,\n        y,\n    )\n")).toEqual([]);
   });
 
+  it("keeps the parentheses of an empty tuple", () => {
+    expect(check("def f():\n    return ()\n")).toEqual([]);
+    expect(check("def f():\n    yield ()\n")).toEqual([]);
+    expect(check("def f():\n    return (())\n")).toEqual(["(()) -> ()"]);
+  });
+
   it("skips one-element tuples and yield from", () => {
     expect(check("def f():\n    return (x,)\n")).toEqual([]);
     expect(check("def f():\n    yield (x,)\n")).toEqual([]);
@@ -159,6 +165,36 @@ describe("redundant parentheses", () => {
     expect(check("x = not (a)\n")).toEqual(["(a) -> a"]);
     const binaryInBinary = "if ((True and True) or (not True and True)) and \\\n        (True or True):\n    pass\n";
     expect(check(binaryInBinary)).toEqual([]);
+  });
+
+  it("keeps an or group inside and, but not the other way round", () => {
+    expect(check("x = ((f()) or (g())) and h()\n")).toEqual([]);
+    expect(check("x = h() and ((f()) or (g()))\n")).toEqual([]);
+    expect(check("x = ((f()) and (g())) or h()\n")).toEqual(["((f()) and (g())) -> (f()) and (g())"]);
+    expect(check("x = ((f()) or (g())) or h()\n")).toEqual(["((f()) or (g())) -> (f()) or (g())"]);
+    expect(check("x = h() and ((f()) and (g()))\n")).toEqual(["((f()) and (g())) -> (f()) and (g())"]);
+  });
+
+  it("keeps an and/or group after not when another and/or follows it", () => {
+    expect(check("x = not ((f()) or (g())) or h()\n")).toEqual([]);
+    expect(check("x = not ((f()) and (g())) and h()\n")).toEqual([]);
+    expect(check("x = not ((f()) or (g())) or h() or i()\n")).toEqual([]);
+    expect(check("x = not h() or ((f()) or (g()))\n")).toEqual(["((f()) or (g())) -> (f()) or (g())"]);
+  });
+
+  it("keeps an and/or group unpacked in a list or dictionary", () => {
+    expect(check("x = [*((f()) or (g()))]\n")).toEqual([]);
+    expect(check("x = {**((f()) or (g()))}\n")).toEqual([]);
+    expect(check("h(*((f()) or (g())))\n")).toEqual(["((f()) or (g())) -> (f()) or (g())"]);
+  });
+
+  it("keeps parentheses that change an annotation or the text of an f-string", () => {
+    expect(check("(x): int\n")).toEqual([]);
+    expect(check("(x): int = 1\n")).toEqual([]);
+    expect(check('s = f"{(x)=}"\n')).toEqual([]);
+    expect(check('s = f"{(x) + y=}"\n')).toEqual([]);
+    expect(check('def f():\n    s = f"{(yield (a, b))=}"\n')).toEqual([]);
+    expect(check('s = f"{(x)}"\n')).toEqual(["(x) -> x"]);
   });
 
   it("reports parentheses in except clauses, including nested ones", () => {
@@ -209,6 +245,12 @@ describe("redundant parentheses", () => {
     expect(redundantParenthesesFindings(stateOf("x = (a)and(b)\n"))).toEqual([
       { from: 4, to: 7, replacement: "a " },
       { from: 10, to: 13, replacement: " b" },
+    ]);
+    expect(redundantParenthesesFindings(stateOf("if(größe): pass\n"))).toEqual([
+      { from: 2, to: 9, replacement: " größe" },
+    ]);
+    expect(redundantParenthesesFindings(stateOf("if(年龄 > 18): pass\n"))).toEqual([
+      { from: 2, to: 11, replacement: " 年龄 > 18" },
     ]);
   });
 });
