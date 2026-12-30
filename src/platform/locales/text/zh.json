@@ -16553,6 +16553,7 @@
   "Variable is used in its own initializer": "变量在其自身的初始化表达式中使用",
   "The variable is used in an f-string that cannot be inlined safely": "变量用于无法安全内联的 f-string 中",
   "Variable is used in an unsupported context": "变量在不受支持的上下文中使用",
+  "Variables used in the initializer are updated": "初始化表达式中使用的变量被更新",
   "Variable is used in other files": "变量在其他文件中使用",
   "Other files could not be searched for '{name}'": "无法搜索其他文件中的 '{name}'",
   "Inline Variable is not supported for {name}": "{name} 不支持内联变量",
