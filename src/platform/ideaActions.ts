@@ -214,6 +214,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   EditorScrollBottom: "editor.scrollToBottom",
   EditorMoveToPageTop: "editor.moveToPageTop",
   EditorMoveToPageBottom: "editor.moveToPageBottom",
+  EditorPageDown: "editor.pageDown",
+  EditorPageUp: "editor.pageUp",
   EditorMoveToPageTopWithSelection: "editor.moveToPageTopWithSelection",
   EditorMoveToPageBottomWithSelection: "editor.moveToPageBottomWithSelection",
   EditorForwardParagraph: "editor.paragraphForward",

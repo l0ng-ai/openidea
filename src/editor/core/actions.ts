@@ -10,6 +10,8 @@ import {
   cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineStart,
+  cursorPageDown,
+  cursorPageUp,
   indentSelection,
   moveLineDown,
   moveLineUp,
@@ -1602,6 +1604,14 @@ export function registerEditorActions(): () => void {
     caret("editor.moveToPageTop", "Move Caret to Page Top", (v) => cursorPageTop(v), { category: "Editor Actions" }),
     caret("editor.moveToPageBottom", "Move Caret to Page Bottom", (v) => cursorPageBottom(v), {
       category: "Editor Actions",
+    }),
+    caret("editor.pageDown", "Page Down", (v) => cursorPageDown(v), {
+      category: "Editor Actions",
+      keywords: ["page down", "scroll", "cursorPageDown"],
+    }),
+    caret("editor.pageUp", "Page Up", (v) => cursorPageUp(v), {
+      category: "Editor Actions",
+      keywords: ["page up", "scroll", "cursorPageUp"],
     }),
     caret("editor.moveToPageTopWithSelection", "Move Caret to Page Top with Selection", (v) => selectPageTop(v), {
       category: "Editor Actions",

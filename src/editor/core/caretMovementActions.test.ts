@@ -391,6 +391,35 @@ describe("Caret movement actions", () => {
     }
   });
 
+  it("registers Page Down / Page Up with IDEA ids and pages through a long document", async () => {
+    for (const [id, ideaId, title] of [
+      ["editor.pageDown", "EditorPageDown", "Page Down"],
+      ["editor.pageUp", "EditorPageUp", "Page Up"],
+    ] as const) {
+      expect(getAction(id)).toMatchObject({ title, category: "Editor Actions" });
+      expect(getAction(id)?.hidden).not.toBe(true);
+      expect(IDEA_ACTIONS[ideaId]).toBe(id);
+      expect(resolveActionId(ideaId)).toBe(id);
+    }
+    const doc = Array.from({ length: 400 }, (_, index) => `line ${index}`).join("\n");
+    const view = makeView(doc, 0);
+    _setFocusedCellEditor(view);
+    const start = view.state.selection.main.head;
+    await executeAction("editor.pageDown");
+    const first = view.state.selection.main.head;
+    expect(first).toBeGreaterThan(start);
+    await executeAction("editor.pageDown");
+    const second = view.state.selection.main.head;
+    expect(second).toBeGreaterThan(first);
+    await executeAction("editor.pageUp");
+    expect(view.state.selection.main.head).toBeLessThan(second);
+    for (let page = 0; page < 100 && view.state.selection.main.head < doc.length; page++) {
+      // oxlint-disable-next-line no-await-in-loop -- each page starts from the previous page's caret
+      await executeAction("editor.pageDown");
+    }
+    expect(view.state.selection.main.head).toBe(doc.length);
+  });
+
   it.each([
     ["en", "Move Caret Up", "Move Caret to Line Start with Selection"],
     ["zh", "将光标向上移动", "将光标移至行首并选择"],
