@@ -1055,7 +1055,9 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE event_object_schema = {s} AND event_object_table = {t} ORDER BY 1"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT t.name, lower(te.type_desc), '' FROM sys.triggers t \
+            "SELECT t.name, CASE t.is_instead_of_trigger WHEN 1 THEN 'instead of' ELSE 'after' END, \
+             STUFF((SELECT ' or ' + lower(te.type_desc) FROM sys.trigger_events te \
+             WHERE te.object_id = t.object_id ORDER BY te.type FOR XML PATH('')), 1, 4, '') FROM sys.triggers t \
              WHERE OBJECT_SCHEMA_NAME(t.parent_id) = {s} AND OBJECT_NAME(t.parent_id) = {t} ORDER BY 1"
         ),
         DbDriver::Oracle => format!(
@@ -1287,6 +1289,9 @@ pub fn object_ddl(driver: DbDriver, schema: &str, kind: crate::DbObjectKind, nam
             ),
             0,
         ),
+        (DbDriver::SqlServer, K::Function | K::Procedure | K::Trigger) => {
+            (format!("SELECT OBJECT_DEFINITION(OBJECT_ID(N{}))", quote_literal(driver, &target)), 0)
+        }
         (DbDriver::Postgres, K::Function | K::Procedure) => (
             format!(
                 "SELECT pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
