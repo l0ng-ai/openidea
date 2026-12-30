@@ -314,6 +314,7 @@ fn same_run(a: &RunConfig, b: &RunConfig) -> bool {
         && a.env == b.env
         && a.extras.params == b.extras.params
         && a.extras.env_files == b.extras.env_files
+        && a.extras.include_system_env == b.extras.include_system_env
 }
 
 // ------------------------------------------------------------- shared by the sources
