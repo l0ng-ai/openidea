@@ -14,62 +14,55 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a>
+  <a href="#download"><b>Download</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">Website</a>
   &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">Docs</a>
+  <a href="https://openidea.sh/en/introduction">Documentation</a>
   &nbsp;·&nbsp;
-  <a href="#performance">Performance</a>
+  <a href="https://openidea.sh/plugins">Plugins</a>
   &nbsp;·&nbsp;
-  <a href="#plugins">Plugins</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#community">Community</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA is a full-stack IDE with a Rust core. Write the front end, the back end, the mobile app and the SQL in one window. Hand work to a team of coding agents, keep the project on a remote machine, and check on it from your phone. It runs on macOS, Windows and Linux.
+## Download
 
-## Installation
+| Platform         | Download                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                            |
+| **Windows**      | [EXE · MSI · Portable][desktop]                                                             |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                             |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) (preview)                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) (preview) |
+
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
+
+All desktop builds are available for x64 and ARM64.
 
 ```sh
 # macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-For Windows, Linux or a macOS disk image, download the [latest release](https://github.com/l0ng-ai/openidea/releases/latest). Every platform has x64 and arm64 builds. Keymaps for IntelliJ IDEA, VS Code, Eclipse and Vim are built in, and you can [import your settings](https://openidea.sh/en/guide/migrate).
+[All releases](https://github.com/l0ng-ai/openidea/releases) · [Installation guide](https://openidea.sh/en/guide/install) · [Import your settings](https://openidea.sh/en/guide/migrate)
 
-## Full-stack development
+## Features
 
-Type `POST /api/users` into Search Everywhere to open the method that handles it, in Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS or Go. Generate a request from the route, stop at a breakpoint, then look at the row it wrote.
+OpenIDEA is a lightweight, open-source IDE with a Rust core. If you've used IntelliJ IDEA, you'll recognize the shortcuts, tool windows and Search Everywhere. Keymaps for VS Code, Eclipse and Vim are also included.
 
-The database client completes SQL from your schema and lets you edit results in place. One `SELECT` can join tables in PostgreSQL, ClickHouse and SQLite.
+- **60+ languages** — Java, Kotlin, Go, Rust, Python, TypeScript, C#, PHP, Swift and [more](https://openidea.sh/en/languages/index).
+- **Code intelligence** — Completion, navigation, inspections, quick fixes and refactoring.
+- **Run and debug** — Breakpoints, test runners, code coverage and profiling.
+- **Built-in tools** — Git, GitHub pull requests, Docker, a terminal, an HTTP client and a database client.
+- **Remote development** — Open projects over SSH, in WSL or dev containers, or through a peer-to-peer connection.
+- **Mobile** — Access your projects, terminals and agents from your phone.
+- **Plugins** — Extend the IDE with sandboxed WebAssembly plugins from the [marketplace](https://openidea.sh/plugins).
 
-<table>
-  <tr>
-    <th align="left">Front end</th>
-    <td>TypeScript, React, Vue, Angular, Svelte, Next.js, Astro</td>
-  </tr>
-  <tr>
-    <th align="left">Back end</th>
-    <td>Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust, C++</td>
-  </tr>
-  <tr>
-    <th align="left">Mobile apps</th>
-    <td>Android with Compose previews, Flutter with hot reload, Swift</td>
-  </tr>
-  <tr>
-    <th align="left">Databases</th>
-    <td>PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB</td>
-  </tr>
-</table>
-
-Refactoring, tests, coverage, profiling, Git, GitHub pull requests and Docker are built in. More than 60 languages are supported; [see what each one offers](https://openidea.sh/en/languages/index).
-
-## Coding agents
-
-Use the agents you already pay for. Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor and more than a dozen others work out of the box, and any agent that speaks [ACP](https://agentclientprotocol.com) can be added. OpenIDEA runs them with your own accounts.
+## Coding Agents
 
 <p align="center">
   <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
@@ -89,54 +82,47 @@ Use the agents you already pay for. Claude Code, Codex, Gemini CLI, GitHub Copil
   <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
 </p>
 
-### Give a large task to a swarm
+Use your existing accounts with Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor and OpenCode. You can also add any agent that speaks [ACP](https://agentclientprotocol.com).
 
-Describe the goal to a coordinator. It splits the work, briefs up to eight agents at a time and has their branches reviewed before combining them. Members can be different agents and models, and can run on other machines over SSH. [Swarm guide](https://openidea.sh/en/guide/agents#swarms)
+- **Swarm** — Give a coordinator a goal. It splits the work among up to eight agents and gets their branches reviewed before merging them.
+- **Compare** — Send one prompt to multiple models, each in its own Git worktree. Compare the results and choose the implementation you like best.
+- **Review** — Inspect changes by task or turn, comment on diffs and roll back individual changes.
+- **Switch** — Start with Claude Code, continue with Codex and keep the conversation.
+- **Schedule** — Run recurring tasks locally or on a remote machine.
 
-### Compare models on the same task
+[Learn more about agents →](https://openidea.sh/en/guide/agents)
 
-Send one prompt to as many as eight models, each in its own Git worktree. A judge agent compares the results, including tests, build and lint. Accept the one you like, and revert it if you change your mind.
+## Remote Development
 
-### Stay in control
+Keep your code, language servers, builds and agents on a remote machine. Close your laptop and let them keep working.
 
-- **Review by task, turn or change.** Comment on lines of the diff and send them back to the agent.
-- **Go back to any message.** Files the agent changed after it are restored too.
-- **Switch agents halfway.** Start with Claude Code, continue with Codex, and keep the conversation. Sessions started in a terminal can be imported.
-- **Schedule the routine work.** Run a prompt every morning with cron, on your computer or a remote host, without a cloud service.
-- **See where the tokens go.** Inspect usage, timing and tool calls for each turn, or export them as OpenTelemetry traces.
+Reconnect from another computer to the same terminals and agent sessions. With OpenIDEA Mobile, you can connect directly to the server to approve commands, answer questions and start new tasks.
 
-## Remote development
+[SSH](https://openidea.sh/en/guide/remote/ssh) · [Dev Containers](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [Mobile](https://openidea.sh/en/guide/remote/mobile)
 
-Open a project over [SSH](https://openidea.sh/en/guide/remote/ssh), in WSL, in a [dev container](https://openidea.sh/en/guide/remote/containers), or through a [peer-to-peer connection](https://openidea.sh/en/guide/remote/p2p) that needs no VPN. Indexing, language servers, builds and agents run next to the code. Close your laptop and they keep going; reconnect from another computer to the same terminals and sessions.
+## Benchmark
 
-## On your phone
+Opening [freqtrade](https://github.com/freqtrade/freqtrade), a Python project with about 770 files.
 
-Scan a code to connect the [iOS or Android app](https://openidea.sh/en/guide/remote/mobile) to your computer. You see the same project, terminals and agents, including unsaved edits. Approve a command, answer a question or start a new task. The phone can also connect straight to a remote server while your computer is off. The apps are in preview.
+| Window appears | CPU settles | Memory (USS) |   Quit    |
+| :------------: | :---------: | :----------: | :-------: |
+|   **0.9 s**    |  **1.1 s**  |  **169 MB**  | **0.3 s** |
 
-## Performance
+Median of five runs with warm caches on Windows 11, a 32-core AMD processor and 62 GB of RAM. Memory includes all child processes.
 
-Opening [freqtrade](https://github.com/freqtrade/freqtrade), a Python project with about 770 files:
+[Run the benchmark yourself →](perf/compare)
 
-| Window appears | Ready to work | Memory, all processes |   Quit    |
-| :------------: | :-----------: | :-------------------: | :-------: |
-|   **0.9 s**    |   **1.1 s**   |      **169 MB**       | **0.3 s** |
+## Documentation
 
-Median of 5 runs with warm caches on Windows 11, 32-core AMD, 62 GB RAM. [Run the benchmark yourself](perf/compare).
+Visit [openidea.sh](https://openidea.sh/en/introduction) for guides, language support and configuration.
 
-## Plugins
+Building a plugin? Start with the [Rust SDK quickstart](https://openidea.sh/en/plugins/quickstart). The plugin API is in preview.
 
-Install language support, frameworks, tool windows, databases and themes from the [marketplace](https://openidea.sh/plugins). Plugins run in a WebAssembly sandbox and can use only what you allow. To write one, start with the [Rust SDK quickstart](https://openidea.sh/en/plugins/quickstart). The plugin API is in preview.
+## Contributing
 
-## Community
+Please read the [contributing guide](CONTRIBUTING.md) before opening a pull request.
 
-Ask questions and share feedback on [Discord](https://discord.gg/AsZqMgxZm), or follow development on [X](https://x.com/l0ng_ai).
-
-<table>
-  <tr>
-    <td align="center" width="200"><img src=".github/assets/qq-group-qr.png" alt="QQ group QR code" width="150"><br><sub>QQ group 959996167</sub></td>
-    <td align="center" width="200"><img src=".github/assets/wechat-contact.png" alt="WeChat contact QR code" width="150"><br><sub>WeChat: add as a contact for a group invite</sub></td>
-  </tr>
-</table>
+[Development setup](https://openidea.sh/en/contribute/setup) · [Report a bug](https://github.com/l0ng-ai/openidea/issues) · [Security policy](SECURITY.md)
 
 ## Sponsors
 
@@ -149,4 +135,15 @@ Ask questions and share feedback on [Discord](https://discord.gg/AsZqMgxZm), or 
 
 ## License
 
-OpenIDEA is released under the [Apache License 2.0](LICENSE). Bundled third-party resources are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+[Apache 2.0](LICENSE) · [Third-party licenses](THIRD_PARTY_LICENSES.md)
+
+---
+
+**Join our community** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+
+<table>
+  <tr>
+    <td align="center" width="200"><img src=".github/assets/qq-group-qr.png" alt="QQ group QR code" width="150"><br><sub>QQ group 959996167</sub></td>
+    <td align="center" width="200"><img src=".github/assets/wechat-contact.png" alt="WeChat contact QR code" width="150"><br><sub>WeChat: add as a contact for a group invite</sub></td>
+  </tr>
+</table>
