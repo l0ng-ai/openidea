@@ -345,6 +345,60 @@ alter foreign table "oi_foreign"."orders_2024"
     Ok(())
 }
 
+/// The DDL of an inheriting table keeps its column collation, its parent, the column privilege
+/// and a virtual generated column, so running the script rebuilds the same table.
+#[tokio::test]
+async fn postgres_ddl_keeps_collation_inheritance_column_grants_and_virtual_columns() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let schema = format!("oi_ddl_{}", uuid::Uuid::new_v4().simple());
+    let qualified = format!("\"{schema}\"");
+    let role = format!("oi_ddl_reader_{}", uuid::Uuid::new_v4().simple());
+    let c = CancellationToken::new();
+    let owner = db.execute("p", "SELECT current_user", 1, &c).await?.rows[0][0].clone().unwrap();
+    for sql in [
+        format!("CREATE ROLE {role}"),
+        format!("CREATE SCHEMA {qualified}"),
+        format!("CREATE TABLE {qualified}.base (id integer)"),
+        format!(
+            "CREATE TABLE {qualified}.orders (\
+             code text COLLATE \"C\", price numeric, \
+             total numeric GENERATED ALWAYS AS (price * 2) VIRTUAL) INHERITS ({qualified}.base)"
+        ),
+        format!("GRANT SELECT ON {qualified}.orders TO {role}"),
+        format!("GRANT SELECT (code) ON {qualified}.orders TO {role}"),
+    ] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    let expected = format!(
+        r#"create table "{schema}"."orders"
+(
+    "code" text collate "C",
+    "price" numeric,
+    "total" numeric generated always as (price * 2::numeric) virtual
+)
+    inherits ("{schema}"."base");
+
+alter table "{schema}"."orders"
+    owner to "{owner}";
+
+grant select on "{schema}"."orders" to "{role}";
+grant select ("code") on "{schema}"."orders" to "{role}";
+"#
+    );
+    let ddl = db.ddl("p", &schema, "orders").await?;
+    assert_eq!(ddl, expected);
+    db.execute("p", &format!("DROP TABLE {qualified}.orders"), 1, &c).await?;
+    for statement in ide_db::split::split(&expected, DbDriver::Postgres) {
+        db.execute("p", &statement.text, 1, &c).await?;
+    }
+    assert_eq!(db.ddl("p", &schema, "orders").await?, expected);
+    for sql in [format!("DROP SCHEMA {qualified} CASCADE"), format!("DROP ROLE {role}")] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    Ok(())
+}
+
 async fn create_schemas(db: &DbManager) {
     let c = CancellationToken::new();
     for (schema, tag) in [("oi_a", "from a"), ("oi_b", "from b")] {
