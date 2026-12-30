@@ -47,6 +47,12 @@ describe("obsolete tags", () => {
     expect(names(`${comments}<!DOCTYPE html>${comments}<tt>a</tt>`)).toEqual(["tt"]);
   });
 
+  it("takes tags in a <title> or an <iframe> as text", () => {
+    const source = "<title>The <font> tag</title><iframe><font></iframe><font>a</font>";
+    expect(names(source)).toEqual(["font"]);
+    expect(fixed(source)).toBe("<title>The <font> tag</title><iframe><font></iframe><span>a</span>");
+  });
+
   it("goes on after SVG", () => {
     expect(names("<svg><font></font></svg><font>a</font>")).toEqual(["font"]);
   });
@@ -79,6 +85,7 @@ describe("the replacement", () => {
     ["<tt>a</tt>", "<code>a</code>"],
     ["<big>a</big>", '<span style="font-size: larger">a</span>'],
     ["<nobr>a</nobr>", '<span style="white-space: nowrap">a</span>'],
+    ['<center><img src="a.png" width=50></center>', '<div style="text-align: center"><img src="a.png" width=50></div>'],
     ["<center>\n  <p>a</p>\n</center>", '<div style="text-align: center">\n  <p>a</p>\n</div>'],
     ["<tt>a<tt>b</tt></tt>", "<code>a<tt>b</tt></code>"],
   ])("%s becomes %s", (source, expected) => {
@@ -96,6 +103,8 @@ describe("the replacement", () => {
     ],
     ["<font size=+1>a</font>", '<span style="font-size: large">a</span>'],
     ["<font size=-1>a</font>", '<span style="font-size: small">a</span>'],
+    ['<font title=x color="red"lang=en>a</font>', '<span style="color: red" title=x lang=en>a</span>'],
+    ['<font color="red">a<br><b>b</b></font>', '<span style="color: red">a<br><b>b</b></span>'],
     ["<font size=0>a</font>", '<span style="font-size: x-small">a</span>'],
     ["<font size=+9>a</font>", '<span style="font-size: xxx-large">a</span>'],
   ])("%s becomes %s", (source, expected) => {
@@ -126,6 +135,13 @@ describe("the replacement", () => {
     ["an inline size in <center>", '<center><div style="inline-size: 5em">a</div></center>'],
     ["a class in <center>, which may set a width", '<center><div class="box">a</div></center>'],
     ["a class, whose rules win over the attribute", '<font class="p" color="red">a</font>'],
+    ["a <p> without an end tag, which only </font> ends", "<font color=red><p>a<p>b</font><p>c</p>"],
+    ["a block, which a <span> in a <p> doesn't reach", "<p><font color=red>a<ul><li>b</li></ul></font></p>"],
+    ["a bound class in <center>", '<center><div :class="box">a</div></center>'],
+    ["an image shown as a block", '<center><img style="display: block" width=50></center>'],
+    ["a <legend>", "<center><fieldset><legend>a</legend></fieldset></center>"],
+    ["an object binding", '<font v-bind="attrs" color="red">a</font>'],
+    ["attributes from PHP", '<font <?php echo $a ?> color="red">a</font>'],
     ["an id", '<center id="lead">a</center>'],
     ["a bound class", '<nobr :class="c">a</nobr>'],
     ["a Thymeleaf attribute", '<font data-th-color="${c}" color="red">a</font>'],

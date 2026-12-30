@@ -22,6 +22,8 @@ const DEBOUNCE_MS = 300;
 /** Larger documents are not scanned after each edit. */
 const MAX_LENGTH = 200_000;
 
+const words = (list: string) => list.split(" ");
+
 /** Obsolete elements with one that browsers show the same way. */
 const RENAMED = new Map([
   ["acronym", "abbr"],
@@ -32,26 +34,38 @@ const RENAMED = new Map([
 ]);
 /** Obsolete elements that are only a style, `font` aside. */
 const STYLED = new Map([
-  ["big", { tag: "span", style: "font-size: larger" }],
-  ["center", { tag: "div", style: "text-align: center" }],
-  ["nobr", { tag: "span", style: "white-space: nowrap" }],
+  ["big", { tag: "span" as const, style: "font-size: larger" }],
+  ["center", { tag: "div" as const, style: "text-align: center" }],
+  ["nobr", { tag: "span" as const, style: "white-space: nowrap" }],
 ]);
 /** The rest of the standard's list of obsolete elements, without the ruby ones, which W3C still specifies. */
-const NO_FIX =
-  "applet basefont bgsound blink frame frameset isindex keygen marquee menuitem multicol nextid noembed noframes param plaintext spacer xmp";
-const OBSOLETE = new Set([...RENAMED.keys(), ...STYLED.keys(), "font", ...NO_FIX.split(" ")]);
+const NO_FIX = words(
+  "applet basefont bgsound blink frame frameset isindex keygen marquee menuitem multicol nextid noembed noframes param plaintext spacer xmp",
+);
+const OBSOLETE = new Set([...RENAMED.keys(), ...STYLED.keys(), "font", ...NO_FIX]);
 
 /** Elements whose content isn't HTML of this page: foreign content, and what browsers take as text. */
-const OPAQUE = new Set(["svg", "math", "noembed", "noframes", "plaintext", "xmp"]);
+const OPAQUE = new Set(["svg", "math", "iframe", "noembed", "noframes", "plaintext", "title", "xmp"]);
 
 /** HTML 4 and XHTML 1, which have these elements, unlike `<!DOCTYPE html>`. */
 const OLD_DOCTYPE = /^<!doctype\s+html\s+public\b/i;
 
+/** Text-level elements. Browsers end a `<font>` around a block in other places than a `<span>`. */
+const INLINE = words(
+  "a abbr acronym b bdi bdo big br cite code del dfn em font i img ins kbd mark nobr q s samp small span strike strong sub sup time tt u var wbr",
+);
+const VOID = new Set(["br", "img", "wbr"]);
+/** What can be in an element that CSS replaces. `text-align` centers these like `<center>`, but not a table. */
+const CONTENT = {
+  span: new Set(INLINE),
+  div: new Set([...INLINE, ...words("blockquote div h1 h2 h3 h4 h5 h6 li ol p ul")]),
+};
 /**
- * `text-align` doesn't center tables and blocks with a width of their own, as `<center>` does. A class or an id
- * may give a block its width.
+ * Attributes that leave the look alone or that the fix knows. With others it is unknown: style sheet rules for a
+ * class win over `<font color>` but not over `style`, a class can set a width, frameworks and template engines
+ * bind attributes.
  */
-const SIZED_BLOCK = /<(?:table|hr)\b|\b(?:width|inline-size)\s*:|\s(?:class|id)\s*=/i;
+const KNOWN_ATTRIBUTES = new Set(words("alt color dir face height href lang rel size src target title width"));
 
 /** What `<font size>` stands for, from 1 to 7. */
 const FONT_SIZES = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
@@ -59,12 +73,6 @@ const FONT_SIZES = ["x-small", "small", "medium", "large", "x-large", "xx-large"
 const COLOR =
   /^(?:#(?:[\da-f]{3}|[\da-f]{6})|aqua|black|blue|brown|fuchsia|gray|green|lime|maroon|navy|olive|orange|pink|purple|red|silver|teal|white|yellow)$/i;
 const FONT_FAMILIES = /^[a-z][\w-]*(?: [a-z][\w-]*)*(?:\s*,\s*[a-z][\w-]*(?: [a-z][\w-]*)*)*$/i;
-/**
- * Attributes that keep a tag's look from being known here: style sheet rules for a class or an id win over
- * `<font color>` but not over `style`, frameworks and template engines set attributes with `:color`,
- * `[style.color]`, `data-th-color`, `th:attr` or `{{#if a}}color="red"{{/if}}`.
- */
-const UNKNOWN_LOOK = /class|^id$|.(?:color|face|size|style)|attr|[^\w:.@#*()[\]-]/;
 
 export interface DeprecatedTag {
   /** The name in the start tag. */
@@ -137,18 +145,14 @@ function fixOf(name: string, element: SyntaxNode, text: string): DeprecatedTag["
   const tag = RENAMED.get(name);
   if (tag) return { tag, changes: rename(tag) };
 
-  // The parser ends a tag at the `%>` of `<font <%= attributes %> color="red">`.
-  if (text.slice(open.from + 1, open.to).includes("<")) return null;
+  const styled = STYLED.get(name) ?? (name === "font" ? { tag: "span" as const, style: "" } : null);
+  if (!styled || !lookIsKnown(element, CONTENT[styled.tag], text)) return null;
   const attributes = attributesOf(open, text);
-  const names = attributes.map((a) => a.name);
-  if (new Set(names).size < names.length || names.some((n) => UNKNOWN_LOOK.test(n))) return null;
-  const styled = STYLED.get(name);
-  if (styled) {
-    if (name === "center" && SIZED_BLOCK.test(text.slice(open.to, element.to))) return null;
+  if (new Set(attributes.map((a) => a.name)).size < attributes.length) return null;
+  if (styled.style) {
     const changes = styleChanges(styled.style, attributes, open);
     return changes && { tag: null, changes: [...rename(styled.tag), ...changes] };
   }
-  if (name !== "font") return null;
 
   const declarations: string[] = [];
   const replaced = attributes.filter((a) => /^(?:color|face|size)$/.test(a.name));
@@ -161,9 +165,29 @@ function fixOf(name: string, element: SyntaxNode, text: string): DeprecatedTag["
   if (!changes) return null;
   const removed = replaced.map(({ from, to }) => {
     const space = /\s*$/.exec(text.slice(open.from, from))![0].length;
-    return { from: from - space, to };
+    // Nothing has to separate a quoted value from the next attribute.
+    return { from: from - space, to, insert: /[\s/>]/.test(text[to]!) ? "" : " " };
   });
   return { tag: null, changes: [...rename("span"), ...removed, ...changes] };
+}
+
+/** Whether only what the fix knows decides how `element` and its content look. */
+function lookIsKnown(element: SyntaxNode, content: ReadonlySet<string>, text: string): boolean {
+  let known = true;
+  element.cursor().iterate(({ name: type, node }) => {
+    if (!known || type !== "Element") return known;
+    const open = node.getChild("OpenTag") ?? node.getChild("SelfClosingTag");
+    const name = open ? nameIn(open, text) : "";
+    const own = node.from === element.from;
+    known =
+      // The start tag has no end where a template tag follows, as in `<font <%= attributes %> color="red">`.
+      !!(open?.getChild("EndTag") ?? open?.getChild("SelfClosingEndTag")) &&
+      (own || content.has(name)) &&
+      (VOID.has(name) || !!node.getChild("CloseTag")) &&
+      attributesOf(open!, text).every((a) => KNOWN_ATTRIBUTES.has(a.name) || (own && a.name === "style"));
+    return known;
+  });
+  return known;
 }
 
 /** The CSS for an attribute of `<font>`, or null if its value means something else there. */
