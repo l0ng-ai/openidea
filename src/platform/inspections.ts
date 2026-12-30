@@ -445,6 +445,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
 export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
 export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
+/** IDEA's consecutive spaces inspection (`editor/lsp/semantic/javascript/repeatedSpace.ts`). */
+export const REGEXP_REPEATED_SPACE_PRODUCER = "regexp-repeated-space";
+export const REGEXP_REPEATED_SPACE_INSPECTION = "builtin:regexp-repeated-space";
 /** IDEA's duplicate character in character class inspection (`editor/lsp/semantic/javascript/duplicateClassCharacter.ts`). */
 export const REGEXP_DUPLICATE_CHARACTER_PRODUCER = "regexp-duplicate-character-in-class";
 export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-character-in-class";
@@ -1320,6 +1323,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports a branch that repeats an earlier one in a regular expression literal in JavaScript and TypeScript, such as the second alpha in /alpha|bravo|alpha/. It can never match anything the first one doesn't. Alt+Enter removes it. Branches with a capturing group are left alone, because removing one would renumber the groups after it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_REPEATED_SPACE_INSPECTION,
+    suppressId: "RegExpRepeatedSpace",
+    producer: REGEXP_REPEATED_SPACE_PRODUCER,
+    name: "Consecutive spaces",
+    group: "RegExp",
+    description:
+      "Reports two or more consecutive spaces in a regular expression literal in JavaScript and TypeScript. It is hard to see how many there are. Alt+Enter replaces them with a single space and a counted quantifier.",
     defaultLevel: "warning",
   },
   {
