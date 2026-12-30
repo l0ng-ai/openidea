@@ -734,12 +734,13 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
 /// it: from the local Maven parent it names, or from the Gradle build one folder up.
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     let mut dir = module_dir.to_path_buf();
+    let mut pom = read_pom(&dir.join("pom.xml"));
     // Bounded: a broken pair of poms can name each other as parents.
     for _ in 0..16 {
-        if let Some(version) = own_java_version(&dir) {
+        if let Some(version) = own_java_version(&dir, pom.as_deref()) {
             return Some(version);
         }
-        dir = parent_build(&dir)?;
+        (dir, pom) = parent_build(&dir, pom.as_deref())?;
     }
     None
 }
@@ -749,11 +750,11 @@ fn read_pom(file: &Path) -> Option<String> {
     Some(if text.contains("<!--") { crate::lombok::strip_xml_comments(&text) } else { text })
 }
 
-/// The directory of the local build `module` takes its settings from.
-fn parent_build(module: &Path) -> Option<PathBuf> {
-    if let Some(pom) = read_pom(&module.join("pom.xml")) {
+/// Keep the actual parent POM: `relativePath` can name a file other than `pom.xml`.
+fn parent_build(module: &Path, pom: Option<&str>) -> Option<(PathBuf, Option<String>)> {
+    if let Some(pom) = pom {
         let block = |text: &str| Some(text.split_once("<parent>")?.1.split_once("</parent>")?.0.to_owned());
-        let declared = block(&pom)?;
+        let declared = block(pom)?;
         let mut file = match xml_value(&declared, "relativePath") {
             // Empty: Maven takes the parent from the repository only.
             Some(path) if path.is_empty() => return None,
@@ -768,23 +769,23 @@ fn parent_build(module: &Path) -> Option<PathBuf> {
         // `spring-boot-starter-parent` from the repository isn't the pom that happens to be there.
         let found = read_pom(&file)?;
         let own = found.replacen(&block(&found).unwrap_or_default(), "", 1);
+        let dir = file.parent()?;
         return (xml_value(&own, "artifactId") == xml_value(&declared, "artifactId"))
-            .then(|| file.parent().map(Path::to_path_buf))
-            .flatten();
+            .then(|| (dir.to_path_buf(), Some(found)));
     }
     let parent = module.parent()?;
     let gradle = |dir: &Path, names: &[&str]| names.iter().any(|n| dir.join(n).is_file());
     (gradle(module, &["build.gradle.kts", "build.gradle"])
         && gradle(parent, &["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"]))
-    .then(|| parent.to_path_buf())
+    .then(|| (parent.to_path_buf(), read_pom(&parent.join("pom.xml"))))
 }
 
-fn own_java_version(module_dir: &Path) -> Option<u32> {
-    if let Some(pom) = read_pom(&module_dir.join("pom.xml")) {
+fn own_java_version(module_dir: &Path, pom: Option<&str>) -> Option<u32> {
+    if let Some(pom) = pom {
         for tag in
             ["release", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target", "java.version"]
         {
-            if let Some(v) = xml_value(&pom, tag).and_then(|v| parse_java_version(&v)) {
+            if let Some(v) = xml_value(pom, tag).and_then(|v| parse_java_version(&v)) {
                 return Some(v);
             }
         }
@@ -1852,6 +1853,30 @@ echo 'openjdk version 1.8'
         .unwrap();
         std::fs::write(app.join("build.gradle.kts"), "plugins { java }").unwrap();
         assert_eq!(project_java_version(&app), Some(21));
+    }
+
+    #[test]
+    fn project_java_version_reads_the_named_parent_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let module = root.join("app");
+        std::fs::create_dir(&module).unwrap();
+        std::fs::write(
+            module.join("pom.xml"),
+            "<project><parent><artifactId>base</artifactId><relativePath>../parent.xml</relativePath></parent></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("parent.xml"),
+            "<project><artifactId>base</artifactId><properties><java.version>17</java.version></properties></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><properties><java.version>8</java.version></properties></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(17));
     }
 
     #[test]
