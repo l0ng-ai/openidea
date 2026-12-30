@@ -291,6 +291,8 @@ export interface ExternalToolValid {
   workingDirectory: string;
   synchronizeAfter: boolean;
   openConsole: boolean;
+  /** Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$` (`outputFilters.ts`). */
+  outputFilters: string[];
 }
 
 export interface AgentSecurityValid {
@@ -347,6 +349,7 @@ export const DEFAULT_EXTERNAL_TOOL: ExternalToolValid = {
   workingDirectory: "$ProjectFileDir$",
   synchronizeAfter: true,
   openConsole: true,
+  outputFilters: [],
 };
 
 export const DEFAULT_WORKFLOW: WorkflowSettings = {
@@ -851,6 +854,7 @@ export function validateExternalTools(raw: unknown): ExternalToolValid[] {
       workingDirectory: text(t.workingDirectory, d.workingDirectory),
       synchronizeAfter: bool(t.synchronizeAfter, d.synchronizeAfter),
       openConsole: bool(t.openConsole, d.openConsole),
+      outputFilters: strings(t.outputFilters, d.outputFilters),
     });
   });
   return out;

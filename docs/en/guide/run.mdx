@@ -184,6 +184,12 @@ Each launch opens a tab in the **Run** tool window (bottom). The toolbar has **R
 
 **Settings › Build, Execution, Deployment › Run/Debug** controls whether the tool window opens when a process starts, whether rerun and closing a running tab ask first, and the time limit for a process to exit after Stop.
 
+### Links in external tool output
+
+The console links the locations compilers usually print, such as `src/a.c:12:3`. If a tool prints them another way, open **Settings › Tools › External Tools**, expand **Advanced options** and add **Output filters**: regular expressions in which `$FILE_PATH$` stands for the file, and `$LINE$` and `$COLUMN$` for the position. The text a filter matches becomes a link to the file.
+
+For example, `$FILE_PATH$ line $LINE$` links `src/a.c line 12`, and `at line $LINE$ of $FILE_PATH$` links `at line 12 of src/a.c`. Relative paths start at the tool's working directory. When `$FILE_PATH$` ends the filter, the path ends at the first space; add `$` after it (`$FILE_PATH$$`) to take the rest of the line.
+
 ## Import configurations
 
 Two actions in Find Action (also linked from the dialog) import existing configurations:

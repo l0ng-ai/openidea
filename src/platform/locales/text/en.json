@@ -5225,6 +5225,8 @@
   "Paths are relative to the project root. An exact file comes first, then the first matching file name pattern, then the nearest matching folder.": "Paths are relative to the project root. An exact file comes first, then the first matching file name pattern, then the nearest matching folder.",
   "Paths are relative to the project root. The deepest folder or file that contains a file applies to it.": "Paths are relative to the project root. The deepest folder or file that contains a file applies to it.",
   "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.": "Paths or glob patterns, relative to the project: config/*.json, **/*.app.yaml; !pattern leaves files out. Wins over the built-in mapping for the same files.",
+  "Output filters": "Output filters",
+  "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.": "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.",
   "Pattern": "Pattern",
   "Pattern expected": "Pattern expected",
   "Pause All": "Pause All",

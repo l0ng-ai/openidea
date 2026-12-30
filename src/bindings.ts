@@ -13422,6 +13422,8 @@ export type ExternalTool = {
 	workingDirectory?: string,
 	synchronizeAfter?: boolean,
 	openConsole?: boolean,
+	/**  Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file. */
+	outputFilters?: string[],
 };
 
 /**  The files of an external an update fetched: another repository, at its own revision. */
