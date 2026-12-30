@@ -338,6 +338,8 @@ export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
 export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
 export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
+export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
+export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -1080,6 +1082,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports spaces around the alternatives in a file pattern of .editorconfig: [*.{js, ts}] does not match .ts files. Alt+Enter removes them.",
     defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-overridden-property",
+    producer: EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+    name: "Overridden property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that a later section sets again for all the same files, as [*] after [*.md] does. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-property",
+    producer: EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
+    name: "Redundant property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that repeat the value the same files already have from an earlier section. Alt+Enter removes them.",
+    defaultLevel: "weakWarning",
   },
   {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
