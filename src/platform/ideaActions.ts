@@ -359,6 +359,8 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   Pause: "debug.pause",
   GotoNextBookmark: "navigate.nextBookmark",
   GotoPreviousBookmark: "navigate.prevBookmark",
+  GotoNextBookmarkInEditor: "navigate.nextBookmarkInEditor",
+  GotoPreviousBookmarkInEditor: "navigate.prevBookmarkInEditor",
   OpenFile: "file.openFile",
   ManageRecentProjects: "welcome.recentProjects",
   CodeCleanup: "code.cleanup",
