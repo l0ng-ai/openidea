@@ -422,6 +422,8 @@ describe(":action ids", () => {
       "project.copySourceRootPath",
       "view.showBytecode",
       "bookmarks.bookmarkOpenTabs",
+      "navigate.nextBookmarkInEditor",
+      "navigate.prevBookmarkInEditor",
       "db.tableColorMappingOff",
       "db.tableColorMappingSequential",
       "db.tableColorMappingDiverging",
