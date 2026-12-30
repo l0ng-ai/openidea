@@ -1235,7 +1235,7 @@ impl Resolver {
         if let Some(path) = self.local_parent(dir, parent) {
             return Some(path);
         }
-        let mut other = dir.join(parent.relative_path.as_deref().unwrap_or("../pom.xml"));
+        let mut other = pom_path(dir, parent.relative_path.as_deref().unwrap_or("../pom.xml"));
         if other.is_dir() {
             other.push("pom.xml");
         }
@@ -1352,8 +1352,7 @@ impl Resolver {
         if rel.is_empty() {
             return None;
         }
-        // Maven also takes `\` as a separator, as POMs written on Windows use.
-        let mut raw = dir.join(rel.replace('\\', "/"));
+        let mut raw = pom_path(dir, &rel);
         // A POM the model already read at this path is a file there.
         if !matches!(self.poms.get(&raw), Some(Some(_))) {
             let meta = std::fs::metadata(&raw).ok()?;
@@ -5240,10 +5239,17 @@ fn module_entry<'a>(elements: &[&'a Element]) -> Option<&'a Element> {
     matches!((list, entry.name.as_str()), ("modules", "module") | ("subprojects", "subproject")).then_some(*entry)
 }
 
+/// The path `written` in the POM in `dir`, as Maven reads it: below `dir` even when it starts
+/// with a separator (`/core` is `core`), which `Path::join` would take from the root instead.
+/// `\` is a separator too, as POMs written on Windows use.
+fn pom_path(dir: &Path, written: &str) -> PathBuf {
+    dir.join(written.replace('\\', "/").trim_start_matches('/'))
+}
+
 /// The POM file of the module `name` (already interpolated) of the POM in `dir`: the
 /// folder's `pom.xml`, or the file itself when the name is a path to an `.xml` file.
 fn module_pom(dir: &Path, name: &str) -> PathBuf {
-    let mut pom = crate::gradle::normalize(&dir.join(name));
+    let mut pom = crate::gradle::normalize(&pom_path(dir, name));
     if pom.is_dir() || pom.extension().is_none_or(|e| e != "xml") {
         pom.push("pom.xml");
     }
@@ -6279,6 +6285,41 @@ mod tests {
         let model = load_with_repo(root, None);
         assert_eq!(model.projects[0].modules, ["core/pom.xml"]);
         assert!(model.projects.iter().any(|p| p.pom == "core/pom.xml" && p.aggregated));
+    }
+
+    /// Maven reads `/core` below the folder of the POM, not from the root of the file system.
+    #[test]
+    fn pom_paths_with_a_leading_separator_are_relative_to_the_pom() {
+        let tmp = tempfile::tempdir().unwrap();
+        let above = ide_core::canonicalize(tmp.path()).unwrap();
+        let root = above.join("project");
+        write(
+            &above,
+            "parent/pom.xml",
+            "<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging>\
+             <properties><maven.compiler.release>17</maven.compiler.release></properties></project>",
+        );
+        write(
+            &root,
+            "pom.xml",
+            r"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>
+              <modules><module>/core</module><module>//nested/web</module><module>\tools\cli</module></modules></project>",
+        );
+        write(
+            &root,
+            "core/pom.xml",
+            "<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>\
+             <relativePath>/../../parent/pom.xml</relativePath></parent><artifactId>core</artifactId></project>",
+        );
+        write(&root, "nested/web/pom.xml", "<project><artifactId>web</artifactId></project>");
+        write(&root, "tools/cli/pom.xml", "<project><artifactId>cli</artifactId></project>");
+
+        let model = load_with_repo(&root, None);
+        assert_eq!(model.projects[0].modules, ["core/pom.xml", "nested/web/pom.xml", "tools/cli/pom.xml"]);
+        let core = model.projects.iter().find(|p| p.artifact_id == "core").unwrap();
+        assert_eq!(core.java_version, Some(17), "the parent at `relativePath`");
+        let members = reactor_member_dirs(&root, &ProfileActivation::default());
+        assert!(["core", "nested/web", "tools/cli"].iter().all(|dir| members.contains(&root.join(dir))), "{members:?}");
     }
 
     #[test]
