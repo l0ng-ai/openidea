@@ -13,7 +13,12 @@
       "/@tiptap/",
       "src/features/agents/AgentsView",
       "src/features/vcs/GitLog.tsx",
-      "src/features/settings/pages/registry"
+      "src/features/settings/pages/registry",
+      "src/features/debugger/ui/VariablesView.tsx",
+      "src/features/http-client/language.ts",
+      "src/features/vcs/cm.ts",
+      "src/features/vcs/log/CommitMessage.tsx",
+      "src/ui/LogPane.tsx"
     ]
   },
   "settings": {
