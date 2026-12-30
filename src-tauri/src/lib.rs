@@ -163,6 +163,12 @@ pub fn run() {
             false
         },
     );
+    // A second launch sends its current directory along with its arguments. In an AppImage that is
+    // the image's own, and WebKit needs it back before the first window (`setup`).
+    let bundle_dir = std::env::current_dir().ok();
+    if let Ok(dir) = ide_core::process::launch_dir() {
+        let _ = std::env::set_current_dir(dir);
+    }
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
@@ -247,6 +253,10 @@ pub fn run() {
         invoke(request)
     })
     .setup(move |app| {
+        let launch_dir = std::env::current_dir();
+        if let Some(dir) = bundle_dir {
+            let _ = std::env::set_current_dir(dir);
+        }
         builder.mount_events(app);
         #[cfg(windows)]
         tauri::async_runtime::spawn_blocking(|| {
@@ -276,7 +286,7 @@ pub fn run() {
         };
         let state = AppState::new(app.handle().clone(), local_data_dir)?;
         let windows = app.state::<WindowsState>();
-        if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(cwd) = launch_dir {
             let args: Vec<_> = std::env::args().collect();
             match windows::external_launch(&args, &cwd, &state.ssh) {
                 Ok(Some(windows::ExternalLaunch::Launch(launch))) => windows.set_launch("main", *launch),

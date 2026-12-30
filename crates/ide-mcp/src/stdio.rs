@@ -33,9 +33,9 @@ struct BridgeState {
 }
 
 /// Runs the bridge on this process's stdin and stdout until stdin closes.
-/// `project` defaults to the current directory. Returns the exit code.
+/// `project` defaults to the directory it was started in. Returns the exit code.
 pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = ide_core::process::launch_dir().unwrap_or_default();
     let project = project.map_or_else(|| cwd.clone(), |p| if p.is_absolute() { p } else { cwd.join(p) });
     run_with(Target::Discover(discovery.to_owned()), project)
 }

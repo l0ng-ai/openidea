@@ -62,7 +62,7 @@ fn exec_app(args: &[String]) -> i32 {
 }
 
 fn client(identifier: &str, args: &[String]) -> Result<(), String> {
-    let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
+    let cwd = ide_core::process::launch_dir().map_err(|e| format!("no working directory: {e}"))?;
     let command = args::parse(args, &cwd)?;
     let diff = matches!(command, Command::Diff(_));
     let new_window = matches!(command, Command::OpenInNewWindow(_));
