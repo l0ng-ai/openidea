@@ -43,6 +43,8 @@ description: "engines.openidea、插件 API 从 1.0 到 1.28 的各个版本，�
 
 尚未发布的 1.28.0 还新增需要 `events.input` 的 `ui.read-key`（`host::read_key`），等待焦点编辑器中的下一次按键，等待期间在状态栏显示提示，并返回其 DOM `KeyboardEvent.key`。
 
+`fs.source-version-of` 和 `fs.begin-write` 支持[流式替换和另存为](/zh/plugins/guides/file-actions)，无需将整个文件传给插件。
+
 每个版本新增内容的完整列表见 [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md)。
 
 ## 声明所需版本
