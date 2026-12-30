@@ -28,6 +28,10 @@ import { singleCharAlternationFixes, singleCharAlternationIntentions } from "./s
 import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
 import { stringQuotesIntentions } from "./stringQuotes";
 import { switchIfIntentions } from "./switchIf";
+import {
+  unnecessaryNonCapturingGroupFixes,
+  unnecessaryNonCapturingGroupIntentions,
+} from "./unnecessaryNonCapturingGroup";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -279,6 +283,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...duplicateAlternationBranchIntentions(view),
     ...duplicateClassCharacterIntentions(view),
     ...singleCharAlternationIntentions(view),
+    ...unnecessaryNonCapturingGroupIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
@@ -288,6 +293,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...duplicateAlternationBranchFixes(view, from, to),
     ...duplicateClassCharacterFixes(view, from, to),
     ...singleCharAlternationFixes(view, from, to),
+    ...unnecessaryNonCapturingGroupFixes(view, from, to),
   ],
 };
 
