@@ -226,6 +226,9 @@ export interface TreeProps<T> {
   stickyScroll?: boolean;
 }
 
+/** How long a pane keeps its size before its rows are measured again. */
+const PANE_SETTLE_MS = 100;
+
 /** Remember intrinsic widths by identity, including rows outside the virtual window. */
 function useContentWidth<T>(
   scroller: RefObject<HTMLDivElement | null>,
@@ -249,6 +252,10 @@ function useContentWidth<T>(
     let remeasure = true;
     let maximum = 0;
     let frame = 0;
+    /** Whether the pane had a layout when its size was last reported. */
+    let shown = false;
+    /** Running while the pane is being resized. */
+    let settled: ReturnType<typeof setTimeout> | undefined;
     const measure = () => {
       frame = 0;
       // Hidden tool windows have no layout. Keep their estimates until shown;
@@ -308,6 +315,18 @@ function useContentWidth<T>(
       frame ||= requestAnimationFrame(measure);
     };
     const observer = new ResizeObserver((entries) => {
+      // The rows fill the pane, so all of them follow a divider being dragged while their contents
+      // keep their width: measuring them on each frame of the drag would lay the tree out twice more.
+      const wasShown = shown;
+      shown = element.clientWidth > 0;
+      if (measuredRows && wasShown && shown && entries.some(({ target }) => target === element)) {
+        clearTimeout(settled);
+        settled = setTimeout(() => {
+          settled = undefined;
+          request(true);
+        }, PANE_SETTLE_MS);
+      }
+      if (settled !== undefined) return;
       for (const { target } of entries) {
         if (target === element) remeasure = true;
         else resized.add(target);
@@ -319,6 +338,7 @@ function useContentWidth<T>(
     request();
     return () => {
       schedule.current = null;
+      clearTimeout(settled);
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
