@@ -32,6 +32,7 @@ vi.mock("@/platform/javaLaunch", async (importOriginal) => ({
 }));
 
 const saveAll = vi.hoisted(() => vi.fn(async () => {}));
+const expire = vi.hoisted(() => vi.fn());
 const notes = vi.hoisted(
   () => [] as Array<{ level: string; title: string; body?: unknown; actions?: { label: string; run: () => void }[] }>,
 );
@@ -39,7 +40,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/workbench/contributions")>();
   return {
     ...real,
-    notifications: () => ({ notify: (n: (typeof notes)[number]) => void notes.push(n) }),
+    notifications: () => ({ notify: (n: (typeof notes)[number]) => void notes.push(n), expire }),
     maybeEditorService: () => ({ saveAll }),
   };
 });
@@ -241,6 +242,15 @@ describe("HotSwap", () => {
     notes.length = 0;
     await reloadChangedClasses(true, { built: true, updated: "silent" });
     expect(notes).toEqual([]);
+
+    // Without the outputs of the update it compiles: its progress doesn't stay.
+    s.launch = { ...s.launch!, extraJson: JSON.stringify({ projectRoot: "/p/app", outputDirs: [] }) };
+    useDebug.setState({ sessions: { 1: s }, active: 1 });
+    expire.mockClear();
+    await reloadChangedClasses(true, { built: true, updated: "silent" });
+    const progress = notes.at(-1) as { title: string; key?: string };
+    expect(progress.title).toBe("Compiling changed classes…");
+    expect(expire).toHaveBeenCalledExactlyOnceWith(progress.key);
   });
 
   it("reuses the synced files in an attached Tomcat session and hands a structural refusal back once", async () => {
