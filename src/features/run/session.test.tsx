@@ -88,6 +88,51 @@ describe("single-instance runs", () => {
     expect(useRun.getState().sessions.map((s) => s.id)).toEqual(["run1"]);
   });
 
+  it.each([
+    ["Run", "is running"],
+    ["Run", "is being debugged"],
+    ["Run", "is already stopping"],
+    ["Debug", "is being debugged"],
+  ])("%s on a configuration that %s stops its process once, then waits", async (action, state) => {
+    const runStop = vi.spyOn(commands, "runStop").mockResolvedValue({ status: "ok", data: null });
+    const off = activate();
+    const app = config("app");
+    useRun.setState({
+      sessions: [{ ...running("run1", app, 7), status: state === "is already stopping" ? "stopping" : "running" }],
+    });
+    if (state === "is being debugged") {
+      // As the debugger does: its Stop ends the process it is attached to.
+      const stop = async (options?: { stopProcess?: boolean }) => {
+        if (options?.stopProcess !== false) await executeAction("run.stopProcess", 7);
+      };
+      const debug = {
+        config: app,
+        startedAt: 0,
+        status: "running" as const,
+        processId: 7,
+        rerun: null,
+        stop,
+        show() {},
+      };
+      useDebugRunSessions.setState({
+        serviceSessions: [
+          { ...debug, id: 1 },
+          { ...debug, id: 2 },
+        ] as never,
+      });
+    }
+    let done = false;
+    const next = (action === "Run" ? startRun(app) : stopRunningInstances(app)).then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runStop).toHaveBeenCalledTimes(state === "is already stopping" ? 0 : 1);
+    expect(done).toBe(false);
+
+    onRunExited(7 as never, 130);
+    await next;
+    runStop.mockRestore();
+    off?.();
+  });
+
   it("does nothing when the restart is cancelled", async () => {
     confirm.mockResolvedValue(false);
     const app = config("app");

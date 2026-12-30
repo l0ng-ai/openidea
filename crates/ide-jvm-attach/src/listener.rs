@@ -165,7 +165,7 @@ fn has_perf_data(pid: u32) -> bool {
 
 /// Absorbs the coarser clock of the start time: Linux knows the boot time only to the second.
 #[cfg(unix)]
-const START_SLACK: Duration = Duration::from_secs(2);
+pub(crate) const START_SLACK: Duration = Duration::from_secs(2);
 
 /// A perf-data file older than the process was left by a JVM that died without removing it
 /// (SIGKILL) and whose pid was reused. An unknown start time proves nothing.
@@ -175,7 +175,7 @@ fn written_since_start(modified: SystemTime, started: Option<SystemTime>) -> boo
 }
 
 #[cfg(target_os = "macos")]
-fn process_start(pid: u32) -> Option<SystemTime> {
+pub(crate) fn process_start(pid: u32) -> Option<SystemTime> {
     let pid = libc::c_int::try_from(pid).ok()?;
     // SAFETY: proc_bsdinfo is plain data; all-zero is a valid value.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
@@ -189,7 +189,7 @@ fn process_start(pid: u32) -> Option<SystemTime> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_start(pid: u32) -> Option<SystemTime> {
+pub(crate) fn process_start(pid: u32) -> Option<SystemTime> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let system = std::fs::read_to_string("/proc/stat").ok()?;
     // SAFETY: sysconf has no preconditions.
@@ -198,7 +198,7 @@ fn process_start(pid: u32) -> Option<SystemTime> {
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-fn process_start(_pid: u32) -> Option<SystemTime> {
+pub(crate) fn process_start(_pid: u32) -> Option<SystemTime> {
     None
 }
 
