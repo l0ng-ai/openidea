@@ -16,7 +16,6 @@ export function activate(): () => void {
         id: "file.exportToHtml",
         title: "Export to HTML…",
         category: "File",
-        icon: "export",
         when: "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
         keywords: ["html", "syntax colors", "print", "save"],
         // A notebook cell has no text tab of its own.
@@ -33,7 +32,6 @@ export function activate(): () => void {
           ? [
               {
                 label: "Export to HTML…",
-                icon: "export",
                 run: () =>
                   useExportHtml.setState({
                     editor: null,

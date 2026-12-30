@@ -1237,7 +1237,6 @@ export function registerVcsActions(): () => void {
       id: "vcs.localHistory",
       title: "Show Local History",
       category: "Git",
-      icon: "clock",
       when: "projectOpen",
       run: ({ arg }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();

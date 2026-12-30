@@ -76,6 +76,33 @@ describe("Icon", () => {
     for (const name of ICON_NAMES) expect(iconMarkup(name), name).toMatch(/^<svg/);
   });
 
+  it("resolves literal icon names on built-in icons and buttons without the generic file fallback", () => {
+    const src = path.resolve(import.meta.dirname, "..");
+    const unknown: string[] = [];
+    for (const file of fs.readdirSync(src, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".tsx") || file.endsWith(".test.tsx")) continue;
+      const source = fs.readFileSync(path.join(src, file), "utf8");
+      const literal = /<(?:Icon\b[^<>]*?\bname|(?:IconButton|Button|BarButton|ToolButton)\b[^<>]*?\bicon)="([\w-]+)"/g;
+      for (const [, name] of source.matchAll(literal)) {
+        if (name && !hasIcon(name)) unknown.push(file + " " + name);
+      }
+    }
+    expect(unknown).toEqual([]);
+  });
+
+  it("uses the new UI edit glyph for Edit Source and distinct glyphs for related actions", () => {
+    const glyph = (name: string) => iconMarkup(name)?.replace(/ data-icon="[^"]+"/, "");
+    expect(glyph("edit-source")).toBe(glyph("edit"));
+    for (const [name, other] of [
+      ["move-to-window", "external-link"],
+      ["diff-with-clipboard", "diff"],
+      ["bulb-grey", "bulb"],
+    ] as const) {
+      expect(glyph(name)).toBeTruthy();
+      expect(glyph(name)).not.toBe(glyph(other));
+    }
+  });
+
   it("rejects inherited object keys as icon names", () => {
     for (const name of ["__proto__", "constructor", "toString", "symbol-__proto__", "symbol-toString"]) {
       expect(isIconName(name), name).toBe(false);

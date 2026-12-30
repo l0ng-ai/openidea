@@ -2498,7 +2498,6 @@ export function registerEditorActions(): () => void {
       id: "editor.copyPathReference",
       title: "Copy Path/Reference…",
       category: "Edit",
-      icon: "copy",
       when: "textEditorActive",
       keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
       run: ({ arg }) => withView((view, slot) => copyPathReferencePopup(view, slot, arg))(),
@@ -2535,6 +2534,7 @@ export function registerEditorActions(): () => void {
     {
       id: "file.save",
       title: "Save All",
+      icon: "save",
       category: "File",
       keywords: ["save"],
       // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.
