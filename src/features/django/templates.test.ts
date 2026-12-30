@@ -55,6 +55,7 @@ import {
   djangoTemplateNavigation,
   djangoTemplateUrlCompletion,
   djangoTemplateUrlCompletionExtension,
+  forgetTemplateContent,
   forgetTemplateData,
   parseDjangoTemplate,
   pythonTemplateMarks,
@@ -559,6 +560,21 @@ def blog_products(request):
     expect(state.search).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps view answers when template content is forgotten", async () => {
+    await templateViewTargets(TEMPLATE);
+    await templateViewTargets(TEMPLATE);
+    expect(state.search).toHaveBeenCalledTimes(2);
+    forgetTemplateContent();
+    expect(state.invalidate).toHaveBeenCalledTimes(1);
+    await templateViewTargets(TEMPLATE);
+    expect(state.search).toHaveBeenCalledTimes(2);
+    forgetTemplateContent();
+    expect(state.invalidate).toHaveBeenCalledTimes(2);
+    forgetTemplateData();
+    await templateViewTargets(TEMPLATE);
+    expect(state.search).toHaveBeenCalledTimes(3);
+  });
+
   it("also looks in open editors not returned by the search", async () => {
     const openViews = `def open_view(request):\n    return render(request, "shop/product_list.html")`;
     state.search.mockImplementation(async () => summary());
@@ -700,6 +716,16 @@ describe("block navigation", () => {
     await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
     expect(state.search).toHaveBeenCalledTimes(searches);
     forgetTemplateData();
+    expect(state.invalidate).toHaveBeenCalledTimes(1);
+    await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
+    expect(state.search.mock.calls.length).toBeGreaterThan(searches);
+  });
+
+  it("forgets override searches when template content is forgotten", async () => {
+    await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
+    const searches = state.search.mock.calls.length;
+    expect(searches).toBeGreaterThan(0);
+    forgetTemplateContent();
     expect(state.invalidate).toHaveBeenCalledTimes(1);
     await blockTargetsFor("/p/app/templates/base.html", BASE, "title", { files: templateFiles, root: null });
     expect(state.search.mock.calls.length).toBeGreaterThan(searches);

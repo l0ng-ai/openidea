@@ -623,6 +623,18 @@ let dataUsed = false;
 /** Drops views and override answers; navigation is asked again only if a search answered it. */
 export function forgetTemplateData() {
   viewsCache.clear();
+  dropDescendants();
+}
+
+/**
+ * Drops override answers after an in-memory template content edit. View targets depend on Python
+ * sources and the template file list, not on template text, so the views cache stays.
+ */
+export function forgetTemplateContent() {
+  dropDescendants();
+}
+
+function dropDescendants() {
   descendantsCache.clear();
   if (!dataUsed) return;
   dataUsed = false;
@@ -637,9 +649,9 @@ interface ViewSearch {
 /** Python lines (`render`, `render_to_string`, `TemplateResponse`, `template_name`) rendering `path`. */
 export function templateViewTargets(path: string): Promise<TemplateTarget[]> {
   const targetPath = ipcPath(path);
+  dataUsed = true;
   const cached = viewsCache.get(targetPath);
   if (cached) return cached;
-  dataUsed = true;
   const read = computeViewTargets(targetPath).catch(() => ({ targets: [], complete: false }));
   const targets = read.then((result) => result.targets);
   viewsCache.set(targetPath, targets);
