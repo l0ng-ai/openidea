@@ -3,7 +3,6 @@ import type { Extension } from "@codemirror/state";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, redo, undo } from "@codemirror/commands";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode as LezerNode, Tree } from "@lezer/common";
 import { languages } from "@codemirror/language-data";
 import type { ExpressionAt, NodeAt, Range, StructuralRanges, SyntaxNode } from "@/bindings";
@@ -134,12 +133,14 @@ function toSyntax(doc: Text, node: LezerNode): SyntaxNode {
 
 let activeView: EditorView | null = null;
 
+let parsed: { doc: Text; tree: Tree } | null = null;
+
+/** Parsed apart from the editor, as the structure service does: the editor's own tree stays as far as it got. */
 function currentTree(): Tree {
   if (!activeView) throw new Error("no active view");
-  const state = activeView.state;
-  const tree = ensureSyntaxTree(state, state.doc.length, 1000) ?? syntaxTree(state);
-  if (!tree) throw new Error("syntax parsing did not finish");
-  return tree;
+  const { doc } = activeView.state;
+  if (parsed?.doc !== doc) parsed = { doc, tree: python.parser.parse(doc.toString()) };
+  return parsed.tree;
 }
 
 function findExactExpression(tree: Tree, from: number, to: number): LezerNode | null {
@@ -370,6 +371,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const view of views.splice(0)) view.destroy();
   activeView = null;
+  parsed = null;
   useLspPopup.setState({ popup: null });
   showHint.mockClear();
 });
@@ -1093,5 +1095,46 @@ describe("Python Introduce Field", () => {
     const g = viewWith(generator, "list(self.get_total() for item in items)");
     await runField(g);
     expect(showHint).toHaveBeenCalledWith(g, expect.stringMatching(/comprehension/));
+  });
+
+  /** A class the editor does not parse in one go: `run` at its start, `__init__` at its end. */
+  function longClass() {
+    const run = "class C:\n    def run(self):\n        return len(self.items)\n\n";
+    const between = "    def f(self, a, b):\n        return a[b] + 'abc' * 3\n".repeat(20_000);
+    const init = "\n    def __init__(self):\n        self.items = []\n";
+    const doc = run + between + init;
+    const { from, to } = selectionOf(doc, "len(self.items)");
+    const extensions = [python, lspDoc.of(ctx)];
+    const view = new EditorView({
+      state: EditorState.create({ doc, selection: { anchor: from, head: to }, extensions }),
+    });
+    activeView = view;
+    views.push(view);
+    return { view, between, init };
+  }
+
+  it("finds __init__ at the end of a long class that is not parsed yet", async () => {
+    const { view, between, init } = longClass();
+    await runField(view);
+    await submitName("size");
+    // Not toBe on the whole text: a failure would print it.
+    const text = view.state.doc.toString();
+    expect(text.replace(between, "")).toBe(
+      `class C:\n    def run(self):\n        return self.size\n\n${init}        self.size = len(self.items)\n`,
+    );
+  });
+
+  it("changes nothing when the text changes while a long class is parsed", async () => {
+    const { view } = longClass();
+    structureMock.nodeAt.mockImplementationOnce(async (_doc, range) => {
+      const found = nodeAtDoc(view.state.doc, range);
+      setTimeout(() => view.dispatch({ changes: { from: 0, insert: "\n" } }));
+      return found;
+    });
+    const { length } = view.state.doc;
+    await runField(view);
+    expect(showHint).toHaveBeenCalledWith(view, "The document changed; invoke the refactoring again");
+    expect(popup()).toBeNull();
+    expect(view.state.doc.length).toBe(length + 1);
   });
 });
