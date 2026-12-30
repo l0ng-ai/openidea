@@ -1696,6 +1696,7 @@
   "Command:": "Command:",
   "Commands": "Commands",
   "Comments": "Comments",
+  "Comments in the parameter list may be removed": "Comments in the parameter list may be removed",
   "Commit '{revision}' was not found.": "Commit '{revision}' was not found.",
   "Commit All": "Commit All",
   "Commit All when Nothing Is Staged": "Commit All when Nothing Is Staged",
