@@ -14,62 +14,55 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>ダウンロード</b></a>
+  <a href="#ダウンロード"><b>ダウンロード</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">公式サイト</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/en/introduction">ドキュメント</a>
   &nbsp;·&nbsp;
-  <a href="#パフォーマンス">パフォーマンス</a>
+  <a href="https://openidea.sh/plugins">プラグイン</a>
   &nbsp;·&nbsp;
-  <a href="#プラグイン">プラグイン</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#コミュニティ">コミュニティ</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA は Rust をコアに採用したフルスタック IDE です。フロントエンド、バックエンド、モバイルアプリ、SQL を 1 つのウィンドウで書けます。作業をコーディングエージェントのチームに任せ、プロジェクトをリモートマシンに置き、スマートフォンから進み具合を確認できます。macOS、Windows、Linux に対応しています。
+## ダウンロード
 
-## インストール
+| プラットフォーム | ダウンロード                                                                                       |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                                   |
+| **Windows**      | [EXE · MSI · ポータブル版][desktop]                                                                |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                                    |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) （プレビュー版）                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) （プレビュー版） |
+
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
+
+デスクトップ版はすべての OS で x64 と ARM64 に対応しています。
 
 ```sh
 # macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-Windows、Linux、macOS のインストーラーは[最新リリース](https://github.com/l0ng-ai/openidea/releases/latest)からダウンロードできます。すべて x64 と arm64 に対応しています。IntelliJ IDEA、VS Code、Eclipse、Vim のキーマップを内蔵し、[設定のインポート](https://openidea.sh/en/guide/migrate)も可能です。
+[すべてのリリース](https://github.com/l0ng-ai/openidea/releases) · [インストールガイド](https://openidea.sh/en/guide/install) · [設定のインポート](https://openidea.sh/en/guide/migrate)
 
-## フルスタック開発
+## 主な機能
 
-Search Everywhere に `POST /api/users` と入力すると、それを処理するメソッドが開きます。Spring、FastAPI、Django、Laravel、ASP.NET Core、Express、NestJS、Go に対応しています。ルートからリクエストを生成し、ブレークポイントで止め、書き込まれた行を確認できます。
+OpenIDEA は、コアを Rust で実装した軽量なオープンソースの IDE です。IntelliJ IDEA でおなじみのショートカットやツールウィンドウ、Search Everywhere をそのまま使えます。VS Code、Eclipse、Vim のキーマップも用意しています。
 
-データベースクライアントはスキーマをもとに SQL を補完し、結果をその場で編集できます。1 つの `SELECT` で PostgreSQL、ClickHouse、SQLite のテーブルを結合できます。
-
-<table>
-  <tr>
-    <th align="left">フロントエンド</th>
-    <td>TypeScript、React、Vue、Angular、Svelte、Next.js、Astro</td>
-  </tr>
-  <tr>
-    <th align="left">バックエンド</th>
-    <td>Java、Kotlin、Go、Python、C#、PHP、Ruby、Rust、C++</td>
-  </tr>
-  <tr>
-    <th align="left">モバイルアプリ</th>
-    <td>Android（Compose プレビュー）、Flutter（ホットリロード）、Swift</td>
-  </tr>
-  <tr>
-    <th align="left">データベース</th>
-    <td>PostgreSQL、MySQL、SQL Server、Oracle、SQLite、ClickHouse、MongoDB</td>
-  </tr>
-</table>
-
-リファクタリング、テスト、カバレッジ、プロファイリング、Git、GitHub プルリクエスト、Docker を内蔵しています。60 以上の言語に対応しています。[言語ごとの対応状況](https://openidea.sh/en/languages/index)をご覧ください。
+- **60 以上の言語** — Java、Kotlin、Go、Rust、Python、TypeScript、C#、PHP、Swift [など](https://openidea.sh/en/languages/index)。
+- **コーディング支援** — コード補完、定義への移動、インスペクション、クイックフィックス、リファクタリング。
+- **実行とデバッグ** — ブレークポイント、テストの実行、コードカバレッジの計測、プロファイリング。
+- **組み込みツール** — Git、GitHub のプルリクエスト、Docker、ターミナル、HTTP クライアント、データベースクライアント。
+- **リモート開発** — SSH や P2P で接続したり、WSL や開発コンテナ内のプロジェクトを開いたりできます。
+- **モバイル** — スマートフォンからプロジェクト、ターミナル、エージェントにアクセスできます。
+- **プラグイン** — [マーケットプレイス](https://openidea.sh/plugins)から IDE の機能を拡張できます。プラグインは WebAssembly サンドボックス内で動作します。
 
 ## コーディングエージェント
-
-すでに契約しているエージェントをそのまま使えます。Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor など 20 種近くに標準で対応し、[ACP](https://agentclientprotocol.com) 対応のエージェントも追加できます。実行にはご自身のアカウントを使います。
 
 <p align="center">
   <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
@@ -89,48 +82,52 @@ Search Everywhere に `POST /api/users` と入力すると、それを処理す�
   <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
 </p>
 
-### 大きなタスクを Swarm に任せる
+Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor、OpenCode をお使いのアカウントで利用できます。[ACP](https://agentclientprotocol.com) に対応したエージェントも追加できます。
 
-目標をコーディネーターに伝えると、作業を分割し、最大 8 つのエージェントに同時に割り当て、各ブランチをレビューしてから統合します。メンバーごとに異なるエージェントやモデルを選べ、SSH で別のマシンでも実行できます。[Swarm ガイド](https://openidea.sh/en/guide/agents#swarms)
+- **Swarm** — 目標を伝えると、コーディネーターがタスクを分割し、最大 8 つのエージェントに割り振ります。各ブランチはレビューを経てマージされます。
+- **比較** — 同じプロンプトを複数のモデルに送り、それぞれ独立した Git worktree で作業させます。結果を比較して、採用する実装を選べます。
+- **レビュー** — タスクごと、または会話のターンごとに差分を確認し、コメントを付けたり、個別の変更を元に戻したりできます。
+- **切り替え** — Claude Code で始めた会話をそのまま Codex に引き継げます。
+- **スケジュール** — ローカルやリモートマシンでタスクを定期的に実行できます。
 
-### 同じタスクでモデルを比べる
-
-1 つのプロンプトを最大 8 つのモデルに送り、それぞれ専用の Git worktree で実装させます。評価エージェントがテスト、ビルド、lint を含めて結果を比較します。気に入ったものを採用し、あとから取り消すこともできます。
-
-### 変更を決めるのはあなた
-
-- **タスク、ターン、変更箇所ごとにレビュー。** diff の行にコメントを付けてエージェントに戻せます。
-- **どのメッセージにも戻れます。** その後にエージェントが変更したファイルも復元されます。
-- **途中でエージェントを交代。** Claude Code で始めて Codex で続けても、会話は引き継がれます。ターミナルで始めたセッションもインポートできます。
-- **定型作業をスケジュール。** cron で毎朝プロンプトを実行できます。手元でもリモートホストでも動き、クラウドサービスは不要です。
-- **トークンの使い道を確認。** ターンごとの使用量、時間、ツール呼び出しを表示し、OpenTelemetry のトレースとしてエクスポートできます。
+[エージェントについて詳しく見る →](https://openidea.sh/en/guide/agents)
 
 ## リモート開発
 
-[SSH](https://openidea.sh/en/guide/remote/ssh)、WSL、[開発コンテナー](https://openidea.sh/en/guide/remote/containers)、または VPN 不要の [P2P 接続](https://openidea.sh/en/guide/remote/p2p)でプロジェクトを開けます。インデックス作成、言語サーバー、ビルド、エージェントはコードのあるマシンで動きます。ノート PC を閉じても処理は続き、別のコンピューターから同じターミナルとセッションに再接続できます。
+コードをリモートマシンに置き、そこで言語サーバー、ビルド、エージェントを実行できます。ノート PC を閉じても、リモートでの処理は続きます。
 
-## スマートフォン
+別の PC から再接続すると、同じターミナルやエージェントのセッションで作業を再開できます。OpenIDEA Mobile からサーバーに直接接続して、コマンドの承認、質問への回答、新しいタスクの開始もできます。
 
-コードをスキャンして [iOS / Android アプリ](https://openidea.sh/en/guide/remote/mobile)をコンピューターに接続します。同じプロジェクト、ターミナル、エージェントが表示され、未保存の変更も見られます。コマンドの承認、質問への回答、新しいタスクの開始ができます。コンピューターの電源が切れていても、リモートサーバーに直接接続できます。アプリはプレビュー版です。
+[SSH](https://openidea.sh/en/guide/remote/ssh) · [開発コンテナ](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [モバイル](https://openidea.sh/en/guide/remote/mobile)
 
-## パフォーマンス
+## ベンチマーク
 
-約 770 ファイルの Python プロジェクト [freqtrade](https://github.com/freqtrade/freqtrade) を開いた場合：
+約 770 ファイルの Python プロジェクト [freqtrade](https://github.com/freqtrade/freqtrade) を開いたときの測定結果です。
 
-| ウィンドウ表示 | 作業可能  | メモリ（全プロセス） |   終了    |
-| :------------: | :-------: | :------------------: | :-------: |
-|   **0.9 s**    | **1.1 s** |      **169 MB**      | **0.3 s** |
+| ウィンドウ表示 | CPU 使用率の安定 | メモリ使用量（USS） |   終了    |
+| :------------: | :--------------: | :-----------------: | :-------: |
+|   **0.9 s**    |    **1.1 s**     |     **169 MB**      | **0.3 s** |
 
-キャッシュ済み、5 回の中央値。Windows 11、32 コア AMD、RAM 62 GB。[ベンチマークを試す](perf/compare)。
+Windows 11、32 コアの AMD プロセッサ、メモリ 62 GB の環境で、キャッシュがある状態で 5 回測定した中央値です。メモリ使用量にはすべての子プロセスを含みます。
 
-## プラグイン
+[ベンチマークを実行する →](perf/compare)
 
-言語サポート、フレームワーク、ツールウィンドウ、データベース、テーマを[マーケットプレイス](https://openidea.sh/plugins)からインストールできます。プラグインは WebAssembly サンドボックスで動き、許可した機能だけを使えます。開発は [Rust SDK クイックスタート](https://openidea.sh/en/plugins/quickstart)から始められます。プラグイン API はプレビュー版です。
+## ドキュメント
 
-## コミュニティ
+使い方、言語ごとの対応状況、設定方法は [openidea.sh](https://openidea.sh/en/introduction) をご覧ください。
 
-質問やフィードバックは [Discord](https://discord.gg/AsZqMgxZm) へ。開発の最新情報は [X](https://x.com/l0ng_ai) で発信しています。
+プラグイン開発は [Rust SDK クイックスタート](https://openidea.sh/en/plugins/quickstart)から始められます。プラグイン API はプレビュー版です。
+
+## 開発への参加
+
+プルリクエストを作成する前に、[コントリビューションガイド](CONTRIBUTING.md)をお読みください。
+
+[開発環境の構築](https://openidea.sh/en/contribute/setup) · [バグを報告](https://github.com/l0ng-ai/openidea/issues) · [セキュリティポリシー](SECURITY.md)
 
 ## ライセンス
 
-OpenIDEA は [Apache License 2.0](LICENSE) で公開されています。同梱のサードパーティリソースは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) をご覧ください。
+[Apache 2.0](LICENSE) · [サードパーティライセンス](THIRD_PARTY_LICENSES.md)
+
+---
+
+**コミュニティに参加** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)

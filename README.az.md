@@ -14,62 +14,55 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Yüklə</b></a>
+  <a href="#yüklə"><b>Yüklə</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">Vebsayt</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/en/introduction">Sənədlər</a>
   &nbsp;·&nbsp;
-  <a href="#performans">Performans</a>
+  <a href="https://openidea.sh/plugins">Plaginlər</a>
   &nbsp;·&nbsp;
-  <a href="#plaginlər">Plaginlər</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#i%CC%87cma">İcma</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA Rust nüvəli full-stack IDE-dir. Frontend, backend, mobil tətbiq və SQL bir pəncərədə yazılır. İşi kod agentləri komandasına tapşırın, layihəni uzaq maşında saxlayın və telefonunuzdan izləyin. macOS, Windows və Linux-da işləyir.
+## Yüklə
 
-## Quraşdırma
+| Platforma        | Yüklə                                                                                               |
+| ---------------- | --------------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                                    |
+| **Windows**      | [EXE · MSI · Portativ versiya][desktop]                                                             |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                                     |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) (sınaq versiyası)                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) (sınaq versiyası) |
+
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
+
+Bütün masaüstü platformalar üçün x64 və ARM64 versiyaları mövcuddur.
 
 ```sh
 # macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-Windows, Linux və macOS quraşdırma paketlərini [son buraxılışdan](https://github.com/l0ng-ai/openidea/releases/latest) yükləyin; hər platforma üçün x64 və arm64 yığmaları var. IntelliJ IDEA, VS Code, Eclipse və Vim düymə sxemləri daxildir, [parametrlərinizi də idxal edə bilərsiniz](https://openidea.sh/en/guide/migrate).
+[Bütün buraxılışlar](https://github.com/l0ng-ai/openidea/releases) · [Quraşdırma təlimatı](https://openidea.sh/en/guide/install) · [Parametrləri idxal et](https://openidea.sh/en/guide/migrate)
 
-## Full-stack inkişaf
+## İmkanlar
 
-Search Everywhere-ə `POST /api/users` yazın və sorğunu emal edən metod açılsın. Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS və Go dəstəklənir. Marşrutdan sorğu yaradın, dayanma nöqtəsində durun, sonra yazılan sətrə baxın.
+OpenIDEA nüvəsi Rust dilində yazılmış yüngül, açıq mənbəli proqramlaşdırma mühitidir. IntelliJ IDEA ilə işləmisinizsə, klaviatura qısayolları, alət pəncərələri və Search Everywhere funksiyası sizə tanış gələcək. VS Code, Eclipse və Vim üçün də düymə sxemləri var.
 
-Verilənlər bazası klienti SQL-i sxeminizə görə tamamlayır və nəticələri yerində redaktə etməyə imkan verir. Bir `SELECT` PostgreSQL, ClickHouse və SQLite cədvəllərini birləşdirə bilər.
+- **60-dan çox dil** — Java, Kotlin, Go, Rust, Python, TypeScript, C#, PHP, Swift və [digər dillər](https://openidea.sh/en/languages/index).
+- **Kod yazmağa kömək** — Kodun tamamlanması, kod daxilində naviqasiya, yoxlamalar, sürətli düzəlişlər və refaktorinq.
+- **İşə salma və sazlama** — Dayanma nöqtələri, testlərin icrası, kodun testlərlə əhatəsinin ölçülməsi və profilləmə.
+- **Daxili alətlər** — Git, GitHub birləşdirmə sorğuları, Docker, terminal, HTTP müştərisi və verilənlər bazası müştərisi.
+- **Uzaqdan proqramlaşdırma** — Layihələri SSH və ya P2P bağlantısı ilə, WSL-də və ya proqramlaşdırma konteynerlərində açın.
+- **Mobil tətbiq** — Layihələrə, terminallara və agentlərə telefonunuzdan daxil olun.
+- **Plaginlər** — [Mağazadan](https://openidea.sh/plugins) quraşdırdığınız plaginlər təcrid olunmuş WebAssembly mühitində işləyir.
 
-<table>
-  <tr>
-    <th align="left">Frontend</th>
-    <td>TypeScript, React, Vue, Angular, Svelte, Next.js, Astro</td>
-  </tr>
-  <tr>
-    <th align="left">Backend</th>
-    <td>Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust, C++</td>
-  </tr>
-  <tr>
-    <th align="left">Mobil tətbiqlər</th>
-    <td>Compose önizləməsi ilə Android, hot reload ilə Flutter, Swift</td>
-  </tr>
-  <tr>
-    <th align="left">Verilənlər bazaları</th>
-    <td>PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB</td>
-  </tr>
-</table>
-
-Refaktorinq, testlər, əhatə, profilləmə, Git, GitHub pull request-ləri və Docker daxildir. 60-dan çox dil dəstəklənir; [hər dilin imkanlarına baxın](https://openidea.sh/en/languages/index).
-
-## Kod agentləri
-
-Artıq abunə olduğunuz agentlərdən istifadə edin. Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor və başqaları daxil olmaqla 20-yə yaxın agent dərhal işləyir; [ACP](https://agentclientprotocol.com) dəstəkləyən istənilən agent əlavə oluna bilər. OpenIDEA onları öz hesablarınızla işə salır.
+## Proqramlaşdırma agentləri
 
 <p align="center">
   <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
@@ -89,48 +82,52 @@ Artıq abunə olduğunuz agentlərdən istifadə edin. Claude Code, Codex, Gemin
   <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
 </p>
 
-### Böyük tapşırığı Swarm-a verin
+Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor və OpenCode ilə işləmək üçün mövcud hesablarınızdan istifadə edin. [ACP](https://agentclientprotocol.com) protokolunu dəstəkləyən istənilən agenti də əlavə edə bilərsiniz.
 
-Məqsədi koordinatora izah edin. O, işi bölür, eyni anda ən çox səkkiz agentə tapşırıq verir və budaqlarını yoxlamadan sonra birləşdirir. Üzvlər müxtəlif agentlər və modellər ola bilər, SSH ilə başqa maşınlarda da işləyə bilər. [Swarm bələdçisi](https://openidea.sh/en/guide/agents#swarms)
+- **Swarm** — Məqsədinizi koordinatora bildirin. O, işi səkkizədək agent arasında bölüşdürür və budaqlar birləşdirilməzdən əvvəl kodun nəzərdən keçirilməsini təşkil edir.
+- **Müqayisə** — Eyni sorğunu bir neçə modelə göndərin. Hər model ayrıca Git iş ağacında işləyir. Nəticələri müqayisə edib istədiyiniz həlli seçin.
+- **Baxış** — Dəyişiklikləri tapşırıq üzrə və ya söhbətin hər addımı üçün ayrıca nəzərdən keçirin, sətirlərə şərh yazın və ayrı-ayrı dəyişiklikləri geri qaytarın.
+- **Agentin dəyişdirilməsi** — Claude Code ilə başladığınız söhbəti Codex ilə davam etdirin.
+- **Planlaşdırma** — Tapşırıqları öz kompüterinizdə və ya uzaq kompüterdə müntəzəm olaraq işə salın.
 
-### Modelləri eyni tapşırıqda müqayisə edin
+[Agentlər haqqında ətraflı →](https://openidea.sh/en/guide/agents)
 
-Bir sorğunu ən çox səkkiz modelə göndərin; hər biri öz Git worktree-sində işləyir. Hakim agent testlər, yığma və lint daxil olmaqla nəticələri müqayisə edir. Bəyəndiyinizi qəbul edin, fikrinizi dəyişsəniz geri qaytarın.
+## Uzaqdan proqramlaşdırma
 
-### Qərar sizindir
+Kodu uzaq kompüterdə saxlayın. Dil serverlərini və agentləri orada işə salın, layihəni də orada yığın. Noutbukun qapağını bağlasanız belə, iş davam edir.
 
-- **Tapşırıq, növbə və ya ayrıca dəyişiklik üzrə yoxlayın.** Diff sətirlərinə şərh yazıb agentə geri göndərin.
-- **İstənilən mesaja qayıdın.** Agentin ondan sonra dəyişdiyi fayllar da bərpa olunur.
-- **Yarı yolda agenti dəyişin.** Claude Code ilə başlayın, Codex ilə davam edin, söhbət qalsın. Terminalda başlanan sessiyaları idxal etmək olar.
-- **Gündəlik işləri planlaşdırın.** Sorğunu cron ilə hər səhər öz kompüterinizdə və ya uzaq hostda, bulud xidməti olmadan işə salın.
-- **Tokenlərin hara getdiyini görün.** Hər növbənin istifadəsinə, vaxtına və alət çağırışlarına baxın və ya OpenTelemetry izləri kimi ixrac edin.
+Başqa kompüterdən yenidən qoşulub eyni terminallara və agent sessiyalarına qayıda bilərsiniz. OpenIDEA Mobile ilə birbaşa serverə qoşularaq əmrləri təsdiqləyə, sualları cavablandıra və yeni tapşırıqlar verə bilərsiniz.
 
-## Uzaqdan inkişaf
+[SSH](https://openidea.sh/en/guide/remote/ssh) · [Proqramlaşdırma konteynerləri](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [Mobil tətbiq](https://openidea.sh/en/guide/remote/mobile)
 
-Layihəni [SSH](https://openidea.sh/en/guide/remote/ssh) ilə, WSL-də, [dev konteynerdə](https://openidea.sh/en/guide/remote/containers) və ya VPN tələb etməyən [P2P bağlantı](https://openidea.sh/en/guide/remote/p2p) ilə açın. İndeksləmə, dil serverləri, yığmalar və agentlər kodun yanında işləyir. Noutbuku bağlayın, onlar davam edəcək; başqa kompüterdən eyni terminallara və sessiyalara qoşulun.
+## Performans testi
 
-## Telefonunuzda
+Təxminən 770 fayldan ibarət [freqtrade](https://github.com/freqtrade/freqtrade) adlı Python layihəsinin açılış və bağlanış göstəriciləri.
 
-[iOS və ya Android tətbiqini](https://openidea.sh/en/guide/remote/mobile) kompüterinizə qoşmaq üçün kodu skan edin. Saxlanmamış dəyişikliklər daxil olmaqla eyni layihəni, terminalları və agentləri görürsünüz. Əmri təsdiqləyin, suala cavab verin və ya yeni tapşırıq başladın. Kompüter söndürüləndə telefon birbaşa uzaq serverə də qoşula bilər. Tətbiqlər ilkin baxış mərhələsindədir.
+| Pəncərənin açılması | Prosessor yükünün sabitləşməsi | Yaddaş (USS) |   Çıxış   |
+| :-----------------: | :----------------------------: | :----------: | :-------: |
+|      **0.9 s**      |           **1.1 s**            |  **169 MB**  | **0.3 s** |
 
-## Performans
+Testlər Windows 11, 32 nüvəli AMD prosessoru və 62 GB operativ yaddaşı olan kompüterdə aparılıb. Göstəricilər keş doldurulduqdan sonra aparılan beş ölçmənin medianıdır. Yaddaş sərfiyyatına bütün alt proseslər daxildir.
 
-Təxminən 770 fayllı Python layihəsi [freqtrade](https://github.com/freqtrade/freqtrade) açılanda:
+[Testi özünüz keçirin →](perf/compare)
 
-| Pəncərə görünür | İşə hazırdır | Yaddaş, bütün proseslər |   Çıxış   |
-| :-------------: | :----------: | :---------------------: | :-------: |
-|    **0.9 s**    |  **1.1 s**   |       **169 MB**        | **0.3 s** |
+## Sənədlər
 
-Hazır keşlə 5 işə salmanın medianı; Windows 11, 32 nüvəli AMD, 62 GB RAM. [Testi özünüz işə salın](perf/compare).
+Təlimatlar, dəstəklənən dillər və sazlama seçimləri üçün [openidea.sh](https://openidea.sh/en/introduction) saytına baxın.
 
-## Plaginlər
+Plagin hazırlamaq istəyirsiniz? [Rust SDK üzrə başlanğıc təlimatından](https://openidea.sh/en/plugins/quickstart) başlayın. Plagin API-si hələ sınaq mərhələsindədir.
 
-Dil dəstəyi, freymvorklar, alət pəncərələri, verilənlər bazaları və temaları [mağazadan](https://openidea.sh/plugins) quraşdırın. Plaginlər WebAssembly sandbox-da işləyir və yalnız icazə verdiklərinizdən istifadə edə bilir. Özünüz yazmaq üçün [Rust SDK başlanğıcından](https://openidea.sh/en/plugins/quickstart) başlayın. Plagin API-si ilkin baxış mərhələsindədir.
+## Layihəyə töhfə
 
-## İcma
+Birləşdirmə sorğusu göndərməzdən əvvəl [töhfə vermək üçün təlimatı](CONTRIBUTING.md) oxuyun.
 
-Sual və rəylərinizi [Discord](https://discord.gg/AsZqMgxZm)-da paylaşın, inkişafı [X](https://x.com/l0ng_ai)-də izləyin.
+[Proqramlaşdırma mühitinin qurulması](https://openidea.sh/en/contribute/setup) · [Xəta bildir](https://github.com/l0ng-ai/openidea/issues) · [Təhlükəsizlik siyasəti](SECURITY.md)
 
 ## Lisenziya
 
-OpenIDEA [Apache License 2.0](LICENSE) ilə yayılır. Üçüncü tərəf resursları [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) faylındadır.
+[Apache 2.0](LICENSE) · [Üçüncü tərəflərin lisenziyaları](THIRD_PARTY_LICENSES.md)
+
+---
+
+**İcmamıza qoşulun** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)

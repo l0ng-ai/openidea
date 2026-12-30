@@ -14,64 +14,61 @@
 </p>
 
 <p align="center" dir="rtl">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>التنزيل</b></a>
+  <a href="#التنزيل"><b>التنزيل</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">الموقع</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/en/introduction">التوثيق</a>
   &nbsp;·&nbsp;
-  <a href="#الأداء">الأداء</a>
+  <a href="https://openidea.sh/plugins">الإضافات</a>
   &nbsp;·&nbsp;
-  <a href="#الإضافات">الإضافات</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#المجتمع">المجتمع</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
 <div dir="rtl">
 
-OpenIDEA بيئة تطوير شاملة بنواة مكتوبة بلغة Rust. اكتب الواجهة الأمامية والخلفية وتطبيق الهاتف وSQL في نافذة واحدة. سلّم العمل إلى فريق من وكلاء البرمجة، واحتفظ بالمشروع على جهاز بعيد، وتابعه من هاتفك. تعمل على macOS وWindows وLinux.
+## التنزيل
 
-## التثبيت
+| المنصة           | التنزيل                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                                 |
+| **Windows**      | [EXE · MSI · نسخة محمولة][desktop]                                                               |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                                  |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) (نسخة تجريبية)                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) (نسخة تجريبية) |
+
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
+
+تتوفر إصدارات سطح المكتب لجميع الأنظمة بمعماريتَي x64 وARM64.
+
+<div dir="ltr">
 
 ```sh
 # macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-نزّل حزم Windows وLinux وmacOS من [أحدث إصدار](https://github.com/l0ng-ai/openidea/releases/latest)، وتتوفر كلها لمعماريتي x64 وarm64. خرائط مفاتيح IntelliJ IDEA وVS Code وEclipse وVim مدمجة، ويمكنك [استيراد إعداداتك](https://openidea.sh/en/guide/migrate).
+</div>
 
-## التطوير الشامل
+[جميع الإصدارات](https://github.com/l0ng-ai/openidea/releases) · [دليل التثبيت](https://openidea.sh/en/guide/install) · [استيراد الإعدادات](https://openidea.sh/en/guide/migrate)
 
-اكتب `POST /api/users` في Search Everywhere لفتح الدالة التي تعالج الطلب، في Spring وFastAPI وDjango وLaravel وASP.NET Core وExpress وNestJS وGo. أنشئ طلبًا من المسار، وتوقّف عند نقطة توقف، ثم اطّلع على الصف الذي كُتب.
+## الميزات
 
-يكمل عميل قواعد البيانات استعلامات SQL وفق مخططك، ويتيح تعديل النتائج في مكانها. ويمكن لجملة `SELECT` واحدة أن تربط جداول من PostgreSQL وClickHouse وSQLite.
+OpenIDEA بيئة تطوير متكاملة خفيفة ومفتوحة المصدر، نواتها مكتوبة بلغة Rust. إذا سبق لك استخدام IntelliJ IDEA فستألف اختصارات لوحة المفاتيح ونوافذ الأدوات وميزة Search Everywhere. تتوفر أيضًا اختصارات VS Code وEclipse وVim.
 
-<table>
-  <tr>
-    <th align="right">الواجهة الأمامية</th>
-    <td>TypeScript, React, Vue, Angular, Svelte, Next.js, Astro</td>
-  </tr>
-  <tr>
-    <th align="right">الواجهة الخلفية</th>
-    <td>Java, Kotlin, Go, C++, Python, C#, PHP, Ruby, Rust</td>
-  </tr>
-  <tr>
-    <th align="right">تطبيقات الهاتف</th>
-    <td>Android (Compose), Flutter (hot reload), Swift</td>
-  </tr>
-  <tr>
-    <th align="right">قواعد البيانات</th>
-    <td>PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB</td>
-  </tr>
-</table>
-
-إعادة الهيكلة والاختبارات والتغطية وتحليل الأداء وGit وطلبات السحب على GitHub وDocker كلها مدمجة. وتدعم أكثر من 60 لغة؛ [اطّلع على ما تقدمه كل لغة](https://openidea.sh/en/languages/index).
+- **أكثر من 60 لغة** — منها Java وKotlin وGo وRust وPython وTypeScript وC# وPHP وSwift [وغيرها](https://openidea.sh/en/languages/index).
+- **المساعدة في كتابة الشيفرة** — الإكمال التلقائي والتنقل بين التعريفات وفحص الشيفرة والإصلاحات السريعة وإعادة الهيكلة.
+- **التشغيل وتصحيح الأخطاء** — نقاط التوقف وتشغيل الاختبارات وقياس تغطية الشيفرة وتحليل الأداء.
+- **أدوات مدمجة** — Git وطلبات السحب على GitHub وDocker وطرفية وعميل HTTP وعميل لقواعد البيانات.
+- **التطوير عن بُعد** — افتح المشاريع عبر SSH أو اتصال مباشر بين جهازين، أو داخل WSL أو حاويات التطوير.
+- **تطبيق الهاتف** — تابع مشاريعك وجلسات الطرفية والوكلاء من هاتفك.
+- **الإضافات** — ثبّت الإضافات من [المتجر](https://openidea.sh/plugins). تعمل كل إضافة في بيئة WebAssembly معزولة.
 
 ## وكلاء البرمجة
-
-استخدم الوكلاء الذين تشترك فيهم أصلًا. يعمل نحو 20 وكيلًا مباشرة، منهم Claude Code وCodex وGemini CLI وGitHub Copilot وCursor، ويمكن إضافة أي وكيل يدعم [ACP](https://agentclientprotocol.com). تشغّلهم OpenIDEA بحساباتك أنت.
 
 <p align="center">
   <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
@@ -91,50 +88,54 @@ brew install --cask l0ng-ai/tap/openidea
   <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
 </p>
 
-### سلّم مهمة كبيرة إلى Swarm
+استخدم حساباتك الحالية مع Claude Code وCodex وGemini CLI وGitHub Copilot وCursor وOpenCode. يمكنك أيضًا إضافة أي وكيل يدعم بروتوكول [ACP](https://agentclientprotocol.com).
 
-اشرح الهدف للمنسّق، فيقسّم العمل ويكلّف ما يصل إلى ثمانية وكلاء في الوقت نفسه، ثم تُراجع فروعهم قبل دمجها. يمكن أن يستخدم الأعضاء وكلاء ونماذج مختلفة، وأن يعملوا على أجهزة أخرى عبر SSH. [دليل Swarm](https://openidea.sh/en/guide/agents#swarms)
+- **Swarm** — حدّد الهدف للمنسّق ليوزّع العمل على ما يصل إلى ثمانية وكلاء ويرتّب لمراجعة التغييرات قبل دمج الفروع.
+- **المقارنة** — أرسل الطلب نفسه إلى عدة نماذج يعمل كل منها في شجرة عمل مستقلة في Git. قارن النتائج واختر الحل الذي يناسبك.
+- **المراجعة** — استعرض التغييرات لكل مهمة أو جولة محادثة، وعلّق على الفروق بين الملفات وتراجع عن أي تعديل على حدة.
+- **تبديل الوكيل** — ابدأ المحادثة مع Claude Code ثم واصلها مع Codex دون أن تفقد سجلّها.
+- **الجدولة** — شغّل المهام المتكررة على جهازك أو على جهاز بعيد.
 
-### قارن النماذج في المهمة نفسها
-
-أرسل طلبًا واحدًا إلى ما يصل إلى ثمانية نماذج، يعمل كل منها في Git worktree مستقل. يقارن وكيل محكّم النتائج، بما فيها الاختبارات والبناء وفحص الشيفرة. اقبل ما يعجبك، وتراجع عنه إن غيّرت رأيك.
-
-### القرار لك
-
-- **راجع حسب المهمة أو الجولة أو التغيير الواحد.** علّق على أسطر الفروق وأعدها إلى الوكيل.
-- **عُد إلى أي رسالة.** وتُستعاد أيضًا الملفات التي غيّرها الوكيل بعدها.
-- **بدّل الوكيل في منتصف العمل.** ابدأ مع Claude Code وأكمل مع Codex مع الاحتفاظ بالمحادثة. ويمكن استيراد الجلسات التي بدأت في الطرفية.
-- **جدول الأعمال المتكررة.** شغّل طلبًا كل صباح باستخدام cron على حاسوبك أو على مضيف بعيد، دون خدمة سحابية.
-- **اعرف أين تُنفق الرموز.** اطّلع على الاستهلاك والزمن واستدعاءات الأدوات في كل جولة، أو صدّرها كتتبعات OpenTelemetry.
+[المزيد عن وكلاء البرمجة ←](https://openidea.sh/en/guide/agents)
 
 ## التطوير عن بُعد
 
-افتح المشروع عبر [SSH](https://openidea.sh/en/guide/remote/ssh) أو في WSL أو في [حاوية تطوير](https://openidea.sh/en/guide/remote/containers) أو عبر [اتصال مباشر بين الأجهزة](https://openidea.sh/en/guide/remote/p2p) لا يحتاج إلى VPN. تعمل الفهرسة وخوادم اللغات والبناء والوكلاء بجوار الشيفرة. أغلق حاسوبك المحمول وسيستمر العمل، ثم اتصل من حاسوب آخر بالطرفيات والجلسات نفسها.
+احتفظ بالشيفرة على جهاز بعيد وشغّل عليه خوادم اللغات وعمليات البناء والوكلاء. يستمر العمل على الجهاز البعيد حتى بعد إغلاق غطاء حاسوبك المحمول.
 
-## على هاتفك
+اتصل من حاسوب آخر للعودة إلى جلسات الطرفية والوكلاء نفسها. يتيح لك OpenIDEA Mobile الاتصال بالخادم مباشرةً للموافقة على الأوامر والإجابة عن الأسئلة وبدء مهام جديدة.
 
-امسح الرمز لربط [تطبيق iOS أو Android](https://openidea.sh/en/guide/remote/mobile) بحاسوبك. سترى المشروع نفسه والطرفيات والوكلاء، بما في ذلك التعديلات غير المحفوظة. وافق على أمر، أو أجب عن سؤال، أو ابدأ مهمة جديدة. ويمكن للهاتف الاتصال مباشرة بخادم بعيد وحاسوبك مغلق. التطبيقات في مرحلة المعاينة.
+[SSH](https://openidea.sh/en/guide/remote/ssh) · [حاويات التطوير](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [تطبيق الهاتف](https://openidea.sh/en/guide/remote/mobile)
 
-## الأداء
+## اختبار الأداء
 
-عند فتح [freqtrade](https://github.com/freqtrade/freqtrade)، وهو مشروع Python من نحو 770 ملفًا:
+قِسنا الأداء عند فتح [freqtrade](https://github.com/freqtrade/freqtrade)، وهو مشروع بلغة Python يضم نحو 770 ملفًا.
 
-| ظهور النافذة | الجاهزية للعمل | الذاكرة لكل العمليات |   الإغلاق   |
-| :----------: | :------------: | :------------------: | :-------: |
-|  **0.9 s**   |   **1.1 s**    |      **169 MB**      | **0.3 s** |
+| ظهور النافذة | استقرار استخدام المعالج | الذاكرة (USS) |  الخروج   |
+| :----------: | :---------------------: | :-----------: | :-------: |
+|  **0.9 s**   |        **1.1 s**        |  **169 MB**   | **0.3 s** |
 
-وسيط 5 مرات تشغيل بذاكرة تخزين مؤقت جاهزة، على Windows 11 بمعالج AMD من 32 نواة وذاكرة 62 GB. [شغّل الاختبار بنفسك](perf/compare).
+تمثّل الأرقام وسيط خمس عمليات تشغيل بعد تهيئة ذاكرة التخزين المؤقت على جهاز يعمل بنظام Windows 11 بمعالج AMD ذي 32 نواة وذاكرة بسعة 62 غيغابايت. يشمل استهلاك الذاكرة جميع العمليات الفرعية.
 
-## الإضافات
+[شغّل الاختبار بنفسك ←](perf/compare)
 
-ثبّت دعم اللغات وأطر العمل ونوافذ الأدوات وقواعد البيانات والسمات من [المتجر](https://openidea.sh/plugins). تعمل الإضافات في بيئة WebAssembly معزولة، ولا تستخدم إلا ما تسمح به. لكتابة إضافة، ابدأ من [دليل Rust SDK](https://openidea.sh/en/plugins/quickstart). واجهة API للإضافات في مرحلة المعاينة.
+## التوثيق
 
-## المجتمع
+تجد على [openidea.sh](https://openidea.sh/en/introduction) أدلة الاستخدام وتفاصيل دعم اللغات وخيارات الإعداد.
 
-اطرح أسئلتك وشارك ملاحظاتك على [Discord](https://discord.gg/AsZqMgxZm)، وتابع التطوير على [X](https://x.com/l0ng_ai).
+هل تريد تطوير إضافة؟ ابدأ من [دليل البدء السريع لحزمة Rust SDK](https://openidea.sh/en/plugins/quickstart). لا تزال واجهة برمجة الإضافات في المرحلة التجريبية.
+
+## المساهمة
+
+يرجى قراءة [دليل المساهمة](CONTRIBUTING.md) قبل فتح طلب سحب.
+
+[إعداد بيئة التطوير](https://openidea.sh/en/contribute/setup) · [الإبلاغ عن خطأ](https://github.com/l0ng-ai/openidea/issues) · [سياسة الأمان](SECURITY.md)
 
 ## الترخيص
 
-تُنشر OpenIDEA برخصة [Apache License 2.0](LICENSE). وترد موارد الأطراف الأخرى في [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+[Apache 2.0](LICENSE) · [تراخيص الجهات الخارجية](THIRD_PARTY_LICENSES.md)
+
+---
+
+**انضم إلى مجتمعنا** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
 </div>

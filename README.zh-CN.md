@@ -14,64 +14,55 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>下载</b></a>
+  <a href="#下载"><b>下载</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/zh">官网</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/zh/introduction">文档</a>
   &nbsp;·&nbsp;
-  <a href="#性能">性能</a>
+  <a href="https://openidea.sh/plugins">插件市场</a>
   &nbsp;·&nbsp;
-  <a href="#插件市场">插件市场</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#社区">社区</a>
-  &nbsp;·&nbsp;
-  <a href="#赞助">赞助</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA 是一款以 Rust 为核心的全栈 IDE。前端、后端、移动应用和 SQL，都在同一个窗口里写。你可以把任务交给一组编程 Agent，把项目放在远程机器上，再用手机查看进展。支持 macOS、Windows 和 Linux。
+## 下载
 
-## 安装
+| 平台             | 下载                                                                                         |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                             |
+| **Windows**      | [EXE · MSI · 便携版][desktop]                                                                |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                              |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) （预览版）                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) （预览版） |
+
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
+
+桌面端各平台均提供 x64 和 ARM64 版本。
 
 ```sh
 # macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-Windows、Linux 安装包和 macOS 磁盘映像可在[最新版本](https://github.com/l0ng-ai/openidea/releases/latest)中下载，国内可用 [CNB 镜像](https://cnb.cool/l0ng-ai/openidea/-/releases)，各平台均有 x64 和 arm64 版本。内置 IntelliJ IDEA、VS Code、Eclipse 和 Vim 快捷键，也可以[导入原来的设置](https://openidea.sh/zh/guide/migrate)。
+[所有版本](https://github.com/l0ng-ai/openidea/releases) · [CNB 国内镜像](https://cnb.cool/l0ng-ai/openidea/-/releases) · [安装指南](https://openidea.sh/zh/guide/install) · [导入原有设置](https://openidea.sh/zh/guide/migrate)
 
-## 全栈开发
+## 主要功能
 
-在随处搜索中输入 `POST /api/users`，就能打开处理它的方法，支持 Spring、FastAPI、Django、Laravel、ASP.NET Core、Express、NestJS 和 Go。从路由生成一个请求，停在断点上，再去看它写入的那行数据。
+OpenIDEA 是一款轻量、开源的 IDE，核心用 Rust 编写。如果你用过 IntelliJ IDEA，应该会对这里的快捷键、工具窗口和「随处搜索」感到熟悉。你也可以切换到 VS Code、Eclipse 或 Vim 快捷键方案。
 
-数据库客户端会根据表结构补全 SQL，查询结果可以直接修改。一条 `SELECT` 就能联结 PostgreSQL、ClickHouse 和 SQLite 里的表。
-
-<table>
-  <tr>
-    <th align="left">前端</th>
-    <td>TypeScript、React、Vue、Angular、Svelte、Next.js、Astro</td>
-  </tr>
-  <tr>
-    <th align="left">后端</th>
-    <td>Java、Kotlin、Go、Python、C#、PHP、Ruby、Rust、C++</td>
-  </tr>
-  <tr>
-    <th align="left">移动应用</th>
-    <td>Android（含 Compose 预览）、Flutter（含热重载）、Swift</td>
-  </tr>
-  <tr>
-    <th align="left">数据库</th>
-    <td>PostgreSQL、MySQL、SQL Server、Oracle、SQLite、ClickHouse、MongoDB</td>
-  </tr>
-</table>
-
-重构、测试、覆盖率、性能分析、Git、GitHub 拉取请求和 Docker 均已内置。支持 60 多种语言，[查看每种语言的支持情况](https://openidea.sh/zh/languages/index)。
+- **[60 多种语言](https://openidea.sh/zh/languages/index)** — 支持 Java、Kotlin、Go、Rust、Python、TypeScript、C#、PHP、Swift 等。
+- **智能编码辅助** — 代码补全、导航、检查、快速修复和重构。
+- **运行与调试** — 设置断点、运行测试、查看代码覆盖率和分析性能。
+- **内置工具** — Git、GitHub 拉取请求、Docker、终端、HTTP 客户端和数据库客户端。
+- **远程开发** — 通过 SSH 或点对点连接打开项目，也可以在 WSL 或开发容器中工作。
+- **移动端** — 在手机上访问项目、终端和 Agent 会话。
+- **插件** — 从[插件市场](https://openidea.sh/plugins)安装扩展，插件在 WebAssembly 沙箱中运行。
 
 ## 编程 Agent
-
-继续用你已经订阅的 Agent。Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor 等近 20 种开箱即用，其他支持 [ACP](https://agentclientprotocol.com) 的 Agent 也能接入。OpenIDEA 使用你自己的账号运行它们。
 
 <p align="center">
   <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
@@ -91,54 +82,47 @@ Windows、Linux 安装包和 macOS 磁盘映像可在[最新版本](https://gith
   <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
 </p>
 
-### 把大任务交给 Swarm
+使用你已有的账号接入 Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor 和 OpenCode，也可以添加任何兼容 [ACP](https://agentclientprotocol.com) 的 Agent。
 
-把目标告诉协调者，由它拆分任务、给成员派活，最多 8 个 Agent 同时工作；各成员的分支经过评审后再合并。成员可以是不同的 Agent 和模型，也可以通过 SSH 运行在其他机器上。[Swarm 指南](https://openidea.sh/zh/guide/agents#swarm)
+- **Swarm** — 把目标交给协调 Agent，由它拆分任务，分派给最多 8 个 Agent 并行处理。各分支经过评审后再合并。
+- **对比方案** — 把同一条提示词发给多个模型，让它们在各自的 Git worktree 中工作。对比结果，采纳你最满意的方案。
+- **审查改动** — 按任务或对话轮次查看改动，在 diff 上逐行评论，单独回退某处修改。
+- **切换 Agent** — 用 Claude Code 开始，换 Codex 接着做，保留之前的对话。
+- **定时任务** — 在本机或远程服务器上定期运行任务。
 
-### 让多个模型做同一道题
-
-把同一条提示词发给最多 8 个模型，每个模型在独立的 Git worktree 中实现。评审 Agent 会比较各个方案，包括测试、构建和代码检查的结果。选中满意的方案采纳，改主意了还能撤销。
-
-### 改动由你决定
-
-- **按任务、轮次或单处改动审查。** 可以在 diff 上逐行评论，再发回给 Agent 修改。
-- **回到任意一条消息。** Agent 在那之后改过的文件也会一起还原。
-- **中途换一个 Agent。** 用 Claude Code 开头，换 Codex 接着做，对话不会丢。在终端里开始的会话也可以导入。
-- **把例行工作排进日程。** 用 cron 让 Agent 每天早上自动执行，可以跑在本机或远程主机上，不依赖云服务。
-- **看清 token 花在哪里。** 逐轮查看用量、耗时和工具调用，也可以导出为 OpenTelemetry 追踪数据。
+[了解更多 Agent 功能 →](https://openidea.sh/zh/guide/agents)
 
 ## 远程开发
 
-通过 [SSH](https://openidea.sh/zh/guide/remote/ssh)、WSL、[开发容器](https://openidea.sh/zh/guide/remote/containers)，或无需 VPN 的[点对点连接](https://openidea.sh/zh/guide/remote/p2p)打开项目。索引、语言服务器、构建和 Agent 都在代码所在的机器上运行。合上笔记本，它们会继续工作；换一台电脑重新连接，终端和会话都还在。
+把项目放在远程机器上，让语言服务器、构建任务和 Agent 在那里运行。合上笔记本，远程任务仍会继续。
 
-## 手机端
+换一台电脑重新连接，就能回到原来的终端和 Agent 会话。你也可以用 OpenIDEA Mobile 直连服务器，批准命令、回答问题或发起新任务。
 
-用 [iOS 或 Android 应用](https://openidea.sh/zh/guide/remote/mobile)扫码连接电脑，看到的是同一个项目、同一批终端和 Agent，连没保存的修改都在。你可以批准命令、回答问题，或者派一个新任务。电脑关机时，手机也能直连远程服务器。手机端目前为预览版。
+[SSH](https://openidea.sh/zh/guide/remote/ssh) · [开发容器](https://openidea.sh/zh/guide/remote/containers) · [P2P](https://openidea.sh/zh/guide/remote/p2p) · [移动端](https://openidea.sh/zh/guide/remote/mobile)
 
-## 性能
+## 性能测试
 
-打开 [freqtrade](https://github.com/freqtrade/freqtrade)（约 770 个文件的 Python 项目）：
+打开 [freqtrade](https://github.com/freqtrade/freqtrade)（约 770 个文件的 Python 项目）时测得以下数据。
 
-| 显示窗口  | 可以开始工作 | 内存（所有进程） |   退出    |
-| :-------: | :----------: | :--------------: | :-------: |
-| **0.9 s** |  **1.1 s**   |    **169 MB**    | **0.3 s** |
+| 显示项目窗口 | CPU 占用趋于稳定 | 内存占用（USS） |   退出    |
+| :----------: | :--------------: | :-------------: | :-------: |
+|  **0.9 s**   |    **1.1 s**     |   **169 MB**    | **0.3 s** |
 
-缓存已预热，取 5 次运行的中位数；Windows 11、32 核 AMD、62 GB 内存。[自己跑一遍测试](perf/compare)。
+测试环境为 Windows 11、32 核 AMD 处理器、62 GB 内存。缓存预热后打开项目 5 次，取各项指标的中位数。内存统计包含所有子进程。
 
-## 插件市场
+[自行运行性能测试 →](perf/compare)
 
-在[插件市场](https://openidea.sh/plugins)安装语言支持、框架、工具窗口、数据库和主题。插件运行在 WebAssembly 沙箱中，只能使用你允许的权限。想自己写一个，可以从 [Rust SDK 快速入门](https://openidea.sh/zh/plugins/quickstart)开始。插件 API 目前为预览版。
+## 文档
 
-## 社区
+在 [openidea.sh](https://openidea.sh/zh/introduction) 查看使用指南、语言支持和配置说明。
 
-在 [Discord](https://discord.gg/AsZqMgxZm) 提问和反馈，在 [X](https://x.com/l0ng_ai) 上关注开发进展。提交代码前请先阅读[贡献指南](CONTRIBUTING.md)；Bug 请提到 [Issues](https://github.com/l0ng-ai/openidea/issues)，安全问题请按[安全策略](SECURITY.md)报告。
+想开发插件？从 [Rust SDK 快速入门](https://openidea.sh/zh/plugins/quickstart) 开始。插件 API 目前处于预览阶段。
 
-<table>
-  <tr>
-    <td align="center" width="200"><img src=".github/assets/qq-group-qr.png" alt="QQ 群二维码" width="150"><br><sub>QQ 群 959996167</sub></td>
-    <td align="center" width="200"><img src=".github/assets/wechat-contact.png" alt="微信好友二维码" width="150"><br><sub>微信加好友，邀请入群</sub></td>
-  </tr>
-</table>
+## 参与贡献
+
+提交拉取请求前，请先阅读[贡献指南](CONTRIBUTING.md)。
+
+[搭建开发环境](https://openidea.sh/zh/contribute/setup) · [报告问题](https://github.com/l0ng-ai/openidea/issues) · [安全策略](SECURITY.md)
 
 ## 赞助
 
@@ -153,4 +137,15 @@ Windows、Linux 安装包和 macOS 磁盘映像可在[最新版本](https://gith
 
 ## 许可证
 
-OpenIDEA 以 [Apache License 2.0](LICENSE) 发布。随附的第三方资源见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+[Apache 2.0](LICENSE) · [第三方许可证](THIRD_PARTY_LICENSES.md)
+
+---
+
+**加入社区** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+
+<table>
+  <tr>
+    <td align="center" width="200"><img src=".github/assets/qq-group-qr.png" alt="QQ 群二维码" width="150"><br><sub>QQ 群 959996167</sub></td>
+    <td align="center" width="200"><img src=".github/assets/wechat-contact.png" alt="微信好友二维码" width="150"><br><sub>微信加好友，邀请入群</sub></td>
+  </tr>
+</table>
