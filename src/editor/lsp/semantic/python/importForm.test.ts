@@ -146,6 +146,7 @@ describe("import X → from X import …", () => {
   it.each([
     ["from __future__", "import ¦__future__\nprint(__future__.annotations)\n"],
     ["a t-string", 'import ¦a\na.b()\nt"{a.c}"\n'],
+    ["a use after a backslash in an f-string", 'import ¦a\na.b()\nrf"x\\{a.c}"\n'],
     ["a t-string beside another string", 'import ¦a\na.b()\nf"{x}" rt"{a.c}"\n'],
     ["a mock of a name by its path", 'import ¦os\n@patch("os.getcwd")\ndef test(m): os.getcwd()\n'],
     ["a doctest", 'import ¦a\ndef f():\n    """\n    >>> a.b(3)\n    """\n    a.c()\n'],
@@ -181,6 +182,9 @@ describe("import X → from X import …", () => {
     ["a try block", "try:\n    import ¦a\nexcept ImportError:\n    pass\na.b()\n"],
     ["a class body", "class C:\n    import ¦a\n    x = a.b\n"],
     ["a comment inside a use", "import ¦a\nx = (a  # one\n  .b)\n"],
+    ["a use the parser skips", "import ¦a\na.c()\n@x or a.b\ndef f(): pass\n"],
+    ["a new name bound by := in a call", "import ¦a\na.b()\nf(b := 1)\n"],
+    ["a name spelled in two ways", "import ¦a\na.fi()\nﬁ = 1\n"],
   ])("isn't offered with %s", async (_, marked) => {
     expect(await converted(marked)).toBeNull();
   });
@@ -248,6 +252,8 @@ describe("from X import a → import X", () => {
     ["a quoted type argument", "from a import ¦B\nclass C(G['B']): y = B\n"],
     ["a quoted type alias", "from a import ¦B\nX: TypeAlias = 'B | None'\nB()\n"],
     ["a missing comma", "from a import ¦b c\nb()\n"],
+    ["a name that can be the builtin", "if x:\n    from a import ¦open\nopen(b)\n"],
+    ["a name bound by := in a call", "from a import ¦b\nf(b := 1)\nb()\n"],
     ["an attribute the file replaces", "from a import ¦b\nimport a\ndef f(): b()\na.b = f\n"],
     ["a star import", "from a import ¦*\nb()\n"],
     ["from __future__", "from __future__ import ¦annotations\nannotations\n"],
