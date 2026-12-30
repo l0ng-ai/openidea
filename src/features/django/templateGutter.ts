@@ -31,6 +31,7 @@ import { templateText, templateTree } from "./templateSnapshot";
 import {
   blockLineMark,
   blockTargetsFor,
+  forgetTemplateContent,
   forgetTemplateData,
   mayNameTemplate,
   parseDjangoTemplate,
@@ -235,12 +236,14 @@ export function djangoTemplateGutter(ctx: EditorDocContext): Extension {
           const offEditor = onEditorEvent((event) => {
             if (event.type !== "docChanged" && event.type !== "docSaved") return;
             if (event.path === ctx.path) {
-              forgetTemplateData();
+              if (ctx.language === "django-html") forgetTemplateContent();
+              else forgetTemplateData();
               this.refreshSoon(500);
               return;
             }
             if (!watchesPath(ctx.language, event.path)) return;
-            forgetTemplateData();
+            if (event.path.endsWith(".py")) forgetTemplateData();
+            else forgetTemplateContent();
             this.refreshSoon(500);
           });
           const offFiles = onIdeEvent("fsChanged", (event) => {
@@ -273,7 +276,10 @@ export function djangoTemplateGutter(ctx: EditorDocContext): Extension {
         }
 
         update(update: ViewUpdate) {
-          if (update.docChanged) forgetTemplateData();
+          if (update.docChanged) {
+            if (ctx.language === "django-html") forgetTemplateContent();
+            else forgetTemplateData();
+          }
           if (
             update.startState.field(localAppearanceField, false) !== update.state.field(localAppearanceField, false)
           ) {
