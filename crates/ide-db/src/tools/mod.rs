@@ -3,6 +3,7 @@
 //! running them.
 
 mod jobs;
+mod psql;
 pub use jobs::*;
 
 use crate::source::{DataSource, DbDriver, DbSslMode};
@@ -445,7 +446,23 @@ pub fn prepare(job: &DbToolJob, executable: &Path, source: &DataSource, password
     job.check()?;
     let tool = job.tool();
     let (mut args, mut env) = connection(tool, executable, source);
-    args.extend(job.args());
+    let mut input = job.input().map(PathBuf::from);
+    if source.auth == crate::DbAuth::Pgpass
+        && let DbToolJob::Psql { file, options } = job
+    {
+        // A SQL file can otherwise reconnect to another server, run a shell or read PGPASSWORD.
+        // Fail before processing the file on clients that do not support restricted mode.
+        args.push("--set=ON_ERROR_STOP=1".into());
+        let key = if password.is_some() { uuid::Uuid::new_v4().simple().to_string() } else { "<generated>".into() };
+        args.push(format!("--command=\\restrict {key}"));
+        input = Some(PathBuf::from(file));
+        args.extend(
+            DbToolJob::Psql { file: "-".into(), options: DbPsqlOptions { stop_on_error: false, ..options.clone() } }
+                .args(),
+        );
+    } else {
+        args.extend(job.args());
+    }
     let mut secret = None;
     match password.filter(|p| !p.is_empty()) {
         Some(p) if tool.driver() == DbDriver::Mysql => {
@@ -456,7 +473,73 @@ pub fn prepare(job: &DbToolJob, executable: &Path, source: &DataSource, password
         Some(p) => env.push(("PGPASSWORD".into(), p.to_owned())),
         None => {}
     }
-    Ok(Prepared { args, env, input: job.input().map(PathBuf::from), _secret: secret })
+    Ok(Prepared { args, env, input, _secret: secret })
+}
+
+/// Inspect the user-selected input before resolving the password or spawning the client.
+pub(super) async fn pgpass_input(job: &DbToolJob) -> IdeResult<Option<psql::Script>> {
+    let DbToolJob::Psql { file, .. } = job else { return Ok(None) };
+    let path = PathBuf::from(file);
+    if !path.is_absolute() {
+        return Err(IdeError::invalid("Choose a SQL file by absolute path"));
+    }
+    tokio::task::spawn_blocking(move || psql::script(&path))
+        .await
+        .map_err(|_| IdeError::invalid("Cannot open the SQL file"))?
+        .map(Some)
+}
+
+/// Only explicit libpq options. Project and shell environments may override the target or loader.
+pub(super) async fn run_pgpass(
+    program: &Path,
+    mut prepared: Prepared,
+    input: Option<psql::Script>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<i32>> {
+    use zeroize::Zeroize;
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let mut cmd = std::process::Command::new(program);
+    cmd.env_clear().args(&prepared.args);
+    for (key, value) in &mut prepared.env {
+        cmd.env(key.as_str(), value.as_str());
+        if key == "PGPASSWORD" {
+            value.zeroize();
+        }
+    }
+    // Never stream arbitrary client or server text from a process that received the secret.
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    ide_core::process::own_group(&mut cmd);
+    let mut child = tokio::process::Command::from(cmd).kill_on_drop(true).spawn()?;
+    let failed = || {
+        IdeError::invalid("PostgreSQL client failed. For psql use a client supporting restricted mode and plain SQL.")
+    };
+    let run = async {
+        if let Some(mut input) = input {
+            let mut stdin = child.stdin.take().ok_or_else(failed)?;
+            tokio::io::copy(&mut input, &mut stdin).await.map_err(|_| failed())?;
+            if input.limit() != 0 {
+                return Err(failed());
+            }
+        }
+        let status = child.wait().await?;
+        if !status.success() {
+            return Err(failed());
+        }
+        Ok(status.code())
+    };
+    tokio::select! {
+        result = run => result,
+        _ = cancel.cancelled() => {
+            if let Some(pid) = child.id() {
+                ide_core::process::kill_tree_of(pid);
+            }
+            let _ = child.kill().await;
+            Err(IdeError::cancelled())
+        }
+    }
 }
 
 /// Runs `program` until it exits, passing its output in batches; `input` is piped to its standard
@@ -577,7 +660,13 @@ mod tests {
         let (args, env) = connection(DbTool::PgDump, Path::new("pg_dump"), &pg());
         assert_eq!(args, ["--host=db.example.test", "--port=6543", "--username=app", "--dbname=shop", "--no-password"]);
         assert!(env.contains(&("PGSSLMODE".into(), "prefer".into())));
-        assert!(!env.iter().any(|(k, _)| k == "PGPASSWORD" || k == "PGOPTIONS"));
+        assert!(!env.iter().any(|(k, _)| matches!(k.as_str(), "PGPASSFILE" | "PGPASSWORD" | "PGOPTIONS")));
+        let job = DbToolJob::Psql {
+            file: String::new(),
+            options: DbPsqlOptions { single_transaction: false, stop_on_error: true },
+        };
+        let prepared = prepare(&job, Path::new("psql"), &pg(), None).unwrap();
+        assert!(!prepared.env.iter().any(|(k, _)| matches!(k.as_str(), "PGPASSFILE" | "PGPASSWORD")));
     }
 
     #[test]

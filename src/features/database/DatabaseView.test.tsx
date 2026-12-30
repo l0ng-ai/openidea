@@ -8,6 +8,8 @@ import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
 import { useProject } from "@/platform/project";
+import { useQueryFiles } from "./queryFiles";
+import { nodeMenu } from "./treeMenu";
 import {
   detailsKey,
   disconnect,
@@ -54,6 +56,8 @@ const DEFAULT_VIEW_OPTIONS = {
   showAllNamespaces: false,
   showEmptyGroups: false,
   showSingleLevels: true,
+  showVirtualObjects: true,
+  showQueryFiles: true,
   showTableComments: true,
   showTableSizes: false,
   commentsInsteadOfDetails: false,
@@ -1056,6 +1060,8 @@ describe("view options", () => {
       ["All Namespaces", "false"],
       ["Empty Groups", "false"],
       ["Single-Object Levels", "true"],
+      ["Virtual Objects", "true"],
+      ["Query Files", "true"],
       ["Table Comments", "true"],
       ["Table Sizes", "false"],
       ["Comments Instead of Details", "false"],
@@ -1709,7 +1715,7 @@ describe("view options", () => {
   });
 });
 
-describe("details", () => {
+describe("details, query files and virtual objects", () => {
   const items = "pg/public/tables/order_items";
   const tree = () => within(screen.getByRole("tree", { name: "Data sources" }));
   const row = (text: string) => tree().getByText(text).closest('[role="treeitem"]')!;
@@ -1723,6 +1729,24 @@ describe("details", () => {
     useDatabase.setState({
       dialog: null,
       connected: new Set(["pg"]),
+      sources: [
+        {
+          id: "pg",
+          name: "PostgreSQL",
+          driver: "postgres",
+          options: { singleDatabase: true },
+          virtualForeignKeys: [
+            {
+              schema: "public",
+              table: "order_items",
+              columns: ["product_id"],
+              refSchema: "public",
+              refTable: "products",
+              refColumns: ["id"],
+            },
+          ],
+        },
+      ],
       tables: {
         [tablesKey("pg", "public")]: {
           status: "ok",
@@ -1752,8 +1776,123 @@ describe("details", () => {
       },
       treeExpanded: new Set(["pg", "pg/public", "pg/public/tables", items]),
     });
+    useQueryFiles.setState({ files: { pg: [] } });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    useQueryFiles.setState({ files: {} });
+    vi.restoreAllMocks();
+  });
+
+  it("lists virtual foreign keys after the keys, and can go to their table but not drop them", async () => {
+    useDatabase.setState({
+      treeExpanded: new Set([...useDatabase.getState().treeExpanded, `${items}/virtualForeignKeys`]),
+    });
+    render(<DatabaseView />);
+    expect(texts().slice(4, 9)).toEqual([
+      "columns2",
+      "keys1",
+      "virtual foreign keys1",
+      "foreign-key #1(product_id) → products (id)",
+      "routines3",
+    ]);
+    fireEvent.mouseDown(tree().getByText("foreign-key #1"), { button: 0 });
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toBeNull();
+    const menu = nodeMenu(useDatabase.getState().selectedNode);
+    expect(menu.flatMap((item) => ("submenu" in item ? item.submenu! : [item]))).toMatchObject([
+      { action: "db.refresh" },
+      { kind: "separator" },
+      { action: "db.goToReferencedTable" },
+    ]);
+
+    await act(() => executeAction("db.showVirtualObjects"));
+    expect(texts()).not.toContain("virtual foreign keys1");
+    expect(useDatabase.getState().selectedNode).toMatchObject({ kind: "table", key: items });
+  });
+
+  it("lists the query files last under their source and opens one on a double-click", async () => {
+    const openFile = vi.fn();
+    provideEditorService({ openFile } as never);
+    useQueryFiles.setState({ files: { pg: ["/data/consoles/db/pg.sales/console.sql", "/work/shop/monthly.sql"] } });
+    useDatabase.setState({
+      consoles: {},
+      treeExpanded: new Set(["pg", "pg/:files"]),
+    });
+    render(<DatabaseView />);
+    expect(texts()).toEqual([
+      "PostgreSQL",
+      "public",
+      "query files2",
+      "console.sqlsales",
+      "monthly.sql",
+      "Query Workspace",
+    ]);
+    await act(async () => fireEvent.doubleClick(tree().getByText("console.sql")));
+    expect(openFile).toHaveBeenCalledWith("/data/consoles/db/pg.sales/console.sql", { focus: true });
+    expect(useDatabase.getState().consoles).toEqual({ "/data/consoles/db/pg.sales/console.sql": "pg:sales" });
+
+    await act(() => executeAction("db.showQueryFiles"));
+    expect(texts()).toEqual(["PostgreSQL", "public", "Query Workspace"]);
+  });
+
+  it("selects the source, not a database, when the selected query file is hidden", async () => {
+    useQueryFiles.setState({ files: { pg: ["/data/consoles/db/pg.reporting/console.sql"] } });
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Shop", driver: "postgres" }],
+      databases: { pg: { status: "ok", value: { names: ["reporting", "shop"], current: "shop" } } },
+      consoles: {},
+      treeExpanded: new Set(["pg", "pg/:files"]),
+    });
+    render(<DatabaseView />);
+    fireEvent.mouseDown(tree().getByText("console.sql"), { button: 0 });
+    await act(() => executeAction("db.showQueryFiles"));
+    expect(useDatabase.getState().selectedNodes).toMatchObject([{ kind: "source", key: "pg" }]);
+  });
+
+  it("reads the query files again on Refresh", async () => {
+    const folder = "/data/consoles/db";
+    const entry = (path: string, kind: "file" | "dir") => ({ name: path.split("/").pop(), path, kind }) as never;
+    vi.spyOn(commands, "dbConsolesDir").mockResolvedValue({ status: "ok", data: folder });
+    vi.spyOn(commands, "fsReadDir").mockImplementation(async (path) => ({
+      status: "ok",
+      data: [path === folder ? entry(`${path}/pg`, "dir") : entry(`${path}/console.sql`, "file")],
+    }));
+    useDatabase.setState({ consoles: {} });
+    render(<DatabaseView />);
+    await act(async () => useQueryFiles.setState({ files: { pg: ["/work/shop/monthly.sql"] } }));
+    fireEvent.mouseDown(tree().getByText("query files"), { button: 0 });
+    await act(() => executeAction("db.refresh"));
+    await waitFor(() => expect(useQueryFiles.getState().files).toEqual({ pg: [`${folder}/pg/console.sql`] }));
+  });
+
+  it("keeps the schemas folder beside the query files without single-object levels", () => {
+    useQueryFiles.setState({ files: { pg: ["/work/shop/monthly.sql"] } });
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Archive", driver: "sqlite" }],
+      schemas: { pg: { status: "ok", value: ["main", "old"] } },
+      groupNamespaces: true,
+      showSingleLevels: false,
+      treeExpanded: new Set(["pg"]),
+    });
+    render(<DatabaseView />);
+    expect(texts()).toEqual(["Archive2", "schemas2", "query files1", "Query Workspace"]);
+    act(() => useQueryFiles.setState({ files: { pg: [] } }));
+    expect(texts()).toEqual(["Archive2", "main", "old", "Query Workspace"]);
+  });
+
+  it("reads the query files of a source only once it is expanded", async () => {
+    const read = vi.spyOn(commands, "dbConsolesDir").mockResolvedValue({ status: "ok", data: "/data/consoles/db" });
+    vi.spyOn(commands, "fsReadDir").mockResolvedValue({ status: "ok", data: [] });
+    useDatabase.setState({
+      sources: [{ id: "unread", name: "Archive", driver: "sqlite" }],
+      schemas: { unread: { status: "ok", value: ["main"] } },
+      treeExpanded: new Set(),
+    });
+    render(<DatabaseView />);
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => fireEvent.doubleClick(tree().getByText("Archive")));
+    expect(read).toHaveBeenCalledTimes(1);
+  });
 
   it("shows comments instead of details, which the tooltip still has", async () => {
     useDatabase.setState({
@@ -1769,6 +1908,7 @@ describe("details", () => {
       "id",
       "product_idThe product",
       "keys1",
+      "virtual foreign keys1",
       "routines3",
       "calculate",
       "calculate",

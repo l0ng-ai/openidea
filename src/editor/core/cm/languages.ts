@@ -41,6 +41,7 @@ import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
+import { yamlValueColors } from "./yamlValueColors";
 import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
@@ -1000,7 +1001,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
-  YAML: [yamlIndent],
+  YAML: [yamlIndent, yamlValueColors],
   JavaScript: [jsChainIndent],
   TypeScript: [jsChainIndent],
   JSX: [jsChainIndent],

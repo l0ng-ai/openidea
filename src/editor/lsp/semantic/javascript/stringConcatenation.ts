@@ -91,40 +91,52 @@ function tooDeep(node: SyntaxNode): boolean {
 }
 
 /**
- * The template-literal text for a `String` literal's source, quotes included, or null when it can't
- * be written as one (incomplete literal or a legacy octal escape).
+ * The characters and escapes of a `String` literal's source, quotes included, as they are written in a
+ * template literal, or null when it can't be one (incomplete literal or a legacy octal escape).
  */
-function templateText(raw: string): string | null {
+function templateParts(raw: string): string[] | null {
   const quote = raw[0];
   const end = raw.length - 1;
   if ((quote !== '"' && quote !== "'") || end < 1 || raw[end] !== quote) return null;
-  let out = "";
+  const parts: string[] = [];
   for (let i = 1; i < end; i++) {
     const ch = raw[i]!;
     if (ch !== "\\") {
-      if (ch === "`") out += "\\`";
-      else if (ch === "$" && raw[i + 1] === "{") out += "\\$";
-      else out += ch;
+      parts.push(ch === "`" ? "\\`" : ch);
       continue;
     }
     // A backslash before the closing quote escapes it, so the literal is incomplete.
     if (i + 1 >= end) return null;
     const next = raw[i + 1]!;
-    // A line continuation stays as written.
-    if (next === "\n" || next === "\r" || next === "\u2028" || next === "\u2029") {
-      out += ch + next;
-      i++;
-      continue;
-    }
     // Legacy octal and `\8` / `\9` escapes are syntax errors in template literals.
     const after = raw[i + 2];
     if ((next >= "1" && next <= "9") || (next === "0" && after !== undefined && after >= "0" && after <= "9"))
       return null;
     // An escaped current quote needs no escape in a template; every other escape stays as written.
-    out += next === quote ? quote : ch + next;
+    parts.push(next === quote ? quote : ch + next);
     i++;
   }
-  return out;
+  return parts;
+}
+
+/** The template-literal text for adjacent `String` literals, or null when one can't be written as such. */
+function templateText(literals: string[]): string | null {
+  const parts: string[] = [];
+  for (const literal of literals) {
+    const own = templateParts(literal);
+    if (!own) return null;
+    parts.push(...own);
+  }
+  const text = parts
+    .map((part, i) => {
+      const next = parts[i + 1] ?? "";
+      if (part === "$" && next === "{") return "\\$";
+      // `"\0" + "1"`: `\01` would be an octal escape.
+      return part === "\\0" && /^\d/.test(next) ? "\\x00" : part;
+    })
+    .join("");
+  // `"</scr" + "ipt>"` is split so that it doesn't end the script of an HTML page.
+  return literals.some((literal) => /<\/script/i.test(literal)) ? text : text.replace(/<\/(?=script)/gi, "<\\/");
 }
 
 /**
@@ -141,9 +153,12 @@ export function stringConcatenationOf(node: SyntaxNode, source: Source, offset =
   if (operands.some(tooDeep)) return null;
 
   let insert = "`";
-  for (const operand of operands) {
+  for (let i = 0; i < operands.length; i++) {
+    const operand = operands[i]!;
     if (operand.name === "String") {
-      const text = templateText(source(operand.from, operand.to));
+      const literals = [source(operand.from, operand.to)];
+      for (; operands[i + 1]?.name === "String"; i++) literals.push(source(operands[i + 1]!.from, operands[i + 1]!.to));
+      const text = templateText(literals);
       if (text === null) return null;
       insert += text;
     } else {

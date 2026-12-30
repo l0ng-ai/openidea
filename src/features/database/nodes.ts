@@ -18,7 +18,16 @@ import type {
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
 
-export type Group = "columns" | "partitions" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
+export type Group =
+  | "columns"
+  | "partitions"
+  | "keys"
+  | "foreignKeys"
+  /** *Virtual Objects*: relations saved with the data source, not in the database. */
+  | "virtualForeignKeys"
+  | "indexes"
+  | "checks"
+  | "triggers";
 
 /** Schema folders; routines can optionally be separated into procedures and functions. */
 export type Folder =
@@ -152,10 +161,14 @@ export type DbNode =
   | ({ kind: "group"; key: string; group: Group; empty?: boolean } & TableRef)
   | ({ kind: "column"; key: string; column: DbColumnInfo; foreignKey: boolean } & TableRef)
   | ({ kind: "key"; key: string; columns: string[] } & TableRef)
-  | ({ kind: "foreignKey"; key: string; fk: DbForeignKey } & TableRef)
+  | ({ kind: "foreignKey"; key: string; fk: DbForeignKey; virtual?: boolean } & TableRef)
   | ({ kind: "index"; key: string; index: DbIndexInfo } & TableRef)
   | ({ kind: "check"; key: string; check: DbCheckInfo } & TableRef)
   | ({ kind: "trigger"; key: string; trigger: DbTriggerInfo } & TableRef)
+  /** *Query Files*: the consoles and SQL files of data source `id`. */
+  | { kind: "queryFiles"; key: string; id: string; files: readonly string[] }
+  /** `id`: the connection target the file runs on. */
+  | { kind: "queryFile"; key: string; id: string; path: string }
   | { kind: "message"; key: string; text: string; error?: boolean };
 
 export function objectName(n: ObjectNode): string {

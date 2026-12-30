@@ -83,6 +83,7 @@ import { dumpScope, mysqlDumpScope } from "./dumpTools";
 import type { ContextKeys } from "@/platform/context";
 import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem, pickItems } from "@/workbench/inputDialogs";
+import { loadQueryFiles } from "./queryFiles";
 import { databaseRequest, projectRequest } from "./requests";
 import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 
@@ -528,6 +529,7 @@ function refreshNode(n: DbNode | null) {
   }
   const id = nodeTarget(n);
   if (!id) return;
+  if (n.kind === "queryFiles" || n.kind === "queryFile") return void loadQueryFiles(splitTarget(id).id);
   if (n.kind === "schema" || n.kind === "folder" || n.kind === "prefixGroup") void loadTables(id, n.schema, n.catalog);
   else if (tableOf(n)) {
     const t = tableOf(n)!;
@@ -607,6 +609,8 @@ export function useViewOptionsMenu(): MenuItem[] {
     option("showAllNamespaces", "All Namespaces"),
     option("showEmptyGroups", "Empty Groups"),
     option("showSingleLevels", "Single-Object Levels"),
+    option("showVirtualObjects", "Virtual Objects"),
+    option("showQueryFiles", "Query Files"),
     { kind: "separator" },
     { kind: "header", label: "Node Details" },
     option("showTableComments", "Table Comments"),
@@ -1160,6 +1164,8 @@ export function registerDatabaseTreeActions(): () => void {
     viewOption("showAllNamespaces", "Show All Databases and Schemas"),
     viewOption("showEmptyGroups", "Show Empty Database Groups"),
     viewOption("showSingleLevels", "Show Single-Object Database Levels"),
+    viewOption("showVirtualObjects", "Show Virtual Foreign Keys"),
+    viewOption("showQueryFiles", "Show Query Files"),
     viewOption("showTableComments", "Show Table Comments"),
     viewOption("showTableSizes", "Show Table Sizes"),
     viewOption("commentsInsteadOfDetails", "Show Database Comments Instead of Details"),

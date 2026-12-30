@@ -16,15 +16,13 @@ import { clearContext, setContext } from "@/platform/context";
 import { useFormFactor } from "@/platform/formFactor";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { useAgents } from "../storeState";
 import { reviewActions, reviewContext } from "./context";
-import { holdingCaretLine, hunkAtCaret, reviewField, setControls, setReview } from "./hunks";
+import { holdingCaretLine, hunkAtCaret, reviewField, setPending, setReview } from "./hunks";
 import { keepInEditor } from "./keep";
 import { arrive, arriveKept, isArriving } from "./navigation";
 import { reviewPanel } from "./panel";
 import { queuedFile, queuePath, setRealPath, useReview } from "./store";
 import { undoInEditor } from "./undo";
-import { agentWorking } from "./working";
 import { hunkWords } from "./words";
 
 /** As for the Git markers: an answer is asked for once typing pauses. */
@@ -35,8 +33,7 @@ class ReviewFetcher implements PluginValue {
   private seq = 0;
   private editedAt = 0;
   private readonly unsubscribe: () => void;
-  private readonly unwatch: () => void;
-  private controlsTimer: ReturnType<typeof setTimeout> | undefined;
+  private pendingTimer: ReturnType<typeof setTimeout> | undefined;
   private atHunk = false;
   private inFile = false;
   private destroyed = false;
@@ -51,31 +48,26 @@ class ReviewFetcher implements PluginValue {
         if (this.destroyed || real === path) return;
         setRealPath(path, real);
         this.schedule(0);
-        this.controls();
+        this.updatePending();
       },
       // A file not on disk yet has no other name.
       () => {},
     );
     // Not during a construction or an update, where nothing may be dispatched.
-    this.controlsTimer = setTimeout(() => this.controls());
-    this.unwatch = useAgents.subscribe((s, prev) => {
-      if (s.tasks !== prev.tasks) this.controls();
-    });
+    this.pendingTimer = setTimeout(() => this.updatePending());
     this.unsubscribe = useReview.subscribe((s, prev) => {
       const next = queuedFile(path, s.files);
       const last = queuedFile(path, prev.files);
-      if (next?.pending !== last?.pending) this.controls();
+      if (next?.pending !== last?.pending) this.updatePending();
       if (next?.revision === last?.revision) return;
       // The user's own typing changes the revision too: it must not cut the pause short.
       this.schedule(Math.max(30, this.editedAt + EDIT_DELAY - Date.now()));
     });
   }
 
-  private controls() {
-    const next = { working: agentWorking(), pending: !!queuedFile(this.path)?.pending };
-    const now = this.view.state.field(reviewField).controls;
-    if (next.working !== now.working || next.pending !== now.pending)
-      this.view.dispatch({ effects: setControls.of(next) });
+  private updatePending() {
+    const pending = !!queuedFile(this.path)?.pending;
+    if (pending !== this.view.state.field(reviewField).pending) this.view.dispatch({ effects: setPending.of(pending) });
   }
 
   /** Whether the shortcuts of a hunk have one to act on: in the focused editor, at the caret. */
@@ -134,10 +126,9 @@ class ReviewFetcher implements PluginValue {
     this.destroyed = true;
     this.seq++;
     clearTimeout(this.timer);
-    clearTimeout(this.controlsTimer);
+    clearTimeout(this.pendingTimer);
     if (this.atHunk) clearContext("agentReviewHunk");
     if (this.inFile) clearContext("agentReviewFile");
-    this.unwatch();
     this.unsubscribe();
   }
 }

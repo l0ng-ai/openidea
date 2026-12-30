@@ -33,9 +33,9 @@
   position: relative;
   min-width: 0;
   /* The natural floor a dragged height may not go below (hosts override --composer-min-height). */
-  min-height: calc(var(--composer-min-height, 44px));
+  min-height: var(--composer-min-height, 44px);
 }
-/* Top edge grip: subtle until hovered, focused or dragged. */
+/* Top edge grip: hidden until hovered, focused or dragged. */
 .resizeHandle {
   position: absolute;
   top: 0;
@@ -56,7 +56,7 @@
   height: 3px;
   border-radius: 999px;
   background: var(--border-strong);
-  opacity: 0.45;
+  opacity: 0;
   transform: translateX(-50%);
   transition:
     width var(--dur-fast) var(--ease),
