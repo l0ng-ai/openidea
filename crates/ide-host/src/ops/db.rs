@@ -10,8 +10,8 @@ use ide_db::split::SqlStatement;
 use ide_db::workspace::WorkspaceJoinPlan;
 use ide_db::{
     CompletionModel, ConsoleId, DataSource, Databases, DbObjectKind, DbRowEdit, DbSourceFolder, DbVisibilityChange,
-    HistoryEntry, PlanNode, QueryResult, SchemaObjects, SortKey, TableDetails, TableGrant, TableInfo, TablePage,
-    TableSize,
+    HistoryEntry, PlanNode, QueryResult, SchemaObjects, ServerObjects, SortKey, TableDetails, TableGrant, TableInfo,
+    TablePage, TableSize,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -446,6 +446,13 @@ pub async fn db_schema_objects(host: &Host, window: &str, id: String, schema: St
     // The routines and sequences of `schema` (the tree's `routines` / `sequences`).
     let db = host.project(window)?.db.clone();
     db.schema_objects(&id, &schema).await
+}
+
+#[command(trust = trusted)]
+pub async fn db_server_objects(host: &Host, window: &str, id: String) -> IdeResult<ServerObjects> {
+    // The roles, extensions and other objects of target `id` that belong to no schema.
+    let db = host.project(window)?.db.clone();
+    db.server_objects(&id).await
 }
 
 #[command(trust = trusted)]
@@ -1386,6 +1393,7 @@ ide_command::domain!(
     db_saved_catalog,
     db_schema_objects,
     db_schemas,
+    db_server_objects,
     db_session_context,
     db_set_manual_commit,
     db_set_console_manual_commit,

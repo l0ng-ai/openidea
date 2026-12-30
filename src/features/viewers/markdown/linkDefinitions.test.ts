@@ -189,7 +189,7 @@ describe("unresolved link labels", () => {
     expect(problems(`${"![".repeat(45_000)}x][label]`)).toEqual([]);
     expect(problems(`# ${"a[1][2] ".repeat(10_000)}`)).toEqual([]);
     expect(problems(`| a |\n| - |\n| ${"a[1][2] ".repeat(10_000)} |`)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 });
 

@@ -285,6 +285,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.lineSeparators.crLf": [],
   "file.lineSeparators.lf": [],
   "file.lineSeparators.cr": [],
+  "file.associateFileType": [],
   "editor.nextTab": ["Ctrl+Right", "Meta+Shift+]"],
   "editor.prevTab": ["Ctrl+Left", "Meta+Shift+["],
   "editor.splitRight": ["Meta+\\"],

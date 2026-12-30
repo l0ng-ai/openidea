@@ -17,6 +17,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  Menu,
   ProgressBar,
   SplitGroup,
   SplitHandle,
@@ -31,6 +32,7 @@ import {
   selectableText,
 } from "@/ui";
 import {
+  canExportInspection,
   cancelInspection,
   groupInspection,
   problemId,
@@ -38,6 +40,7 @@ import {
   severityKey,
   toggleExcludedProblems,
   useInspection,
+  type InspectState,
   type InspectionKindGroup,
   type InspectionProblem,
   type SeverityKey,
@@ -45,13 +48,13 @@ import {
 import { useInspectionOptions } from "./inspectionOptions";
 import styles from "./Analysis.module.css";
 
-type Node =
+export type Node =
   | { kind: "severity"; key: string; severity: SeverityKey; count: number; children: Node[] }
   | { kind: "inspection"; key: string; name: string; severity: SeverityKey; count: number; children: Node[] }
   | { kind: "file"; key: string; path: string; count: number; children: Node[] }
   | { kind: "problem"; key: string; p: InspectionProblem };
 
-const SEVERITY_LABEL: Record<SeverityKey, string> = {
+export const SEVERITY_LABEL: Record<SeverityKey, string> = {
   error: "Errors",
   warning: "Warnings",
   info: "Weak warnings and hints",
@@ -163,6 +166,32 @@ async function showFixes(p: InspectionProblem) {
   void executeAction("code.showIntentions");
 }
 
+const EXPORT_ITEMS: MenuItem[] = [
+  { kind: "action", action: "inspection.exportToHtml" },
+  { kind: "action", action: "inspection.exportToXml" },
+];
+
+function ExportButton() {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const enabled = useInspection(canExportInspection);
+  return (
+    <>
+      <IconButton
+        ref={ref}
+        icon="export"
+        title="Export Inspection Results"
+        size="small"
+        disabled={!enabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      />
+      <Menu open={open} anchor={ref} items={EXPORT_ITEMS} placement="bottom-start" onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
 export function InspectionHeaderActions() {
   const running = useInspection((s) => s.running);
   const last = useInspection((s) => s.last);
@@ -194,11 +223,32 @@ export function InspectionHeaderActions() {
         onClick={rerunInspection}
       />
       <IconButton icon="stop" title="Stop" size="small" disabled={!running} onClick={cancelInspection} />
+      <ExportButton />
     </>
   );
 }
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/** What a finished run covered and found, also at the top of its export; null when it has no summary. */
+export function runSummary({
+  scopeLabel,
+  summary,
+  maskFallback,
+  excluded,
+}: Pick<InspectState, "scopeLabel" | "summary" | "maskFallback" | "excluded">): string | null {
+  if (!summary) return null;
+  return (
+    `${scopeLabel}: ${plural(summary.problems, "problem")}` +
+    (maskFallback
+      ? ` (${tx("file mask applied to results only")})`
+      : ` in ${plural(summary.files, "file")}` +
+        (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
+        (summary.failed ? `, ${summary.failed} failed` : "")) +
+    (summary.cancelled ? " (stopped)" : "") +
+    (excluded.size ? `, ${excluded.size} excluded` : "")
+  );
+}
 
 /** Progress and the run summary; subscribes to `done` so the results tree does not. */
 function InspectionStatus() {
@@ -213,16 +263,7 @@ function InspectionStatus() {
     ? total
       ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total} files`
       : `Inspecting ${scopeLabel ?? ""}… ${plural(done, "file")}`
-    : summary
-      ? `${scopeLabel}: ${plural(summary.problems, "problem")}` +
-        (maskFallback
-          ? ` (${tx("file mask applied to results only")})`
-          : ` in ${plural(summary.files, "file")}` +
-            (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
-            (summary.failed ? `, ${summary.failed} failed` : "")) +
-        (summary.cancelled ? " (stopped)" : "") +
-        (excluded.size ? `, ${excluded.size} excluded` : "")
-      : null;
+    : runSummary({ scopeLabel, summary, maskFallback, excluded });
   if (!status) return null;
   return (
     <div className={styles.status} role="status">

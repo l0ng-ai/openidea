@@ -350,6 +350,10 @@ export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
 export const MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER = "markdown-pipe-in-code-span";
 export const MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION = "builtin:markdown-pipe-in-code-span";
 
+/** Markdown links to files with spaces in the address (`features/viewers/markdown/linkSpaces.ts`). */
+export const MARKDOWN_LINK_SPACES_PRODUCER = "markdown-link-spaces";
+export const MARKDOWN_LINK_SPACES_INSPECTION = "builtin:markdown-link-spaces";
+
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
 export const MARKDOWN_UNUSED_LINK_DEFINITION_INSPECTION = "builtin:markdown-unused-link-definition";
@@ -1079,6 +1083,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports code spans in a Markdown table with an unescaped '|', such as `a|b`: it starts a new cell there too. In the header, it keeps the table from showing. Alt+Enter escapes it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_LINK_SPACES_INSPECTION,
+    producer: MARKDOWN_LINK_SPACES_PRODUCER,
+    name: "Links should not contain spaces",
+    group: "Markdown",
+    description:
+      "Reports links and images of a Markdown file whose address is a file path with spaces, such as '[Notes](some file.md)': Markdown shows them as text. Alt+Enter replaces the spaces with '%20'.",
     defaultLevel: "warning",
   },
   {

@@ -19,6 +19,7 @@ const strict =
   '<inspection_tool class="MarkdownOutdatedTableOfContents" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownMissingHeaderSpace" enabled="true" level="ERROR" enabled_by_default="true" />' +
   '<inspection_tool class="MarkdownTablePipeInCodeSpan" enabled="false" level="WARNING" enabled_by_default="false" />' +
+  '<inspection_tool class="MarkdownLinkDestinationWithSpaces" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownUnusedLinkDefinition" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownDuplicateLinkDefinition" enabled="true" level="ERROR" enabled_by_default="true" />' +
   '<inspection_tool class="MarkdownUnresolvedLinkLabel" enabled="false" level="WARNING" enabled_by_default="false" />' +
@@ -48,6 +49,7 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
             "builtin:markdown-outdated-toc": { enabled: false, severity: "warning" },
             "builtin:markdown-header-space": { enabled: true, severity: "error" },
             "builtin:markdown-pipe-in-code-span": { enabled: false, severity: "warning" },
+            "builtin:markdown-link-spaces": { enabled: false, severity: "warning" },
             "builtin:markdown-unused-link-definition": { enabled: false, severity: "warning" },
             "builtin:markdown-duplicate-link-definition": { enabled: true, severity: "error" },
             "builtin:markdown-unresolved-link-label": { enabled: false, severity: "warning" },
@@ -56,7 +58,7 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
       },
     ],
   ]);
-  expect(result.profiles).toEqual([{ name: "Strict", count: 12, id: "ide:strict", replaces: false }]);
+  expect(result.profiles).toEqual([{ name: "Strict", count: 13, id: "ide:strict", replaces: false }]);
   expect(result.unmapped).toEqual([
     "PyPep8Inspection: W5",
     "SpellCheckingInspection (Tests)",

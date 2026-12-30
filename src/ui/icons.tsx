@@ -568,6 +568,8 @@ const ICONS = {
   "db-folder": "openidea/database/folder",
   "db-virtual-folder": "openidea/database/virtualFolder",
   "db-prefix-group": "openidea/database/prefixGroup",
+  "db-server-objects": "openidea/database/serverObjects",
+  "db-database-objects": "openidea/database/databaseObjects",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",
   "db-disconnect": "openidea/database/disconnect",
