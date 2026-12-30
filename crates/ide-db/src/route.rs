@@ -57,7 +57,7 @@ pub(super) struct Connection {
     pub(super) pool: Arc<Pool>,
     pub(super) console_transactions: Arc<crate::manual_session::ConsoleTransactions>,
     route: Option<RouteSlot>,
-    pgpass: Option<Arc<pgpass::PgLogin>>,
+    pub(super) pgpass: Option<Arc<pgpass::PgLogin>>,
 }
 
 impl Connection {
@@ -89,6 +89,7 @@ impl DbManager {
         source: &DataSource,
         ssh_secret: Option<String>,
         purpose: RouteUse,
+        login: Option<&pgpass::PgLogin>,
     ) -> IdeResult<(DataSource, Option<RouteSlot>)> {
         let external = source.external_tunnel.as_ref();
         let ssh = source.ssh.as_ref().filter(|ssh| ssh.enabled && tunneled(source.driver));
@@ -109,7 +110,8 @@ impl DbManager {
                 }
             }
         }
-        let slot = if purpose == RouteUse::Connect {
+        // Shared profiles can change hosts without changing the source or its config id.
+        let slot = if purpose == RouteUse::Connect && login.is_none() {
             let mut routes = self.routes.lock();
             if let Some(slot) = routes.get(&source.id).filter(|r| r.matches(source)).and_then(|r| r.slot.upgrade())
                 && !slot.get().is_some_and(Route::is_closed)
@@ -139,7 +141,10 @@ impl DbManager {
                 ExternalTunnel::open(config, tunnel_target(source)).await.map(Route::External)
             } else {
                 let ssh = ssh.expect("enabled SSH transport");
-                let session = self.ssh_session(source, ssh, ssh_secret).await?;
+                let session = self.ssh_session(source, ssh, ssh_secret, login).await?;
+                if let Some(login) = login {
+                    login.check().await?;
+                }
                 let (host, port) = tunnel_target(source);
                 Tunnel::open(session, host, port).await.map(Route::Ssh)
             }
@@ -213,7 +218,7 @@ impl DbManager {
         {
             login.check().await?;
             let source = self.source(id)?;
-            if !login.matches(&self.pg_login(&source)?) {
+            if !login.matches(&self.pg_login(&source).await?) {
                 return Err(IdeError::invalid("Review the edited PostgreSQL data source"));
             }
         }
@@ -227,7 +232,7 @@ impl DbManager {
         let password = self.password(&source).await;
         // The approval belongs to the configured source, including its login database.
         // Sibling database selection changes only the driver's target after routing.
-        let (mut target, route) = self.endpoint(&source, None, RouteUse::Connect).await?;
+        let (mut target, route) = self.endpoint(&source, None, RouteUse::Connect, pgpass.as_deref()).await?;
         pgpass::PgLogin::bind_route(&mut pgpass, &route);
         target.select_database(database);
         source.select_database(database);

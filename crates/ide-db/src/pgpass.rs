@@ -22,6 +22,8 @@ pub(crate) struct PgLogin {
     approval: PathBuf,
     fingerprint: String,
     fields: [String; 4],
+    ssh_host: Option<String>,
+    files: Option<String>,
 }
 
 fn valid_host(host: &str) -> bool {
@@ -56,29 +58,10 @@ impl DataSource {
                 "Use a local PostgreSQL source with an explicit host, database and user for password file authentication",
             ));
         }
-        if self.ssh.as_ref().is_some_and(|s| {
-            s.enabled
-                && (!s.config.is_empty()
-                    || s.auth != DbSshAuth::Password
-                    || !valid_host(&s.host)
-                    || !literal(&s.user)
-                    || s.port == Some(0))
-        }) {
-            return Err(IdeError::invalid(
-                "Enter the SSH host and user directly and select SSH password authentication",
-            ));
-        }
-        if !self.ssl_ca_file.is_empty()
-            || !self.ssl_cert_file.is_empty()
-            || !self.ssl_key_file.is_empty()
-            || !self.options.startup_script.is_empty()
-            || self
-                .properties
-                .iter()
-                .any(|p| !matches!(p.name.trim(), "" | "connect_timeout" | "statement_cache_capacity"))
+        if self.properties.iter().any(|p| !matches!(p.name.trim(), "" | "connect_timeout" | "statement_cache_capacity"))
         {
             return Err(IdeError::invalid(
-                "Remove custom TLS files, startup scripts and driver properties other than connect_timeout and statement_cache_capacity",
+                "Only connect_timeout and statement_cache_capacity are supported with a password file",
             ));
         }
         Ok(())
@@ -91,7 +74,7 @@ impl DbManager {
         self
     }
 
-    pub(super) fn pg_login(&self, source: &DataSource) -> IdeResult<PgLogin> {
+    pub(super) async fn pg_login(&self, source: &DataSource) -> IdeResult<PgLogin> {
         if source.auth != DbAuth::Pgpass || !self.local_external_tunnels || !self.project_trust.load(Ordering::Acquire)
         {
             return Err(IdeError::invalid(REVIEW));
@@ -113,32 +96,69 @@ impl DbManager {
             source.database.clone(),
             source.user.clone(),
         ];
-        let settings = serde_json::to_vec(&(
-            &fields,
-            source.ssl,
-            &source.ssh,
-            source.read_only,
-            &source.properties,
-            &source.options,
-        ))
-        .map_err(|_| IdeError::invalid(REVIEW))?;
+        let ssh = source.ssh.as_ref().filter(|s| s.enabled);
+        let ssh_host = if let Some(ssh) = ssh {
+            let target = if ssh.config.trim().is_empty() {
+                ssh.target()
+            } else {
+                ide_ssh::SshTarget::from(&self.ssh.config(ssh.config.trim())?)
+            };
+            let manager = self.ssh.clone();
+            let host = tokio::task::spawn_blocking(move || manager.review_host(&target))
+                .await
+                .map_err(|_| IdeError::invalid(REVIEW))?;
+            if !valid_host(&host) {
+                return Err(IdeError::invalid(REVIEW));
+            }
+            Some(host)
+        } else {
+            None
+        };
+        let settings = serde_json::to_vec(&(&fields, &ssh_host)).map_err(|_| IdeError::invalid(REVIEW))?;
+        // A project cannot grant itself access to a new local file by keeping the same server.
+        // Shared SSH profiles already belong to the desktop settings.
+        let key_file = ssh
+            .filter(|s| s.config.trim().is_empty() && s.auth == DbSshAuth::KeyPair)
+            .map_or("", |s| s.key_file.trim());
+        let paths = [source.ssl_ca_file.trim(), source.ssl_cert_file.trim(), source.ssl_key_file.trim(), key_file];
+        let files = if paths.iter().all(|p| p.is_empty()) {
+            None
+        } else {
+            if paths.iter().any(|p| !p.is_empty() && !ide_ssh::expand(p).is_absolute()) {
+                return Err(IdeError::invalid("Choose absolute paths for SSH keys and TLS files"));
+            }
+            Some(blake3::hash(&serde_json::to_vec(&paths).map_err(|_| IdeError::invalid(REVIEW))?).to_string())
+        };
         Ok(PgLogin {
             trusted: self.project_trust.clone(),
             route: None,
             approval: dir.join("database-pgpass-approvals").join(blake3::hash(&key).to_hex().as_str()),
             fingerprint: blake3::hash(&settings).to_string(),
             fields,
+            ssh_host,
+            files,
         })
     }
 
-    /// Called only from the trusted desktop dialog after an explicit destination review.
-    pub async fn approve_pgpass(&self, source: &DataSource) -> IdeResult<()> {
-        let login = self.pg_login(source)?;
+    /// Desktop preview only. Never opens a key, certificate or PostgreSQL password file.
+    pub async fn pgpass_review(&self, source: &DataSource) -> IdeResult<(Option<String>, bool, bool)> {
+        let login = self.pg_login(source).await?;
+        let (destination, files) = login.approved().await;
+        Ok((login.ssh_host, destination, files))
+    }
+
+    /// Reject a profile edit between displaying the resolved host and clicking Test or OK.
+    pub async fn approve_pgpass(&self, source: &DataSource, reviewed_host: Option<&str>) -> IdeResult<()> {
+        let login = self.pg_login(source).await?;
+        if login.ssh_host.as_deref() != reviewed_host {
+            return Err(IdeError::invalid(REVIEW));
+        }
         tokio::task::spawn_blocking(move || {
             if !login.trusted.load(Ordering::Acquire) {
                 return Err(IdeError::invalid(REVIEW));
             }
-            persist_local(&login.approval, login.fingerprint.as_bytes())
+            let record = format!("{}\n{}", login.fingerprint, login.files.as_deref().unwrap_or_default());
+            persist_local(&login.approval, record.as_bytes())
         })
         .await
         .map_err(|_| IdeError::invalid(REVIEW))?
@@ -155,9 +175,20 @@ impl DbManager {
         if database.is_some_and(|db| db != source.database) {
             return Err(IdeError::invalid(REVIEW));
         }
-        let login = Arc::new(self.pg_login(source)?);
+        let login = Arc::new(self.pg_login(source).await?);
         login.check().await?;
         Ok(Some(login))
+    }
+}
+
+impl ide_ssh::session::DestinationReview for PgLogin {
+    fn check_host<'a>(&'a self, host: &'a str) -> std::pin::Pin<Box<dyn Future<Output = IdeResult<()>> + Send + 'a>> {
+        Box::pin(async move {
+            if self.ssh_host.as_deref() != Some(host) {
+                return Err(IdeError::invalid("Review the changed SSH destination"));
+            }
+            self.check().await
+        })
     }
 }
 
@@ -170,13 +201,20 @@ impl PgLogin {
     }
 
     pub(super) fn matches(&self, other: &Self) -> bool {
-        self.approval == other.approval && self.fingerprint == other.fingerprint
+        self.approval == other.approval && self.fingerprint == other.fingerprint && self.files == other.files
+    }
+
+    async fn approved(&self) -> (bool, bool) {
+        let record = tokio::fs::read_to_string(&self.approval).await.unwrap_or_default();
+        let (destination, files) = record.split_once('\n').unwrap_or_default();
+        (destination == self.fingerprint, self.files.as_deref().is_none_or(|f| f == files))
     }
 
     pub(super) async fn check(&self) -> IdeResult<()> {
         if !self.trusted.load(Ordering::Acquire)
             || self.route.as_ref().is_some_and(|route| route.get().is_none_or(crate::route::Route::is_closed))
-            || tokio::fs::read(&self.approval).await.ok().as_deref() != Some(self.fingerprint.as_bytes())
+            || self.approved().await != (true, true)
+            || !self.trusted.load(Ordering::Acquire)
         {
             return Err(IdeError::invalid(REVIEW));
         }

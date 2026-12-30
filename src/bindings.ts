@@ -835,7 +835,7 @@ export const commands = {
 	dbApproveExternalTunnel: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_external_tunnel", { source })),
 	dbApproveJdbcSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_jdbc_source", { source })),
 	/**  Allows the local PostgreSQL password file for the destination reviewed in the dialog. */
-	dbApprovePgpass: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_pgpass", { source })),
+	dbApprovePgpass: (source: DataSource_Deserialize, reviewedHost: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_pgpass", { source, reviewedHost })),
 	dbCatalogTableDetails: (id: string, catalog: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_catalog_table_details", { id, catalog, schema, table })),
 	dbCatalogTablePage: (request: RequestId, id: string, catalog: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_catalog_table_page", { request, id, catalog, schema, table, filter, sort, offset, limit })),
 	dbCompletion: (id: string) => typedError<DbCompletion, IdeError>(__TAURI_INVOKE("db_completion", { id })),
@@ -874,6 +874,8 @@ export const commands = {
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
 	dbJdbcDrivers: () => typedError<DbJdbcDriver_Serialize[], IdeError>(__TAURI_INVOKE("db_jdbc_drivers")),
 	dbObjectDdl: (id: string, schema: string, kind: DbObjectKind, name: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_object_ddl", { id, schema, kind, name })),
+	/**  Show the resolved SSH host and existing local permissions without reading any secrets. */
+	dbPgpassReview: (source: DataSource_Deserialize) => typedError<[string | null, boolean, boolean], IdeError>(__TAURI_INVOKE("db_pgpass_review", { source })),
 	dbReleaseConsole: (console: string, id: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_console", { console, id })),
 	/**  Closes the cursor of one All-rows load (a cancelled/closed result or table view). */
 	dbReleaseCursor: (load: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_cursor", { load })),

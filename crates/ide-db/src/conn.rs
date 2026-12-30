@@ -285,7 +285,14 @@ fn postgres_read_only_hint(read_only: bool, code: Option<&str>, message: &str) -
     }
 }
 
-fn postgres_connect_error(error: sqlx::Error, read_only: bool) -> IdeError {
+fn postgres_connect_error(error: sqlx::Error, read_only: bool, missing_password: bool) -> IdeError {
+    if missing_password
+        && error.as_database_error().is_some_and(|db| matches!(db.code().as_deref(), Some("28P01" | "28000")))
+    {
+        let mut error = db_err(error);
+        error.message.push_str(". Enter a password or choose PostgreSQL password file in the data source.");
+        return error;
+    }
     let hint =
         error.as_database_error().and_then(|db| postgres_read_only_hint(read_only, db.code().as_deref(), db.message()));
     let mut error = db_err(error);
@@ -1513,7 +1520,17 @@ impl Pool {
                                 "PostgreSQL endpoint rejected read-only startup; using read-only transactions"
                             );
                         }
-                        result => break result.map_err(|e| postgres_connect_error(e, source.read_only))?,
+                        result => {
+                            break result.map_err(|e| {
+                                postgres_connect_error(
+                                    e,
+                                    source.read_only,
+                                    login_failed
+                                        && source.auth == DbAuth::UserPassword
+                                        && password.is_none_or(str::is_empty),
+                                )
+                            })?;
+                        }
                     }
                 };
                 let transaction_read_only = manager.options.read_only == PgReadOnly::Transaction;
@@ -3194,7 +3211,9 @@ mod tests {
                 .env_clear()
                 .env("HOME", &home)
                 .env("TMPDIR", &home)
-                .env("PGHOSTADDR", "127.0.0.1")
+                .env("PGHOSTADDR", "192.0.2.1")
+                .env("PGSERVICE", "untrusted")
+                .env("PGSERVICEFILE", home.join("not-a-service"))
                 .env("MOCK_PG_HOME", &home);
             if custom {
                 command.env("PGPASSFILE", home.join("fixture"));
@@ -3232,7 +3251,13 @@ mod tests {
                 root.join(project),
                 root.join("unused"),
                 root.join("history"),
-                Arc::new(ide_ssh::SshManager::new(root.join("ssh"))),
+                Arc::new(ide_ssh::SshManager::with_files(
+                    root.join("ssh"),
+                    ide_ssh::SshFiles {
+                        config: Some(root.join("alias-fixture")),
+                        known_hosts: root.join("unused-hosts"),
+                    },
+                )),
             )
             .with_project_trust(trusted.clone())
             .with_global_sources(root.join("app"))
@@ -3253,10 +3278,10 @@ mod tests {
             ssl: DbSslMode::Disable,
             ..Default::default()
         };
-        assert!(db.approve_pgpass(&source).await.is_err());
+        assert!(db.approve_pgpass(&source, None).await.is_err());
         trusted.store(true, Ordering::Release);
         assert!(db.test(&source, None, None).await.is_err());
-        db.approve_pgpass(&source).await.unwrap();
+        db.approve_pgpass(&source, None).await.unwrap();
         db.save_sources(vec![source.clone()]).await.unwrap();
         assert_eq!(db.source("pg").unwrap().auth, DbAuth::Pgpass);
         assert!(db.pool("pg:other").await.is_err());
@@ -3272,14 +3297,14 @@ mod tests {
         assert!(db.authorized_pgpass(&edited, None).await.is_err());
         edited = source.clone();
         edited.properties.push(DbProperty { name: "passfile".into(), value: "ignored".into() });
-        assert!(db.approve_pgpass(&edited).await.is_err());
+        assert!(db.approve_pgpass(&edited, None).await.is_err());
         edited = source.clone();
         edited.url_only = true;
         edited.url = "postgres://127.0.0.1/other?host=other.invalid".into();
-        assert!(db.approve_pgpass(&edited).await.is_err());
+        assert!(db.approve_pgpass(&edited, None).await.is_err());
         edited = source.clone();
         edited.host = "*".into();
-        assert!(db.approve_pgpass(&edited).await.is_err());
+        assert!(db.approve_pgpass(&edited, None).await.is_err());
         edited = source.clone();
         edited.ssh = Some(DbSsh {
             enabled: true,
@@ -3293,16 +3318,66 @@ mod tests {
         ssh.id = "routed".into();
         ssh.host = "db.invalid".into();
         ssh.port = None;
-        db.approve_pgpass(&ssh).await.unwrap();
+        db.approve_pgpass(&ssh, Some("jump.invalid")).await.unwrap();
         write(&file, r"db.invalid:5432:a\:b:reader:routed");
         let login = db.authorized_pgpass(&ssh, None).await.unwrap().unwrap();
         assert!(login.password().await.is_ok_and(|value| value.as_str() == "routed"));
+        let mut changed = ssh.clone();
+        let hop = changed.ssh.as_mut().unwrap();
+        hop.auth = DbSshAuth::KeyPair;
+        hop.port = Some(2222);
+        hop.user = "updated".into();
+        changed.options.startup_script = "SELECT 1".into();
+        changed.read_only = true;
+        changed.ssl = DbSslMode::VerifyCa;
+        assert!(db.authorized_pgpass(&changed, None).await.is_ok());
+        changed.ssl_ca_file = root.join("fixture-ca").display().to_string();
+        changed.ssl_cert_file = root.join("fixture-cert").display().to_string();
+        changed.ssl_key_file = root.join("fixture-key").display().to_string();
+        changed.ssh.as_mut().unwrap().key_file = root.join("fixture-identity").display().to_string();
+        assert!(db.authorized_pgpass(&changed, None).await.is_err());
+        db.approve_pgpass(&changed, Some("jump.invalid")).await.unwrap();
+        assert!(db.authorized_pgpass(&changed, None).await.is_ok());
+        changed.ssl_key_file.push_str("-other");
+        assert!(db.authorized_pgpass(&changed, None).await.is_err());
+        let mut config = ide_core::remote_settings::SshConfiguration {
+            id: "shared-hop".into(),
+            host: "jump.invalid".into(),
+            auth: DbSshAuth::KeyPair,
+            ..Default::default()
+        };
+        db.ssh.set_configs(vec![config.clone()]);
+        let mut saved = ssh.clone();
+        saved.ssh.as_mut().unwrap().config = config.id.clone();
+        saved.ssh.as_mut().unwrap().host = "unused.invalid".into();
+        assert!(db.authorized_pgpass(&saved, None).await.is_ok());
+        let aliases = root.join("alias-fixture");
+        write(&aliases, "Host fixture\n  HostName jump.invalid\n");
+        config.host = "fixture".into();
+        config.auth = DbSshAuth::OpenSsh;
+        db.ssh.set_configs(vec![config.clone()]);
+        assert_eq!(db.pgpass_review(&saved).await.unwrap(), (Some("jump.invalid".into()), true, true));
+        write(&aliases, "Host fixture\n  HostName 127.0.0.1\n");
+        assert!(db.approve_pgpass(&saved, Some("jump.invalid")).await.is_err());
+        let target = ide_ssh::SshTarget { port: Some(port), ..ide_ssh::SshTarget::from(&config) };
+        let denied = db.ssh.connect_to("fixture", &target, None, Some(login.as_ref())).await.err().unwrap();
+        assert!(denied.message.contains("changed SSH destination"));
+        trusted.store(false, Ordering::Release);
+        let revoked = ide_ssh::session::DestinationReview::check_host(login.as_ref(), "jump.invalid").await;
+        assert!(revoked.is_err());
+        trusted.store(true, Ordering::Release);
+        config.host = "other.invalid".into();
+        db.ssh.set_configs(vec![config]);
+        assert!(db.authorized_pgpass(&saved, None).await.is_err());
+        assert!(db.test_tunnel(&saved, None).await.is_err());
+        saved.ssh.as_mut().unwrap().config = "missing".into();
+        assert!(db.authorized_pgpass(&saved, None).await.is_err());
         ssh.ssh.as_mut().unwrap().host = "changed.invalid".into();
         assert!(db.authorized_pgpass(&ssh, None).await.is_err());
         let mut shared = source.clone();
         shared.id = "shared".into();
         shared.global = true;
-        db.approve_pgpass(&shared).await.unwrap();
+        db.approve_pgpass(&shared, None).await.unwrap();
         db.save_sources(vec![source.clone(), shared.clone()]).await.unwrap();
         let other = manager("other");
         assert!(other.authorized_pgpass(&other.source("shared").unwrap(), None).await.is_ok());
@@ -3322,7 +3397,14 @@ mod tests {
                 let (socket, _) = listener.accept().await.unwrap();
                 tokio::spawn(fake_postgres(socket, Arc::default(), Some(expected)));
             }
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let len = socket.read_u32().await.unwrap();
+                socket.read_exact(&mut vec![0; len as usize - 4]).await.unwrap();
+                socket.write_all(&pg_msg(b'E', b"SFATAL\0C28P01\0Mauthentication failed\0\0")).await.unwrap();
+            }
         });
+        source.options.startup_script = "SELECT 1".into();
         assert!(db.test(&source, None, None).await.is_ok());
         write(&file, "*:*:*:reader:second");
         let pool = db.pool("pg").await.unwrap();
@@ -3331,6 +3413,92 @@ mod tests {
         crate::source::save(&root.join("project"), &[changed]).unwrap();
         assert!(db.pool("pg").await.is_err());
         crate::source::save(&root.join("project"), std::slice::from_ref(&source)).unwrap();
+        use crate::tools::{DbDumpContent, DbDumpFormat, DbDumpStatements, DbPgDumpOptions, DbPsqlOptions, DbToolJob};
+        let script = root.join("fixture.sql");
+        let dump = "--\n-- PostgreSQL database dump\n--\n\n\\restrict DumpKey\n\n\
+                    COPY public.items (id) FROM stdin;\n42\n\\.\n\
+                    --\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict DumpKey\n\n";
+        std::fs::write(&script, dump).unwrap();
+        let jobs = [
+            DbToolJob::PgDump {
+                file: root.join("out.sql").display().to_string(),
+                options: DbPgDumpOptions {
+                    format: DbDumpFormat::Plain,
+                    statements: DbDumpStatements::Copy,
+                    content: DbDumpContent::All,
+                    schemas: vec![],
+                    tables: vec![],
+                    exclude_tables: vec![],
+                    clean: false,
+                    if_exists: false,
+                    create: false,
+                    no_owner: false,
+                    no_privileges: false,
+                    jobs: 1,
+                },
+            },
+            DbToolJob::Psql {
+                file: script.display().to_string(),
+                options: DbPsqlOptions { single_transaction: false, stop_on_error: false },
+            },
+        ];
+        for (i, job) in jobs.iter().enumerate() {
+            let program = root.join(job.tool().program());
+            // Only status codes cross the mock process boundary.
+            write(
+                &program,
+                r#"#!/bin/sh
+[ -z "$PGHOSTADDR$PGSERVICE$PGSERVICEFILE$PGPASSFILE" ] || exit 10
+case "$*" in *"$PGPASSWORD"*) exit 11;; esac
+case "$*" in *--host=127.0.0.1*--username=reader*--dbname=a:b*) ;; *) exit 12;; esac
+case "$0" in
+  */pg_dump) [ "$PGPASSWORD" = tool0 ] || exit 13 ;;
+  */psql) [ "$PGPASSWORD" = tool1 ] || exit 14
+          case "$*" in *--command=*restrict*--no-psqlrc*--file=-*) ;; *) exit 15;; esac
+          while IFS= read -r line; do
+            case "$line" in
+              *restrict*|*connect*) exit 16 ;;
+              42) row=1 ;;
+              '\.') end=1 ;;
+            esac
+          done
+          [ "$row$end" = 11 ] || exit 17 ;;
+esac
+echo finished
+"#,
+            );
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let cancel = CancellationToken::new();
+            write(&file, &format!("127.0.0.1:{port}:a\\:b:reader:tool{i}"));
+            assert!(!db.tool_preview("pg", &program, job).unwrap().contains(&format!("tool{i}")));
+            let mut output = Vec::new();
+            let code = db.run_tool("pg", &program, job, &cancel, |lines| output.extend(lines)).await.unwrap();
+            assert_eq!(code, Some(0));
+            assert!(output.is_empty());
+            let local = root.join("project").join(job.tool().program());
+            std::fs::copy(&program, &local).unwrap();
+            assert!(db.run_tool("pg", &local, job, &cancel, |_| {}).await.is_err());
+            assert!(db.run_tool("pg", Path::new(job.tool().program()), job, &cancel, |_| {}).await.is_err());
+            let alias = root.join("links").join(job.tool().program());
+            std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&local, &alias).unwrap();
+            assert!(db.run_tool("pg", &alias, job, &cancel, |_| {}).await.is_err());
+            let mut redirected = source.clone();
+            redirected.host = "unreviewed.invalid".into();
+            crate::source::save(&root.join("project"), &[redirected]).unwrap();
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            crate::source::save(&root.join("project"), std::slice::from_ref(&source)).unwrap();
+            write(&file, "*:*:other:*:decoy");
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            assert!(db.run_tool("pg:other", &program, job, &cancel, |_| {}).await.is_err());
+            write(&file, "*:*:*:*:unused");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            trusted.store(false, Ordering::Release);
+            assert!(db.run_tool("pg", &program, job, &cancel, |_| {}).await.is_err());
+            trusted.store(true, Ordering::Release);
+        }
         write(&file, "*:*:*:*:third");
         let Pool::Postgres(pg) = pool.as_ref() else { unreachable!() };
         assert!(pg.inner.dedicated_connection().await.is_ok());
@@ -3342,6 +3510,10 @@ mod tests {
         db.disconnect("pg").await;
         source.auth = DbAuth::UserPassword;
         assert!(db.test(&source, Some("manual".into()), None).await.is_ok());
+        let rejected = db.test(&source, Some("manual".into()), None).await.unwrap_err();
+        assert!(!rejected.message.contains("PostgreSQL password file"));
+        let missing = db.test(&source, None, None).await.unwrap_err();
+        assert!(missing.message.contains("PostgreSQL password file"));
         server.await.unwrap();
     }
 

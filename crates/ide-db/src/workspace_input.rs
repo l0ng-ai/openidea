@@ -159,7 +159,7 @@ async fn read_source(
         let password = db.password(source).await;
         let mut pgpass =
             db.authorized_pgpass(source, (!request.database.is_empty()).then_some(request.database.as_str())).await?;
-        let (mut target, route) = db.endpoint(source, None, RouteUse::Connect).await?;
+        let (mut target, route) = db.endpoint(source, None, RouteUse::Connect, pgpass.as_deref()).await?;
         crate::pgpass::PgLogin::bind_route(&mut pgpass, &route);
         if !request.database.is_empty() {
             target.select_database(Some(&request.database));

@@ -524,6 +524,82 @@ function externalReviewKey(source: DataSource): string | null {
   ]);
 }
 
+/** Only the desktop can resolve the actual SSH host or attest to a previous approval. */
+function usePgpassReview(source: DataSource | null, ssh: DbSsh) {
+  const request =
+    source &&
+    JSON.stringify({
+      id: source.id,
+      global: source.global,
+      driver: source.driver,
+      auth: source.auth,
+      host: source.host,
+      port: source.port,
+      database: source.database,
+      user: source.user,
+      ssh: source.ssh,
+      sslCaFile: source.sslCaFile,
+      sslCertFile: source.sslCertFile,
+      sslKeyFile: source.sslKeyFile,
+    });
+  const [status, setStatus] = useState<{
+    request: string;
+    host?: string | null;
+    approved?: boolean;
+    files?: boolean;
+    error?: string;
+  }>();
+  const [allowed, setAllowed] = useState<string | null>(null);
+  const [allowedFiles, setAllowedFiles] = useState<string | null>(null);
+  useEffect(() => {
+    if (!request) return;
+    let active = true;
+    void call(commands.dbPgpassReview(JSON.parse(request) as DataSource)).then(
+      ([host, approved, files]) => {
+        if (active) setStatus({ request, host, approved, files });
+      },
+      (error: unknown) => {
+        if (active) setStatus({ request, error: error instanceof Error ? error.message : String(error) });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [request, ssh.host, ssh.user, ssh.port, ssh.auth]);
+  const current = request && status?.request === request ? status : undefined;
+  const host = current?.host ?? null;
+  const ready = !!current && !current.error && !!host === !!ssh.enabled;
+  const key = JSON.stringify([
+    source?.id,
+    source?.global,
+    source?.host,
+    source?.port ?? 5432,
+    source?.database,
+    source?.user,
+    host,
+  ]);
+  const paths = [
+    { label: "CA file:", path: source?.sslCaFile },
+    { label: "Client certificate file:", path: source?.sslCertFile },
+    { label: "Client key file:", path: source?.sslKeyFile },
+    { label: "Private key:", path: ssh.enabled && !ssh.config?.trim() && ssh.auth === "keyPair" ? ssh.keyFile : null },
+  ].filter((entry) => entry.path?.trim());
+  const fileKey = JSON.stringify(paths);
+  return {
+    ready,
+    host,
+    error: current?.error,
+    paths,
+    approved: !!current?.approved,
+    filesApproved: !!current?.files,
+    changed: !current?.approved || !current.files,
+    destination: ready && (!!current.approved || allowed === key),
+    files: ready && (!!current.files || allowedFiles === fileKey),
+    setDestination: (checked: boolean) => setAllowed(checked ? key : null),
+    setFiles: (checked: boolean) => setAllowedFiles(checked ? fileKey : null),
+  };
+}
+
 export function SourceDialog({
   initial,
   preset,
@@ -535,18 +611,17 @@ export function SourceDialog({
 }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
-  const [{ source: s, password, reviewedTunnel, reviewedPgpass }, setDraft] = useState(() => ({
+  const [{ source: s, password, reviewedTunnel }, setDraft] = useState(() => ({
     source: initialSource(initial, preset),
     // `undefined`: unchanged (editing keeps the stored password).
     password: presetPassword ?? undefined,
     reviewedTunnel: false,
-    reviewedPgpass: false,
   }));
   const setS = (update: (source: DataSource) => DataSource) =>
     setDraft((draft) => {
       const source = update(draft.source);
       const reviewedTunnel = draft.reviewedTunnel && externalReviewKey(source) === externalReviewKey(draft.source);
-      return { ...draft, source, reviewedTunnel, reviewedPgpass: false };
+      return { ...draft, source, reviewedTunnel };
     });
   const setPassword = (password: string | undefined) =>
     setDraft((draft) => ({ ...draft, password, reviewedTunnel: draft.reviewedTunnel && draft.password === password }));
@@ -840,13 +915,20 @@ export function SourceDialog({
         (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
   const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
   const pgpassAvailable = externalAvailable && hostOs() !== "windows" && !externalTunnel && !urlOnly;
-  const pgpassReady =
-    pgpassAvailable &&
-    !!s.user?.trim() &&
-    !!database.trim() &&
-    (!sshOn || (!sshConfigId && ssh.auth === "password" && !!ssh.user?.trim()));
+  const review = usePgpassReview(
+    pgpass &&
+      pgpassAvailable &&
+      !!s.user?.trim() &&
+      !!host.trim() &&
+      !!database.trim() &&
+      sshTunnelReady(ssh, sshConfigs)
+      ? { ...s, port: s.port ?? (s.vendor ? vendor.port : null), savePassword: false, url: "" }
+      : null,
+    sshUsed,
+  );
+  const reviewedPgpass = review.destination && review.files;
   const valid =
-    (!pgpass || (pgpassReady && reviewedPgpass)) &&
+    (!pgpass || reviewedPgpass) &&
     (!externalTunnel ||
       (!externalError &&
         !!externalTunnel.executable.trim() &&
@@ -1062,7 +1144,7 @@ export function SourceDialog({
     setBusy(request === null ? "connecting" : "external");
     setTest(null);
     try {
-      if (pgpass) await call(commands.dbApprovePgpass(source));
+      if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       const secret = sshOn ? (sshSecret ?? null) : null;
       if (tunnel) {
         const route = await call(commands.dbTestTunnel(source, secret));
@@ -1108,7 +1190,7 @@ export function SourceDialog({
       // An older host can discard DuckLake settings when saving a regular source.
       if (source.duckLake && !hostSupports("db_approve_ducklake_source"))
         throw new Error(tx("Update the remote OpenIDEA server to save DuckLake data sources."));
-      if (pgpass) await call(commands.dbApprovePgpass(source));
+      if (pgpass && review.changed) await call(commands.dbApprovePgpass(source, review.host));
       if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
       else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
@@ -1701,31 +1783,40 @@ export function SourceDialog({
             <>
               <span />
               <span className={styles.formHint}>
-                <T>
-                  Uses PGPASSFILE or ~/.pgpass at each login. Enter a user and database. For SSH, enter the host and use
-                  password authentication.
-                </T>
+                <T>Uses PGPASSFILE or ~/.pgpass at each login. Enter a user and database.</T>
               </span>
               <span />
               <div>
-                <code>
-                  {visibleArgument(s.user ?? "")}@{visibleArgument(host)}:{s.port ?? vendor.port ?? 5432}/
-                  {visibleArgument(database)} · TLS {tx(SSL.find((mode) => mode.value === (s.ssl ?? "prefer"))!.label)}
-                  {sshOn && (
-                    <>
-                      {" "}
-                      → SSH {visibleArgument(ssh.user ?? "")}@{visibleArgument(ssh.host ?? "")}:{ssh.port ?? 22}
-                    </>
-                  )}
-                </code>
+                <div>
+                  <code>
+                    {visibleArgument(s.user ?? "")}@{visibleArgument(host)}:{s.port ?? vendor.port ?? 5432}/
+                    {visibleArgument(database)} · TLS{" "}
+                    {tx(SSL.find((mode) => mode.value === (s.ssl ?? "prefer"))!.label)}
+                    {review.host && <> → SSH {visibleArgument(review.host)}</>}
+                  </code>
+                </div>
+                {review.error && <div className={styles.bad}>{review.error}</div>}
                 <Checkbox
                   label="Allow password file access for this destination on Test or OK"
-                  checked={reviewedPgpass}
-                  disabled={busy || !pgpassReady}
-                  onChange={(checked) =>
-                    setDraft((draft) => ({ ...draft, reviewedPgpass: checked && draft.source === s }))
-                  }
+                  checked={review.destination}
+                  disabled={busy || !review.ready || review.approved}
+                  onChange={review.setDestination}
                 />
+                {review.paths.length > 0 && (
+                  <>
+                    {review.paths.map(({ label, path }) => (
+                      <div key={label}>
+                        <T>{label}</T> <code>{visibleArgument(path ?? "")}</code>
+                      </div>
+                    ))}
+                    <Checkbox
+                      label="Allow these SSH key and TLS file paths"
+                      checked={review.files}
+                      disabled={busy || !review.ready || review.filesApproved}
+                      onChange={review.setFiles}
+                    />
+                  </>
+                )}
               </div>
             </>
           )}

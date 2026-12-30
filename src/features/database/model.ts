@@ -378,7 +378,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
-  if (message.startsWith("SSH ") || source?.auth === "windows") return null;
+  if (message.startsWith("SSH ") || source?.auth === "windows" || source?.auth === "pgpass") return null;
   return "password";
 }
 
