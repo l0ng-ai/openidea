@@ -15194,6 +15194,7 @@
   "{minutes} minutes": "{minutes} 分钟",
   "{model} (unavailable)": "{model}（不可用）",
   "{modified} modified": "修改 {modified} 个",
+  "{modifier}+Click to append": "{modifier}+点击追加",
   "{modifier}+Click to only see \"{name}\"": "{modifier}+点击仅显示“{name}”",
   "{names} and {count} more": "{names} 等另外 {count} 个",
   "{names} need {name} and stop while it is disabled. Disable it anyway?": "{names} 依赖 {name}，在其被禁用期间将停止运行。仍要禁用吗？",
