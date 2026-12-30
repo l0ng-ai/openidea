@@ -5,6 +5,7 @@
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { createElement, Fragment } from "react";
 import { executeAction, getAction } from "@/platform/actions";
+import { assetMetadata } from "@/platform/assetMetadata";
 import {
   archiveContainerPath,
   canRevealInFileManager,
@@ -126,16 +127,17 @@ export function topLevelPaths(nodes: ProjectNode[] = selectedNodes()): string[] 
 
 /** A visible sidecar is already included by the backend asset operation. */
 function assetPaths(paths: string[]): string[] {
-  const { root, unity } = get();
-  if (!root || !unity) return paths;
+  const metadata = assetMetadata(get());
+  if (!metadata) return paths;
+  const selected = new Set(paths);
   return paths.filter(
-    (p) => !(isInside(p, joinPath(root, "Assets")) && p.endsWith(".meta") && paths.includes(p.slice(0, -5))),
+    (p) =>
+      !(
+        isInside(p, metadata.assets) &&
+        p.endsWith(metadata.suffix) &&
+        selected.has(p.slice(0, -metadata.suffix.length))
+      ),
   );
-}
-
-function isUnityAssetFolder(path: string): boolean {
-  const { root, unity } = get();
-  return !!(root && unity && isSameOrInside(path, unityAssetsRoot(root)));
 }
 
 /** Folder that receives new / pasted items: the selected folder or the selected file's parent. */
@@ -145,6 +147,7 @@ export function targetFolder(node: ProjectNode | null = leadNode()): string | nu
   const { root, members, mode, unity } = get();
   if (!root) return null;
   if (!node) {
+    if (mode === "cocos") return currentModel().roots[0]?.path ?? null;
     if (members) return members[0] ?? null;
     return mode === "unity" && unity ? unityAssetsRoot(root) : root;
   }
@@ -1018,7 +1021,9 @@ export async function transfer(
   const caseInsensitive = caseInsensitiveOs(hostOs());
   const taken = new Set(siblingsOf(target).map((n) => (caseInsensitive ? n.toLowerCase() : n)));
   const hasName = (n: string) => taken.has(caseInsensitive ? n.toLowerCase() : n);
-  const isTaken = (n: string) => hasName(n) || (isUnityAssetFolder(target) && hasName(`${n}.meta`));
+  const metadata = assetMetadata(get());
+  const suffix = metadata && isSameOrInside(target, metadata.assets) ? metadata.suffix : null;
+  const isTaken = (n: string) => hasName(n) || (!!suffix && hasName(n + suffix));
   const touched = new Set<string>([target]);
   const errors: string[] = [];
   let first: string | null = null;

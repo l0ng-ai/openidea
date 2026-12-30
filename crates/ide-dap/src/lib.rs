@@ -11,6 +11,7 @@
 pub mod adapter;
 pub mod attach;
 mod cargo;
+pub mod cocos_attach;
 pub mod connection;
 mod console;
 mod debugpy;
@@ -2208,7 +2209,10 @@ impl DebugManager {
         let mut states = self.states.lock();
         let Some(slot) = states.get_mut(path).and_then(|v| v.get_mut(index)) else { return false };
         let next = session::state_from(bp, slot.line);
-        let kept = slot.message.clone().filter(|m| !(next.verified && m == session::UNBOUND_NATIVE));
+        // js-debug's child target verifies the parent's provisional breakpoint without a new message.
+        let kept = slot.message.clone().filter(|m| {
+            !(next.verified && matches!(m.as_str(), session::UNBOUND_NATIVE | "breakpoint.provisionalBreakpoint"))
+        });
         let next = BreakpointState { message: next.message.or(kept), ..next };
         let changed = *slot != next;
         *slot = next;

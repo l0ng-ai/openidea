@@ -336,6 +336,8 @@ db_workspace_join                            trusted            project_host bin
 debug_attachable_processes                   always             project_host bindings async
 debug_breakpoint_states                      trusted            project_host bindings sync
 debug_capabilities                           trusted            project_host bindings sync
+debug_cocos_game_view                        trusted            project_host bindings async
+debug_cocos_processes                        trusted            project_host bindings async
 debug_completions                            trusted            project_host bindings async
 debug_data_breakpoint_info                   trusted            project_host bindings async
 debug_disassemble                            trusted            project_host bindings async
@@ -386,6 +388,7 @@ debug_set_next_statement                     trusted            project_host bin
 debug_set_variable                           trusted            project_host bindings async
 debug_stack_trace                            trusted            project_host bindings async
 debug_start                                  trusted            project_host bindings async
+debug_start_cocos_game_view                  trusted            project_host bindings async
 debug_start_elevated                         trusted            project_host bindings async
 debug_step                                   trusted            project_host bindings async
 debug_step_in_target                         trusted            project_host bindings async

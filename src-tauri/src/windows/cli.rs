@@ -118,6 +118,27 @@ fn absolute(base: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() { path.to_owned() } else { base.join(path) }
 }
 
+/// Creator may supply only the absolute script path to an external editor.
+/// Only infer a project for a canonical source inside a confirmed Creator root.
+pub(super) fn creator_project(file: &Path, args: &[String]) -> Option<PathBuf> {
+    let config = ide_workspace::cocos::config();
+    let extension = file.extension()?.to_str()?;
+    if opens_in_new_window(args)
+        || !config.editor_extensions.iter().any(|suffix| extension == suffix)
+        || !file.is_file()
+    {
+        return None;
+    }
+    file.ancestors().skip(1).find_map(|dir| {
+        let name = dir.file_name()?.to_str()?;
+        if name != config.asset_root && name != config.extensions_root {
+            return None;
+        }
+        let root = dir.parent()?;
+        ide_workspace::cocos::is_project(root).then(|| root.to_owned())
+    })
+}
+
 fn coordinate(flag: &str, value: &str) -> Result<Option<u32>, String> {
     // Unity supplies 0/-1 when an asset has no source position.
     match value.parse::<i64>() {

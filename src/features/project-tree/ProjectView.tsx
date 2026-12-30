@@ -1012,6 +1012,11 @@ export function ProjectView() {
     loadVisibleDirs(info.pending);
   }, [info.pending]);
 
+  // Only the invisible project folder can tell us which Cocos roots actually exist.
+  useEffect(() => {
+    if (mode === "cocos" && root && !listings.has(root)) void loadDir(root);
+  }, [mode, root, listings]);
+
   // Restored file expansion and enabling Show Members also need outlines.
   useEffect(() => {
     if (!showMembers) return;
@@ -1685,7 +1690,7 @@ export function ProjectView() {
       {mode === "unity" && unity && unityLocation && (
         <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />
       )}
-      {!model.roots.length && (
+      {!model.roots.length && (mode !== "cocos" || (root && listings.has(root))) && (
         <div className={styles.empty}>
           {txTemplate(`Nothing to show in ${VIEW_MODES.find(([id]) => id === mode)?.[1] ?? "this view"}`)}
         </div>

@@ -25,6 +25,7 @@ import { useEditorRegistry } from "@/editor/api";
 import { registerProjectActions } from "./actions";
 import { MemoryFs, setProjectFsForTests } from "./fs";
 import { initProjectTree, loadDir, setClipboard, setSelection, useProjectTree } from "./store";
+import { cocos } from "@/test/cocos";
 import { setOsClipboardForTests } from "./clipboard";
 
 const askMock = vi.hoisted(() => vi.fn());
@@ -108,6 +109,22 @@ describe("selectionAfterDelete", () => {
   it("returns null when nothing visible was deleted", () => {
     expect(selectionAfterDelete(rows, ["/elsewhere"])).toBeNull();
   });
+});
+
+it("treats Cocos sidecars as part of the asset only below the configured asset root", () => {
+  initProjectTree("/p", "Game", null, null, null, cocos);
+  try {
+    const source = "/p/assets/Actor.ts";
+    const other = "/p/extensions/Actor.ts";
+    expect(topLevelPaths([node(source), node(source + ".meta"), node(other), node(other + ".meta")])).toEqual([
+      source,
+      other,
+      other + ".meta",
+    ]);
+    expect(topLevelPaths([node(source + ".meta")])).toEqual([source + ".meta"]);
+  } finally {
+    initProjectTree(null);
+  }
 });
 
 describe("Unity asset selections", () => {

@@ -912,7 +912,7 @@ impl Host {
             Some(plugins) => plugins.project_languages(&self.languages, &root),
             None => self.languages.fork(),
         });
-        languages.set_file_types(FileTypes::from_settings(&settings.effective().files, Some(&root)));
+        languages.set_file_types(project_file_types(&root, &settings.effective().files));
         let framework_roots: FrameworkRoots = Arc::new(RwLock::new(language_server_roots(&root, extra_roots.clone())));
         let documents = documents(&sink, &languages, Some(&root), &framework_roots);
         documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings.effective(), Some(&root)));
@@ -1172,6 +1172,10 @@ impl Host {
                     if let Some(plugins) = crate::plugins::editor_plugin_host() {
                         plugins.invalidate_endpoints(&root, &[changed.clone(), batch.removed.clone()].concat());
                         plugins.post_files_changed(&window, &root, &files_events_active, batch);
+                    }
+                    // Branch changes can turn the same folder into a different engine project.
+                    if changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| creator_marker(&root, p)) {
+                        update_project_file_types(&root, &settings.effective().files, &languages, &documents, &index);
                     }
                     // A framework's root marker (`angular.json`) created or deleted: its
                     // templates gain or lose their mode. Markers in `node_modules` only
@@ -3518,11 +3522,7 @@ impl Project {
     /// re-detected (language servers and syntax trees follow) and the index
     /// re-parses the files whose language changed.
     pub fn apply_file_types(&self, settings: &ide_core::settings::Settings) {
-        let before = Arc::new(self.languages.snapshot());
-        if self.languages.set_file_types(FileTypes::from_settings(&settings.files, Some(&self.root))) {
-            self.documents.redetect_languages();
-            self.index.languages_changed(before);
-        }
+        update_project_file_types(&self.root, &settings.files, &self.languages, &self.documents, &self.index);
     }
 
     /// Re-detects project roots (build files, environments, linked worktrees) and refreshes
@@ -4226,6 +4226,45 @@ fn content_root_watcher(
     .inspect(|watcher| watcher.set_known_files(Box::new(move |folders, limit| known.files_below(folders, limit))))
     .map_err(|e| tracing::warn!("content root watcher {}: {e}", dir.display()))
     .ok()
+}
+
+/// Creator serializes its scenes, prefabs and metadata as JSON. Scope the defaults to
+/// the project's assets, leaving external files and Unity's YAML associations alone.
+fn project_file_types(root: &Path, files: &ide_core::settings::FileSettings) -> FileTypes {
+    let mut types = FileTypes::from_settings(files, Some(root));
+    if ide_workspace::cocos::is_project(root) && !ide_workspace::unreal::is_project(root) {
+        let cfg = ide_workspace::cocos::config();
+        let assets = root.join(&cfg.asset_root);
+        let meta = cfg.meta_suffix.trim_start_matches('.');
+        for ext in cfg.serialized_extensions.iter().map(String::as_str).chain([meta]) {
+            types.directory_extensions.insert(ext.to_owned(), (assets.clone(), LanguageId::new("json")));
+        }
+    }
+    types
+}
+
+fn creator_marker(root: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(root) else { return false };
+    let cfg = ide_workspace::cocos::config();
+    [&cfg.asset_root, &cfg.package_file, &cfg.unity_settings_dir, &cfg.unity_manifest]
+        .into_iter()
+        .chain(&cfg.unity_markers)
+        .any(|p| rel == Path::new(p))
+        || (path.parent() == Some(root) && ide_workspace::unreal::is_project_file(path))
+}
+
+fn update_project_file_types(
+    root: &Path,
+    files: &ide_core::settings::FileSettings,
+    languages: &LanguageRegistry,
+    documents: &Documents,
+    index: &ProjectIndex,
+) {
+    let before = Arc::new(languages.snapshot());
+    if languages.set_file_types(project_file_types(root, files)) {
+        documents.redetect_languages();
+        index.languages_changed(before);
+    }
 }
 
 /// A tsconfig.json / jsconfig.json (or a `tsconfig.*.json` one extends) changed: the tsserver
@@ -5201,6 +5240,46 @@ fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult
         title: format!("{what} failed: {name}"),
         body: Some(body),
     });
+}
+
+#[cfg(test)]
+mod creator_language_tests {
+    use super::*;
+
+    #[test]
+    fn only_confirmed_creator_projects_read_assets_as_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = ide_core::settings::FileSettings::default();
+        let registry = LanguageRegistry::load(None).unwrap();
+        let detect = |path: &str| registry.detect(&root.join(path), None).0;
+        std::fs::create_dir(root.join("assets")).unwrap();
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        registry.set_file_types(project_file_types(root, &files));
+        assert_eq!(detect("assets/Home.scene"), "unity-yaml");
+        std::fs::write(root.join("package.json"), r#"{"creator":{"version":"3.8.8"}}"#).unwrap();
+        assert!(creator_marker(root, &root.join("package.json")));
+        assert!(!creator_marker(root, &root.join("extensions/foo/package.json")));
+        assert!(!creator_marker(root, &root.join("assets/Code.ts.meta")));
+        assert!(!creator_marker(root, &root.join("temp/tsconfig.cocos.json")));
+        registry.set_file_types(project_file_types(root, &files));
+        for file in ["Home.scene", "actors/Hero.prefab", "Idle.anim", "Skin.mtl", "Idle.anim.meta"] {
+            assert_eq!(detect(&format!("assets/{file}")), "json", "{file}");
+        }
+        assert_eq!(detect("extensions/Home.scene"), "unity-yaml");
+        assert_eq!(detect("assets/Hero.ts"), "typescript");
+        let mut custom = files.clone();
+        custom.file_type_overrides.insert("assets/Home.scene".into(), "plaintext".into());
+        registry.set_file_types(project_file_types(root, &custom));
+        assert_eq!(detect("assets/Home.scene"), "plaintext");
+        std::fs::create_dir(root.join("ProjectSettings")).unwrap();
+        let marker = root.join("ProjectSettings/ProjectVersion.txt");
+        std::fs::write(&marker, "m_EditorVersion: 6000.0.1f1").unwrap();
+        assert!(creator_marker(root, &marker));
+        registry.set_file_types(project_file_types(root, &files));
+        assert_eq!(detect("assets/Home.scene"), "unity-yaml");
+        assert_eq!(detect("assets/Idle.anim"), "unity-yaml");
+    }
 }
 
 #[cfg(test)]

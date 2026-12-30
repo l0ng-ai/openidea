@@ -74,7 +74,8 @@ import { setRefused } from "./js/refusals";
 import {
   browserLaunch,
   installedDebugBrowser,
-  isBrowserLaunch,
+  isBrowserSession,
+  isGameViewAttach,
   isNodeLaunch,
   launchedBrowser,
   launchedUrl,
@@ -103,9 +104,13 @@ export interface DebugSession {
   parent: DebugSessionId | null;
   /** Launch configuration (root sessions), used by Rerun. */
   launch: LaunchConfig | null;
+  /** Recheck a transient target before reusing its launch address. */
+  reselect?: () => Promise<void>;
   /** What HotSwap builds for an attached JVM, even when the attach cannot be rerun. Asked at each
    * reload: the build model may load after the attach. */
   attached?: () => AttachedModule;
+  /** A directly attached page can have a child session without a reusable launch configuration. */
+  attachedPage?: "browser" | "gameView";
   /** The program runs in a terminal the IDE gave it: the console types into it while it runs. */
   programInput?: boolean;
   /** Process the session is attached to (a Run tab's build tool); stopped with the session. */
@@ -896,13 +901,14 @@ function offerAspireDashboard(id: DebugSessionId, output: string) {
 }
 
 /**
- * A browser launch shows as its page (`sessionTabs`), so a selected launch passes the selection
+ * A browser or Game View session shows as its page (`sessionTabs`), so a selected launch passes the selection
  * to its page. Either may exist first: the page's `started` event can precede the launch's result.
  */
-function selectBrowserPage(launch: DebugSessionId) {
+function selectDebugPage(launch: DebugSessionId) {
   const st = useDebug.getState();
-  if (st.active !== launch || !isBrowserLaunch(st.sessions[launch]?.launch ?? null)) return;
-  const page = Object.values(st.sessions).find((s) => s.parent === launch);
+  const parent = st.sessions[launch];
+  if (st.active !== launch || !parent || (!parent.attachedPage && !isBrowserSession(parent.launch))) return;
+  const page = Object.values(st.sessions).find((s) => s.parent === launch && isLive(s));
   if (!page) return;
   useDebug.setState({ active: page.id });
   publishContext();
@@ -942,7 +948,20 @@ export async function startBrowserSession(
     // canonical here, the page's own `URL` may be anything.
     const target = JSON.stringify(canonicalUrl(url));
     const go = `location.href !== ${target} && location.assign(${target})`;
-    await call(commands.debugEvaluateIn(page.id, null, go, "repl")).catch(() => undefined);
+    const navigated = await call(commands.debugEvaluateIn(page.id, null, go, "repl")).catch(() => undefined);
+    // Reusing a browser across Creator and ordinary pages transfers Rerun to the new target.
+    if (navigated && (running.reselect || options.reselect)) {
+      const next = options.reselect || options.runConfig ? launch : await withBrowserExecutable(launch);
+      const current = useDebug.getState().sessions[running.id];
+      if (current && isLive(current) && current.launch === running.launch) {
+        patch(running.id, {
+          name: launch.name,
+          launch: next,
+          runConfig: options.runConfig,
+          reselect: options.reselect,
+        });
+      }
+    }
   }
   return running.id;
 }
@@ -1195,6 +1214,7 @@ export async function startSession(
     process?: RunId | null;
     /** Rerun repeats the launch (false for attaching to a process that is gone afterwards). */
     rerunnable?: boolean;
+    reselect?: DebugSession["reselect"];
     /** What the JVM attached to runs; unset: the module of the launch's folder. */
     attached?: () => AttachedModule;
     /** `false`: keep the current tool window (the Services panel starts debuggers in place). */
@@ -1284,7 +1304,13 @@ export async function startSession(
             // The backend may start another adapter than the one asked for; `launch` keeps the request for Rerun.
             adapter: cur.adapter || launch.adapter,
             launch: options.rerunnable === false ? null : launch,
+            reselect: options.reselect,
             attached: options.attached ?? (launch.request === "attach" ? attachedAt(launch.cwd) : undefined),
+            attachedPage: isGameViewAttach(launch)
+              ? "gameView"
+              : launch.request === "attach" && isBrowserSession(launch)
+                ? "browser"
+                : undefined,
             process: options.process ?? null,
             pinned: preparation ? preparation.pinned : replaced?.pinned,
             tabOrder: preparation?.tabOrder ?? replaced?.tabOrder ?? cur.tabOrder ?? allocateTabOrder(),
@@ -1297,7 +1323,7 @@ export async function startSession(
     });
     settleStart(id);
     if (options.process != null) followProcessOutput(id, options.process);
-    selectBrowserPage(id);
+    selectDebugPage(id);
     publishContext();
     void refreshExceptionFilters();
     void loadCapabilities(id);
@@ -1342,6 +1368,7 @@ export async function startSession(
               void executeAction("tools.install", missing.tool).then(() => {
                 if (missing.manual) return;
                 if (options.retry) options.retry();
+                else if (options.reselect) void options.reselect();
                 else void startSession(launch, options);
               }),
           },
@@ -1385,6 +1412,13 @@ export async function stopSession(id: DebugSessionId, options: { stopProcess?: b
     markTerminated(root.id);
     return;
   }
+  // Game View remains open after detach. Resume its page first, even when Stop came from the root tab.
+  const page =
+    root.attachedPage === "gameView"
+      ? Object.values(useDebug.getState().sessions).find(
+          (child) => child.parent === root.id && child.status === "paused",
+        )
+      : undefined;
   // Between the Stop press and the adapter's terminated event the session is shutting down:
   // keep it live (Run stays disabled) and let the toolbar show the spinner.
   for (const sid of new Set([root.id, s.id])) {
@@ -1400,6 +1434,10 @@ export async function stopSession(id: DebugSessionId, options: { stopProcess?: b
   // Only its process is left: this Stop was for that.
   if (!isLive(root) && !isLive(s)) return stoppingProcess ?? undefined;
   try {
+    if (page && page.stoppedThread != null) {
+      // The webview can close during detach. A failed continue must not prevent the adapter from stopping.
+      await call(commands.debugResume(page.id, page.stoppedThread)).catch(() => undefined);
+    }
     await call(commands.debugStop(root.id));
   } catch (e) {
     // Already gone: mark it finished locally.
@@ -1504,6 +1542,7 @@ export async function rerunSession(id: DebugSessionId, options: { show?: boolean
         saved: true,
         ...(show === false ? { show: false } : {}),
       });
+    else if (root.reselect) await root.reselect();
     else await startSession(launch!, { show });
   } finally {
     rerunOf = null;
@@ -1653,7 +1692,7 @@ function showSession({ id, startedAt, tabOrder }: DebugSession) {
   const root = all[id] ?? list.find((s) => s.parent == null && s.startedAt === startedAt && s.tabOrder === tabOrder);
   if (!root) return;
   selectSession(list.find((s) => s.status === "paused" && rootOf(s).id === root.id)?.id ?? root.id);
-  selectBrowserPage(root.id);
+  selectDebugPage(root.id);
   toolWindowService().show("debug", true);
 }
 
@@ -2118,7 +2157,7 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
   switch (event.kind) {
     case "started": {
       if (!s.launch) patch(id, { name: event.name, adapter: event.adapter, parent: event.parent });
-      if (event.parent != null) selectBrowserPage(event.parent);
+      if (event.parent != null) selectDebugPage(event.parent);
       break;
     }
     case "initialized":

@@ -73,6 +73,7 @@ const deferred: Feature[] = [
   { name: "run", load: () => import("./run") },
   { name: "dotnet", load: () => import("./dotnet") },
   { name: "unity", load: () => import("./unity") },
+  { name: "cocos", load: () => import("./cocos") },
   { name: "run-anything", load: () => import("./run-anything") },
   { name: "macros", load: () => import("./macros") },
   { name: "debugger", load: () => import("./debugger") },

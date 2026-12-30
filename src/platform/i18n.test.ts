@@ -501,6 +501,7 @@ describe("catalogs", () => {
     "XML",
     "Maven",
     "Flutter",
+    "Cocos Creator",
     "Thymeleaf",
     "DbContext",
     "EF Core",

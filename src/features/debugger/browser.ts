@@ -6,6 +6,7 @@
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import creatorDebug from "../../../crates/ide-dap/src/cocos_debug.json";
 
 export const JS_BROWSER = "js-browser";
 
@@ -112,6 +113,13 @@ const DEBUG_BROWSER_PROGRAMS: Record<string, string[]> = {
   "pwa-msedge": ["edge"],
 };
 
+/** A preview can launch in the other supported browser on a single-browser machine. */
+export async function availablePreviewBrowser(preferred: string): Promise<string> {
+  const installed = await call(commands.webBrowsers()).catch(() => []);
+  const available = (type: string) => DEBUG_BROWSER_PROGRAMS[type]?.some((id) => installed.some((b) => b.id === id));
+  return available(preferred) ? preferred : (Object.keys(DEBUG_BROWSER_PROGRAMS).find(available) ?? preferred);
+}
+
 /**
  * `launch` with the browser program it runs: js-debug finds only Chrome or Edge in their usual
  * places, so one installed elsewhere (Scoop) or a Chromium build in Chrome's stead is named here.
@@ -150,30 +158,40 @@ export function loopbackUrls(output: string): string[] {
   return [...new Set(urls)];
 }
 
-/** The js-debug `type` of a launch request started under js-debug, or null. */
-function jsDebugType(launch: LaunchConfig | null): unknown {
-  if (launch?.adapter !== "js-debug" || launch.request !== "launch" || !launch.extraJson) return null;
+function jsDebugSettings(launch: LaunchConfig | null) {
+  if (launch?.adapter !== "js-debug" || !launch.extraJson) return null;
   try {
-    return (JSON.parse(launch.extraJson) as { type?: unknown }).type ?? null;
+    return JSON.parse(launch.extraJson) as { type?: unknown; __cocosGameView?: unknown } | null;
   } catch {
     return null;
   }
 }
 
-/** Whether `launch` starts a Node.js program under js-debug (an npm script, `node server.js`). */
-export function isNodeLaunch(launch: LaunchConfig | null): boolean {
-  return jsDebugType(launch) === "pwa-node";
+/** Game View uses the same adapter type as a regular Node attach. Only its picker sets this marker. */
+export function isGameViewAttach(launch: LaunchConfig): boolean {
+  if (launch.request !== "attach") return false;
+  const options = jsDebugSettings(launch);
+  return options?.type === creatorDebug.gameView.adapterType && !!options.__cocosGameView;
 }
 
-/** The browser `launch` opens under js-debug, or null. */
-export function launchedBrowser(launch: LaunchConfig | null): DebugBrowser | null {
-  const type = jsDebugType(launch);
+/** Whether `launch` starts a Node.js program under js-debug (an npm script, `node server.js`). */
+export function isNodeLaunch(launch: LaunchConfig | null): boolean {
+  return launch?.request === "launch" && jsDebugSettings(launch)?.type === "pwa-node";
+}
+
+function debugBrowser(launch: LaunchConfig | null): DebugBrowser | null {
+  const type = jsDebugSettings(launch)?.type;
   return type === "pwa-chrome" ? "chrome" : type === "pwa-msedge" ? "edge" : null;
 }
 
-/** Whether `launch` opens a browser under js-debug. */
-export function isBrowserLaunch(launch: LaunchConfig | null): boolean {
-  return launchedBrowser(launch) !== null;
+/** Only a browser the IDE launched can be reused and navigated on a subsequent launch. */
+export function launchedBrowser(launch: LaunchConfig | null): DebugBrowser | null {
+  return launch?.request === "launch" ? debugBrowser(launch) : null;
+}
+
+/** Both launch and attach create a parent session with the actual page as a child. */
+export function isBrowserSession(launch: LaunchConfig | null): boolean {
+  return debugBrowser(launch) !== null;
 }
 
 /** The URL a browser launch opens. */

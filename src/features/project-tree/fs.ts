@@ -4,7 +4,10 @@
  */
 import { Channel } from "@tauri-apps/api/core";
 import type { CopyProgress, FileEntry, FileMove, IdeError } from "@/bindings";
+import { assetMetadata, creatorProject } from "@/platform/assetMetadata";
 import { notifyFileOperation } from "@/platform/fileOps";
+import { ipcPath } from "@/platform/paths";
+import { useProject } from "@/platform/project";
 import { toBase64 } from "@/platform/base64";
 import { call, commands, emitLocalIdeEvent, isTauri, IpcError, nextRequestId } from "@/platform/ipc";
 import { hostSupports } from "@/platform/hostCommands";
@@ -76,7 +79,15 @@ export const tauriFs: ProjectFs = {
   rename: async (from, to) => void (await call(commands.fsRename(from, to))),
   delete: async (path, permanently) => {
     const undo = await call(commands.fsDeleteWithUndo(path, permanently ?? null));
-    notifyFileOperation({ kind: "deleted", paths: [path] });
+    const project = useProject.getState().project;
+    const metadata = creatorProject(project) && assetMetadata(project);
+    const asset = ipcPath(path).replace(/\/$/, "");
+    if (metadata && isInside(asset, metadata.assets)) {
+      // A skipped snapshot still identifies the paths removed by this operation.
+      const sidecar = asset + metadata.suffix;
+      const removed = undo.files.some((file) => file.path === sidecar) || undo.skipped.includes(sidecar);
+      notifyFileOperation({ kind: "deleted", paths: [path], deletedSidecars: removed ? [sidecar] : [] });
+    } else notifyFileOperation({ kind: "deleted", paths: [path] });
     return async () => {
       const skipped = await call(commands.fsUndoDelete(undo));
       // Not everything is watched, and a "created" operation would offer the file to version control again.

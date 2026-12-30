@@ -61,6 +61,10 @@ pub(crate) struct Session {
     /// back to the captured process tree.
     #[cfg(windows)]
     pub job: Mutex<Option<ide_core::process::Job>>,
+    /// The managed js-debug command on Windows is a .cmd launcher. Node has
+    /// already opened the DAP port before the launcher joins the session job.
+    #[cfg(windows)]
+    js_adapter_tree: Mutex<Option<JsAdapterTree>>,
     /// Set once `configurationDone` was sent; breakpoint updates go out live after that.
     pub configured: AtomicBool,
     /// Set once the adapter answered `launch` / `attach`, after the configuration.
@@ -170,6 +174,18 @@ pub(crate) struct Session {
     /// `runInTerminal`, Kotlin), held back until then: the console shows the line actually run,
     /// with its shortened classpath, as Run's does. See [`Session::print_launch_echo`].
     pub(crate) launch_echo: Mutex<Option<String>>,
+}
+
+// Retain only handles captured before the adapter is given its target. An
+// interrupted session must also close the Node server and its output pipes.
+#[cfg(windows)]
+struct JsAdapterTree(ide_core::process::ProcessTree);
+
+#[cfg(windows)]
+impl Drop for JsAdapterTree {
+    fn drop(&mut self) {
+        self.0.terminate();
+    }
 }
 
 struct TempFile(PathBuf);
@@ -358,6 +374,14 @@ impl Session {
         // everything it starts (java-debug's JVM) is in there by inheritance.
         #[cfg(windows)]
         let job = child.as_ref().and_then(tokio::process::Child::id).and_then(ide_core::process::Job::for_pid);
+        // Take handles before sending launch/attach. A reused DAP server has
+        // no owned child, and the external preview never belongs to this tree.
+        #[cfg(windows)]
+        let js_adapter_tree = child
+            .as_ref()
+            .filter(|_| adapter == "js-debug")
+            .and_then(tokio::process::Child::id)
+            .map(|pid| JsAdapterTree(ide_core::process::ProcessTree::capture(pid)));
         Self {
             id,
             owner,
@@ -375,6 +399,8 @@ impl Session {
             program: Mutex::new(None),
             #[cfg(windows)]
             job: Mutex::new(job),
+            #[cfg(windows)]
+            js_adapter_tree: Mutex::new(js_adapter_tree),
             configured: AtomicBool::new(false),
             launched: watch::channel(false).0,
             initialized: watch::channel(false).0,
@@ -668,6 +694,8 @@ impl Session {
         if let Some(job) = self.job.lock().as_ref() {
             job.terminate();
         }
+        #[cfg(windows)]
+        self.js_adapter_tree.lock().take();
         #[cfg(windows)]
         if let Some(tree) = self.stop_tree.lock().as_ref() {
             tree.terminate();

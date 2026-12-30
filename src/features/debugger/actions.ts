@@ -76,7 +76,7 @@ import { browserLaunch, browserLaunchConfig, browserUrl, installedDebugBrowser, 
 import { warnPinnedFlutterDevice } from "@/workbench/flutterDevices";
 import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW } from "./flutter/devTools";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
-import { attachConfig } from "./attach";
+import { attachConfig, isCocosGameView } from "./attach";
 import { LISTEN_ACTION, listeningSession, togglePhpListening } from "./listen";
 import {
   isTargetAttach,
@@ -130,7 +130,8 @@ import {
 } from "./ui/popoverStore";
 import { promptInput } from "@/workbench/inputDialogs";
 import { tx } from "@/platform/i18n";
-import { openAttachPopup } from "./attachPopup";
+import { canAttachCocos, openAttachPopup } from "./attachPopup";
+import creatorDebug from "@/platform/cocosDebug.json";
 
 function isRunConfig(arg: unknown): arg is RunConfig {
   return !!arg && typeof arg === "object" && "command" in arg && "args" in arg && "debugAdapter" in arg;
@@ -633,6 +634,22 @@ export function registerDebugActions(): () => void {
     },
   });
 
+  const creatorAttach = (mode: "cocos" | "cocos-game-view"): Action => {
+    const gameView = mode === "cocos-game-view";
+    const preview = gameView ? creatorDebug.gameViewConfiguration : creatorDebug.debugConfiguration;
+    return {
+      id: gameView ? creatorDebug.attachGameView : creatorDebug.attach,
+      title: gameView ? creatorDebug.gameViewPicker.title : creatorDebug.attachPicker.title,
+      description: preview.label,
+      category: "Run",
+      icon: "debug",
+      when: "projectOpen",
+      visibleWhen: "cocos.previewAvailable",
+      enabled: () => canAttachCocos(),
+      run: ({ arg }) => openAttachPopup(mode, isRunConfig(arg) && arg.kind === preview.id ? arg : undefined),
+    };
+  };
+
   return registerActions([
     {
       // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
@@ -871,8 +888,12 @@ export function registerDebugActions(): () => void {
               return;
             }
             let launch: LaunchConfig;
-            if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
-            else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
+            if (isAttachableTarget(arg)) {
+              if (arg.attachable.kind === "cocos") {
+                return openAttachPopup(isCocosGameView(arg.attachable) ? "cocos-game-view" : "cocos");
+              }
+              launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
+            } else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
             else return;
             const process = (arg.process ?? null) as RunId | null;
@@ -1430,6 +1451,8 @@ export function registerDebugActions(): () => void {
       when: "projectOpen",
       run: ({ arg }) => openAttachPopup("unity", arg as RunConfig | undefined),
     },
+    creatorAttach("cocos"),
+    creatorAttach("cocos-game-view"),
     {
       id: "debug.debugInBrowser",
       title: "Debug in Browser",

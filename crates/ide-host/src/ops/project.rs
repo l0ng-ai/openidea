@@ -24,6 +24,8 @@ pub struct ProjectInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unity: Option<ide_workspace::unity::UnityProjectInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cocos: Option<ide_workspace::cocos::CocosProjectInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
     /// Previous and new keys of the drafts carried by this open request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +89,7 @@ pub fn info(project: &Project) -> ProjectInfo {
         root: project.root.clone().into(),
         workspace,
         unity: ide_workspace::unity::detect(&project.root),
+        cocos: ide_workspace::cocos::detect(&project.root),
         unreal: ide_workspace::unreal::detect(&project.root),
         carried_untitled: None,
     }

@@ -653,6 +653,7 @@ function scanBackend(literals: Set<string>) {
     ...walk(`${ROOT}src-tauri/src`, (p) => p.endsWith(".rs")),
     ...walk(`${ROOT}languages`, (p) => p.endsWith(".toml")),
     ...walk(`${ROOT}generators`, (p) => p.endsWith(".toml")),
+    `${ROOT}src/platform/cocosDebug.json`,
   ];
   for (const file of files)
     for (const literal of backendLiterals(readFileSync(file, "utf8"))) literals.add(shape(literal));

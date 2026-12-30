@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Channel } from "@tauri-apps/api/core";
+import type { ProjectInfo } from "@/bindings";
 import { onFileOperation } from "@/platform/fileOps";
+import { useProject } from "@/platform/project";
+import { cocos } from "@/test/cocos";
 import { commands, onIdeEvent } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
@@ -144,6 +147,40 @@ describe("copies on a remote host older than the desktop", () => {
 });
 
 describe("Undo of a delete", () => {
+  it.each(["captured", "skipped", "missing"])(
+    "reports only the Creator sidecar deleted with this asset: %s",
+    async (mode) => {
+      const path = "/p/assets/Player.ts";
+      const sidecar = path + ".meta";
+      const { project } = useProject.getState();
+      const operation = vi.fn();
+      const off = onFileOperation(operation);
+      try {
+        useProject.setState({ project: { root: "/p", cocos } as ProjectInfo });
+        vi.spyOn(commands, "fsDeleteWithUndo").mockResolvedValue({
+          status: "ok",
+          data: {
+            directories: [],
+            files: [
+              { path, id: "1" },
+              { path: mode === "captured" ? sidecar : "/p/assets/Other.meta", id: "2" },
+            ],
+            skipped: mode === "skipped" ? [sidecar] : [],
+          },
+        });
+        await tauriFs.delete(path);
+        expect(operation).toHaveBeenCalledExactlyOnceWith({
+          kind: "deleted",
+          paths: [path],
+          deletedSidecars: mode === "missing" ? [] : [sidecar],
+        });
+      } finally {
+        off();
+        useProject.setState({ project });
+      }
+    },
+  );
+
   it.each([
     [[], [["/p/a.txt"]]],
     [["/p/a.txt"], []],

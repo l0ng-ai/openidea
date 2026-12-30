@@ -1,3 +1,4 @@
+mod cocos;
 mod kotlin;
 #[cfg(test)]
 mod kotlin_tests;
@@ -6,6 +7,7 @@ mod native_tests;
 mod output;
 
 use crate::Host;
+pub use cocos::CocosProcess;
 use ide_command::command;
 use ide_core::process::manual_proxy_twins;
 use ide_core::settings::Settings;
@@ -251,10 +253,15 @@ async fn debug_start_with_password(
         }
     }
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
+    // Do not probe an embedded preview while its debug adapter is connecting.
+    let game_view = cocos::game_view::attach::begin(host, window, &project, &mut config).await?;
     let result = host
         .debugger
         .start_with_cancel_and_password(config, owner, custom, exception_classes, cancel, elevation_password)
         .await;
+    if let (Some(guard), Ok(session)) = (game_view, &result) {
+        guard.connected(*session);
+    }
     flush_output();
     if let Ok(id) = &result {
         let sink = host.window_sink(label);
@@ -1189,6 +1196,37 @@ pub async fn debug_unity_processes(host: &Host, window: &str) -> IdeResult<Vec<a
     unity::editors(command, project.root.clone()).await
 }
 
+/// Discovers Creator 3.8+ preview pages and their CDP endpoints for Attach to Process.
+#[command(trust = trusted)]
+pub async fn debug_cocos_processes(
+    host: &Host,
+    window: &str,
+    preview_port: Option<u16>,
+) -> IdeResult<Vec<CocosProcess>> {
+    cocos::discover(host, window, preview_port).await
+}
+
+/// Current embedded preview state for the trusted Creator project in this window.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CocosGameView {
+    pub state: String,
+    pub editor_path: Option<String>,
+    pub target: Option<CocosProcess>,
+}
+
+/// Inspect the running editor without opening a project or changing Play mode.
+#[command(trust = trusted)]
+pub async fn debug_cocos_game_view(host: &Host, window: &str) -> IdeResult<CocosGameView> {
+    cocos::game_view::query(host, window, None).await
+}
+
+/// Start the selected editor only when the current project has no running instance.
+#[command(trust = trusted)]
+pub async fn debug_start_cocos_game_view(host: &Host, window: &str, executable: String) -> IdeResult<CocosGameView> {
+    cocos::game_view::query(host, window, Some(executable)).await
+}
+
 /// Remote JVM Debug in listen mode: waits (cancellable through `request`) for the remote
 /// JVM to connect to `host:port`; returns the loopback port java-debug attaches to.
 #[command(trust = trusted)]
@@ -1767,6 +1805,8 @@ ide_command::domain!(
     debug_attachable_processes,
     debug_breakpoint_states,
     debug_capabilities,
+    debug_cocos_game_view,
+    debug_cocos_processes,
     debug_completions,
     debug_data_breakpoint_info,
     debug_disassemble,
@@ -1810,6 +1850,7 @@ ide_command::domain!(
     debug_set_variable,
     debug_stack_trace,
     debug_start,
+    debug_start_cocos_game_view,
     debug_start_elevated,
     debug_step,
     debug_step_in_target,

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus, ProjectInfo } from "@/bindings";
+import { cocos } from "@/test/cocos";
 
 const mocks = vi.hoisted(() => ({
   stage: vi.fn(),
+  readDir: vi.fn(),
   ask: vi.fn(),
   refresh: vi.fn(),
   notify: vi.fn(),
@@ -25,7 +27,7 @@ vi.mock("@/platform/ipc", async (original) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, vcsStage: mocks.stage },
+    commands: { ...real.commands, vcsStage: mocks.stage, fsReadDir: mocks.readDir },
   };
 });
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask }));
@@ -93,7 +95,8 @@ import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { provideNotificationService } from "@/workbench/contributions";
 import { installFileConfirmations } from "../confirmations";
-import { clearConsole } from "../ops";
+import { prepareDeletionNotification } from "../cocosMetadata";
+import { clearConsole, stageInOrder } from "../ops";
 import { beginGitWork, useVcs } from "../store";
 
 const asset = "/p/Assets/New.cs";
@@ -145,6 +148,7 @@ beforeEach(() => {
   mocks.settings.length = 0;
   mocks.ask.mockResolvedValue({ button: "ok", checked: false });
   mocks.refresh.mockResolvedValue(undefined);
+  mocks.readDir.mockResolvedValue({ status: "ok", data: [] });
   mocks.stage.mockImplementation(async (paths: string[]) => {
     publish(
       ...useVcs
@@ -226,6 +230,242 @@ describe("SVN deleted-file confirmation", () => {
     notifyFileOperation({ kind: "deleted", paths: [path] });
     await settle();
     expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+});
+
+describe("Cocos Creator Git confirmations", () => {
+  const path = "/p/assets/Player.ts";
+  const metadata = path + ".meta";
+  beforeEach(() => useProject.setState({ project: { root: "/p", cocos } as ProjectInfo }));
+
+  it.each(["partial metadata", "partial source", "nested repository", "changed VCS", "project switch", "unchanged"])(
+    "rechecks an existing Creator sidecar at the front of the staging queue: %s",
+    async (change) => {
+      publish(file(path), file(metadata));
+      const gate = deferred<void>();
+      const blocker = stageInOrder(() => gate.promise);
+      try {
+        createFile(path);
+        await settle();
+        expect(mocks.ask.mock.calls[0]![0].body).toContain("assets/Player.ts.meta");
+        expect(mocks.stage).not.toHaveBeenCalled();
+        if (change === "partial metadata") publish(file(path), file(metadata, "added", "modified"));
+        if (change === "partial source") publish(file(path, "added", "modified"), file(metadata));
+        if (change === "nested repository") useVcs.setState({ roots: ["/p", "/p/assets"] });
+        if (change === "changed VCS") useVcs.setState({ kinds: { "/p": "subversion" } });
+        if (change === "project switch") useProject.setState({ project: { root: "/other", cocos } as ProjectInfo });
+      } finally {
+        gate.resolve();
+        await blocker;
+      }
+      await settle();
+      const expected = change === "unchanged" ? [[path, metadata]] : change === "partial metadata" ? [[path]] : [];
+      expect(mocks.stage.mock.calls.map(([files]) => files)).toEqual(expected);
+    },
+  );
+
+  it("asks to remove the deleted resource and only its own deleted sidecar", async () => {
+    mocks.onDelete = "ask";
+    publish(
+      file(path, null, "deleted"),
+      file(metadata, null, "deleted"),
+      file("/p/assets/Other.ts.meta", null, "deleted"),
+    );
+    notifyFileOperation({ kind: "deleted", paths: [path] });
+    await settle();
+    expect(mocks.ask.mock.calls[0]![0]).toMatchObject({
+      title: "Remove File from Git",
+      body: expect.stringContaining("assets/Player.ts\nassets/Player.ts.meta"),
+    });
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path, metadata]);
+  });
+
+  it.each(["snapshot", "already missing", "new deletion"])("uses the deletion evidence: %s", async (mode) => {
+    mocks.onDelete = "silently";
+    publish(...(mode === "already missing" ? [file(metadata, null, "deleted")] : []));
+    const notifyDeleted = prepareDeletionNotification();
+    publish(file(path, null, "deleted"), file(metadata, null, "deleted"));
+    if (mode === "snapshot") notifyFileOperation({ kind: "deleted", paths: [path], deletedSidecars: [] });
+    else notifyDeleted([path]);
+    await settle();
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith(mode === "new deletion" ? [path, metadata] : [path]);
+  });
+
+  const dir = "/p/assets/ArtCopy";
+  const child = dir + "/Test.ts";
+  it.each([
+    { shape: "children", entries: [child, child + ".meta"], expected: [child, child + ".meta"] },
+    { shape: "collapsed", entries: [dir + "/"], expected: [dir] },
+    { shape: "empty", entries: [], expected: [] },
+  ])("includes the copied directory's own metadata with $shape Git status", async ({ entries, expected }) => {
+    publish(...entries.map((p) => file(p)), file(dir + ".meta"), file("/p/assets/Other.meta"));
+    createFile(dir);
+    await settle();
+    expect(mocks.ask.mock.calls[0]![0].body).toContain("assets/ArtCopy.meta");
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([...expected, dir + ".meta"]);
+  });
+
+  it.each(["deleted", "created"] as const)("respects cancellation and Never for %s pairs", async (kind) => {
+    const asset = kind === "deleted" ? path : dir;
+    const status = kind === "deleted" ? "deleted" : "untracked";
+    publish(file(kind === "deleted" ? path : child, null, status), file(asset + ".meta", null, status));
+    mocks.onDelete = "ask";
+    mocks.ask.mockResolvedValueOnce({ button: "cancel", checked: false });
+    notifyFileOperation({ kind, paths: [asset] });
+    await settle();
+    mocks.mode = "never";
+    mocks.onDelete = "never";
+    notifyFileOperation({ kind, paths: [asset] });
+    await settle();
+    expect(mocks.ask).toHaveBeenCalledTimes(1);
+    expect(mocks.stage).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    (["deleted", "created"] as const).flatMap((kind) =>
+      ["partial source", "partial sidecar", "nested repo", "SVN", "Unity"].map((change) => ({ kind, change })),
+    ),
+  )("rechecks $kind pairs after waiting for Git: $change", async ({ kind, change }) => {
+    const target = kind === "deleted" ? path : dir;
+    const source = kind === "deleted" ? path : child;
+    const sidecar = target + ".meta";
+    const status = kind === "deleted" ? "deleted" : "untracked";
+    mocks.onDelete = "ask";
+    publish(file(source, null, status), file(sidecar, null, status));
+    const gate = deferred<void>();
+    const blocker = stageInOrder(() => gate.promise);
+    try {
+      notifyFileOperation({ kind, paths: [target] });
+      await settle();
+      expect(mocks.ask.mock.calls[0]![0].body).toContain(sidecar.slice(3));
+      expect(mocks.stage).not.toHaveBeenCalled();
+      if (change === "partial source") publish(file(source, "modified", status), file(sidecar, null, status));
+      if (change === "partial sidecar") publish(file(source, null, status), file(sidecar, "modified", status));
+      if (change === "nested repo") useVcs.setState({ roots: ["/p", "/p/assets"] });
+      if (change === "SVN") useVcs.setState({ kinds: { "/p": "subversion" } });
+      if (change === "Unity") useProject.setState({ project: { root: "/p", unity: {}, cocos } as ProjectInfo });
+    } finally {
+      gate.resolve();
+      await blocker;
+    }
+    await settle();
+    expect(mocks.stage.mock.calls.map(([files]) => files)).toEqual(change === "partial sidecar" ? [[source]] : []);
+  });
+
+  it("preserves partial metadata even when a deletion explicitly lists both paths", async () => {
+    mocks.onDelete = "ask";
+    publish(file(path, null, "deleted"), file(metadata, null, "deleted"));
+    mocks.ask.mockImplementationOnce(async () => {
+      publish(file(path, null, "deleted"), file(metadata, "modified", "deleted"));
+      return { button: "ok", checked: false };
+    });
+    notifyFileOperation({ kind: "deleted", paths: [path, metadata] });
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it("does not add orphaned metadata if an empty copy disappears during confirmation", async () => {
+    publish(file(dir + ".meta"));
+    mocks.readDir.mockResolvedValueOnce({ status: "ok", data: [] }).mockRejectedValueOnce(new Error("gone"));
+    createFile(dir);
+    await settle();
+    expect(mocks.ask).toHaveBeenCalledTimes(1);
+    expect(mocks.stage).not.toHaveBeenCalled();
+  });
+
+  it("asks for the script and its exact sidecar together", async () => {
+    publish(file(path), file(metadata), file("/p/assets/Other.ts.meta"));
+    createFile(path);
+    await settle();
+    expect(mocks.ask.mock.calls[0]![0].body).toContain("assets/Player.ts.meta");
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path, metadata]);
+  });
+
+  it("pairs delayed metadata without staging later script edits", async () => {
+    publish(file(path));
+    createFile(path);
+    await settle();
+    publish(file(path, "added", "modified"), file(metadata));
+    await settle();
+    expect(mocks.stage.mock.calls.map(([paths]) => paths)).toEqual([[path], [metadata]]);
+    expect(useVcs.getState().status[0]!.unstaged).toBe("modified");
+  });
+
+  it.each(["cancel", "switch", "Unity"])("clears metadata consent after %s", async (reason) => {
+    if (reason === "cancel") mocks.ask.mockResolvedValue({ button: "cancel", checked: false });
+    publish(file(path));
+    createFile(path);
+    await settle();
+    if (reason === "switch") useProject.setState({ project: { root: "/other", cocos } as ProjectInfo });
+    if (reason === "Unity") useProject.setState({ project: { root: "/p", unity: {}, cocos } as ProjectInfo });
+    publish(file(path, "added", null), file(metadata));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledTimes(reason === "cancel" ? 0 : 1);
+  });
+
+  it.each(["/p/extensions/bridge.js", "/p/assets2/Game.ts", "/p/assets/Game.ts.meta"])("skips %s", async (source) => {
+    publish(file(source), file(source + ".meta"));
+    createFile(source);
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([source]);
+  });
+
+  it("keeps the Creator pair together when external additions are enabled", async () => {
+    mocks.mode = "silently";
+    mocks.external = true;
+    settingsChanged();
+    await settle();
+    mocks.refresh.mockImplementationOnce(async () => publish(file(path), file(metadata)));
+    createFile(path);
+    created(path, metadata);
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path, metadata]);
+  });
+
+  it("drops a pending sidecar when the script is unstaged and added again", async () => {
+    publish(file(path));
+    createFile(path);
+    await settle();
+    publish(file(path));
+    publish(file(path, "added", null), file(metadata));
+    await settle();
+    expect(mocks.stage).toHaveBeenCalledExactlyOnceWith([path]);
+  });
+
+  it.each(["unstaged", "restaged", "partial metadata", "nested repository", "changed VCS", "unchanged"])(
+    "rechecks a delayed sidecar at the front of the staging queue: %s",
+    async (change) => {
+      publish(file(path));
+      createFile(path);
+      await settle();
+      const gate = deferred<void>();
+      const blocker = stageInOrder(() => gate.promise);
+      const source = file(path, "added", null);
+      publish(source, file(metadata));
+      await settle();
+      if (change === "unstaged" || change === "restaged") publish(file(path), file(metadata));
+      if (change === "restaged") publish(source, file(metadata));
+      if (change === "partial metadata") publish(source, file(metadata, "added", "modified"));
+      if (change === "nested repository") useVcs.setState({ roots: ["/p", "/p/assets"] });
+      if (change === "changed VCS") useVcs.setState({ kinds: { "/p": "subversion" } });
+      gate.resolve();
+      await blocker;
+      await settle();
+      expect(mocks.stage.mock.calls.map(([files]) => files)).toEqual(
+        change === "unchanged" ? [[path], [metadata]] : [[path]],
+      );
+    },
+  );
+
+  it("respects Unity precedence even when both project markers are present", async () => {
+    useProject.setState({ project: { root: "/p", unity: {}, cocos } as ProjectInfo });
+    publish(file(path), file(metadata), file(asset), file(meta));
+    createFile(path);
+    await settle();
+    createFile(asset);
+    await settle();
+    expect(mocks.stage.mock.calls.map(([paths]) => paths)).toEqual([[path], [asset, meta]]);
   });
 });
 

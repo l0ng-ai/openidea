@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { movedPath } from "@/platform/fileOps";
 import type {
   AttachableProcess,
+  CocosGameView,
   DebugSessionId,
   FileMove,
   RunConfig,
@@ -26,9 +27,13 @@ interface OverlayState {
   attach: {
     processes: AttachableProcess[] | null;
     error: string | null;
-    mode?: "all" | "unity";
+    mode?: "all" | "unity" | "cocos" | "cocos-game-view";
+    gameView?: CocosGameView & { watchUntil?: number; launched?: boolean };
+    editorVersion?: string | null;
     projectRoot?: string | null;
+    session?: number;
     installTool?: string;
+    previewPort?: number;
     runConfig?: RunConfig;
   } | null;
   /**
@@ -55,6 +60,8 @@ interface OverlayState {
   /** Open Core Dump dialog. */
   coreDump: boolean;
 }
+
+export type AttachPopupState = NonNullable<OverlayState["attach"]>;
 
 export const useOverlays = create<OverlayState>(() => ({
   popover: null,

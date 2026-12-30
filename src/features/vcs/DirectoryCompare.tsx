@@ -12,6 +12,7 @@ import type {
 } from "@/bindings";
 import { call, commands, emitLocalIdeEvent, isCancelled, nextRequestId } from "@/platform/ipc";
 import { notifyFileOperation } from "@/platform/fileOps";
+import { prepareDeletionNotification } from "./cocosMetadata";
 import { tx, useTx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
 import { setContext } from "@/platform/context";
@@ -859,6 +860,7 @@ export function DirectoryCompare({
       upsertTask({ ...task, done: false });
     };
     try {
+      const notifyDeleted = prepareDeletionNotification();
       const failures = await call(commands.fsSynchronizeDirectories(left, right, ops, request, channel));
       const failed = new Set(failures.map((f) => f.path));
       const created: string[] = [];
@@ -870,7 +872,7 @@ export function DirectoryCompare({
         else removed.push(join(o.action === "deleteLeft" ? left : right, o.path));
       }
       if (created.length) notifyFileOperation({ kind: "created", paths: created });
-      if (removed.length) notifyFileOperation({ kind: "deleted", paths: removed });
+      if (removed.length) notifyDeleted(removed);
       if (created.length || removed.length)
         emitLocalIdeEvent({ type: "fsChanged", created, modified: created, removed });
       if (failures.length && mounted.current)

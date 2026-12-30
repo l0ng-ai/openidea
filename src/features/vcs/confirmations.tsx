@@ -3,6 +3,7 @@
  * added to version control (ask / silently / never); tracked files deleted in the IDE have
  * the deletion staged (`git rm`), with the same three choices.
  */
+import { assetMetadata, creatorProject } from "@/platform/assetMetadata";
 import { onFileOperation, type FileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -10,6 +11,7 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { loadSettings, useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask } from "@/workbench/messages";
+import { createCocosMetadataStaging } from "./cocosMetadata";
 import { createExternalAdditions } from "./externalAdditions";
 import { addFilesTitle, effectiveKind, relTo, rootOf, stripSlash, vcsNameOf } from "./model";
 import { runOp, stageInOrder } from "./ops";
@@ -86,7 +88,11 @@ async function confirmFiles(
   return { ok: r.button === "ok", remember: r.checked };
 }
 
-async function handle(op: FileOperation, metadata: ReturnType<typeof createUnityMetadataStaging>) {
+async function handle(
+  op: FileOperation,
+  metadata: ReturnType<typeof createUnityMetadataStaging>,
+  creator?: ReturnType<typeof createCocosMetadataStaging>,
+) {
   const vcs = useVcs.getState();
   if (!vcs.available || !vcs.root || !isTauri()) return;
   const conf = workflowSettings().vcs.confirmation;
@@ -96,12 +102,12 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
     .map((p) => stripSlash(ipcPath(p)))
     .filter((p) => rootOf(p, vcs.roots) || isSameOrInside(p, vcs.root!));
   if (!paths.length) return;
-  const addition = metadata.begin(op.kind === "created" ? paths : []);
+  const addition = creator?.begin(paths, op) ?? metadata.begin(op.kind === "created" ? paths : []);
   await refreshNow();
   if (!addition.current()) return;
   const files = matching(paths, op.kind === "created" ? "untracked" : "deleted");
-  if (!files.length) return;
-  const confirmed = addition.include(files);
+  const confirmed = await addition.include(files);
+  if (!confirmed.length || !addition.current()) return;
   const { roots, kinds } = useVcs.getState();
   const system = vcsNameOf(confirmed, roots, kinds);
   if (mode === "ask") {
@@ -113,10 +119,7 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
     }
     if (!ok) return;
   }
-  const stageFiles = await addition.beforeStage(files);
-  if (!addition.current() || !stageFiles.length) return;
-  const n = stageFiles.length;
-  const ok = await runOp(
+  const title = (n: number) =>
     op.kind === "created"
       ? addFilesTitle(n, system)
       : system === "Git"
@@ -125,36 +128,56 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
           : tx`Remove ${n} files from Git`
         : n === 1
           ? tx`Remove 1 file from ${system}`
-          : tx`Remove ${n} files from ${system}`,
-    async () => {
-      await stageInOrder(() => call(commands.vcsStage(stageFiles)));
-      return true;
-    },
-  );
+          : tx`Remove ${n} files from ${system}`;
+  if (creator) {
+    // Another index write can leave either half of a Creator asset pair partially staged.
+    const added = await stageInOrder(async () => {
+      if (!addition.current()) return false;
+      const latest = await addition.beforeStage(files);
+      if (!addition.current() || !latest.length) return false;
+      return runOp(title(latest.length), async () => {
+        await call(commands.vcsStage(latest));
+        return true;
+      });
+    });
+    await addition.finished(!!added);
+    return;
+  }
+  const stageFiles = await addition.beforeStage(files);
+  if (!addition.current() || !stageFiles.length) return;
+  const ok = await runOp(title(stageFiles.length), async () => {
+    await stageInOrder(() => call(commands.vcsStage(stageFiles)));
+    return true;
+  });
   await addition.finished(!!ok);
 }
 
 export function installFileConfirmations(): () => void {
   const metadata = createUnityMetadataStaging();
+  let creator: ReturnType<typeof createCocosMetadataStaging> | undefined;
   const external = createExternalAdditions();
   const stopFiles = onFileOperation((op) => {
     if (op.kind === "created") {
-      const project = useProject.getState().project;
-      const assets = project?.unity ? `${ipcPath(project.root).replace(/\/+$/, "")}/Assets` : null;
+      const asset = assetMetadata(useProject.getState().project);
       external.ignore(
         op.paths.flatMap((path) => {
           const key = stripSlash(ipcPath(path));
-          return assets && key !== assets && isSameOrInside(key, assets) && !key.toLowerCase().endsWith(".meta")
-            ? [path, `${key}.meta`]
+          return asset &&
+            key !== asset.assets &&
+            isSameOrInside(key, asset.assets) &&
+            !key.toLowerCase().endsWith(asset.suffix.toLowerCase())
+            ? [path, key + asset.suffix]
             : [path];
         }),
       );
     }
-    void handle(op, metadata);
+    const cocos = creatorProject(useProject.getState().project);
+    void handle(op, metadata, cocos ? (creator ??= createCocosMetadataStaging()) : undefined);
   });
   return () => {
     stopFiles();
     external.dispose();
+    creator?.dispose();
     metadata.dispose();
   };
 }

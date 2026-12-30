@@ -219,6 +219,8 @@ pub struct FileTypes {
     pub custom: BTreeMap<String, CustomFileType>,
     /// Absolute path → language id.
     pub overrides: HashMap<PathBuf, LanguageId>,
+    /// Project defaults confined to a directory. User-selected file types take precedence.
+    pub directory_extensions: HashMap<String, (PathBuf, LanguageId)>,
 }
 
 impl FileTypes {
@@ -234,7 +236,12 @@ impl FileTypes {
                 Some((abs, LanguageId::new(lang.trim())))
             })
             .collect();
-        Self { associations: files.file_types.clone(), custom: files.custom_file_types.clone(), overrides }
+        Self {
+            associations: files.file_types.clone(),
+            custom: files.custom_file_types.clone(),
+            overrides,
+            ..Self::default()
+        }
     }
 }
 
@@ -250,6 +257,7 @@ struct Tables {
     overrides: HashMap<PathBuf, usize>,
     /// Extensions the user's File Types associate.
     user_exts: HashSet<String>,
+    directory_extensions: HashMap<String, (PathBuf, usize)>,
 }
 
 /// How a file name pattern is looked up.
@@ -325,6 +333,14 @@ impl Tables {
         t.name_globs = user_globs.into_iter().chain(builtin_globs).collect();
         t.overrides =
             file_types.overrides.iter().filter_map(|(p, id)| Some((p.clone(), index_of(id.as_str())?))).collect();
+        for (extension, (dir, language)) in &file_types.directory_extensions {
+            let pattern = format!("*.{extension}");
+            if let Some(i) = index_of(language.as_str())
+                && !languages.iter().any(|l| removed(l, &pattern))
+            {
+                t.directory_extensions.insert(extension.to_ascii_lowercase(), (dir.clone(), i));
+            }
+        }
         t
     }
 }
@@ -575,6 +591,16 @@ impl LanguageRegistry {
             && with_ascii_lowercase(file_name, |lower| {
                 lower.match_indices('.').any(|(dot, _)| t.user_exts.contains(&lower[dot + 1..]))
             });
+        if !user_ext
+            && !t.directory_extensions.is_empty()
+            && let Some(i) = with_ascii_lowercase(file_name, |lower| {
+                let (_, extension) = lower.rsplit_once('.')?;
+                let (dir, i) = t.directory_extensions.get(extension)?;
+                path.starts_with(dir).then_some(*i)
+            })
+        {
+            return languages[i].id.clone();
+        }
         let framework_language = |root_marker_in_parent| {
             languages.iter().find(|l| {
                 l.framework_files
@@ -2226,6 +2252,30 @@ mod tests {
         reg.set_file_types(FileTypes::default());
         assert_eq!(detect(&reg, "main.rs"), "rust");
         assert_eq!(detect(&reg, "x.foo"), "plaintext");
+    }
+
+    #[test]
+    fn directory_extensions_respect_user_file_types() {
+        let reg = reg();
+        let mut types = FileTypes::default();
+        for ext in ["scene", "prefab", "anim"] {
+            types.directory_extensions.insert(ext.into(), (PathBuf::from("game/assets"), LanguageId::new("json")));
+        }
+        reg.set_file_types(types.clone());
+        assert_eq!(detect(&reg, "game/assets/ui/Home.SCENE"), "json");
+        assert_eq!(detect(&reg, "game/assets-backup/Home.scene"), "unity-yaml");
+        assert_eq!(detect(&reg.snapshot(), "game/assets/Hero.prefab"), "json");
+        assert_eq!(detect(&reg.fork(), "game/assets/Hero.prefab"), "unity-yaml");
+        types.overrides.insert(PathBuf::from("game/assets/Home.scene"), LanguageId::new("unity-yaml"));
+        types.associations.insert("xml".into(), assoc(&["*.prefab", "special*.scene", "*.alt.scene"], &[], &[]));
+        types.associations.insert("unity-yaml".into(), assoc(&[], &["*.anim"], &[]));
+        reg.set_file_types(types);
+        assert_eq!(detect(&reg, "game/assets/Home.scene"), "unity-yaml");
+        assert_eq!(detect(&reg, "game/assets/Hero.prefab"), "xml");
+        assert_eq!(detect(&reg, "game/assets/special-test.scene"), "xml");
+        assert_eq!(detect(&reg, "game/assets/level.alt.scene"), "xml");
+        assert_eq!(detect(&reg, "game/assets/Idle.anim"), "plaintext");
+        assert_eq!(detect(&reg, "game/assets/Other.scene"), "json");
     }
 
     #[test]

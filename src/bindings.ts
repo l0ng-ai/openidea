@@ -977,6 +977,10 @@ export const commands = {
 	/**  Last known verification states of a file's breakpoints (refetch on `breakpointsChanged`). */
 	debugBreakpointStates: (path: string) => typedError<BreakpointState[], IdeError>(__TAURI_INVOKE("debug_breakpoint_states", { path })),
 	debugCapabilities: (session: DebugSessionId) => typedError<DebugCapabilities, IdeError>(__TAURI_INVOKE("debug_capabilities", { session })),
+	/**  Inspect the running editor without opening a project or changing Play mode. */
+	debugCocosGameView: () => typedError<CocosGameView, IdeError>(__TAURI_INVOKE("debug_cocos_game_view")),
+	/**  Discovers Creator 3.8+ preview pages and their CDP endpoints for Attach to Process. */
+	debugCocosProcesses: (previewPort: number | null) => typedError<CocosProcess[], IdeError>(__TAURI_INVOKE("debug_cocos_processes", { previewPort })),
 	/**  Completions for an expression typed in Evaluate (`line` / `column` 0-based, UTF-16). */
 	debugCompletions: (session: DebugSessionId, frameId: number | null, text: string, line: number, column: number) => typedError<DebugCompletion[], IdeError>(__TAURI_INVOKE("debug_completions", { session, frameId, text, line, column })),
 	debugDataBreakpointInfo: (session: DebugSessionId, container: number, name: string, frameId: number | null) => typedError<DataBreakpointInfo, IdeError>(__TAURI_INVOKE("debug_data_breakpoint_info", { session, container, name, frameId })),
@@ -1088,6 +1092,8 @@ export const commands = {
 	debugStackTrace: (session: DebugSessionId, threadId: number) => typedError<StackFrame_Serialize[], IdeError>(__TAURI_INVOKE("debug_stack_trace", { session, threadId })),
 	/**  Starts a session owned by this window: its events (and those of child sessions) go here only. */
 	debugStart: (config: LaunchConfig_Deserialize) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start", { config })),
+	/**  Start the selected editor only when the current project has no running instance. */
+	debugStartCocosGameView: (executable: string) => typedError<CocosGameView, IdeError>(__TAURI_INVOKE("debug_start_cocos_game_view", { executable })),
 	/**  [`debug_start`] with a one-shot sudo password for elevated launches on Remote Dev hosts. */
 	debugStartElevated: (config: LaunchConfig_Deserialize, elevationPassword: string) => typedError<DebugSessionId, IdeError>(__TAURI_INVOKE("debug_start_elevated", { config, elevationPassword })),
 	debugStep: (session: DebugSessionId, threadId: number, kind: StepKind) => typedError<null, IdeError>(__TAURI_INVOKE("debug_step", { session, threadId, kind })),
@@ -2859,6 +2865,7 @@ export const commands = {
 	settings: Settings_Serialize,
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
+	cocos?: CocosProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
 	/**  Previous and new keys of the drafts carried by this open request. */
 	carriedUntitled?: { [key in string]: string } | null,
@@ -8436,7 +8443,7 @@ export type AssemblyType = {
 /**  Three-state accounting status for any attached asset. */
 export type AssetUsageState = "invoked" | "loadedOnly" | "unused";
 
-export type AttachKind = "unity" | "java" | "node" | "python" | "dotnet" | "go" | "native";
+export type AttachKind = "unity" | "cocos" | "java" | "node" | "python" | "dotnet" | "go" | "native";
 
 export type AttachableProcess = {
 	pid: number,
@@ -9561,6 +9568,38 @@ export type CloseContext = {
 	hasDocumentWindows: boolean,
 	/**  Whether this close runs alongside other windows or on a background tab (prompts serialize and raise). */
 	batch: boolean,
+};
+
+/**  The verified preview and js-debug settings for a Cocos picker row. */
+export type CocosDebugTarget = {
+	type: string,
+	url: string,
+	urlFilter: string,
+	webRoot: string,
+	webSocketDebuggerUrl: string | null,
+	sourceMaps: boolean,
+	skipFiles: string[],
+	timeout: number,
+};
+
+/**  Current embedded preview state for the trusted Creator project in this window. */
+export type CocosGameView = {
+	state: string,
+	editorPath: string | null,
+	target: CocosProcess | null,
+};
+
+/**  Only the Creator commands add verified preview data to a process row. */
+export type CocosProcess = {
+	cocos: CocosDebugTarget,
+} & AttachableProcess;
+
+export type CocosProjectInfo = {
+	editorVersion: string | null,
+	assetRoot: string,
+	metaSuffix: string,
+	generatedDirs: string[],
+	hasTypes: boolean,
 };
 
 export type CodeAction = {
@@ -21263,6 +21302,7 @@ export type ProjectInfo_Deserialize = {
 	settings: Settings_Deserialize,
 	workspace?: Workspace_Deserialize | null,
 	unity?: UnityProjectInfo | null,
+	cocos?: CocosProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
 	/**  Previous and new keys of the drafts carried by this open request. */
 	carriedUntitled?: { [key in string]: string } | null,
@@ -21277,6 +21317,7 @@ export type ProjectInfo_Serialize = {
 	settings: Settings_Serialize,
 	workspace?: Workspace_Serialize | null,
 	unity?: UnityProjectInfo | null,
+	cocos?: CocosProjectInfo | null,
 	unreal?: UnrealProjectInfo | null,
 	/**  Previous and new keys of the drafts carried by this open request. */
 	carriedUntitled?: { [key in string]: string } | null,

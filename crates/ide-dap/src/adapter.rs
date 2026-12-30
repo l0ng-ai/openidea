@@ -1026,6 +1026,14 @@ async fn spawn_adapter(
             let stream = match connect_with_retries(LOOPBACK, port, Some(&mut child), None, start_timeout).await {
                 Ok(s) => s,
                 Err(e) => {
+                    // The wrapper may already have started Node before the
+                    // TCP handshake failed. No Session owns the adapter yet.
+                    #[cfg(windows)]
+                    if spec.adapter == "js-debug"
+                        && let Some(pid) = child.id()
+                    {
+                        ide_core::process::ProcessTree::capture(pid).terminate();
+                    }
                     if spec.adapter == "rdbg"
                         && let Some(pid) = child.id()
                     {

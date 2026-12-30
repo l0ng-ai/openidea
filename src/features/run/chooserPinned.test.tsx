@@ -10,6 +10,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
+import { useWebConnection } from "@/platform/webBridge";
+import { cocos } from "@/test/cocos";
 import { cmakeConfigName } from "./cmake";
 import { buildRows, ConfigChooserOverlay } from "./ConfigChooser";
 import { loadConfigs, resetRuns, selectConfig, toggleAllConfigurations, togglePinned, useRun } from "./store";
@@ -86,6 +89,108 @@ it("keeps the selection the IDE made when a better configuration of another kind
   ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("boot", "spring-boot")] }));
   await loadConfigs();
   expect(useRun.getState().selectedId).toBe("serve");
+});
+
+it("applies detection preferences to Creator suggestions and retains pinned previews", async () => {
+  const project = { root: "/pinned", trusted: true, cocos } as never;
+  const settings = (run: unknown) => useProject.setState({ project, settings: { run } as never });
+  try {
+    settings({ excludedConfigurationTypes: ["cocos-game-view"] });
+    await loadConfigs();
+    expect(useRun.getState().configs.map((c) => c.id)).toEqual([...configs.map((c) => c.id), "cocos-preview"]);
+    togglePinned("cocos-preview");
+    settings({ autoDetectConfigurations: false });
+    await loadConfigs();
+    expect(useRun.getState().configs.map((c) => c.id)).toContain("cocos-preview");
+    togglePinned("cocos-preview");
+    await loadConfigs();
+    expect(useRun.getState().configs).toEqual(configs);
+  } finally {
+    useProject.setState({ settings: null });
+  }
+});
+
+it("defaults to the browser preview and remembers a Game View selection per project", async () => {
+  const project = { root: "/pinned", trusted: true, cocos };
+  useProject.setState({ project: project as never });
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("cocos-preview");
+  useRun.setState({ chooserOpen: true });
+  const { unmount } = render(<ConfigChooserOverlay />);
+  expect(screen.getByRole("option", { name: /^Cocos Creator Browser Preview/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("option", { name: /^Cocos Creator Game View/ }));
+  expect(useRun.getState().selectedId).toBe("cocos-game-view");
+  unmount();
+  resetRuns();
+  useProject.setState({ project: { ...project, root: "/second" } as never });
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("cocos-preview");
+  resetRuns();
+  useProject.setState({ project: project as never });
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("cocos-game-view");
+});
+
+it("keeps saved Creator configurations, colliding ids and unrelated selections", async () => {
+  useProject.setState({ project: { root: "/pinned", trusted: true, cocos } as never });
+  const custom = config("my-game", "cocos-game-view");
+  ipc.runConfigs.mockResolvedValue({
+    status: "ok",
+    data: [...configs, config("cocos-preview"), config("cocos-game-view"), custom],
+  });
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("cocos-preview-attach");
+  expect(useRun.getState().configs.filter((c) => c.kind === "cocos-preview")).toHaveLength(1);
+  expect(useRun.getState().configs.filter((c) => c.kind === "cocos-game-view")).toEqual([custom]);
+  selectConfig("serve");
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+});
+
+it.each([{ trusted: false }, { unity: {} }, { unreal: {} }, { cocos: null }])(
+  "omits both Creator previews for %j",
+  async (override) => {
+    useProject.setState({ project: { root: "/pinned", trusted: true, cocos, ...override } as never });
+    await loadConfigs();
+    expect(useRun.getState().configs.some((c) => c.kind === "cocos-preview" || c.kind === "cocos-game-view")).toBe(
+      false,
+    );
+  },
+);
+
+it("drops a selected Creator preview in the web app and selects a runnable configuration", async () => {
+  const { active } = useWebConnection.getState();
+  try {
+    useProject.setState({ project: { root: "/pinned", trusted: true, cocos } as never });
+    await loadConfigs();
+    expect(useRun.getState().selectedId).toBe("cocos-preview");
+    useWebConnection.setState({ active: true });
+    await loadConfigs();
+    expect(useRun.getState().configs).toEqual(configs);
+    expect(useRun.getState().selectedId).toBe("serve");
+    const saved = { ...config("start", "cocos-game-view"), detected: false };
+    ipc.runConfigs.mockResolvedValue({ status: "ok", data: [saved, ...configs] });
+    selectConfig(saved.id);
+    await loadConfigs();
+    expect(useRun.getState().configs).toContainEqual(saved);
+    expect(useRun.getState().selectedId).toBe("serve");
+  } finally {
+    useWebConnection.setState({ active });
+  }
+});
+
+it("keeps remote run configurations without adding a local Creator preview", async () => {
+  const { session } = useRemote.getState();
+  try {
+    useProject.setState({ project: { root: "/pinned", trusted: true, cocos } as never });
+    useRemote.setState({
+      session: { target: { kind: "ssh", config: "box" }, root: "/pinned", host: "box", os: "linux", commands: [] },
+    });
+    await loadConfigs();
+    expect(useRun.getState().configs).toEqual(configs);
+  } finally {
+    useRemote.setState({ session });
+  }
 });
 
 it("adds and selects a Unity attach configuration without hiding other configurations", async () => {

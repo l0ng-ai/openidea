@@ -1,0 +1,28 @@
+{
+  "attach": "debug.attachCocos",
+  "attachGameView": "debug.attachCocosGameView",
+  "attachPicker": {
+    "title": "Attach to Cocos Creator Process",
+    "previewLabel": "Preview URL",
+    "chrome": "Chrome",
+    "edge": "Edge",
+    "protocol": "CDP",
+    "portLabel": "Local preview port (HTTP)",
+    "hint": "Attach to a browser preview or launch a new one. Reload the preview to hit a breakpoint in onLoad. Disconnecting leaves an attached tab open.",
+    "empty": "No matching preview found. Start the browser preview in Creator, then enter its local port and refresh."
+  },
+  "gameViewPicker": {
+    "title": "Attach to Cocos Creator Game View",
+    "start": "Start Creator in Debug Mode…"
+  },
+  "debugConfiguration": {
+    "id": "cocos-preview",
+    "label": "Cocos Creator Browser Preview",
+    "icon": "attach-to-process"
+  },
+  "gameViewConfiguration": {
+    "id": "cocos-game-view",
+    "label": "Cocos Creator Game View",
+    "icon": "editor-preview"
+  }
+}

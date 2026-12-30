@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod cocos;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryKind {
@@ -512,12 +514,23 @@ impl LocalHistory {
         let mut undo = DeletionUndo::default();
         let mut remaining = limit;
         for path in paths {
-            self.capture_deleted_entry(path, &mut remaining, &mut undo);
+            self.capture_deleted_entry(path, &mut remaining, &mut undo, crate::cocos::assets::is_cocos_asset(path));
+        }
+        // Decide while the manifest still identifies the project. Otherwise a
+        // branch switch can leave Undo with just a sidecar and no owner.
+        if !undo.skipped.is_empty()
+            && let [asset, sidecar] = paths
+            && crate::cocos::assets::meta_path(asset) == *sidecar
+            && crate::cocos::assets::is_cocos_asset(asset)
+            && crate::unity::assets::project_root(asset).is_none()
+        {
+            undo.skipped.append(&mut undo.directories);
+            undo.skipped.extend(undo.files.drain(..).map(|file| file.path));
         }
         undo
     }
 
-    fn capture_deleted_entry(&self, path: &Path, remaining: &mut usize, undo: &mut DeletionUndo) {
+    fn capture_deleted_entry(&self, path: &Path, remaining: &mut usize, undo: &mut DeletionUndo, cocos: bool) {
         if *remaining == 0 || self.is_internal_path(path) {
             undo.skipped.push(path.into());
             return;
@@ -547,23 +560,37 @@ impl LocalHistory {
                     break;
                 }
                 if let Ok(entry) = entry {
-                    self.capture_deleted_entry(&entry.path(), remaining, undo);
+                    self.capture_deleted_entry(&entry.path(), remaining, undo, cocos);
                 } else if !undo.skipped.iter().any(|entry| entry.as_ref() == path) {
                     undo.skipped.push(path.into());
                 }
             }
-        } else if let Some(id) = read_snapshot_disk_text(path)
-            .and_then(|raw| self.store(path, &document_text(&raw), DELETED, true, Some(raw.as_bytes()), true).ok())
-        {
+        } else if let Some(id) = self.capture_deleted_file(path, cocos) {
             undo.files.push(DeletedFile { path: path.into(), id });
         } else {
             undo.skipped.push(path.into());
         }
     }
 
+    fn capture_deleted_file(&self, path: &Path, cocos: bool) -> Option<String> {
+        let raw = read_snapshot_bytes(path)?;
+        if !raw.iter().take(8192).any(|b| *b == 0)
+            && let Ok(text) = std::str::from_utf8(&raw)
+        {
+            return self.store(path, &document_text(text), DELETED, true, Some(&raw), true).ok();
+        }
+        if cocos {
+            return self.store_cocos_binary(path, &raw).ok();
+        }
+        None
+    }
+
     /// Returns entries the caller should direct the user to recover from the
     /// system Trash. A newly occupied path and its subtree are left alone.
     pub fn restore_deletion_undo(&self, undo: DeletionUndo) -> Vec<ide_core::IpcPath> {
+        if let Some(skipped) = self.restore_cocos_group(&undo) {
+            return skipped;
+        }
         let mut skipped = undo.skipped;
         let mut blocked: Vec<ide_core::IpcPath> = Vec::new();
         for path in undo.directories {

@@ -1265,10 +1265,15 @@ pub fn cli_launch(args: &[String], cwd: &Path) -> IdeResult<Option<Launch>> {
         if project.as_ref().is_some_and(|p| wsl_launch(p).is_some()) {
             return Err(IdeError::invalid("External file locations require a local project folder"));
         }
+        let project = project.or_else(|| cli::creator_project(&file, args));
         path_launch_of(project, vec![file])
     } else if let Some(path) = request.path {
         let path = canonical(&path)?;
-        path_launch(if request.position.is_none() { project_folder(path) } else { path })
+        if let Some(root) = cli::creator_project(&path, args) {
+            path_launch_of(Some(root), vec![path])
+        } else {
+            path_launch(if request.position.is_none() { project_folder(path) } else { path })
+        }
     } else {
         return Ok(None);
     };
@@ -4650,6 +4655,40 @@ mod tests {
         assert_eq!(launch.positions, vec![second]);
         st.add_files_at("main", vec![file], &[]);
         assert!(st.take_launch("main").unwrap().positions.is_empty());
+    }
+
+    #[test]
+    fn external_creator_scripts_keep_their_project_and_source_location() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let project = root.join("Project with spaces");
+        for path in ["assets/game/Player.ts", "extensions/sample/main.js", "other/Tool.ts"] {
+            let file = project.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "export class Example {}").unwrap();
+        }
+        let script = project.join("assets/game/Player.ts");
+        let name = script.to_str().unwrap();
+        let open = |args: &[&str]| cli_launch(&s(args), &root).unwrap().unwrap();
+        std::fs::write(project.join("package.json"), "{}").unwrap();
+        assert!(open(&["openidea", name]).project.is_none());
+        std::fs::write(project.join("package.json"), r#"{"creator":{"version":"3.8.8"}}"#).unwrap();
+        let launch = open(&["openidea", name]);
+        assert_eq!(launch.project, Some(project.clone().into()));
+        assert_eq!(launch.files, [ide_core::IpcPath::from(script.clone())]);
+        let launch = open(&["openidea", "--file", name, "--line", "9", "--column", "3"]);
+        assert_eq!(launch.project, Some(project.clone().into()));
+        assert_eq!(launch.positions, [FilePosition { path: script.clone().into(), line: 8, column: 2 }]);
+        assert_eq!(
+            open(&["openidea", "Project with spaces/extensions/sample/main.js"]).project,
+            Some(project.clone().into())
+        );
+        assert!(open(&["openidea", "Project with spaces/other/Tool.ts"]).project.is_none());
+        assert!(open(&["openidea", "--new-window", name]).project.is_none());
+        assert_eq!(open(&["openidea", ".", "--file", name]).project, Some(root.clone().into()));
+        std::fs::create_dir(project.join("ProjectSettings")).unwrap();
+        std::fs::write(project.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 6000").unwrap();
+        assert!(open(&["openidea", name]).project.is_none());
     }
 
     #[test]

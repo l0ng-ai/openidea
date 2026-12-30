@@ -233,6 +233,9 @@ pub fn affects_roots(rel: &Path) -> bool {
     BUILD_FILES.contains(&name)
         || ROOT_NAMES.contains(&name)
         || is_egg_info(name)
+        || name == crate::cocos::config().asset_root
+        || rel.ends_with(&crate::cocos::config().unity_manifest)
+        || crate::cocos::config().unity_markers.iter().any(|marker| rel.ends_with(marker))
         || matches!(
             name,
             "Assets" | "Packages" | "ProjectSettings" | "ProjectVersion.txt" | "pyvenv.cfg" | "conda-meta"
@@ -328,6 +331,24 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             }
             // Assets and PackageCache may contain arbitrary build files; they aren't nested modules.
             continue;
+        }
+        let cocos = crate::cocos::config();
+        if named(&cocos.asset_root) && named(&cocos.package_file) && crate::cocos::is_project(&dir) {
+            let detected_from = Some(join(&rel, &cocos.package_file));
+            out.push(SourceFolder {
+                path: join(&rel, &cocos.asset_root),
+                kind: RootKind::Source,
+                detected_from: detected_from.clone(),
+            });
+            for name in &cocos.generated_dirs {
+                out.push(SourceFolder {
+                    path: join(&rel, name),
+                    kind: RootKind::Excluded,
+                    detected_from: detected_from.clone(),
+                });
+            }
+            // Preserve module discovery for editor extensions and ordinary JS sources.
+            dirs.retain(|name| name != &cocos.asset_root && !cocos.generated_dirs.contains(name));
         }
         // Excluded before the index and the watchers start, even if the engine creates them later.
         let unreal = files.iter().find_map(|name| {

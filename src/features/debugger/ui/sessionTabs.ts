@@ -1,4 +1,4 @@
-import { isBrowserLaunch } from "../browser";
+import { isBrowserSession } from "../browser";
 import { inTabOrder, type DebugSession } from "../state";
 
 export interface SessionTab {
@@ -10,13 +10,15 @@ export interface SessionTab {
 }
 
 /**
- * One tab per debug session, except that a browser launch is one tab: js-debug runs it as an
- * empty session for the launch and a child for the page, and only the page has anything to show.
+ * For browsers and Creator Game View, js-debug creates an empty session and a child for the page.
+ * Show the page in place of the parent.
  */
 export function sessionTabs(sessions: readonly DebugSession[]): SessionTab[] {
   const parents = new Set(sessions.map((s) => s.parent));
   const launches = new Set(
-    sessions.filter((s) => s.parent == null && isBrowserLaunch(s.launch) && parents.has(s.id)).map((s) => s.id),
+    sessions
+      .filter((s) => s.parent == null && (s.attachedPage || isBrowserSession(s.launch)) && parents.has(s.id))
+      .map((s) => s.id),
   );
   // Ordered by the root's slot: a browser page takes the place of its hidden launch.
   return inTabOrder(sessions)

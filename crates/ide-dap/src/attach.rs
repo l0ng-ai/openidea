@@ -1,7 +1,8 @@
 //! Attach to Process: the current user's processes, grouped by the debugger that can
 //! attach to them (IDEA's `XAttachDebuggerProvider`s): JVMs with a JDWP agent, Node,
 //! Python (debugpy injection), .NET (netcoredbg), Go binaries (Delve) and anything else
-//! natively (LLDB).
+//! natively (LLDB). The Cocos picker separately verifies Chromium preview targets
+//! with CDP before assigning the Cocos kind.
 
 use crate::adapter;
 use ide_core::{IdeError, IdeResult};
@@ -13,6 +14,7 @@ use std::path::Path;
 #[serde(rename_all = "camelCase")]
 pub enum AttachKind {
     Unity,
+    Cocos,
     Java,
     Node,
     Python,

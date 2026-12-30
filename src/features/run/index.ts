@@ -205,8 +205,9 @@ import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRu
 import { selectedTarget } from "./sessionTargets";
 import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
+import creatorDebug from "@/platform/cocosDebug.json";
 import { registerUnityTestActions } from "./unityActions";
 
 const ConfigChooserOverlay = lazyWhen(
@@ -373,6 +374,14 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
       ? { config, show: false }
       : config;
   if (config.kind === UNITY_CONFIG_KIND || config.kind === UNITY_TEST_KIND) return showUnityAttach(config);
+  if (config.kind === creatorDebug.debugConfiguration.id) {
+    await executeAction(creatorDebug.attach, config);
+    return;
+  }
+  if (config.kind === creatorDebug.gameViewConfiguration.id) {
+    await executeAction(creatorDebug.attachGameView, config);
+    return;
+  }
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
@@ -1793,6 +1802,13 @@ export function activate(): () => void {
       if (s.sessions !== prev.sessions) trimAgentArchive();
     }),
     onWorkflowSettingsChange(() => agentRunSettings(), trimAgentArchive),
+    useI18n.subscribe((next, previous) => {
+      if (next.locale === previous.locale) return;
+      // Only the generated preview names depend on the locale. Reloading preserves saved names and the selected ID.
+      const previews = [creatorDebug.debugConfiguration.id, creatorDebug.gameViewConfiguration.id];
+      if (useRun.getState().configs.some((config) => config.detected && previews.includes(config.kind)))
+        void loadConfigs();
+    }),
     (() => {
       let prevLocation = projectLocation(useProject.getState().project?.root);
       return useProject.subscribe((s, prev) => {

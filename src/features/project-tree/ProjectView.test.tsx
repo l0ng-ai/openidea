@@ -42,6 +42,7 @@ import {
   applyFsChange,
 } from "./store";
 import type { OutlineItem, ProjectInfo, UnityProjectInfo } from "@/bindings";
+import { cocos } from "@/test/cocos";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { LspPopups } from "@/editor/lsp/Popups";
@@ -393,6 +394,41 @@ describe("ProjectView", () => {
     fireEvent.doubleClick(row("Packages"));
     await waitFor(() => expect(row("com.demo")).toBeInTheDocument());
     expect(tree).toBeInTheDocument();
+  });
+
+  it("discovers Cocos roots from the real project listing and reacts to a new extensions folder", async () => {
+    fs = new MemoryFs(
+      {
+        [ROOT + "/assets/Player.ts"]: "code",
+        [ROOT + "/assets/Player.ts.meta"]: "metadata",
+        [ROOT + "/library/cache"]: "cache",
+        [ROOT + "/package.json"]: "{}",
+      },
+      ROOT,
+    );
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "Game", null, null, null, cocos);
+    const { rows, row } = setup();
+    const title = renderHook(useProjectTitleMenu);
+    const options = renderHook(useProjectHeaderMenu);
+    expect(title.result.current.label).toBe("Cocos Creator");
+    expect(JSON.stringify(options.result.current)).not.toContain("Show Generated Files");
+    await waitFor(() => expect(rows()).toContain("Player.ts"));
+    expect(row("assets")).toHaveTextContent("Cocos Creator 3.8.8");
+    expect(rows()).toHaveLength(2);
+    act(() => setViewOption("showCocosMeta", true));
+    await waitFor(() => expect(rows()).toContain("Player.ts.meta"));
+    act(() => setViewOption("showCocosMeta", false));
+    await act(async () => {
+      await fs.createDir(ROOT + "/extensions");
+      await applyFsChange({ created: [ROOT + "/extensions"], modified: [], removed: [] });
+    });
+    await waitFor(() => expect(row("extensions")).toBeInTheDocument());
+    expect(rows()).toHaveLength(3);
+    act(() => setViewMode("projectFiles"));
+    await waitFor(() => expect(rows()).toContain("package.json"));
+    act(() => setViewMode("cocos"));
+    await waitFor(() => expect(rows()).toHaveLength(3));
   });
 
   it("toggles Unity metadata in the rooted tree", async () => {

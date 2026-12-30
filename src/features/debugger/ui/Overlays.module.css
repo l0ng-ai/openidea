@@ -535,6 +535,51 @@
   color: var(--fg-muted);
 }
 
+.gameView {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gameView dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+
+.gameView dt {
+  color: var(--fg-muted);
+}
+
+.gameView dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  user-select: text;
+}
+
+.gameView [role="alert"] {
+  color: var(--danger);
+}
+
+.creatorPort,
+.creatorPort label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.creatorPort input {
+  width: 12ch;
+}
+
+.creatorPort [role="alert"] {
+  color: var(--danger);
+}
+
 .attachGrid {
   container: attach-processes / inline-size;
   display: flex;
@@ -545,6 +590,10 @@
   border: 1px solid var(--border-popup);
   border-radius: var(--radius-small);
   font-size: var(--fs-ui);
+}
+
+.attachGrid[inert] {
+  color: var(--fg-subtle);
 }
 
 .attachHeader,

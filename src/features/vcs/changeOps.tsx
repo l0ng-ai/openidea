@@ -36,7 +36,7 @@ import type { UnstashConflictContext } from "./conflictsUi";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { useTodoSettings } from "@/platform/todo";
 import { todoFilterSelection } from "@/platform/todoFilterSelection";
-import { notifyFileOperation } from "@/platform/fileOps";
+import { prepareDeletionNotification } from "./cocosMetadata";
 import { hostTrash } from "@/platform/trash";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
@@ -782,6 +782,7 @@ export async function deleteFiles(paths: readonly string[]) {
     "Delete",
     async () => {
       const thaw = freezeLocalChanges();
+      const notifyDeleted = prepareDeletionNotification();
       const { deleted, failed } = await deleteToTrash(
         paths,
         (path, permanent) => call(commands.fsDelete(path, permanent)),
@@ -791,7 +792,7 @@ export async function deleteFiles(paths: readonly string[]) {
         thaw();
         scheduleRefresh(0);
       });
-      if (deleted.length) notifyFileOperation({ kind: "deleted", paths: deleted.map((item) => item.path) });
+      if (deleted.length) notifyDeleted(deleted.map((item) => item.path));
       if (failed.length)
         throw new Error(failed.map(({ path, error }) => `${baseName(path)}: ${errorMessage(error)}`).join("\n"));
     },

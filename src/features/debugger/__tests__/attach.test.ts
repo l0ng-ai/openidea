@@ -21,6 +21,7 @@ const proc = (p: Partial<AttachableProcess> & Pick<AttachableProcess, "pid" | "k
   commandLine: `${p.kind} app`,
   adapter: {
     unity: "unity",
+    cocos: "js-debug",
     java: "java-debug",
     node: "js-debug",
     python: "debugpy",

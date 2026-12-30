@@ -3554,6 +3554,7 @@ mod tests {
                 settings: Default::default(),
                 workspace: None,
                 unity: None,
+                cocos: None,
                 unreal: None,
                 carried_untitled: None,
             })

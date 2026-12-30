@@ -15,7 +15,10 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import creatorDebug from "@/platform/cocosDebug.json";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { projectSession } from "@/platform/projectSession";
+import { useRemote } from "@/platform/remote";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
@@ -57,7 +60,16 @@ import {
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
-import { activeSession, addWatch, evaluate, isLive, selectedFrame, startSession, useDebug } from "../state";
+import {
+  activeSession,
+  addWatch,
+  evaluate,
+  isLive,
+  selectedFrame,
+  startBrowserSession,
+  startSession,
+  useDebug,
+} from "../state";
 import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
@@ -69,8 +81,14 @@ import {
   useSpecialBreakpoints,
   type SpecialBreakpoint,
 } from "../breakpoints/special";
-import { attachConfig, attachDetail, attachRows, type AttachRow } from "../attach";
-import { openAttachPopup, installAttachAdapter } from "../attachPopup";
+import { attachConfig, attachDetail, attachRows, isCocosProcess, isCreatorLaunch, type AttachRow } from "../attach";
+import {
+  canAttachCocos,
+  openAttachPopup,
+  installAttachAdapter,
+  recheckBrowserPreview,
+  reselectCocosTarget,
+} from "../attachPopup";
 import {
   ANY_EXCEPTION_ADAPTER,
   anyException,
@@ -95,8 +113,9 @@ import { AnyExceptionDetail, ExceptionClassDetail } from "./ExceptionClassDetail
 import { EventBreakpointsSection } from "../js/EventBreakpointsSection";
 import { StreamChainChooser } from "../streams/StreamChainChooser";
 import { StreamAbortDialog } from "../streams/StreamAbortDialog";
-import { closeBreakpointPopover, closeMarkObjectDialog, useOverlays } from "./popoverStore";
+import { closeBreakpointPopover, closeMarkObjectDialog, useOverlays, type AttachPopupState } from "./popoverStore";
 import { CoreDumpDialog } from "./CoreDumpDialog";
+import { GameViewPicker } from "./GameViewPicker";
 import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { breakpointCompletionSource } from "../conditionCompletion";
@@ -1686,33 +1705,96 @@ function ConfigChooser() {
 // --- Attach to Process ------------------------------------------------------------
 
 function AttachPopup() {
+  const mode = useOverlays((s) => s.attach?.mode ?? (s.attach ? "all" : null));
+  if (mode === "cocos-game-view") return <GameViewPicker />;
+  return mode ? <AttachPicker key={mode} /> : null;
+}
+
+function currentBrowserPopup(popup: AttachPopupState) {
+  const { project } = useProject.getState();
+  return (
+    useOverlays.getState().attach === popup &&
+    popup.mode === "cocos" &&
+    popup.session === projectSession() &&
+    canAttachCocos() &&
+    popup.projectRoot === project?.root &&
+    popup.editorVersion === project?.cocos?.editorVersion
+  );
+}
+
+function AttachPicker() {
   const state = useOverlays((s) => s.attach);
   const root = useProject((s) => s.project?.root ?? null);
+  const creator = state?.mode === "cocos";
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
   const [installing, setInstalling] = useState(false);
+  const [portText, setPortText] = useState(() => state?.previewPort?.toString() ?? "");
+  const previewPort = portText === "" ? undefined : Number(portText);
+  const invalidPort =
+    previewPort !== undefined && (!/^\d{1,5}$/.test(portText) || previewPort < 1 || previewPort > 65535);
+  const portChanged = invalidPort || previewPort !== state?.previewPort;
   const gridId = useId();
+  useEffect(() => {
+    if (!creator) return;
+    const invalidate = () => {
+      const popup = useOverlays.getState().attach;
+      if (popup?.mode === "cocos" && !currentBrowserPopup(popup)) useOverlays.setState({ attach: null });
+    };
+    const stopProject = useProject.subscribe(invalidate);
+    const stopRemote = useRemote.subscribe(invalidate);
+    invalidate();
+    return () => {
+      stopProject();
+      stopRemote();
+    };
+  }, [creator]);
   const rows = useMemo(() => attachRows(state?.processes ?? [], filter), [state?.processes, filter]);
   const firstItem = rows.findIndex((r) => r.kind === "process");
   const activeIndex = rows[active]?.kind === "process" ? active : firstItem;
+  const selected = portChanged ? undefined : rows[activeIndex];
   if (!state) return null;
-  const close = () => {
-    setFilter("");
+  const refresh = () => {
+    if (invalidPort || state.processes === null || installing || useOverlays.getState().attach !== state) return;
     setActive(0);
-    useOverlays.setState({ attach: null });
+    if (portChanged) setFilter("");
+    void openAttachPopup(state.mode, state.runConfig, previewPort);
+  };
+  const close = () => {
+    if (useOverlays.getState().attach === state) useOverlays.setState({ attach: null });
   };
   const attach = async (p: AttachableProcess) => {
-    if (state.projectRoot !== undefined && state.projectRoot !== root) return close();
-    close();
-    if (!root) return;
+    if (portChanged || useOverlays.getState().attach !== state || !state.processes?.includes(p)) return;
+    if (!root || (state.projectRoot !== undefined && state.projectRoot !== root)) return close();
+    if (creator !== (p.kind === "cocos") || (creator && !currentBrowserPopup(state))) return close();
+    let pending = creator ? { ...state, processes: null, error: null } : null;
+    useOverlays.setState({ attach: pending });
     try {
-      await startSession(await attachConfig(p, root), { rerunnable: false, runConfig: state.runConfig });
+      const config = await attachConfig(p, root);
+      if (pending) {
+        // Browser selection can itself be asynchronous. Verify the preview immediately before starting.
+        if (!currentBrowserPopup(pending)) return;
+        const matches = await recheckBrowserPreview(p, pending.previewPort);
+        if (!currentBrowserPopup(pending)) return;
+        if (!matches) throw new Error(tx("The browser preview changed. Refresh and select the current preview."));
+        pending = null;
+        useOverlays.setState({ attach: null });
+      }
+      const options = { runConfig: state.runConfig, ...(creator && { reselect: reselectCocosTarget(state) }) };
+      if (isCreatorLaunch(p)) await startBrowserSession(config, options);
+      else await startSession(config, { ...options, rerunnable: false });
     } catch (e) {
+      if (pending) {
+        if (currentBrowserPopup(pending)) {
+          useOverlays.setState({ attach: { ...pending, processes: [], error: errorText(e) } });
+        }
+        return;
+      }
       notifications().notify({
         group: "run",
         level: "error",
         key: "debug.attach",
-        title: `Cannot attach to ${p.name} (${p.pid})`,
+        title: p.pid ? `Cannot attach to ${p.name} (${p.pid})` : `Cannot start ${p.name}`,
         body: errorText(e),
       });
     }
@@ -1729,7 +1811,13 @@ function AttachPopup() {
     <Dialog
       open
       onClose={close}
-      title={state.mode === "unity" ? "Attach to Unity Process" : "Attach to Process"}
+      title={
+        state.mode === "unity"
+          ? "Attach to Unity Process"
+          : state.mode === "cocos"
+            ? creatorDebug.attachPicker.title
+            : "Attach to Process"
+      }
       width={780}
       minWidth={360}
       minHeight={300}
@@ -1737,25 +1825,27 @@ function AttachPopup() {
       dismissOnBackdrop
       closeOnDeactivate
       className={styles.attachDialog}
-      aria-label={state.mode === "unity" ? "Attach to Unity Process" : "Attach to process"}
+      aria-label={
+        state.mode === "unity"
+          ? "Attach to Unity Process"
+          : state.mode === "cocos"
+            ? creatorDebug.attachPicker.title
+            : "Attach to process"
+      }
       buttons={[
         {
           label: "Refresh",
           role: "extra",
-          disabled: state.processes === null || installing,
-          onClick: () => {
-            setActive(0);
-            void openAttachPopup(state.mode, state.runConfig);
-          },
+          disabled: state.processes === null || installing || invalidPort,
+          onClick: refresh,
         },
         { label: "Cancel", role: "cancel", onClick: close },
         {
-          label: "Attach",
+          label: selected?.kind === "process" && isCreatorLaunch(selected.process) ? "Launch" : "Attach",
           role: "default",
-          disabled: rows[activeIndex]?.kind !== "process" || installing,
+          disabled: selected?.kind !== "process" || installing,
           onClick: () => {
-            const row = rows[activeIndex];
-            if (row?.kind === "process") void attach(row.process);
+            if (selected?.kind === "process") void attach(selected.process);
           },
         },
       ]}
@@ -1768,6 +1858,37 @@ function AttachPopup() {
               below. Stopping debugging disconnects without closing Unity.
             </T>
           </p>
+        )}
+        {state.mode === "cocos" && (
+          <>
+            <p>
+              <T>{creatorDebug.attachPicker.hint}</T>
+            </p>
+            <div className={styles.creatorPort}>
+              <label>
+                <T>{creatorDebug.attachPicker.portLabel}</T>
+                <Input
+                  value={portText}
+                  disabled={state.processes === null}
+                  inputMode="numeric"
+                  placeholder="Automatic"
+                  invalid={invalidPort}
+                  onChange={(event) => setPortText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    refresh();
+                  }}
+                />
+              </label>
+              {invalidPort && (
+                <span role="alert">
+                  <T>Enter a port between 1 and 65535.</T>
+                </span>
+              )}
+            </div>
+          </>
         )}
         <Input
           value={filter}
@@ -1796,7 +1917,7 @@ function AttachPopup() {
           </div>
         ) : state.error ? (
           <div className={styles.empty}>
-            <div>{state.error}</div>
+            <div role="alert">{state.error}</div>
             {state.installTool && (
               <Button
                 disabled={installing}
@@ -1813,20 +1934,19 @@ function AttachPopup() {
           <div
             id={gridId}
             className={styles.attachGrid}
+            inert={portChanged}
             role="grid"
             aria-label={tx("Processes")}
             aria-rowcount={rows.filter((r) => r.kind === "process").length + 1}
           >
             <div role="rowgroup">
               <div className={styles.attachHeader} role="row" aria-rowindex={1}>
-                <span role="columnheader">
-                  <T>Executable</T>
-                </span>
+                <span role="columnheader">{state.mode === "cocos" ? <T>Project</T> : <T>Executable</T>}</span>
                 <span role="columnheader" className={styles.attachPid}>
                   <T>PID</T>
                 </span>
                 <span role="columnheader">
-                  <T>Command line</T>
+                  {state.mode === "cocos" ? <T>{creatorDebug.attachPicker.previewLabel}</T> : <T>Command line</T>}
                 </span>
               </div>
             </div>
@@ -1853,29 +1973,35 @@ function AttachPopup() {
                     ? tx`No attachable processes match the filter.`
                     : state.mode === "unity"
                       ? tx`No Unity Editor processes found. Open Unity Editor, then refresh.`
-                      : tx`No attachable processes.`}
+                      : state.mode === "cocos"
+                        ? tx(creatorDebug.attachPicker.empty)
+                        : tx`No attachable processes.`}
                 </div>
               }
               renderItem={(r) => {
                 if (r.kind !== "process") return null;
                 const { name, pid, commandLine, port } = r.process;
+                const cocos = isCocosProcess(r.process) ? r.process.cocos : undefined;
                 const endpoint = port == null ? null : attachDetail(r.process);
+                const detail = cocos?.url ?? commandLine;
                 return (
                   <div className={styles.attachRow} role="presentation">
-                    <span className={styles.attachCell} role="gridcell" title={name}>
-                      {name}
+                    <span className={styles.attachCell} role="gridcell" title={cocos?.webRoot ?? name}>
+                      {cocos ? basename(cocos.webRoot) || cocos.webRoot : name}
                     </span>
                     <span className={styles.attachPid} role="gridcell">
-                      {pid}
+                      {pid || r.process.kind !== "cocos" ? pid : "—"}
                     </span>
                     <span className={styles.attachCommand} role="gridcell">
-                      <span className={styles.attachCell} title={commandLine}>
-                        {commandLine}
+                      <span className={styles.attachCell} title={detail}>
+                        {detail}
                       </span>
                       {endpoint && (
                         <span className={styles.attachEndpoint} title={endpoint}>
                           <span className={styles.attachFullAddress}>{endpoint}</span>
-                          <span className={styles.attachPort}>:{port}</span>
+                          <span className={styles.attachPort}>
+                            {cocos ? `${creatorDebug.attachPicker.protocol} ${port}` : `:${port}`}
+                          </span>
                         </span>
                       )}
                     </span>

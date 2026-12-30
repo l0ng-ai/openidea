@@ -5,7 +5,27 @@ use crate::FileMove;
 use ide_core::{IdeError, IdeResult, WorkspaceEdit};
 use std::path::{Path, PathBuf};
 
+use crate::cocos::assets;
 mod project;
+pub(crate) use project::copy_document;
+
+/// New assets are imported by Creator. Do not shadow orphan metadata, or
+/// create a standalone sidecar outside a Creator import transaction.
+pub fn validate_create(path: &Path) -> IdeResult<()> {
+    if assets::is_cocos_asset(path) {
+        assets::validate_new_cocos_asset(path)?;
+    }
+    Ok(())
+}
+
+/// Directory comparison merges entries independently. It cannot merge a
+/// Cocos resource and its metadata or safely rewrite a partial UUID graph.
+pub fn validate_merge(from: &Path, to: &Path) -> IdeResult<()> {
+    if assets::is_cocos_asset(from) || assets::is_cocos_asset(to) {
+        return Err(IdeError::invalid("Copy Cocos assets in Project View to keep metadata and references together"));
+    }
+    Ok(())
+}
 
 pub fn copy(from: &Path, to: &Path) -> IdeResult<()> {
     project::copy(from, to).unwrap_or_else(|| ide_vfs::copy(from, to))
@@ -22,7 +42,7 @@ pub fn delete(path: &Path) -> IdeResult<()> {
     project::delete(path).unwrap_or_else(|| ide_vfs::delete(path))
 }
 
-/// Deletes without the Trash, with the same project rules (a Unity asset takes its `.meta`).
+/// Deletes without the Trash, with the same project rules for engine metadata.
 pub fn delete_permanently(path: &Path) -> IdeResult<()> {
     project::delete_permanently(path).unwrap_or_else(|| ide_vfs::delete_permanently(path))
 }

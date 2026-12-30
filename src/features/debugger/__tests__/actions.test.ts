@@ -19,6 +19,8 @@ const ipc = vi.hoisted(() => {
     debugStepInTarget: vi.fn(() => ok(null)),
     debugRestartFrame: vi.fn(() => ok(null)),
     debugSetNextStatement: vi.fn(() => ok(null)),
+    debugCocosProcesses: vi.fn(() => ok([])),
+    debugCocosGameView: vi.fn(() => ok({ state: "notRunning", editorPath: null, target: null })),
     debugAttachableProcesses: vi.fn(() =>
       ok([
         { pid: 9, name: "node", commandLine: "node a.js", kind: "node", adapter: "js-debug", host: null, port: null },
@@ -90,11 +92,21 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   };
 });
 
-import { executeAction, executeActionOrThrow, getAction, isActionEnabled, registerActions } from "@/platform/actions";
+import {
+  executeAction,
+  executeActionOrThrow,
+  getAction,
+  isActionEnabled,
+  isActionVisible,
+  registerActions,
+} from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
-import type { DebugCapabilities, RunConfig } from "@/platform/ipc";
+import type { DebugCapabilities, ProjectInfo, RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
+import { cocos } from "@/test/cocos";
+import creatorDebug from "../../../../crates/ide-dap/src/cocos_debug.json";
 import {
   provideNotificationService,
   provideToolWindowService,
@@ -111,6 +123,7 @@ import {
   useSpecialBreakpoints,
 } from "../breakpoints/special";
 import {
+  handleDebugEvent,
   publishContext,
   selectFrame,
   updateExecutionPoint,
@@ -293,6 +306,26 @@ describe("debugger actions (IDEA parity)", () => {
     });
     await executeAction(id);
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("keeps js-debug's thread zero for stack requests, stepping and resuming a Creator page", async () => {
+    paused({ adapter: "js-debug", status: "running", selectedThread: null, stoppedThread: null });
+    handleDebugEvent(4, { kind: "started", name: "Creator page", adapter: "js-debug", parent: 3 });
+    const stopped = {
+      kind: "stopped",
+      threadId: 0,
+      reason: "breakpoint",
+      description: null,
+      allThreadsStopped: true,
+    } as const;
+    handleDebugEvent(4, stopped);
+    expect(ipc.debugStackTrace).toHaveBeenCalledWith(4, 0);
+    expect(useDebug.getState().sessions[4]).toMatchObject({ selectedThread: 0, stoppedThread: 0 });
+    await executeAction("debug.stepOver");
+    expect(ipc.debugStep).toHaveBeenCalledWith(4, 0, "over");
+    handleDebugEvent(4, { ...stopped, reason: "step" });
+    await executeAction("debug.resume");
+    expect(ipc.debugResume).toHaveBeenCalledWith(4, 0);
   });
 
   it("Force Step Over / Force Step Into / Force Run to Cursor", async () => {
@@ -666,6 +699,81 @@ describe("debugger actions (IDEA parity)", () => {
     await settle();
     expect(ipc.debugAttachableProcesses).toHaveBeenCalled();
     expect(useOverlays.getState().attach?.processes?.map((p) => p.pid)).toEqual([9]);
+  });
+
+  it.each([
+    { id: "debug.attachCocos", kind: "cocos-preview", mode: "cocos", name: "Cocos Creator Browser Preview" },
+    {
+      id: "debug.attachCocosGameView",
+      kind: "cocos-game-view",
+      mode: "cocos-game-view",
+      name: "Cocos Creator Game View",
+    },
+  ])("opens only the requested $name picker with its own configuration", async ({ id, kind, mode, name }) => {
+    const previous = useProject.getState();
+    const project = { root: "/game", trusted: true, cocos } as ProjectInfo;
+    const config = { id: "custom", name, kind, command: "", args: [], debugAdapter: null };
+    const action = getAction(id)!;
+    setContext("projectOpen", true);
+    useProject.setState({ project, opening: false });
+    try {
+      expect(action.description).toBe(name);
+      expect(isActionVisible(action, { "cocos.previewAvailable": true })).toBe(true);
+      expect(isActionVisible(action, { "cocos.project": true, "cocos.previewAvailable": false })).toBe(false);
+      expect(isActionVisible(action, {})).toBe(false);
+      await executeActionOrThrow(id, config);
+      expect(useOverlays.getState().attach).toMatchObject({ mode, runConfig: config, projectRoot: project.root });
+      expect(ipc.debugCocosProcesses).toHaveBeenCalledTimes(mode === "cocos" ? 1 : 0);
+      expect(ipc.debugCocosGameView).toHaveBeenCalledTimes(mode === "cocos-game-view" ? 1 : 0);
+      expect(ipc.debugAttachableProcesses).not.toHaveBeenCalled();
+      useOverlays.setState({ attach: null });
+      await executeActionOrThrow(id, { ...config, kind: mode === "cocos" ? "cocos-game-view" : "cocos-preview" });
+      expect(useOverlays.getState().attach?.runConfig).toBeUndefined();
+      expect(ipc.debugStart).not.toHaveBeenCalled();
+    } finally {
+      clearContext("projectOpen");
+      useProject.setState(previous, true);
+    }
+  });
+
+  it("rediscovers a Game View from the current project when a generic attach supplies a target", async () => {
+    const previous = useProject.getState();
+    useProject.setState({ project: { root: "/game", trusted: true, cocos } as ProjectInfo, opening: false });
+    try {
+      const target = { type: creatorDebug.gameView.adapterType, webRoot: "/other" };
+      await executeActionOrThrow("debug.attach", { attachable: { pid: 9, kind: "cocos", cocos: target } });
+      expect(ipc.debugCocosGameView).toHaveBeenCalledExactlyOnceWith();
+      expect(ipc.debugCocosProcesses).not.toHaveBeenCalled();
+      expect(useOverlays.getState().attach).toMatchObject({ mode: "cocos-game-view", projectRoot: "/game" });
+      expect(ipc.debugStart).not.toHaveBeenCalled();
+    } finally {
+      useProject.setState(previous, true);
+    }
+  });
+
+  it("blocks both Creator actions outside trusted local Creator projects", async () => {
+    const previous = useProject.getState();
+    const { session } = useRemote.getState();
+    const project = { root: "/game", trusted: true, cocos } as ProjectInfo;
+    setContext("projectOpen", true);
+    try {
+      for (const override of [{ trusted: false }, { unity: {} }, { unreal: {} }, { cocos: null }]) {
+        useProject.setState({ project: { ...project, ...override } as ProjectInfo });
+        expect(isActionEnabled(getAction("debug.attachCocos")!)).toBe(false);
+        expect(isActionEnabled(getAction("debug.attachCocosGameView")!)).toBe(false);
+      }
+      useProject.setState({ project });
+      useRemote.setState({ session: { root: project.root } as NonNullable<typeof session> });
+      expect(await executeAction("debug.attachCocos")).toBe(false);
+      expect(await executeAction("debug.attachCocosGameView")).toBe(false);
+      expect(useOverlays.getState().attach).toBeNull();
+      expect(ipc.debugCocosProcesses).not.toHaveBeenCalled();
+      expect(ipc.debugCocosGameView).not.toHaveBeenCalled();
+    } finally {
+      clearContext("projectOpen");
+      useRemote.setState({ session });
+      useProject.setState(previous, true);
+    }
   });
 
   it("Evaluate prefills the expression at the caret, or the whole selection", async () => {

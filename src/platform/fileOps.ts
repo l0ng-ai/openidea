@@ -9,6 +9,8 @@ import { isSameOrInside } from "./paths";
 export interface FileOperation {
   kind: "created" | "deleted";
   paths: string[];
+  /** Companion files eligible for deletion confirmation, restricted by the operation's snapshot. */
+  deletedSidecars?: string[];
 }
 
 type Listener = (op: FileOperation) => void;

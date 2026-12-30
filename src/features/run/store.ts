@@ -38,6 +38,8 @@ import { downloadJdkActions } from "@/platform/jdk";
 import { buildToolRecovery, goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { canUseCocosPreview } from "@/platform/cocosPreview";
+import creatorDebug from "@/platform/cocosDebug.json";
 import { executeAction } from "@/platform/actions";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
@@ -357,11 +359,33 @@ export async function loadConfigs(): Promise<void> {
     // A context run, a deletion or a pin may have changed what the pending request should keep.
     if (version !== retainedConfigsVersion) return loadConfigs();
     const configs = [...saved, ...temps];
+    const project = useProject.getState().project;
+    const creator = canUseCocosPreview(project);
     const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
-    if (useProject.getState().project?.unity) {
-      saved.forEach(keepDependencies);
-      const suggest = (kind: string, id: string) =>
-        retained.has(id) || (autoDetectConfigurations && !excludedConfigurationTypes.includes(kind));
+    if (creator || project?.unity) saved.forEach(keepDependencies);
+    const suggest = (kind: string, id: string) =>
+      retained.has(id) || (autoDetectConfigurations && !excludedConfigurationTypes.includes(kind));
+    if (creator) {
+      for (const preview of [creatorDebug.debugConfiguration, creatorDebug.gameViewConfiguration]) {
+        if (configs.some((config) => config.kind === preview.id)) continue;
+        let id = preview.id;
+        while (configs.some((config) => config.id === id)) id += "-attach";
+        if (!suggest(preview.id, id)) continue;
+        configs.push({
+          id,
+          name: tx(preview.label),
+          kind: preview.id,
+          command: "",
+          args: [],
+          cwd: null,
+          env: {},
+          detected: true,
+          isTest: false,
+          debugAdapter: null,
+        });
+      }
+    }
+    if (project?.unity) {
       if (suggest(UNITY_CONFIG_KIND, "unity-editor") && !configs.some((config) => config.kind === UNITY_CONFIG_KIND)) {
         let id = "unity-editor";
         while (configs.some((config) => config.id === id)) id += "-attach";
@@ -410,11 +434,15 @@ export async function loadConfigs(): Promise<void> {
       return companions.size ? [...new Set(ids.map((id) => companions.get(id) ?? id))] : ids;
     };
     const defaults = cmake ? cmakeChooserConfigs(saved) : saved;
-    const keep = stored === CURRENT_FILE || available.some((c) => c.id === stored);
+    // Keep saved previews editable on other hosts without automatically selecting an unavailable debugger.
+    const selectable = (c: RunConfig) =>
+      creator || (c.kind !== creatorDebug.debugConfiguration.id && c.kind !== creatorDebug.gameViewConfiguration.id);
+    const keep = stored === CURRENT_FILE || available.some((c) => c.id === stored && selectable(c));
+    const preferredKind = creator ? creatorDebug.debugConfiguration.id : UNITY_CONFIG_KIND;
     const selectedId = keep
       ? stored
-      : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
-        defaultSelection(defaults)?.id ??
+      : (configs.find((config) => config.kind === preferredKind)?.id ??
+        defaultSelection(defaults.filter(selectable))?.id ??
         CURRENT_FILE);
     // Still the IDE's pick while it stays selected.
     if (!keep) autoSelected = selectedId;

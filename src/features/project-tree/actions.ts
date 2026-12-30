@@ -331,6 +331,7 @@ export function registerProjectActions(): () => void {
     title: tx`Project View: ${txPart(label)}`,
     category: "View",
     ...(key === "showUnityMetaWarnings" ? { when: "unity.project", visibleWhen: "unity.project" } : {}),
+    ...(key.startsWith("showCocos") ? { when: "cocos.project", visibleWhen: "cocos.project" } : {}),
     // Only the Solution pane has files its projects leave out.
     ...(key === "showAllFiles" ? { enabled: () => useProjectTree.getState().mode === "solution" } : {}),
     // IDEA's former names of Always Select Opened File and Open Files with Single Click.
@@ -350,6 +351,7 @@ export function registerProjectActions(): () => void {
     title: tx`Project View: Show ${txPart(label)}`,
     category: "View",
     when: OPEN,
+    ...(mode === "cocos" ? { when: "cocos.project", visibleWhen: "cocos.project" } : {}),
     keywords: ["project", "pane", "scope", "view as"],
     run: () => {
       setViewMode(mode);

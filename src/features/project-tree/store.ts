@@ -4,8 +4,9 @@
  * Kept outside React so actions (keyboard, Find Action, context menu) share it.
  */
 import { create } from "zustand";
-import type { UnrealProjectInfo, UnityProjectInfo } from "@/bindings";
+import type { CocosProjectInfo, UnrealProjectInfo, UnityProjectInfo } from "@/bindings";
 import { call } from "@/platform/ipc";
+import { creatorProject } from "@/platform/assetMetadata";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
 import { isLibraryPath } from "@/editor/api";
 import { withDocument } from "@/editor/lsp/files";
@@ -68,6 +69,7 @@ import {
   planRefresh,
   visibleEntries,
   visibleInfo,
+  cocosViewRoots,
   unityAssetsRoot,
   unityPackagesRoot,
   unityPathVisible,
@@ -109,6 +111,7 @@ import {
 } from "./paths";
 
 export interface ViewOptions extends TreeOptions {
+  showCocosMetaWarnings: boolean;
   showUnityMetaWarnings: boolean;
   /** Select the active editor's file in the tree (IDEA: Always Select Opened File). */
   autoscrollFromSource: boolean;
@@ -132,6 +135,7 @@ export interface ViewOptions extends TreeOptions {
 
 export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   ...DEFAULT_TREE_OPTIONS,
+  showCocosMetaWarnings: true,
   showUnityMetaWarnings: true,
   autoscrollFromSource: false,
   singleClickOpen: false,
@@ -160,6 +164,7 @@ function storedOptions(): ViewOptions {
 
 /** IDEA's Project view panes ("Project ▾" in the tool window header). */
 type BuiltinViewMode =
+  | "cocos"
   | "unity"
   | "unreal"
   | "solution"
@@ -174,6 +179,7 @@ export type ViewMode = BuiltinViewMode | ProjectViewPaneId;
 type CachedDirectoryProjection = DirectoryProjection & { options: ViewOptions };
 
 export const VIEW_MODES: ReadonlyArray<[BuiltinViewMode, string]> = [
+  ["cocos", "Cocos Creator"],
   ["unity", "Unity"],
   ["unreal", "Unreal"],
   ["solution", "Solution"],
@@ -201,6 +207,7 @@ export interface Clipboard {
 }
 
 interface ProjectTreeState {
+  cocos: CocosProjectInfo | null;
   unity: UnityProjectInfo | null;
   unreal: UnrealProjectInfo | null;
   /** A project root holds a .NET solution or project file (the Solution pane); null until every root was read. */
@@ -260,6 +267,7 @@ const OPTIONS_KEY = "openidea.projectTree.options";
 const MODE_KEY = "openidea.projectTree.mode";
 const SCOPE_KEY = "openidea.projectTree.scope";
 const expandedKey = (root: string) => `openidea.projectTree.expanded:${root}`;
+const cocosExpandedKey = (root: string) => `openidea.projectTree.expanded.cocos:${root}`;
 const solutionExpandedKey = (root: string) => `openidea.projectTree.expanded.solution:${root}`;
 const MAX_PERSISTED = 3000;
 
@@ -281,6 +289,7 @@ function writeJson(key: string, value: unknown) {
 }
 
 export const useProjectTree = create<ProjectTreeState>(() => ({
+  cocos: null,
   unity: null,
   unreal: null,
   dotnet: null,
@@ -327,6 +336,7 @@ const set = (patch: Partial<ProjectTreeState>) => useProjectTree.setState(patch)
 // Derived model (memoised on its inputs so React and actions share one instance)
 
 let memo: {
+  cocos: CocosProjectInfo | null;
   unity: UnityProjectInfo | null;
   unreal: UnrealProjectInfo | null;
   root: string | null;
@@ -367,6 +377,8 @@ const filesOf = (s: ProjectTreeState) =>
         : null;
 
 function treeOptions(s: ProjectTreeState): TreeOptions {
+  if (s.mode === "cocos" && s.cocos && s.root)
+    return { ...s.options, compact: false, cocosMetaSuffix: s.cocos.metaSuffix };
   if (s.mode === "unity" && s.unity && s.root) return { ...s.options, compact: false, unityRoot: s.root };
   if (s.mode === "unreal" && s.unreal && s.root) return { ...s.options, compact: false, unrealRoot: s.root };
   return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
@@ -400,10 +412,11 @@ export function solutionViewAvailable(
 
 /** Whether a built-in or plugin pane can be selected for the current project. */
 export function modeAvailable(
-  s: Pick<ProjectTreeState, "unity" | "unreal" | "dotnet">,
+  s: Pick<ProjectTreeState, "cocos" | "unity" | "unreal" | "dotnet">,
   mode: ViewMode,
   roots: ReadonlyMap<string, ProjectViewRootContribution> = useProjectViewRoots.getState().roots,
 ): boolean {
+  if (mode === "cocos") return !!creatorProject(s);
   if (mode === "unity") return !!s.unity;
   if (mode === "unreal") return !!s.unreal;
   if (mode === "solution") return solutionViewAvailable(s.unity, roots, s.dotnet, s.unreal);
@@ -449,6 +462,7 @@ function paneViewRoots(
   all: readonly ProjectViewRootContribution[],
 ): ProjectViewRootContribution[] {
   const roots = all.filter((r) => (s.mode === "solution" ? r.view === "solution" : r.view !== "solution"));
+  if (s.mode === "cocos") return [];
   return s.mode === "unity" && s.unity && !s.options.showUnityGenerated ? roots.filter((r) => !r.generated) : roots;
 }
 
@@ -460,6 +474,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   const flat = flatRootsOf(s);
   if (
     memo &&
+    memo.cocos === s.cocos &&
     memo.unity === s.unity &&
     memo.unreal === s.unreal &&
     memo.root === s.root &&
@@ -545,7 +560,14 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
         : buildModel({ path: s.root!, name: s.name }, s.listings, options, placeholder);
   let model = EMPTY_MODEL;
   if (s.root) {
-    if (s.mode === "projectFiles") model = project();
+    if (s.mode === "cocos" && s.cocos) {
+      const cocos = s.cocos;
+      const paths = cocosViewRoots(s.root, cocos, s.listings.get(s.root) ?? []);
+      const roots = paths.map((path) => ({ path, label: nameOf(path), icon: "folder" }));
+      model = withExtraRoots(EMPTY_MODEL, roots, s.listings, options, placeholder);
+      if (model.roots[0])
+        model.roots[0].detail = cocos.editorVersion ? `Cocos Creator ${cocos.editorVersion}` : "Cocos Creator";
+    } else if (s.mode === "projectFiles") model = project();
     else if (s.mode === "scratches")
       model = withExtraRoots(EMPTY_MODEL, contributed.filter(isScratchRoot), s.listings, options, placeholder);
     else if (files)
@@ -602,6 +624,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     if (flat) model = withFlatPackages(model, flat, options);
   }
   memo = {
+    cocos: s.cocos,
     unity: s.unity,
     unreal: s.unreal,
     root: s.root,
@@ -743,6 +766,7 @@ export function initProjectTree(
   members: readonly string[] | null = null,
   unity: UnityProjectInfo | null = null,
   unreal: UnrealProjectInfo | null = null,
+  creator: CocosProjectInfo | null = null,
 ) {
   originSeq++;
   cancelExpansion();
@@ -758,14 +782,13 @@ export function initProjectTree(
   solutionRootsPending = false;
   const previous = get();
   const previousMode = previous.mode;
-  const engineMode: ViewMode | null = unreal ? "unreal" : unity ? "unity" : null;
+  const cocos = creatorProject({ unity, unreal, cocos: creator });
+  const engineMode = unreal ? "unreal" : unity ? "unity" : cocos ? "cocos" : null;
   // "solution" stays while the new roots are read: `dotnet` then keeps it or falls back to "project".
-  const mode =
-    engineMode && (previousMode === "project" || previousMode === "solution")
-      ? engineMode
-      : !engineMode && (previousMode === "unity" || previousMode === "unreal")
-        ? "project"
-        : previousMode;
+  let mode = previousMode;
+  if (cocos && root !== previous.root) mode = "cocos";
+  else if (mode === "unity" || mode === "unreal" || mode === "cocos") mode = engineMode ?? "project";
+  else if (engineMode && (mode === "project" || mode === "solution")) mode = engineMode;
   // Keep the remaining members' types visible while the workspace is rescanned.
   const projectTypes = new Map<string, ProjectType>();
   if (root === previous.root && members) {
@@ -775,6 +798,7 @@ export function initProjectTree(
     }
   }
   set({
+    cocos,
     unity,
     unreal,
     dotnet: null,
@@ -786,7 +810,7 @@ export function initProjectTree(
     projectTypes,
     listings: new Map(),
     slowListings: new Set(),
-    expanded: initialExpanded(root, mode, members, unity),
+    expanded: initialExpanded(root, mode, members, unity, cocos),
     individualFolders: new Set(),
     selected: new Set(),
     selectedSegments: new Map(),
@@ -806,7 +830,7 @@ const modeExpanded = new Map<ViewMode, ReadonlySet<string>>();
 const autoExpanded = new Set<string>();
 
 const persistsExpansion = (mode: ViewMode) =>
-  mode === "project" || mode === "unity" || mode === "unreal" || mode === "solution";
+  mode === "project" || mode === "unity" || mode === "unreal" || mode === "cocos" || mode === "solution";
 
 /** "Project" restores the persisted expansion; other panes start with their roots open. */
 function initialExpanded(
@@ -814,6 +838,7 @@ function initialExpanded(
   mode: ViewMode,
   members = get().members,
   unity = get().unity,
+  cocos = get().cocos,
 ): Set<string> {
   if (!root || isFilteredMode(mode)) return new Set();
   if (mode === "scratches")
@@ -826,6 +851,8 @@ function initialExpanded(
   // nodes outside it (content roots, contributed roots) stay open.
   // Keys of nodes that no longer exist are inert. Only a first open expands the roots.
   const scope = projectLocation(root) ?? root;
+  if (mode === "cocos" && cocos)
+    return new Set(readJson<string[]>(cocosExpandedKey(scope)) ?? cocosViewRoots(root, cocos).slice(0, 1));
   if (mode === "solution") {
     // Its roots come with the .NET scan: `expandSolutionRoots` opens them on a first open.
     const persisted = readJson<string[]>(solutionExpandedKey(scope));
@@ -848,7 +875,11 @@ function persistExpanded() {
     if (!root || !persistsExpansion(mode)) return;
     const scope = projectLocation(root) ?? root;
     writeJson(
-      mode === "solution" ? solutionExpandedKey(scope) : expandedKey(scope),
+      mode === "solution"
+        ? solutionExpandedKey(scope)
+        : mode === "cocos"
+          ? cocosExpandedKey(scope)
+          : expandedKey(scope),
       [...expanded].slice(0, MAX_PERSISTED),
     );
   }, 300);
@@ -1992,10 +2023,20 @@ function viaProjectReference<P extends { csprojPath: string | null; deps: ExtraR
   return null;
 }
 
+function cocosViewRootFor(s: ProjectTreeState, path: string) {
+  if (!s.root || !s.cocos || (!s.options.showCocosMeta && path.endsWith(s.cocos.metaSuffix))) return null;
+  const roots = cocosViewRoots(s.root, s.cocos, s.listings.get(s.root));
+  return roots.find((root) => isSameOrInside(path, root)) ?? null;
+}
+
 function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTarget | null {
   const state = get();
   const project = state.root;
   if (!project) return null;
+  if (state.mode === "cocos") {
+    const root = cocosViewRootFor(state, requested);
+    return root ? { path: requested, root } : null;
+  }
   const all = projectViewRoots(useProjectViewRoots.getState().roots);
   const contributed = paneViewRoots(state, all);
   if (state.mode === "solution") {
@@ -2373,6 +2414,8 @@ export function modeShows(path: string, mode = get().mode): boolean {
   if (!state.root) return false;
   if (isPluginProjectViewPane(mode)) return !hiddenScratch(path, state);
   switch (mode) {
+    case "cocos":
+      return !!cocosViewRootFor(state, path);
     case "unity": {
       if (!state.unity || !unityPathVisible(path, treeOptions({ ...state, mode })) || hiddenScratch(path, state))
         return false;
@@ -2509,7 +2552,7 @@ export async function expandAll(from?: string, limit = 400) {
   // Filtered panes hold every folder already.
   if (isFilteredMode(mode))
     return setExpanded(new Set([...model.byKey.values()].filter((n) => n.dir).map((n) => n.key)));
-  const queue = [from ?? model.roots[0]?.key ?? root];
+  const queue = mode === "cocos" && !from ? model.roots.map((node) => node.key) : [from ?? model.roots[0]?.key ?? root];
   if (isPluginProjectViewPane(mode)) return expandProjectedFolders(queue, limit);
   const toExpand = new Set(get().expanded);
   const flat = flatRootsOf(get());

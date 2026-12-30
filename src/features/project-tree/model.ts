@@ -3,7 +3,8 @@
  * nodes (filtering, sorting, IDEA's "Compact Middle Packages") and plans the
  * incremental refresh for `fsChanged` events. No React, no IPC.
  */
-import type { ClassKind, FileEntry, OutlineItem } from "@/bindings";
+import type { ClassKind, CocosProjectInfo, FileEntry, OutlineItem } from "@/bindings";
+import cocosConfig from "../../../crates/ide-workspace/src/cocos.json";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { ipcPath, isArchiveEntryPath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
@@ -24,6 +25,9 @@ export interface TreeOptions {
   unityRoot?: string;
   /** Applied only by the Unreal pane, never persisted as a user preference. */
   unrealRoot?: string;
+  /** The Cocos Creator pane filters metadata without changing the other panes or the index. */
+  cocosMetaSuffix?: string;
+  showCocosMeta: boolean;
   showUnityMeta: boolean;
   /** Generated build output, shared by the engine panes (Unity's Library, Unreal's Binaries/Intermediate). */
   showUnityGenerated: boolean;
@@ -51,6 +55,7 @@ export interface TreeOptions {
 export type SortKey = "name" | "type" | "modified";
 
 export const DEFAULT_TREE_OPTIONS: TreeOptions = {
+  showCocosMeta: false,
   showUnityMeta: false,
   showUnityGenerated: false,
   showHidden: false,
@@ -173,7 +178,14 @@ export function unrealPathVisible(path: string, opts: TreeOptions): boolean {
   return true;
 }
 
+/** Navigation can target either folder before the listing arrives. Rows require an actual directory. */
+export function cocosViewRoots(root: string, project: CocosProjectInfo, entries?: readonly FileEntry[]): string[] {
+  const paths = [joinPath(root, project.assetRoot), joinPath(root, cocosConfig.extensionsRoot)];
+  return entries ? paths.filter((path) => entries.some((e) => e.kind === "dir" && e.path === path)) : paths;
+}
+
 export function isVisible(entry: FileEntry, opts: TreeOptions): boolean {
+  if (opts.cocosMetaSuffix && !opts.showCocosMeta && entry.path.endsWith(opts.cocosMetaSuffix)) return false;
   if (!unityPathVisible(entry.path, opts)) return false;
   if (!unrealPathVisible(entry.path, opts)) return false;
   // Ignored names are also excluded on the backend; only "Show Hidden" brings them back.

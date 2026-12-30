@@ -27,6 +27,7 @@ import type { SortKey } from "./model";
 export function useProjectTitleMenu(): { label: string; items: MenuItem[]; verbatim?: boolean } {
   const mode = useProjectTree((s) => s.mode);
   const scope = useProjectTree((s) => s.scope);
+  const cocos = useProjectTree((s) => s.cocos);
   const unity = useProjectTree((s) => s.unity);
   const unreal = useProjectTree((s) => s.unreal);
   const dotnet = useProjectTree((s) => s.dotnet);
@@ -34,7 +35,7 @@ export function useProjectTitleMenu(): { label: string; items: MenuItem[]; verba
   const pluginPane = isPluginProjectViewPane(mode) ? pluginPanes.get(mode) : undefined;
   const roots = useProjectViewRoots((s) => s.roots);
   // The engine panes only exist in a project of that engine; Solution needs C# / Unity data.
-  const available = (id: string) => modeAvailable({ unity, unreal, dotnet }, id as ViewMode, roots);
+  const available = (id: string) => modeAvailable({ cocos, unity, unreal, dotnet }, id as ViewMode, roots);
   // User scopes (Settings › Scopes) follow the built-in panes, as in IDEA.
   const scopes = userScopes(useProject((s) => (s.settings as { scopes?: unknown } | null)?.scopes));
   const items: MenuItem[] = VIEW_MODES.filter(([id]) => available(id)).map(([id, label]) => ({
@@ -127,10 +128,20 @@ const BEHAVIOR_OPTIONS: Array<[ToggleOption, string]> = [
 ];
 
 const META_WARNINGS: [ToggleOption, string] = ["showUnityMetaWarnings", "Show Missing Meta Warnings"];
+const COCOS_META: [ToggleOption, string] = ["showCocosMeta", "Show Meta Files"];
+const COCOS_WARNINGS: [ToggleOption, string] = ["showCocosMetaWarnings", "Show Missing Meta Warnings"];
 /** The Solution pane's header button (Rider): `bin`, `obj` and the rest its projects leave out. */
 const SHOW_ALL_FILES: [ToggleOption, string] = ["showAllFiles", "Show All Files"];
 
-export const OPTION_LABELS = [...APPEARANCE_OPTIONS, FOLDERS_FIRST, ...BEHAVIOR_OPTIONS, META_WARNINGS, SHOW_ALL_FILES];
+export const OPTION_LABELS = [
+  ...APPEARANCE_OPTIONS,
+  FOLDERS_FIRST,
+  ...BEHAVIOR_OPTIONS,
+  META_WARNINGS,
+  COCOS_META,
+  COCOS_WARNINGS,
+  SHOW_ALL_FILES,
+];
 
 /** Header controls of the Project tool window. */
 export function ProjectHeaderActions() {
@@ -190,6 +201,8 @@ export function useProjectHeaderMenu(): MenuItem[] {
   });
   const unity = useProjectTree((s) => s.mode === "unity");
   const unityProject = useProjectTree((s) => !!s.unity);
+  const cocos = useProjectTree((s) => s.mode === "cocos");
+  const cocosProject = useProjectTree((s) => !!s.cocos);
   return [
     {
       label: "Behavior",
@@ -198,11 +211,15 @@ export function useProjectHeaderMenu(): MenuItem[] {
     {
       label: "Appearance",
       submenu: [
+        ...(cocos ? [option(...COCOS_META)] : []),
+        ...(cocosProject ? [option(...COCOS_WARNINGS)] : []),
         ...(unity
           ? [option("showUnityMeta", "Show Meta Files"), option("showUnityGenerated", "Show Generated Files")]
           : []),
         ...(unityProject ? [option(...META_WARNINGS)] : []),
-        ...APPEARANCE_OPTIONS.map(([key, label]) =>
+        ...APPEARANCE_OPTIONS.filter(
+          ([key]) => !cocos || !["showScratches", "flattenPackages", "compact"].includes(key),
+        ).map(([key, label]) =>
           // IDEA's name for the same switch while packages are flattened.
           option(key, key === "compact" && options.flattenPackages ? "Hide Empty Middle Packages" : label),
         ),

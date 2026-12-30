@@ -137,6 +137,7 @@ fn copy_entry(
 ) -> IdeResult<()> {
     let from = source_root.join(path);
     let to = destination_root.join(path);
+    ide_workspace::file_ops::validate_merge(&from, &to)?;
     let Some(project) = project else {
         return ide_vfs::copy_merge(&from, &to, overwrite, None, &[], (source_root, destination_root));
     };
@@ -379,8 +380,9 @@ pub(super) fn notify_vcs_of_created_file(project: &Project, path: &Path) {
 #[command(trust = always)]
 pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
     let project = host.project(window).ok();
-    host.blocking(move || match project {
-        Some(p) => {
+    host.blocking(move || {
+        ide_workspace::file_ops::validate_create(&path)?;
+        if let Some(p) = project {
             let defaults = p.documents.file_defaults();
             if defaults.editorconfig {
                 ide_workspace::editorconfig::create_file(p.documents.editorconfig(), &path)?;
@@ -396,8 +398,9 @@ pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResu
             p.agents.review_ide_created(&path);
             notify_vcs_of_created_file(&p, &path);
             Ok(())
+        } else {
+            ide_vfs::create_file(&path)
         }
-        None => ide_vfs::create_file(&path),
     })
     .await
 }
@@ -406,6 +409,7 @@ pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResu
 pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data: IpcBytes) -> IdeResult<()> {
     let project = host.project(window).ok();
     host.blocking(move || {
+        ide_workspace::file_ops::validate_create(&path)?;
         ide_vfs::create_file_bytes(&path, &data)?;
         if let Some(p) = project {
             p.agents.review_ide_created(&path);
@@ -424,6 +428,7 @@ pub async fn fs_replace_file_bytes(host: &Host, window: &str, path: PathBuf, dat
     host.blocking(move || {
         let new = path.symlink_metadata().is_err();
         if new {
+            ide_workspace::file_ops::validate_create(&path)?;
             ide_vfs::create_file_bytes(&path, &data)?;
         } else {
             // Refuses what the project's rules don't let go, such as a Unity asset's `.meta`.
@@ -448,7 +453,11 @@ pub async fn fs_replace_file_bytes(host: &Host, window: &str, path: PathBuf, dat
 
 #[command(trust = always)]
 pub async fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
-    super::blocking(move || ide_vfs::create_dir(&path)).await
+    super::blocking(move || {
+        ide_workspace::file_ops::validate_create(&path)?;
+        ide_vfs::create_dir(&path)
+    })
+    .await
 }
 
 /// The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window

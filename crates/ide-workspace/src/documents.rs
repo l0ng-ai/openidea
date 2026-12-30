@@ -1713,18 +1713,29 @@ impl Documents {
         if st.uri.is_some() || ide_vfs::is_archive_path(&st.path) {
             return Err(IdeError::invalid("only a file document can be copied to a new path"));
         }
-        // Claims the name, so whatever exists there is refused; `write_to` would replace it.
-        ide_vfs::create_file(&target)?;
-        // Re-encoding a clean buffer would unify mixed line endings and empty a binary file opened as text.
-        let copied = if st.dirty || st.disk_conflict || !st.path.is_file() {
-            Self::write_to(&st, &target).map(|_| ())
-        } else {
-            std::fs::copy(&st.path, &target).map(|_| ()).map_err(IdeError::from)
-        };
-        copied.inspect_err(|_| {
-            let _ = std::fs::remove_file(&target);
-        })?;
-        self.closed_file_text.lock().remove(&target);
+        let metadata = crate::file_ops::copy_document(
+            &st.path,
+            &target,
+            |path| {
+                // Claim the name first because write_to can replace an existing file.
+                ide_vfs::create_file(path)?;
+                // Preserve mixed line endings and binary files opened as text.
+                let copied = if st.dirty || st.disk_conflict || !st.path.is_file() {
+                    Self::write_to(&st, path).map(|_| ())
+                } else {
+                    std::fs::copy(&st.path, path).map(|_| ()).map_err(IdeError::from)
+                };
+                copied.inspect_err(|_| {
+                    let _ = std::fs::remove_file(path);
+                })
+            },
+            |path| Self::lookup(&self.registry.lock(), path).is_some(),
+        )?;
+        let mut cache = self.closed_file_text.lock();
+        cache.remove(&target);
+        if let Some(metadata) = metadata {
+            cache.remove(&metadata);
+        }
         Ok(true)
     }
 

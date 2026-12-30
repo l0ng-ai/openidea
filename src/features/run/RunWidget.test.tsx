@@ -9,6 +9,7 @@ import {
   registerAction,
 } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import type { ProjectInfo, RunConfig } from "@/platform/ipc";
 import {
   registerMenuGroup,
@@ -18,6 +19,8 @@ import {
 } from "@/workbench/contributions";
 import { useContextMenuStore } from "@/ui";
 import { useProject } from "@/platform/project";
+import { cocos } from "@/test/cocos";
+import { activate as activateCreator } from "../cocos";
 import { applicationConfig } from "./application";
 import { activate } from "./index";
 import { RunWidget } from "./RunWidget";
@@ -113,6 +116,39 @@ it("attaches when the Unity configuration is debugged", async () => {
     expect(useRun.getState().configs).toContain(app);
   } finally {
     unregister();
+  }
+});
+
+it.each([
+  { kind: "cocos-preview", name: "Cocos Creator Browser Preview", action: "debug.attachCocos" },
+  { kind: "cocos-game-view", name: "Cocos Creator Game View", action: "debug.attachCocosGameView" },
+])("opens $name from the Debug button and the Shift+F9 action", async ({ kind, name, action }) => {
+  useProject.setState({ project: { root: "/game", name: "Game", trusted: true, cocos } as ProjectInfo });
+  const deactivate = activateCreator();
+  const preview = { ...config("my-preview"), name, kind, command: "", args: [] };
+  useRun.setState({ configs: [preview, app], selectedId: preview.id, loaded: true });
+  const attach = vi.fn();
+  const unregister = registerAction({ id: action, title: "Attach", run: attach });
+  try {
+    render(<RunWidget />);
+    expect(screen.getByRole("button", { name: `'${name}' can only be debugged` })).toBeDisabled();
+    const button = screen.getByRole("button", { name: `Debug '${name}'` });
+    expect(button).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(attach).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ arg: expect.objectContaining({ id: preview.id, kind }) }),
+    );
+    expect(intellijWindows["run.debug"]).toContain("Shift+F9");
+    await act(async () => {
+      await executeAction("run.debug");
+    });
+    expect(attach).toHaveBeenCalledTimes(2);
+    expect(useRun.getState().configs).toContain(app);
+  } finally {
+    unregister();
+    deactivate();
   }
 });
 

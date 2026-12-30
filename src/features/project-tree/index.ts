@@ -1,7 +1,9 @@
 /** Project view: the "project" tool window, its file operations and actions. */
 import type { ProjectInfo } from "@/bindings";
+import cocosConfig from "../../../crates/ide-workspace/src/cocos.json";
 import { onEditorEvent, openEditorPaths } from "@/editor/api";
 import { useContextKeys } from "@/platform/context";
+import { creatorProject } from "@/platform/assetMetadata";
 import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useBuildModel } from "@/platform/buildModel";
@@ -45,7 +47,9 @@ import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
 import { FileNestingDialogHost } from "./FileNestingDialog";
 import { watchUnityTreeDecorations } from "./unityDecorations";
+import { watchCocosTreeDecorations } from "./cocosDecorations";
 import { loadHomeDir } from "./home";
+import { joinPath, parentOf } from "./paths";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
 import { SCOPE_FILES_LIMIT, scopeFiles } from "./scopeFiles";
@@ -81,8 +85,8 @@ const FileRefactorDialogHost = lazyWhen(
 
 export function activate(): () => void {
   loadHomeDir();
-  let unityTimer: ReturnType<typeof setTimeout> | undefined;
-  let unityGeneration = 0;
+  let engineTimer: ReturnType<typeof setTimeout> | undefined;
+  let engineGeneration = 0;
   const sync = () => {
     const p = useProject.getState().project;
     const s = useProjectTree.getState();
@@ -93,67 +97,84 @@ export function activate(): () => void {
         p?.workspace?.projects ?? null,
         p?.unity ?? null,
         p?.unreal ?? null,
+        p?.cocos ?? null,
       );
     else if (p) {
-      useProjectTree.setState({ name: p.name, unity: p.unity ?? null, unreal: p.unreal ?? null });
-      if (p.unity && !s.unity && (s.mode === "project" || s.mode === "solution")) setViewMode("unity");
-      if (!p.unity && s.mode === "unity") setViewMode("project");
-      if (p.unreal && !s.unreal && (s.mode === "project" || s.mode === "solution")) setViewMode("unreal");
-      if (!p.unreal && s.mode === "unreal") setViewMode("project");
+      const cocos = creatorProject(p);
+      useProjectTree.setState({ name: p.name, unity: p.unity ?? null, unreal: p.unreal ?? null, cocos });
+      const engine = p.unreal ? "unreal" : p.unity ? "unity" : cocos ? "cocos" : null;
+      if (s.mode === "unity" || s.mode === "unreal" || s.mode === "cocos") {
+        if (s.mode !== engine) setViewMode(engine ?? "project");
+      } else if (engine && !s[engine] && (s.mode === "project" || s.mode === "solution")) setViewMode(engine);
     }
   };
   sync();
   const unsubProject = useProject.subscribe((s, prev) => {
     if (s.project?.root !== prev.project?.root) {
-      unityGeneration++;
-      clearTimeout(unityTimer);
+      engineGeneration++;
+      clearTimeout(engineTimer);
       clearLibraryProbeCache();
     }
     if (s.project !== prev.project) sync();
   });
-  // Unity regenerates these files, and its packages change, while the IDE stays open. Refresh only metadata,
+  // Editors regenerate project files while the IDE stays open. Refresh only metadata,
   // retaining the current settings and ignoring replies from a previous project.
-  const refreshUnity = (project: ProjectInfo) => {
+  const refreshEngine = (project: ProjectInfo) => {
     if (!isTauri()) return;
     const session = projectSession();
-    const generation = ++unityGeneration;
-    clearTimeout(unityTimer);
-    unityTimer = setTimeout(async () => {
+    const generation = ++engineGeneration;
+    clearTimeout(engineTimer);
+    engineTimer = setTimeout(async () => {
       try {
         const fresh = await commands.projectCurrent();
         const current = useProject.getState().project;
         if (
           session !== projectSession() ||
-          generation !== unityGeneration ||
+          generation !== engineGeneration ||
           current?.root !== project.root ||
           fresh?.root !== project.root
         )
           return;
-        useProject.setState({ project: { ...current, unity: fresh.unity } });
+        useProject.setState({ project: { ...current, unity: fresh.unity, unreal: fresh.unreal, cocos: fresh.cocos } });
       } catch {
         // A project may have closed while the metadata request was in flight.
       }
     }, 150);
   };
-  const unsubUnity = onIdeEvent("fsChanged", (e) => {
+  const engineMarkers = new Set([
+    cocosConfig.assetRoot,
+    cocosConfig.packageFile,
+    cocosConfig.unitySettingsDir,
+    cocosConfig.unityManifest,
+    ...cocosConfig.unityMarkers,
+  ]);
+  const unsubEngine = onIdeEvent("fsChanged", (e) => {
     const project = useProject.getState().project;
     if (!project) return;
     const relevant = [...e.created, ...e.modified, ...e.removed].some((p) => {
       if (!p.startsWith(project.root + "/")) return false;
       const rel = p.slice(project.root.length + 1);
       return (
-        /^(Assets|Packages|ProjectSettings)(\/ProjectVersion\.txt)?$/.test(rel) ||
+        engineMarkers.has(rel) ||
+        (rel === cocosConfig.generatedTypes && !!creatorProject(project)) ||
+        /^(Assets|Packages)$/.test(rel) ||
         /^Packages\/[^/]+(\/package\.json)?$/.test(rel) ||
-        /^[^/]+\.(csproj|sln|slnx)$/i.test(rel)
+        /^[^/]+\.(csproj|sln|slnx|uproject)$/i.test(rel)
       );
     });
-    if (relevant) refreshUnity(project);
+    if (relevant) refreshEngine(project);
   });
-  // Git-ignored project files stay out of `fsChanged`: only their folder is reported. Check the
-  // root while the files are missing, so other ignored files there cause no further refreshes.
-  const unsubUnityIgnored = onIdeEvent("excludedDirsChanged", (e) => {
+  // Git-ignored file creation and removal report only their parent. Generated types
+  // update an identified Creator project's status without identifying other projects.
+  const unsubEngineIgnored = onIdeEvent("excludedDirsChanged", (e) => {
     const project = useProject.getState().project;
-    if (project?.unity && !project.unity.projects.length && e.dirs.includes(project.root)) refreshUnity(project);
+    if (project?.unity && !project.unity.projects.length && e.dirs.includes(project.root)) refreshEngine(project);
+    if (
+      project &&
+      creatorProject(project) &&
+      e.dirs.includes(parentOf(joinPath(project.root, cocosConfig.generatedTypes)))
+    )
+      refreshEngine(project);
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
@@ -374,10 +395,10 @@ export function activate(): () => void {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },
     () => {
-      clearTimeout(unityTimer);
-      unityGeneration++;
-      unsubUnity();
-      unsubUnityIgnored();
+      clearTimeout(engineTimer);
+      engineGeneration++;
+      unsubEngine();
+      unsubEngineIgnored();
     },
     () => clearTimeout(openTimer),
     unsubEditor,
@@ -448,6 +469,7 @@ export function activate(): () => void {
     }),
     initProjectTypes(),
     watchUnityTreeDecorations(),
+    watchCocosTreeDecorations(),
     onIdeEvent("fsChanged", (e) => {
       clearLibraryProbeCache([...e.created, ...e.removed]);
       void applyFsChange(e);
