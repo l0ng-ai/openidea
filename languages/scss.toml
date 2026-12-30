@@ -14,6 +14,14 @@ args = ["--stdio"]
 initialization-options = { provideFormatter = true, css = {}, scss = {}, less = {} }
 install-hint = "npm i -g vscode-langservers-extracted"
 
+[[language-servers]]
+name = "web-ls"
+fallback = true
+command = "web-ls"
+args = ["--stdio"]
+install-hint = "Install web-ls in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/web-ls)"
+settings = { "js/ts" = { preferences = { useAliasesForRenames = false } } }
+
 # Stylelint: only below a project's Stylelint configuration; the server runs the project's own
 # stylelint. Diagnostics, quick fixes and fix-all (Code Cleanup, Actions on Save) only: the
 # server's formatting applies the same fixes, and Reformat Code stays the formatter's.

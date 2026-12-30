@@ -42,7 +42,14 @@ import {
   ToolSettings,
   useLanguageChoices,
 } from "./ServerSettings";
-import { runningServer, serverChoiceToggles, serverChoiceValue, VUE_HYBRID_SERVERS } from "./serverChoice";
+import {
+  runningServer,
+  serverChoiceToggles,
+  serverChoiceValue,
+  VUE_HYBRID_SERVERS,
+  VUE_LANGUAGE_SERVER,
+  WEB_LS,
+} from "./serverChoice";
 import { isCustomServer, serverKey, type ServerEntry } from "./serverConfig";
 import {
   cancelInstall,
@@ -93,12 +100,18 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
 function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
   // When there is a primary server with fallbacks for this language, an additional
-  // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
-  // language so a shared server's alternatives from another language do not drop
-  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls).
-  const serverNames = new Set(servers.map((t) => t.name));
-  const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
-  const required = name === "Vue" ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
+  // server (e.g. Ruff) does not satisfy that chain. Only chains whose members all serve this
+  // language count, so a shared server's alternatives from another language do not drop
+  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls). A shared
+  // fallback (web-ls) is found through the primary's chain, in the chain's order.
+  const byServer = new Map(servers.map((t) => [t.name, t]));
+  const chains = servers.map((t) => t.alternatives).filter((c) => c.length > 1 && c.every((n) => byServer.has(n)));
+  const alternatives = [...new Set(chains.flat())].map((n) => byServer.get(n)!);
+  // web-ls takes over from the hybrid servers while the Vue one is missing.
+  const byWebLs =
+    servers.some((t) => t.name === WEB_LS && available(t)) &&
+    !servers.some((t) => t.name === VUE_LANGUAGE_SERVER && available(t));
+  const required = name === "Vue" && !byWebLs ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
   const primaryServers = required.length ? required : alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
   const noServer = primaryServers.length > 0 && !primaryServers.some(available);

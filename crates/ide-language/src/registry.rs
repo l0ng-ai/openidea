@@ -31,6 +31,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("django-html", include_str!("../../../languages/django-html.toml")),
     ("dockerfile", include_str!("../../../languages/dockerfile.toml")),
     ("dotenv", include_str!("../../../languages/dotenv.toml")),
+    ("ejs", include_str!("../../../languages/ejs.toml")),
     ("elixir", include_str!("../../../languages/elixir.toml")),
     ("erb", include_str!("../../../languages/erb.toml")),
     ("erlang", include_str!("../../../languages/erlang.toml")),
@@ -917,6 +918,7 @@ mod tests {
         "Angular Template",
         "Angular TypeScript",
         "Thymeleaf",
+        "EJS",
         "ERB",
         "T4",
         "Blade",
@@ -1142,7 +1144,7 @@ mod tests {
         let reg = reg();
         for (lang, servers) in [
             ("python", vec!["basedpyright", "pyright", "ty", "pyrefly"]),
-            ("typescript", vec!["vtsls", "typescript-language-server"]),
+            ("typescript", vec!["vtsls", "web-ls", "typescript-language-server"]),
             ("java", vec!["java-analyzer", "jdtls", "kmp-lsp"]),
             ("kotlin", vec!["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]),
         ] {
@@ -1185,6 +1187,7 @@ mod tests {
             names("typescript"),
             [
                 "vtsls",
+                "web-ls",
                 "typescript-language-server",
                 "angular-language-server",
                 "oxlint",
@@ -1195,7 +1198,13 @@ mod tests {
         );
         assert_eq!(
             names("html"),
-            ["angular-language-server", "vscode-html-language-server", "eslint", "tailwindcss-language-server"]
+            [
+                "angular-language-server",
+                "vscode-html-language-server",
+                "web-ls",
+                "eslint",
+                "tailwindcss-language-server"
+            ]
         );
         for lang in ["typescript", "html"] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
@@ -1927,6 +1936,7 @@ mod tests {
             ("a.rb", "ruby"),
             ("Gemfile", "ruby"),
             ("show.html.erb", "erb"),
+            ("index.ejs", "ejs"),
             ("Model.tt", "t4"),
             ("Shared.ttinclude", "t4"),
             ("index.ftl", "freemarker"),

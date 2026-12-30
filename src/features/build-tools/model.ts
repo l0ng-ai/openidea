@@ -926,3 +926,11 @@ export function expandableKeys(
   walk(roots);
   return out;
 }
+
+/** One line for each dependency whose POM the last sync did not find, with the first projects that use it. */
+export function missingPomLines(maven: Pick<MavenModel, "missingPoms">): string[] {
+  return (maven.missingPoms ?? []).map(({ dependency, modules }) => {
+    const projects = modules.slice(0, 3).join(", ") + (modules.length > 3 ? ", …" : "");
+    return tx`Missing POM: ${dependency} (${projects})`;
+  });
+}

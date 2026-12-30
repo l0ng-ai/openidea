@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SERVERS: [&str; 2] = ["vtsls", "typescript-language-server"];
+const SERVERS: [&str; 3] = ["vtsls", "typescript-language-server", "web-ls"];
 
 /// tsserver's space options the Spaces tab sets, with the IntelliJ `.editorconfig` property
 /// (`ij_<language>_<name>`) that sets the same thing.
@@ -48,7 +48,8 @@ pub fn configure(cfg: &mut LanguageServerConfig, server_root: &Path, settings: &
             .as_ref()
             .and_then(|e| e.resolve_pairs(&server_root.join(format!("index.{ext}"))))
             .unwrap_or_default();
-        let section = section(language, code_style.languages.get(language), &pairs);
+        let web_root = (cfg.name == "web-ls").then_some(server_root);
+        let section = section(language, code_style.languages.get(language), &pairs, web_root);
         layer.insert(language.into(), Value::Object(section));
     }
     let mut merged = Value::Object(layer);
@@ -64,9 +65,11 @@ pub fn configure(cfg: &mut LanguageServerConfig, server_root: &Path, settings: &
 pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings) {
     let inlay = &settings.editor.inlay;
     let on = inlay.types && inlay.js_ts_types;
-    // vtsls reads VS Code's names, typescript-language-server tsserver's.
+    // vtsls and web-ls read VS Code's names, typescript-language-server tsserver's.
     let hints = match cfg.name.as_str() {
-        "vtsls" => json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } }),
+        "vtsls" | "web-ls" => {
+            json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } })
+        }
         "typescript-language-server" => {
             json!({ "includeInlayVariableTypeHints": on, "includeInlayPropertyDeclarationTypeHints": on })
         }
@@ -84,6 +87,7 @@ fn section(
     language: &str,
     style: Option<&LanguageCodeStyle>,
     editorconfig: &HashMap<String, String>,
+    web_root: Option<&Path>,
 ) -> Map<String, Value> {
     let get = |key: &str| editorconfig.get(key).map(|v| v.to_ascii_lowercase());
     let flag = |name: &str| match get(&format!("ij_{language}_{name}")).as_deref() {
@@ -134,10 +138,30 @@ fn section(
     let none = Vec::new();
     let patterns = style.map_or(&none, |s| &s.auto_import_file_exclude_patterns);
     let regexes = style.map_or(&none, |s| &s.auto_import_specifier_exclude_regexes);
-    preferences.insert("autoImportFileExcludePatterns".into(), json!(patterns));
+    let patterns = match web_root {
+        Some(root) => json!(patterns.iter().map(|p| absolute_glob(root, p)).collect::<Vec<_>>()),
+        None => json!(patterns),
+    };
+    preferences.insert("autoImportFileExcludePatterns".into(), patterns);
     preferences.insert("autoImportSpecifierExcludeRegexes".into(), json!(regexes));
     section.insert("preferences".into(), Value::Object(preferences));
     section
+}
+
+/// web-ls matches globs against absolute paths with no base directory. Expands `pattern` as
+/// vtsls does: `./` and `../` start at the project, anything else matches at any depth.
+fn absolute_glob(root: &Path, pattern: &str) -> String {
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let pattern = pattern.replace('\\', "/");
+    if Path::new(&pattern).is_absolute() {
+        return pattern;
+    }
+    if pattern.split('/').next().is_some_and(|first| matches!(first, "." | "..")) {
+        return slashed(&root.join(pattern));
+    }
+    let top = root.ancestors().last().map(slashed).unwrap_or_default();
+    let any_depth = if pattern.starts_with('*') { "" } else { "**/" };
+    format!("{top}{any_depth}{pattern}")
 }
 
 #[cfg(test)]
@@ -146,6 +170,19 @@ mod tests {
 
     fn server(name: &str) -> LanguageServerConfig {
         serde_json::from_value(json!({ "name": name, "command": name })).unwrap()
+    }
+
+    #[test]
+    fn web_ls_gets_the_exclusions_vtsls_would_apply() {
+        let (top, root) = if cfg!(windows) { ("C:/", "C:\\work\\app") } else { ("/", "/work/app") };
+        let glob = |pattern: &str| absolute_glob(Path::new(root), pattern);
+        assert_eq!(glob("**/index.ts"), format!("{top}**/index.ts"));
+        assert_eq!(glob("components/index.ts"), format!("{top}**/components/index.ts"));
+        assert_eq!(glob("node_modules\\lodash"), format!("{top}**/node_modules/lodash"));
+        assert_eq!(glob("./src/index.ts"), format!("{top}work/app/./src/index.ts"));
+        assert_eq!(glob("../lib/**"), format!("{top}work/app/../lib/**"));
+        assert_eq!(glob(".cache/**"), format!("{top}**/.cache/**"));
+        assert_eq!(glob(&format!("{top}opt/lib/**")), format!("{top}opt/lib/**"));
     }
 
     #[test]
@@ -252,6 +289,7 @@ mod tests {
             |on: bool| json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } });
         // On by default, as in WebStorm.
         assert!(Settings::default().editor.inlay.js_ts_types);
+        assert_eq!(hints("web-ls", true, true, None), hints("vtsls", true, true, None));
         assert_eq!(
             hints("vtsls", true, true, None),
             Some(json!({ "typescript": { "inlayHints": vtsls(true) }, "javascript": { "inlayHints": vtsls(true) } }))

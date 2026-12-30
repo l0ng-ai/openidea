@@ -53,7 +53,8 @@ import {
   usesSelection,
   type LiveTemplate,
 } from "./live/model";
-import { surroundEntries, surroundersFor, type Surrounder } from "./live/surrounders";
+import { jsonSurroundTarget } from "./live/jsonSurround";
+import { jsonSurrounders, surroundedText, surroundEntries, surroundersFor, type Surrounder } from "./live/surrounders";
 import { liveTemplates, newTemplateId, saveTemplate, useLiveTemplateOptions } from "./live/store";
 import { inCommentOrString, templateFunctions } from "./editorContext";
 import { pythonTemplateContexts } from "./live/python";
@@ -71,6 +72,7 @@ import { promptAbbreviation } from "./emmet/abbreviationPrompt";
 import { expandEmmetAtCaret, isJsxRange, surroundSyntax } from "./emmet/editor";
 import { hasEmmet, JSX_LANGUAGES, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
+import { isJsonLanguage } from "@/editor/core/copyReference";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import {
   applySnippet,
@@ -579,7 +581,17 @@ export function surroundWith(
   const inline = selected && first.number === last.number && !!selection.trim();
   const contexts = JSX_LANGUAGES.has(language) && isJsxRange(state, from, to) ? ["jsx"] : [];
   const templates = applicableTemplates(liveTemplates(), language, { contexts }).filter((t) => usesSelection(t.body));
-  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
+  // Not `target`: the structure service has no JSON properties, so it is the whole document.
+  const jsonRange = selected ? state.selection.main : state.doc.lineAt(state.selection.main.head);
+  const json =
+    !templatesOnly && isJsonLanguage(language)
+      ? jsonSurroundTarget(state.doc.toString(), jsonRange.from, jsonRange.to, !selected)
+      : null;
+  const surrounders = templatesOnly
+    ? []
+    : json
+      ? jsonSurrounders(json.kind)
+      : surroundersFor(language, { lines, inline, indented: !!indent });
   const emmet =
     useEmmetSettings.getState().enabled && selection.trim() ? surroundSyntax(state, language, from, to) : null;
   const wrappers: LiveTemplate[] = emmet
@@ -634,6 +646,15 @@ export function surroundWith(
       if (!t || view.state.sliceDoc(from, to) !== selection) return;
       if (emmet && item.key === EMMET_KEY) {
         void surroundWithEmmet(view, from, to, indent, emmet);
+        return;
+      }
+      if (json && surrounders.some((s) => s.id === t.id)) {
+        if (view.state.doc !== state.doc) return;
+        view.dispatch({ selection: EditorSelection.range(json.from, json.to) });
+        void expandInto(view, t, json.from, json.to, {
+          selection: surroundedText(t, state.sliceDoc(json.from, json.to)),
+          selectionIndent: /^[ \t]*/.exec(state.doc.lineAt(json.from).text)![0],
+        });
         return;
       }
       view.dispatch({ selection: EditorSelection.range(from, to) });

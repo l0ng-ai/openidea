@@ -272,6 +272,10 @@ describe("completion helpers", () => {
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
+    // A server-declared trigger (Lua's `:`) opens completion on that character.
+    expect(triggerCharacter("obj:", "lua", [":", "."])).toBe(":");
+    expect(triggerCharacter("obj:", "lua")).toBeNull();
+    expect(triggerCharacter("obj", "lua", ["j"])).toBeNull();
     expect(triggerCharacter("a->")).toBe(">");
     expect(triggerCharacter("a>")).toBeNull();
     expect(triggerCharacter(" @")).toBe("@");
@@ -2180,6 +2184,60 @@ describe("`(` completion trigger", () => {
 
   it("does not ask the server when ( is typed in other languages", async () => {
     expect(await parensTypedInto("kotlin", "Kotlin", 904)).toBe(0);
+  });
+});
+
+describe("server-declared completion triggers", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+    let completionCalls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion_triggers") return Promise.resolve(triggers);
+      if (cmd === "lsp_completion") {
+        completionCalls++;
+        return Promise.resolve({ isIncomplete: false, items: [item({ label: "method" })] });
+      }
+      return Promise.resolve(null);
+    });
+    const ctx: EditorDocContext = {
+      doc,
+      path: `/p/Example.${language}`,
+      language,
+      uiMode: language === "lua" ? "Lua" : null,
+      readOnly: false,
+    };
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "obj",
+        selection: { anchor: 3 },
+        extensions: [lspDoc.of(ctx), completionExtension()],
+      }),
+      parent: document.body,
+    });
+    try {
+      view.dispatch({ changes: { from: 3, insert: ":" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      await new Promise((r) => setTimeout(r, 150));
+      return completionCalls;
+    } finally {
+      view.destroy();
+    }
+  }
+
+  it("asks the server when it declares the typed character", async () => {
+    expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
+  });
+
+  it("keeps the usual triggers of a language that has its own", async () => {
+    expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
+  });
+
+  it("does not ask the server when it does not declare the character", async () => {
+    expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
   });
 });
 

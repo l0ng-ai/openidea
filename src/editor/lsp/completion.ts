@@ -66,6 +66,7 @@ import {
   completionSymbolKind,
   identifierEnd,
   toCmCompletion,
+  followsServerTriggers,
   triggerCharacter,
   typeColumnText,
   withoutDuplicates,
@@ -1072,16 +1073,36 @@ function dropRemainder(view: EditorView, remainder: Remainder) {
 const earlyResults = new WeakSet<CompletionResult>();
 /** Incomplete results the server gave for less of the word than is typed by now. */
 const outdatedResults = new WeakSet<CompletionResult>();
+/** Trigger characters the document's servers declare, read once per document context. */
+const triggerCache = new WeakMap<object, Promise<Set<string>>>();
+
+function languageServerTriggers(doc: object & { doc: number }): Promise<Set<string>> {
+  let pending = triggerCache.get(doc);
+  if (!pending) {
+    pending = lspRequest(() => commands.lspCompletionTriggers(doc.doc)).then(
+      (items) => new Set(Array.isArray(items) ? items : []),
+      () => {
+        triggerCache.delete(doc);
+        return new Set<string>();
+      },
+    );
+    triggerCache.set(doc, pending);
+  }
+  return pending;
+}
 
 async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const doc = ctx.state.facet(lspDoc);
   if (!doc || doc.readOnly) return null;
   const word = ctx.matchBefore(WORD_BEFORE);
-  const trigger = triggerCharacter(ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos), doc.language);
+  const beforeText = ctx.state.sliceDoc(Math.max(0, ctx.pos - 128), ctx.pos);
   // Python completes a name typed after `{` in an ordinary string as if the literal were an f-string;
   // accepting converts it. A bare `{` doesn't open the list: most braces in strings are JSON or text.
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
+  let trigger = triggerCharacter(beforeText, doc.language);
+  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsServerTriggers(doc.language))
+    trigger = triggerCharacter(beforeText, doc.language, [...(await languageServerTriggers(doc))]);
   const fstringEligible =
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&

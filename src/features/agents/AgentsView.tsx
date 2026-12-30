@@ -649,7 +649,7 @@ function AgentsDesktopView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link" | "scale", run: () => void) => (
+  const rowButton = (label: string, icon: "archive" | "agent-resume" | "clock" | "scale", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -866,7 +866,7 @@ function AgentsDesktopView() {
                   count={n.group.tasks.length}
                   actions={
                     n.group.status === "automated"
-                      ? rowButton("Open Automations", "external-link", () => openAutomations())
+                      ? rowButton("Open Automations", "clock", () => openAutomations())
                       : undefined
                   }
                 />
@@ -890,7 +890,7 @@ function AgentsDesktopView() {
                   <span className={styles.detail}>{detailText}</span>
                   <span className={styles.rowTail}>
                     <span className={styles.rowActions}>
-                      {rowButton("Open Model Comparison", "external-link", () => openComparison(n.batchId))}
+                      {rowButton("Open Model Comparison", "scale", () => openComparison(n.batchId))}
                     </span>
                   </span>
                 </span>

@@ -1014,7 +1014,7 @@ function menu(item: ServiceTreeItem): MenuItem[] {
       { label: "Edit Configuration…", icon: "edit", run: () => void executeAction("run.editConfigs", config.id) },
       {
         label: "Jump to Source",
-        icon: "external-link",
+        icon: "edit-source",
         shortcut: "F4",
         disabled: !hasSource(config),
         run: () => void jumpToConfigSource(config),

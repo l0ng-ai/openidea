@@ -241,7 +241,10 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({
     name: "LaTeX",
-    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
+    load: async () => {
+      const [{ latexLanguage }, { latexPairing }] = await Promise.all([import("./latex"), import("./latexPairing")]);
+      return new LanguageSupport(latexLanguage, latexPairing);
+    },
   }),
   LanguageDescription.of({
     name: "Typst",
@@ -355,6 +358,11 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({ name: "Angular Template", load: () => import("./angular").then((m) => m.angular()) }),
   LanguageDescription.of({ name: "Thymeleaf", load: () => import("./thymeleaf").then((m) => m.thymeleafSupport()) }),
+  LanguageDescription.of({
+    name: "EJS",
+    extensions: ["ejs"],
+    load: () => import("./ejs").then((m) => m.ejs()),
+  }),
   LanguageDescription.of({
     name: "ERB",
     alias: ["erb", "rhtml"],

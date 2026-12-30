@@ -35,8 +35,10 @@ import {
 import { foreground, inForeground, onForeground } from "@/editor/lsp/foreground";
 import { rangeContains } from "@/editor/lsp/positions";
 import { currentRange, followEdits, resultAt, watchEdits, type ResultRange } from "@/editor/resultPositions";
+import { getContext } from "@/platform/context";
 import { IpcError, call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { toolWindowService } from "@/workbench/contributions";
+import { projectViewFolders, projectViewSelection, toolWindowService } from "@/workbench/contributions";
+import { removeTask, upsertTaskSoon } from "@/workbench/tasks";
 import { basename } from "@/platform/project";
 import {
   caretContext,
@@ -323,6 +325,9 @@ let lastTurn = 0;
 /** Hierarchy requests the current tree still waits for. */
 const inflight = new Set<RequestId>();
 
+/** A read-only Ctrl+H probe whose answer is applied by the following `loadRoot`, avoiding a second request. */
+let prefetchedAnswer: (CallHierarchy & Asked) | null = null;
+
 function cancelInflight() {
   abortExpandAll();
   for (const request of inflight) void commands.cancelRequest(request).catch(() => {});
@@ -332,6 +337,7 @@ function cancelInflight() {
 /** The window switched projects: the tree refers to the previous one's documents. */
 export function resetHierarchy() {
   lastTurn++;
+  prefetchedAnswer = null;
   cancelInflight();
   useHierarchy.setState((s) => ({
     root: null,
@@ -604,6 +610,54 @@ async function findRoot<T extends HierarchyRoot | null>(finding: Promise<T>): Pr
 
 type RootResult = "loaded" | "noTarget" | "failed" | "stale";
 
+/**
+ * The document's language has no type-inheritance provider (e.g. TOML), so Ctrl+H is a no-op.
+ * Deliberately excludes "no running language server supports type hierarchy": that can mean a
+ * configured language server is not ready or failed, which is a real error the user must see.
+ */
+function noTypeProvider(e: unknown): boolean {
+  return (
+    e instanceof IpcError &&
+    e.kind === "unavailable" &&
+    /doesn't support type hierarchy|does not support type hierarchy/i.test(e.message)
+  );
+}
+
+/**
+ * A language with no language server configured at all (e.g. `.gitignore`) also has no type
+ * hierarchy, and the backend reports it with the same "no running language server" error as a
+ * server that is starting or failed. Only the former is a no-op; check the language's config
+ * to tell them apart.
+ */
+async function noTypeProviderFor(e: unknown, path: string): Promise<boolean> {
+  if (noTypeProvider(e)) return true;
+  if (
+    !(e instanceof IpcError) ||
+    e.kind !== "unavailable" ||
+    !/^no running language server supports type hierarchy$/i.test(e.message)
+  ) {
+    return false;
+  }
+  try {
+    const [id, langs] = await Promise.all([call(commands.fsLanguage(path)), commands.languages()]);
+    return !langs.find((l) => l.id === id)?.languageServers?.length;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Only "no symbol at the caret" is an expected no-op. Other `notFound` errors (a closed document,
+ * a file the backend can no longer read) are failures the user must see.
+ */
+function noHierarchyTarget(e: unknown): boolean {
+  return (
+    e instanceof IpcError &&
+    e.kind === "notFound" &&
+    /No symbol to show the hierarchy of at the caret|No type at the caret/i.test(e.message)
+  );
+}
+
 /** Loads the root's level. `quiet`: a position without a symbol isn't reported (the caller retries). */
 async function loadRoot(quiet = false): Promise<RootResult> {
   const s = useHierarchy.getState();
@@ -621,17 +675,22 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     expandingAll: false,
     expanded: [ROOT_ID],
   });
+  let answer = prefetchedAnswer;
+  prefetchedAnswer = null;
   try {
-    if (s.mode === "method" && !root.method) {
-      root = await findRoot(methodRoot(root));
-      if (useHierarchy.getState().generation !== generation) return "stale";
-      useHierarchy.setState({ root });
+    if (!answer) {
+      if (s.mode === "method" && !root.method) {
+        root = await findRoot(methodRoot(root));
+        if (useHierarchy.getState().generation !== generation) return "stale";
+        useHierarchy.setState({ root });
+      }
+      const at = openedAt(root);
+      const ancestor = { path: at.path, name: at.name, place: rootPlace(at) };
+      answer = await withDocument(at.path, (doc) =>
+        askAt([ancestor], (pos) => request(s.mode, doc, at.path, pos, s.direction, generation)),
+      );
     }
     const opened = openedAt(root);
-    const ancestor = { path: opened.path, name: opened.name, place: rootPlace(opened) };
-    const answer = await withDocument(opened.path, (doc) =>
-      askAt([ancestor], (pos) => request(s.mode, doc, opened.path, pos, s.direction, generation)),
-    );
     const { root: called, items, incomplete, edits } = answer;
     if (useHierarchy.getState().generation !== generation) return "stale";
     const shown = called ? declaredRoot(opened, called, s.mode) : opened;
@@ -645,8 +704,11 @@ async function loadRoot(quiet = false): Promise<RootResult> {
     return "loaded";
   } catch (e) {
     if (useHierarchy.getState().generation !== generation) return "stale";
-    const noTarget = e instanceof IpcError && e.kind === "notFound";
-    if (quiet && noTarget) return "noTarget";
+    const noTarget = noHierarchyTarget(e);
+    // A language without a type provider is never a load failure, even on the enclosing-root
+    // fallback path (non-quiet); a missing language server or document still is.
+    if ((s.mode === "type" && (await noTypeProviderFor(e, openedAt(root).path))) || (quiet && noTarget))
+      return "noTarget";
     useHierarchy.setState((st) => ({ failed: new Set(st.failed).add(ROOT_ID) }));
     reportError(e);
     return noTarget ? "noTarget" : "failed";
@@ -1082,18 +1144,122 @@ async function showMethodHierarchy(c: CaretContext, turn: number) {
   await loadRoot();
 }
 
+/**
+ * Reads the type hierarchy at the caret without touching the tool window, the tabs or any
+ * load in progress. Its answer is cached for the following `loadRoot`, so a Ctrl+H press
+ * makes one request and never opens a window where there is no type.
+ */
+async function prefetchTypeRoot(
+  c: CaretContext,
+  asked: HierarchyRoot,
+  direction: HierarchyDirection,
+): Promise<HierarchyRoot | "noTarget" | "failed"> {
+  await caretSynced(c);
+  const generation = useHierarchy.getState().generation;
+  const ask = (root: HierarchyRoot) => {
+    const opened = openedAt(root);
+    const ancestor = { path: opened.path, name: opened.name, place: rootPlace(opened) };
+    return withDocument(opened.path, (doc) =>
+      askAt([ancestor], (pos) => request("type", doc, opened.path, pos, direction, generation)),
+    );
+  };
+  const stale = () => useHierarchy.getState().generation !== generation;
+  try {
+    const answer = await ask(asked);
+    if (stale()) return "failed";
+    prefetchedAnswer = answer;
+    return asked;
+  } catch (e) {
+    if (stale()) return "failed";
+    // No provider is a property of the document's language, not the caret: no enclosing-type retry.
+    if (await noTypeProviderFor(e, openedAt(asked).path)) return "noTarget";
+    if (!noHierarchyTarget(e)) return "failed";
+    // Nothing at the caret: retry at the enclosing type declaration.
+    const at = currentRange(rootPlace(asked));
+    const enclosing = await findRoot(enclosingRoot({ ...c, line: at.line, col: at.col }, "type"));
+    if (stale()) return "failed";
+    if (!enclosing) return "noTarget";
+    try {
+      const answer = await ask(enclosing);
+      if (stale()) return "failed";
+      prefetchedAnswer = answer;
+      return enclosing;
+    } catch (e2) {
+      if (stale()) return "failed";
+      return noHierarchyTarget(e2) || (await noTypeProviderFor(e2, openedAt(enclosing).path)) ? "noTarget" : "failed";
+    }
+  }
+}
+
+/**
+ * IDEA: Ctrl+H on a single file selected in the Project tree opens that file's main type hierarchy.
+ * Reads the project-view selection contribution so features never import each other.
+ */
+async function selectedFileTarget(): Promise<{ c: CaretContext; asked: HierarchyRoot } | null> {
+  if (!getContext().projectViewFocus) return null;
+  const selected = projectViewSelection();
+  if (selected.length !== 1 || projectViewFolders().includes(selected[0]!)) return null;
+  const path = selected[0]!;
+  const found = await withDocument(path, async (doc) => {
+    await whenAllSynced();
+    const outline = await call(commands.docOutline(doc));
+    const decl = outline.find((i) => TYPES.has(i.kind));
+    if (!decl) return null;
+    const { line, col } = decl.selection_range.start;
+    return { name: decl.name, path, line, col };
+  }).catch(() => null);
+  if (!found) return null;
+  return {
+    // `withDocument` released its doc id; the prefetch opens its own. `view: null` skips caret sync.
+    c: { doc: 0, path, line: found.line, col: found.col, word: found.name, view: null },
+    asked: found,
+  };
+}
+
+async function showTypeHierarchy(c: CaretContext, asked: HierarchyRoot, turn: number) {
+  const s = useHierarchy.getState();
+  const direction = s.mode === "type" ? s.direction : "outgoing";
+  // The tool window opens with the answer, which can take a while in a large project.
+  const task = { id: `type-hierarchy-${turn}`, title: tx("Type Hierarchy"), message: null, fraction: null };
+  upsertTaskSoon({ ...task, done: false });
+  const target = await prefetchTypeRoot(c, asked, direction).finally(() => {
+    upsertTaskSoon({ ...task, done: true });
+    removeTask(task.id);
+  });
+  if (turn !== lastTurn || useHierarchy.getState().generation !== s.generation) {
+    prefetchedAnswer = null;
+    return;
+  }
+  if (target === "noTarget") {
+    hint("No type at the caret to show the hierarchy of");
+    return;
+  }
+  openTab();
+  useHierarchy.setState({ mode: "type", direction, root: target === "failed" ? asked : target });
+  // IDEA opens the Hierarchy tool window once the target is known, then shows the tree.
+  toolWindowService().show("hierarchy");
+  await loadRoot();
+}
+
 export async function showHierarchy(mode: HierarchyMode) {
+  const turn = ++lastTurn;
   const c = caretContext();
   if (!c) {
+    if (mode === "type") {
+      const fromTree = await selectedFileTarget();
+      if (turn !== lastTurn) return;
+      if (fromTree) return showTypeHierarchy(fromTree.c, fromTree.asked, turn);
+      return;
+    }
     hint("Open a file to show the hierarchy");
     return;
   }
-  const turn = ++lastTurn;
   if (mode === "method") return showMethodHierarchy(c, turn);
+  const asked: HierarchyRoot = { name: c.word ?? basename(c.path), path: c.path, line: c.line, col: c.col };
+  if (mode === "type") return showTypeHierarchy(c, asked, turn);
   openTab();
   const s = useHierarchy.getState();
-  const direction = s.mode === mode ? s.direction : mode === "call" ? "incoming" : "outgoing";
-  const asked: HierarchyRoot = { name: c.word ?? basename(c.path), path: c.path, line: c.line, col: c.col };
+  const direction = s.mode === mode ? s.direction : "incoming";
   useHierarchy.setState({ mode, direction, root: asked });
   toolWindowService().show("hierarchy");
   await caretSynced(c);
@@ -1110,11 +1276,7 @@ export async function showHierarchy(mode: HierarchyMode) {
     await loadRoot();
   } else {
     useHierarchy.setState((st) => ({ failed: new Set(st.failed).add(ROOT_ID) }));
-    hint(
-      mode === "call"
-        ? "No method at the caret to show the call hierarchy of"
-        : "No type at the caret to show the hierarchy of",
-    );
+    hint("No method at the caret to show the call hierarchy of");
   }
 }
 
@@ -1130,10 +1292,14 @@ export function hierarchyTarget(
 
 export function setDirection(direction: HierarchyDirection) {
   if (useHierarchy.getState().direction === direction) return;
+  lastTurn++;
+  prefetchedAnswer = null;
   useHierarchy.setState({ direction });
   void loadRoot();
 }
 
 export function refreshHierarchy() {
+  lastTurn++;
+  prefetchedAnswer = null;
   void loadRoot();
 }

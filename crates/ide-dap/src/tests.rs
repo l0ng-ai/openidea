@@ -4414,6 +4414,33 @@ async fn listen_mode_attach_is_not_scanned() {
     assert!(scans.lock().is_empty());
 }
 
+/// The debugger attaches through a relay port, the memory view needs the JVM behind it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_waited_for_jvm_is_known_by_its_own_port() {
+    let h = harness(Script::default());
+    h.manager.set_jvm_finder(Arc::new(|_, _| Some(4242)));
+    let jvm = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = jvm.local_addr().unwrap().port();
+    let accepted = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut jvm = jvm.accept().await.unwrap().0;
+        let mut hello = [0; 14];
+        jvm.read_exact(&mut hello).await.unwrap();
+        jvm.write_all(&hello).await.unwrap();
+        jvm
+    });
+    let relay = h.manager.wait_for_jvm(port, ide_core::CancellationToken::new()).await.unwrap().unwrap();
+    let _jvm = accepted.await.unwrap();
+    let mut cfg = java_config("attach");
+    cfg.extra_json = Some(json!({"hostName": "127.0.0.1", "port": relay}).to_string());
+    let id = h.start(cfg).await.unwrap();
+    let session = h.manager.session(id).unwrap();
+    assert_eq!(session.jdwp_port.get(), Some(&port));
+    assert_eq!(session.jvm_pid.load(Ordering::Acquire), 4242);
+    assert!(!session.listen_relay.load(Ordering::Acquire));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn remote_host_is_not_scanned() {

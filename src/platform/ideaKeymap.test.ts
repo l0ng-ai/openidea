@@ -318,6 +318,15 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(k.unknownActions).toEqual([]);
   });
 
+  it("maps EditorPageDown / EditorPageUp with Ctrl+wheel shortcuts", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="W" parent="$default"><action id="EditorPageDown"><mouse-shortcut keystroke="control button142"/></action><action id="EditorPageUp"><mouse-shortcut keystroke="control button143"/></action></keymap>`,
+    );
+    expect(k.overrides["editor.pageDown"]).toEqual([normalizeBinding("Ctrl+WheelDown")]);
+    expect(k.overrides["editor.pageUp"]).toEqual([normalizeBinding("Ctrl+WheelUp")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
   it("maps Convert Indents to Spaces / to Tabs", () => {
     const k = parseIdeaKeymap(
       `<keymap name="M" parent="Mac OS X 10.5+"><action id="ConvertIndentsToSpaces"><keyboard-shortcut first-keystroke="shift meta 8"/></action><action id="ConvertIndentsToTabs"><keyboard-shortcut first-keystroke="shift meta 9"/></action></keymap>`,

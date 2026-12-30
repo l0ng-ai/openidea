@@ -118,6 +118,24 @@ describe("pasting a key sequence into YAML", () => {
     expect(await pasted(doc + "|", "server.port")).toBe(doc.replace("port:", "port:|"));
   });
 
+  it.each(["&key server", "!!str server", '&key !!str "server"', "!<tag:yaml.org,2002:str> server"])(
+    "reuses the key in %s without duplicating it",
+    async (key) => {
+      const doc = `${key}:\n  port: 8080\n`;
+      expect(await pasted(doc + "|", "server.ssl.enabled")).toBe(doc + "  ssl:\n    enabled:|\n");
+    },
+  );
+
+  it("moves to a tagged dotted key without changing its anchor or alias", async () => {
+    const doc = "!!str &key 'server.port': 8080\nname: *key\n";
+    expect(await pasted(doc + "|", "server.port")).toBe(doc.replace("':", "':|"));
+  });
+
+  it("distinguishes a string key from a boolean key with the same spelling", async () => {
+    const doc = "!!bool true:\n  port: 80\n!!str true:\n  port: 81\n";
+    expect(await pasted(doc + "|", "true.port")).toBe(doc.replace("port: 81", "port:| 81"));
+  });
+
   it.each(["server.port:", "server.port\n", "server.port: "])("accepts %j", async (text) => {
     expect(await pasted("a: 1\n|", text)).toBe("a: 1\nserver:\n  port:|");
   });

@@ -35,7 +35,9 @@ export function openTypeFromJson(view: EditorView): void {
 
 export function goGenerateEntries(view: EditorView): GenerateEntry[] {
   if (view.state.readOnly) return [];
-  return [{ id: "go.typeFromJson", label: "Type from JSON…", icon: "struct", run: () => openTypeFromJson(view) }];
+  return [
+    { id: "go.typeFromJson", label: "Type from JSON…", icon: "symbol-struct", run: () => openTypeFromJson(view) },
+  ];
 }
 
 /** A comment, a string, a rune, a bracket, a line end or any other character. */

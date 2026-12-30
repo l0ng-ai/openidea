@@ -288,7 +288,7 @@ export function activate(): () => void {
         id: "docker.jumpToSource",
         title: "Jump to Source",
         category: "Docker",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         when: PROJECT,
         sharedKeyWhen: SERVICES_VIEW_FOCUS,
         enabled: () => {

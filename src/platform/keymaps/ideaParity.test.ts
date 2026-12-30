@@ -23,6 +23,8 @@ describe("IDEA keymap parity", () => {
     ["editor.resetFontSizeAll", [], []],
     ["vcs.changelist.move", ["Meta+Shift+M"], ["Alt+Shift+M"]],
     ["vcs.changelist.edit", ["F2", "Shift+F6"], ["F2", "Shift+F6"]],
+    ["code.previousMethodOverload", ["Alt+Up"], ["Ctrl+Up"]],
+    ["code.nextMethodOverload", ["Alt+Down"], ["Ctrl+Down"]],
     ["code.quickDocumentation", ["F1", "Ctrl+J"], ["Ctrl+Q"]],
     ["code.externalDocumentation", ["Shift+F1"], ["Shift+F1"]],
     // Git.Branches: the macOS keymaps remove ⇧⌘` (it cycles windows there).
@@ -92,6 +94,11 @@ describe("IDEA keymap parity", () => {
     // Only IDEA's Xcode keymap binds these (Home / End).
     ["editor.scrollToTop", [], []],
     ["editor.scrollToBottom", [], []],
+    // Page Up / Down themselves are the editor's own keys.
+    ["editor.pageUp", [], []],
+    ["editor.pageDown", [], []],
+    ["editor.pageUpWithSelection", [], []],
+    ["editor.pageDownWithSelection", [], []],
     // `$default` Ctrl reads as ⌘ in the Mac keymaps that inherit it.
     ["editor.moveToPageTop", ["Meta+PageUp"], ["Ctrl+PageUp"]],
     ["editor.moveToPageBottom", ["Meta+PageDown"], ["Ctrl+PageDown"]],

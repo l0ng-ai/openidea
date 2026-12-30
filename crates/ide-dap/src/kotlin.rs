@@ -48,9 +48,10 @@ impl SourceMirror {
     }
 
     fn with_dirs(project: &Path, source_dirs: Vec<(PathBuf, bool)>) -> IdeResult<Self> {
-        let base = fs::canonicalize(std::env::temp_dir())?;
+        // Not `fs::canonicalize`: the adapter's JVM can't read Windows' verbatim `\\?\` paths.
+        let base = ide_core::canonicalize(std::env::temp_dir())?;
         // Check before creating anything, including when TMPDIR points into a project.
-        if base.starts_with(fs::canonicalize(project)?) {
+        if base.starts_with(ide_core::canonicalize(project)?) {
             return Err(IdeError::invalid("Kotlin source mirror must be outside the project"));
         }
         let dir = tempfile::Builder::new().prefix("openidea-kotlin-").tempdir_in(base)?;
@@ -234,6 +235,13 @@ mod tests {
         drop(mirror);
         assert!(!root.exists());
         assert!(real.exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn mirror_root_has_no_verbatim_prefix() {
+        let project = tempfile::tempdir().unwrap();
+        let mirror = SourceMirror::create(project.path()).unwrap();
+        assert!(!mirror.root().to_string_lossy().starts_with(r"\\?\"));
     }
     #[test]
     fn copies_refresh_after_save() {

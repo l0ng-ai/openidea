@@ -25,6 +25,7 @@
     "gen:icons": "node scripts/gen-icons.ts",
     "gen:windows-icons": "node scripts/gen-icons.ts --windows",
     "gen:angular-grammar": "lezer-generator src/editor/core/cm/angular/angular.grammar --typeScript -o src/editor/core/cm/angular/parser.ts",
+    "gen:ejs-grammar": "lezer-generator src/editor/core/cm/ejs/ejs.grammar --typeScript --noTerms -o src/editor/core/cm/ejs/parser.ts",
     "gen:jsp-grammar": "lezer-generator src/editor/core/cm/jsp/jsp.grammar --typeScript -o src/editor/core/cm/jsp/parser.ts",
     "gen:django-grammar": "lezer-generator src/editor/core/cm/django/django.grammar --typeScript -o src/editor/core/cm/django/parser.ts",
     "gen:go-grammar": "lezer-generator src/editor/core/cm/go/go.grammar --typeScript --names -o src/editor/core/cm/go/parser.ts",
