@@ -63,3 +63,4 @@ export { useSanitizedField } from "./useSanitizedField";
 export { useFrozenWhileWindowResizes } from "./useFrozenWhileWindowResizes";
 export * from "./rowSelection";
 export * from "./Chip";
+export { ReleaseArt } from "./ReleaseArtView";
