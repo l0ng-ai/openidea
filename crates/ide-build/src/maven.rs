@@ -981,7 +981,7 @@ pub(crate) fn local_repository_text(settings: &Path) -> Option<String> {
 /// The local repository a Maven run with these options resolves into: `-Dmaven.repo.local=`
 /// first, then `<localRepository>` of the `-s` settings, then the user's default.
 pub fn local_repository_for(options: &[String]) -> Option<PathBuf> {
-    if let Some(repo) = options.iter().find_map(|a| a.strip_prefix("-Dmaven.repo.local=")) {
+    if let Some(repo) = ide_core::maven_config::local_repository_option(options) {
         return Some(PathBuf::from(repo));
     }
     let mut args = options.iter();
@@ -6057,6 +6057,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(local_repository_of(&settings), Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("cache")));
+    }
+
+    #[test]
+    fn last_local_repository_definition_wins_across_maven_option_forms() {
+        for options in [
+            vec!["-Dmaven.repo.local=first", "-Dmaven.repo.local=last"],
+            vec!["-D", "maven.repo.local=last"],
+            vec!["--define", "maven.repo.local=last", "-Dmaven.repo.local.tail=other"],
+            vec!["-Dmaven.repo.local=first", "--define=maven.repo.local=last"],
+        ] {
+            let args = options.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert_eq!(local_repository_for(&args), Some(PathBuf::from("last")), "{options:?}");
+        }
     }
 
     #[test]
