@@ -14,6 +14,7 @@ import { readFileLines } from "../../files";
 import { docOf, lspRequest } from "../../lsp";
 import { offsetToPos } from "../../positions";
 import { isBinding } from "./dictForm";
+import { PYTHON_BUILTIN_NAMES } from "./highlight";
 import { isLabel, scopeAround } from "./loopVariables";
 
 const PARSE_BUDGET_MS = 50;
@@ -33,7 +34,7 @@ interface FromConversion extends Conversion {
   dots: number;
 }
 
-const childrenOf = (node: SyntaxNode) => {
+export const childrenOf = (node: SyntaxNode) => {
   const children: SyntaxNode[] = [];
   for (let child = node.firstChild; child; child = child.nextSibling) children.push(child);
   return children;
@@ -58,20 +59,28 @@ function importBinds(state: EditorState, node: SyntaxNode): boolean {
   return last.nextSibling?.name !== "as";
 }
 
-const binds = (state: EditorState, node: SyntaxNode) =>
-  node.parent!.name === "ImportStatement" ? importBinds(state, node) : isBinding(state, node);
+/** `a` in `f(a := 1)`, which the parser takes for a keyword argument. */
+const isArgumentWalrus = (state: EditorState, node: SyntaxNode) =>
+  node.parent!.name === "ArgList" &&
+  node.nextSibling?.name === "AssignOp" &&
+  state.sliceDoc(node.nextSibling.from, node.nextSibling.to) === ":=";
+
+export const binds = (state: EditorState, node: SyntaxNode) =>
+  node.parent!.name === "ImportStatement"
+    ? importBinds(state, node)
+    : isBinding(state, node) || isArgumentWalrus(state, node);
 
 interface ScopeNames {
   /** The scope is the whole module. */
   module: boolean;
   /** Where the scope and the functions in it use or bind the variable `name`, `statement` left out. */
   variables: (name: string) => SyntaxNode[];
-  /** Names in quoted types, `__all__`, type comments, doctests, t-strings and mock targets, which no edit here follows. */
+  /** Names in quoted types, `__all__`, type comments, doctests, mock targets and what the parser misses in f- and t-strings: no edit here follows them. */
   quoted: Set<string>;
 }
 
 /** What the scope of `statement` names, or null when some of it can't be known. */
-function namesAround(state: EditorState, statement: SyntaxNode): ScopeNames | null {
+export function namesAround(state: EditorState, statement: SyntaxNode): ScopeNames | null {
   // An `except ImportError` may count on what the statement raises.
   for (let up = statement.parent; up; up = up.parent) if (up.name === "TryStatement") return null;
   const scope = scopeAround(statement);
@@ -80,35 +89,54 @@ function namesAround(state: EditorState, statement: SyntaxNode): ScopeNames | nu
   const module = scope.name === "Script";
   const nodes = new Map<string, SyntaxNode[]>();
   const quoted = new Set<string>();
-  let star = false;
+  let unknown = !isNormal(state.sliceDoc(statement.from, statement.to));
   scope.cursor().iterate((ref) => {
     if (ref.name === "ImportStatement" && ref.from === statement.from) return false;
-    if (ref.name === "*" && ref.node.parent!.name === "ImportStatement") star = true;
-    if (ref.name === "Comment" || ref.name === "String") {
+    if (ref.name === "*" && ref.node.parent!.name === "ImportStatement") unknown = true;
+    // What the parser skipped is in no other node.
+    if (ref.type.isError) for (const word of wordsOf(state.sliceDoc(ref.from, ref.to))) quoted.add(word);
+    if (/^(?:Comment|String|FormatString)$/.test(ref.name)) {
       for (const word of quotedNames(state, ref.node)) quoted.add(word);
     } else if (ref.name === "VariableName") {
       const name = state.sliceDoc(ref.from, ref.to);
+      if (!isNormal(name)) unknown = true;
       const found = nodes.get(name);
       if (found) found.push(ref.node);
       else nodes.set(name, [ref.node]);
     }
   });
-  if (star) return null;
+  if (unknown) return null;
   const isVariable = (node: SyntaxNode) => {
     if (node.parent!.name === "Decorator" && node.prevSibling?.name === ".") return false;
     if (!binds(state, node) && isLabel(node)) return false;
+    if (module) return true;
     // Defaults and annotations of the function itself belong to the scope outside.
-    const owner = scopeAround(node);
-    return module || (owner.name !== "Script" && owner.from >= scope.from && owner.to <= scope.to);
+    let owner = scopeAround(node);
+    while (owner.name !== "Script" && (owner.from !== scope.from || owner.to !== scope.to)) owner = scopeAround(owner);
+    return owner.name !== "Script";
   };
   return { module, quoted, variables: (name) => (nodes.get(name) ?? []).filter(isVariable) };
+}
+
+const wordsOf = (code: string): string[] => code.match(/[\p{L}\p{N}_]+/gu) ?? [];
+
+/** Python takes `ﬁx` and `fix` for the same name. */
+const isNormal = (code: string) => code === code.normalize("NFKC");
+
+/** Whether the module's `name` can be the builtin where it is used: `if PY2: from io import open`. */
+export function mayBeBuiltin(statement: SyntaxNode, name: string, uses: SyntaxNode[]): boolean {
+  const builtin = PYTHON_BUILTIN_NAMES.has(name) || /(?:Error|Warning)$/.test(name);
+  if (scopeAround(statement).name !== "Script" || !builtin) return false;
+  return statement.parent!.name !== "Script" || uses.some((use) => use.from < statement.from);
 }
 
 /** The names the string or comment `node` gives to something that looks them up. */
 function quotedNames(state: EditorState, node: SyntaxNode): string[] {
   const text = state.sliceDoc(node.from, node.to);
-  const wordsOf = (code: string) => code.match(/[\p{L}\p{N}_]+/gu) ?? [];
   if (node.name === "Comment") return /^#\s*type:/.test(text) ? wordsOf(text) : [];
+  // The parser takes the brace of `\{x}` for an escaped one; Python reads `x` there.
+  if (node.name === "FormatString")
+    return [...text.matchAll(/(?:^|[^\\])(?:\\\\)*\\\{([^}]*)/g)].flatMap((found) => wordsOf(found[1]!));
   // The parser takes a t-string for a plain one, on its own even for a variable `t` before a string.
   const before = state.sliceDoc(Math.max(0, node.from - 3), node.from);
   const template = /(?:^|[^\p{L}\p{N}_])(?:t|rt|tr)["']/iu.test(before + text.slice(0, 3));
@@ -167,14 +195,14 @@ function inAnnotation(node: SyntaxNode): boolean {
 }
 
 /** The end of the import, or null when the line goes on with something else, as after a missing comma. */
-function endOf(state: EditorState, statement: SyntaxNode): number | null {
+export function endOf(state: EditorState, statement: SyntaxNode): number | null {
   // The statement's own end can include the line break after a trailing backslash.
   const { to } = statement.lastChild!;
   return /^\s*(?:$|[#;\\])/.test(state.sliceDoc(to, state.doc.lineAt(to).to)) ? to : null;
 }
 
 /** Whether the variable or attribute `node` is only read, in a place that takes both `x` and `a.x`. */
-function isPlainUse(state: EditorState, node: SyntaxNode): boolean {
+export function isPlainUse(state: EditorState, node: SyntaxNode): boolean {
   if (node.parent!.name !== "Decorator" && binds(state, node)) return false;
   let target = node;
   while (/^(?:Tuple|Array|Parenthesized)Expression$/.test(target.parent!.name)) target = target.parent!;
@@ -188,7 +216,7 @@ function isPlainUse(state: EditorState, node: SyntaxNode): boolean {
 }
 
 /** The attribute read from the module at `head`, whose further path is `rest`: `join` in `os.path.join`. */
-function attributeOf(state: EditorState, head: SyntaxNode, rest: string[]): SyntaxNode | null {
+export function attributeOf(state: EditorState, head: SyntaxNode, rest: string[]): SyntaxNode | null {
   let node = head;
   let name: SyntaxNode | null = null;
   for (const part of [...rest, null]) {
@@ -277,7 +305,7 @@ function toModule(state: EditorState, statement: SyntaxNode): FromConversion | n
     // A name nothing here reads, or one renamed to itself, may be there for other files.
     if (!uses.length || name.startsWith("__") || (alias && local === name)) return null;
     if (around.quoted.has(local) || around.quoted.has(name)) return null;
-    if (locals.has(local)) return null;
+    if (locals.has(local) || mayBeBuiltin(statement, local, uses)) return null;
     locals.add(local);
     for (const use of uses) {
       if (!isPlainUse(state, use)) return null;
@@ -370,29 +398,40 @@ async function readableFromModule(
   return live() && !hidden.includes(true);
 }
 
-/** ⌥↵ rows that turn the import statement at the caret into its other form. */
-export async function pythonImportFormIntentions(
+/** The import statement at the caret of an editable file, once the whole file is parsed; `live` while that holds. */
+export async function importAtCaret(
   view: EditorView,
   signal: AbortSignal,
-): Promise<ContributedIntention[]> {
+): Promise<{ statement: SyntaxNode; live: () => boolean } | null> {
   const doc = docOf(view);
   const { state } = view;
   const { head, empty } = state.selection.main;
-  if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty || !state.facet(language)) return [];
+  if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty || !state.facet(language)) return null;
   // Other cells of a notebook use the names too, and a package's `__init__.py` imports for others.
-  if (doc.path.startsWith("vscode-notebook-cell:") || INIT_FILE.test(doc.path)) return [];
-  if (!statementAt(syntaxTree(state), head)) return [];
+  if (doc.path.startsWith("vscode-notebook-cell:") || INIT_FILE.test(doc.path)) return null;
+  if (!statementAt(syntaxTree(state), head)) return null;
   const live = () => !signal.aborted && view.state.doc === state.doc;
   // The names may be used below the part of a long file parsed so far.
   let tree = ensureSyntaxTree(state, state.doc.length, PARSE_BUDGET_MS);
   while (!tree) {
     // oxlint-disable-next-line no-await-in-loop -- each slice continues the one before
     await new Promise((resolve) => setTimeout(resolve));
-    if (!live()) return [];
+    if (!live()) return null;
     tree = ensureSyntaxTree(state, state.doc.length, PARSE_BUDGET_MS);
   }
   const statement = statementAt(tree, head);
-  if (!statement) return [];
+  return statement && { statement, live };
+}
+
+/** ⌥↵ rows that turn the import statement at the caret into its other form. */
+export async function pythonImportFormIntentions(
+  view: EditorView,
+  signal: AbortSignal,
+): Promise<ContributedIntention[]> {
+  const { state } = view;
+  const at = await importAtCaret(view, signal);
+  if (!at) return [];
+  const { statement, live } = at;
   let conversion: Conversion | null;
   if (statement.firstChild!.name === "from") {
     const found = toModule(state, statement);

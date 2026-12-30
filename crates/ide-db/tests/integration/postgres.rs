@@ -1555,3 +1555,36 @@ async fn lists_server_and_database_objects_the_login_may_read() -> IdeResult<()>
     db.execute("p", &format!("DROP ROLE {name}"), 1, &c).await?;
     Ok(())
 }
+
+/// `information_schema` lists no constraints of a table the login can only read.
+#[tokio::test]
+async fn a_login_that_can_only_read_sees_the_primary_key() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let name = format!("oi_reader_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("CREATE ROLE {name} LOGIN PASSWORD 'oi'"),
+        format!("CREATE SCHEMA {name}"),
+        format!("CREATE TABLE {name}.orders (gone INT, region INT, note TEXT, id INT, PRIMARY KEY (id, region))"),
+        format!("ALTER TABLE {name}.orders DROP COLUMN gone"),
+        format!("GRANT USAGE ON SCHEMA {name} TO {name}"),
+        format!("GRANT SELECT ON {name}.orders TO {name}"),
+    ] {
+        db.execute("p", &stmt, 1, &c).await?;
+    }
+    let mut reader = db.source("p")?;
+    (reader.id, reader.name, reader.user, reader.database) =
+        ("r".into(), "reader".into(), name.clone(), "postgres".into());
+    db.save_sources(vec![db.source("p")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    for id in ["p", "r"] {
+        let columns = db.table_details(id, &name, "orders").await?.columns;
+        let keys: Vec<_> = columns.iter().map(|c| (c.name.as_str(), c.primary_key)).collect();
+        assert_eq!(keys, [("region", true), ("note", false), ("id", true)], "{id}");
+    }
+    db.disconnect("r").await;
+    db.execute("p", &format!("DROP SCHEMA {name} CASCADE"), 1, &c).await?;
+    db.execute("p", &format!("DROP ROLE {name}"), 1, &c).await?;
+    Ok(())
+}

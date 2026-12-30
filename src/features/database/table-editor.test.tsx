@@ -159,7 +159,39 @@ describe("table editor capabilities", () => {
       500,
     );
     expect(backend.page).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+  });
+
+  it("keeps the edit buttons in the toolbar, disabled, when the table cannot be read", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "error", error: { kind: "other", message: "connection refused" } });
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "shop", "orders")} />);
+    });
+    const toolbar = within(await screen.findByRole("toolbar", { name: "Table actions" }));
+    const names = ["Add Row", "Delete Rows", "Revert", "Submit", "Search"];
+    const buttons = toolbar.getAllByRole("button").filter((b) => names.includes(b.getAttribute("aria-label") ?? ""));
+    expect(buttons.map((b) => [b.getAttribute("aria-label"), b.hasAttribute("disabled")])).toEqual([
+      ["Add Row", true],
+      ["Delete Rows", true],
+      ["Revert", true],
+      ["Submit", true],
+      ["Search", false],
+    ]);
+  });
+
+  it("adds no row while the error of a failed reload is in place of the rows", async () => {
+    backend.driver = "postgres";
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "shop", "orders")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    const add = screen.getByRole("button", { name: "Add Row" });
+    expect(add).toBeEnabled();
+    backend.page.mockResolvedValue({ status: "error", error: { kind: "other", message: "connection refused" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Reload Page" })));
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(add).toBeDisabled();
   });
 
   it.each(["clickhouse", "jdbc"] as const)(
@@ -172,8 +204,8 @@ describe("table editor capabilities", () => {
       const cell = await screen.findByRole("gridcell", { name: "Ann" });
       fireEvent.doubleClick(cell);
       expect(screen.queryByRole("textbox", { name: "Edit name" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
       expect(
         screen.getByText(
           driver === "jdbc"

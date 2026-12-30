@@ -215,13 +215,13 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
             "SELECT name, type, CASE WHEN \"notnull\" = 0 THEN 'YES' ELSE 'NO' END, dflt_value, \
              CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_info({t}, {s}) ORDER BY cid"
         ),
+        // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
+        // the login can only read.
         DbDriver::Postgres => format!(
             "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
-             CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc \
-               JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name \
-               AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name \
-               WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema \
-               AND tc.table_name = c.table_name AND k.column_name = c.column_name) THEN 1 ELSE 0 END, \
+             CASE WHEN EXISTS (SELECT 1 FROM pg_constraint con WHERE con.contype = 'p' \
+               AND con.conrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
+               AND c.ordinal_position = ANY(con.conkey)) THEN 1 ELSE 0 END, \
              col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int) \
              FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} \
              ORDER BY c.ordinal_position"

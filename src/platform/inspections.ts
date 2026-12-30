@@ -459,6 +459,9 @@ export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspi
 /** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
 export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
 export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
+/** IDEA's unnecessary non-capturing group inspection (`editor/lsp/semantic/javascript/unnecessaryNonCapturingGroup.ts`). */
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER = "regexp-unnecessary-non-capturing-group";
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp-unnecessary-non-capturing-group";
 /** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
 export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
 export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
@@ -619,6 +622,10 @@ export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
 /** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
 export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
 export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
+
+/** JetBrains' "Overwritten property" inspection (`features/analysis/cssOverwrittenProperty.ts`). */
+export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
+export const CSS_OVERWRITTEN_PROPERTY_INSPECTION = "builtin:css-overwritten-property";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1389,6 +1396,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION,
+    suppressId: "RegExpUnnecessaryNonCapturingGroup",
+    producer: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER,
+    name: "Unnecessary non-capturing group",
+    group: "RegExp",
+    description:
+      "Reports a non-capturing group that changes nothing in a regular expression literal in JavaScript and TypeScript, such as the one in /abc (?:def) ghi/. Without it the expression matches the same and is easier to read. Alt+Enter removes its parentheses.",
+    defaultLevel: "warning",
+  },
+  {
     id: REGEXP_UNEXPECTED_ANCHOR_INSPECTION,
     suppressId: "RegExpUnexpectedAnchor",
     producer: REGEXP_UNEXPECTED_ANCHOR_PRODUCER,
@@ -1862,6 +1879,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "HTML",
     description:
       "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_OVERWRITTEN_PROPERTY_INSPECTION,
+    suppressId: "CssOverwrittenProperties",
+    producer: CSS_OVERWRITTEN_PROPERTY_PRODUCER,
+    name: "Overwritten property",
+    group: "CSS",
+    description:
+      "Reports a declaration that has no effect because another one in the same rule sets the same property, or a shorthand that includes it, such as 'margin-top: 1px' before 'margin: 0'. Alt+Enter offers 'Remove overwritten declaration'. A declaration that may be there for browsers that don't know the later value, such as 'height: 100vh' before 'height: 100dvh', is left alone, and so are values with different Sass or Less variables. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
     defaultLevel: "warning",
   },
   {

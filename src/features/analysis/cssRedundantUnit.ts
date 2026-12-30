@@ -5,36 +5,11 @@
  * and variables, or properties such as `flex`, where a plain `0` is a number.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
-import type { SyntaxNode, SyntaxNodeRef } from "@lezer/common";
-import {
-  intentionProviders,
-  offsetsToRange,
-  quickFixProviders,
-  type ContributedIntention,
-  type EditorDocContext,
-} from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import type { EditorState } from "@codemirror/state";
+import type { SyntaxNode } from "@lezer/common";
 import { tx } from "@/platform/i18n";
-import {
-  applyProfile,
-  CSS_REDUNDANT_UNIT_INSPECTION,
-  CSS_REDUNDANT_UNIT_PRODUCER,
-  enabledByDefault,
-  inspectionProfile,
-  subscribeInspectionProfile,
-  type ProfileOverrides,
-} from "@/platform/inspections";
-import type { Diagnostic } from "@/platform/ipc";
-
-/** Larger documents are not scanned after each edit. */
-const MAX_LENGTH = 200_000;
-const DEBOUNCE_MS = 300;
-const SOURCE = "CSS";
-
-/** Languages with style sheet code. */
-const STYLE_LANGUAGES = ["css", "scss", "sass", "less", "html", "vue", "svelte"];
+import { CSS_REDUNDANT_UNIT_INSPECTION, CSS_REDUNDANT_UNIT_PRODUCER } from "@/platform/inspections";
+import { iterateStyles, MAX_LENGTH, styleInspection } from "./styleInspection";
 
 const ZERO_LENGTH =
   /^((?:0+(?:\.0+)?|\.0+))(?:r?(?:em|ex|ch|cap|ic|lh)|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max)|px|cm|mm|q|in|pc|pt)$/i;
@@ -122,14 +97,7 @@ export function redundantUnitFindings(state: EditorState, language: string): Red
   /** Properties whose value Less code reads: `$width`, `.mixin[width]`. */
   const read = namesIn(language === "less" ? text : "", /[$[]\$?([\w-]+)/g);
   const findings: RedundantUnitFinding[] = [];
-  const enter = ({ name, from, to, node }: SyntaxNodeRef) => {
-    if (name === "AttributeValue") {
-      // The tree of a `style` attribute is an overlay, which iterating the tree leaves out.
-      let styles: SyntaxNode | null = tree.resolveInner(from + 1, 1);
-      while (styles && styles.name !== "Styles") styles = styles.parent;
-      styles?.cursor().iterate(enter);
-      return;
-    }
+  iterateStyles(tree, ({ name, from, to, node }) => {
     if (name !== "NumberLiteral") return;
     const number = ZERO_LENGTH.exec(state.sliceDoc(from, to))?.[1];
     // Glued to something else, such as `#{$x}` or the `\9` of old browser hacks, it's not a number of its own.
@@ -137,109 +105,17 @@ export function redundantUnitFindings(state: EditorState, language: string): Red
     if (!/^(?:[\s;,)}!"']|$)/.test(state.sliceDoc(to, to + 1))) return;
     const declaration = declarationOf(state, node, own);
     if (declaration && setsProperty(state, declaration, read)) findings.push({ from, to, unit: from + number.length });
-  };
-  tree.iterate({ enter });
+  });
   return findings;
 }
 
-// --- the editor plugin -------------------------------------------------------
-
-const isOn = (profile: ProfileOverrides): boolean =>
-  profile[CSS_REDUNDANT_UNIT_INSPECTION]?.enabled ?? enabledByDefault(CSS_REDUNDANT_UNIT_INSPECTION);
-
-interface LatestFindings {
-  doc: Text;
-  findings: RedundantUnitFinding[];
-}
-
-const latestFindings = new WeakMap<EditorView, LatestFindings>();
-
 /** Reports zero lengths with a unit as local diagnostics, with Remove unit as quick fix. */
-export function cssRedundantUnitExtension(ctx: EditorDocContext): Extension {
-  if (!STYLE_LANGUAGES.includes(ctx.language) || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    const release = holdFileDiagnostics(ctx.path, CSS_REDUNDANT_UNIT_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFindings.delete(view);
-      setFileDiagnostics(ctx.path, CSS_REDUNDANT_UNIT_PRODUCER, []);
-    };
-
-    const run = () => {
-      if (destroyed) return;
-      const doc = view.state.doc;
-      const profile = inspectionProfile();
-      const findings = isOn(profile) ? redundantUnitFindings(view.state, ctx.language) : [];
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      const diagnostics: Diagnostic[] = findings.map((finding) => ({
-        range: offsetsToRange(doc, finding.from, finding.to),
-        severity: "warning",
-        message: tx`Redundant measure unit`,
-        source: SOURCE,
-        code: CSS_REDUNDANT_UNIT_INSPECTION,
-      }));
-      latestFindings.set(view, { doc, findings });
-      setFileDiagnostics(ctx.path, CSS_REDUNDANT_UNIT_PRODUCER, [
-        ...applyProfile(profile, CSS_REDUNDANT_UNIT_PRODUCER, diagnostics),
-      ]);
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      latestFindings.delete(view);
-      timer = setTimeout(run, delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    run();
-
-    return {
-      update: (update) => {
-        // A large file is parsed in steps after it opens.
-        if (update.docChanged || syntaxTree(update.state) !== syntaxTree(update.startState)) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === CSS_REDUNDANT_UNIT_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    const current = latestFindings.get(view);
-    if (view.state.readOnly || current?.doc !== view.state.doc) return [];
-    const { doc, findings } = current;
-    return findings
-      .filter((finding) => from <= finding.to && to >= finding.from && reports(doc, finding.from))
-      .map((finding) => ({
-        id: `css.redundantUnit:${finding.from}`,
-        label: tx`Remove unit`,
-        quickFix: true,
-        run: () => {
-          // The document or profile may have changed while the popup was open.
-          if (view.state.readOnly || view.state.doc !== doc || !isOn(inspectionProfile())) return;
-          view.dispatch({ changes: { from: finding.unit, to: finding.to }, userEvent: "input" });
-        },
-      }));
-  };
-
-  return [
-    plugin,
-    quickFixProviders.of(fixes),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
-}
+export const cssRedundantUnitExtension = styleInspection<RedundantUnitFinding>({
+  id: CSS_REDUNDANT_UNIT_INSPECTION,
+  producer: CSS_REDUNDANT_UNIT_PRODUCER,
+  find: redundantUnitFindings,
+  message: () => tx`Redundant measure unit`,
+  fixId: "css.redundantUnit",
+  fixLabel: () => tx`Remove unit`,
+  fix: (_state, { unit, to }) => ({ from: unit, to }),
+});
