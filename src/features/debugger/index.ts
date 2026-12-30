@@ -36,6 +36,7 @@ import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
 import { breakpointGutter, followClosedBreakpoints } from "./editor/breakpointGutter";
+import { breakpointIntentions } from "./editor/breakpointIntentions";
 import { executionPoint } from "./editor/execution";
 import { followClosedInlineWatches, inlineWatches } from "./editor/inlineWatch";
 import { runToCursorInlay } from "./editor/runToCursor";
@@ -182,6 +183,7 @@ export function activate(): () => void {
       order: 60,
       extensions: (ctx) => [
         breakpointGutter(ctx),
+        breakpointIntentions(ctx),
         executionPoint(ctx),
         inlineWatches(ctx),
         runToCursorInlay(ctx),
@@ -192,7 +194,12 @@ export function activate(): () => void {
         exceptionBreakpointIntention(ctx),
       ],
       // Notebook code cells: breakpoints and the execution line (Debug Cell).
-      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx), inlineWatches(ctx)],
+      cellExtensions: (ctx) => [
+        breakpointGutter(ctx),
+        breakpointIntentions(ctx),
+        executionPoint(ctx),
+        inlineWatches(ctx),
+      ],
       findPreviewExtensions: breakpointGutter,
     }),
     installInlineWatchEvaluation(),
