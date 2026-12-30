@@ -451,6 +451,9 @@ export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-c
 /** IDEA's suspicious back reference inspection (`editor/lsp/semantic/javascript/suspiciousBackReference.ts`). */
 export const REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER = "regexp-suspicious-back-reference";
 export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspicious-back-reference";
+/** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
+export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
+export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -1333,6 +1336,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports a back reference to a group that can't have matched when it is reached, in a regular expression literal in JavaScript and TypeScript: the group is defined later, as in /\\1(abc)/, is in another branch, as in /a(b)c|(xy)\\1z/, contains the reference, or is in a negative lookaround. In JavaScript such a reference matches the empty string, so the expression matches more than it says.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
+    suppressId: "RegExpSingleCharAlternation",
+    producer: REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER,
+    name: "Single character alternation",
+    group: "RegExp",
+    description:
+      "Reports an alternation of single characters in a regular expression literal in JavaScript and TypeScript, such as a|b|c. The character class [abc] matches the same, is simpler and can be faster. Alt+Enter replaces the alternation with it.",
     defaultLevel: "warning",
   },
   {
