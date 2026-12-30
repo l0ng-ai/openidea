@@ -38,6 +38,7 @@ import {
   watchConsoleSessions,
   type ResultTab,
 } from "./store";
+import { hashOf } from "./cutCells";
 import { ALL_ROWS, ALL_ROWS_CHUNK } from "./resultView";
 import { registerResultTabActions } from "./resultTabActions";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
@@ -905,6 +906,47 @@ describe("unsubmitted edits of a result", () => {
     expect(backend.execute).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("gridcell", { name: "Changed" })).toBeNull();
     expect(useDatabase.getState().results[0]).toMatchObject({ page, pageSize });
+  });
+
+  it.each([
+    [
+      "the whole value",
+      "Ann, the whole name",
+      [{ kind: "insert", values: [{ column: "name", value: "Ann, the whole name" }] }],
+    ],
+    ["nothing, when the row changed meanwhile,", "Bob", undefined],
+  ])("Duplicate Rows copies %s of a value the page cut short", async (_what, stored, submitted) => {
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    const whole = "Ann, the whole name";
+    tab.outcome.result!.truncated = [{ row: 0, column: 1, length: whole.length, hash: hashOf(whole) }];
+    backend.resultRow.mockResolvedValue({
+      status: "ok",
+      data: result([{ name: "id" }, { name: "name" }], [["1", stored]]),
+    });
+    await act(async () => render(<ResultsView />));
+    act(() => screen.getByRole("grid").focus());
+    const duplicate = () => activeTableEditor()!.commands!.duplicateRows!;
+    act(() => {
+      duplicate().run([0]);
+    });
+    // The result is busy while the value is read, so nothing is submitted meanwhile.
+    expect(duplicate().enabled([0])).toBe(false);
+    await act(async () => {});
+    expect(duplicate().enabled([0])).toBe(true);
+    await act(async () => fireEvent.click(button("Submit")));
+    expect(backend.applyEdits.mock.lastCall?.[3]).toEqual(submitted);
+  });
+
+  it("Duplicate Rows copies an edit of a value the page cut short without reading the value", async () => {
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    tab.outcome.result!.truncated = [{ row: 0, column: 1, length: 9, hash: 1 }];
+    await act(async () => render(<ResultsView />));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Eve" } });
+    act(() => screen.getByRole("grid").focus());
+    await act(async () => activeTableEditor()!.commands!.duplicateRows!.run([0]));
+    expect(backend.resultRow).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("gridcell")[3]!.textContent).toBe("Eve");
   });
 
   it("does not ask once they are reverted", async () => {
