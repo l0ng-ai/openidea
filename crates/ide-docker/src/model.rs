@@ -357,6 +357,22 @@ fn state_of_status(status: &str) -> &'static str {
     }
 }
 
+// Podman returns structured fields where Docker prints comma-separated columns.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Column<T> {
+    Text(String),
+    Structured(T),
+}
+
+fn labels(raw: Option<Column<BTreeMap<String, String>>>) -> BTreeMap<String, String> {
+    match raw {
+        Some(Column::Text(text)) => parse_labels(&text),
+        Some(Column::Structured(map)) => map,
+        None => BTreeMap::new(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawContainer {
@@ -369,8 +385,8 @@ struct RawContainer {
     status: String,
     ports: String,
     created_at: String,
-    labels: String,
-    mounts: String,
+    labels: Option<Column<BTreeMap<String, String>>>,
+    mounts: Option<Column<Vec<String>>>,
     networks: String,
 }
 
@@ -382,7 +398,7 @@ pub(crate) fn split_csv(raw: &str) -> Vec<String> {
 pub fn parse_containers(text: &str) -> Vec<DockerContainer> {
     let mut out: Vec<DockerContainer> = lines::<RawContainer>(text)
         .map(|r| {
-            let all_labels = parse_labels(&r.labels);
+            let all_labels = labels(r.labels);
             let files = all_labels.get(COMPOSE_FILES).map(|f| split_csv(f)).unwrap_or_default();
             // Docker before 20.10 has no `State`: fall back on the status text.
             let state =
@@ -400,7 +416,11 @@ pub fn parse_containers(text: &str) -> Vec<DockerContainer> {
                 compose_service: all_labels.get(COMPOSE_SERVICE).filter(|s| !s.is_empty()).cloned(),
                 compose_working_dir: all_labels.get(COMPOSE_DIR).filter(|s| !s.is_empty()).cloned(),
                 compose_files: files,
-                mounts: split_csv(&r.mounts),
+                mounts: match r.mounts {
+                    Some(Column::Text(s)) => split_csv(&s),
+                    Some(Column::Structured(paths)) => paths,
+                    None => Vec::new(),
+                },
                 networks: split_csv(&r.networks),
                 labels: all_labels,
             }
@@ -446,14 +466,14 @@ struct RawVolume {
     driver: String,
     mountpoint: String,
     scope: String,
-    labels: String,
+    labels: Option<Column<BTreeMap<String, String>>>,
 }
 
 /// `docker volume ls --format '{{json .}}'`.
 pub fn parse_volumes(text: &str) -> Vec<DockerVolume> {
     let mut out: Vec<DockerVolume> = lines::<RawVolume>(text)
         .map(|r| {
-            let labels = parse_labels(&r.labels);
+            let labels = labels(r.labels);
             DockerVolume {
                 compose_project: labels.get(COMPOSE_PROJECT).filter(|s| !s.is_empty()).cloned(),
                 name: r.name,
@@ -1199,6 +1219,7 @@ struct RawEvent {
     actor: RawActor,
     /// Old-style field (`docker events` before API 1.22 had only these).
     id: String,
+    #[serde(alias = "Status")]
     status: String,
 }
 
@@ -1220,7 +1241,8 @@ pub fn parse_event(line: &str) -> Option<DockerEvent> {
         return None;
     }
     let verb = action.split(':').next().unwrap_or_default().trim();
-    let noisy = verb.starts_with("exec_")
+    let noisy = verb == "exec"
+        || verb.starts_with("exec_")
         || matches!(
             verb,
             "attach" | "detach" | "resize" | "top" | "commit" | "copy" | "archive-path" | "extract-to-dir" | "export"

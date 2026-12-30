@@ -52,9 +52,7 @@ pub(super) async fn prepare(
     let data_dir = host.data_dir.clone();
     host.blocking(move || {
         require_local(&endpoint, &target)?;
-        let docker = ide_docker::docker_executable().ok_or_else(|| {
-            IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
-        })?;
+        let docker = ide_docker::binary(&endpoint)?;
         let container_root = container_root(&endpoint, &root, &target)?;
         let file_env = env_files(&root, &config)?;
         let (service_env, service_ports) = server_context(&data_dir, &root, &target, &config);
@@ -349,9 +347,7 @@ impl PhpContainer {
     pub(crate) fn open(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeResult<Self> {
         let endpoint = endpoint(data_dir, target)?;
         require_local(&endpoint, target)?;
-        let docker = ide_docker::docker_executable().ok_or_else(|| {
-            IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
-        })?;
+        let docker = ide_docker::binary(&endpoint)?;
         let mounts = mounts(data_dir, root, target)?;
         // A Docker target mounts the project there; a Compose service has its own mounts.
         let container_root = match mounts.as_slice() {
@@ -394,6 +390,7 @@ impl PhpContainer {
     ) -> IdeResult<(std::process::Command, String)> {
         let name = container_name("php-tool", &unique());
         let tool = ide_remote::docker::PhpTool {
+            docker: &self.docker,
             target: &self.target,
             root: &self.root,
             container_root: &self.container_root,

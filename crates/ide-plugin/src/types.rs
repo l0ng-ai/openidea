@@ -124,7 +124,7 @@ pub enum ProjectViewProjectionNode {
 pub enum HostError {
     /// Not granted; names the capability.
     Denied(String),
-    /// The document changed since the version an edit was made for.
+    /// The document or file changed since the version an edit was made for.
     Stale,
     NotFound(String),
     Invalid(String),

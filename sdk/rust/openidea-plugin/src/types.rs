@@ -6,7 +6,7 @@
 pub enum Error {
     /// Not granted; names the capability (`editor.write`).
     Denied(String),
-    /// The document changed since the version the edit was made for.
+    /// The document or file changed since the version the edit was made for.
     Stale,
     NotFound(String),
     Invalid(String),
@@ -18,7 +18,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Denied(c) => write!(f, "permission denied: {c} is not granted"),
-            Self::Stale => f.write_str("the document changed in the meantime"),
+            Self::Stale => f.write_str("the document or file changed in the meantime"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Invalid(m) => write!(f, "invalid: {m}"),
             Self::Cancelled => f.write_str("cancelled"),

@@ -13,12 +13,15 @@ OpenIDEA works with containers in two ways:
 To list, start, stop and inspect containers, images and Compose services, use the [Services](/en/guide/services)
 tool window.
 
+With Podman alone, you can use dev containers, Docker run targets and container interpreters.
+When both engines are installed, Docker takes precedence unless you [set `OPENIDEA_DOCKER`](/en/guide/services).
+Use a full image name such as `docker.io/library/python:3.12-alpine` if Podman cannot resolve a short name.
+
 ## Dev containers
 
 ### Requirements
 
-- Docker installed on your machine, with the daemon of the current Docker context running locally. The project folder
-  is bind-mounted into the container, so a daemon on another machine doesn't work.
+- A local Docker or Podman engine that can bind-mount the project folder. If you use a Podman machine, start it first.
 - The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
   **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
 - A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.

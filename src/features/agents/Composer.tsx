@@ -1146,9 +1146,13 @@ export function Composer(props: ComposerProps) {
       const view = viewRef.current;
       const at = completion;
       setCompletion(null);
-      if (!view) return;
+      if (!view || view.state.readOnly) return;
+      const expectedToken = view.state.doc.sliceString(at.from, at.to);
       void item.source.resolve().then(
         (context) => {
+          if (viewRef.current !== view || !view.dom.isConnected || view.state.readOnly) return;
+          const doc = view.state.doc;
+          if (at.from > doc.length || at.to > doc.length || doc.sliceString(at.from, at.to) !== expectedToken) return;
           if (!context) {
             replace(at.from, at.to, "");
             notifications().notify({
@@ -1168,8 +1172,10 @@ export function Composer(props: ComposerProps) {
             replace(at.from, at.to, refs.length ? `${refs.map((r) => mentionOf(r.rel)).join(" ")} ` : "");
           }
         },
-        (error: unknown) =>
-          notifications().notify({ level: "error", title: tx(item.source.title), body: String(error) }),
+        (error: unknown) => {
+          if (viewRef.current !== view || !view.dom.isConnected) return;
+          notifications().notify({ level: "error", title: tx(item.source.title), body: String(error) });
+        },
       );
       return;
     }

@@ -66,4 +66,35 @@ interface fs {
     /// Replaces the bytes of a file, or creates it, at most 16 MiB, in one
     /// step; fails like `write-file`.
     write-bytes: func(path: string, bytes: list<u8>) -> result<_, error>;
+
+    /// Version of a regular file on disk, not an unsaved editor buffer (API 1.28).
+    record source-version {
+        size: u64,
+        revision: string,
+    }
+
+    /// Same grants as read-range. Compare the opaque revision before and after
+    /// previewing edits. File identity, size and full-precision modification time
+    /// detect replacement, truncation and appends, not an equal-size in-place
+    /// change that restores the modification time.
+    source-version-of: func(path: string) -> result<source-version, error>;
+
+    /// Sequential output to a temporary sibling of the target (API 1.28).
+    /// A failed operation invalidates the session. Drop to discard it.
+    resource write-session {
+        /// Append exactly this byte range of the original source. Out-of-bounds
+        /// ranges are invalid. The host copies in bounded, cancellable chunks.
+        copy-range: func(offset: u64, length: u64) -> result<_, error>;
+        /// Append up to 16 MiB of replacement bytes, never to the source itself.
+        append: func(data: list<u8>) -> result<_, error>;
+    }
+
+    /// Requires read access to source and write access to target. Pass the
+    /// source as target for in-place replacement or a picked path for Save As.
+    /// A mismatched revision is stale; unsaved target edits are invalid.
+    begin-write: func(source: string, expected-revision: string, target: string) -> result<write-session, error>;
+
+    /// Consumes the session. Atomically publish only the requested bytes, with
+    /// no implicit suffix. A changed source or destination is stale.
+    commit: func(session: write-session) -> result<_, error>;
 }
