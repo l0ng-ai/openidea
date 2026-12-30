@@ -7,6 +7,7 @@ import { EditorSelection, type EditorState } from "@codemirror/state";
 import type { Command } from "@codemirror/view";
 import { language, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
+import { sqlListRange } from "./sqlClauses";
 
 const OPEN = "([{";
 const CLOSE = ")]}";
@@ -362,6 +363,8 @@ function listRange(state: EditorState, open: number, close: number, pos: number)
   if (node.from === open && CODE_NODE.test(node.name) && !isObject(state, node))
     return declaredValues(state, node, pos);
   if (isComprehension(node)) return null;
+  // Only the SQL parser has a node with this name.
+  if (node.name === "Parens" && node.from === open) return sqlListRange(state, node, open, close, pos);
   const name = state.facet(language)?.name ?? "";
   const head = headOf(state, open);
   const loop = bracket === "(" && /\bfor(?:each)?(?:\s+await)?\s*$/.test(head);
