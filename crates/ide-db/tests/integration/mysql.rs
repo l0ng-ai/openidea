@@ -557,6 +557,36 @@ async fn table_grants_list_table_privileges() -> IdeResult<()> {
     Ok(())
 }
 
+/// Any spelling of a typed COMMIT ends a manual transaction: the toolbar's Commit after it has
+/// nothing to do, also without a default database. Skipped without `OPENIDEA_TEST_MYSQL`.
+#[tokio::test]
+async fn a_typed_commit_ends_a_manual_transaction() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let schema = format!("oi_typed_{}", uuid::Uuid::new_v4().simple());
+    for sql in [format!("CREATE DATABASE `{schema}`"), format!("CREATE TABLE `{schema}`.t (id int)")] {
+        db.execute("m", &sql, 1, &c).await?;
+    }
+    for end in ["COMMIT", "COMMIT WORK", "-- done\nCOMMIT"] {
+        db.set_manual_commit("m", true).await?;
+        for sql in ["INSERT INTO t VALUES (1)", end] {
+            db.execute_from("m", sql, 0, 1, &c, Some(&schema)).await?;
+        }
+        db.finish_transaction("m", true).await?;
+        for sql in ["INSERT INTO t VALUES (2)", end, "INSERT INTO t VALUES (3)"] {
+            db.execute_from("m", sql, 0, 1, &c, Some(&schema)).await?;
+        }
+        db.finish_transaction("m", false).await?;
+        db.set_manual_commit("m", false).await?;
+    }
+    let rows =
+        db.execute("m", &format!("SELECT id, count(*) FROM `{schema}`.t GROUP BY id ORDER BY id"), 9, &c).await?;
+    db.execute("m", &format!("DROP DATABASE `{schema}`"), 1, &c).await?;
+    assert_eq!(rows.rows, [[Some("1".into()), Some("3".into())], [Some("2".into()), Some("3".into())]]);
+    Ok(())
+}
+
 /// The MySQL/MariaDB read-only session: a query runs; writes, executable comments and
 /// `INTO OUTFILE` are refused. Skipped without `OPENIDEA_TEST_MYSQL`.
 #[tokio::test]
@@ -564,9 +594,10 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };
     let c = CancellationToken::new();
-    let table = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_ro_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -614,7 +645,7 @@ async fn the_read_only_session_refuses_writes_and_server_side_escapes() -> IdeRe
 
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "nothing else was written");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -641,9 +672,10 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
         .await?;
     assert_eq!(charsets.rows, vec![vec![Some("utf8mb4".into()), Some("utf8mb4".into())]]);
 
-    let table = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let schema = format!("openidea_charset_{}", uuid::Uuid::new_v4().simple());
+    let table = format!("{schema}.orders");
     for stmt in [
-        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE DATABASE {schema}"),
         format!("CREATE TABLE {table} (id INT)"),
         format!("INSERT INTO {table} VALUES (1)"),
     ] {
@@ -655,7 +687,7 @@ async fn the_read_only_connection_is_pinned_to_utf8mb4_whatever_the_source_chars
     db.execute_read_only_query("m", &payload, 1, &c).await?;
     let rows = db.execute("m", &format!("SELECT count(*) FROM {table}"), 1, &c).await?;
     assert_eq!(rows.rows, vec![vec![Some("1".into())]], "no hidden statement ran");
-    db.execute("m", &format!("DROP TABLE {table}"), 1, &c).await?;
+    db.execute("m", &format!("DROP DATABASE {schema}"), 1, &c).await?;
     Ok(())
 }
 
@@ -878,5 +910,30 @@ async fn table_details_read_the_storage_properties() -> IdeResult<()> {
     assert_eq!(events.access_method.as_deref(), Some("MyISAM"));
     assert_eq!((events.tablespace, events.partitioning), (None, None));
     db.execute("m", "DROP DATABASE oi_table_props", 10, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_users_and_collations_the_login_may_read() -> IdeResult<()> {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in ["DROP USER IF EXISTS oi_reader", "CREATE USER oi_reader IDENTIFIED BY 'oi'"] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    let all = db.server_objects("m").await?;
+    assert_eq!((kinds(&all.server).as_str(), all.database.len()), ("User Collation", 0));
+    let users = objects(&all.server, Kind::User);
+    assert!(users.contains(&"root@%".to_owned()) && users.contains(&"oi_reader@%".to_owned()), "{users:?}");
+    assert!(objects(&all.server, Kind::Collation).contains(&"utf8mb4_bin".to_owned()));
+
+    let mut reader = db.source("m")?;
+    (reader.id, reader.name, reader.user) = ("r".into(), "reader".into(), "oi_reader".into());
+    db.save_sources(vec![db.source("m")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    assert_eq!(objects(&db.server_objects("r").await?.server, Kind::User), ["oi_reader@%"]);
+    db.execute("m", "DROP USER oi_reader", 1, &c).await?;
     Ok(())
 }

@@ -50,7 +50,7 @@ pub(crate) fn annotate(host: &Host, window: &str, doc: DocId, caret: u32, items:
     // hold them. The analysis reports innermost last, so the last write per name would win — take
     // the smallest distance instead.
     if let Ok(info) = project.documents.text_snapshot(doc) {
-        let snapshot = Snapshot::text(&info.language, &info.text);
+        let snapshot = Snapshot::doc(doc, info.version, &info.language, &info.text);
         if let Ok(decls) =
             project.structure.scope_declarations(&snapshot, ide_core::Pos::new(caret, 0), &project.closed)
         {
@@ -162,5 +162,62 @@ mod tests {
         assert_eq!(distance(file, 5, &symbol("/p/src/main.ts", 9)), 4);
         // Another file stays behind every declaration of this one.
         assert!(distance(file, 5, &symbol("/p/src/util.ts", 0)) > distance(file, 5, &symbol("/p/src/main.ts", 900)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn annotate_reuses_the_cached_syntax_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // Line 3 (0-based) is `return arg`, inside `f`.
+        std::fs::write(root.join("main.py"), "def f(arg):\n    x = 1\n    y = 2\n    return arg\n").unwrap();
+        let host = crate::Host::new(crate::HostConfig {
+            local_data_dir: base.join("local"),
+            ..crate::HostConfig::for_test(&base)
+        });
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        let doc = crate::ops::doc::doc_open(&host, "main", root.join("main.py")).await.unwrap();
+        let item = || CompletionItem {
+            insert_text: "arg".into(),
+            label: "arg".into(),
+            label_detail: None,
+            label_description: None,
+            detail: None,
+            kind: None,
+            documentation: None,
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: false,
+            is_snippet: false,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: Vec::new(),
+            command: None,
+            data: None,
+            server: crate::ops::lsp::PLUGIN_SERVER,
+            distance: None,
+        };
+
+        // The first scope query parses the open document once, from scratch, and stores the tree.
+        let before = project.syntax.stats();
+        let mut items = [item()];
+        annotate(&host, "main", doc.id, 3, &mut items);
+        assert!(items[0].distance.is_some(), "the parameter is ranked from the document's scope");
+        let after = project.syntax.stats();
+        assert_eq!(after.full_parses - before.full_parses, 1, "{before:?} -> {after:?}");
+        assert!(after.hits >= before.hits, "{before:?} -> {after:?}");
+
+        // The next query reuses that tree: no new parse, a cache hit.
+        let mut items = [item()];
+        annotate(&host, "main", doc.id, 3, &mut items);
+        assert!(items[0].distance.is_some());
+        let reused = project.syntax.stats();
+        assert_eq!(reused.full_parses, after.full_parses, "{after:?} -> {reused:?}");
+        assert!(reused.hits > after.hits, "{after:?} -> {reused:?}");
+        host.shutdown().await;
     }
 }

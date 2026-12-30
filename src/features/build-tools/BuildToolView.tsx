@@ -3,7 +3,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
-import { chooseGradleJvmAction, gradleJvmTooOld } from "@/platform/buildToolRecovery";
+import { chooseGradleJvmAction, gradleJvmUnsuitable, translateGradleJvmHint } from "@/platform/buildToolRecovery";
 import { useBuildSync } from "@/platform/buildSync";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
@@ -40,6 +40,7 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  missingPomLines,
   nextProfileChoice,
   nodeIcon,
   nodeLabel,
@@ -313,7 +314,8 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
-  const hasSyncRun = useBuildSync((s) => s.run !== null);
+  const dir = "dir" in info ? info.dir : null;
+  const hasSync = useBuildSync((s) => s.run?.builds.some((b) => b.dir === dir));
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -321,28 +323,28 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
         <span className={styles.bannerText}>
           <T>Build files changed since the last reload</T>
         </span>
-        <Button size="small" variant="ghost" onClick={() => void syncTool(tool, "dir" in info ? info.dir : null)}>
+        <Button size="small" variant="ghost" onClick={() => void syncTool(tool, dir)}>
           {tool === "maven" ? "Load Maven Changes" : "Load Gradle Changes"}
         </Button>
       </div>
     );
-  if (info.syncError) {
-    const [jdkFix] = downloadJdkActions(info.syncError);
+  const problem = [info.syncError, ...("dir" in info ? [] : missingPomLines(info))].filter(Boolean).join("\n");
+  if (problem) {
+    const [jdkFix] = downloadJdkActions(problem);
     const fixes = [
-      ...(tool === "gradle" && gradleJvmTooOld(info.syncError) ? [chooseGradleJvmAction()] : []),
+      ...(tool === "gradle" && gradleJvmUnsuitable(problem) ? [chooseGradleJvmAction()] : []),
       ...(jdkFix ? [jdkFix] : []),
-      // The whole failure, build by build, once this session synced.
-      ...(tool === "gradle" && hasSyncRun
-        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync") }]
+      ...(tool === "gradle" && hasSync
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) }]
         : []),
     ];
     return (
       <div
         className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
-        title={info.syncError}
+        title={translateGradleJvmHint(problem)}
       >
         <Icon name="warning" size={16} />
-        <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
+        <span className={styles.bannerText}>{translateGradleJvmHint(problem).split("\n")[0]}</span>
         {fixes.map((fix) => (
           <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
             {fix.label}
@@ -497,8 +499,15 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
           arg: { pom: node.project.pom },
           label: "Generate Sources and Update Folders",
         },
+        {
+          kind: "action",
+          action: "maven.generateWrapper",
+          arg: { pom: node.project.pom },
+          label: "Generate Maven Wrapper",
+        },
         { kind: "action", action: "maven.executeGoal" },
         { kind: "action", action: "maven.analyzeDependencies", arg: { pom: node.project.pom } },
+        { kind: "action", action: "maven.showEffectivePom", arg: { pom: node.project.pom } },
       );
     }
     if (node.kind === "dependencies")
@@ -530,6 +539,15 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     if (node.kind === "dependency") {
       const d = node.dependency;
       const coords = [d.groupId, d.artifactId, d.version].filter(Boolean).join(":");
+      const download = (classifier: "sources" | "javadoc") =>
+        d.version
+          ? {
+              kind: "action" as const,
+              action: "maven.downloadArtifact",
+              arg: { pom: node.pom, groupId: d.groupId, artifactId: d.artifactId, version: d.version, classifier },
+              label: classifier === "sources" ? tx("Download Sources") : tx("Download Documentation"),
+            }
+          : null;
       items.push(
         {
           id: "jumpToSource",
@@ -539,6 +557,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
           run: () => void jumpToDependencyDeclaration(node.pom, node.direct),
         },
         { label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) },
+        ...[download("sources"), download("javadoc")].filter((item): item is NonNullable<typeof item> => item !== null),
       );
     }
     const contexts = nodeContexts(nodes);

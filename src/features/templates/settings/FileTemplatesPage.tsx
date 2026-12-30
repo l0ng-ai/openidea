@@ -292,6 +292,7 @@ function FileTemplateEditor({ template: t }: { template: FileTemplate }) {
       <div className={clsx(styles.hint, layout.notes)}>
         <T>Variables:</T> <code>$NAME$</code> <code>$PACKAGE$</code> <code>$FILE_NAME$</code>{" "}
         <code>$PROJECT_NAME$</code> <code>$USER$</code> <code>$DATE$</code> <code>$TIME$</code> <code>$YEAR$</code>{" "}
+        <code>$MONTH$</code> <code>$DAY$</code> <code>$HOUR$</code> <code>$MINUTE$</code> <code>$SECOND$</code>{" "}
         <T>(or</T> <code>{"${NAME}"}</code>…); <code>$END$</code> <T>places the caret. A line with</T>{" "}
         <code>$PACKAGE$</code> <T>is omitted (with one following blank line) when there is no package.</T>{" "}
         <code>#parse("File Header")</code> <T>inserts a template from the Includes or Code tab.</T>

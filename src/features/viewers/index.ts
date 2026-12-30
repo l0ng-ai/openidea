@@ -57,7 +57,9 @@ import { markdownAnchorLine } from "./markdown/anchors";
 import { markdownGenerateEntries } from "./markdown/generate";
 import { headerSpaceInspection } from "./markdown/headerSpace";
 import { linkDefinitionInspections } from "./markdown/linkDefinitionInspections";
+import { linkSpacesInspection } from "./markdown/linkSpaces";
 import { registerMarkdownLiveSource } from "./markdown/live";
+import { pipeInCodeSpanInspection } from "./markdown/pipeInCodeSpan";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import { omitHeadingIntentions } from "./markdown/omitHeading";
 import { outdatedTableInspection } from "./markdown/outdatedTable";
@@ -326,9 +328,7 @@ export function activate(): () => void {
       keepAlive: true,
       matches: isMarkdownPath,
       matchesVirtual: isMarkdownRevision,
-      component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor), {
-        prefetch: true,
-      }),
+      component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor)),
       tabActions: MarkdownLayoutActions,
       useSourceHidden: useMarkdownSourceHidden,
       findBarInSource: true,
@@ -355,6 +355,14 @@ export function activate(): () => void {
     registerEditorContribution({
       id: "markdown.headerSpace",
       extensions: (doc) => (doc.language === "markdown" ? headerSpaceInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.pipeInCodeSpan",
+      extensions: (doc) => (doc.language === "markdown" ? pipeInCodeSpanInspection(doc) : []),
+    }),
+    registerEditorContribution({
+      id: "markdown.linkSpaces",
+      extensions: (doc) => (doc.language === "markdown" ? linkSpacesInspection(doc) : []),
     }),
     registerEditorContribution({
       id: "markdown.linkDefinitions",

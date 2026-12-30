@@ -21,7 +21,6 @@ import {
 import {
   EditorSelection,
   EditorState,
-  Facet,
   Prec,
   StateEffect,
   StateField,
@@ -43,9 +42,8 @@ import {
 import { getContext } from "@/platform/context";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
-import { docOf } from "@/editor/lsp/lsp";
-import { hoistRefusal } from "@/editor/refactor/introduce";
-import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
+import { lazyFunction } from "@/platform/lazyFunction";
+import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/postfixIntroduce";
 import {
   bodyFromText,
   calledFunctions,
@@ -55,7 +53,8 @@ import {
   usesSelection,
   type LiveTemplate,
 } from "./live/model";
-import { surroundEntries, surroundersFor, type Surrounder } from "./live/surrounders";
+import { jsonSurroundTarget } from "./live/jsonSurround";
+import { jsonSurrounders, surroundedText, surroundEntries, surroundersFor, type Surrounder } from "./live/surrounders";
 import { liveTemplates, newTemplateId, saveTemplate, useLiveTemplateOptions } from "./live/store";
 import { inCommentOrString, templateFunctions } from "./editorContext";
 import { pythonTemplateContexts } from "./live/python";
@@ -69,10 +68,11 @@ import {
 } from "./postfix/model";
 import { usePostfixSettings } from "./postfix/store";
 import { showChooser, type ChooserItem } from "./popup/store";
-import { promptAbbreviation } from "./emmet/AbbreviationDialog";
+import { promptAbbreviation } from "./emmet/abbreviationPrompt";
 import { expandEmmetAtCaret, isJsxRange, surroundSyntax } from "./emmet/editor";
 import { hasEmmet, JSX_LANGUAGES, loadEmmet, wrapWithAbbreviation, type EmmetSyntax } from "./emmet/model";
 import { useEmmetSettings, type EmmetExpandKey } from "./emmet/store";
+import { isJsonLanguage } from "@/editor/core/copyReference";
 import { readClipboardPlainText } from "@/platform/clipboard";
 import {
   applySnippet,
@@ -85,32 +85,9 @@ import { charAround } from "@/platform/codePoints";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { knownUser, loadUserName } from "./userName";
+import { templateDoc } from "./target";
 
-export interface TemplateDocInfo {
-  path: string;
-  language: string;
-}
-
-/** The view a template action runs in: the focused editable diff pane, else the active editor. */
-export function templateTarget(): { view: EditorView; ctx: EditorDocContext } | null {
-  const context = getContext();
-  if (context.diffEditorFocus || context.embeddedEditorFocus) {
-    const view = focusedDiffPane(true);
-    if (!view) return null;
-    const info = view.state.facet(templateDoc);
-    return {
-      view,
-      ctx: docOf(view) ?? { doc: -1, path: info.path, language: info.language, uiMode: null, readOnly: false },
-    };
-  }
-  const editor = activeEditor();
-  return editor ? { view: editor.view, ctx: editor.ctx } : null;
-}
-
-/** Document path / language for template contexts. */
-export const templateDoc = Facet.define<TemplateDocInfo, TemplateDocInfo>({
-  combine: (v) => v[v.length - 1] ?? { path: "", language: "plaintext" },
-});
+const hoistRefusal = lazyFunction(() => import("@/editor/refactor/introduce"), "hoistRefusal");
 
 /**
  * Language-data key under which the template completion source is published.
@@ -604,7 +581,17 @@ export function surroundWith(
   const inline = selected && first.number === last.number && !!selection.trim();
   const contexts = JSX_LANGUAGES.has(language) && isJsxRange(state, from, to) ? ["jsx"] : [];
   const templates = applicableTemplates(liveTemplates(), language, { contexts }).filter((t) => usesSelection(t.body));
-  const surrounders = templatesOnly ? [] : surroundersFor(language, { lines, inline, indented: !!indent });
+  // Not `target`: the structure service has no JSON properties, so it is the whole document.
+  const jsonRange = selected ? state.selection.main : state.doc.lineAt(state.selection.main.head);
+  const json =
+    !templatesOnly && isJsonLanguage(language)
+      ? jsonSurroundTarget(state.doc.toString(), jsonRange.from, jsonRange.to, !selected)
+      : null;
+  const surrounders = templatesOnly
+    ? []
+    : json
+      ? jsonSurrounders(json.kind)
+      : surroundersFor(language, { lines, inline, indented: !!indent });
   const emmet =
     useEmmetSettings.getState().enabled && selection.trim() ? surroundSyntax(state, language, from, to) : null;
   const wrappers: LiveTemplate[] = emmet
@@ -659,6 +646,15 @@ export function surroundWith(
       if (!t || view.state.sliceDoc(from, to) !== selection) return;
       if (emmet && item.key === EMMET_KEY) {
         void surroundWithEmmet(view, from, to, indent, emmet);
+        return;
+      }
+      if (json && surrounders.some((s) => s.id === t.id)) {
+        if (view.state.doc !== state.doc) return;
+        view.dispatch({ selection: EditorSelection.range(json.from, json.to) });
+        void expandInto(view, t, json.from, json.to, {
+          selection: surroundedText(t, state.sliceDoc(json.from, json.to)),
+          selectionIndent: /^[ \t]*/.exec(state.doc.lineAt(json.from).text)![0],
+        });
         return;
       }
       view.dispatch({ selection: EditorSelection.range(from, to) });
@@ -804,6 +800,9 @@ export function expandPostfixAtCaret(view: EditorView): boolean {
 // ---------------------------------------------------------------------------
 // Completion
 
+/** Keys that can't name a member where they are keywords, so what is typed after the dot means the template. */
+const STATEMENT_KEYS = new Set(["else", "for", "if", "return", "switch", "try", "while"]);
+
 export const templateCompletionSource: CompletionSource = (ctx: CompletionContext): CompletionResult | null => {
   const { state, pos } = ctx;
   if (state.field(templateLookup, false)) return templateLookupSource(ctx) as CompletionResult | null;
@@ -816,12 +815,15 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
     const found = postfixAt(state, pos);
     if (!found || !found.templates.length) return null;
     const { target } = found;
+    const typed = state.sliceDoc(target.dot + 1, pos);
     const options: Completion[] = found.templates.map((t) => ({
       label: t.key,
       detail: t.description,
       type: "snippet",
-      boost: -10,
-      section: { name: "Postfix", rank: 99 },
+      // `cond.if` is the template: above the members that only contain the letters.
+      ...(t.key === typed && STATEMENT_KEYS.has(typed)
+        ? { preferExact: true }
+        : { boost: -10, section: { name: "Postfix", rank: 99 } }),
       apply: (view: EditorView) => {
         const now = findPostfixTarget(
           view.state,
@@ -831,7 +833,9 @@ export const templateCompletionSource: CompletionSource = (ctx: CompletionContex
         applyPostfix(view, t, now ? { ...now, end: view.state.selection.main.head } : target);
       },
     }));
-    return { from: target.dot + 1, options, validFor: /^\w*$/ };
+    const validFor = (text: string) =>
+      text === typed || (/^\w*$/.test(text) && !STATEMENT_KEYS.has(typed) && !STATEMENT_KEYS.has(text));
+    return { from: target.dot + 1, options, validFor };
   }
   if (!word || !useLiveTemplateOptions.getState().showInCompletion) return null;
   return liveTemplateOptions(state, pos, word);

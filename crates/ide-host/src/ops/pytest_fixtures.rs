@@ -3,17 +3,18 @@
 //! plugins' `pytest11` entry points, pytest's own `_pytest` package), for Go to Declaration
 //! and completion of fixture names.
 
-use super::python_stubs::interpreter_site_packages as python_site_packages;
 use crate::Project;
-use ide_core::{FileEdit, IdeError, IdeResult, IpcPath, LanguageId, Location, Pos, Range, TextEdit, WorkspaceEdit};
+use ide_core::{
+    DocId, FileEdit, IdeError, IdeResult, IpcPath, LanguageId, Location, Pos, Range, TextEdit, WorkspaceEdit,
+};
 use ide_language::{PytestModule, Syntax, resolve_fixture, visible_fixtures};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -42,15 +43,61 @@ pub struct PytestFixtureItem {
     pub path: IpcPath,
 }
 
-/// Fixtures at `pos` of the Python document `path` / `text`.
-pub(crate) fn fixture_at(project: &Project, syntax: &Syntax, path: &Path, text: &str, pos: Pos) -> PytestFixtureAt {
-    let own = syntax.pytest_module(&python(), text);
+/// Parsed fixture modules of open documents, one per document version: the fixture requests all
+/// ask for the same document after each edit, so one parse serves every request for that version.
+const MAX_CACHED_PYTEST_MODULES: usize = 32;
+type PytestModules = HashMap<(DocId, u32), Arc<PytestModule>>;
+static PYTEST_MODULES: LazyLock<Mutex<PytestModules>> = LazyLock::new(Default::default);
+
+/// The pytest module of `doc` at its current version, parsed only on a cache miss. The lock is
+/// held across the version read and the parse so the burst of requests after one edit is
+/// single-flight: one parses and the rest hit the cache. No caller holds the documents lock while
+/// taking this one.
+fn cached_pytest_module(
+    doc: DocId,
+    cache: &Mutex<PytestModules>,
+    version: impl FnOnce() -> IdeResult<u32>,
+    parse: impl FnOnce() -> IdeResult<(u32, PytestModule)>,
+) -> IdeResult<Arc<PytestModule>> {
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let current = version()?;
+    if let Some(module) = cache.get(&(doc, current)) {
+        return Ok(module.clone());
+    }
+    let (actual, module) = parse()?;
+    let module = Arc::new(module);
+    let key = (doc, actual);
+    if cache.len() >= MAX_CACHED_PYTEST_MODULES && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(key, module.clone());
+    Ok(module)
+}
+
+/// Fixtures at `pos` of the Python document `doc` at `version`, with its `path` and `text`.
+pub(crate) fn fixture_at(
+    project: &Project,
+    syntax: &Syntax,
+    doc: DocId,
+    version: u32,
+    path: &Path,
+    text: &str,
+    pos: Pos,
+) -> PytestFixtureAt {
+    let Ok(own) = cached_pytest_module(
+        doc,
+        &PYTEST_MODULES,
+        || Ok(version),
+        || Ok((version, syntax.pytest_module(&python(), text))),
+    ) else {
+        return PytestFixtureAt::default();
+    };
     let usage = own.use_at(pos).cloned();
     let slot = own.slot_at(pos).cloned();
     if usage.is_none() && slot.is_none() {
         return PytestFixtureAt::default();
     }
-    let layers = Scope::new(project).layers(project, syntax, path, Arc::new(own));
+    let layers = Scope::new(project).layers(project, syntax, path, own);
     let modules: Vec<&PytestModule> = layers.iter().map(|(_, m)| m.as_ref()).collect();
     let reference = usage.map(|u| {
         let found = resolve_fixture(&modules, &u.name, u.class.as_deref(), u.in_fixture.as_deref() == Some(&u.name));
@@ -84,6 +131,74 @@ fn python() -> LanguageId {
 
 type Layer = (PathBuf, Arc<PytestModule>);
 
+/// A project's installed layers: the parsed modules of pytest and its plugins, reused for a short
+/// TTL so each fixture request does not canonicalize and stat every one of them.
+struct CachedLayers {
+    /// The tail the modules were read for; a rebuilt tail is a new `Arc`.
+    tail: Arc<Vec<PathBuf>>,
+    /// When the layers were last resolved; an entry answers for [`TAIL_STAMP_TTL`].
+    checked: Instant,
+    /// Parsed modules by path, never holding an open document's buffer.
+    modules: HashMap<PathBuf, Arc<PytestModule>>,
+}
+
+impl CachedLayers {
+    fn new(tail: &Arc<Vec<PathBuf>>, now: Instant) -> Self {
+        Self { tail: tail.clone(), checked: now, modules: HashMap::new() }
+    }
+
+    /// Whether these modules still answer for the tail within the TTL.
+    fn current(&self, tail: &Arc<Vec<PathBuf>>, now: Instant) -> bool {
+        Arc::ptr_eq(&self.tail, tail) && now.saturating_duration_since(self.checked) < TAIL_STAMP_TTL
+    }
+}
+
+/// Bounds memory for long sessions that open many projects.
+const MAX_LAYER_CACHE: usize = 32;
+
+static LAYER_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedLayers>>> = LazyLock::new(Default::default);
+
+/// The paths of the project's open documents, whose text always wins over the disk.
+fn open_document_paths(project: &Project) -> HashSet<PathBuf> {
+    let mut paths = HashSet::new();
+    for doc in project.documents.open_documents() {
+        if let Ok((path, _)) = project.documents.identity(doc) {
+            paths.insert(path);
+        }
+    }
+    paths
+}
+
+/// Module lookups of one [`Scope::layers`] call: open documents come from their editor buffers,
+/// installed files from the layer cache (or parsed and cached on a miss), project files from disk.
+struct LayerModules<'a> {
+    project: &'a Project,
+    syntax: &'a Syntax,
+    open: &'a HashSet<PathBuf>,
+    modules: &'a mut HashMap<PathBuf, Arc<PytestModule>>,
+}
+
+impl LayerModules<'_> {
+    fn module(&mut self, path: &Path) -> Option<Arc<PytestModule>> {
+        // The user edits these, also outside the IDE: a request after a change must see it.
+        if is_project_file(self.project, path) {
+            return module_of(self.project, self.syntax, path);
+        }
+        if self.open.contains(path) {
+            // Do not keep an open buffer's text in the closed-file cache: once the document
+            // closes, pytest reads the file (whose edits may not have been saved).
+            self.modules.remove(path);
+            return module_of(self.project, self.syntax, path);
+        }
+        if let Some(module) = self.modules.get(path) {
+            return Some(module.clone());
+        }
+        let module = module_of(self.project, self.syntax, path)?;
+        self.modules.insert(path.to_path_buf(), module.clone());
+        Some(module)
+    }
+}
+
 /// What every file of the project sees after its own `conftest.py` files: the folders
 /// `pytest_plugins` modules are found in, installed plugins and pytest's own modules.
 struct Scope {
@@ -94,7 +209,7 @@ struct Scope {
 impl Scope {
     fn new(project: &Project) -> Self {
         let packages = interpreter_site_packages(project);
-        let mut search = super::python::paths(project);
+        let mut search = super::python::recent_paths(project);
         search.extend(packages.iter().cloned());
         // `pytest_plugins = ["pytester"]` names pytest's own optional plugins by their short name.
         search.extend(packages.iter().map(|p| p.join("_pytest")));
@@ -104,12 +219,42 @@ impl Scope {
     /// The modules `path` sees, nearest first, `own` being its own: its `conftest.py` files up to
     /// the project root, the modules their `pytest_plugins` name, then installed plugins and pytest.
     fn layers(&self, project: &Project, syntax: &Syntax, path: &Path, own: Arc<PytestModule>) -> Vec<Layer> {
+        self.layers_at(project, syntax, path, own, Instant::now())
+    }
+
+    /// [`Self::layers`] at `now`, reusing cached non-open modules while the tail is the same and
+    /// the TTL has not expired; open documents always resolve from their buffers.
+    fn layers_at(
+        &self,
+        project: &Project,
+        syntax: &Syntax,
+        path: &Path,
+        own: Arc<PytestModule>,
+        now: Instant,
+    ) -> Vec<Layer> {
+        let open = open_document_paths(project);
+        let mut cache = LAYER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_LAYER_CACHE && !cache.contains_key(&project.root) {
+            cache.clear();
+        }
+        let entry = cache.entry(project.root.clone()).or_insert_with(|| CachedLayers::new(&self.tail, now));
+        if !entry.current(&self.tail, now) {
+            *entry = CachedLayers::new(&self.tail, now);
+        }
+        if open.contains(path) {
+            entry.modules.remove(path);
+        }
+        let mut modules = LayerModules { project, syntax, open: &open, modules: &mut entry.modules };
+        self.layers_with(&mut modules, path, own)
+    }
+
+    fn layers_with(&self, modules: &mut LayerModules<'_>, path: &Path, own: Arc<PytestModule>) -> Vec<Layer> {
         let mut out: Vec<Layer> = vec![(path.to_path_buf(), own)];
         let mut dir = path.parent();
-        while let Some(d) = dir.filter(|d| d.starts_with(&project.root)) {
+        while let Some(d) = dir.filter(|d| d.starts_with(&modules.project.root)) {
             let conftest = d.join("conftest.py");
             if conftest != path
-                && let Some(m) = module_of(project, syntax, &conftest)
+                && let Some(m) = modules.module(&conftest)
             {
                 out.push((conftest, m));
             }
@@ -120,7 +265,7 @@ impl Scope {
             named.iter().filter_map(|module| module_file(module, &self.search)).chain(self.tail.iter().cloned());
         for file in extra.collect::<Vec<_>>() {
             if !out.iter().any(|(p, _)| *p == file)
-                && let Some(m) = module_of(project, syntax, &file)
+                && let Some(m) = modules.module(&file)
             {
                 out.push((file, m));
             }
@@ -129,7 +274,7 @@ impl Scope {
         let mut layers = Vec::with_capacity(out.len());
         for (file, m) in out {
             let imported =
-                if is_project_file(project, &file) { self.imported(project, syntax, &file, &m) } else { Vec::new() };
+                if is_project_file(modules.project, &file) { self.imported(modules, &file, &m) } else { Vec::new() };
             layers.push((file, m));
             layers.extend(imported);
         }
@@ -138,11 +283,11 @@ impl Scope {
 
     /// The fixtures `module` (the file `path`) imports, one layer per module imported from, each
     /// named as it is bound here.
-    fn imported(&self, project: &Project, syntax: &Syntax, path: &Path, module: &PytestModule) -> Vec<Layer> {
+    fn imported(&self, modules: &mut LayerModules<'_>, path: &Path, module: &PytestModule) -> Vec<Layer> {
         let mut out: Vec<(PathBuf, PytestModule)> = Vec::new();
         for import in &module.imports {
             let Some(file) = import_file(&import.module, path, &self.search) else { continue };
-            let Some(from) = module_of(project, syntax, &file) else { continue };
+            let Some(from) = modules.module(&file) else { continue };
             let picked = from.fixtures.iter().filter(|f| f.class.is_none()).filter_map(|f| {
                 let star = import.name == "*" && !f.function.starts_with('_');
                 if !star && f.function != import.name {
@@ -613,9 +758,7 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 
 /// The `site-packages` of the project's interpreter: its virtualenv's, else its install prefix's.
 fn interpreter_site_packages(project: &Project) -> Vec<PathBuf> {
-    let settings = project.settings.effective();
-    let Some(python) = ide_sdk::apply::python_interpreter(&project.root, &settings) else { return Vec::new() };
-    python_site_packages(&python)
+    super::python::recent_python(project).map(|environment| environment.site_packages).unwrap_or_default()
 }
 
 /// `pkg.mod` → `pkg/mod.py` or `pkg/mod/__init__.py` in the first folder that has it.
@@ -742,21 +885,39 @@ fn tail_stamp(roots: &[PathBuf]) -> TailStamp {
 struct CachedTail {
     stamp: TailStamp,
     tail: Arc<Vec<PathBuf>>,
+    /// When the folders were last stamped, found unchanged or rebuilt.
+    checked: Instant,
 }
 
 /// Bounds memory for long sessions that touch many projects.
 const MAX_TAIL_CACHE: usize = 32;
 
+/// How long an unchanged stamp answers without re-reading the folders: a venv's site-packages
+/// holds hundreds of entries and `_pytest` dozens of subpackages, so restamping on every
+/// fixture request walks them all while the cached tail is almost always still right.
+const TAIL_STAMP_TTL: Duration = Duration::from_secs(2);
+
 static TAIL_CACHE: LazyLock<Mutex<HashMap<Vec<PathBuf>, CachedTail>>> = LazyLock::new(Default::default);
 
 /// `build_tail(roots)`, reused while the folders it was read from are unchanged. Returns whether
 /// the cache answered.
-fn cached_tail(roots: &[PathBuf]) -> (Arc<Vec<PathBuf>>, bool) {
-    let stamp = tail_stamp(roots);
+///
+/// An entry answers within [`TAIL_STAMP_TTL`] without touching the filesystem; after that the
+/// folders are restamped and the tail rebuilt only when they changed. Newly installed pytest or
+/// plugins (and other `_pytest` changes) can therefore be picked up to `TAIL_STAMP_TTL` later.
+fn cached_tail(roots: &[PathBuf], now: Instant) -> (Arc<Vec<PathBuf>>, bool) {
     if let Ok(cache) = TAIL_CACHE.lock()
         && let Some(cached) = cache.get(roots)
+        && now.saturating_duration_since(cached.checked) < TAIL_STAMP_TTL
+    {
+        return (cached.tail.clone(), true);
+    }
+    let stamp = tail_stamp(roots);
+    if let Ok(mut cache) = TAIL_CACHE.lock()
+        && let Some(cached) = cache.get_mut(roots)
         && cached.stamp == stamp
     {
+        cached.checked = now;
         return (cached.tail.clone(), true);
     }
     let tail = Arc::new(build_tail(roots));
@@ -764,43 +925,75 @@ fn cached_tail(roots: &[PathBuf]) -> (Arc<Vec<PathBuf>>, bool) {
         if cache.len() >= MAX_TAIL_CACHE && !cache.contains_key(roots) {
             cache.clear();
         }
-        cache.insert(roots.to_vec(), CachedTail { stamp, tail: tail.clone() });
+        cache.insert(roots.to_vec(), CachedTail { stamp, tail: tail.clone(), checked: now });
     }
     (tail, false)
 }
 
 fn tail_for(roots: &[PathBuf]) -> Arc<Vec<PathBuf>> {
-    cached_tail(roots).0
+    cached_tail(roots, Instant::now()).0
 }
 
 /// A parsed file and the modification time and length it was read at.
 type Cached = (SystemTime, u64, Arc<PytestModule>);
 
+/// Bound memory for long sessions that read many closed files.
+const MAX_CACHED_CLOSED_MODULES: usize = 256;
+static CLOSED_MODULES: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(Default::default);
+
+/// The module of the closed file `path` at `stamp`, reused while its stamp is unchanged; `parse`
+/// reads and parses the file, answering `None` when it cannot be read.
+fn cached_closed_module(
+    cache: &Mutex<HashMap<PathBuf, Cached>>,
+    path: &Path,
+    stamp: (SystemTime, u64),
+    parse: impl FnOnce() -> Option<Arc<PytestModule>>,
+) -> Option<Arc<PytestModule>> {
+    if let Some((time, len, module)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path)
+        && (*time, *len) == stamp
+    {
+        return Some(module.clone());
+    }
+    let module = parse()?;
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHED_CLOSED_MODULES && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (stamp.0, stamp.1, module.clone()));
+    Some(module)
+}
+
 /// The fixtures of a file: from its open editor, else from disk, parsed once per modification.
 fn module_of(project: &Project, syntax: &Syntax, path: &Path) -> Option<Arc<PytestModule>> {
-    if let Some(text) = project.documents.text_of(path) {
-        return Some(Arc::new(syntax.pytest_module(&python(), &text)));
+    if let Some(doc) = project.documents.by_path(path)
+        && let Ok(module) = cached_pytest_module(
+            doc,
+            &PYTEST_MODULES,
+            || project.documents.version(doc),
+            || {
+                let snap = project.documents.text_snapshot(doc)?;
+                Ok((snap.version, syntax.pytest_module(&python(), &snap.text)))
+            },
+        )
+    {
+        return Some(module);
     }
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(Default::default);
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     if meta.len() > project.documents.max_code_insight_bytes() {
         return None;
     }
     let stamp = (meta.modified().ok()?, meta.len());
-    if let Some((time, len, m)) = CACHE.lock().ok()?.get(path)
-        && (*time, *len) == stamp
-    {
-        return Some(m.clone());
-    }
-    let text = std::fs::read_to_string(path).ok()?;
-    let module = Arc::new(syntax.pytest_module(&python(), &ide_text::normalize_line_endings(&text)));
-    CACHE.lock().ok()?.insert(path.to_path_buf(), (stamp.0, stamp.1, module.clone()));
-    Some(module)
+    cached_closed_module(&CLOSED_MODULES, path, stamp, || {
+        let text = std::fs::read_to_string(path).ok()?;
+        Some(Arc::new(syntax.pytest_module(&python(), &ide_text::normalize_line_endings(&text))))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Host, HostConfig};
+    use ide_core::{ChangeSet, TextChange};
 
     #[test]
     fn test_files_are_the_ones_pytest_loads() {
@@ -908,13 +1101,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let site = fake_site_packages(dir.path());
         let roots = [site.clone()];
+        let now = Instant::now();
 
-        let (first, hit) = cached_tail(&roots);
+        let (first, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert_eq!(*first, [site.join("pytest_mock.py"), site.join("_pytest/fixtures.py")]);
 
         // The unchanged folders answer from the cache: same shared tail, no rescan.
-        let (second, hit) = cached_tail(&roots);
+        let (second, hit) = cached_tail(&roots, now);
         assert!(hit);
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(first, second);
@@ -925,8 +1119,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let site = fake_site_packages(dir.path());
         let roots = [site.clone()];
+        let mut now = Instant::now();
 
-        let (initial, hit) = cached_tail(&roots);
+        let (initial, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(initial.contains(&site.join("pytest_mock.py")));
 
@@ -936,7 +1131,8 @@ mod tests {
             "[pytest11]\nasyncio = pytest_asyncio.plugin\n",
         );
         write_file(&site.join("pytest_asyncio/plugin.py"), "");
-        let (added, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (added, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(!Arc::ptr_eq(&initial, &added));
         assert!(added.contains(&site.join("pytest_asyncio/plugin.py")));
@@ -944,26 +1140,83 @@ mod tests {
 
         // A removed distribution.
         std::fs::remove_dir_all(site.join("pytest_mock-3.0.dist-info")).unwrap();
-        let (removed, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (removed, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(!removed.contains(&site.join("pytest_mock.py")));
         assert!(removed.contains(&site.join("pytest_asyncio/plugin.py")));
 
         // A pytest upgrade: a new module in `_pytest`.
         write_file(&site.join("_pytest/new_plugin.py"), "");
-        let (upgraded, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (upgraded, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(upgraded.contains(&site.join("_pytest/new_plugin.py")));
 
         // A new module in a `_pytest` subpackage: the subpackage's folder changes, not `_pytest`'s.
         write_file(&site.join("_pytest/sub/base.py"), "");
-        let (sub_base, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (sub_base, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(sub_base.contains(&site.join("_pytest/sub/base.py")));
         write_file(&site.join("_pytest/sub/ext.py"), "");
-        let (sub_ext, hit) = cached_tail(&roots);
+        now += Duration::from_secs(5);
+        let (sub_ext, hit) = cached_tail(&roots, now);
         assert!(!hit);
         assert!(sub_ext.contains(&site.join("_pytest/sub/ext.py")));
+    }
+
+    #[test]
+    fn an_unchanged_tail_is_not_restamped_within_the_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = fake_site_packages(dir.path());
+        let roots = [site.clone()];
+        let now = Instant::now();
+
+        let (first, hit) = cached_tail(&roots, now);
+        assert!(!hit);
+
+        // A second call at the same instant is a cache hit sharing the same tail.
+        let (second, hit) = cached_tail(&roots, now);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // A newly installed plugin made after the first call is not seen inside the TTL: the
+        // cached tail is served without restamping the folders.
+        write_file(
+            &site.join("pytest_asyncio-0.23.dist-info/entry_points.txt"),
+            "[pytest11]\nasyncio = pytest_asyncio.plugin\n",
+        );
+        write_file(&site.join("pytest_asyncio/plugin.py"), "");
+        let within = now + TAIL_STAMP_TTL - Duration::from_millis(1);
+        let (stale, hit) = cached_tail(&roots, within);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&first, &stale));
+        assert!(!stale.contains(&site.join("pytest_asyncio/plugin.py")));
+
+        // Once the TTL has passed, the folders are restamped and the change is picked up.
+        let expired = now + TAIL_STAMP_TTL;
+        let (rebuilt, hit) = cached_tail(&roots, expired);
+        assert!(!hit);
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        assert!(rebuilt.contains(&site.join("pytest_asyncio/plugin.py")));
+
+        // An expired check that finds no change serves the same tail and refreshes `checked`.
+        let refreshed = expired + TAIL_STAMP_TTL;
+        let (same, hit) = cached_tail(&roots, refreshed);
+        assert!(hit);
+        assert!(Arc::ptr_eq(&rebuilt, &same));
+
+        // Because `checked` moved to `refreshed`, a later change is not seen within the TTL of
+        // that check, then is seen once the TTL from `refreshed` passes.
+        write_file(&site.join("_pytest/new_plugin.py"), "");
+        let (still, hit) = cached_tail(&roots, refreshed + TAIL_STAMP_TTL - Duration::from_millis(1));
+        assert!(hit);
+        assert!(Arc::ptr_eq(&rebuilt, &still));
+        assert!(!still.contains(&site.join("_pytest/new_plugin.py")));
+        let (seen, hit) = cached_tail(&roots, refreshed + TAIL_STAMP_TTL);
+        assert!(!hit);
+        assert!(seen.contains(&site.join("_pytest/new_plugin.py")));
     }
 
     #[test]
@@ -977,13 +1230,220 @@ mod tests {
         );
         write_file(&b.join("pytest_asyncio/plugin.py"), "");
 
-        let (tail_a, hit_a) = cached_tail(std::slice::from_ref(&a));
-        let (tail_b, hit_b) = cached_tail(std::slice::from_ref(&b));
+        let now = Instant::now();
+        let (tail_a, hit_a) = cached_tail(std::slice::from_ref(&a), now);
+        let (tail_b, hit_b) = cached_tail(std::slice::from_ref(&b), now);
         assert!(!hit_a && !hit_b);
         assert!(!tail_a.contains(&b.join("pytest_asyncio/plugin.py")));
         assert!(tail_b.contains(&b.join("pytest_asyncio/plugin.py")));
 
-        assert!(cached_tail(std::slice::from_ref(&a)).1);
-        assert!(cached_tail(std::slice::from_ref(&b)).1);
+        assert!(cached_tail(std::slice::from_ref(&a), now).1);
+        assert!(cached_tail(std::slice::from_ref(&b), now).1);
+    }
+
+    /// A `Host` with an open project in `base/project`.
+    fn test_host(base: &Path) -> (Host, Arc<Project>) {
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let host = Host::new(HostConfig::for_test(base));
+        let project = host.open_project("main", &root).unwrap();
+        (host, project)
+    }
+
+    /// 0-based line and UTF-16 column of the first `needle` in `text`, `skip` characters in.
+    fn pos_of(text: &str, needle: &str, skip: usize) -> Pos {
+        let at = text.find(needle).unwrap_or_else(|| panic!("{needle:?} not found")) + skip;
+        let before = &text[..at];
+        let line = before.matches('\n').count() as u32;
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        let col = text[line_start..at].encode_utf16().count() as u32;
+        Pos::new(line, col)
+    }
+
+    fn fixture_names(module: &PytestModule) -> Vec<&str> {
+        module.fixtures.iter().map(|f| f.name.as_str()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_documents_module_is_reused_until_it_is_edited() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let syntax = host.syntax();
+        let path = project.root.join("test_mod.py");
+        let text =
+            "import pytest\n\n\n@pytest.fixture\ndef a():\n    return 1\n\n\ndef test_it(a):\n    assert a == 1\n";
+        std::fs::write(&path, text).unwrap();
+        let info = project.documents.open(&path).unwrap();
+
+        let names = |at: &PytestFixtureAt| -> Vec<String> {
+            at.completions.as_ref().expect("parameter slot").iter().map(|item| item.name.clone()).collect()
+        };
+        let at_pos = pos_of(&info.text, "(a)", 1);
+        let at = fixture_at(&project, &syntax, info.id, info.version, &path, &info.text, at_pos);
+        let reference = at.reference.as_ref().expect("the parameter asks for a fixture");
+        assert_eq!(reference.name, "a");
+        let definition = reference.definition.as_ref().expect("defined in the document");
+        assert_eq!(definition.path, IpcPath::from(path.clone()));
+        assert_eq!(names(&at), ["a"]);
+
+        // The parsed module is cached by document version and shared with `module_of`.
+        let cached = PYTEST_MODULES
+            .lock()
+            .unwrap()
+            .get(&(info.id, info.version))
+            .cloned()
+            .expect("fixture_at cached the module");
+        let first = module_of(&project, &syntax, &path).expect("parsed module");
+        assert!(Arc::ptr_eq(&first, &cached));
+        let second = module_of(&project, &syntax, &path).expect("parsed module");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(fixture_names(&first), ["a"]);
+
+        // Editing the open document gives a new version with the new fixture.
+        let end = info.text.encode_utf16().count() as u32;
+        let insert = "\n@pytest.fixture\ndef b():\n    return 2\n";
+        let edit = ChangeSet { changes: vec![TextChange { from: end, to: end, insert: insert.into() }] };
+        let version = project.documents.edit(info.id, info.version, edit).unwrap();
+        assert!(version > info.version);
+        let snap = project.documents.text_snapshot(info.id).unwrap();
+        assert_eq!(snap.version, version);
+        let edited = module_of(&project, &syntax, &path).expect("parsed module");
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert_eq!(fixture_names(&edited), ["a", "b"]);
+        assert!(Arc::ptr_eq(&edited, &module_of(&project, &syntax, &path).expect("cached module")));
+        let at_pos = pos_of(&snap.text, "(a)", 1);
+        let at = fixture_at(&project, &syntax, info.id, snap.version, &path, &snap.text, at_pos);
+        assert_eq!(names(&at), ["a", "b"]);
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[test]
+    fn the_closed_file_cache_is_bounded() {
+        let cache = Mutex::new(HashMap::new());
+        let stamp = (SystemTime::now(), 1);
+        for i in 0..=(MAX_CACHED_CLOSED_MODULES as u32) {
+            let path = PathBuf::from(format!("module_{i}.py"));
+            let module = cached_closed_module(&cache, &path, stamp, || Some(Arc::new(PytestModule::default())));
+            assert!(module.is_some());
+            assert!(cache.lock().unwrap().len() <= MAX_CACHED_CLOSED_MODULES);
+        }
+        let cache = cache.lock().unwrap();
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(Path::new("module_256.py")));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn layer_modules_are_reused_until_the_ttl_expires() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let syntax = host.syntax();
+        let conftest = project.root.join("conftest.py");
+        let tail = base.join("venv/lib/site-packages/plugin.py");
+        let conftest_text = "import pytest\n\n\n@pytest.fixture\ndef db():\n    return 1\n";
+        let tail_text = "import pytest\n\n\n@pytest.fixture\ndef installed():\n    return 1\n";
+        write_file(&conftest, conftest_text);
+        write_file(&tail, tail_text);
+        let path = project.root.join("test_mod.py");
+        let own = Arc::new(syntax.pytest_module(&python(), "def test_it(db, installed):\n    pass\n"));
+        let scope = Scope { search: vec![project.root.clone()], tail: Arc::new(vec![tail.clone()]) };
+        let now = Instant::now();
+
+        let first = scope.layers_at(&project, &syntax, &path, own.clone(), now);
+        let paths: Vec<&Path> = first.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(paths, [path.as_path(), conftest.as_path(), tail.as_path()]);
+        assert_eq!(fixture_names(&first[1].1), ["db"]);
+        assert_eq!(fixture_names(&first[2].1), ["installed"]);
+
+        // Repeated requests within the TTL share the cached closed modules.
+        let second = scope.layers_at(&project, &syntax, &path, own.clone(), now);
+        assert_eq!(second.len(), first.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(a.0, b.0);
+            assert!(Arc::ptr_eq(&a.1, &b.1));
+        }
+
+        // An edited installed file is not statted again within the TTL; a project file is.
+        let edited_conftest = "import pytest\n\n\n@pytest.fixture\ndef db2():\n    return 2\n";
+        let edited_tail = "import pytest\n\n\n@pytest.fixture\ndef installed2():\n    return 2\n";
+        write_file(&conftest, edited_conftest);
+        write_file(&tail, edited_tail);
+        let cached = scope.layers_at(&project, &syntax, &path, own.clone(), now + Duration::from_millis(1));
+        assert!(Arc::ptr_eq(&first[2].1, &cached[2].1));
+        assert_eq!(fixture_names(&cached[1].1), ["db2"]);
+        assert_eq!(fixture_names(&cached[2].1), ["installed"]);
+
+        let refreshed = scope.layers_at(&project, &syntax, &path, own, now + TAIL_STAMP_TTL);
+        let paths: Vec<&Path> = refreshed.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(paths, [path.as_path(), conftest.as_path(), tail.as_path()]);
+        assert!(!Arc::ptr_eq(&first[1].1, &refreshed[1].1));
+        assert!(!Arc::ptr_eq(&first[2].1, &refreshed[2].1));
+        assert_eq!(fixture_names(&refreshed[1].1), ["db2"]);
+        assert_eq!(fixture_names(&refreshed[2].1), ["installed2"]);
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_changed_tail_generation_drops_cached_layers() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let syntax = host.syntax();
+        let tail = base.join("site/plugin.py");
+        write_file(&tail, "import pytest\n\n\n@pytest.fixture\ndef one():\n    return 1\n");
+        let path = project.root.join("test_mod.py");
+        let own = Arc::new(syntax.pytest_module(&python(), "def test_it(one):\n    pass\n"));
+        let now = Instant::now();
+        let first_scope = Scope { search: vec![project.root.clone()], tail: Arc::new(vec![tail.clone()]) };
+        let first = first_scope.layers_at(&project, &syntax, &path, own.clone(), now);
+        assert_eq!(fixture_names(&first[1].1), ["one"]);
+
+        let cached = first_scope.layers_at(&project, &syntax, &path, own.clone(), now);
+        assert!(Arc::ptr_eq(&first[1].1, &cached[1].1));
+
+        let extra = base.join("site/other.py");
+        write_file(&extra, "import pytest\n\n\n@pytest.fixture\ndef two():\n    return 2\n");
+        let edited_tail = "import pytest\n\n\n@pytest.fixture\ndef one_b():\n    return 3\n";
+        write_file(&tail, edited_tail);
+        let rebuilt_scope =
+            Scope { search: vec![project.root.clone()], tail: Arc::new(vec![tail.clone(), extra.clone()]) };
+        let rebuilt = rebuilt_scope.layers_at(&project, &syntax, &path, own, now);
+        let paths: Vec<&Path> = rebuilt.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(paths, [path.as_path(), tail.as_path(), extra.as_path()]);
+        assert!(!Arc::ptr_eq(&first[1].1, &rebuilt[1].1));
+        assert_eq!(fixture_names(&rebuilt[1].1), ["one_b"]);
+        assert_eq!(fixture_names(&rebuilt[2].1), ["two"]);
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn editing_an_open_conftest_is_seen_immediately() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let syntax = host.syntax();
+        let conftest = project.root.join("conftest.py");
+        write_file(&conftest, "import pytest\n\n\n@pytest.fixture\ndef base():\n    return 1\n");
+        let path = project.root.join("test_mod.py");
+        write_file(&path, "def test_it(base):\n    pass\n");
+        project.documents.open(&path).unwrap();
+        let scope = Scope::new(&project);
+        let own = Arc::new(syntax.pytest_module(&python(), "def test_it(base):\n    pass\n"));
+        let now = Instant::now();
+
+        // The first request caches the closed conftest.py.
+        let first = scope.layers_at(&project, &syntax, &path, own.clone(), now);
+        assert_eq!(fixture_names(&first[1].1), ["base"]);
+
+        // Opening and editing conftest.py is seen at once, before the closed-file TTL expires.
+        let conftest_info = project.documents.open(&conftest).unwrap();
+        let end = conftest_info.text.encode_utf16().count() as u32;
+        let insert = "\n\n@pytest.fixture\ndef extra():\n    return 2\n";
+        let edit = ChangeSet { changes: vec![TextChange { from: end, to: end, insert: insert.into() }] };
+        project.documents.edit(conftest_info.id, conftest_info.version, edit).unwrap();
+        let second = scope.layers_at(&project, &syntax, &path, own, now + Duration::from_millis(1));
+        assert_eq!(fixture_names(&second[1].1), ["base", "extra"]);
+        crate::ops::project::close_project(&host, "main");
     }
 }

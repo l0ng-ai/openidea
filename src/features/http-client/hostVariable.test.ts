@@ -188,6 +188,19 @@ describe("generated request host", () => {
     col: 0,
   };
 
+  it("uses the implicit default profile only for Spring endpoints", async () => {
+    files = {
+      "/p/src/main/resources/application.properties": "server.port=7000\nserver.servlet.context-path=/api",
+      "/p/src/main/resources/application-default.yml": "server:\n  port: 8000",
+    };
+    const spring = { ...route, framework: undefined, path: "/p/src/main/java/Users.java" };
+    await expect(endpointRequest(spring)).resolves.toContain("GET http://localhost:8000/api/users");
+    const base = "GET http://localhost:7000/api/users";
+    await expect(endpointRequest({ ...spring, framework: "JAX-RS" })).resolves.toContain(base);
+    await expect(endpointRequest({ ...spring, framework: "Micronaut" })).resolves.toContain(base);
+    await expect(endpointRequest({ ...spring, pluginId: "demo" })).resolves.toContain(base);
+  });
+
   it("keeps the ASP.NET default, and its scheme with a variable", async () => {
     files = {};
     await expect(endpointRequest(route)).resolves.toContain("GET http://localhost:5000/users");

@@ -433,6 +433,13 @@ fn picks_non_terminal_agent_auth_method() {
         "authMethods": [{ "id": "cli", "type": "terminal", "args": ["login"] }]
     }));
     assert_eq!(terminal_only.agent_auth_method(), None);
+
+    let codebuddy = Negotiated::from_initialize(&json!({ "protocolVersion": 1, "authMethods": [
+        { "id": "iOA", "name": "Login with iOA" },
+        { "id": "external", "name": "Login with Google/Github" },
+        { "id": "internal", "name": "Login with WeChat" }
+    ] }));
+    assert_eq!(codebuddy.agent_auth_method(), None);
 }
 
 #[test]

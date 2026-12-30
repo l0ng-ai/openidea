@@ -6,9 +6,10 @@
  *
  * The planner works on the Lezer Python syntax tree alone (no language server). It refuses with
  * IDEA-style reasons when the variable has no uses, is reassigned or defined in a branch, is
- * captured by a nested function/lambda/comprehension or class body, or when the initializer or a
- * use cannot be rewritten safely (multi-line or shared-line definitions, comments, unsupported
- * assignment shapes, unsafe f-strings, decorators or other unsupported contexts). Targets owned
+ * captured by a nested function/lambda/comprehension or class body, when the initializer reads
+ * something that is assigned before a use, or when the initializer or a use cannot be rewritten
+ * safely (multi-line or shared-line definitions, comments, unsupported assignment shapes, unsafe
+ * f-strings, decorators or other unsupported contexts). Targets owned
  * by another refactoring (functions, classes, parameters, imports, class attributes, ...) return
  * `false` so the language server or companion-server prompt still handles them.
  */
@@ -57,7 +58,8 @@ type PythonInlineRefusal =
   | "use-before-definition"
   | "self-reference"
   | "f-string"
-  | "unsupported-context";
+  | "unsupported-context"
+  | "initializer-updated";
 
 interface PythonInlineOutcome {
   plan: PythonInlinePlan | null;
@@ -1291,6 +1293,179 @@ function validateDefinition(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Changes of what the initializer reads
+
+const contains = (node: SyntaxNode, inner: SyntaxNode) => node.from <= inner.from && inner.to <= node.to;
+
+/** The statement that assigns, deletes or binds the `a.b` or `a[i]` at `node`, or null when it is only read. */
+function memberStore(state: EditorState, node: SyntaxNode): SyntaxNode | null {
+  let target = node;
+  while (target.parent && /^(Parenthesized|Tuple|Array)Expression$/.test(target.parent.name)) target = target.parent;
+  const statement = target.parent;
+  const tokenAfter = (word: string) => {
+    for (let next = target.nextSibling; next; next = next.nextSibling) if (isToken(state, next, word)) return true;
+    return false;
+  };
+  switch (statement?.name) {
+    case "AssignStatement":
+      // `with a as (b.c, d):` is not in the grammar: its target is read as an annotated one.
+      return tokenAfter("=") || (target !== node && !statement.getChild("AssignOp")) ? statement : null;
+    case "UpdateStatement":
+      return target.nextSibling?.name === "UpdateOp" ? statement : null;
+    case "DeleteStatement":
+      return statement;
+    case "ForStatement":
+      return tokenAfter("in") ? statement : null;
+    case "WithStatement":
+      return previousToken(state, target, "as") ? statement : null;
+    default:
+      return null;
+  }
+}
+
+/** What holds the object itself, not a copy of its contents. */
+const KEEPS_OBJECT = /^(Parenthesized|Tuple|Array|Set)Expression$/;
+
+/** `a.b[i]` as its root `a` and its keys `.b`, `[i]`; without blanks, all quotes alike. */
+function memberPath(state: EditorState, node: SyntaxNode): { root: string; keys: string[] } {
+  const compact = (from: number, to: number) => state.sliceDoc(from, to).replace(/\s+/g, "").replace(/'/g, '"');
+  const keys: string[] = [];
+  let receiver = node;
+  while (receiver.name === "MemberExpression" && receiver.firstChild) {
+    keys.unshift(compact(receiver.firstChild.to, receiver.to));
+    receiver = receiver.firstChild;
+  }
+  return { root: compact(receiver.from, receiver.to), keys };
+}
+
+/** Whether `statement`, which writes to `stored`, changes what the initializer gets from the name or member `read`. */
+function changesRead(state: EditorState, stored: SyntaxNode, statement: SyntaxNode, read: SyntaxNode): boolean {
+  const parent = read.parent!;
+  // `a.b` inside `a.b.c` is a part of that read.
+  if (parent.name === "MemberExpression" && isMemberReceiver(parent, read)) return false;
+  const write = memberPath(state, stored);
+  const { root, keys } = memberPath(state, read);
+  const isMethod = parent.name === "CallExpression" && isMemberReceiver(parent, read) && !!keys.at(-1)?.startsWith(".");
+  if (isMethod) keys.pop();
+  if (write.root !== root) return false;
+  const last = write.keys.length - 1;
+  for (const [i, key] of keys.entries()) {
+    const written = write.keys[i];
+    if (written === undefined) break;
+    if (key === written) continue;
+    if (!key.startsWith("[") || !written.startsWith("[")) return false;
+    // Two subscripts are different elements for sure only when both are literals, and `del` moves the ones after it.
+    const shifts = i === last && statement.name === "DeleteStatement" && /^\[\d/.test(key + written.slice(1));
+    if (!shifts && [key, written].every((k) => /^\[(?:\d+|"[^"\\]*")\]$/.test(k))) return false;
+  }
+  if (write.keys.length <= keys.length) return true;
+  // The write goes into the object that was read: another name for it sees the change anyway, a copy or a result does not.
+  if (isMethod) return write.keys[keys.length]!.startsWith("[") || /\.copy$/.test(state.sliceDoc(read.from, read.to));
+  let holder = read;
+  while (holder.parent && !previousToken(state, holder, "*") && KEEPS_OBJECT.test(holder.parent.name)) {
+    holder = holder.parent;
+  }
+  if (holder.parent?.name === "BinaryExpression" && holder.parent.getChild("is")) return false;
+  return holder.parent?.name !== "AssignStatement" || previousToken(state, holder, "*");
+}
+
+/** Whether the change `statement` makes to `target` can happen between the definition and `use`. */
+function changesBefore(target: SyntaxNode, statement: SyntaxNode, use: SyntaxNode): boolean {
+  let otherBranch = false;
+  for (let node: SyntaxNode | null = target; node; node = node.parent) {
+    // The next pass of a loop runs the use after a change that stands below it.
+    if (node.name === "WhileStatement" && contains(node, use)) return true;
+    // Only one branch of an `if` or a `match` runs.
+    if (node.name === "MatchClause") otherBranch ||= contains(node.parent!, use) && !contains(node, use);
+    if (node.name !== "Body" || !node.parent || !contains(node.parent, use)) continue;
+    const inBody = contains(node, use);
+    if (node.parent.name === "ForStatement" && (inBody || use.from < node.parent.getChild("in")!.from)) return true;
+    if (node.parent.name === "IfStatement") otherBranch ||= !inBody;
+  }
+  if (otherBranch) return false;
+  if (!contains(statement, use)) return statement.from < use.from;
+  switch (statement.name) {
+    // The value comes first, then the targets from left to right.
+    case "AssignStatement":
+      return target.from < use.from && use.to <= (statement.getChildren("AssignOp").at(-1)?.from ?? statement.to);
+    case "ForStatement":
+      return statement.getChildren("Body").some((body) => contains(body, use));
+    // `f(a := value)`
+    case "ArgList":
+      return target.from < use.from && !contains(target.nextSibling!.nextSibling!, use);
+    // Default values, base classes and decorators come before the name.
+    case "FunctionDefinition":
+    case "ClassDefinition":
+    case "NamedExpression":
+    case "UpdateStatement":
+      return false;
+    default:
+      return target.from < use.from;
+  }
+}
+
+/** Whether `name` at `node` is bound by the generator expression it is in, like `v` in `sum(v for v in a)`. */
+function boundByGenerator(state: EditorState, node: SyntaxNode, name: string): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.name !== "ArgList" || !parent.getChild("for")) continue;
+    if (parseComprehension(state, parent).allTargets.has(name)) return true;
+  }
+  return false;
+}
+
+/** Whether a name, attribute or element the initializer reads gets a new value before one of `uses`. */
+function initializerUpdated(
+  analysis: InlineAnalysis,
+  scope: ScopeInfo,
+  { statement: definition, rhsFrom, rhsTo }: DefinitionInfo,
+  uses: SyntaxNode[],
+): boolean {
+  const { state } = analysis;
+  const reads: SyntaxNode[] = [];
+  const stores: { target: SyntaxNode; statement: SyntaxNode }[] = [];
+  // A class body runs where it stands.
+  const inScope = (node: SyntaxNode) =>
+    scopeChainOf(analysis, node).find((entry) => entry.kind !== "class")?.key === scope.key;
+  analysis.tree.iterate({
+    from: definition.from,
+    enter: (ref) => {
+      const { node } = ref;
+      // The body of a lambda reads its variables when it is called.
+      if (node.parent?.name === "LambdaExpression" && ref.name !== "ParamList") return false;
+      const isMember = ref.name === "MemberExpression";
+      if ((isMember || ref.name === "VariableName") && node.from >= rhsFrom && node.to <= rhsTo) reads.push(node);
+      const statement = isMember && node.from > rhsTo ? memberStore(state, node) : null;
+      if (statement && inScope(node)) stores.push({ target: node, statement });
+    },
+  });
+  const updated = (target: SyntaxNode, statement: SyntaxNode) =>
+    target.from > rhsTo && uses.some((use) => changesBefore(target, statement, use));
+  if (
+    stores.some(
+      ({ target, statement }) =>
+        reads.some((read) => changesRead(state, target, statement, read)) && updated(target, statement),
+    )
+  ) {
+    return true;
+  }
+  const names = analysis.scopeEvents.get(scope.key);
+  return reads.some((node) => {
+    if (node.name !== "VariableName") return false;
+    if (isKeywordArgName(state, node) || analysis.bindingTargetKeys.has(key(node))) return false;
+    const name = state.sliceDoc(node.from, node.to);
+    const owner = resolveName(analysis, node, name).scope?.kind;
+    if (owner === "lambda" || owner === "comprehension" || boundByGenerator(state, node, name)) return false;
+    return (names?.get(name) ?? []).some(({ kind, node: target, statement }) => {
+      if (kind === "global" || kind === "nonlocal") return false;
+      // `with a as (b, c):` is not in the grammar and is read as an annotation, often with an error.
+      const isPlain = target.parent?.name === "AssignStatement" && !containsSyntaxError(statement);
+      if (kind === "annotated-only" && isPlain) return false;
+      return updated(target, statement);
+    });
+  });
+}
+
 function refusalOutcome(refusal: PythonInlineRefusal): PythonInlineOutcome {
   return { plan: null, refusal, owned: true };
 }
@@ -1399,6 +1574,7 @@ function analyzeScopeTarget(
   if (fstring) return refusalOutcome("f-string");
   if (unsupported) return refusalOutcome("unsupported-context");
   if (!uses.length) return refusalOutcome("never-used");
+  if (initializerUpdated(analysis, scope, info, uses)) return refusalOutcome("initializer-updated");
 
   uses.sort((a, b) => a.from - b.from);
   const line = state.doc.lineAt(def.statement.from);
@@ -1534,6 +1710,8 @@ function refusalText(refusal: PythonInlineRefusal): string {
       return tx("The variable is used in an f-string that cannot be inlined safely");
     case "unsupported-context":
       return tx("Variable is used in an unsupported context");
+    case "initializer-updated":
+      return tx("Variables used in the initializer are updated");
   }
 }
 

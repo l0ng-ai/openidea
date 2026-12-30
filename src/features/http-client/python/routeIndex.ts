@@ -7,7 +7,9 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
+import { mayOwnDjangoRoute } from "./django";
 import { MAX_HOPS, missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
+import { readRouteSources } from "../routeSources";
 
 export const PYTHON_ENDPOINTS = "http.python";
 
@@ -87,14 +89,20 @@ async function parsedRoutes(root: string): Promise<PythonRoute[]> {
  * gutter while the file is being edited.
  */
 export async function pythonEndpointsOf(root: string, path: string, text: string): Promise<EndpointEntry[]> {
-  const files = new Map(await updated(current(root), root));
+  // Most files can't declare one: reading the project's sources for them would cost far more than the answer.
+  if (!mayDeclareRoutes(text)) return [];
   const source = sourceAt(root, ipcPath(path), text);
   if (!source) return [];
-  files.set(source.path, parsePython(source));
-  return routesOf([...files.values()])
-    .filter((r) => r.path === source.path)
-    .map((r) => entry({ ...r, path }));
+  const draft = parsePython(source);
+  if (!ownsRoutes(draft)) return [];
+  const files = new Map(await updated(current(root), root));
+  files.set(source.path, draft);
+  return routesOf([...files.values()], source.path).map((r) => entry({ ...r, path }));
 }
+
+/** Whether the parsed draft can have routes attributed to it (Flask/FastAPI decorators, Django/DRF). */
+const ownsRoutes = (draft: PythonFile) =>
+  draft.decorators.length > 0 || draft.registrations.length > 0 || mayOwnDjangoRoute(draft);
 
 function current(root: string): Index {
   const project = projectOf(root);
@@ -180,6 +188,14 @@ async function addNamedModules(
 const FRAMEWORK = /flask|fastapi|rest_framework|ViewSet|\.register|urlpatterns|django\.(?:conf\.)?urls|ROOT_URLCONF/;
 const mentionsFramework = (text: string) => FRAMEWORK.test(text);
 
+/**
+ * How a file that names no framework still declares a route: on an app or router it imports from
+ * another module, or as an action of a view set whose base class it imports.
+ */
+const ROUTE_ON_IMPORTED =
+  /@[ \t]*[\w.]+\.(?:route|api_route|get|post|put|patch|delete|head|options|trace)[ \t]*\(|\.add_url_rule[ \t]*\(|@(?:\w+\.)?action\b|\bdef[ \t]+(?:list|create|retrieve|update|partial_update|destroy)[ \t]*\(/;
+const mayDeclareRoutes = (text: string) => mentionsFramework(text) || ROUTE_ON_IMPORTED.test(text);
+
 /** `path` as a source of the project folder it belongs to; null outside the project or in installed packages. */
 function sourceAt(root: string, path: string, text: string) {
   if (path.includes("/site-packages/")) return null;
@@ -192,7 +208,7 @@ function sourceAt(root: string, path: string, text: string) {
 
 async function scan(root: string): Promise<Map<string, PythonFile>> {
   const files = new Map<string, PythonFile>();
-  for (const source of await call(commands.pythonRouteSources())) {
+  for (const source of await readRouteSources("pythonRouteSources")) {
     const path = ipcPath(source.path);
     const found = sourceAt(root, path, source.text);
     if (found) files.set(path, parsePython(found));

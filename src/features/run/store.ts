@@ -99,7 +99,7 @@ import { TerminalOutput } from "./terminalOutput";
 import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
-import { startedServer } from "@/platform/serverPort";
+import { springBootStartupEvent, startedServer, type StartupState } from "@/platform/serverPort";
 import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
 import {
   disposeTomcatSession,
@@ -111,6 +111,7 @@ import {
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
+import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { UnityTestRunEvents } from "./testing/unity";
 import { unityConsoleLines } from "./unityConsole";
@@ -155,6 +156,10 @@ export interface RunSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the server reported one. */
   httpPath?: string;
+  /** Application startup phase for long-booting services (Spring Boot / Tomcat). */
+  startupState?: StartupState;
+  /** The configuration whose launch this run is part of: its own, or the one it runs before (`launchOf`). */
+  launch?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
@@ -884,6 +889,31 @@ function noteStartedServer(sessionId: string, generation: number, line: string) 
   patchSession(sessionId, { httpPort: started.port, httpPath: started.path });
 }
 
+function initialStartupState(config: RunConfig): StartupState | undefined {
+  return config.kind === "spring-boot" || config.kind === "tomcat" ? "starting" : undefined;
+}
+
+/** Tracks Spring Boot startup readiness / failure from console output, even if non-daemon threads keep the JVM alive. */
+function noteSpringBootStartup(sessionId: string, generation: number, line: string) {
+  const next = springBootStartupEvent(line);
+  if (!next || runtimes.get(sessionId)?.generation !== generation) return;
+  const session = getSession(sessionId);
+  if (!session) return;
+  if (next === "failed") {
+    if (session.startupState === "failed" && session.httpPort === undefined) return;
+    patchSession(sessionId, { startupState: "failed", httpPort: undefined, httpPath: undefined });
+    return;
+  }
+  if (next === "starting") {
+    if (session.startupState === "starting") return;
+    patchSession(sessionId, { startupState: "starting", httpPort: undefined, httpPath: undefined });
+    return;
+  }
+  if (session.startupState !== "failed" && session.startupState !== "ready") {
+    patchSession(sessionId, { startupState: "ready" });
+  }
+}
+
 function flush(sessionId: string) {
   const rt = runtimes.get(sessionId);
   if (!rt) return;
@@ -893,14 +923,17 @@ function flush(sessionId: string) {
   const chunks = rt.queue.splice(0);
   for (const c of chunks) {
     for (const shown of c.kind === "stdout" && rt.stdout ? rt.stdout.feed(c.text) : [c]) {
-      if (!shown.text) continue;
       rt.console.append(shown);
+      if (!shown.text) continue;
       for (const l of rt.outputListeners) l(shown.kind, shown.text);
       if (shown.kind === "stderr" && c.kind === "stdout") rt.onDecodedStderr?.();
     }
   }
   bump(sessionId);
 }
+
+/** Prints a line of the IDE's own in the run's console. */
+export const printNote = (sessionId: string, text: string) => enqueue(sessionId, { kind: "system", text });
 
 function enqueue(sessionId: string, chunk: OutputChunk) {
   const rt = runtimes.get(sessionId);
@@ -1104,16 +1137,20 @@ export function sessionsOf(config: RunConfig, sessions = useRun.getState().sessi
   return sessions.filter((s) => ids.has(s.config.id));
 }
 
+/** The configuration the user launched: `config`, or the one that led to it through before launch tasks or a compound. */
+const launchOf = (config: RunConfig, chain?: readonly string[]) => chain?.[0] ?? config.id;
+
 /**
  * The finished tab a run of `config` takes the place of, as IDEA reuses run content: not a
  * pinned one; that of the same configuration first, then the selected one, then the first.
- * Agents' commands keep to their own tabs.
+ * Agents' commands keep to their own tabs, and the runs of one launch (before launch tasks, then
+ * the configuration) don't take each other's, so the output of each stays.
  */
-function reusableTab(sessions: readonly RunSession[], active: string | null, config: RunConfig) {
+function reusableTab(sessions: readonly RunSession[], active: string | null, config: RunConfig, launch: string) {
   const free = sessions.filter((s) => !isLive(s) && !s.pinned && !s.backgroundCheck && !claimedTabs.has(s.id));
   const same = free.find((s) => s.config.id === config.id);
   if (same || agentName(config) !== null) return same;
-  const others = free.filter((s) => agentName(s.config) === null);
+  const others = free.filter((s) => agentName(s.config) === null && s.launch !== launch);
   return others.find((s) => s.id === active) ?? others[0];
 }
 
@@ -1397,19 +1434,19 @@ async function startRunIn(
     if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
     if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
-    await Promise.all([...others.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
     session ??= others.find((item) => !item.backgroundCheck);
   }
-  const stopping = others.map((s) => s.id);
-  if (session && busy(session)) {
-    await stopSession(session.id);
-    stopping.push(session.id);
-  }
+  const stopping = session && busy(session) && !others.includes(session) ? [...others, session] : others;
+  await stopInstances(stopping, debugging);
   // The new process starts once the old one is gone (it may still hold a port or a lock). As in
   // IDEA there is no time limit: a first Stop waits for the shutdown, a second one kills it.
-  await waitForExit(stopping, null);
+  await waitForExit(
+    stopping.map((s) => s.id),
+    null,
+  );
   const now = useRun.getState();
-  const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config);
+  const launch = launchOf(config, options.chain);
+  const picked = session || check ? undefined : reusableTab(now.sessions, now.activeSession, config, launch);
   session ??= picked;
 
   if (picked) claimedTabs.add(picked.id);
@@ -1444,6 +1481,7 @@ async function startRunIn(
       ...session,
       config,
       baseConfig,
+      launch,
       runId: null,
       status: "starting",
       exitCode: null,
@@ -1453,6 +1491,7 @@ async function startRunIn(
       stopped: false,
       httpPort: undefined,
       httpPath: undefined,
+      startupState: initialStartupState(config),
       backgroundCheck: undefined,
       watching: undefined,
       // The toggle belongs to the tab's configuration, not to whatever reuses the tab.
@@ -1473,7 +1512,9 @@ async function startRunIn(
       startedAt,
       endedAt: null,
       stdinClosed: false,
+      startupState: initialStartupState(config),
       baseConfig,
+      launch,
       pinned: check ? undefined : workflowSettings().run.pinTabs || undefined,
       backgroundCheck: !!check || undefined,
     };
@@ -1498,7 +1539,7 @@ async function startRunIn(
     if (config.kind === "tomcat") {
       onTomcatOutputLine(sessionId, config, line);
       if (isTomcatStartupLine(line)) {
-        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
+        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080"), startupState: "ready" });
         if (!check && !browserOpened && config.params?.openBrowser === "true") {
           browserOpened = true;
           void openUrl(tomcatBrowserUrl(config));
@@ -1506,6 +1547,7 @@ async function startRunIn(
       }
     }
     noteStartedServer(sessionId, generation, line);
+    if (config.kind === "spring-boot") noteSpringBootStartup(sessionId, generation, line);
   });
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
@@ -1683,12 +1725,26 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
+    let elevationPassword: string | null = null;
+    if (started.elevated && needsSudoPassword()) {
+      elevationPassword = await promptSudoPassword();
+      if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
+        return getSession(sessionId) ?? null;
+      if (elevationPassword === null) {
+        enqueue(sessionId, { kind: "system", text: tx("Elevated launch cancelled.") + "\n" });
+        flush(sessionId);
+        patchSession(sessionId, { status: "failed", endedAt: Date.now() });
+        return getSession(sessionId) ?? null;
+      }
+    }
     const processStarted = performance.now();
     const request = { id: nextRequestId(), controller: new AbortController() };
     rt.resolveRequest = request;
     const info = await startWithRemedies(started, () => {
       request.controller.signal.throwIfAborted();
-      return call(commands.runStart(started, channel, request.id));
+      return elevationPassword === null
+        ? call(commands.runStart(started, channel, request.id))
+        : call(commands.runStartElevated(started, channel, request.id, elevationPassword));
     }).finally(() => {
       if (rt.resolveRequest === request) delete rt.resolveRequest;
     });
@@ -1878,6 +1934,9 @@ function finishSession(sessionId: string, code: number | null) {
     return;
   }
   rt.exiting = true;
+  // The debugger waits for the exit itself, not for the reports read below (`whenStopped`). Not
+  // `bump`, which redraws the console: its last output is flushed below.
+  patchSession(sessionId, {});
   // Output still on the channel lands before the exit is applied.
   setTimeout(() => {
     void (async () => {
@@ -2179,7 +2238,9 @@ export async function stopSession(sessionId: string): Promise<void> {
     void watchStopping(sessionId, runId);
   } catch (e) {
     const current = getSession(sessionId);
-    if (current && isLive(current) && current.runId === runId) patchSession(sessionId, { status: "running" });
+    // A watched stop was accepted before: only the attempt to kill the process failed.
+    if (current && isLive(current) && current.runId === runId && !watchedStops.has(runId))
+      patchSession(sessionId, { status: "running" });
     notifications().notify({
       group: "run",
       level: "error",
@@ -2200,6 +2261,21 @@ export function liveDebugSessions(configId: string, instance?: RunConfig) {
 }
 
 /**
+ * Asks each run to stop once, through the debugger attached to it if there is one: a second Stop
+ * ends it without waiting for the shutdown, and the next start would meet its port.
+ */
+async function stopInstances(runs: readonly RunSession[], debugging: ReturnType<typeof liveDebugSessions>) {
+  const asked = new Set(runs.filter((s) => getSession(s.id)?.status === "stopping").map((s) => s.runId));
+  const stops = debugging.map((d) => {
+    const stopProcess = d.processId == null || !asked.has(d.processId);
+    if (d.processId != null) asked.add(d.processId);
+    return d.stop({ stopProcess });
+  });
+  const rest = runs.filter((s) => isLive(getSession(s.id) ?? s) && getSession(s.id)?.status !== "stopping");
+  await Promise.all([...stops, ...rest.map((s) => stopSession(s.id))]);
+}
+
+/**
  * Before a configuration that doesn't allow parallel runs is debugged: as in IDEA, asks before
  * stopping its running and debugged instances, then waits for their processes to exit.
  * False when the user keeps them.
@@ -2211,7 +2287,7 @@ export async function stopRunningInstances(config: RunConfig): Promise<boolean> 
   if (!runs.length && !debugging.length) return true;
   if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, runs.length + debugging.length)))
     return false;
-  await Promise.all([...runs.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
+  await stopInstances(runs, debugging);
   await waitForExit(
     runs.map((s) => s.id),
     null,
@@ -2271,6 +2347,22 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
   });
 }
 
+/** Resolves once the run's process is not shutting down after a Stop: it exited, or could not be stopped. */
+export function whenStopped(runId: RunId): Promise<void> {
+  const stopping = () =>
+    useRun
+      .getState()
+      .sessions.some((s) => s.runId === runId && s.status === "stopping" && !runtimes.get(s.id)?.exiting);
+  if (!stopping()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = useRun.subscribe(() => {
+      if (stopping()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 /** Rerun a Maven goal with the arguments its session launched with. A derived test run keeps its
  * tests. Other runs use the saved configuration, or their original launch if it has been deleted.
  */
@@ -2322,10 +2414,21 @@ export function debugSession(sessionId: string, options: { show?: boolean } = {}
   void executeAction("run.debugConfig", options.show === false ? { config, show: false } : config);
 }
 
-/** Paths of the failed tests of a session's last run. */
+/**
+ * Failed paths per results tree, recomputed once the tree's version changes. The cached paths
+ * share the tree's live node paths: callers only read or iterate them, never mutate them.
+ */
+const failedCache = new WeakMap<TestResults, { version: number; paths: string[][] }>();
+
+/** Paths of the failed tests of a session's last run. Treat the returned paths as readonly. */
 export function failedTests(sessionId: string): string[][] {
   const tests = runtimes.get(sessionId)?.tests;
-  return tests ? failedTestPaths(tests) : [];
+  if (!tests) return [];
+  const cached = failedCache.get(tests);
+  if (cached && cached.version === tests.version) return cached.paths;
+  const paths = failedTestPaths(tests);
+  failedCache.set(tests, { version: tests.version, paths });
+  return paths;
 }
 
 /** "Rerun Failed Tests": reruns only the failed tests in the same tab. Returns false when unsupported. */
@@ -2530,6 +2633,8 @@ export function clearConsole(sessionId: string) {
   flush(sessionId);
   rt.input = "";
   rt.console.clear();
+  rt.stdout?.clearOutput?.();
+  rt.parser?.clearOutput?.();
   rt.terminal?.clear();
   // A selected test shows its own captured output, so that goes too (as in IDEA).
   rt.tests?.clearOutput();

@@ -54,9 +54,14 @@ function enclosing(node: SyntaxNode | null, test: (n: SyntaxNode) => boolean): S
 
 const isPlus = (state: EditorState, n: SyntaxNode) => n.name === "BinaryExpression" && operatorOf(state, n) === "+";
 
+function nextCodeSibling(node: SyntaxNode | null): SyntaxNode | null {
+  let next = node?.nextSibling ?? null;
+  while (next?.name === "BlockComment" || next?.name === "LineComment") next = next.nextSibling;
+  return next;
+}
+
 function operatorOf(state: EditorState, n: SyntaxNode): string | null {
-  const left = n.firstChild;
-  const op = left?.nextSibling;
+  const op = nextCodeSibling(n.firstChild);
   return op ? state.sliceDoc(op.from, op.to) : null;
 }
 
@@ -107,7 +112,7 @@ function literalValue(state: EditorState, node: SyntaxNode): string | null {
     case "IntegerLiteral":
       return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
     case "ParenthesizedExpression": {
-      const inner = node.firstChild?.nextSibling;
+      const inner = nextCodeSibling(node.firstChild);
       return inner && inner.nextSibling ? literalValue(state, inner) : null;
     }
     default:

@@ -3,10 +3,12 @@
  * them all, with the actions on the task's work (accept, rollback).
  */
 import { firstTurn } from "../historyPage";
+import { useFileAnswers } from "./fileAnswers";
 import type { AgentChange, AgentCommit, AgentRecordedChange, AgentTask } from "@/bindings";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { commitFileDiffData, diffInput, openDiff, withChain, type DiffData } from "@/features/vcs/diffInput";
 import { useDiffSource } from "@/features/vcs/diffSource";
+import { errorMessage } from "@/features/vcs/errorMessage";
 import { repositoryPath } from "@/features/vcs/repositoryPaths";
 import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -31,7 +33,7 @@ import {
 } from "@/ui";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import styles from "../Session.module.css";
 import compareStyles from "../ParallelComparison.module.css";
 import { setChangesOptions, useChangesOptions, type ChangesScope } from "../changesOptions";
@@ -58,6 +60,11 @@ import {
   type AgentDiffBaseScope,
   type AgentDiffComment,
 } from "../diffReviewComments";
+import {
+  buildRollbackOverlapWarning,
+  collectOverlappingSiblingTasks,
+  type RollbackSiblingTask,
+} from "../rollbackOverlap";
 import {
   claudeWorktreeLabel,
   isReadOnlyChange,
@@ -91,6 +98,8 @@ export function useLocalHead(status: AgentTask["status"] | null, root: string | 
   return local ? head : null;
 }
 
+const NO_PATHS: readonly string[] = [];
+
 const KIND_COLOR: Partial<Record<AgentChange["kind"], string>> = {
   added: "var(--vcs-added)",
   untracked: "var(--vcs-untracked)",
@@ -111,7 +120,9 @@ export function useTaskChanges(id: string) {
   const recorded = useAgents((s) => s.recordedChanges.get(id));
   const changes = (grouped ? review?.uncommitted : sinceStart) ?? null;
   const commits = (grouped ? review?.commits : undefined) ?? NO_COMMITS;
-  return { grouped, changes, commits, recorded };
+  const fromStart = (grouped ? review?.fromStart : undefined) ?? NO_PATHS;
+  const dropsEarlierEdits = (grouped ? review?.dropsEarlierEdits : undefined) ?? NO_PATHS;
+  return { grouped, changes, commits, recorded, fromStart, dropsEarlierEdits };
 }
 
 const NO_COMMITS: readonly AgentCommit[] = [];
@@ -337,6 +348,43 @@ function jumpablePaths(rows: readonly ChangeRow[]): string[] {
   return out;
 }
 
+function rollbackOverlapTask(task: Pick<AgentTask, "id"> & Partial<RollbackSiblingTask>): RollbackSiblingTask {
+  const stored = useAgents.getState().tasks.get(task.id);
+  return {
+    id: task.id,
+    cwd: task.cwd ?? stored?.cwd ?? "",
+    title: task.title ?? stored?.title ?? task.id,
+    automation: task.automation ?? stored?.automation ?? null,
+  };
+}
+
+async function confirmTaskRollback(
+  task: Pick<AgentTask, "id"> & Partial<RollbackSiblingTask>,
+  relPaths: readonly string[],
+  body: ReactNode,
+): Promise<boolean> {
+  const overlapTask = rollbackOverlapTask(task);
+  const overlapping = await collectOverlappingSiblingTasks(
+    overlapTask,
+    relPaths,
+    useAgents.getState().tasks.values(),
+    (id) => call(commands.agentChanges(id, null)),
+  );
+  const overlapWarning = buildRollbackOverlapWarning(overlapping, relPaths.length);
+  return confirm({
+    title: "Rollback Changes",
+    message: (
+      <>
+        {body}
+        {overlapWarning ? <p>{overlapWarning}</p> : null}
+      </>
+    ),
+    ok: "Rollback",
+    icon: "warning",
+    ...(overlapping.length > 0 ? { focusCancel: true } : {}),
+  });
+}
+
 export function ChangesTab({ input }: { input: EditorInput }) {
   const id = (input.data as { task: string }).task;
   const task = useAgents((s) => s.tasks.get(id));
@@ -352,6 +400,8 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     changes: taskChanges,
     commits: taskCommits,
     recorded: taskRecorded,
+    fromStart,
+    dropsEarlierEdits,
   } = useTaskChanges(task.id);
   const scope = useChangesOptions((s) => s.scope);
   const lastTurn = useAgents((s) => s.turnChanges.get(task.id));
@@ -416,17 +466,23 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     [showingRecorded, extraRecorded, changes, commits, grouped, task.projectRoot, project?.root],
   );
   const rowByKey = useMemo(() => indexChangeRows(rows), [rows]);
+  // Running, the task is published again with every token count: its diffs only need these fields.
+  const { id: taskId, base, isolation, branch, cwd, projectRoot } = task;
+  const diffTask = useMemo(
+    () => ({ id: taskId, base, isolation, branch, cwd, projectRoot }),
+    [taskId, base, isolation, branch, cwd, projectRoot],
+  );
   // Only non-read-only working files roll back; commits, recorded history, and read-only rows don't.
   const rollbackable = useMemo(() => {
     const out = new Map<string, AgentChange>();
     const walk = (row: ChangeRow) => {
       if (row.type === "file") {
-        if (!row.commit && !isReadOnlyChange(task, row.change, project?.root)) out.set(row.key, row.change);
+        if (!row.commit && !isReadOnlyChange(diffTask, row.change, project?.root)) out.set(row.key, row.change);
       } else if (row.type !== "commit" && row.type !== "recorded") row.children.forEach(walk);
     };
     rows.forEach(walk);
     return out;
-  }, [rows, task, project?.root]);
+  }, [rows, diffTask, project?.root]);
   const hasReadOnlyChanges = Boolean(changes?.some((c) => isReadOnlyChange(task, c, project?.root)));
   const showRollback = !hasReadOnlyChanges || rollbackable.size > 0;
   // Selection keys that no longer name a working file (a commit's file, a stale row) don't count.
@@ -441,33 +497,40 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
     const targetList = explicit ?? (picked.length ? picked : [...rollbackable.values()]);
     const count = targetList.length;
     if (!count || rollbackExpired) return;
-    const ok = await confirm({
-      title: "Rollback Changes",
-      message: (
-        <>
-          <p>
-            {count === 1
-              ? tx`Roll back the changes to ${basename(targetList[0]!.path)}?`
-              : tx`Roll back the changes to ${count} files?`}
-          </p>
-          <p>
-            {scope === "turn"
-              ? tx(
-                  "They go back to how they were when the last turn started. Edits of yours made to them since then are lost too.",
-                )
-              : grouped
+    const dropping = grouped ? targetList.filter((c) => dropsEarlierEdits.includes(c.relPath)) : [];
+    const droppingNames = dropping.map((c) => c.relPath).join(", ");
+    const relPathsForOverlap = targetList.map((c) => c.relPath);
+    const ok = await confirmTaskRollback(
+      task,
+      relPathsForOverlap,
+      <>
+        <p>
+          {count === 1
+            ? tx`Roll back the changes to ${basename(targetList[0]!.path)}?`
+            : tx`Roll back the changes to ${count} files?`}
+        </p>
+        <p>
+          {scope === "turn"
+            ? tx(
+                "They go back to how they were when the last turn started. Edits of yours made to them since then are lost too.",
+              )
+            : grouped
+              ? dropping.length
                 ? tx("They go back to the last commit; changes made after it are lost.")
-                : task.isolation === "worktree"
-                  ? tx("They go back to how they were when the task started, in the task's worktree.")
-                  : tx(
-                      "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
-                    )}
-          </p>
-        </>
-      ),
-      ok: "Rollback",
-      icon: "warning",
-    });
+                : tx(
+                    "They go back to the last commit; changes made after it are lost. Uncommitted edits from before the task are kept.",
+                  )
+              : task.isolation === "worktree"
+                ? tx("They go back to how they were when the task started, in the task's worktree.")
+                : tx(
+                    "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
+                  )}
+        </p>
+        {dropping.length > 0 && (
+          <p>{tx`Edits from before the task that the last commit doesn't have are lost too: ${droppingNames}.`}</p>
+        )}
+      </>,
+    );
     if (!ok) return;
     try {
       const relPaths = explicit
@@ -476,6 +539,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           ? targetList.map((c) => c.relPath)
           : null;
       await rollbackChanges(task.id, relPaths, scope === "turn" ? "lastTurn" : grouped ? "group" : "sinceStart");
+      for (const c of targetList) mark(c.path, null);
       setSelected(new Set());
     } catch (e) {
       notifications().notify({
@@ -537,12 +601,6 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       });
     }
   };
-  // Running, the task is published again with every token count: its diffs only need these fields.
-  const { id: taskId, base, isolation, branch, cwd, projectRoot } = task;
-  const diffTask = useMemo(
-    () => ({ id: taskId, base, isolation, branch, cwd, projectRoot }),
-    [taskId, base, isolation, branch, cwd, projectRoot],
-  );
   const taskComments = useAgentDiffComments((s) => s.comments.get(taskId) ?? NO_COMMENTS);
   const workingBaseScope: AgentDiffBaseScope = scope === "turn" ? "lastTurn" : grouped ? "head" : "sinceStart";
   const countComments = useCallback(
@@ -550,13 +608,24 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       taskComments.filter((c) => matchesDiffScope(c, path, commit, baseScope)).length,
     [taskComments],
   );
-  const items = useDiffItems(diffTask, rows, grouped, scope);
+  const items = useDiffItems(diffTask, rows, grouped, scope, fromStart);
   const diff = useRef<CombinedDiffHandle>(null);
   const treeWrapRef = useRef<HTMLDivElement>(null);
   const busy = task.status === "starting" || task.status === "running";
-  const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped });
+  const section = useRef<HTMLElement>(null);
+  const { kept, folded, fileActions, mark } = useFileAnswers({
+    task: taskId,
+    on: !isWorktree,
+    changes: rollbackable,
+    items,
+    diff,
+    scroll: () => section.current?.querySelector<HTMLElement>("[data-combined-scroll]"),
+    rollback: (change) => rollback([change]),
+    rollbackDisabled: rollbackExpired || busy,
+  });
+  const treeCtxRef = useRef({ rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart });
   useLayoutEffect(() => {
-    treeCtxRef.current = { rollback, accept, busy, rollbackExpired, scope, changes, grouped };
+    treeCtxRef.current = { rollback, accept, busy, rollbackExpired, scope, changes, grouped, fromStart };
   });
   const fileRowDiff = useCallback(
     async (fileRow: Extract<ChangeRow, { type: "file" }>): Promise<DiffData> => {
@@ -584,7 +653,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
           list.map((f) => f.repo),
         );
         return withChain(
-          list.map((f) => uncommittedDiffData(diffTask, f)),
+          list.map((f) => uncommittedDiffData(diffTask, f, ctx.fromStart)),
           idx,
         );
       }
@@ -753,7 +822,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 {
                   id: "jump-to-source",
                   label: "Jump to Source",
-                  icon: "external-link",
+                  icon: "edit-source",
                   shortcut: "F4",
                   disabled: sources.length === 0,
                   run: () => {
@@ -917,6 +986,9 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                       {commentsOnFile}
                     </span>
                   )}
+                  {!n.commit && kept.has(n.change.path) && (
+                    <Icon name="check" size={12} label="Kept" className={styles.muted} />
+                  )}
                   <span className={styles.changeStat}>
                     {n.change.added > 0 && <span className={styles.added}>+{n.change.added}</span>}{" "}
                     {n.change.removed > 0 && <span className={styles.removed}>−{n.change.removed}</span>}
@@ -940,6 +1012,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
       countComments,
       workingBaseScope,
       project?.root,
+      kept,
     ],
   );
   const changeScope = (id: string) => {
@@ -1064,12 +1137,14 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
         ]
       : [];
   return (
-    <section className={styles.changes} aria-label={tx("Changes")}>
+    <section ref={section} className={styles.changes} aria-label={tx("Changes")}>
       <CombinedDiffView
         key={view}
         items={items ?? NO_ITEMS}
         tabKey={tabKey}
         handle={diff}
+        fileActions={fileActions}
+        folded={folded}
         empty={
           items === null ? (
             <Spinner />
@@ -1192,14 +1267,15 @@ function fileRows(rows: readonly ChangeRow[]): Extract<ChangeRow, { type: "file"
 
 /**
  * The diff of every file row, keyed like the rows. Since the task started (or the last turn),
- * the left side is the base the backend kept; grouped, `HEAD` or the commit's parent. A file
- * whose diff is unchanged keeps its object, so its block doesn't load again as the task works.
+ * the left side is the base the backend kept; grouped, `HEAD` (for the files `fromStart`, how the
+ * task found them) or the commit's parent. A file whose diff is unchanged keeps its object, so its block doesn't load again as the task works.
  */
 function useDiffItems(
   task: DiffTask,
   rows: readonly ChangeRow[],
   grouped: boolean,
   scope: ChangesScope,
+  fromStart: readonly string[],
 ): CombinedDiffItem[] | null {
   const [items, setItems] = useState<CombinedDiffItem[] | null>(null);
   const previous = useRef(new Map<string, CombinedDiffItem>());
@@ -1228,7 +1304,7 @@ function useDiffItems(
           const data = row.commit
             ? commitFileDiff(task, row.commit, row.change)
             : grouped
-              ? uncommittedDiffData(task, row.change)
+              ? uncommittedDiffData(task, row.change, fromStart)
               : await changeDiffData(task, row.change.path, scope, row.change.kind);
           return { key: row.key, data, detail: detail(row) };
         }),
@@ -1251,7 +1327,7 @@ function useDiffItems(
     return () => {
       live = false;
     };
-  }, [task, rows, grouped, scope]);
+  }, [task, rows, grouped, scope, fromStart]);
   return items;
 }
 
@@ -1282,8 +1358,11 @@ async function changeDiffData(
     left = { type: "text", text: "", label: baseLabel, absent: true };
   } else if (scope === "turn") {
     // The last turn can change while the diff is open. Keep its snapshot for the whole chain.
-    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).catch(() => null);
-    left = { type: "text", text: base ?? "", label: baseLabel };
+    const base = await call(commands.agentBaseText(task.id, path, "lastTurn")).then(
+      (text) => ({ text: text ?? "" }),
+      (error) => ({ text: "", error: errorMessage(error) }),
+    );
+    left = { type: "text", label: baseLabel, ...base };
   } else {
     left = { type: "agentBase", task: task.id, label: baseLabel };
   }
@@ -1341,27 +1420,24 @@ export async function rollbackTaskFile(
 ): Promise<boolean> {
   const paths = typeof relPaths === "string" ? [relPaths] : [...relPaths];
   if (!paths.length) return false;
-  const ok = await confirm({
-    title: "Rollback Changes",
-    message: (
-      <>
-        <p>
-          {paths.length === 1
-            ? tx`Roll back the changes to ${basename(paths[0]!)}?`
-            : tx`Roll back the changes to ${paths.length} files?`}
-        </p>
-        <p>
-          {task.isolation === "worktree"
-            ? tx("They go back to how they were when the task started, in the task's worktree.")
-            : tx(
-                "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
-              )}
-        </p>
-      </>
-    ),
-    ok: "Rollback",
-    icon: "warning",
-  });
+  const ok = await confirmTaskRollback(
+    task,
+    paths,
+    <>
+      <p>
+        {paths.length === 1
+          ? tx`Roll back the changes to ${basename(paths[0]!)}?`
+          : tx`Roll back the changes to ${paths.length} files?`}
+      </p>
+      <p>
+        {task.isolation === "worktree"
+          ? tx("They go back to how they were when the task started, in the task's worktree.")
+          : tx(
+              "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
+            )}
+      </p>
+    </>,
+  );
   if (!ok) return false;
   try {
     await rollbackChanges(task.id, paths, "sinceStart");
@@ -1425,17 +1501,18 @@ export async function acceptTaskFile(
   }
 }
 
-/** Diff of `path` in the grouped view: `HEAD` ↔ the working file. */
-function uncommittedDiffData(task: DiffTask, change: AgentChange): DiffData {
+/**
+ * Diff of `change` in the grouped view: `HEAD` ↔ the working file. For one of `fromStart` the left
+ * side is how the task found the file, which is also what rolling it back restores.
+ */
+function uncommittedDiffData(task: DiffTask, change: AgentChange, fromStart: readonly string[]): DiffData {
+  const oldPath = change.oldPath ? repositoryPath(task.cwd, change.oldPath) : undefined;
   const left: DiffData["left"] =
     change.kind === "added" || change.kind === "untracked"
       ? { type: "text", text: "", label: "(does not exist)", absent: true }
-      : {
-          type: "rev",
-          rev: "HEAD",
-          path: change.oldPath ? repositoryPath(task.cwd, change.oldPath) : undefined,
-          label: "HEAD",
-        };
+      : fromStart.includes(change.relPath)
+        ? { type: "agentBase", task: task.id, view: "group", label: tx("Before Task") }
+        : { type: "rev", rev: "HEAD", path: oldPath, label: "HEAD" };
   const right: DiffData["right"] =
     change.kind === "deleted"
       ? { type: "text", text: "", label: "(deleted)", absent: true }
@@ -1729,7 +1806,7 @@ export function ComparisonChangesView({
                 {
                   id: "jump-to-source",
                   label: "Jump to Source",
-                  icon: "external-link",
+                  icon: "edit-source",
                   shortcut: "F4",
                   disabled: isDeleted,
                   run: () => void editorService().openFile(absPath, { focus: true }),

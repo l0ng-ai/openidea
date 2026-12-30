@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useProject } from "@/platform/project";
-import { adoptSession, appendConsole, useDebug } from "../state";
+import { adoptSession, appendConsole, clearConsole, useDebug } from "../state";
 import { DebugConsole } from "../ui/DebugConsole";
 
 vi.mock("@tanstack/react-virtual", () => ({
@@ -63,5 +63,18 @@ describe("Debug console command line folding", () => {
     render(<DebugConsole session={session} />);
     expect(screen.queryByRole("button", { name: /java\.exe \.\.\./ })).toBeNull();
     expect(screen.getByText(/cp\.args/)).toBeTruthy();
+  });
+
+  it("updates folds as a command line streams in and forgets them on Clear", () => {
+    const session = adoptSession(1);
+    appendConsole(1, "system", "Starting debugger for App…\n");
+    render(<DebugConsole session={session} />);
+    act(() => appendConsole(1, "console", command.slice(0, 100)));
+    expect(screen.queryByRole("button", { name: "C:\\jdk-17\\bin\\java.exe ..." })).toBeNull();
+    // The partial last row is cloned and grown in place (same id) until the command line ends.
+    act(() => appendConsole(1, "console", command.slice(100)));
+    expect(screen.getByRole("button", { name: "C:\\jdk-17\\bin\\java.exe ..." })).toBeTruthy();
+    act(() => clearConsole(1));
+    expect(screen.queryByRole("button", { name: "C:\\jdk-17\\bin\\java.exe ..." })).toBeNull();
   });
 });

@@ -235,6 +235,15 @@ describe("completion label presentation", () => {
     ["println!", "function", "(…)", null, "std", "(…)", "std"],
     ["size", "property", "number", "(property) size: number", "number", null, "number"],
     ["value", "variable", "  ", "Order", " ", null, "Order"],
+    // rust-analyzer 1.98 names the import of an item that isn't in scope yet.
+    ["Block", "struct", "(use crate::a::Block)", null, "Block", null, "crate::a"],
+    ["HashMap<…>", "struct", "(use std::collections::HashMap)", null, "HashMap<K, V, S, A>", null, "std::collections"],
+    ["Blocky", "interface", "(use crate::b::Blocky)", null, null, null, "crate::b"],
+    ["Named", "struct", "(alias zork) (use crate::a::Named)", null, "Named", null, "crate::a"],
+    ["MAX", "constant", "(use crate::b::MAX)", null, "u8", null, "u8 (crate::b)"],
+    ["make(…)", "function", "(use crate::a::make)", null, "fn(u8) -> Block", null, "fn(u8) -> Block (crate::a)"],
+    ["shout()", "method", "(use crate::a::Shout)", null, "fn(&self)", null, "fn(&self) (crate::a::Shout)"],
+    ["count()", "method", "(as Iterator)", null, "fn(self) -> usize", "(as Iterator)", "fn(self) -> usize"],
   ] as const)(
     "renders %s (%s) as name, signature suffix and type",
     (label, kind, labelDetail, detail, labelDescription, suffix, type) => {
@@ -263,6 +272,10 @@ describe("completion helpers", () => {
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
+    // A server-declared trigger (Lua's `:`) opens completion on that character.
+    expect(triggerCharacter("obj:", "lua", [":", "."])).toBe(":");
+    expect(triggerCharacter("obj:", "lua")).toBeNull();
+    expect(triggerCharacter("obj", "lua", ["j"])).toBeNull();
     expect(triggerCharacter("a->")).toBe(">");
     expect(triggerCharacter("a>")).toBeNull();
     expect(triggerCharacter(" @")).toBe("@");
@@ -992,6 +1005,28 @@ describe("applying completions", () => {
       expect(view.state.doc.toString()).toBe(`import X;\n/* 😀 */ root.val${mode === "insert" ? "Suffix" : ""}`);
       expect(view.state.selection.main.head).toBe(pos + "import X;val".length);
     });
+
+    for (const typed of ["", "iter"]) {
+      it(`${mode} removes the expression a postfix item expands when "${typed}" was typed after the request`, () => {
+        const { view, req, pos } = setup("  list.|", typed);
+        const at = (from: number, to: number) => ({ start: { line: 0, col: from }, end: { line: 0, col: to } });
+        const c = makeCompletion(
+          item({
+            label: "iter",
+            kind: "snippet",
+            insertText: "for (String ${1:item} : list) {}",
+            isSnippet: true,
+            replaceRange: at(pos, pos),
+            additionalEdits: [{ range: at(2, pos), new_text: "" }],
+          }),
+          req,
+        );
+        applyLspCompletion(view, c, pos, pos + typed.length, mode);
+        expect(view.state.doc.toString()).toBe("  for (String item : list) {}");
+        const { from, to } = view.state.selection.main;
+        expect(view.state.sliceDoc(from, to)).toBe("item");
+      });
+    }
 
     for (const shape of ["textEdit", "insertReplace", "noEdit"] as const) {
       for (const isSnippet of [false, true]) {
@@ -2149,6 +2184,60 @@ describe("`(` completion trigger", () => {
 
   it("does not ask the server when ( is typed in other languages", async () => {
     expect(await parensTypedInto("kotlin", "Kotlin", 904)).toBe(0);
+  });
+});
+
+describe("server-declared completion triggers", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+    let completionCalls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion_triggers") return Promise.resolve(triggers);
+      if (cmd === "lsp_completion") {
+        completionCalls++;
+        return Promise.resolve({ isIncomplete: false, items: [item({ label: "method" })] });
+      }
+      return Promise.resolve(null);
+    });
+    const ctx: EditorDocContext = {
+      doc,
+      path: `/p/Example.${language}`,
+      language,
+      uiMode: language === "lua" ? "Lua" : null,
+      readOnly: false,
+    };
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "obj",
+        selection: { anchor: 3 },
+        extensions: [lspDoc.of(ctx), completionExtension()],
+      }),
+      parent: document.body,
+    });
+    try {
+      view.dispatch({ changes: { from: 3, insert: ":" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      await new Promise((r) => setTimeout(r, 150));
+      return completionCalls;
+    } finally {
+      view.destroy();
+    }
+  }
+
+  it("asks the server when it declares the typed character", async () => {
+    expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
+  });
+
+  it("keeps the usual triggers of a language that has its own", async () => {
+    expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
+  });
+
+  it("does not ask the server when it does not declare the character", async () => {
+    expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
   });
 });
 

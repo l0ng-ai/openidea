@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OutlineItem } from "@/platform/ipc";
+import { resetKeyboardLayout } from "@/platform/keyboardLayout";
 import type { InheritedMember } from "../structure/inherited";
 import {
   allKeys,
@@ -116,6 +117,28 @@ describe("outline helpers", () => {
     const loose = keyOutline([item("items.reduce() callback", "function", 0, 1), item("subtotal", "method", 2, 3)]);
     expect(filterOutline(loose, "sub", true).nodes.map((n) => n.item.name)).toEqual(["subtotal"]);
     expect(filterOutline(nodes, "OC", true).nodes.map((n) => n.item.name)).toEqual(["OrderController"]);
+  });
+
+  it("matches multi-token and keyboard-layout queries like matchText", () => {
+    const multi = keyOutline([item("Optimize Imports", "function", 0, 1), item("Import Export", "function", 2, 3)]);
+    const f = filterOutline(multi, "imp opt", true);
+    expect(f.nodes.map((n) => n.item.name)).toEqual(["Optimize Imports"]);
+    expect(f.matches.get(multi[0]!.key)).toEqual([0, 1, 2, 9, 10, 11]);
+    resetKeyboardLayout();
+    try {
+      for (const [key, code] of [
+        ["з", "KeyP"],
+        ["к", "KeyR"],
+        ["щ", "KeyO"],
+        ["в", "KeyD"],
+      ] as const)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+      const typed = filterOutline(keyOutline([item("prod", "function", 0, 1)]), "зкщв", true);
+      expect(typed.best).toBe(typed.nodes[0]!.key);
+      expect(typed.matches.get(typed.nodes[0]!.key)).toEqual([0, 1, 2, 3]);
+    } finally {
+      resetKeyboardLayout();
+    }
   });
 
   it("only highlights matches when not narrowing down", () => {

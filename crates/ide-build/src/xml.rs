@@ -128,10 +128,18 @@ fn local(name: &str) -> String {
     name.rsplit(':').next().unwrap_or(name).to_owned()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many documents [`parse`] parsed on this thread.
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Parses `text` and returns its root element, or `None` when there is none.
 /// Unbalanced end tags close the innermost matching element; unclosed elements
 /// are closed at the end of input.
 pub fn parse(text: &str) -> Option<Element> {
+    #[cfg(test)]
+    PARSED.set(PARSED.get() + 1);
     let mut stack: Vec<Element> = vec![Element::default()];
     let mut rest = text;
     let at = |rest: &str| text.len() - rest.len();

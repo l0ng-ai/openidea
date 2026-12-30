@@ -54,6 +54,9 @@ import {
   type TaskTarget,
   type Workspace,
 } from "@/platform/phoneWorkspace";
+import { remoteIconKey } from "@/platform/remote";
+import { setProjectIconSource } from "@/workbench/projectIcon";
+import { phoneIconSource } from "./projectIcons";
 import {
   badgeLocation,
   badgeVia,
@@ -126,7 +129,15 @@ export function PhoneGate({
     if (showing || picker) clearLongPress();
   }, [showing, picker]);
 
+  useEffect(() => {
+    setProjectIconSource((root) => phoneIconSource(root, history.current.entries, sessions.current, windows.live));
+    return () => setProjectIconSource(() => null);
+  }, [windows]);
+
   function update(next: Catalog) {
+    for (const gone of history.current.entries)
+      if (!next.entries.some((e) => badgeLocation(e) === badgeLocation(gone)))
+        localStorage.removeItem(remoteIconKey(badgeLocation(gone)));
     history.current = next;
     setCatalog(next);
     try {

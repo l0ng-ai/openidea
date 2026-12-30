@@ -28,16 +28,52 @@
   margin: 0 4px;
   background: var(--border-strong);
 }
+.applyGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.applyTitle {
+  margin-inline-end: var(--space-1);
+}
+.applyGroup .applyButton {
+  min-width: 0;
+  height: var(--h-row);
+  padding: 0 var(--space-1);
+  gap: var(--space-1);
+  font-size: inherit;
+}
+.applyButton:disabled > svg {
+  opacity: 0.4;
+}
+@container merge-editor (max-width: 760px) {
+  .applyTitle {
+    display: none;
+  }
+}
+@container merge-editor (max-width: 620px) {
+  .applyButton > span {
+    display: none;
+  }
+}
 .status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   margin-left: auto;
   padding: 0 var(--space-2);
   max-width: 100%;
-  color: var(--vcs-conflict);
+  color: var(--fg);
   font-size: var(--fs-small);
   text-align: end;
 }
 .statusDone {
-  color: var(--fg-muted);
+  color: var(--success);
+}
+.statusWarning {
+  color: var(--vcs-conflict);
 }
 /* All changes have been processed: a notice under the toolbar with the way to finish. */
 .processed {
@@ -132,11 +168,21 @@
   flex: 1;
 }
 .pane {
+  composes: appearance from "./diffAppearance.module.css";
+  container: merge-pane / inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   overflow: hidden;
+}
+@container merge-pane (max-width: 200px) {
+  .pane :global(.cm-collapsedLines > button) {
+    padding-inline: var(--space-1);
+  }
+  .pane :global(.cm-diffCollapseLabel) {
+    max-width: max(0px, 100cqw - 112px);
+  }
 }
 .divider[data-separator] {
   width: var(--merge-band-width);

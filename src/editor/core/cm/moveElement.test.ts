@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { LanguageDescription, ensureSyntaxTree } from "@codemirror/language";
+import { EditorSelection, type Extension } from "@codemirror/state";
+import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { EditorView } from "@codemirror/view";
+import { parsedState } from "@/test/parsedState";
+import { findLanguageDescription, loadSupport } from "./languages";
 import { moveElementLeft, moveElementRight } from "./moveElement";
 
 /** `|` marks the caret; returns the text (with caret) after running `cmd`. */
 function run(text: string, cmd: typeof moveElementLeft, extensions: Extension = []): string {
   const pos = text.indexOf("|");
   const view = new EditorView({
-    state: EditorState.create({ doc: text.replace("|", ""), selection: EditorSelection.cursor(pos), extensions }),
+    state: parsedState({ doc: text.replace("|", ""), selection: EditorSelection.cursor(pos), extensions }),
   });
-  ensureSyntaxTree(view.state, view.state.doc.length, 5000);
   cmd(view);
   const head = view.state.selection.main.head;
   const doc = view.state.doc.toString();
@@ -177,6 +178,84 @@ describe("Move Element Left / Right", () => {
       ["Properties files", "x=[a, |b]", "x=[|b, a]"],
     ])("keeps quoted text whole in %s", async (language, before, after) => {
       expect(await left(language, before)).toBe(after);
+    });
+
+    it.each([
+      ["JavaScript", "/,/"],
+      ["TypeScript", '/["(]/g'],
+      ["JavaScript", "`${a ? `x` : `y, z`}`"],
+      ["JavaScript", "`\\(${a}, `"],
+      ["Python", '"""a "b, c" (d"""'],
+      ["Python", "'''don't, \"x\"'''"],
+      ["Python", 'f"""{x!r:>{w}}, "y"""'],
+      ["Java", '"""\n it\'s "a, (b"\n"""'],
+      ["Go", "`C:\\`"],
+      ["Go", "'('"],
+      ["Rust", 'r#"a"b, (c"#'],
+      ["Rust", 'r"C:\\"'],
+      ["C++", 'R"(a", (b)"'],
+      ["C++", "1'000"],
+      ["C#", '@"C:\\"'],
+      ["C#", '$"{x["a, b"]}, c"'],
+      ["Kotlin", '"""a "b, (c" d"""'],
+      ["Kotlin", '"${g("a, b")}, c"'],
+      ["Kotlin", "'('"],
+      ["Swift", '#"a "b, (c" d"#'],
+      ["Ruby", "%q(a, 'b)"],
+      ["Ruby", "/,/"],
+      ["Lua", "[[a, 'b]]"],
+      ["SQL", "'C:\\'"],
+    ])("moves an element past a literal in %s: %s", async (language, literal) => {
+      const [start, end] = { Go: ["package a\nvar x = ", ""], Java: ["class A { int x = ", "; }"] }[language] ?? [
+        "",
+        "",
+      ];
+      const extensions = (await loadSupport(findLanguageDescription(language, "")!))!;
+      const text = (list: string) => `${start}f(${list})${end}`;
+      expect(run(text(`${literal}, |c`), moveElementLeft, extensions)).toBe(text(`|c, ${literal}`));
+      expect(run(text(`|c, ${literal}`), moveElementRight, extensions)).toBe(text(`${literal}, |c`));
+    });
+
+    it("moves an element inside a template literal's interpolation", async () => {
+      expect(await left("JavaScript", "f(`(${g(a, |b)}, `, c)")).toBe("f(`(${g(|b, a)}, `, c)");
+    });
+
+    it.each([
+      ["Kotlin", 'f("g(a, |b)", c)', 'f("g(|b, a)", c)'],
+      ["Kotlin", 'q(db, "values ($a, |$b)")', 'q(db, "values (|$b, $a)")'],
+      ["Kotlin", "g(z, \"f('${a}', |'${b}')\")", "g(z, \"f(|'${b}', '${a}')\")"],
+      ["Kotlin", 'q(db, "values (${a}, ${|b})")', 'q(db, "values (${|b}, ${a})")'],
+      ["Kotlin", 'g(z, """f(a,\n b, |c)""")', 'g(z, """f(a,\n |c, b)""")'],
+      ["C#", 'f(a, $"insert ({b}, {|c})", d)', 'f(a, $"insert ({|c}, {b})", d)'],
+      ["Shell", 'echo "f($a, |$b)"', 'echo "f(|$b, $a)"'],
+      ["Kotlin", 'f(a, "b (|c", d)', 'f("b (|c", a, d)'],
+      ["Kotlin", `q("insert into $t values ('$a', |'$b')")`, `q("insert into $t values (|'$b', '$a')")`],
+      ["Kotlin", `q("values ('$a', 1), ('$b', |2)")`, `q("values ('$a', 1), (|2, '$b')")`],
+    ])("moves the elements of a list inside a string in %s", async (language, before, after) => {
+      expect(await left(language, before)).toBe(after);
+    });
+
+    it.each(["$base/items", "${base}/a, b", "id = ('$a')", "$a ['$b']"])(
+      "keeps an interpolated string whole in Kotlin: %s",
+      async (string) => {
+        expect(await left("Kotlin", `f("${string}", b, |c)`)).toBe(`f("${string}", |c, b)`);
+        expect(await left("Kotlin", `f("${string}", |c)`)).toBe(`f(|c, "${string}")`);
+      },
+    );
+
+    it("skips an escaped bracket in Markdown", async () => {
+      expect(await left("Markdown", "(a \\(b, |c)")).toBe("(|c, a \\(b)");
+    });
+
+    it("does not read divisions as a regular expression in Ruby", async () => {
+      expect(await left("Ruby", "f(w / 2, h / 2, |c)")).toBe("f(w / 2, |c, h / 2)");
+      expect(await left("Ruby", "f(w / (a), (h / 2), |c)")).toBe("f(w / (a), |c, (h / 2))");
+      expect(await left("Ruby", "f('a' / 'b', größe / 2, |c)")).toBe("f('a' / 'b', |c, größe / 2)");
+    });
+
+    it("reads an apostrophe inside a word as text", async () => {
+      expect(await left("YAML", "x: [it's, |b, c]")).toBe("x: [|b, it's, c]");
+      expect(await left("Haskell", "f(x', |b, c)")).toBe("f(|b, x', c)");
     });
   });
 });

@@ -5,6 +5,11 @@
  * clipboard back would hand its contents to whatever runs in the terminal.
  */
 
+import type { IDisposable, Terminal } from "@xterm/xterm";
+import { writeClipboardText } from "@/platform/clipboard";
+import { noteCopySource } from "@/platform/clipboardSource";
+import { workflowSettings } from "@/platform/workflowSettings";
+
 /** Decoded text larger than this is dropped. */
 export const OSC52_MAX_BYTES = 1 << 20;
 
@@ -33,4 +38,17 @@ export function osc52Text(data: string): string | null {
   if (binary.length > OSC52_MAX_BYTES) return null;
   const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
   return new TextDecoder().decode(bytes);
+}
+
+/** Lets programs in `term` set the clipboard, unless the setting is off. */
+export function installOsc52(term: Terminal, title: () => string): IDisposable {
+  return term.parser.registerOscHandler(52, (data) => {
+    if (!workflowSettings().terminal.osc52Clipboard) return true;
+    const text = osc52Text(data);
+    if (text !== null) {
+      noteCopySource(text, { kind: "terminal", title: title() });
+      void writeClipboardText(text).catch(() => undefined);
+    }
+    return true;
+  });
 }

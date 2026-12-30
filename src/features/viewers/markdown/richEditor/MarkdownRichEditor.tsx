@@ -19,7 +19,9 @@ import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { WINDOWS_TEXT_CURSOR } from "@/editor/core/cm/theme";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
@@ -39,8 +41,11 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
 import { headingLine, resolveLink } from "../render";
+import { syncBalancedTableColumns } from "../tableAutoBalance";
+import { useTableColumnResize } from "../tableColumnWidths";
 import {
   matchSourceBlocks,
   minimalTextDiff,
@@ -125,6 +130,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const shown = usePaneShown();
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const setPreviewHighlight = usePreviewHighlights();
+  const editorPaneRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const proseHostRef = useRef<HTMLDivElement>(null);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
@@ -230,6 +236,20 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           "aria-label": tx("Rich Markdown editor"),
           "aria-readonly": readOnly ? "true" : "false",
           spellcheck: "false",
+          // On Windows use the editor's drawn I-beam like the code editor (#14301); the inline
+          // cursor beats the class rules, while links and controls keep their own cursors.
+          ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
+        },
+        handleDOMEvents: {
+          // Mod+Click opens the link and leaves the caret alone. ProseMirror would select the whole block, and
+          // a caret entering a table shows its toolbar, which moves the link away before the click.
+          mousedown(pmView, event) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.target as HTMLElement | null)?.closest("a[href]")) return false;
+            event.preventDefault();
+            pmView.focus();
+            return true;
+          },
         },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
@@ -265,10 +285,38 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         blockLinesRef.current = nextBlockLines;
         dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        syncTableColsRef.current();
+        if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
       },
     },
     [extensions],
   );
+
+  const {
+    handleRef: tableColHandleRef,
+    handleProps: tableColHandleProps,
+    sync: syncTableCols,
+  } = useTableColumnResize(editorPaneRef, scrollRef, filePath, editor);
+  const syncTableColsRef = useRef(syncTableCols);
+  useLayoutEffect(() => {
+    syncTableColsRef.current = syncTableCols;
+  }, [syncTableCols]);
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    syncBalancedTableColumns(root);
+    if (!window.ResizeObserver) return;
+    let lastWidth = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      syncBalancedTableColumns(root);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [editor, fontSize, fontZoom]);
 
   useLayoutEffect(() => {
     if (!editor || loadedRef.current?.editor === editor) return;
@@ -301,10 +349,21 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     try {
       editor.commands.setContent(next.doc, { emitUpdate: false });
       loadedRef.current = loadedSource(editor, next.layout);
+      syncTableCols();
+      if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
     } finally {
       suppressEmitRef.current = false;
     }
-  }, [editor, liveText, findBackingEditor]);
+  }, [editor, liveText, findBackingEditor, syncTableCols]);
+
+  useEffect(() => {
+    if (!editor || draftView) return;
+    const current = () => {
+      const doc = findBackingEditor()?.view.state.doc;
+      return doc?.toString() === lastSyncedRef.current ? doc : undefined;
+    };
+    return trackMarkdownCopy(editor.view.dom, path, current, { editor, lines: blockLinesRef });
+  }, [editor, draftView, path, findBackingEditor]);
 
   const publishCurrentScroll = useCallback(() => {
     const root = scrollRef.current;
@@ -403,13 +462,13 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
 
   const handleLinkClick = useCallback(
     (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a");
+      const anchor = (e.target as HTMLElement | null)?.closest("a[href]");
       if (!anchor) return;
+      e.preventDefault();
       if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
       const rawHref = anchor.getAttribute("href") ?? "";
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.preventDefault();
       e.stopPropagation();
 
       if (target.kind === "external") {
@@ -516,7 +575,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     <RichEditorHostContext.Provider value={hostContext}>
       <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
         {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
-        <div className={styles.editorPane}>
+        <div ref={editorPaneRef} className={styles.editorPane}>
           <div
             ref={scrollRef}
             className={clsx(styles.scroll, hideNativeScrollbar)}
@@ -530,6 +589,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
               <EditorContent editor={editor} />
             </div>
           </div>
+          <div ref={tableColHandleRef} {...tableColHandleProps} />
           <Scrollbar target={scrollRef} />
           <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>

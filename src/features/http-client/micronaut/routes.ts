@@ -396,6 +396,7 @@ function routesOf(controller: ClassRecord, world: BuiltWorld): Route[] {
       owner,
       method,
       endpoint: {
+        framework: "Micronaut",
         className: owner.cls.name,
         methodName: method.name,
         offset: method.nameStart,

@@ -51,6 +51,7 @@ import {
   requestCloseSession,
   requestCloseTabs,
   selectTab,
+  startDirectory,
   tabFullTitle,
   tabTitle,
   topRightGroup,
@@ -62,6 +63,7 @@ import {
 import { TERMINAL_TAB_MIME, cliEditorPayload, moveEditorToTerminal } from "./cli";
 import { openTerminalFind, TerminalFindBar, useTerminalFind } from "./FindBar";
 import { TerminalFontZoomIndicator } from "./TerminalFontZoomIndicator";
+import { CompletionPopup } from "./CompletionPopup";
 import styles from "./Terminal.module.css";
 
 const TAB_PREFIX = "openidea-terminal";
@@ -104,6 +106,7 @@ function TerminalPane({ sessionKey, active, autofocus }: { sessionKey: string; a
         onContextMenu={(e) => paneMenu(e, sessionKey)}
       />
       {active && <TerminalFontZoomIndicator session={getSession(sessionKey)} />}
+      {active && <CompletionPopup session={getSession(sessionKey)} />}
     </>
   );
 }
@@ -361,12 +364,12 @@ export function TerminalView() {
         if (isRemoteWindow()) {
           void waitForTerminalRestore().then(() => {
             if (!alive || el.clientHeight <= 0 || useProject.getState().project?.root !== root) return;
-            if (useTerminals.getState().tabs.length === 0) newTab(root);
+            if (useTerminals.getState().tabs.length === 0) newTab(startDirectory(root));
             refitSessions();
           });
           return;
         }
-        newTab(root);
+        newTab(startDirectory(root));
       }
       // Sessions created while this window was hidden open once it actually has a box.
       refitSessions();

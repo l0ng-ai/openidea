@@ -3,8 +3,9 @@
 
 export type ConsoleVariable = { name: string; type: string; value: string };
 export type ConsoleMessage =
-  | { ready: { version: string; ipython: string | null; django?: string } }
-  | { done: { variables: ConsoleVariable[] } };
+  | { ready: { version: string; ipython: string | null; django?: string; flask?: string } }
+  | { done: { variables: ConsoleVariable[] } }
+  | { completions: { id: number; start: number; items: string[] } };
 
 const RS = "\x1e";
 
@@ -41,3 +42,13 @@ export function stdoutParser() {
 
 /** The stdin line that asks the driver to run `code`. */
 export const request = (code: string) => `${JSON.stringify({ code })}\n`;
+
+/**
+ * The stdin line that asks the driver to complete `code` before `cursor` (a UTF-16 offset,
+ * as a textarea's selectionStart counts) without running it.
+ */
+export const completeRequest = (id: number, code: string, cursor: number) =>
+  `${JSON.stringify({ complete: { id, code, cursor } })}\n`;
+
+/** The stdin line that asks the driver to run the script at `path`. */
+export const fileRequest = (path: string) => `${JSON.stringify({ file: path })}\n`;

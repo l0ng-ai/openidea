@@ -30,6 +30,14 @@ export function pruneBreadcrumbOverrides(live: ReadonlySet<string>): void {
   useBreadcrumbOverrides.setState(next, true);
 }
 
+export function clearBreadcrumbOverride(tabId: string): void {
+  const state = useBreadcrumbOverrides.getState();
+  if (!(tabId in state)) return;
+  const next = { ...state };
+  delete next[tabId];
+  useBreadcrumbOverrides.setState(next, true);
+}
+
 export function clearBreadcrumbOverrides(): void {
   useBreadcrumbOverrides.setState({}, true);
 }

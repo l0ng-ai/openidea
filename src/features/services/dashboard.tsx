@@ -58,11 +58,11 @@ import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from 
 import {
   ContainerOomBanner,
   ContainerResourcesSection,
-  devContainerFolderOf,
   isContainerOomKilled,
   openServiceDevContainerLimitsDialog,
   useDevContainerResourceStatus,
 } from "./containerResources";
+import { devContainerFolderOf } from "./devContainerLabels";
 import { ContainerStatsCharts } from "./ContainerStatsCharts";
 import {
   clearComposeStatsHistory,
@@ -1262,7 +1262,7 @@ export function ContainerDashboard({
               actions={
                 hasComposeSource(container) && (
                   <IconButton
-                    icon="autoscroll-to-source"
+                    icon="edit-source"
                     size="small"
                     title="Jump to Source"
                     onClick={() => void jumpToContainerComposeSource(container, "command")}

@@ -6,11 +6,11 @@
 //! `session_message`s carry what it was asked and what it answered. The parent's
 //! timeline shows a card per subagent; each subagent keeps its own timeline.
 
-use crate::model::AgentEntry;
+use crate::model::{AgentEntry, AgentSubagentStatus, AgentToolStatus};
 use crate::timeline::{Timeline, blocks_text, content_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Where an entry lives: the task's own conversation (`None`) or a subagent's session.
 pub(crate) type Session = Option<String>;
@@ -21,6 +21,44 @@ pub(crate) struct Conversation {
     /// In the order they started.
     subagents: Vec<Subagent>,
     dropped: HashSet<String>,
+    expected_tools: HashMap<String, HashMap<String, ExpectedTool>>,
+}
+
+struct ExpectedTool {
+    digest: String,
+    entry: AgentEntry,
+}
+
+// A provider can supply input one field at a time. Only the final digest is saved.
+#[derive(Default)]
+struct ReplayInput {
+    fields: HashMap<Option<String>, blake3::Hash>,
+}
+
+impl ReplayInput {
+    fn merge(&mut self, input: &Value, digest: &mut String) -> bool {
+        let before = self.fields.len();
+        let mut observe = |key: Option<&str>, value: &Value| {
+            let hash = blake3::hash(value.to_string().as_bytes());
+            *self.fields.entry(key.map(str::to_owned)).or_insert(hash) == hash
+        };
+        let consistent = match input {
+            Value::Object(fields) => fields.iter().all(|(key, value)| {
+                // Timeline::merge_tool reads both spellings into the same command.
+                let field = if key == "cmd" { "command" } else { key };
+                observe(Some(field), value)
+            }),
+            _ => observe(None, input),
+        };
+        if consistent && self.fields.len() > before {
+            // Bind each new fragment to the preceding input, ignoring identical repeats.
+            let mut hash = blake3::Hasher::new();
+            hash.update(digest.as_bytes());
+            hash.update(input.to_string().as_bytes());
+            *digest = hash.finalize().to_hex().to_string();
+        }
+        consistent
+    }
 }
 
 struct Subagent {
@@ -28,6 +66,9 @@ struct Subagent {
     /// The session that started it.
     parent: Session,
     agent_id: Option<String>,
+    recovered: bool,
+    tool_inputs: HashMap<String, Option<String>>,
+    replay_inputs: HashMap<String, ReplayInput>,
     timeline: Timeline,
 }
 
@@ -39,6 +80,12 @@ pub(crate) struct SavedSubagent {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// The IDE stopped this card during recovery. The recording has no terminal event yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recovered: bool,
+    // None marks an ambiguous declaration which cannot safely receive a later result.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tool_inputs: HashMap<String, Option<String>>,
     pub entries: Vec<AgentEntry>,
 }
 
@@ -48,9 +95,92 @@ impl From<SavedSubagent> for Subagent {
             id: saved.id,
             parent: saved.parent,
             agent_id: saved.agent_id,
+            recovered: saved.recovered,
+            tool_inputs: saved.tool_inputs,
+            replay_inputs: HashMap::new(),
             timeline: Timeline::from_entries(saved.entries),
         }
     }
+}
+
+fn same_replayed_entry(
+    saved: &Conversation,
+    verified: &HashMap<String, &Timeline>,
+    entry: &mut AgentEntry,
+    previous: &AgentEntry,
+    may_complete: bool,
+    expected_tool: Option<&AgentEntry>,
+) -> bool {
+    // Tool and subagent clocks are assigned on receipt, even during replay.
+    match (&mut *entry, previous) {
+        (
+            AgentEntry::Tool { id, started_ms, ended_ms, .. },
+            AgentEntry::Tool { id: prior_id, started_ms: start, ended_ms: end, status: prior_status, .. },
+        ) if id == prior_id => {
+            *started_ms = *start;
+            // Recovery marks outstanding calls failed without assigning an end time.
+            // Compare the call at its original position, allowing only its own result.
+            if may_complete
+                && end.is_none()
+                && start.is_some()
+                && matches!(
+                    previous,
+                    AgentEntry::Tool {
+                        status: AgentToolStatus::Failed | AgentToolStatus::Running | AgentToolStatus::Pending,
+                        output: None,
+                        ..
+                    }
+                )
+            {
+                let mut call = entry.clone();
+                if let AgentEntry::Tool { status, ended_ms, output, attribution, .. } = &mut call {
+                    *status = *prior_status;
+                    *ended_ms = None;
+                    *output = None;
+                    if let Some(meta) = attribution {
+                        meta.result_bytes = None;
+                    }
+                }
+                return &call == expected_tool.unwrap_or(previous);
+            }
+            *ended_ms = *end;
+        }
+        (
+            AgentEntry::Subagent { started_ms, ended_ms, status, .. },
+            AgentEntry::Subagent { id, started_ms: start, ended_ms: end, status: prior, .. },
+        ) => {
+            *started_ms = *start;
+            let recovered =
+                *prior == AgentSubagentStatus::Cancelled && saved.subagents.iter().any(|s| s.id == *id && s.recovered);
+            if (recovered || *prior == AgentSubagentStatus::Running)
+                && matches!(
+                    status,
+                    AgentSubagentStatus::Running | AgentSubagentStatus::Done | AgentSubagentStatus::Cancelled
+                )
+            {
+                // The declaration stays fixed. Only a verified child can advance its tool summary.
+                let mut expected = previous.clone();
+                if let AgentEntry::Subagent {
+                    status: expected_status, ended_ms: expected_end, tools, activity, ..
+                } = &mut expected
+                {
+                    *expected_status = *status;
+                    *expected_end = *ended_ms;
+                    if let Some(child) = verified.get(id) {
+                        let (count, latest) = child.tool_activity();
+                        if count >= *tools {
+                            *tools = count;
+                            *activity = latest;
+                        }
+                    }
+                }
+                return *entry == expected;
+            }
+            *ended_ms = *end;
+        }
+        _ => {}
+    }
+    entry == previous
 }
 
 impl Conversation {
@@ -58,8 +188,118 @@ impl Conversation {
         Self {
             main: Timeline::from_entries(main),
             dropped: HashSet::new(),
+            expected_tools: HashMap::new(),
             subagents: subagents.into_iter().map(Subagent::from).collect(),
         }
+    }
+
+    /// A later user turn or answer closes interrupted calls. Only the last turn may still be
+    /// arriving. On refresh, defer that turn without trimming any saved entries.
+    pub fn defer_tool_tail(&mut self, saved_len: Option<usize>) -> Option<usize> {
+        let entries = &self.main.entries;
+        let turn = entries.iter().rposition(|e| matches!(e, AgentEntry::User { .. })).unwrap_or(0);
+        // Some agents never record how a call ended: once they went on to answer, it is over.
+        let turn =
+            entries[turn..].iter().rposition(|e| matches!(e, AgentEntry::Agent { .. })).map_or(turn, |i| turn + i);
+        let pending = entries[turn..].iter().position(|entry| {
+            matches!(entry, AgentEntry::Tool { status: AgentToolStatus::Pending | AgentToolStatus::Running, .. })
+        })?;
+        let cut = saved_len.map_or(turn + pending, |len| len.max(turn));
+        if cut >= entries.len() {
+            return None;
+        }
+        self.truncate(cut);
+        Some(cut)
+    }
+
+    /// Replay new input against the saved call independently of the provider's explicit
+    /// title, kind and locations. Only input-derived changes may advance an open call.
+    pub fn refresh_candidate(&self) -> Self {
+        let mut candidate = Self::default();
+        for child in &self.subagents {
+            for entry in &child.timeline.entries {
+                if let AgentEntry::Tool { id, ended_ms: None, output: None, .. } = entry
+                    && let Some(Some(digest)) = child.tool_inputs.get(id)
+                {
+                    candidate
+                        .expected_tools
+                        .entry(child.id.clone())
+                        .or_default()
+                        .insert(id.clone(), ExpectedTool { digest: digest.clone(), entry: entry.clone() });
+                }
+            }
+        }
+        candidate
+    }
+
+    /// Validate every saved timeline before publishing any of the replay.
+    pub fn recording_changes(&mut self, saved: &Self) -> Option<Vec<(Session, usize)>> {
+        if self.main.entries.is_empty() || self.subagents.iter().any(|s| s.tool_inputs.values().any(Option::is_none)) {
+            return None;
+        }
+        let expected_tools = std::mem::take(&mut self.expected_tools);
+        let mut new_inputs = HashMap::new();
+        for old in &saved.subagents {
+            let child = self.subagents.iter().find(|s| s.id == old.id && s.parent == old.parent)?;
+            for (id, input) in &old.tool_inputs {
+                if child.tool_inputs.get(id)? != input {
+                    let expected = expected_tools.get(&old.id)?.get(id)?;
+                    if child.tool_inputs.get(id)?.as_ref()? != &expected.digest {
+                        return None;
+                    }
+                    new_inputs.insert((old.id.as_str(), id.as_str()), &expected.entry);
+                }
+            }
+        }
+        let mut changed = Vec::new();
+        let timelines = std::iter::once((None, &mut self.main))
+            .chain(self.subagents.iter_mut().map(|s| (Some(s.id.clone()), &mut s.timeline)));
+        // Children are announced after their parents. Check their prefixes before the parent cards.
+        let mut verified = HashMap::new();
+        for (owner, timeline) in timelines.rev() {
+            let old = saved.timeline(&owner).map_or(&[][..], |t| t.entries.as_slice());
+            // Older replays omitted child user chunks. Still require every saved tool and reply in order.
+            let missing_users = owner.is_some() && !old.iter().any(|e| matches!(e, AgentEntry::User { .. }));
+            // Multiple calls can be in flight in a child. Only a recovered child may
+            // finish a synthetically failed call. A real terminal child stays immutable.
+            let recovered = owner.as_ref().is_some_and(|id| saved.subagents.iter().any(|s| s.id == *id && s.recovered));
+            let mut previous = old.iter().peekable();
+            for (index, entry) in timeline.entries.iter_mut().enumerate() {
+                // An input update may change only the digest, which still needs saving.
+                let expected = match (&owner, &*entry) {
+                    (Some(child), AgentEntry::Tool { id, .. }) => {
+                        new_inputs.get(&(child.as_str(), id.as_str())).copied()
+                    }
+                    _ => None,
+                };
+                if !(missing_users && matches!(entry, AgentEntry::User { sent_ms: None, .. }))
+                    && let Some(prior) = previous.next()
+                {
+                    let may_complete = if owner.is_none() {
+                        previous.peek().is_none()
+                    } else {
+                        recovered
+                            || matches!(
+                                prior,
+                                AgentEntry::Tool { status: AgentToolStatus::Running | AgentToolStatus::Pending, .. }
+                            )
+                    };
+                    if !same_replayed_entry(saved, &verified, entry, prior, may_complete, expected) {
+                        return None;
+                    }
+                }
+                if expected.is_some() || old.get(index) != Some(entry) {
+                    changed.push((owner.clone(), index));
+                }
+            }
+            if previous.next().is_some() {
+                return None;
+            }
+            if let Some(id) = owner {
+                verified.insert(id, &*timeline);
+            }
+        }
+        Some(changed)
     }
 
     pub fn saved_subagents(&self) -> Vec<SavedSubagent> {
@@ -69,6 +309,8 @@ impl Conversation {
                 id: s.id.clone(),
                 parent: s.parent.clone(),
                 agent_id: s.agent_id.clone(),
+                recovered: s.recovered,
+                tool_inputs: s.tool_inputs.clone(),
                 entries: s.timeline.entries.clone(),
             })
             .collect()
@@ -143,7 +385,7 @@ impl Conversation {
         self.subagents.iter().map(|s| (s.id.as_str(), s.timeline.entries.as_slice()))
     }
 
-    fn timeline_mut(&mut self, session: &Session) -> Option<&mut Timeline> {
+    pub fn timeline_mut(&mut self, session: &Session) -> Option<&mut Timeline> {
         match session {
             None => Some(&mut self.main),
             Some(id) => self.subagents.iter_mut().find(|s| &s.id == id).map(|s| &mut s.timeline),
@@ -179,7 +421,88 @@ impl Conversation {
     /// Like [`Conversation::apply`], for replayed history whose text/reasoning entries must not be
     /// stamped with the current clock.
     pub fn apply_replayed(&mut self, session: Option<&str>, update: &Value, now: f64) -> Vec<(Session, usize)> {
+        if update["sessionUpdate"] == "user_message_chunk" {
+            let owner = self.owner(session);
+            return self
+                .timeline_mut(&owner)
+                .and_then(|timeline| Self::replay_user_chunk(timeline, update))
+                .map(|index| (owner, index))
+                .into_iter()
+                .collect();
+        }
+        if let Some(session) = session
+            && let Some(kind @ ("tool_call" | "tool_call_update")) = update["sessionUpdate"].as_str()
+            && let Some(child) = self.subagents.iter_mut().find(|s| s.id == session)
+            && (kind == "tool_call" || update.get("rawInput").is_some())
+        {
+            let id = update["toolCallId"].as_str().unwrap_or_default();
+            if kind == "tool_call" {
+                child
+                    .tool_inputs
+                    .entry(id.to_owned())
+                    .and_modify(|v| *v = None)
+                    .or_insert_with(|| (!id.is_empty()).then(String::new));
+            }
+            if let Some(input) = update.get("rawInput")
+                && let Some(slot) = child.tool_inputs.get_mut(id)
+                && let Some(digest) = slot
+            {
+                // Start projecting only when replay reaches the saved input prefix.
+                let expected = self
+                    .expected_tools
+                    .get_mut(session)
+                    .and_then(|tools| tools.get_mut(id))
+                    .filter(|tool| tool.digest == *digest);
+                if !child.replay_inputs.entry(id.to_owned()).or_default().merge(input, digest) {
+                    *slot = None;
+                } else if let Some(tool) = expected
+                    && tool.digest != *digest
+                {
+                    Timeline::merge_tool(&mut tool.entry, &serde_json::json!({"rawInput": input}));
+                    tool.digest.clone_from(digest);
+                }
+            }
+        }
         self.apply_with_stamp(session, update, now, None)
+    }
+
+    // AIR terminal events can only update a child already announced by its parent.
+    pub fn orphan_cursor_update(&self, session: Option<&str>, kind: &str, update: &Value) -> bool {
+        kind == "subagent_update"
+            && !crate::timeline::is_announcement(update)
+            && update["sessionId"].as_str().and_then(|id| self.parent_of(id)) != Some(&self.owner(session))
+    }
+
+    fn replay_user_chunk(timeline: &mut Timeline, update: &Value) -> Option<usize> {
+        let content = update.get("content");
+        let image = content.and_then(crate::images::from_content);
+        let text = if image.is_some() { String::new() } else { content_text(content).unwrap_or_default() };
+        if text.is_empty() && image.is_none() {
+            return None;
+        }
+        let entries = &mut timeline.entries;
+        Some(
+            // The chunks of one message arrive in a row.
+            if let Some(AgentEntry::User { text: shown, images, .. }) = entries.last_mut() {
+                shown.push_str(&text);
+                images.extend(image);
+                entries.len() - 1
+            } else {
+                timeline.push(AgentEntry::User {
+                    text,
+                    attachments: Vec::new(),
+                    images: image.into_iter().collect(),
+                    sent_ms: None,
+                    done_ms: None,
+                    steered: false,
+                    recovery: None,
+                    retry_attempt: None,
+                    turn_tokens: None,
+                    turn_diffs: Vec::new(),
+                    turn_summary: None,
+                })
+            },
+        )
     }
 
     fn apply_with_stamp(
@@ -200,6 +523,9 @@ impl Conversation {
                         id: id.to_owned(),
                         parent: owner,
                         agent_id: None,
+                        recovered: false,
+                        tool_inputs: HashMap::new(),
+                        replay_inputs: HashMap::new(),
                         timeline: Timeline::default(),
                     });
                 }
@@ -377,6 +703,14 @@ impl Conversation {
             let mut changed = s.timeline.end_turn(None, &none);
             changed.extend(s.timeline.stop_subagents(now));
             out.extend(changed.into_iter().map(|i| (id.clone(), i)));
+        }
+        for (owner, index) in &out {
+            if let Some(AgentEntry::Subagent { id, .. }) = self.timeline(owner).and_then(|t| t.entries.get(*index)) {
+                let id = id.clone();
+                if let Some(child) = self.subagents.iter_mut().find(|s| s.id == id) {
+                    child.recovered = true;
+                }
+            }
         }
         out
     }

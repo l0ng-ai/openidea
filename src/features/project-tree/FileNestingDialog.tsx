@@ -34,6 +34,20 @@ interface DraftRule extends FileNestingRule {
   id: number;
 }
 
+/** One row per run of rules with the same parent, its child suffixes separated by semicolons, as IDEA lists them. */
+function rowsOf(rules: readonly FileNestingRule[]): FileNestingRule[] {
+  const rows: FileNestingRule[] = [];
+  for (const { parent, child } of rules) {
+    const last = rows.at(-1);
+    if (last?.parent === parent) last.child += `; ${child}`;
+    else rows.push({ parent, child });
+  }
+  return rows;
+}
+
+const rulesOf = ({ parent, child }: FileNestingRule): FileNestingRule[] =>
+  child.split(";").map((suffix) => ({ parent, child: suffix.trim() }));
+
 let draftSeq = 0;
 const draft = (rule: FileNestingRule): DraftRule => ({ ...rule, id: ++draftSeq });
 
@@ -41,12 +55,10 @@ function FileNestingDialog() {
   const config = useFileNesting((s) => s.config);
   const [enabled, setEnabled] = useState(config.enabled);
   const [rules, setRules] = useState<readonly DraftRule[]>(() =>
-    config.rules.length ? config.rules.map(draft) : [draft({ parent: "", child: "" })],
+    config.rules.length ? rowsOf(config.rules).map(draft) : [draft({ parent: "", child: "" })],
   );
 
-  const usable: FileNestingRule[] = rules
-    .filter((r) => r.parent && r.child && r.parent !== r.child)
-    .map(({ parent, child }) => ({ parent, child }));
+  const usable = rules.flatMap(rulesOf).filter((r) => r.parent && r.child && r.parent !== r.child);
   const changed = enabled !== config.enabled || JSON.stringify(usable) !== JSON.stringify(config.rules);
 
   const update = (id: number, key: keyof FileNestingRule, value: string) =>
@@ -90,7 +102,8 @@ function FileNestingDialog() {
           <T>Within a directory, a file nests under a parent when stripping the suffixes leaves the same name.</T>
         </p>
         <p className={styles.hint}>
-          <T>In the child suffix, * matches any characters, e.g. .*.tsx.</T>
+          <T>In the child suffix, * matches any characters, e.g. .*.tsx.</T>{" "}
+          <T>Separate several child suffixes with semicolons.</T>
         </p>
         <div className={styles.headerRow}>
           <span className={styles.headerLabel}>

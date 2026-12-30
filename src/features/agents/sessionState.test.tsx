@@ -4,7 +4,7 @@ import { Lexer } from "marked";
 import * as phoneRoute from "@/phone/route";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { registerActions } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
@@ -16,6 +16,12 @@ import { hideContextMenu, useContextMenuStore } from "@/ui";
 import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask, RemoteSession } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
+import {
+  EMPTY_AUTOMATION_SNAPSHOT,
+  closeAutomationDialog,
+  defaultAutomationsBackend,
+  useAutomations,
+} from "./automationsModel";
 import { originalImages } from "./mobileImages";
 import { conversationRows } from "./session/conversationRows";
 import { ThoughtEntry } from "./session/toolEntries";
@@ -44,7 +50,7 @@ import {
 import { ImportSessionsOverlay } from "./ImportSessionsDialog";
 import { useSessionListOptions } from "./sessionListOptions";
 import { useChangesOptions } from "./changesOptions";
-import { taskActions } from "./taskActions";
+import { taskActions, taskMenu } from "./taskActions";
 import { replyActions } from "./replyActions";
 import { focusedSession } from "./sessionFocus";
 import styles from "./Session.module.css";
@@ -99,6 +105,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentEntriesMobile: vi.fn(),
+    agentRefreshSession: vi.fn(async () => ({ status: "ok", data: null })),
     agentEntryImage: vi.fn(),
     agentPrompt: backend.retryPrompt,
     agentFork: backend.forkTask,
@@ -185,6 +192,7 @@ vi.mock("@/platform/ipc", async (original) => ({
           ...task(`imported-${sessionId}`),
           id: `imported-${sessionId}`,
           title: found.title,
+          imported: true,
           provider,
         },
       };
@@ -469,6 +477,69 @@ it("queues the next message for the chosen agent and preserves earlier reply aut
     setContext("projectOpen", false);
   }
 });
+
+it("restores the preserved draft when /automate takes a queued edit", async () => {
+  const active = { ...task("A"), status: "running" as const };
+  const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+  const stashed = { text: "Update the checklist", files: [], images: [] };
+  useAgents.setState({ tasks: new Map([["A", active]]), queuedEdits: new Map([["A", { original, stashed }]]) });
+  updateComposer("A", { text: "/automate Check the notes" });
+  onTestFinished(closeAutomationDialog);
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Queue" }));
+  expect(useAutomations.getState().draftPrompt).toBe("Check the notes");
+  expect(useAgents.getState().composers.get("A")?.text).toBe(stashed.text);
+  expect(useAgents.getState().queuedEdits.has("A")).toBe(false);
+});
+
+it.each(["Send in 15 minutes", "Loop every 10 minutes (/loop 10m)", "Save as Persistent Automation…"])(
+  "restores the preserved draft when Add menu %s takes a queued edit",
+  async (label) => {
+    const active = { ...task("A"), status: "running" as const };
+    const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+    const stashed = { text: "Update the checklist", files: [], images: [] };
+    useAgents.setState({ tasks: new Map([["A", active]]), queuedEdits: new Map([["A", { original, stashed }]]) });
+    updateComposer("A", { text: "Check the notes" });
+    onTestFinished(async () => {
+      closeAutomationDialog();
+      const schedules = useAutomations.getState().snapshot.sessionSchedules;
+      await Promise.all(schedules.map((sc) => defaultAutomationsBackend.deleteSessionSchedule(sc.id)));
+      useAutomations.setState({ snapshot: EMPTY_AUTOMATION_SNAPSHOT, loaded: false, error: null });
+    });
+    render(<SessionEditor input={input("A")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Schedule or Loop Message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: label }));
+    await waitFor(() => expect(useAgents.getState().composers.get("A")?.text).toBe(stashed.text));
+    expect(useAgents.getState().queuedEdits.has("A")).toBe(false);
+    expect(screen.queryByText("Editing queued message")).toBeNull();
+    if (label === "Save as Persistent Automation…") {
+      expect(useAutomations.getState().draftPrompt).toBe("Check the notes");
+    } else {
+      await waitFor(() => expect(useAutomations.getState().snapshot.sessionSchedules).toHaveLength(1));
+    }
+  },
+);
+
+it.each(["Send in 15 minutes", "Loop every 10 minutes (/loop 10m)"])(
+  "keeps newer composer text typed while Add menu %s is saving",
+  async (label) => {
+    const pending = deferred<Awaited<ReturnType<typeof defaultAutomationsBackend.createSessionSchedule>>>();
+    const create = vi.spyOn(defaultAutomationsBackend, "createSessionSchedule").mockReturnValueOnce(pending.promise);
+    const snapshot = vi.spyOn(defaultAutomationsBackend, "snapshot").mockResolvedValue(EMPTY_AUTOMATION_SNAPSHOT);
+    updateComposer("A", { text: "Check the notes" });
+    render(<SessionEditor input={input("A")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add Context" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Schedule or Loop Message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: label }));
+    expect(create).toHaveBeenCalledTimes(1);
+    updateComposer("A", { text: "Follow-up typed while saving" });
+    snapshot.mockClear();
+    pending.resolve({} as Awaited<ReturnType<typeof defaultAutomationsBackend.createSessionSchedule>>);
+    await waitFor(() => expect(snapshot).toHaveBeenCalledTimes(1));
+    expect(useAgents.getState().composers.get("A")?.text).toBe("Follow-up typed while saving");
+  },
+);
 
 it("restores the recipient when cancelling an edit of a queued handoff", async () => {
   const active = task("A");
@@ -2753,6 +2824,26 @@ describe("session state across tasks and hosts", () => {
     expect(backend.fetched).toEqual(["A"]);
   });
 
+  it("keeps a short tail on phones and loads earlier replies when scrolling up", async () => {
+    const initial = useFormFactor.getState();
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    onTestFinished(() => act(() => useFormFactor.setState(initial)));
+    const entries = Array.from({ length: 150 }, (_, i): AgentEntry => ({ type: "agent", text: `Reply ${i}` }));
+    useAgents.setState({ entries: new Map(useAgents.getState().entries).set("A", entries) });
+    render(<SessionEditor input={input("A")} />);
+    await act(async () => {});
+    const el = stream();
+    expect(screen.getByText("Reply 149")).toBeInTheDocument();
+    expect(el.children.length).toBeLessThanOrEqual(40);
+    const painted = el.children.length;
+    Object.defineProperties(el, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+    el.scrollTop = 300;
+    fireEvent.wheel(el, { deltaY: -100 });
+    el.scrollTop = 10;
+    fireEvent.scroll(el);
+    await waitFor(() => expect(el.children.length).toBeGreaterThan(painted));
+  });
+
   it("opens a long conversation at its end and renders the earlier entries after it", async () => {
     const entries = Array.from({ length: 150 }, (_, i): AgentEntry => ({ type: "agent", text: `Reply ${i}` }));
     useAgents.setState({
@@ -3028,6 +3119,28 @@ describe("meters in the task header", () => {
     expect(dialog.queryByText("max")).toBeNull();
     expect(dialog.getByText("Refresh required")).toBeVisible();
     expect(commands.agentRefreshUsageLimits).toHaveBeenCalledExactlyOnceWith("A");
+  });
+
+  it("says the usage limits are unavailable when they can't be read, next to the context usage", async () => {
+    const { commands } = await import("@/platform/ipc");
+    let fail!: (reason: Error) => void;
+    vi.mocked(commands.agentRefreshUsageLimits).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const t = task("A");
+    const reopened: AgentTask = {
+      ...t,
+      usage: { used: 24_000, size: 200_000, cost: null },
+      capabilities: { ...t.capabilities!, usageLimits: true },
+    };
+    useAgents.setState({ tasks: new Map([["A", reopened]]) });
+    render(<SessionEditor input={input("A")} />);
+    await screen.findByText("Answer A");
+    fireEvent.click(screen.getByRole("button", { name: /^Context window/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Session Info" }));
+    expect(dialog.getByText("Usage limits")).toBeVisible();
+    expect(dialog.getByText("Loading…")).toBeVisible();
+    await act(async () => fail(new Error("no connected agent")));
+    expect(dialog.getByText("Usage limits")).toBeVisible();
+    expect(dialog.getByText("Unavailable")).toBeVisible();
   });
 
   it("reads a new model on demand without displaying the previous model's limits", async () => {
@@ -3742,6 +3855,84 @@ describe("batch import", () => {
     expect(useAgents.getState().docked).toBe("imported-a");
   });
 
+  describe("refresh imported session", () => {
+    const id = "imported-a";
+    const original: AgentEntry[] = [{ type: "agent", text: "First reply" }];
+    beforeEach(async () => {
+      await act(() => importExternalSessions([a]));
+      useAgents.setState({ entries: new Map([[id, original]]) });
+      vi.mocked(commands.agentRefreshSession).mockClear();
+    });
+
+    it("offers refresh on the imported task and shows appended CLI replies once", async () => {
+      const imported = useAgents.getState().tasks.get(id)!;
+      expect(taskMenu([imported])).toContainEqual(
+        expect.objectContaining({ action: "agents.refreshSession", arg: id }),
+      );
+      const latest: AgentEntry[] = [...original, { type: "agent", text: "CLI follow-up" }];
+      backend.entries.set(id, latest);
+      await executeAction("agents.refreshSession", id);
+      expect(commands.agentRefreshSession).toHaveBeenCalledWith(id);
+      expect(useAgents.getState().entries.get(id)).toEqual(latest);
+      await executeAction("agents.refreshSession", id);
+      expect(useAgents.getState().entries.get(id)).toEqual(latest);
+    });
+
+    it("keeps the conversation and reports a failed reread", async () => {
+      vi.mocked(commands.agentRefreshSession).mockRejectedValueOnce(new Error("Recording missing"));
+      await executeAction("agents.refreshSession", id);
+      expect(backend.errors).toEqual([["Couldn't refresh the session", "Recording missing"]]);
+      expect(useAgents.getState().entries.get(id)).toEqual(original);
+    });
+
+    it("keeps the newer refresh when the first snapshot returns last", async () => {
+      const wait = deferred<void>();
+      const first: AgentEntry[] = [...original, { type: "agent", text: "A" }];
+      const latest: AgentEntry[] = [...first, { type: "agent", text: "B" }];
+      const read = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await wait.promise;
+          return { status: "ok", data: { entries: first, images: [] } };
+        })
+        .mockResolvedValue({ status: "ok", data: { entries: latest, images: [] } });
+      vi.spyOn(commands as { agentConversation: unknown }, "agentConversation", "get").mockReturnValue(read);
+      const pending = executeAction("agents.refreshSession", id);
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await executeAction("agents.refreshSession", id);
+      wait.resolve();
+      await pending;
+      expect(useAgents.getState().entries.get(id)).toEqual(latest);
+    });
+
+    it("respects local turns in task metadata before loading history", async () => {
+      const task = { ...useAgents.getState().tasks.get(id)!, imported: false };
+      useAgents.setState({ tasks: new Map([[id, task]]), entries: new Map() });
+      expect(taskMenu([task])).not.toContainEqual(expect.objectContaining({ action: "agents.refreshSession" }));
+      expect(await executeAction("agents.refreshSession", id)).toBe(false);
+      expect(commands.agentRefreshSession).not.toHaveBeenCalled();
+    });
+
+    it("does not offer refresh after an IDE message", async () => {
+      const imported = useAgents.getState().tasks.get(id)!;
+      useAgents.setState({
+        entries: new Map([
+          [id, [...original, { type: "user", text: "IDE", sentMs: 1000, attachments: [], images: [] }]],
+        ]),
+      });
+      expect(taskMenu([imported])).not.toContainEqual(expect.objectContaining({ action: "agents.refreshSession" }));
+      expect(await executeAction("agents.refreshSession", id)).toBe(false);
+      expect(commands.agentRefreshSession).not.toHaveBeenCalled();
+    });
+
+    it("disables refresh while the task is running", async () => {
+      const imported = useAgents.getState().tasks.get(id)!;
+      useAgents.setState({ tasks: new Map([[id, { ...imported, status: "running" }]]) });
+      expect(await executeAction("agents.refreshSession", id)).toBe(false);
+      expect(commands.agentRefreshSession).not.toHaveBeenCalled();
+    });
+  });
+
   it("imports several in order without opening any", async () => {
     const progress: number[] = [];
     await act(() => importExternalSessions([b, a], (done) => progress.push(done)));
@@ -4348,6 +4539,76 @@ describe("import sessions dialog", () => {
     act(() => disconnect());
     expect(useAgents.getState().importOpen).toBe(false);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  const stubExternalScans = () => {
+    type ScanResult = Awaited<ReturnType<typeof commands.agentExternalSessions>>;
+    const pending: Array<{ scope: string; gate: ReturnType<typeof deferred<ScanResult>> }> = [];
+    vi.spyOn(commands, "agentExternalSessions").mockImplementation((scope) => {
+      const gate = deferred<ScanResult>();
+      pending.push({ scope, gate });
+      return gate.promise;
+    });
+    return pending;
+  };
+  const projectRow = { ...third, sessionId: "p1", title: "Project only", cwd: "/work/app" };
+  const allRow = { ...third, sessionId: "a1", title: "Other repo session", cwd: "/work/other" };
+
+  it.each(["resolve", "reject"] as const)(
+    "keeps project sessions and settles the spinner when an older all scan %ss late",
+    async (outcome) => {
+      const scans = stubExternalScans();
+      act(() => useSessionListOptions.setState({ scope: "all" }));
+      open();
+      fireEvent.click(screen.getByRole("radio", { name: "This project" }));
+      expect(scans.map((s) => s.scope)).toEqual(["all", "project"]);
+      await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [projectRow] }));
+      await listed("Project only");
+      await act(async () => {
+        if (outcome === "resolve") scans[0]!.gate.resolve({ status: "ok", data: [allRow] });
+        else scans[0]!.gate.reject(new Error("stale scan failed"));
+      });
+      expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+      expect(screen.getByText("Project only")).toBeInTheDocument();
+      expect(screen.queryByText("Other repo session")).toBeNull();
+      expect(useAgents.getState().externalScope).toBe("project");
+      expect(useAgents.getState().externalError).toBeNull();
+    },
+  );
+
+  it("keeps AgentsView project sessions when a slow dialog scan finishes after close", async () => {
+    const scans = stubExternalScans();
+    act(() => useAgents.setState({ docked: "A" }));
+    act(() => useSessionListOptions.setState({ scope: "all" }));
+    open();
+    act(() => hideImportSessions());
+    render(<AgentsView />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    expect(scans.map((s) => s.scope)).toEqual(["all", "project"]);
+    await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [projectRow] }));
+    await listed("Project only");
+    await act(async () => scans[0]!.gate.resolve({ status: "ok", data: [allRow] }));
+    expect(useAgents.getState().external).toEqual([projectRow]);
+    expect(useAgents.getState().externalScope).toBe("project");
+    expect(screen.queryByText("Other repo session")).toBeNull();
+  });
+
+  it("ignores a late all scan across a rapid project -> all -> project round trip", async () => {
+    const scans = stubExternalScans();
+    const freshRow = { ...third, sessionId: "p2", title: "Fresh project session", cwd: "/work/app" };
+    open();
+    await act(async () => scans[0]!.gate.resolve({ status: "ok", data: [projectRow] }));
+    await listed("Project only");
+    fireEvent.click(screen.getByRole("radio", { name: "All projects" }));
+    fireEvent.click(screen.getByRole("radio", { name: "This project" }));
+    expect(scans.map((s) => s.scope)).toEqual(["project", "all", "project"]);
+    await act(async () => scans[2]!.gate.resolve({ status: "ok", data: [freshRow] }));
+    await listed("Fresh project session");
+    await act(async () => scans[1]!.gate.resolve({ status: "ok", data: [allRow] }));
+    expect(screen.queryByRole("status", { name: "Loading" })).toBeNull();
+    expect(screen.getByText("Fresh project session")).toBeInTheDocument();
+    expect(screen.queryByText("Other repo session")).toBeNull();
+    expect(useAgents.getState().externalScope).toBe("project");
   });
 });
 

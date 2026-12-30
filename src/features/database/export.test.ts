@@ -10,6 +10,17 @@ const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): E
   driver,
 });
 
+it("escapes HTML headers and values, keeping NULL as an empty cell", () => {
+  const result = { ...data("<img>&", "TEXT"), columns: [{ name: "a&b<c>", type: "TEXT" }], rows: [["<img>&"], [null]] };
+  const html = exportData("html", result);
+  expect(html).toContain("<th>a&amp;b&lt;c&gt;</th>");
+  expect(html).toContain("<td>&lt;img&gt;&amp;</td>");
+  expect(html).toContain("<td></td>");
+  expect(exportData("html", result, { columnHeader: false, rowHeader: true, transpose: true })).not.toContain(
+    "<thead>",
+  );
+});
+
 const jsonNumber = (value: string) => `[\n  {\n    "value": ${value}\n  }\n]`;
 
 it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in JSON and SQL", (type) => {
@@ -23,6 +34,19 @@ it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in
   expect(exportData("sql", codes)).toBe(
     "INSERT INTO codes (code) VALUES ('001');\nINSERT INTO codes (code) VALUES ('1');",
   );
+});
+
+it("exports PostgreSQL booleans as true and false, and as the stored literals in SQL", () => {
+  const flags: ExportData = {
+    columns: [{ name: "ok", type: "boolean" }],
+    rows: [["t"], ["f"], [null]],
+    table: "flags",
+    driver: "postgres",
+  };
+  expect(exportData("csv", flags)).toBe('ok\r\ntrue\r\nfalse\r\n""');
+  expect(JSON.parse(exportData("json", flags))).toEqual([{ ok: "true" }, { ok: "false" }, { ok: null }]);
+  expect(exportData("onerow", flags)).toBe("'t', 'f', NULL");
+  expect(exportData("sql", { ...flags, rows: [["t"]] })).toBe("INSERT INTO flags (ok) VALUES ('t');");
 });
 
 it("keeps Markdown headers and cells on one line for CR, LF and CRLF", () => {

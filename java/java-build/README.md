@@ -25,8 +25,9 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   nothing when its environment is not javac's own. `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
   `=true` turns it on for a newer JDK.
   On Windows, javac 8 resolves the canonical path of each package it looks for in every class path
-  folder, even where the package doesn't exist; there the server lists the class path folder by folder and
-  leaves out those without the package (`PackageFolders.java`, `-Dopenidea.javac.packageFolders=false` turns it off).
+  folder, even where the package doesn't exist, and asks the system twice about every class of a package
+  it lists; there the server lists the class path folders itself, reading each directory once per compilation
+  (`PackageFolders.java`, `-Dopenidea.javac.packageFolders=false` turns it off).
 
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
   `-Dmaven.ext.class.path`. `-Dopenidea.build.output=<dir>` marks the IDE's runs, which write
@@ -49,6 +50,11 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   uses such a line leaves `<file>.used`. The reader is Maven's `ide` workspace reader (`LinkedWorkspace`), so
   Maven's own resolution (plugins that resolve dependencies, imported BOMs) sees the linked projects
   too.
+  For delegated Maven launches, the IDE packages upstream reactors first. With
+  `-Dopenidea.launch.record=<file>`, the extension records each packaged artifact's coordinates,
+  extension, classifier and path. The consuming build and classpath probe read these files with
+  `-Dopenidea.launch.artifacts=<file>`, so a custom final name or attached jar resolves without
+  installing the project in the local repository.
   The reactor's own projects that aren't installed resolve to their output folders as well, for a
   goal that makes Maven resolve dependencies before the compile phase (the Apache parent POM's
   `maven-remote-resources-plugin:process`). The prepare run compiles nothing, so those folders are
@@ -57,6 +63,9 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
   It also fails when the IDE would leave the build to Maven anyway (`BuildModel.leavesToMaven`):
   `-Dopenidea.build.target=<kind>:<folder>` (`main`, `test`, `module` or `project`) says what is
   built, and `-Dopenidea.build.ignored=<goals>` which compile goals the user lets the IDE skip.
+  `-Dopenidea.build.shadedJars=true` is for the builds Maven does itself. A module without sources
+  whose jar holds relocated dependencies (`maven-shade-plugin`) has nothing in its output folder
+  for the others, so it also runs `jar:jar` and `shade:shade`; nothing else runs `package`.
 
 OpenIDEA runs `mvn process-resources org.apache.maven.plugins:maven-resources-plugin:testResources`
 with the extension when the POMs, settings or generator inputs change, then compiles the launch's

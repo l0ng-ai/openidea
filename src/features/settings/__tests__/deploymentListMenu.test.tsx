@@ -2,11 +2,13 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import type { ComponentType } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { useProject } from "@/platform/project";
+import type { Settings } from "@/platform/ipc";
 import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
 import { useContextMenuStore } from "@/ui";
 import { PageContext } from "../components/context";
-import { DEFAULT_SETTINGS } from "../model/schema";
-import { stagedValue, useSettingsDialog } from "../model/staging";
+import { DEFAULT_SETTINGS, validateSettings } from "../model/schema";
+import { applySettings, openSettings, stage, stagedValue, useSettingsDialog } from "../model/staging";
 import { DEPLOYMENT_PAGES } from "../pages/deployment";
 import { preloadBuiltinPage } from "../pages/lazyPage";
 
@@ -275,4 +277,315 @@ it("makes the first server added to an empty list the default, and not the secon
   expect(staged("deployment.defaultServer")).toBe(first!.id);
   add();
   expect(staged("deployment.defaultServer")).toBe(first!.id);
+});
+
+it("moves a server with its mappings without copying the other scope's list", () => {
+  const live = { ...server("prod", "Production"), sshConfig: "deploy", excludedPaths: ["cache"] };
+  const preview = server("preview", "Preview");
+  useSettingsDialog.setState(({ globalBase }) => ({
+    globalBase: { ...globalBase, deployment: { ...globalBase.deployment, servers: [live, preview] } },
+  }));
+  renderList();
+  const projectOnly = () => screen.getByRole("checkbox", { name: "Visible only for this project" });
+  const globals = () => stagedValue(useSettingsDialog.getState(), "global", "deployment.servers");
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Production/ }));
+  expect(projectOnly()).not.toBeChecked();
+  fireEvent.click(projectOnly());
+  expect(projectOnly()).toBeChecked();
+  expect(globals()).toEqual([preview]);
+  expect(staged("deployment.servers")).toEqual([server("a", "Alpha"), server("b", "Beta"), live]);
+  fireEvent.click(projectOnly());
+  expect(globals()).toEqual([live, preview]);
+  expect(staged("deployment.servers")).toEqual([server("a", "Alpha"), server("b", "Beta")]);
+});
+
+it("reveals the original on renaming a project override and edits it in its own file", () => {
+  const global = server("other", "Alpha");
+  useSettingsDialog.setState(({ globalBase }) => ({
+    globalBase: { ...globalBase, deployment: { ...globalBase.deployment, servers: [global] } },
+  }));
+  renderList();
+  expect(screen.getAllByRole("option", { name: /Alpha/ })).toHaveLength(1);
+  fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), { target: { value: "Development" } });
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), { target: { value: "Production" } });
+  expect(stagedValue(useSettingsDialog.getState(), "global", "deployment.servers")).toEqual([
+    { ...global, name: "Production" },
+  ]);
+  expect(staged("deployment.servers")).toEqual([server("a", "Development"), server("b", "Beta")]);
+});
+
+it("leaves both files alone on a move conflict, then moves a renamed server without its source references", () => {
+  const existing = server("other", "Alpha");
+  withGroups([group("g", "Web", ["a", "b"])]);
+  useSettingsDialog.setState(({ globalBase }) => ({
+    globalBase: {
+      ...globalBase,
+      deployment: { ...globalBase.deployment, servers: [existing], defaultServer: "other" },
+    },
+  }));
+  renderList();
+  const move = screen.getByRole("checkbox", { name: "Visible only for this project" });
+  fireEvent.click(move);
+  expect(useSettingsDialog.getState().staged).toEqual({});
+  expect(useSettingsDialog.getState().error).toContain("Global settings already have");
+  fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), { target: { value: "QA" } });
+  fireEvent.click(move);
+  expect(staged("deployment.defaultServer")).toBe("a");
+  expect(staged("deployment.defaultScope")).toBe("global");
+  expect(screen.getByText("Moving this server removes it from its current server groups.")).toBeVisible();
+  expect(members()).toEqual([["g", ["b"]]]);
+  expect(stagedValue(useSettingsDialog.getState(), "global", "deployment.defaultServer")).toBe("other");
+  expect(stagedValue(useSettingsDialog.getState(), "global", "deployment.servers")).toEqual([
+    existing,
+    server("a", "QA"),
+  ]);
+  fireEvent.click(move);
+  expect(staged("deployment.defaultServer")).toBe("a");
+  expect(members()).toEqual([["g", ["a", "b"]]]);
+  expect(staged("deployment.servers")).toEqual([server("a", "QA"), server("b", "Beta")]);
+});
+
+it("can remove a project copy made by the old editor without rewriting its identical global original", () => {
+  renderList();
+  const move = screen.getByRole("checkbox", { name: "Visible only for this project" });
+  fireEvent.click(move);
+  expect(move).not.toBeChecked();
+  expect(staged("deployment.defaultServer")).toBe("a");
+  expect(staged("deployment.defaultScope")).toBe("global");
+  expect(staged("deployment.servers")).toEqual([server("b", "Beta")]);
+  expect(useSettingsDialog.getState().staged["global|deployment.servers"]).toBeUndefined();
+});
+
+it.each(["add", "move Preview", "move Production"])(
+  "keeps an inherited default on the first project edit: %s",
+  (action) => {
+    useSettingsDialog.setState(({ base, globalBase }) => ({
+      base: { ...base, deployment: { ...base.deployment, servers: [], defaultServer: "a" } },
+      globalBase: {
+        ...globalBase,
+        deployment: { ...globalBase.deployment, servers: [server("a", "Production"), server("b", "Preview")] },
+      },
+    }));
+    renderList();
+    if (action === "add") add();
+    else {
+      fireEvent.mouseDown(
+        screen.getByRole("option", { name: action === "move Production" ? /Production/ : /Preview/ }),
+      );
+      fireEvent.click(screen.getByRole("checkbox", { name: "Visible only for this project" }));
+    }
+    expect(staged("deployment.defaultServer")).toBe("a");
+    expect(staged("deployment.defaultScope")).toBe(action === "move Production" ? "project" : "global");
+    expect(screen.getByRole("option", { name: /Production/ })).toHaveTextContent("default");
+  },
+);
+
+it("keeps the global name field mounted when a partial edit matches a project name", () => {
+  useSettingsDialog.setState(({ globalBase }) => ({
+    globalBase: { ...globalBase, deployment: { ...globalBase.deployment, servers: [server("dev", "Alpha-old")] } },
+  }));
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Alpha-old/ }));
+  const field = screen.getByRole("textbox", { name: /Name/ });
+  fireEvent.change(field, { target: { value: "Alpha" } });
+  expect(field).toBeInTheDocument();
+  fireEvent.change(field, { target: { value: "Alpha-new" } });
+  expect(stagedValue(useSettingsDialog.getState(), "global", "deployment.servers")).toEqual([
+    server("dev", "Alpha-new"),
+  ]);
+  expect(staged("deployment.servers")).toEqual([server("a", "Alpha"), server("b", "Beta")]);
+});
+
+it("keeps groups within their file and removes global references when deleting from This project", () => {
+  withGroups([group("p", "Project group", ["a", "prod"])]);
+  useSettingsDialog.setState(({ base, globalBase }) => ({
+    base: { ...base, deployment: { ...base.deployment, defaultServer: "prod", defaultScope: "global" } },
+    globalBase: {
+      ...globalBase,
+      deployment: {
+        ...globalBase.deployment,
+        servers: [server("prod", "Production")],
+        groups: [group("g", "Global group", ["prod"])],
+      },
+    },
+  }));
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Production/ }));
+  expect(screen.queryByRole("checkbox", { name: "Project group" })).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Global group" })).toBeChecked();
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Global group/ }));
+  act(() => menuItem("Use as Default").run!());
+  expect(staged("deployment.defaultServer")).toBe("g");
+  expect(staged("deployment.defaultScope")).toBe("global");
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Production/ }));
+  act(() => menuItem("Use as Default").run!());
+  remove(/Production/);
+  expect(staged("deployment.defaultServer")).toBe("");
+  expect(members()).toEqual([["p", ["a"]]]);
+  expect(stagedValue(useSettingsDialog.getState(), "global", "deployment.groups")).toEqual([
+    group("g", "Global group", []),
+  ]);
+});
+
+it("does not activate stale members in a default group when moving a global server in", () => {
+  withGroups([group("g", "Project group", ["a", "prod"])]);
+  useSettingsDialog.setState(({ base, globalBase }) => ({
+    base: { ...base, deployment: { ...base.deployment, defaultServer: "g" } },
+    globalBase: { ...globalBase, deployment: { ...globalBase.deployment, servers: [server("prod", "Production")] } },
+  }));
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Production/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Visible only for this project" }));
+  expect(staged("deployment.defaultServer")).toBe("g");
+  expect(members()).toEqual([["g", ["a"]]]);
+});
+
+it("offers a separate copy when a renamed project server still shares the global id", () => {
+  renderList();
+  fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), { target: { value: "QA" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Visible only for this project" }));
+  expect(useSettingsDialog.getState().error).toContain("Use Copy");
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Visible only for this project" }));
+  expect(stagedValue(useSettingsDialog.getState(), "global", "deployment.servers")).toMatchObject([
+    { name: "Alpha" },
+    { name: "Beta" },
+    { name: "QA (copy)" },
+  ]);
+});
+
+it("shows the inherited members of an old project group and warns when they stop or resume", () => {
+  useSettingsDialog.setState(({ base }) => ({
+    base: {
+      ...base,
+      deployment: { ...base.deployment, servers: [], groups: [group("g", "Both", ["a", "b"])], defaultServer: "g" },
+    },
+  }));
+  renderList();
+  fireEvent.mouseDown(screen.getByRole("option", { name: /Both/ }));
+  expect(screen.getByRole("checkbox", { name: "Alpha" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Beta" })).toBeChecked();
+  add();
+  expect(screen.getByText(/no longer uploads to global servers/)).toBeVisible();
+  act(() =>
+    useSettingsDialog.setState(({ base }) => ({
+      base: {
+        ...base,
+        deployment: { ...base.deployment, servers: staged("deployment.servers") as typeof base.deployment.servers },
+      },
+      staged: {},
+    })),
+  );
+  remove(/Server 3/);
+  expect(screen.getByText(/will upload to its global servers again/)).toBeVisible();
+});
+
+it.each([
+  ["hide", ""],
+  ["reveal", ""],
+  ["select", "dev"],
+  ["clear", ""],
+  ["move", "prod"],
+])("saves exactly the default shown at Apply after %s", async (edit, expected) => {
+  const live = server("prod", "Production");
+  const local = server("dev", edit === "reveal" ? "Production" : "Dev");
+  const deployment = {
+    servers: [local, live],
+    defaultServer: edit === "reveal" ? "" : "prod",
+    defaultScope: "global",
+    project: { serverCount: 1, groups: [], defaultServer: "prod" },
+  };
+  const settings = { deployment } as Settings;
+  useProject.setState({ settings });
+  openSettings("build.deployment", {
+    globalBase: validateSettings({ deployment: { servers: [live], defaultServer: "prod" } }),
+  });
+  renderList();
+  if (edit === "hide" || edit === "reveal") {
+    fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), {
+      target: { value: edit === "hide" ? "Production" : "QA" },
+    });
+    expect(screen.queryByText(/Automatic upload will stop/)).not.toBeInTheDocument();
+  } else if (edit === "move") {
+    fireEvent.click(screen.getByRole("checkbox", { name: "Visible only for this project" }));
+    expect(screen.getByText(/share that file through Git/)).toBeVisible();
+  } else {
+    fireEvent.contextMenu(screen.getByRole("option", { name: edit === "clear" ? /Production/ : /Dev/ }));
+    act(() => menuItem(edit === "clear" ? "Stop Using as Default" : "Use as Default").run!());
+  }
+  const shown = screen.queryByText("default")?.closest('[role="option"]')?.textContent;
+  expect(!shown ? "" : shown.includes("Dev") ? "dev" : "prod").toBe(expected);
+  let saved = deployment.project.defaultServer;
+  await act(async () => {
+    expect(
+      await applySettings({
+        backend: true,
+        set: async (scope, key, json) => {
+          if (scope === "project" && key === "deployment.defaultServer") saved = JSON.parse(json);
+          return settings;
+        },
+        setSecret: async () => {},
+        reload: async () => {},
+      }),
+    ).toBe(true);
+  });
+  expect(saved).toBe(expected);
+  act(() => useProject.setState({ settings: null }));
+});
+
+it.each(["Alpha", "Both"])("keeps following the global default when replacing %s", async (name) => {
+  const deployment = {
+    servers: [server("a", "Alpha"), server("b", "Beta")],
+    groups: [group("g", "Both", ["a", "b"])],
+    defaultServer: name === "Alpha" ? "a" : "g",
+  };
+  const settings = { deployment: { ...deployment, project: { serverCount: 0, groups: [] } } } as Settings;
+  useProject.setState({ settings });
+  openSettings("build.deployment", { globalBase: validateSettings({ deployment }) });
+  stage("editor.general", "project", "editor.tabSize", 6);
+  scope = "global";
+  renderList();
+  remove(new RegExp(name));
+  fireEvent.contextMenu(screen.getByRole("option", { name: /Beta/ }));
+  act(() => menuItem("Use as Default").run!());
+  cleanup();
+  scope = "project";
+  renderList();
+  expect(screen.getByRole("option", { name: /Beta/ })).toHaveTextContent("default");
+  const writes: string[] = [];
+  await act(async () => {
+    expect(
+      await applySettings({
+        backend: true,
+        set: async (scope, key, json) => {
+          writes.push(scope + "." + key + "=" + json);
+          return settings;
+        },
+        setSecret: async () => {},
+        reload: async () => {},
+      }),
+    ).toBe(true);
+  });
+  expect(writes).toContain('global.deployment.defaultServer="b"');
+  expect(writes.filter((w) => w.startsWith("project."))).toEqual(["project.editor.tabSize=6"]);
+});
+
+it("counts only visible global group members in this project", () => {
+  useSettingsDialog.setState(({ globalBase }) => ({
+    globalBase: {
+      ...globalBase,
+      deployment: {
+        ...globalBase.deployment,
+        servers: [server("other", "Alpha"), server("c", "Gamma")],
+        groups: [group("g", "Both", ["other", "c"])],
+      },
+    },
+  }));
+  renderList();
+  const both = screen.getByRole("option", { name: /Both/ });
+  expect(both).toHaveTextContent("Both1");
+  fireEvent.mouseDown(both);
+  expect(screen.getByRole("checkbox", { name: "Alpha" })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: "Gamma" })).toBeEnabled();
 });

@@ -100,7 +100,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
 ### Where settings and passwords are stored
 
 - Project data sources: `.openidea/data-sources.toml` in the project.
-- Data source folders: `.openidea/data-source-folders.toml` in the project.
+- Data source folders: `.openidea/data-source-folders.toml` in the project; folders that hold a global data source are also saved in `data-source-folders.toml` in the IDE's data directory and shared by every project. Each file lists only its own data sources.
 - Global data sources: `data-sources.toml` in the IDE's data directory (see [Data directories](/en/reference/data-directories)).
 - You can edit these files by hand or have a coding agent edit them while the project is open: the Database tool window picks up the change, and connections of data sources whose settings changed or that were removed are closed.
 - Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service). Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
@@ -109,13 +109,34 @@ A project that has a JetBrains `.idea/dataSources.xml` offers its data sources w
 
 ## Browse the database
 
-The tree shows data source › database (PostgreSQL) › schema › `tables`, `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. Turn on **Separate Procedures and Functions** in the tool window's options menu to split `routines`; **Show Table Comments** shows a table's comment in grey after its name.
+The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them.
+
+**View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
+
+- **Filter**: choose the kinds of objects to list, for example only tables and views. A partition is listed under its table, so it is hidden with it. **Server Objects** and **Database Objects** are the objects that belong to no schema; with both unchecked, they are not read either. While some kinds are hidden, the eye button is highlighted and **Filter** has a check mark; **Show All** brings them back.
+- **Databases and Schemas**: lists the databases of a data source in a `databases` folder, and the schemas of a database in a `schemas` folder.
+- **Server and Database Objects**: the objects that belong to no schema, such as roles, tablespaces, extensions and logins, are in **Server Objects** after the databases and in **Database Objects** after the schemas (PostgreSQL, MySQL, SQL Server and Oracle). Turn it off to list their folders directly. The objects are read when you open one of the two nodes, or with the option off one of the folders. Folders that turn out to be empty, or that your login may not read, are then left out.
+- **Schema Objects**: turn it off to list tables, views, routines and the rest directly under the schema.
+- **Object Elements**: turn it off to list a table's columns directly under the table, followed by its partitions. Keys, foreign keys, indexes, checks and triggers are not shown then.
+- **Schema Objects by Prefix**: groups the objects of a folder whose names start with the same text up to the first `_`, `-` or `$`. `account_roles` and `account_users` are listed as `roles` and `users` under `account_`. The tooltip, search, SQL and tabs keep the full name.
+- **Separate Procedures and Functions**: splits `routines`.
+- **Use Natural Order When Sorting**: sorts the objects of a schema by name, ignoring case and with `t2` before `t10`. Turn it off to keep the order the database returns. Columns always keep the table's order.
+- **Sort Folders and Data Sources**: sorts data source folders and data sources by name. Turn it off to keep the order in which they are stored.
+- **All Namespaces**: also lists the databases and schemas that the **Schemas** tab leaves out, in grey.
+- **Empty Groups**: also shows the folders and groups that have no members, where the database type can have them.
+- **Single-Object Levels**: turn it off to hide a database or schema that is the only one at its level. What it contains is listed one level higher.
+- **Virtual Objects**: lists the virtual foreign keys saved with the data source under their table, in `virtual foreign keys`.
+- **Query Files**: lists the consoles of a data source, and the SQL files of the project that run on it, in a `query files` folder. Double-click a file to open it.
+- **Table Comments** and **Table Sizes**: show the comments of tables and columns, and the size of tables in PostgreSQL and MySQL, in grey after the name.
+- **Comments Instead of Details**: shows the comment of an object instead of its type, arguments or size. The tooltip still has those.
+- **Schema Refresh Time**: shows after a schema when its objects were last read.
+- **Bold Folders and Data Sources**: shows the names of data source folders and data sources in bold.
 
 Select several data sources with `Shift` or `⌘`/`Ctrl` to refresh, deactivate or remove them together; the context menu shows the number of affected sources.
 
-**New › Folder…** creates a data source folder. Drag selected sources onto it, or use **Move to Folder**. Deleting a folder only moves its sources back to the root.
+**New › Folder…** creates a data source folder. Drag selected sources onto it, or use **Move to Folder**. A folder that contains a global data source is shared by every project. Deleting a folder only moves its sources back to the root.
 
-Double-click a table to edit its data, a data source to open its console, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
+Double-click a table to edit its data, a data source that could not connect to try again, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
 
 Drag one or more column rows into a text editor: their names are inserted at the drop position, separated by the file's line break. When the editor has several carets, each name takes a caret and the excess goes to the drop position.
 
@@ -143,7 +164,7 @@ These keys work while the Database tree has focus. The context menu also has **T
 
 **Diagrams › Show Diagram** opens an ER diagram of the selected tables, or of every table of a selected schema (up to 50), in an editor tab; **Show Diagram Popup** shows it over the window. Columns carry key icons and `UK` (unique key) / `IX` (index) markers, and the foreign keys between the shown tables are drawn as links (dashed when the column is nullable). Drag tables to arrange them (`⌘`/`Ctrl`/`Shift`-click selects several), drag the background or scroll to pan, and zoom with `⌘`/`Ctrl`+wheel or the toolbar. A table's chevron collapses it to its header; its context menu hides it or jumps to it in the Database tree (also double-click, `Enter` or `F4`). The arrangement, hidden and collapsed tables are remembered for that set of tables; **Apply Layout** lays them out again, and **Export to Image…** saves a PNG or SVG.
 
-**Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. ClickHouse tables can't be modified this way.
+**Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. A PostgreSQL foreign table has no keys or indexes to add. ClickHouse tables can't be modified this way.
 
 ## Query console
 
@@ -153,7 +174,7 @@ The console toolbar has:
 
 - **Execute** (`⌘Enter` / `Ctrl+Enter`): runs the selected statements, or the statement at the caret.
 - **Explain Plan**: shows the plan in a **Query Plan** tab. For a named DuckDB source, the tab shows DuckDB's operators, their inputs, and estimated row counts on the current connection.
-- **Cancel Running Statement**. Cancelling inside a manual transaction rolls it back.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`). Cancelling inside a manual transaction rolls it back.
 - **Browse Query History**: the last 500 statements per data source, with search and **Paste**.
 - A row limit (100 to 50,000; default 500).
 - **Tx: Auto** / **Tx: Manual**. In manual mode **Commit** and **Roll Back** appear.
@@ -219,6 +240,8 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`Ctrl+Y` on Windows and Linux), **Set NULL** (`⌘⌫` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
 - **Add Row** and **Delete Rows** are also buttons on the toolbar. **Delete Rows** marks the selected rows; **Submit** deletes them.
 - **Reload Page** (`⌘R` / `Ctrl+F5`), **Previous Page** and **Next Page** (`⌘⌥↑` / `⌘⌥↓`, `Ctrl+Alt+Up` / `Ctrl+Alt+Down`). These, the copy commands and **Export Data** are actions: find them with **Find Action** and assign shortcuts in **Settings › Keymap**.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`) on the toolbar stops loading rows, in the database too, and shows the rows the table had before.
+- **Auto-Refresh**, the clock button next to **Reload Page**, reloads the page every 5 seconds to 5 minutes, or at a **Custom…** interval, until you pick **Disabled**. Each table tab has its own interval and opens with none. It waits while the tab is not on screen, while a menu or dialog is open, and while you type a value. With changes to submit it asks whether to refresh, which drops them, or to pause. **Paused** in its menu pauses and resumes it, and picking an interval resumes it. A failed or cancelled load pauses it, and so does closing the connection, with **Deactivate** or by **Auto-disconnect after**. A dot on the clock is green while it runs and orange while it is paused.
 - **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
 
 Console results are editable the same way when the query is a plain select from one table that includes the primary key. Tables without a primary key, joins, aggregates, `UNION` queries, read-only data sources and ClickHouse results are read-only.
@@ -245,7 +268,7 @@ Each input allows up to 100,000 rows, 128 columns, 16 MiB of data and 1 MiB per 
 
 ## Export and import
 
-The export button offers **Export Data…** and quick copies: **Copy as CSV**, **Copy as TSV**, **Copy as JSON**, **Copy as SQL Inserts**, **Copy as Markdown** and **Copy as One-Row**. The **Export Data** dialog adds **Transpose**, column and row headers, a preview, **Copy to Clipboard** and **Export to File**. Export covers the rows that are loaded (the current page).
+The export button offers **Export Data…** and quick copies: **Copy as CSV**, **Copy as TSV**, **Copy as JSON**, **Copy as SQL Inserts**, **Copy as Markdown** and **Copy as One-Row**. The **Export Data** dialog adds **Transpose**, column and row headers, a preview, **Copy to Clipboard** and **Export to File**. It also exports to **Excel** (`.xlsx`): numbers and dates become Excel numbers and dates when Excel keeps every digit, and all other values stay text. Export covers the rows that are loaded (the current page).
 
 **Import Data from File…** loads CSV, TSV or TXT into a table: the separator is detected, the first row can be a header matched to columns by name, and empty values can become `NULL`. The import runs in one transaction. It is not available for ClickHouse.
 

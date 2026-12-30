@@ -208,6 +208,8 @@ export async function stubDesktop(page: Page) {
           if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
             return { entries: await ipc.handlers.agent_entries(args), images: [] };
           }
+          // On macOS the IDE has a panel of its own for one file or folder.
+          if (!handler && cmd === "pick_link") return (await ipc.handlers["plugin:dialog|open"]?.(args)) ?? null;
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;
           if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };

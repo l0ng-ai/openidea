@@ -125,3 +125,32 @@ it("compensates viewport and keyboard heights when Android CSS zoom is active", 
     vi.unstubAllGlobals();
   }
 });
+
+it("follows the Android app's keyboard rather than the height of a bubble or split screen", () => {
+  const viewport = Object.assign(new EventTarget(), { height: 648 });
+  vi.stubGlobal("visualViewport", viewport);
+  vi.stubGlobal("screen", { width: 412, height: 915 });
+  vi.stubGlobal("innerWidth", 379);
+  vi.stubGlobal("innerHeight", 648);
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Linux; Android 17; wv) Mobile");
+  const root = document.documentElement;
+  const report = (visible: boolean) =>
+    window.dispatchEvent(new CustomEvent("openidea:android-keyboard", { detail: visible }));
+  const uninstall = installPhoneViewport();
+  try {
+    expect(root.hasAttribute("data-keyboard")).toBe(false);
+    viewport.height = 380;
+    vi.stubGlobal("innerHeight", 380);
+    report(true);
+    expect(root.hasAttribute("data-keyboard")).toBe(true);
+    expect(root.style.height).toBe("380px");
+    report(false);
+    expect(root.hasAttribute("data-keyboard")).toBe(false);
+    expect(root.style.height).toBe("100vh");
+  } finally {
+    uninstall();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

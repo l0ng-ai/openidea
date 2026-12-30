@@ -11,7 +11,7 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
 }));
-vi.mock("../emmet/AbbreviationDialog", () => ({ promptAbbreviation: vi.fn() }));
+vi.mock("../emmet/abbreviationPrompt", () => ({ promptAbbreviation: vi.fn() }));
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
@@ -37,11 +37,11 @@ import {
   saveAsLiveTemplate,
   surroundWith,
   templateCompletionSource,
-  templateDoc,
   templateEditorExtension,
   templatesAt,
 } from "../editor";
-import { promptAbbreviation } from "../emmet/AbbreviationDialog";
+import { templateDoc } from "../target";
+import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
 import { updateEmmetSettings } from "../emmet/store";
 import { userNameFromPath } from "../userName";
@@ -77,6 +77,8 @@ const MODES: Record<string, string> = {
   cpp: "C++",
   php: "PHP",
   ruby: "Ruby",
+  json: "JSON",
+  jsonc: "JSON",
   html: "HTML",
   xml: "XML",
   typescriptreact: "TSX",
@@ -1320,6 +1322,144 @@ describe("surround with", () => {
   });
 });
 
+describe("surround with in JSON", () => {
+  /** An editor with the text between `«` and `»` selected, or the caret at `|`, and the popup open. */
+  async function open(marked: string, language = "json") {
+    // At a caret, the structure service takes the whole document for the statement.
+    const at = marked.search(/[«|]/);
+    const text = marked.replace(/[«»|]/g, "");
+    const v = await editor(language, text, at);
+    if (marked.includes("»")) v.dispatch({ selection: EditorSelection.range(at, marked.indexOf("»") - 1) });
+    surroundWith(v, marked.includes("»") ? null : { from: 0, to: text.length });
+    return v;
+  }
+  const offered = () => useChooser.getState().request!.items.map((i) => i.label);
+  async function wrap(marked: string, label: string, language?: string) {
+    const v = await open(marked, language);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    return v;
+  }
+
+  it.each([
+    ["a value", "[«42»]", '[{\n  "property": 42\n}]'],
+    ["a property", '{\n  «"foo": null»\n}', '{\n  "property": {\n    "foo": null\n  }\n}'],
+    [
+      "properties, the last selected in part",
+      '{\n  «"foo": null,\n  "bar": fal»se\n}',
+      '{\n  "property": {\n    "foo": null,\n    "bar": false\n  }\n}',
+    ],
+    [
+      "a property with its comma",
+      '{\n«  "a": { "b": 1 },\n»  "c": 2\n}',
+      '{\n  "property": {\n    "a": { "b": 1 }\n  },\n  "c": 2\n}',
+    ],
+    [
+      "an object that spans lines",
+      '{\n  "main": «{\n    "id": 1,\n    "x": [\n      2\n    ]\n  }»\n}',
+      '{\n  "main": {\n    "property": {\n      "id": 1,\n      "x": [\n        2\n      ]\n    }\n  }\n}',
+    ],
+    [
+      "the property on the caret line",
+      '{\n  "a": 1|,\n  "b": 2\n}',
+      '{\n  "property": {\n    "a": 1\n  },\n  "b": 2\n}',
+    ],
+    [
+      "the property that starts on the caret line",
+      '{\n  "a": {|\n    "b": 2\n  },\n  "c": 3\n}',
+      '{\n  "property": {\n    "a": {\n      "b": 2\n    }\n  },\n  "c": 3\n}',
+    ],
+    ["the document", "|[null]", '{\n  "property": [null]\n}'],
+  ])("wraps %s in an object literal", async (_, marked, expected) => {
+    const v = await wrap(marked, "Object Literal");
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
+  it("selects the new name, then goes past the object", async () => {
+    const v = await wrap('{\n  «"a": "$x"»\n}', "Object Literal");
+    v.dispatch(v.state.replaceSelection("env"));
+    expect(tab(v)).toBe(true);
+    v.dispatch(v.state.replaceSelection(","));
+    expect(v.state.doc.toString()).toBe('{\n  "env": {\n    "a": "$x"\n  },\n}');
+  });
+
+  it.each([
+    ["a value", '{\n  "x": «5»\n}', '{\n  "x": [\n    5\n  ]\n}'],
+    ["elements", '{\n  "q": [2, «3, "a"», "b"]\n}', '{\n  "q": [2, [\n    3, "a"\n  ], "b"]\n}'],
+    ["elements on lines", "[\n«  1,\n  2,\n»  3\n]", "[\n  [\n    1,\n    2\n  ],\n  3\n]"],
+  ])("wraps %s in an array literal", async (_, marked, expected) => {
+    const v = await wrap(marked, "Array Literal");
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
+  it.each([
+    ["a string", '{ "x": «"a"» }', '{ "x": "\\"a\\"" }'],
+    ["elements", '[2, «3, "a"», "b"]', '[2, "3, \\"a\\"", "b"]'],
+    ["an object that spans lines", '[\n  «{\n    "p": "c:\\\\$d"\n  }»\n]', null],
+  ])("makes a string of %s", async (_, marked, expected) => {
+    const v = await wrap(marked, "Quotes");
+    const text = v.state.doc.toString();
+    if (expected) expect(text).toBe(expected);
+    else expect(JSON.parse(text)).toEqual(['{\n    "p": "c:\\\\$d"\n  }']);
+  });
+
+  it.each([
+    ["a value", "[«1»]", ["Object Literal", "Array Literal", "Quotes"]],
+    ["elements", "[«1, 2»]", ["Array Literal", "Quotes"]],
+    ["properties", '{«"a": 1, "b": 2»}', ["Object Literal"]],
+    ["a property name", '{ «"a"»: 1 }', []],
+    ["a name and its colon", '{ «"a":» 1 }', []],
+    ["part of an object", '{ «"a": { "b": 1», "c": 2 } }', []],
+    ["a closing bracket", '{\n  "a": {\n  }|\n}', []],
+    ["an empty line", "[\n|\n]", []],
+    ["a comma", "[1«,» 2]", []],
+    ["documents of a JSON stream", "«{}\n{}»", []],
+  ])("offers what applies to %s", async (_, marked, labels) => {
+    await open(marked);
+    expect(offered()).toEqual(labels);
+  });
+
+  it("reads comments and trailing commas in JSON with comments", async () => {
+    const v = await wrap(
+      '{\n  // "x": [\n«  "a": 1, /* } */\n  // two\n  "b": 2, // last»\n}',
+      "Object Literal",
+      "jsonc",
+    );
+    expect(v.state.doc.toString()).toBe(
+      '{\n  // "x": [\n  "property": {\n    "a": 1, /* } */\n    // two\n    "b": 2\n  }, // last\n}',
+    );
+    await open('{\n  // "a": 1|\n}', "jsonc");
+    expect(offered()).toEqual([]);
+  });
+
+  it("keeps the selection of a live template as it is", async () => {
+    saveTemplate({
+      id: "user.json",
+      group: "User",
+      abbrev: "wrapj",
+      description: "",
+      body: "<$SELECTION$>",
+      contexts: ["json"],
+    });
+    const v = await wrap("[«1, »2]", "wrapj");
+    expect(v.state.doc.toString()).toBe("[<1,> 2]");
+  });
+
+  it("does nothing once the document changed under the popup", async () => {
+    const v = await open('{\n  "a": {|\n    "b": 2\n  }\n}');
+    const req = useChooser.getState().request!;
+    v.dispatch({ changes: { from: v.state.doc.length - 4, insert: " " } });
+    const changed = v.state.doc.toString();
+    req.onPick(req.items[0]!, "");
+    await tick();
+    expect(v.state.doc.toString()).toBe(changed);
+  });
+});
+
 describe("surround with emmet", () => {
   /** The document after wrapping `selected` with `abbreviation`, `|` at the caret. */
   async function wrap(
@@ -1795,11 +1935,81 @@ describe("completion source", () => {
     },
   );
 
+  it.each([
+    ["for", "for", ["forEach", "format"]],
+    // A member can be named like any other key.
+    ["log", "log", ["log", "logAll"]],
+  ])("lists the postfix template %s where it belongs", async (key, typed, members) => {
+    const items = members.map((label) => ({
+      label,
+      insertText: label,
+      kind: "method",
+      additionalEdits: [],
+      commitCharacters: [],
+      server: 1,
+    }));
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { isIncomplete: false, items } : null));
+    try {
+      const v = await editor("typescript", "items.", undefined, [
+        lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: "TypeScript", readOnly: false }),
+        completionExtension(),
+      ]);
+      const order = () => currentCompletions(v.state).map((c) => `${c.type === "snippet" ? "postfix " : ""}${c.label}`);
+      const typeIn = (insert: string) => v.dispatch({ ...v.state.replaceSelection(insert), userEvent: "input.type" });
+      const own = items.map((item) => item.label);
+      typeIn(typed.slice(0, 2));
+      await vi.waitFor(() => expect(order().slice(0, own.length + 1)).toEqual([...own, `postfix ${key}`]));
+      typeIn(typed.slice(2));
+      const expected = key === "for" ? [`postfix ${key}`, ...own] : [...own, `postfix ${key}`];
+      await vi.waitFor(() => expect(order().slice(0, expected.length)).toEqual(expected));
+      typeIn("E");
+      await vi.waitFor(() => expect(order().filter((label) => label === `postfix ${key}`)).toEqual([]));
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("offers postfix templates after a dot", async () => {
     const v = await editor("typescript", "items.");
     const r = await templateCompletionSource(new CompletionContext(v.state, v.state.doc.length, false));
     expect(r?.from).toBe(6);
     expect(r?.options.map((o) => o.label)).toContain("for");
+  });
+
+  it("offers and expands .if on a comparison ending with a numeric literal in Python and Java (#14275)", async () => {
+    const pyPrefix = "def is_prime(origin_number):\n    origin_number < 2";
+    const pyView = await editor("python", `${pyPrefix}\n    return True`, pyPrefix.length, [completionExtension()]);
+    const typeIn = (targetView: EditorView, insert: string) =>
+      targetView.dispatch({ ...targetView.state.replaceSelection(insert), userEvent: "input.type" });
+
+    // Bare `.` after a number stays quiet so typing a decimal like `2.5` is not interrupted.
+    typeIn(pyView, ".");
+    await tick();
+    expect(currentCompletions(pyView.state)).toEqual([]);
+
+    // Typing the postfix key opens the lookup and Tab expands the whole comparison.
+    typeIn(pyView, "i");
+    await vi.waitFor(() => expect(currentCompletions(pyView.state).map((c) => c.label)).toContain("if"));
+    typeIn(pyView, "f");
+    expect(expandPostfixAtCaret(pyView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(pyView.state.doc.toString()).toBe(
+        "def is_prime(origin_number):\n    if origin_number < 2:\n      \n    return True",
+      ),
+    );
+
+    const javaPrefix = "class A { void f(int x) {\n  x < 2";
+    const javaView = await editor("java", `${javaPrefix}\n} }`, javaPrefix.length, [completionExtension()]);
+    typeIn(javaView, ".");
+    await tick();
+    expect(currentCompletions(javaView.state)).toEqual([]);
+    typeIn(javaView, "i");
+    await vi.waitFor(() => expect(currentCompletions(javaView.state).map((c) => c.label)).toContain("if"));
+    typeIn(javaView, "f");
+    expect(expandPostfixAtCaret(javaView)).toBe(true);
+    await vi.waitFor(() =>
+      expect(javaView.state.doc.toString()).toBe("class A { void f(int x) {\n  if (x < 2) {\n    \n  }\n} }"),
+    );
   });
 
   it("offers live templates for a word", async () => {

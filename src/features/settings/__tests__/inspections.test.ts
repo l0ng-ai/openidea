@@ -4,6 +4,7 @@ import {
   canResetToEmpty,
   checkState,
   copyProfile,
+  defaultSeverityOf,
   deleteProfile,
   emptyProfileOverrides,
   exportInspectionProfile,
@@ -94,8 +95,24 @@ describe("PHPStan inspections", () => {
       "builtin:php-traditional-array-literal",
       "builtin:php-unnecessary-double-quotes",
       "builtin:php-isset-nested-access",
+      "builtin:php-void-return-value",
       "builtin:php-array-push-single-element",
+      "builtin:php-str-functions",
+      "builtin:php-dirname-file",
+      "builtin:php-isset-coalesce",
+      "builtin:php-is-null",
+      "builtin:php-get-class",
+      "builtin:php-type-cast",
+      "builtin:php-combined-assignment",
+      "builtin:php-alias-function",
+      "builtin:php-short-ternary",
+      "builtin:php-redundant-cast",
+      "builtin:php-static-closure",
+      "builtin:php-nullsafe",
+      "builtin:php-first-class-callable",
+      "builtin:php-implode-order",
       "builtin:php-unnecessary-else-branch",
+      "builtin:php-switch-match",
     ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
@@ -123,7 +140,7 @@ describe("inspections tree", () => {
     expect(tree.map((g) => g.name)).toEqual([
       "C/C++",
       "C#",
-      "Cargo",
+      "Dependencies",
       "Django",
       "EditorConfig",
       "General",
@@ -142,6 +159,7 @@ describe("inspections tree", () => {
       "Proofreading",
       "Properties files",
       "Python",
+      "RegExp",
       "SQL",
       "Thymeleaf",
       "TypeScript",
@@ -178,6 +196,10 @@ describe("inspections tree", () => {
       "builtin:python-decorator-outside-class",
       "builtin:python-default-argument",
       "builtin:python-division-by-zero",
+      "builtin:python-set-function-to-literal",
+      "builtin:python-broad-exception",
+      "builtin:python-property-definition",
+      "builtin:python-duplicate-dict-keys",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
@@ -204,11 +226,15 @@ describe("inspections tree", () => {
       "builtin:js-arrow-function-braces",
       "builtin:js-string-concatenation-template",
     ]);
+    expect(find(tree, "group:RegExp")!.children.map((n) => n.id)).toEqual([
+      "builtin:regexp-duplicate-alternation-branch",
+    ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
       "builtin:html-required-alt-attribute",
       "builtin:html-extra-closing-tag",
       "builtin:html-required-title-element",
       "builtin:html-empty-self-closing-tag",
+      "builtin:html-duplicate-id",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
@@ -240,16 +266,43 @@ describe("inspections tree", () => {
   it("derives tri-state checkboxes and toggles whole subtrees", () => {
     const python = find(tree, "group:Python")!;
     const ruff = find(tree, "Python/lsp:ruff")!;
-    let o = setEnabled({}, find(tree, "Python/lsp:ruff:F401")!, false);
+    const f401 = find(tree, "Python/lsp:ruff:F401")!;
+    const e501 = find(tree, "Python/lsp:ruff:E501")!;
+    let o = setEnabled({}, f401, false, tree);
     expect(o).toEqual({ "lsp:ruff:F401": { enabled: false } });
     expect(checkState(o, ruff)).toBe("mixed");
     expect(checkState(o, python)).toBe("mixed");
-    o = setEnabled(o, ruff, false);
+    o = setEnabled(o, ruff, false, tree);
     expect(checkState(o, ruff)).toBe("off");
-    o = setEnabled(o, python, true);
+    expect(checkState(o, f401)).toBe("off");
+    expect(checkState(o, e501)).toBe("off");
+    // A child without its own override is still off while its parent producer is disabled.
+    expect(checkState({ "lsp:ruff": { enabled: false } }, f401)).toBe("off");
+    // Re-enabling one child code under a disabled server re-enables the server while keeping siblings off.
+    o = setEnabled({ "lsp:ruff": { enabled: false } }, f401, true, tree);
+    expect(o).toEqual({ "lsp:ruff:E501": { enabled: false } });
+    expect(checkState(o, ruff)).toBe("mixed");
+    expect(checkState(o, f401)).toBe("on");
+    expect(checkState(o, e501)).toBe("off");
+    o = setEnabled(o, python, true, tree);
     // The Python group has an inspection that is off by default, so turning it on records that one.
     expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
     expect(checkState(o, python)).toBe("on");
+  });
+
+  it("drops a built-in inspection's severity override when set back to its default level", () => {
+    let o = setLevel({}, "builtin:spelling", "warning");
+    expect(o).toEqual({ "builtin:spelling": { severity: "warning" } });
+    o = setLevel(o, "builtin:spelling", "typo");
+    expect(o).toEqual({});
+  });
+
+  it("defaults marksman's unresolved-link code to Warning and keeps an Error override", () => {
+    expect(defaultSeverityOf("lsp:marksman:2")).toBe("warning");
+    let o = setLevel({}, "lsp:marksman:2", "error");
+    expect(o).toEqual({ "lsp:marksman:2": { severity: "error" } });
+    o = setLevel(o, "lsp:marksman:2", "warning");
+    expect(o).toEqual({});
   });
 
   it("keeps an inspection that is off by default off until turned on", () => {

@@ -29,7 +29,11 @@ vi.mock("@/workbench/contributions", async (original) => ({
   projectViewSelection: () => project.paths,
 }));
 vi.mock("../comparePaths", () => ({ showDirectoryWorkingDiff: async () => false }));
-vi.mock("../diffDialog", () => ({ openDiffDialog: diffWindow, closeOpenDiffDialog }));
+vi.mock("../diffDialog", () => ({ openDiffDialog: diffWindow }));
+vi.mock("../diffFront", async (original) => ({
+  ...(await original<typeof import("../diffFront")>()),
+  closeOpenDiffDialog,
+}));
 vi.mock("../DiffWindow", () => ({ showDiffWindow: separateWindow }));
 
 const status = (name: string): FileStatus => ({

@@ -266,9 +266,13 @@ function saveConnectionDisconnected(id: string, disconnected: boolean): Promise<
 }
 
 /** Test login; resolves to docker's answer, rejects with its error. */
-export function testRegistryLogin(r: DockerRegistry, password: string | null): Promise<string> {
+export function testRegistryLogin(
+  r: DockerRegistry,
+  password: string | null,
+  request: RequestId = nextRequestId(),
+): Promise<string> {
   const endpoint = connections()[0]?.endpoint ?? { kind: "default" };
-  return call(commands.dockerRegistryLogin(endpoint, r, password));
+  return call(commands.dockerRegistryLogin(request, endpoint, r, password));
 }
 
 // ---------------------------------------------------------------------------

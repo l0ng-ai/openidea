@@ -5,7 +5,7 @@ use super::*;
 use crate::text::Encoding;
 use crate::types::{References, ReferencesIncomplete};
 use crate::{DocSnap, Target};
-use ide_core::{Location, Pos};
+use ide_core::{DocId, Location, Pos};
 use ide_language::{ConfigurationKey, Syntax};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -125,6 +125,27 @@ fn matches(pattern: &Pattern, key: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == "*" || *a == b)
 }
 
+/// The key of the configuration file `snap` whose name covers `pos`.
+async fn configuration_key(snap: &DocSnap, pos: Pos, cancel: &CancellationToken) -> Option<String> {
+    let lang = language(&snap.path)?;
+    if snap.text.as_str().len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let text = snap.text.as_str().to_owned();
+    let cancelled = cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        syntax()
+            .configuration_keys(&lang, &text, &|| cancelled.is_cancelled())
+            .ok()?
+            .into_iter()
+            .find(|key| key.range.start <= pos && pos < key.range.end)
+            .map(|key| key.name)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 impl LspManager {
     pub(crate) async fn configuration_navigation(
         &self,
@@ -162,27 +183,7 @@ impl LspManager {
                 return Ok(None);
             }
         }
-        let key = if config {
-            let text = snap.text.as_str().to_owned();
-            if text.len() as u64 > MAX_BYTES {
-                return Ok(None);
-            }
-            let lang = language(&snap.path).expect("configuration language");
-            let cancelled = cancel.clone();
-            tokio::task::spawn_blocking(move || {
-                syntax()
-                    .configuration_keys(&lang, &text, &|| cancelled.is_cancelled())
-                    .ok()?
-                    .into_iter()
-                    .find(|key| key.range.start <= pos && pos < key.range.end)
-                    .map(|key| key.name)
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
+        let key = if config { configuration_key(snap, pos, cancel).await } else { None };
         // A click inside a Spring `${name}` placeholder sits on a value, not a
         // key: the name names the property whose declaration lives in
         // configuration files or Spring XML, with Java binding members still
@@ -232,10 +233,81 @@ impl LspManager {
         }
     }
 
+    /// The code that reads the key at `pos` by name, for a definition that found nothing in a file
+    /// that is open on java-analyzer (YAML); [`Self::java_analyzer_configuration`] covers the files
+    /// that are not. `pos` is in `version` of `doc`: an edit since then may have moved the key.
+    pub(crate) async fn open_configuration_readers(
+        &self,
+        doc: DocId,
+        version: i32,
+        snap: &DocSnap,
+        found_none: &[&Target],
+        pos: Pos,
+    ) -> Option<Vec<Location>> {
+        if !spring_configuration_file(&snap.path) {
+            return None;
+        }
+        let target =
+            found_none.iter().find(|t| t.server.name == JAVA_ANALYZER && t.caps().has("referencesProvider"))?;
+        let cancel = CancellationToken::new();
+        configuration_key(snap, pos, &cancel).await?;
+        let unchanged = || {
+            self.docs.lock().get(&doc).is_some_and(|d| d.version == version)
+                && self.served_version(target, &snap.path, snap.text.as_str()).flatten().is_some()
+        };
+        if !unchanged() {
+            return None;
+        }
+        let mut params = snap.pos_params(target, pos);
+        params["context"] = json!({ "includeDeclaration": false });
+        let mut read = self
+            .configuration_readers(target, params, &cancel)
+            .await
+            .inspect_err(|e| tracing::debug!("java-analyzer configuration readers unavailable: {e}"))
+            .ok()?;
+        if !unchanged() {
+            return None;
+        }
+        crate::convert::dedup_locations(&mut read);
+        self.note_virtual(&target.server, read.iter().map(|l| l.uri.as_deref()));
+        Some(read)
+    }
+
+    async fn configuration_references(
+        &self,
+        target: &Target,
+        params: Value,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<Location>> {
+        let conv = self.conv(target.enc());
+        self.call::<_, Option<Vec<lsp_types::Location>>>(
+            target,
+            "textDocument/references",
+            params,
+            Some(cancel),
+            JAVA_ANALYZER_TIMEOUT,
+        )
+        .await
+        .map(|r| r.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect())
+    }
+
+    /// Its definition of a key is a `@ConfigurationProperties` member only. The code that reads the
+    /// key by name (`@Value`, `getProperty`) is among its references.
+    async fn configuration_readers(
+        &self,
+        target: &Target,
+        params: Value,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<Location>> {
+        let mut read = self.configuration_references(target, params, cancel).await?;
+        read.retain(|l| language(&l.path).is_none());
+        Ok(read)
+    }
+
     /// java-analyzer answers definition and references on Spring Boot configuration files
-    /// (`application*` / `bootstrap*`) itself, but they are not sent to it: where it is the Java
-    /// server, the file is opened on it for this request. Anything else (not ready yet, still
-    /// loading, nothing found, an error) leaves the file's own servers to answer.
+    /// (`application*` / `bootstrap*`) itself, but `.properties` files are not sent to it: where it
+    /// is the Java server, the file is opened on it for this request. Anything else (not ready yet,
+    /// still loading, nothing found, an error) leaves the file's own servers to answer.
     async fn java_analyzer_configuration(
         &self,
         snap: &DocSnap,
@@ -278,19 +350,8 @@ impl LspManager {
             })
         };
         let conv = self.conv(enc);
-        let references = async |include_declaration: bool| {
-            self.call::<_, Option<Vec<lsp_types::Location>>>(
-                &target,
-                "textDocument/references",
-                params(include_declaration),
-                Some(cancel),
-                JAVA_ANALYZER_TIMEOUT,
-            )
-            .await
-            .map(|r| r.unwrap_or_default().iter().filter_map(|l| conv.location(l)).collect::<Vec<_>>())
-        };
         let found = if usages {
-            references(include_declaration).await
+            self.configuration_references(&target, params(include_declaration), cancel).await
         } else {
             let found = self
                 .call::<_, Option<lsp_types::GotoDefinitionResponse>>(
@@ -303,12 +364,9 @@ impl LspManager {
                 .await
                 .map(|r| r.map(|r| crate::convert::goto_response(&conv, r)).unwrap_or_default());
             match found {
-                // Its definition of a key is a `@ConfigurationProperties` member only. The code that
-                // reads the key by name (`@Value`, `getProperty`) is among its references.
-                Ok(none) if none.is_empty() && finds_usages => references(false).await.map(|mut read| {
-                    read.retain(|l| language(&l.path).is_none());
-                    read
-                }),
+                Ok(none) if none.is_empty() && finds_usages => {
+                    self.configuration_readers(&target, params(false), cancel).await
+                }
                 found => found,
             }
         };

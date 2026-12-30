@@ -32,11 +32,11 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  copyFormatOf,
+  type ExtractorFormat,
   exportMenu,
   type DataPanel,
 } from "./DataView";
-import { queryTable, type ExportData, type ExportFormat } from "./export";
+import { queryTable, type ExportData } from "./export";
 import { quoteIdent } from "./sql/complete";
 import {
   buildRowEdits,
@@ -313,7 +313,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const [view, setView] = useState<"table" | "chart">("table");
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExportFormat>("csv");
+  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
   const r = tab.outcome.result;
   const columns = useMemo(() => (r ? r.columns.map((c) => ({ name: c.name, type: c.typeName })) : []), [r]);
   const source = useDatabase((s) => s.sources.find((source) => source.id === splitTarget(tab.sourceId).id));
@@ -339,6 +339,14 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     // Only when never loaded: a failed fetch must not retry on every state change.
     if (target && !details) void loadDetails(tab.sourceId, target.schema ?? "", target.table);
   }, [target, details, tab.sourceId]);
+  // Map display positions to original indices to distinguish duplicate aliases and preserve key lookups on submit.
+  const layoutKey = useMemo(() => JSON.stringify([tab.id, columns]), [tab.id, columns]);
+  const [layout, setLayout] = useState<{ key: string; order: number[] } | null>(null);
+  const order = layout?.key === layoutKey ? layout.order : null;
+  const reorderColumns = (indices: readonly number[]) => {
+    const next = indices.map((i) => order?.[i] ?? i);
+    setLayout({ key: layoutKey, order: next });
+  };
   const resultNames = useMemo(() => r?.columns.map((c) => c.name) ?? [], [r]);
   const eq = useMemo(
     () =>
@@ -379,6 +387,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       }),
     [columns, pk, detailsValue, eq],
   );
+  const displayColumns = useMemo(() => order?.map((i) => gridColumns[i]!) ?? gridColumns, [order, gridColumns]);
   const readOnlySource = source?.readOnly ?? false;
   const editable =
     editability.kind === "editable" &&
@@ -413,6 +422,11 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     (row: number, col: number) => (r && row < loaded ? cutLength(r, row, col) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `wholeCells` changes when a cut cell is read
     [r, loaded, wholeCells],
+  );
+  const displayValue = useCallback((row: number, col: number) => value(row, order?.[col] ?? col), [value, order]);
+  const displayTruncated = useCallback(
+    (row: number, col: number) => truncated(row, order?.[col] ?? col),
+    [truncated, order],
   );
   /** Reads cut cells whole (failing with a notification: `null`). */
   const loadFull = async (cells: ReadonlyArray<{ row: number; col: number }>): Promise<Cell[] | null> => {
@@ -472,7 +486,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const duplicateSelected = (rows: number[]) => {
     const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
     if (!rows.length) return;
-    setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
+    setRevealCell({
+      row: loaded + edits.inserts.length,
+      col: order && copy.length ? order.indexOf(copy[0]!.index) : (copy[0]?.index ?? 0),
+    });
     setEdits((e) => duplicateRows(e, rows, copy, value));
   };
   // The new row goes to the end of the page: it is selected and scrolled to.
@@ -541,8 +558,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       }
     }
     return {
-      columns: gridColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
-      rows: rowsOf(r),
+      columns: displayColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
+      rows: order ? rowsOf(r).map((row) => order.map((i) => row[i]!)) : rowsOf(r),
       driver,
       ...queryExport,
     };
@@ -725,7 +742,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       </Toolbar>
       {view === "chart" ? (
         <div className={styles.fill}>
-          <ChartView columns={columns} rows={r.rows} />
+          <ChartView columns={columns} rows={r.rows} driver={driver} />
         </div>
       ) : (
         <>
@@ -736,19 +753,21 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           )}
           <div className={styles.fill}>
             <DataView
-              columns={gridColumns}
+              columns={displayColumns}
+              onReorderColumns={reorderColumns}
               rowCount={rowCount}
               fixedRows={loaded}
               driver={driver}
               pasteInsertTarget={editable ? queryExport.target : undefined}
               pasteInsertColumns={editable ? pasteInsertColumns : undefined}
-              value={value}
-              truncated={truncated}
-              loadFull={loadFull}
+              value={displayValue}
+              truncated={displayTruncated}
+              loadFull={
+                order ? (cells) => loadFull(cells.map(({ row, col }) => ({ row, col: order[col]! }))) : loadFull
+              }
               panel={panel}
               onPanelChange={setPanel}
               onSelectedRowsChange={onSelectedRowsChange}
-              copyFormat={copyFormatOf(extractor)}
               extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
@@ -756,10 +775,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               pager={<Pager tab={tab} disabled={busy} />}
               aria-label={tab.title}
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
-              isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[col]!)}
+              isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[order?.[col] ?? col]!)}
               editable={editable && !busy}
-              onEdit={onEdit}
-              onResetCell={onResetCell}
+              onEdit={(row, col, v) => onEdit(row, order?.[col] ?? col, v)}
+              onResetCell={(row, col) => onResetCell(row, order?.[col] ?? col)}
               revealColumn={revealColumn}
               revealCell={revealCell}
               rowMenu={(rows) =>
@@ -790,7 +809,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
         <ColumnsPopup
           anchor={columnsAt}
           table={tableLabel || tab.title}
-          columns={columns}
+          columns={displayColumns}
           onPick={(col) => {
             setColumnsAt(null);
             setRevealColumn({ col });
@@ -948,12 +967,14 @@ function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExe
         ? tx`Executing ${count} statements in ${name}…`
         : tx`Executing statement ${index} of ${count} in ${name}…`;
   return (
-    <div className={styles.executing} role="status">
-      <Spinner size={12} label={tx("Executing")} />
-      <span className={styles.executingText} title={path}>
+    <div className={styles.executing}>
+      <Spinner size={12} decorative />
+      <span className={styles.executingText} title={path} role="status">
         {label}
       </span>
-      <span className={styles.executingTime}>{formatElapsed(Math.max(0, now - startedAt))}</span>
+      <span className={styles.executingTime} aria-hidden="true">
+        {formatElapsed(Math.max(0, now - startedAt))}
+      </span>
       {canStop && <IconButton icon="stop" title="Stop" tone="danger" onClick={() => cancelConsole(path)} />}
     </div>
   );

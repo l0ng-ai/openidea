@@ -26,6 +26,18 @@ export function shortTime(time: string): string {
   return time.length > 6 ? time.slice(6) : time;
 }
 
+/** Formats one logcat row as plain text for Copy / Copy All. */
+export function formatLogcatLine(line: LogcatLine): string {
+  const parts: string[] = [];
+  const time = shortTime(line.time);
+  if (time) parts.push(time);
+  if (line.pid) parts.push(String(line.pid));
+  if (line.tag) parts.push(line.tag);
+  if (line.processName) parts.push(line.processName);
+  parts.push(line.message);
+  return parts.join(" ");
+}
+
 /**
  * Lines at or above `min`, then only those the query accepts (see `query.ts`); `mine` is `package:mine`,
  * and `age:` counts back from `at`.

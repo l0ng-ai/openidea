@@ -8,6 +8,7 @@ import { IpcError } from "@/platform/ipc";
 import { setContext, useContextKeys } from "@/platform/context";
 import { _setFocusedCellEditor, mirroredChange } from "@/editor/api";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
+import { EditorTabIdProvider, useEditorOutlines } from "@/workbench/contributions";
 import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
@@ -30,6 +31,7 @@ vi.mock("@tanstack/react-virtual", () => ({
 }));
 
 const PATH = "/p/a.ipynb";
+const TAB = "notebook-tab";
 
 function cell(id: string, cellType: string, source: string, attachments: unknown = {}): NotebookCell {
   return { id, cellType, source, metadata: {}, attachments, executionCount: null, outputs: [] };
@@ -94,11 +96,20 @@ async function open(cells: NotebookCell[]) {
   session = new NotebookSession(PATH, backend, true);
   held.session = session;
   await session.load();
-  render(<NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />);
+  render(
+    <EditorTabIdProvider value={TAB}>
+      <NotebookEditor input={{ kind: "notebook", key: PATH, path: PATH }} />
+    </EditorTabIdProvider>,
+  );
   await settle();
 }
 
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+const outlineLabels = () =>
+  useEditorOutlines
+    .getState()
+    .byTab.get(TAB)
+    ?.nodes.map((node) => [node.id, node.label]);
 const region = (n: number) => screen.getByRole("region", { name: new RegExp(`^Cell ${n}:`) });
 const select = (n: number) => act(() => region(n).focus());
 const editorIn = (n: number) => EditorView.findFromDOM(region(n).querySelector<HTMLElement>(".cm-editor")!)!;
@@ -143,6 +154,21 @@ describe("Split Cell", () => {
     expect(view.hasFocus).toBe(true);
     expect(view.state.selection.main.head).toBe(0);
     expect(editorIn(1).state.doc.toString()).toBe("x = 1");
+  });
+
+  it("updates the outline label of the reused cell after a split", async () => {
+    await open([cell("a", "code", "one\ntwo"), cell("b", "code", "z")]);
+    expect(outlineLabels()).toEqual([
+      ["a", "one"],
+      ["b", "z"],
+    ]);
+    caret(1, 3);
+    await run("notebook.splitCell");
+    expect(outlineLabels()).toEqual([
+      ["new", "one"],
+      ["a", "two"],
+      ["b", "z"],
+    ]);
   });
 
   it.each([
@@ -285,6 +311,17 @@ describe("Merge Cell", () => {
     expect(view.state.doc.toString()).toBe(source);
     expect(view.state.selection.main.head).toBe(head);
     expect(view.hasFocus).toBe(true);
+  });
+
+  it("updates the outline label of the surviving cell after a merge", async () => {
+    await open([cell("a", "code", "aa"), cell("b", "code", "bb")]);
+    expect(outlineLabels()).toEqual([
+      ["a", "aa"],
+      ["b", "bb"],
+    ]);
+    caret(2, 1);
+    await run("notebook.mergeCellAbove");
+    expect(outlineLabels()).toEqual([["b", "aa"]]);
   });
 
   it("waits for a split under way to know its neighbour", async () => {

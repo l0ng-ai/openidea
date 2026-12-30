@@ -1,6 +1,5 @@
 /** "New ▸ <template>" dialog: template chooser, then name + kind (IDEA's New Class dialog). */
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { create } from "zustand";
 import clsx from "clsx";
 import { relativePath, useProject } from "@/platform/project";
 import { isImeKey } from "@/platform/ime";
@@ -12,23 +11,7 @@ import { availableFileTemplates, useFileTemplates } from "./store";
 import { templateIcon } from "./icon";
 import styles from "./NewFileDialog.module.css";
 import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
-
-interface Request {
-  directory: string;
-  templateId?: string;
-  /** Prefilled name (e.g. Go to Test › Create New Test…). */
-  name?: string;
-  /** Preselected kind id. */
-  kindId?: string;
-  /** An ad-hoc template contributed by another feature (New › HTTP Request). */
-  template?: FileTemplate;
-}
-
-const useNewFile = create<{ request: Request | null; seq: number }>(() => ({ request: null, seq: 0 }));
-
-export function openNewFileDialog(r: Request) {
-  useNewFile.setState((s) => ({ request: r, seq: s.seq + 1 }));
-}
+import { useNewFile } from "./newFileState";
 
 const close = () => useNewFile.setState({ request: null });
 

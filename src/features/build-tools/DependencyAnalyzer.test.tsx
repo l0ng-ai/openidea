@@ -11,6 +11,7 @@ import { ANALYZER_KIND, useAnalyzer, useBuild } from "./store";
 
 const ipc = vi.hoisted(() => ({
   exclude: vi.fn(),
+  upgrade: vi.fn(),
   declaration: vi.fn(),
   gradle: vi.fn(),
   cancel: vi.fn(async () => {}),
@@ -24,6 +25,7 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...real.commands,
       mavenExcludeDependency: ipc.exclude,
+      mavenUpdateDependencyVersion: ipc.upgrade,
       mavenDependencyDeclaration: ipc.declaration,
       gradleDependencies: ipc.gradle,
       cancelRequest: ipc.cancel,
@@ -131,6 +133,21 @@ describe("dependency analyzer", () => {
       { groupId: "com.google.inject", artifactId: "guice" },
       { groupId: "com.google.guava", artifactId: "guava" },
     );
+  });
+
+  it("upgrades a dependency to the latest version from the context menu", async () => {
+    ipc.upgrade.mockResolvedValue("33.0.0-jre");
+    ipc.sync.mockResolvedValue({ status: "ok", data: {} });
+    render(
+      <>
+        <DependencyAnalyzer input={{ kind: ANALYZER_KIND, key: ANALYZER_KIND }} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.contextMenu(screen.getByText("com.google.guava:guava").closest("[role=treeitem]")!);
+    const item = await screen.findByRole("menuitem", { name: "Update to Latest Version" });
+    await act(async () => fireEvent.click(item));
+    expect(ipc.upgrade).toHaveBeenCalledWith("pom.xml", "com.google.guava", "guava", "32.1.3-jre", expect.any(Number));
   });
 
   it("hides and shows the groupId in the list and the tree with View Options › Show GroupId", async () => {

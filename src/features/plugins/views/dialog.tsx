@@ -4,11 +4,15 @@
  * `views.reveal(id)` in the invoking window; the user resizes it (the size is remembered) and
  * closes it with the close button or Escape, or the page closes it with `openidea.dialog.close()`.
  * A `popup` dialog (API 1.21) is a lightweight popup instead, closed by a click outside it too.
+ * With `views.reveal-at(id, path, range)` (API 1.27), a `popup` dialog anchors to that editor
+ * range when the file is visible, falling back to the centred popup otherwise.
  * The plugin hears of the close as a `closed` view event. Messages travel as in any web view.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { create } from "zustand";
-import { Dialog } from "@/ui";
+import type { RevealAnchor } from "@/bindings";
+import { activeEditor, editorsFor } from "@/editor/api";
+import { Dialog, Popup } from "@/ui";
 import { registerOverlay } from "@/workbench/contributions";
 import { pluginsBackend } from "../backend";
 import { WebView, type FrameDialog } from "./WebView";
@@ -29,45 +33,60 @@ export interface DialogDecl {
 
 const MIN_WIDTH = 320;
 const MIN_HEIGHT = 200;
+const POPUP_MIN_WIDTH = 200;
+const POPUP_MIN_HEIGHT = 80;
+const MAX_WIDTH = 1600;
+const MAX_HEIGHT = 1200;
+
+interface OpenDialogEntry {
+  anchor: RevealAnchor | null;
+  seq: number;
+}
 
 const dialogKey = (pluginId: string, id: string) => `${pluginId}/${id}`;
 
 /** The plugin dialogs open in this window, by `<plugin>/<dialog>`. */
-const useOpenDialogs = create<{ open: ReadonlySet<string> }>(() => ({ open: new Set() }));
+const useOpenDialogs = create<{ open: ReadonlyMap<string, OpenDialogEntry> }>(() => ({ open: new Map() }));
 /** The dialogs declared by live plugins, so `revealView` knows a dialog from a tool window. */
 const declared = new Set<string>();
 const pending = new Set<string>();
+let openSeq = 0;
 
 /** A background reveal may arrive before the initial plugin declarations. */
 export function deferPluginDialog(pluginId: string, id: string) {
   if (pending.size < 32) pending.add(dialogKey(pluginId, id));
 }
 
-function setOpen(key: string, open: boolean) {
+function setOpen(key: string, open: boolean, anchor: RevealAnchor | null = null) {
   const current = useOpenDialogs.getState().open;
-  if (current.has(key) === open) return;
-  const next = new Set(current);
-  if (open) next.add(key);
+  if (!open && !current.has(key)) return;
+  const next = new Map(current);
+  if (open) next.set(key, { anchor, seq: ++openSeq });
   else next.delete(key);
   useOpenDialogs.setState({ open: next });
 }
 
-/** Opens the plugin's dialog `id` (from `views.reveal`); false when the plugin declares none by that id. */
-export function openPluginDialog(pluginId: string, id: string): boolean {
+/**
+ * Opens the plugin's dialog `id` (from `views.reveal` / `views.reveal-at`);
+ * false when the plugin declares none by that id.
+ */
+export function openPluginDialog(pluginId: string, id: string, anchor: RevealAnchor | null = null): boolean {
   const key = dialogKey(pluginId, id);
   if (!declared.has(key)) return false;
-  setOpen(key, true);
+  setOpen(key, true, anchor);
   return true;
 }
 
 const sizeStorageKey = (key: string) => `openidea.plugins.dialogSize.${key}`;
 
 /** The size the user last gave the dialog, if any and still sane. */
-export function rememberedDialogSize(key: string): { w: number; h: number } | null {
+export function rememberedDialogSize(key: string, popup = false): { w: number; h: number } | null {
+  const minW = popup ? POPUP_MIN_WIDTH : MIN_WIDTH;
+  const minH = popup ? POPUP_MIN_HEIGHT : MIN_HEIGHT;
   try {
     const saved = JSON.parse(localStorage.getItem(sizeStorageKey(key)) ?? "null") as { w?: unknown; h?: unknown };
     return typeof saved?.w === "number" && typeof saved.h === "number" && saved.w > 0 && saved.h > 0
-      ? { w: Math.max(MIN_WIDTH, saved.w), h: Math.max(MIN_HEIGHT, saved.h) }
+      ? { w: Math.max(minW, saved.w), h: Math.max(minH, saved.h) }
       : null;
   } catch {
     return null;
@@ -82,30 +101,193 @@ function rememberDialogSize(key: string, size: { w: number; h: number }) {
   }
 }
 
+/** Clamps a programmatic `openidea.dialog.resize` request against dialog bounds. */
+export function resizeDialog(
+  current: { w: number; h: number },
+  args: Record<string, unknown>,
+  popup = false,
+): { width: number; height: number } {
+  const minW = popup ? POPUP_MIN_WIDTH : MIN_WIDTH;
+  const minH = popup ? POPUP_MIN_HEIGHT : MIN_HEIGHT;
+  let width = current.w;
+  let height = current.h;
+  if (args.width !== undefined) {
+    if (typeof args.width !== "number" || !Number.isFinite(args.width)) throw new Error("width must be a number");
+    width = Math.round(Math.min(MAX_WIDTH, Math.max(minW, args.width)));
+  }
+  if (args.height !== undefined) {
+    if (typeof args.height !== "number" || !Number.isFinite(args.height)) throw new Error("height must be a number");
+    height = Math.round(Math.min(MAX_HEIGHT, Math.max(minH, args.height)));
+  }
+  return { width, height };
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function rectFromCoords(
+  a: { left: number; right: number; top: number; bottom: number },
+  b: { left: number; right: number; top: number; bottom: number },
+  visible: DOMRect,
+): DOMRect {
+  const rawLeft = Math.min(a.left, b.left);
+  const rawRight = Math.max(a.right, b.right);
+  const rawTop = Math.min(a.top, b.top);
+  const rawBottom = Math.max(a.bottom, b.bottom);
+  const left = clamp(rawLeft, visible.left, visible.right);
+  const right = clamp(rawRight, left, visible.right);
+  const top = clamp(rawTop, visible.top, visible.bottom);
+  const bottom = clamp(rawBottom, top, visible.bottom);
+  return new DOMRect(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
+}
+
+/**
+ * Resolves a `views.reveal-at` editor range to a screen rectangle inside the visible editor
+ * showing `anchor.path`, or `null` when no visible editor shows that file or `range` is out of range.
+ */
+export function resolveRevealAnchor(anchor: RevealAnchor): DOMRect | null {
+  const candidates = editorsFor(anchor.path);
+  if (candidates.length === 0) return null;
+  const active = activeEditor();
+  const editor = (active && candidates.includes(active) ? active : candidates[0])!;
+  const view = editor.view;
+  const doc = view.state.doc;
+
+  let start = anchor.range.start;
+  let end = anchor.range.end;
+  if (start.line > end.line || (start.line === end.line && start.col > end.col)) {
+    [start, end] = [end, start];
+  }
+  if (start.line < 0 || start.line >= doc.lines) return null;
+
+  const visible = view.scrollDOM.getBoundingClientRect();
+  if (visible.width <= 0 || visible.height <= 0) return null;
+
+  const startLine = doc.line(start.line + 1);
+  const endLine = doc.line(Math.min(Math.max(start.line, end.line), doc.lines - 1) + 1);
+  const from = startLine.from + clamp(start.col, 0, startLine.length);
+  const to = endLine.from + clamp(end.col, 0, endLine.length);
+
+  const startCoords = view.coordsAtPos(from, 1);
+  const endCoords = from === to ? startCoords : (view.coordsAtPos(to, -1) ?? startCoords);
+
+  if (startCoords && endCoords) {
+    if (start.line < end.line) {
+      const span = rectFromCoords(startCoords, endCoords, visible);
+      // A very tall selection leaves little space above or below; anchor near the end line instead.
+      if (span.height > visible.height * 0.7) {
+        const endInView = endCoords.bottom >= visible.top && endCoords.top <= visible.bottom;
+        const chosen = endInView ? endCoords : startCoords;
+        return rectFromCoords(chosen, chosen, visible);
+      }
+      return span;
+    }
+    return rectFromCoords(startCoords, endCoords, visible);
+  }
+  if (startCoords) return rectFromCoords(startCoords, startCoords, visible);
+  if (endCoords) return rectFromCoords(endCoords, endCoords, visible);
+
+  // Target line is outside CodeMirror's rendered viewport: clamp to the visible edge of the editor.
+  const firstRendered = doc.lineAt(view.viewport.from).number;
+  const lastRendered = doc.lineAt(view.viewport.to).number;
+  const y =
+    startLine.number <= firstRendered
+      ? visible.top
+      : startLine.number > lastRendered
+        ? visible.bottom - 2
+        : visible.top;
+  const x = clamp(visible.left + 24, visible.left, visible.right);
+  return new DOMRect(x, y, 1, 1);
+}
+
 function PluginDialog({ pluginId, decl }: { pluginId: string; decl: DialogDecl }) {
   const key = dialogKey(pluginId, decl.id);
-  const open = useOpenDialogs((s) => s.open.has(key));
-  if (!open) return null;
-  return <OpenPluginDialog pluginId={pluginId} decl={decl} dialogKey={key} />;
+  const entry = useOpenDialogs((s) => s.open.get(key));
+  if (!entry) return null;
+  return <OpenPluginDialog pluginId={pluginId} decl={decl} dialogKey={key} entry={entry} />;
 }
 
 function OpenPluginDialog({
   pluginId,
   decl,
   dialogKey: key,
+  entry,
 }: {
   pluginId: string;
   decl: DialogDecl;
   dialogKey: string;
+  entry: OpenDialogEntry;
 }) {
-  const [initialSize] = useState(() => rememberedDialogSize(key) ?? { w: decl.width, h: decl.height });
-  const frame = useMemo<FrameDialog>(() => ({ close: () => close(), takesFocus: !decl.modeless }), [decl.modeless]);
+  const [initialSize] = useState(() => rememberedDialogSize(key, decl.popup) ?? { w: decl.width, h: decl.height });
+  const currentSizeRef = useRef(initialSize);
+  const [dynamicSize, setDynamicSize] = useState<{ w: number; h: number } | null>(null);
+
+  const anchorRect = useMemo(
+    () => (decl.popup && entry.anchor ? resolveRevealAnchor(entry.anchor) : null),
+    [decl.popup, entry.anchor, entry.seq],
+  );
+  const anchorElement = useMemo(() => (anchorRect ? { getBoundingClientRect: () => anchorRect } : null), [anchorRect]);
+
   function close() {
     setOpen(key, false);
     pluginsBackend()
       .viewEvent(pluginId, decl.id, { kind: "closed" }, null)
       .catch((e: unknown) => console.warn(`plugin ${pluginId}: ${e instanceof Error ? e.message : String(e)}`));
   }
+
+  const frame = useMemo<FrameDialog>(
+    () => ({
+      close: () => close(),
+      resize: (args) => {
+        const next = resizeDialog(currentSizeRef.current, args, decl.popup);
+        currentSizeRef.current = { w: next.width, h: next.height };
+        setDynamicSize({ w: next.width, h: next.height });
+        return next;
+      },
+      takesFocus: !decl.modeless,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [decl.modeless, decl.popup],
+  );
+
+  if (decl.popup && anchorElement) {
+    return (
+      <Popup
+        open
+        anchor={anchorElement}
+        placement="bottom-start"
+        offset={4}
+        onClose={close}
+        autoFocus
+        restoreFocus
+        closeOnOutsideClick
+        closeOnDeactivate
+        draggable
+        resizable="both"
+        minWidth={POPUP_MIN_WIDTH}
+        minHeight={POPUP_MIN_HEIGHT}
+        initialSize={initialSize}
+        onResizeStart={() => setDynamicSize(null)}
+        onResized={(size) => {
+          currentSizeRef.current = size;
+          setDynamicSize(null);
+          rememberDialogSize(key, size);
+        }}
+        className={styles.anchoredPopup}
+        style={dynamicSize ? { width: dynamicSize.w, height: dynamicSize.h } : undefined}
+        aria-label={decl.title}
+      >
+        <div className={styles.popupHeader} data-popup-drag="">
+          <span className={styles.popupTitle}>{decl.title}</span>
+        </div>
+        <div className={styles.page} data-dialog-body="">
+          <WebView pluginId={pluginId} view={decl.id} label={decl.title} pluginDialog={frame} />
+        </div>
+      </Popup>
+    );
+  }
+
   return (
     <Dialog
       open
@@ -116,9 +298,14 @@ function OpenPluginDialog({
       resizable="both"
       width={initialSize.w}
       initialSize={initialSize}
-      minWidth={MIN_WIDTH}
-      minHeight={MIN_HEIGHT}
-      onResized={(size) => rememberDialogSize(key, size)}
+      requestedSize={dynamicSize}
+      minWidth={decl.popup ? POPUP_MIN_WIDTH : MIN_WIDTH}
+      minHeight={decl.popup ? POPUP_MIN_HEIGHT : MIN_HEIGHT}
+      onResized={(size) => {
+        currentSizeRef.current = size;
+        setDynamicSize(null);
+        rememberDialogSize(key, size);
+      }}
       className={styles.dialog}
       aria-label={decl.title}
     >
@@ -129,7 +316,7 @@ function OpenPluginDialog({
   );
 }
 
-/** Lets `views.reveal(id)` open the dialog in this window while the plugin is live. */
+/** Lets `views.reveal(id)` and `views.reveal-at(id, path, range)` open the dialog in this window while the plugin is live. */
 export function projectDialog(pluginId: string, decl: DialogDecl): () => void {
   const key = dialogKey(pluginId, decl.id);
   function Overlay() {

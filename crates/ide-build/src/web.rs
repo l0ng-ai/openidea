@@ -101,8 +101,41 @@ fn groovy_literal(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// The options the last Maven build of an artifact ran with, one per line, in its records.
+const BUILD_OPTIONS: &str = "artifact-options.txt";
+/// First line of [`BUILD_OPTIONS`] while a clean build is due: it counts once the archive exists.
+const CLEAN_BUILD: &str = "clean";
+
+/// The Maven options that change what the artifact `id` is built from: profiles, properties and
+/// settings. Not whether Maven is offline.
+fn maven_build_options(model: &BuildModel, id: &str) -> String {
+    let Some((maven, p)) = id
+        .strip_prefix("maven:")
+        .and_then(|pom| model.maven.as_ref().and_then(|m| Some((m, m.projects.iter().find(|p| p.pom == pom)?))))
+    else {
+        return String::new();
+    };
+    let top = crate::maven::reactor_for_pom(maven, &p.pom).unwrap_or(p);
+    let options = top.options.iter().filter(|o| !matches!(o.as_str(), "-o" | "--offline"));
+    options.map(String::as_str).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether the last build of the artifact `id` recorded in `cache` used the options it has now, a
+/// profile chosen in the Maven tool window among them. File times don't show that they changed.
+pub fn built_with_current_options(model: &BuildModel, id: &str, cache: &Path) -> bool {
+    let options = maven_build_options(model, id);
+    match fs::read_to_string(cache.join(BUILD_OPTIONS)) {
+        Ok(last) => {
+            last == options || cache.join("artifact-path.txt").is_file() && last == format!("{CLEAN_BUILD}\n{options}")
+        }
+        // Built elsewhere, or before the options were recorded.
+        Err(_) => options.is_empty(),
+    }
+}
+
 pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResult<WebBuild> {
     fs::create_dir_all(cache)?;
+    let clean = !built_with_current_options(model, id, cache);
     let manifest = cache.join("artifact-path.txt");
     // A failed build must never silently reuse an older archive manifest.
     if manifest.exists() {
@@ -137,6 +170,13 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
             "-Dexpression=project.id".into(),
             format!("-Doutput={}", output.display()),
         ]);
+        // Maven copies a resource only over an older one: the files of the profile used before would
+        // stay in the archive. A file in use elsewhere doesn't fail the build.
+        if clean {
+            args.extend(["-Dmaven.clean.failOnError=false".into(), "clean".into()]);
+        }
+        let options = maven_build_options(model, id);
+        fs::write(cache.join(BUILD_OPTIONS), if clean { format!("{CLEAN_BUILD}\n{options}") } else { options })?;
         args.extend(["-DskipTests".into(), "package".into(), evaluate, format!("-Doutput={}", manifest.display())]);
         return Ok(WebBuild {
             command: top.command.clone(),
@@ -243,6 +283,38 @@ mod tests {
             plan.args.iter().any(|a| a.ends_with("base with spaces/artifact-path.txt")
                 || a.ends_with("base with spaces\\artifact-path.txt"))
         );
+    }
+    #[test]
+    fn a_maven_war_is_built_clean_after_its_options_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("base");
+        fs::write(tmp.path().join("pom.xml"), "<project><groupId>test</groupId><artifactId>web</artifactId><version>1</version><packaging>war</packaging></project>").unwrap();
+        let model = |options: &[&str]| {
+            let mut model = crate::load(tmp.path(), &tmp.path().join("cache"), None);
+            for p in &mut model.maven.as_mut().unwrap().projects {
+                p.options = options.iter().map(|o| (*o).to_owned()).collect();
+            }
+            model
+        };
+        let id = "maven:pom.xml";
+        let current = |options: &[&str]| built_with_current_options(&model(options), id, &base);
+        let cleans = |options: &[&str]| {
+            build(tmp.path(), &model(options), id, &base).unwrap().args.contains(&"clean".to_owned())
+        };
+        let succeed = || fs::write(base.join("artifact-path.txt"), "web.war").unwrap();
+
+        // An archive built without the IDE counts for a project without options only.
+        assert!(current(&[]) && !current(&["-Pprod"]));
+        assert!(cleans(&["-Pdemo"]));
+        succeed();
+        assert!(current(&["-Pdemo"]) && current(&["-o", "-Pdemo"]));
+        assert!(!cleans(&["-Pdemo"]));
+        succeed();
+        assert!(!current(&["-Pprod"]));
+        // Still due after a build that failed.
+        assert!(cleans(&["-Pprod"]) && !current(&["-Pprod"]) && cleans(&["-Pprod"]));
+        succeed();
+        assert!(current(&["-Pprod"]) && !cleans(&["-Pprod"]));
     }
     #[test]
     fn maven_module_build_includes_reactor_dependencies() {

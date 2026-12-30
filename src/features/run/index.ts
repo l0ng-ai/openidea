@@ -35,6 +35,7 @@ import {
   registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
+  toolWindowService,
   onBuildCompleted,
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
@@ -45,7 +46,7 @@ import {
   selectFlutterDevice,
   useFlutterDevices,
 } from "@/workbench/flutterDevices";
-import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
+import { chooserJustClosed } from "./chooserClosed";
 import {
   discover,
   resetUnitTests,
@@ -104,13 +105,13 @@ import {
   runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
-import { tomcatDebugExtension } from "./TomcatSessionPanel";
+import { tomcatDebugExtension } from "./tomcatDebug";
 import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
 import { runBeforeLaunch } from "./beforeLaunch";
-import { compoundChildren, createdConfigs } from "./configs";
+import { compoundChildren, configLabel, createdConfigs } from "./configs";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
 import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
@@ -146,7 +147,8 @@ import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
 import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
-import { markdownCommandGutter } from "./markdownCommands";
+import { previewBlockCommands } from "@/platform/markdownCommands";
+import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateTestImport } from "./importedTests";
@@ -182,6 +184,8 @@ import {
   trackRecentConfigurations,
   useRun,
   isLive,
+  type SessionStatus,
+  whenStopped,
 } from "./store";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
@@ -193,18 +197,50 @@ import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
 import { registerUnityTestActions } from "./unityActions";
 
+const ConfigChooserOverlay = lazyWhen(
+  () => useRun((s) => s.chooserOpen),
+  () => import("./ConfigChooser").then((m) => m.ConfigChooserOverlay),
+);
+
 function trackFailedTestSelection(): () => void {
   let signature = "";
   let generation = 0;
+  const EMPTY: string[][] = [];
+  let lastId: string | null | undefined;
+  let lastStatus: SessionStatus | undefined;
+  let lastBase: RunConfig | undefined;
+  let lastPaths: string[][] = EMPTY;
   const update = () => {
     const state = useRun.getState();
-    const id =
-      (state.activeSession && failedTests(state.activeSession).length ? state.activeSession : null) ??
-      [...state.sessions].reverse().find((s) => failedTests(s.id).length > 0)?.id;
+    let id: string | null = null;
+    let paths: string[][] = EMPTY;
+    if (state.activeSession) {
+      const activePaths = failedTests(state.activeSession);
+      if (activePaths.length) {
+        id = state.activeSession;
+        paths = activePaths;
+      }
+    }
+    if (!id) {
+      for (const s of [...state.sessions].reverse()) {
+        const p = failedTests(s.id);
+        if (p.length) {
+          id = s.id;
+          paths = p;
+          break;
+        }
+      }
+    }
     const session = state.sessions.find((s) => s.id === id);
     const base = session && baseConfigOf(session);
-    const paths = id ? failedTests(id) : [];
-    const next = JSON.stringify([id, session?.status, base, paths]);
+    const status = session?.status;
+    // Fast path for output flushes: the cached paths array changes whenever the tree's version does.
+    if (id === lastId && status === lastStatus && base === lastBase && paths === lastPaths) return;
+    const next = JSON.stringify([id, status, base, paths]);
+    lastId = id;
+    lastStatus = status;
+    lastBase = base;
+    lastPaths = paths;
     if (next === signature) return;
     signature = next;
     const request = ++generation;
@@ -567,12 +603,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
-      label: s.config.name,
-      verbatim: true,
-      icon: "run",
-      run: () => void stopSession(s.id),
-    })),
+    ...runningItems((id) => void stopSession(id)),
     ...menuGroupItems("stopProcess", { paths: [] }),
     // The build running in the Build window (Build Project, a CMake build configuration).
     ...(ctx["build.running"] && getAction("build.stop")
@@ -605,6 +636,35 @@ function stopAction(arg?: unknown) {
     { kind: "separator" },
     { label: "Stop All", icon: "stop", danger: true, run: () => items.forEach((i) => i.run()) },
   ]);
+}
+
+/** Live runs not already listed through their debugger, by the name their tab shows. */
+function runningItems(run: (sessionId: string) => void): MenuItem[] {
+  const { configs } = useRun.getState();
+  return withoutAttachedDebug(runningSessions(), useDebugRunSessions.getState().serviceSessions).map((s) => ({
+    label: configLabel(s.config, configs),
+    verbatim: true,
+    icon: "run",
+    run: () => run(s.id),
+  }));
+}
+
+/** IDEA's Show Running List: the live Run and Debug sessions; a chosen one comes to the front. */
+function showRunningList() {
+  const items = [
+    ...runningItems((id) => {
+      if (!useRun.getState().sessions.some((s) => s.id === id)) return;
+      useRun.setState({ activeSession: id });
+      toolWindowService().show("run", true);
+    }),
+    ...useDebugRunSessions.getState().sessions.map((s): MenuItem => ({
+      label: s.config ? configLabel(s.config, useRun.getState().configs) : s.name,
+      verbatim: true,
+      icon: "debug",
+      run: () => s.show(),
+    })),
+  ];
+  if (items.length) showContextMenu(stopMenuAt(false), [{ kind: "header", label: "Running" }, ...items]);
 }
 
 /** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
@@ -852,6 +912,31 @@ export function activate(): () => void {
     }),
     registerActions([
       {
+        id: "run.markdownBlock",
+        title: "Run Markdown Code Block",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (!arg || typeof arg !== "object") return;
+          const { language, source, path, x, y } = arg as {
+            language?: string | null;
+            source?: string;
+            path?: string;
+            x?: number;
+            y?: number;
+          };
+          if (!path || typeof source !== "string") return;
+          const commands = previewBlockCommands(typeof language === "string" ? language : null, source);
+          if (!commands.length) return;
+          const entry: CommandEntry = { kind: "block", name: "preview", line: 0, lines: commands };
+          const items = await commandMenuItems(entry, path);
+          const first = items.length === 1 ? items[0] : undefined;
+          if (first && "run" in first) first.run?.();
+          else if (items.length > 1)
+            showContextMenu({ clientX: typeof x === "number" ? x : 0, clientY: typeof y === "number" ? y : 0 }, items);
+        },
+      },
+      {
         id: "run.updateApplication",
         title: "Update Application",
         category: "Run",
@@ -927,6 +1012,14 @@ export function activate(): () => void {
         run: ({ arg }) => stopAction(arg),
       },
       {
+        id: "run.showRunningList",
+        title: "Show Running List",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => runningSessions().length > 0 || useDebugRunSessions.getState().sessions.length > 0,
+        run: showRunningList,
+      },
+      {
         id: "run.stopProcess",
         title: "Stop",
         category: "Run",
@@ -937,6 +1030,13 @@ export function activate(): () => void {
           if (session) await stopSession(session.id);
           else await call(commands.runStop(arg));
         },
+      },
+      {
+        id: "run.whenStopped",
+        title: "Wait for a Stopping Process",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) => (typeof arg === "number" ? whenStopped(arg) : undefined),
       },
       {
         id: "run.rerun",
@@ -1679,6 +1779,8 @@ export function activate(): () => void {
     onIdeEvent("settingsChanged", (e) => {
       if (
         !e.key ||
+        // `run.local.toml` was edited; Git ignores it, so `fsChanged` leaves it out.
+        e.key === "run.local" ||
         e.key === "languages" ||
         e.key.startsWith("languages.") ||
         e.key === "cmake" ||

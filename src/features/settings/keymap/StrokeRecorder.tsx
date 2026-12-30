@@ -17,6 +17,8 @@ export interface StrokeRecorderProps {
   chord?: boolean;
   /** A double-modifier gesture occupies the entire binding. */
   allowDoubleModifier?: boolean;
+  /** Trackpad page swipes (`SwipeLeft` / `SwipeRight`) occupy the entire binding. */
+  allowPageSwipe?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
   disabled?: boolean;
@@ -32,6 +34,7 @@ export const StrokeRecorder = forwardRef<HTMLDivElement, StrokeRecorderProps>(fu
     onChange,
     chord,
     allowDoubleModifier = true,
+    allowPageSwipe = true,
     placeholder = "Press a shortcut",
     autoFocus,
     disabled,
@@ -59,7 +62,7 @@ export const StrokeRecorder = forwardRef<HTMLDivElement, StrokeRecorderProps>(fu
   useEffect(() => {
     const record = (event: Event) => {
       const stroke = (event as CustomEvent).detail;
-      if (!disabled && document.activeElement === innerRef.current && isPageSwipe(stroke)) {
+      if (!disabled && allowPageSwipe && document.activeElement === innerRef.current && isPageSwipe(stroke)) {
         doubleModifier.reset();
         onChange(stroke);
       }
@@ -72,7 +75,7 @@ export const StrokeRecorder = forwardRef<HTMLDivElement, StrokeRecorderProps>(fu
       window.removeEventListener("blur", doubleModifier.reset);
       window.removeEventListener("mousedown", doubleModifier.reset, true);
     };
-  }, [disabled, doubleModifier, onChange]);
+  }, [allowPageSwipe, disabled, doubleModifier, onChange]);
 
   const recordGesture = (binding: string) => {
     lastAt.current = 0;

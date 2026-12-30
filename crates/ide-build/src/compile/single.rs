@@ -212,7 +212,7 @@ fn launch_maven_projects<'a>(root: &Path, model: &'a BuildModel, module: &Path) 
     let Some(m) = &model.maven else { return Vec::new() };
     let module = if module.is_absolute() { module.to_path_buf() } else { root.join(module) };
     let mut projects: Vec<_> =
-        maven_upstream_projects(root, m, &module, false, true).into_iter().map(|(project, _)| project).collect();
+        maven_upstream_projects(root, m, &module, false, true).into_iter().map(|(project, _, _)| project).collect();
     if projects.is_empty() {
         projects.extend(m.projects.iter().find(|p| root.join(&p.dir) == module));
     }
@@ -548,9 +548,13 @@ fn run_probe(
     step.env = top.env.clone();
     if let Some(m) = &model.maven {
         offer_local_parents(m, top, &mut step)?;
+        super::linked::enable_if_linked(&mut step)?;
     }
     if compile_first && targets.iter().any(|target| has_reactor_test_jar(root, model, &target.module)) {
         add_test_jar_extension(&mut step)?;
+    }
+    if compile_first && model.maven.as_ref().is_some_and(|m| has_shaded_module(root, m, top)) {
+        add_shaded_jars(&mut step)?;
     }
     let out =
         process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |_, _| {}).map_err(|e| {

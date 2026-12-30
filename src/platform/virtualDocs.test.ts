@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   cachedVirtualDescription,
+  effectivePomOf,
+  effectivePomUri,
   gitRevisionOf,
+  invalidateEffectivePomDocuments,
   invalidateVirtualDocument,
   invalidateVirtualDocuments,
   isVirtualUri,
@@ -208,6 +211,18 @@ describe("Git revision URIs", () => {
   });
 });
 
+describe("Effective POM URIs", () => {
+  it("round-trips the POM path and shows the module in the container", () => {
+    const uri = effectivePomUri("app/pom.xml");
+    expect(uri.startsWith("effective-pom:")).toBe(true);
+    expect(uri.endsWith("/effective-pom.xml")).toBe(true);
+    expect(effectivePomOf(uri)).toEqual({ pom: "app/pom.xml" });
+    expect(virtualContainer(uri)).toBe("Effective POM › app/pom.xml");
+    expect(virtualName(uri)).toBe("effective-pom.xml");
+    expect(effectivePomOf("effective-pom:zz/effective-pom.xml")).toBeNull();
+  });
+});
+
 describe("virtualDocument cache", () => {
   it("keeps the most recently used documents and fetches an evicted one again", async () => {
     invalidateVirtualDocuments();
@@ -233,6 +248,28 @@ describe("virtualDocument cache", () => {
     expect(cachedVirtualDescription(uris[0]!)).toBeNull();
     invalidateVirtualDocuments();
     expect(cachedVirtualDescription(uris[1]!)).toBeNull();
+    fetch.mockRestore();
+  });
+
+  it("invalidates only Effective POM documents after a Maven reload", async () => {
+    invalidateVirtualDocuments();
+    const fetch = vi
+      .spyOn(commands, "lspVirtualDocument")
+      .mockImplementation(
+        async (uri) => ({ status: "ok", data: { uri, text: uri, description: `asm:${uri}` } }) as never,
+      );
+    const pom = effectivePomUri("app/pom.xml");
+    const jdt = "jdt://contents/lib.jar/p/Lib.class";
+    await virtualDocument(pom);
+    await virtualDocument(jdt);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    invalidateEffectivePomDocuments();
+    expect(cachedVirtualDescription(pom)).toBeNull();
+    expect(cachedVirtualDescription(jdt)).toBe(`asm:${jdt}`);
+    await virtualDocument(pom);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await virtualDocument(jdt);
+    expect(fetch).toHaveBeenCalledTimes(3);
     fetch.mockRestore();
   });
 });

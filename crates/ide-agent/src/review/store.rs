@@ -519,6 +519,30 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_saved_before_there_was_a_limit_comes_back_whole() {
+        let p = project();
+        let text = "n".repeat(super::super::files::MAX_BYTES / 9);
+        let mut saved = Saved::default();
+        for i in 0..10 {
+            let path = p.write(&i.to_string(), &format!("{i}{text}"));
+            let file = SavedFile { base: None, text: format!("{i}{text}"), confirmed: true, format: None };
+            saved.files.insert(path, file);
+        }
+        Store::new(p.dir.clone(), p.root.clone()).write(&saved).unwrap();
+        let mut back = p.reopen();
+        assert_eq!(back.files.len(), 10);
+        back.change(
+            p.root.join("late"),
+            None,
+            "agent
+"
+            .into(),
+            Author::Agent,
+        );
+        assert_eq!(back.files.len(), 10);
+    }
+
+    #[test]
     fn a_deleted_file_is_forgotten() {
         let p = project();
         let (state, path) = p.pending();

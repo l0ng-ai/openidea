@@ -14,6 +14,7 @@ pub mod elevated;
 pub mod error;
 pub mod event;
 pub mod go;
+pub mod gradle;
 pub mod ids;
 pub mod ignored;
 pub mod input;

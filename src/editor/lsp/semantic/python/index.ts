@@ -9,6 +9,7 @@ import {
   pythonFallbackRanges,
   pythonRangesIn,
   pythonSymbolClasses,
+  pythonSymbolKindAt,
   pythonSymbolKinds,
   pythonSyntaxRanges,
   type PythonSymbolKind,
@@ -19,11 +20,13 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
+import { pythonRawStringIntentions } from "./rawString";
 import { pythonCopyStringIntentions } from "./copyString";
 import { pythonTripleQuotedIntentions } from "./tripleQuoted";
 import { pythonCollectionIntentions } from "./collections";
 import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
+import { pythonDocstringTypeIntentions } from "./docstringTypes";
 import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonDeMorganIntentions } from "./deMorgan";
 import { pythonFlipComparisonIntentions } from "./flipComparison";
@@ -32,6 +35,7 @@ import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
 import { pythonComprehensionIntentions } from "./comprehension";
+import { pythonForToComprehensionIntentions } from "./forToComprehension";
 import { pythonLibraryImports } from "./libraryImports";
 import { pythonImportStyleIntentions } from "./relativeImport";
 import { pythonYieldFromIntentions } from "./yieldFrom";
@@ -63,6 +67,7 @@ const SYMBOL_BASES = new Set([
 
 const pythonSemantics: LanguageSemantics = {
   symbolKinds: pythonSymbolKinds,
+  symbolKindAt: pythonSymbolKindAt,
   syntaxRanges: (tree, doc, symbols, format) =>
     pythonSyntaxRanges(tree, doc, symbols as Map<string, PythonSymbolKind>, format),
   fallbackRanges: (tree, doc, rainbow, symbols) =>
@@ -87,11 +92,13 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
+      ...pythonRawStringIntentions(view),
       ...pythonCopyStringIntentions(view),
       ...pythonTripleQuotedIntentions(view),
       ...pythonCollectionIntentions(view),
       ...pythonDictFormIntentions(view),
       ...pythonDocstringIntentions(view),
+      ...pythonDocstringTypeIntentions(view),
       ...pythonInvertIfIntentions(view),
       ...pythonDeMorganIntentions(view),
       ...pythonFlipComparisonIntentions(view),
@@ -102,6 +109,7 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonYieldFromIntentions(view),
       ...pythonMethodToPropertyIntentions(view),
       ...pythonComprehensionIntentions(view),
+      ...pythonForToComprehensionIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,

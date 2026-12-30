@@ -7,6 +7,7 @@
  * dependency project's classes would be invisible anyway. The IDE index knows every
  * `class X(Base)` of every content root, which is the whole answer this needs.
  */
+import type { Text } from "@codemirror/state";
 import { commands, type ClassInheritance, type Location, type OutlineItem } from "@/platform/ipc";
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
@@ -88,11 +89,27 @@ export function updateInheritanceGraphForChanged(paths: readonly string[]) {
   });
   const { root, promise: previous } = cache;
   const changed = new Set(python);
-  const promise = Promise.all([previous, lspRequest(() => commands.navInheritanceOf(python))]).then(
-    ([graph, fresh]) => [...graph.filter((c) => !changed.has(c.path)), ...fresh],
-  );
+  const freshPromise = lspRequest(() => commands.navInheritanceOf(python));
+  const promise = Promise.all([previous, freshPromise]).then(([graph, fresh]) => [
+    ...graph.filter((c) => !changed.has(c.path)),
+    ...fresh,
+  ]);
   cache = { root, promise };
-  indexCache = null;
+  // Keep the project index across an open-file patch: replace the changed files' classes in it
+  // rather than rebuilding every map, read and module resolution from the whole graph.
+  if (indexCache?.source === previous) {
+    const next = Promise.all([indexCache.pending, freshPromise, promise]).then(([indexed, fresh, graph]) => {
+      const freshByPath = new Map<string, ClassInheritance[]>();
+      for (const cls of fresh) if (changed.has(cls.path)) addClass(freshByPath, cls.path, cls);
+      for (const [path, classes] of freshByPath) indexed.index.replaceClasses(path, classes);
+      for (const path of python) if (!freshByPath.has(path)) indexed.index.replaceClasses(path, []);
+      return { classes: graph, index: indexed.index, subclasses: indexed.subclasses };
+    });
+    indexCache = { source: promise, pending: next };
+    next.catch(() => {
+      if (indexCache?.pending === next) indexCache = null;
+    });
+  }
   // A failed patch must not stick: the next caller fetches the whole graph again.
   promise.catch(() => {
     if (cache?.promise === promise) cache = null;
@@ -122,6 +139,41 @@ export function pythonInheritanceGraph(): Promise<ClassInheritance[]> {
     });
   }
   return cache.promise;
+}
+
+/** The paths a loaded inheritance graph depends on: class-bearing files plus files whose imports resolved a base. */
+export interface InheritanceGraphPaths {
+  has(path: string): boolean;
+  [Symbol.iterator](): Iterator<string>;
+}
+
+/**
+ * Paths of the Python files the loaded inheritance graph depends on: those declaring its classes
+ * and those whose imports resolved a base. Null when no graph is loaded (never fetched,
+ * forgotten, or its request failed). A change to one of these files can change another open
+ * document's inheritance checks; callers refresh everything when this is null because they
+ * cannot tell which documents the change affects. With a project index the result is a live
+ * view over its maps, not a snapshot: consume it before the next patch mutates the index.
+ */
+export function inheritanceGraphPaths(): Promise<InheritanceGraphPaths | null> | null {
+  const loaded = cache;
+  if (!loaded) return null;
+  const indexed = indexCache?.source === loaded.promise ? indexCache.pending : null;
+  return Promise.all([loaded.promise, indexed]).then(
+    ([graph, project]): InheritanceGraphPaths | null => {
+      if (cache !== loaded) return null;
+      if (!project) return new Set(graph.map((cls) => cls.path));
+      const { byPath, importSources } = project.index;
+      return {
+        has: (path: string) => byPath.has(path) || importSources.has(path),
+        *[Symbol.iterator]() {
+          yield* byPath.keys();
+          for (const path of importSources) if (!byPath.has(path)) yield path;
+        },
+      };
+    },
+    () => null,
+  );
 }
 
 /** Where a name written in a file comes from: the module of a `from` import and the name it is declared under there. */
@@ -160,6 +212,24 @@ export function importBindings(lines: readonly string[]): Map<string, ImportBind
   return out;
 }
 
+/** By document text: each keystroke compares with the text the one before it left. */
+const textBindings = new WeakMap<Text, Map<string, ImportBinding>>();
+
+function textImportBindings(text: Text): Map<string, ImportBinding> {
+  let bindings = textBindings.get(text);
+  if (!bindings) textBindings.set(text, (bindings = importBindings([...text.iterLines()])));
+  return bindings;
+}
+
+function sameImportBindings(before: Map<string, ImportBinding>, after: Map<string, ImportBinding>): boolean {
+  if (before.size !== after.size) return false;
+  for (const [local, binding] of before) {
+    const next = after.get(local);
+    if (!next || next.module !== binding.module || next.name !== binding.name) return false;
+  }
+  return true;
+}
+
 /** What an index needs from the editor: a file's lines, and a module's file. */
 export interface InheritanceDeps {
   readFiles: (paths: readonly string[]) => Promise<Map<string, string[] | null>>;
@@ -175,10 +245,14 @@ export interface InheritanceIndex {
   byPath: ReadonlyMap<string, ClassInheritance[]>;
   /** Direct subclasses across the project, resolved and cached on first use. */
   subclasses(): Promise<Map<string, ClassInheritance[]>>;
+  /** Files whose imports were read to resolve a base, a package's re-exports among them. */
+  importSources: ReadonlySet<string>;
   /** Gutter lookups only consider bases named by declarations in this file. */
   subclassesIn(path: string): Promise<ReadonlyMap<string, ClassInheritance[]>>;
   /** Drop resolutions based on the previous text of an open file. */
   invalidateImports(path: string): void;
+  /** Replace the classes one file declares after the graph was patched from its live buffer. */
+  replaceClasses(path: string, classes: readonly ClassInheritance[]): void;
   /** A base declared in the subclass's own file. */
   exact(name: string, from: string): ClassInheritance[];
   /** Local declarations first, then imports, then a unique project class if there is no binding. */
@@ -191,6 +265,15 @@ function addClass(map: Map<string, ClassInheritance[]>, key: string, decl: Class
   const list = map.get(key);
   if (list) list.push(decl);
   else map.set(key, [decl]);
+}
+
+function removeClass(map: Map<string, ClassInheritance[]>, key: string, decl: ClassInheritance) {
+  const list = map.get(key);
+  if (!list) return;
+  const at = list.indexOf(decl);
+  if (at < 0) return;
+  list.splice(at, 1);
+  if (!list.length) map.delete(key);
 }
 
 /**
@@ -209,6 +292,8 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   let projectSubclasses: Promise<Map<string, ClassInheritance[]>> | undefined;
   const subclasses = new Map<string, Promise<ReadonlyMap<string, ClassInheritance[]>>>();
   const imports = new Map<string, Promise<Map<string, ImportBinding> | null>>();
+  const importSources = new Set<string>();
+  const moduleFiles = new Map<string, Promise<string | null>>();
   const answers = new Map<string, Map<string, Promise<ClassInheritance[]>>>();
   const exact = (name: string, from: string): ClassInheritance[] => {
     const found = byName.get(name) ?? [];
@@ -219,6 +304,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const bindingsOf = (from: string): Promise<Map<string, ImportBinding> | null> => {
     let pending = imports.get(from);
     if (!pending) {
+      importSources.add(from);
       pending = deps
         .readFiles([from])
         .then((files) => {
@@ -227,6 +313,28 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
         })
         .catch(() => null);
       imports.set(from, pending);
+    }
+    return pending;
+  };
+  // Module resolution depends on the file layout, not on edited declarations: keep it so
+  // patching a file does not re-ask the server for every unchanged importer's module.
+  const moduleFileOf = (module: string, from: string): Promise<string | null> => {
+    const resolve = deps.moduleFile;
+    if (!resolve) return Promise.resolve(null);
+    const key = `${from}\0${module}`;
+    let pending = moduleFiles.get(key);
+    if (!pending) {
+      pending = resolve(module, from).then(
+        (file) => {
+          if (!file) moduleFiles.delete(key);
+          return file;
+        },
+        () => {
+          moduleFiles.delete(key);
+          return null;
+        },
+      );
+      moduleFiles.set(key, pending);
     }
     return pending;
   };
@@ -240,7 +348,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
     if (!remaining || !deps.moduleFile) return [];
     // `from . import X` names the package itself: resolve its `__init__`.
     const named = /^\.+$/.test(module) ? `${module}__init__` : module;
-    const file = await deps.moduleFile(named, from).catch(() => null);
+    const file = await moduleFileOf(named, from);
     if (file) {
       const declared = (byPath.get(file) ?? []).filter((decl) => decl.name === name);
       if (declared.length) return declared;
@@ -258,6 +366,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
   const index: InheritanceIndex = {
     byName,
     byPath,
+    importSources,
     subclasses: () => (projectSubclasses ??= subclassMap(index)),
     subclassesIn: (path) => {
       let pending = subclasses.get(path);
@@ -282,6 +391,24 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       subclasses.clear();
       projectSubclasses = undefined;
     },
+    replaceClasses: (path, classes) => {
+      for (const cls of byPath.get(path) ?? []) {
+        removeClass(byName, cls.name, cls);
+        for (const base of new Set(cls.bases)) removeClass(byBase, base, cls);
+      }
+      byPath.delete(path);
+      for (const cls of classes) {
+        addClass(byName, cls.name, cls);
+        addClass(byPath, path, cls);
+        for (const base of new Set(cls.bases)) addClass(byBase, base, cls);
+      }
+      // The file's declarations changed: its imports may have too, and any cached
+      // resolution or subclass map may have named one of its classes.
+      imports.delete(path);
+      answers.clear();
+      subclasses.clear();
+      projectSubclasses = undefined;
+    },
     exact,
     readImports: async (paths) => {
       // Without a module lookup an import never resolves a base: nothing to read for it.
@@ -289,6 +416,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       if (!unread.length) return;
       const files = deps.readFiles(unread).catch(() => new Map<string, string[] | null>());
       for (const p of unread) {
+        importSources.add(p);
         imports.set(
           p,
           files.then((f) => {
@@ -303,7 +431,7 @@ export function inheritanceIndex(graph: readonly ClassInheritance[], deps: Inher
       const found = exact(name, from);
       if (found.length) return Promise.resolve(found);
       const global = byName.get(name) ?? [];
-      const fallback = global.length === 1 ? global : [];
+      const fallback = global.length === 1 ? [...global] : [];
       if (!deps.moduleFile) return Promise.resolve(fallback);
       let resolved = answers.get(from);
       if (!resolved) answers.set(from, (resolved = new Map()));
@@ -362,8 +490,10 @@ export function projectPythonIndex(): Promise<PythonIndex> {
 }
 
 /** An open buffer's imports can change before the saved declarations refresh the index. */
-export function invalidatePythonImports(path: string) {
+export function invalidatePythonImports(path: string, before?: Text, after?: Text) {
   if (!indexCache) return;
+  // The index keeps nothing else of a file's text, so other edits leave the subclass maps alone.
+  if (before && after && sameImportBindings(textImportBindings(before), textImportBindings(after))) return;
   void indexCache.pending.then(
     ({ index }) => index.invalidateImports(path),
     () => {},

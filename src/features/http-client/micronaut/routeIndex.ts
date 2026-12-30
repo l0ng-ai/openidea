@@ -8,7 +8,6 @@ import { ipcPath } from "@/platform/paths";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import {
   foldersOf,
-  indexKey,
   isScannable,
   normal,
   projectOf,
@@ -17,6 +16,7 @@ import {
   sourceAt,
   type Change,
 } from "../jaxrs/routeIndex";
+import { indexKey } from "../indexKey";
 import type { JaxrsSource } from "../jaxrs/routes";
 import { constantPool, type ConstantPool } from "../spring/constants";
 import type { Controller } from "../spring/endpoints";

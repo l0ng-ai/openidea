@@ -9,7 +9,7 @@ import {
   type ClearCachesResult,
   type HostMetrics,
 } from "@/platform/ipc";
-import { maybeEditorService } from "@/workbench/contributions";
+import { maybeEditorService, releaseEndpointCaches } from "@/workbench/contributions";
 import { MAX_LOCAL_RESOURCE_SAMPLES, memoryPercent, type LocalResourceSample } from "./resources";
 
 interface PerfState {
@@ -84,6 +84,7 @@ export async function refreshMetrics(): Promise<number | null> {
 
 export async function clearCaches(): Promise<ClearCachesResult | null> {
   maybeEditorService()?.releaseCaches?.();
+  releaseEndpointCaches();
   if (!isTauri()) return null;
   const result = await call(commands.clearCaches());
   void refreshMetrics();

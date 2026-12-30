@@ -7,7 +7,6 @@
  */
 import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { create } from "zustand";
 import type {
   HierarchyChoice,
   HierarchyMemberKind,
@@ -27,6 +26,7 @@ import { openPopup } from "@/editor/lsp/popupStore";
 import { summarizeWorkspaceEdit } from "@/editor/lsp/workspaceEdit";
 import { cannotPerform } from "./catalog";
 import { applyEdit, cancellable } from "./signature";
+import { useHierarchyDialog } from "./dialogStores";
 
 export interface MemberRow {
   id: string;
@@ -92,7 +92,6 @@ export interface HierarchyRequest {
   info: HierarchyMembers;
 }
 
-export const useHierarchyDialog = create<{ request: HierarchyRequest | null }>(() => ({ request: null }));
 let seq = 0;
 let running: AbortController | null = null;
 

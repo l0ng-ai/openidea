@@ -4,8 +4,8 @@ use super::theme::ThemeDef;
 use ide_extension::package::PluginIcon;
 use ide_extension::{CapabilityInfo, ContributionInfo, UiContribution};
 pub use ide_plugin::{
-    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, StatusItem,
-    WorkbenchEvent,
+    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, RevealAnchor,
+    StatusItem, WorkbenchEvent,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -108,8 +108,51 @@ pub struct PluginNetSetting {
     pub pending: Option<String>,
 }
 
+/// A `fs.read:setting:` grant's folder for Settings › Plugins: the approved one while the setting holds it, else the pending one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFsReadSetting {
+    /// The setting key the folder path comes from (`uploadDir` of `fs.read:setting:uploadDir`).
+    pub setting: String,
+    /// The approved folder path, while the setting still holds it.
+    pub path: Option<String>,
+    /// The folder path the setting holds now when it is not the approved one.
+    pub pending: Option<String>,
+}
+
 fn default_true() -> bool {
     true
+}
+
+/// What stage a plugin failure happened in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginFailureKind {
+    /// Manifest parsing, package validation or contribution registration failed.
+    Load,
+    /// Wasm compilation, instantiation or `activate()` failed.
+    Activation,
+    /// Runtime Wasm trap (panic, fuel/memory/table limit or timeout).
+    Crash,
+    /// An updated version failed to start and was rolled back to the previous version.
+    UpdateRollback,
+}
+
+/// Sanitized, bounded failure diagnostic attached to a plugin or crash notice for
+/// the opt-in "Report to Author…" flow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFailure {
+    pub kind: PluginFailureKind,
+    /// Version of the plugin that failed (for `UpdateRollback`, the broken update's version).
+    pub version: String,
+    /// Single-line sanitized reason for notifications and the pre-filled issue title.
+    pub summary: String,
+    /// Sanitized and truncated error message plus stderr tail.
+    pub detail: String,
+    /// Whether this failure represents a plugin error suitable for reporting to its author
+    /// (`false` for security revocations or incomplete local uninstalls).
+    pub reportable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -145,6 +188,9 @@ pub struct PluginInfo {
     pub project_override: Option<bool>,
     pub status: PluginStatus,
     pub error: Option<String>,
+    /// Last sanitized failure in this session, for the opt-in "Report to Author…" dialog.
+    #[serde(default)]
+    pub last_failure: Option<PluginFailure>,
     pub has_code: bool,
     /// Declared capabilities with risk and grant state.
     pub capabilities: Vec<CapabilityInfo>,
@@ -153,6 +199,9 @@ pub struct PluginInfo {
     pub net_hosts: Vec<String>,
     /// Setting-derived hosts (`net:setting:`), approved in Settings, listed next to the `net:ask` ones.
     pub net_settings: Vec<PluginNetSetting>,
+    /// Setting-derived readable folders (`fs.read:setting:`), approved in Settings.
+    #[serde(default)]
+    pub fs_read_settings: Vec<PluginFsReadSetting>,
     /// What it contributes while live (point + label).
     pub contributions: Vec<ContributionInfo>,
     /// `activation` events of the manifest.
@@ -420,6 +469,20 @@ pub enum PluginEvent {
         /// Buttons running the plugin's own commands (`ui.notify`).
         actions: Vec<ide_plugin::NotificationAction>,
     },
+    /// Host-originated crash / failure / update-rollback notice (distinct from plugin
+    /// `Notification` so plugins cannot spoof host crash-reporting actions and the UI
+    /// can localize the copy).
+    #[serde(rename_all = "camelCase")]
+    FailureNotice {
+        plugin_id: String,
+        plugin_name: String,
+        /// True when the plugin was disabled for this session (`PluginStatus::Failed`).
+        disabled: bool,
+        /// Set for `PluginFailureKind::UpdateRollback` with the restored version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_version: Option<String>,
+        failure: PluginFailure,
+    },
     /// A plugin's status bar item was set (`item`) or removed.
     #[serde(rename_all = "camelCase")]
     StatusItemChanged { plugin_id: String, id: String, item: Option<StatusItem> },
@@ -526,9 +589,15 @@ pub enum PluginEvent {
     /// waiting prompt here, or because an OAuth browser loopback callback arrived for this window).
     #[serde(rename_all = "camelCase")]
     PromptWaiting { plugin_id: String },
-    /// Bring the tool window of the plugin's view `view` to the front.
+    /// Bring the tool window of the plugin's view `view` to the front, or open a plugin dialog
+    /// (optionally anchored to an editor range via `views.reveal-at`, API 1.28).
     #[serde(rename_all = "camelCase")]
-    RevealView { plugin_id: String, view: String },
+    RevealView {
+        plugin_id: String,
+        view: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<RevealAnchor>,
+    },
     /// A plugin view's stripe badge was set (`badge`) or cleared in the receiving window (API 1.21).
     #[serde(rename_all = "camelCase")]
     ViewBadgeChanged { plugin_id: String, view: String, badge: Option<String> },
@@ -569,6 +638,7 @@ impl PluginEvent {
             | Self::EndpointsChanged { plugin_id, .. }
             | Self::RunConfigurationsChanged { plugin_id, .. }
             | Self::Notification { plugin_id, .. }
+            | Self::FailureNotice { plugin_id, .. }
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
             | Self::ContextChanged { plugin_id, .. }

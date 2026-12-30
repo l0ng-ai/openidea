@@ -33,7 +33,6 @@ import {
   cursorGroupRight,
   deleteGroupForward,
   deleteLine as deleteDocLine,
-  insertNewlineAndIndent,
   moveLineDown,
   moveLineUp,
   selectGroupLeft,
@@ -41,11 +40,13 @@ import {
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
 import { lineContinuation } from "./lineContinuation";
+import { newlineAndIndent } from "./newline";
 import { humpLeft, humpRight, wordStartLeft, type WordEdges } from "../model/camelHumps";
 import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
 import { documentLanguage } from "./renderedDocs";
 import { stringSeam } from "./joinStrings";
+import { textEscapes } from "./textEscapes";
 import { isYamlEntry, planYamlMove } from "./yamlMove";
 import { charAround } from "@/platform/codePoints";
 import type { WordMoveStops } from "@/platform/editorSettings";
@@ -1588,7 +1589,7 @@ function newLineCommand(before: boolean): Command {
       ),
     }).state;
     let result: Transaction | null = null;
-    insertNewlineAndIndent({ state: atEnd, dispatch: (tr) => (result = tr) });
+    newlineAndIndent({ state: atEnd, dispatch: (tr) => (result = tr) });
     if (!result) return false;
     const tr: Transaction = result;
     view.dispatch({ changes: tr.changes, selection: tr.selection, scrollIntoView: true, userEvent: "input" });
@@ -1897,15 +1898,19 @@ export const joinLines: Command = (view) => {
 function caseOf(state: EditorState, from: number, to: number, lower: boolean): string {
   const text = state.sliceDoc(from, to);
   const conv = (t: string) => (lower ? t.toLowerCase() : t.toUpperCase());
-  const keep: Array<[number, number]> = [];
+  const keep = textEscapes(state, from, to).map((e): [number, number] => [
+    Math.max(e.from, from) - from,
+    Math.min(e.to, to) - from,
+  ]);
   syntaxTree(state).iterate({
     from,
     to,
     enter: (n) => {
-      if (/Escape/.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
+      if (/escape/i.test(n.type.name)) keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
     },
   });
   if (!keep.length) return conv(text);
+  keep.sort(([a], [b]) => a - b);
   let out = "";
   let pos = 0;
   for (const [a, b] of keep) {

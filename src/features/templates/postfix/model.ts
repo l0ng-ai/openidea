@@ -1629,7 +1629,7 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   const start = windowFrom + scanExpressionStart(text, text.length, language);
   if (start >= dot) return null;
   const inner = state.sliceDoc(start, dot);
-  if (/^\d[\d']*$/.test(inner)) return null; // `1.` is a number literal being typed
+  if (!key && /^\d[\d'_]*$/.test(inner)) return null; // `1.` is a number literal being typed
   const cFamily = C_LANGS.includes(language);
   if (cFamily && /^\s*#\s*(?:import|include)\b/.test(line.text)) return null;
   const isStatement = (from: number) => lineIsBlankBefore(state, from) && (!cFamily || startsCStatement(state, from));
@@ -1653,11 +1653,15 @@ export function findPostfixTarget(state: EditorState, pos: number, language: str
   }
 
   // Widen through the syntax tree: ancestors ending at the key (or the dot).
-  let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(state).resolveInner(dot, -1);
+  // A Go line that ends in a dot goes on in the next one, so there the tree is that of the text without the key.
+  const isGo = language === "go";
+  const tree = syntaxTree(isGo ? state.update({ changes: { from: dot, to: pos }, filter: false }).state : state);
+  const end = isGo ? dot : pos;
+  let n: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(dot, -1);
   while (n.parent && (n.from > start || n.to < dot)) n = n.parent;
   for (; n; n = n.parent) {
     if (STOP_NODE.test(n.name) || n.type.isError) break;
-    if (n.to < dot || n.to > pos) break;
+    if (n.to < dot || n.to > end) break;
     if (n.from >= start) continue;
     const textN = state.sliceDoc(n.from, dot).trim();
     if (!textN || KEYWORD_START.test(textN) || textN.endsWith(".")) break;

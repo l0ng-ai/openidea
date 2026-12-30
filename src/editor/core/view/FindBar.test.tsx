@@ -2,14 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { history, undo } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { executeAction, registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, isMacHost, useKeymap } from "@/platform/keymap";
 import { getContext } from "@/platform/context";
 import { provideFindResults } from "@/workbench/contributions";
 import { registerEditorActions } from "../actions";
-import { findExtension, findResultLines, findScope, setFindScope } from "../cm/find";
+import {
+  findExtension,
+  findMarks,
+  findResultLines,
+  findScope,
+  setFindMarks,
+  setFindOpen,
+  setFindScope,
+} from "../cm/find";
 import {
   FindPanel,
   findWordAtCaret,
@@ -34,17 +42,29 @@ afterEach(() => {
 });
 
 function setup() {
+  const listeners = new Set<(u: { docChanged: boolean; selectionSet: boolean }) => void>();
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({
       doc: "foo\nFOO\nfoo",
-      extensions: [findExtension(), history(), EditorState.allowMultipleSelections.of(true)],
+      extensions: [
+        findExtension(),
+        history(),
+        EditorState.allowMultipleSelections.of(true),
+        EditorView.updateListener.of((u) => {
+          if (!u.docChanged && !u.selectionSet) return;
+          for (const fn of listeners) fn({ docChanged: u.docChanged, selectionSet: u.selectionSet });
+        }),
+      ],
     }),
   });
   const target: FindTarget = {
     id: "test-find",
     view: () => view,
-    watch: () => () => {},
+    watch: (fn) => {
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
     isOpen: () => true,
     results: (options) => ({
       title: `Occurrences of '${options.search}'`,
@@ -124,6 +144,51 @@ describe("Find bar navigation", () => {
 
     expect(undo(view)).toBe(true);
     expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+  });
+});
+
+describe("Find bar recounting", () => {
+  it("updates counter on selection moves without extra mark dispatches and restores marks after reopen", async () => {
+    const { field, view } = setup();
+    setSearch(field, "foo");
+    await waitFor(() => expect(screen.getByText("1/3")).toBeInTheDocument());
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+
+    let markDispatches = 0;
+    const countMarks = EditorView.updateListener.of((u) => {
+      if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setFindMarks)))) markDispatches++;
+    });
+    act(() => {
+      view.dispatch({ effects: StateEffect.appendConfig.of(countMarks) });
+    });
+
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 4, head: 7 } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+    expect(markDispatches).toBe(0);
+
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 1, head: 2 } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText("?/3")).toBeInTheDocument();
+    expect(markDispatches).toBe(0);
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+
+    act(() => {
+      view.dispatch({ effects: setFindOpen.of(false) });
+    });
+    expect(view.state.field(findMarks)).toEqual([]);
+
+    await act(async () => {
+      view.dispatch({ effects: setFindOpen.of(true), selection: { anchor: 0, head: 3 } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+    expect(screen.getByText("1/3")).toBeInTheDocument();
   });
 });
 

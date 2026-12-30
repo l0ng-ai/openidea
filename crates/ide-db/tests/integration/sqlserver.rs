@@ -291,6 +291,9 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
         (&fk.map(String::from)[..], &["NO_ACTION", "NO_ACTION"].map(String::from)[..])
     );
     assert_eq!(cells(pool.rows(sql::foreign_keys(d), 100).await.unwrap()), [fk]);
+    for (_, q) in sql::server_objects(d).into_iter().flatten() {
+        pool.rows(q, 100).await.unwrap_or_else(|e| panic!("{q}: {}", e.message));
+    }
     assert_eq!(cells(pool.rows(&sql::completion_columns(d, sql::CompletionScope::All), 100).await.unwrap()).len(), 4);
     assert_eq!(cells(pool.rows(&sql::routines(d, "dbo").unwrap(), 100).await.unwrap())[0][..2], ["Touch", "procedure"]);
     let properties = cells(pool.rows(&sql::table_properties(d, "dbo", "Child").unwrap(), 100).await.unwrap());
@@ -392,6 +395,57 @@ async fn sqlserver_foreign_keys_and_checks_are_listed_dropped_and_added() {
     );
     assert_eq!(checks, [("orders_check".to_owned(), "([a]>(0))".to_owned())]);
     run(&["DROP TABLE oi_keys.orders", "DROP TABLE oi_keys.pairs", "DROP SCHEMA oi_keys"]).await;
+}
+
+/// A table's triggers are listed with when they fire and on which statements, and Go to DDL reads
+/// the definition of a trigger, a procedure and a function.
+#[tokio::test]
+async fn sqlserver_triggers_are_listed_and_definitions_are_read() {
+    use ide_db::DbObjectKind as Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_triggers_{}", std::process::id());
+    let run = async |statements: &[&str]| {
+        for s in statements {
+            db.execute("s", &s.replace("oi_triggers", &schema), 10, &c).await.unwrap();
+        }
+    };
+    run(&[
+        "CREATE SCHEMA oi_triggers",
+        "CREATE TABLE oi_triggers.orders (id int PRIMARY KEY)",
+        "CREATE TRIGGER oi_triggers.log_change ON oi_triggers.orders AFTER DELETE, INSERT, UPDATE AS RETURN",
+        "CREATE TRIGGER oi_triggers.no_delete ON oi_triggers.orders INSTEAD OF DELETE AS RETURN",
+        "CREATE PROCEDURE oi_triggers.[close]]order's] AS SELECT 1",
+        "CREATE FUNCTION oi_triggers.one() RETURNS int AS BEGIN RETURN 1 END",
+    ])
+    .await;
+    let details = db.table_details("s", &schema, "orders").await.unwrap();
+    let triggers: Vec<_> =
+        details.triggers.iter().map(|t| (t.name.as_str(), t.timing.as_str(), t.events.as_str())).collect();
+    assert_eq!(
+        triggers,
+        [("log_change", "after", "insert or update or delete"), ("no_delete", "instead of", "delete")]
+    );
+    for (kind, name, ddl) in [
+        (
+            Kind::Trigger,
+            "no_delete",
+            "CREATE TRIGGER oi_triggers.no_delete ON oi_triggers.orders INSTEAD OF DELETE AS RETURN;\n",
+        ),
+        (Kind::Procedure, "close]order's", "CREATE PROCEDURE oi_triggers.[close]]order's] AS SELECT 1;\n"),
+        (Kind::Function, "one", "CREATE FUNCTION oi_triggers.one() RETURNS int AS BEGIN RETURN 1 END;\n"),
+    ] {
+        let read = db.object_ddl("s", &schema, kind, name).await.unwrap();
+        assert_eq!(read, ddl.replace("oi_triggers", &schema));
+    }
+    run(&[
+        "DROP TABLE oi_triggers.orders",
+        "DROP PROCEDURE oi_triggers.[close]]order's]",
+        "DROP FUNCTION oi_triggers.one",
+        "DROP SCHEMA oi_triggers",
+    ])
+    .await;
 }
 
 /// Modify Table's column changes: the type is read as `alter column` needs it back, and the
@@ -516,5 +570,43 @@ async fn sqlserver_table_properties_are_read_and_the_compression_changes() {
         format!("drop schema {name}"),
     ] {
         run(statement).await;
+    }
+}
+
+#[tokio::test]
+async fn sqlserver_lists_server_and_database_objects() {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("oi_objects_{}", std::process::id());
+    db.execute("s", &format!("CREATE DATABASE {name}"), 1, &c).await.unwrap();
+    let target = format!("s:{name}");
+    for stmt in [
+        format!("CREATE LOGIN {name} WITH PASSWORD = 'Oi_objects_1'"),
+        format!("CREATE USER shopkeeper FOR LOGIN {name}"),
+        "CREATE ROLE readers".to_owned(),
+        format!("EXEC sp_addlinkedserver @server = '{name}', @srvproduct = 'SQL Server'"),
+    ] {
+        db.execute(&target, &stmt, 1, &c).await.unwrap();
+    }
+    let all = db.server_objects(&target).await.unwrap();
+    assert_eq!(kinds(&all.server), "Login ServerRole LinkedServer");
+    let logins = objects(&all.server, Kind::Login);
+    assert!(logins.contains(&"sa".to_owned()) && logins.contains(&name), "{logins:?}");
+    assert!(objects(&all.server, Kind::ServerRole).contains(&"sysadmin".to_owned()));
+    assert_eq!(objects(&all.server, Kind::LinkedServer), [name.as_str()]);
+    assert_eq!(kinds(&all.database), "User Role");
+    assert_eq!(objects(&all.database, Kind::User), ["dbo", "guest", "INFORMATION_SCHEMA", "shopkeeper", "sys"]);
+    let roles = objects(&all.database, Kind::Role);
+    assert!(roles.contains(&"db_owner".to_owned()) && roles.contains(&"readers".to_owned()), "{roles:?}");
+    db.disconnect(&target).await;
+    for stmt in [
+        format!("EXEC sp_dropserver '{name}'"),
+        format!("ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {name}"),
+        format!("DROP LOGIN {name}"),
+    ] {
+        db.execute("s", &stmt, 1, &c).await.unwrap();
     }
 }

@@ -73,6 +73,9 @@ pub enum Capability {
     Lsp(String),
     /// Read files outside the project under one path.
     FsRead(String),
+    /// Read files outside the project under the folder set in the `string` setting `key`,
+    /// approved when the user applies its value in Settings (`fs.read:setting:uploadDir`).
+    FsReadSetting(String),
     /// Write files outside the project under one path.
     FsWrite(String),
     /// Load the plugin's Java agent into the JVMs of Java run configurations. Never
@@ -144,6 +147,7 @@ impl Capability {
             | Self::Process(_)
             | Self::Lsp(_)
             | Self::FsRead(_)
+            | Self::FsReadSetting(_)
             | Self::FsWrite(_)
             | Self::JavaAgent
             // Whatever the other plugin does for its callers: unknown from here.
@@ -203,6 +207,9 @@ impl Capability {
                 format!("Send requests to the {server} language server, which reads and changes the project's files")
             }
             Self::FsRead(path) => format!("Read files under {path}, outside the project"),
+            Self::FsReadSetting(key) => {
+                format!("Read files under the folder set in the `{key}` setting, outside the project")
+            }
             Self::FsWrite(path) => format!("Change files under {path}, outside the project"),
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
             Self::UrlHandle(host) => format!("Open {host} links you click inside the IDE instead of the browser"),
@@ -250,6 +257,35 @@ fn is_absolute_on_any_platform(path: &str) -> bool {
     let drive =
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/');
     drive || path.starts_with('/') || path.starts_with("\\\\") || std::path::Path::new(path).is_absolute()
+}
+
+/// Validates a folder path from a `fs.read:setting:<key>` setting value:
+/// absolute (or `~/…`), no `..` segments, and not a filesystem root (`/` or `C:\`).
+pub fn valid_fs_setting_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("choose a folder path".into());
+    }
+    if !is_absolute_on_any_platform(trimmed) && !trimmed.starts_with('~') {
+        return Err(format!("{trimmed:?}: use an absolute folder path (or ~/…)"));
+    }
+    if has_parent_segment(trimmed) {
+        return Err(format!("{trimmed:?}: write the folder's path without `..`"));
+    }
+    if is_filesystem_root(trimmed) {
+        return Err(format!("{trimmed:?}: covers a whole file system; choose a folder"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Whether `path` names an entire filesystem root (`/` or `C:\` / `C:/`), with either separator.
+fn is_filesystem_root(path: &str) -> bool {
+    let stripped = path.trim_end_matches(['/', '\\']);
+    if stripped.is_empty() {
+        return true;
+    }
+    let bytes = stripped.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// `example.com` matches exactly; `*.example.com` matches any subdomain (not the apex).
@@ -410,6 +446,7 @@ impl fmt::Display for Capability {
             Self::Process(b) => write!(f, "process:{b}"),
             Self::Lsp(s) => write!(f, "lsp:{s}"),
             Self::FsRead(p) => write!(f, "fs.read:{p}"),
+            Self::FsReadSetting(key) => write!(f, "fs.read:setting:{key}"),
             Self::FsWrite(p) => write!(f, "fs.write:{p}"),
             Self::JavaAgent => f.write_str("java.agent"),
             Self::UrlHandle(h) => write!(f, "url.handle:{h}"),
@@ -476,6 +513,20 @@ impl FromStr for Capability {
                     Ok(Self::Lsp(arg.to_owned()))
                 }
                 "fs.read" | "fs.write" => {
+                    // `fs.read:setting:<key>` names the plugin's `string` setting the
+                    // folder path comes from; the same key rule as `net:setting:<key>`.
+                    if kind == "fs.read"
+                        && let Some(key) = arg.strip_prefix("setting:")
+                    {
+                        let valid_key = !key.is_empty()
+                            && key.len() <= 64
+                            && key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+                        return if valid_key {
+                            Ok(Self::FsReadSetting(key.to_owned()))
+                        } else {
+                            Err(format!("invalid setting key in {s:?}"))
+                        };
+                    }
                     if !is_absolute_on_any_platform(arg) && !arg.starts_with('~') {
                         return Err(format!("{s:?}: use an absolute path (or ~/…)"));
                     }
@@ -844,6 +895,33 @@ mod net_setting_tests {
         assert!(!literal.covers(&derived));
         assert!(!derived.covers(&"net.http:gitlab.intranet.example".parse().unwrap()));
         assert!(!derived.covers(&"net:setting:other".parse().unwrap()));
+    }
+
+    #[test]
+    fn fs_read_setting_grants_parse_print_and_stay_strict() {
+        let cap: Capability = "fs.read:setting:uploadDir".parse().unwrap();
+        assert_eq!(cap, Capability::FsReadSetting("uploadDir".into()));
+        assert_eq!(cap.to_string(), "fs.read:setting:uploadDir");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        assert!(cap.describe().contains("`uploadDir`"));
+
+        let literal: Capability = "fs.read:/tmp/uploads".parse().unwrap();
+        assert!(!cap.covers(&literal));
+        assert!(!literal.covers(&cap));
+        assert!(!cap.covers(&"fs.read:setting:other".parse().unwrap()));
+        assert!(cap.covers(&cap));
+
+        for bad in ["fs.read:setting:", "fs.read:setting:a b", "fs.read:setting:a:b", "fs.write:setting:uploadDir"] {
+            assert!(bad.parse::<Capability>().is_err(), "{bad}");
+        }
+
+        assert_eq!(valid_fs_setting_path(" ~/Downloads ").unwrap(), "~/Downloads");
+        assert_eq!(valid_fs_setting_path("D:\\test-uploads").unwrap(), "D:\\test-uploads");
+        assert_eq!(valid_fs_setting_path("/Users/me/work").unwrap(), "/Users/me/work");
+        for bad in ["", "relative/path", "/", "\\", "C:\\", "C:/", "/tmp/../etc", "D:\\data\\..\\secret"] {
+            assert!(valid_fs_setting_path(bad).is_err(), "{bad}");
+        }
     }
 
     /// The host of a setting value passes the same rules as a manifest host,

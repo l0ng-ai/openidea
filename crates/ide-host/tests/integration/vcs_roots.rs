@@ -86,10 +86,12 @@ async fn patches_read_and_write_the_requested_repository() {
             vcs::vcs_patch_preview(&host, "main", Some(root.clone()), patch.clone(), None, None).await.unwrap();
         assert!(preview.base.is_none());
         assert_eq!(preview.files.len(), 1);
-        vcs::vcs_apply_patch(&host, "main", Some(root.clone()), patch, Some(vec!["same.txt".into()])).await.unwrap();
+        vcs::vcs_apply_patch(&host, "main", Some(root.clone()), patch, Some(vec!["same.txt".into()]), false)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_to_string(root.join("same.txt")).unwrap(), format!("root {i}\n"));
     }
-    assert!(vcs::vcs_apply_patch(&host, "main", Some(base.join("outside")), String::new(), None).await.is_err());
+    assert!(vcs::vcs_apply_patch(&host, "main", Some(base.join("outside")), String::new(), None, false).await.is_err());
 
     for (i, root) in roots.iter().enumerate() {
         std::fs::write(root.join("same.txt"), format!("project patch {i}\n")).unwrap();
@@ -158,10 +160,12 @@ async fn patches_read_and_write_the_requested_repository() {
     .unwrap();
     assert!(explicit_repo.base.is_none());
     assert!(explicit_repo.files.iter().all(|file| !file.applies));
-    assert!(vcs::vcs_apply_project_patch(&host, "main", base.join("outside"), patch.clone(), None).await.is_err());
+    assert!(
+        vcs::vcs_apply_project_patch(&host, "main", base.join("outside"), patch.clone(), None, false).await.is_err()
+    );
     let cross_root_rename = "diff --git a/front/same.txt b/back/moved.txt\nsimilarity index 100%\nrename from front/same.txt\nrename to back/moved.txt\n";
     assert!(
-        vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), cross_root_rename.into(), None)
+        vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), cross_root_rename.into(), None, false)
             .await
             .is_err()
     );
@@ -171,6 +175,7 @@ async fn patches_read_and_write_the_requested_repository() {
         project_root.clone(),
         patch.clone(),
         Some(vec!["front/same.txt".into()]),
+        false,
     )
     .await
     .unwrap();
@@ -181,7 +186,8 @@ async fn patches_read_and_write_the_requested_repository() {
     git(&roots[0], &["restore", "--", "same.txt"]);
     std::fs::write(roots[1].join("same.txt"), "local edit\n").unwrap();
 
-    let partial = vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), patch.clone(), None).await.unwrap();
+    let partial =
+        vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), patch.clone(), None, false).await.unwrap();
     assert_eq!(partial.outcome.applied, ["front/same.txt"]);
     assert!(partial.outcome.conflicts.is_empty());
     assert_eq!(partial.failures.len(), 1);
@@ -193,7 +199,7 @@ async fn patches_read_and_write_the_requested_repository() {
     }
     git(&roots[0], &["restore", "--", "same.txt"]);
     git(&roots[1], &["commit", "-am", "conflicting local commit"]);
-    let conflicted = vcs::vcs_apply_project_patch(&host, "main", project_root, patch, None).await.unwrap();
+    let conflicted = vcs::vcs_apply_project_patch(&host, "main", project_root, patch, None, false).await.unwrap();
     assert_eq!(conflicted.outcome.applied, ["front/same.txt"]);
     assert_eq!(conflicted.outcome.conflicts, ["back/same.txt"]);
     assert_eq!(conflicted.conflicted_repositories, [roots[1].clone()]);
@@ -273,6 +279,7 @@ async fn patches_read_and_write_the_requested_repository() {
             patch.into(),
             None,
             vec![mapping(), make_invalid(base.into())],
+            false,
         )
         .await
         .is_err()
@@ -286,6 +293,7 @@ async fn patches_read_and_write_the_requested_repository() {
         patch.into(),
         Some(vec![source.into()]),
         vec![mapping()],
+        false,
     )
     .await
     .unwrap();
@@ -340,9 +348,10 @@ async fn patches_read_and_write_the_requested_repository() {
     assert!(diff.old_path.is_none());
     assert!(matches!(diff.content, ide_vcs::PatchDiffContent::Text { before: Some(before), after: Some(after) }
             if before == "content\n" && after == "repaired content\n"));
-    let applied = vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, vec![to_file(&existing)])
-        .await
-        .unwrap();
+    let applied =
+        vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, vec![to_file(&existing)], false)
+            .await
+            .unwrap();
     assert!(applied.failures.is_empty());
     assert_eq!(applied.outcome.applied, [ide_core::ipc_path::to_ipc(&existing)]);
     assert_eq!(std::fs::read_to_string(&existing).unwrap(), "repaired content\n");
@@ -405,7 +414,8 @@ async fn patches_read_and_write_the_requested_repository() {
     .await
     .unwrap();
     assert_eq!(diff.path, roots[1].join("located/src/settings.txt"));
-    let applied = vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, mappings).await.unwrap();
+    let applied =
+        vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, mappings, false).await.unwrap();
     assert!(applied.failures.is_empty());
     assert_eq!(applied.outcome.applied.len(), 2);
     assert_eq!(std::fs::read_to_string(&*report.source).unwrap(), "total=200\n");
@@ -483,6 +493,7 @@ async fn patches_read_and_write_the_requested_repository() {
         patch,
         Some(vec![new_mail.into(), new_widget.into()]),
         preview.automatic_mappings,
+        false,
     )
     .await
     .unwrap();

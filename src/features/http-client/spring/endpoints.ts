@@ -22,6 +22,7 @@ export interface QueryParam {
 }
 
 export interface Endpoint {
+  framework: "Spring" | "JAX-RS" | "Micronaut";
   className: string;
   methodName: string;
   /** Offset of the method name (gutter line). */
@@ -166,10 +167,7 @@ export class Constants {
       if (v != null) return v;
     }
     const init = this.fields.get(last);
-    if (init && !seen.has(last)) {
-      seen.add(last);
-      return this.value(init, enums, seen);
-    }
+    if (init && !seen.has(last)) return this.value(init, enums, new Set([...seen, last]));
     if (!qualifier && !enums) {
       const v = this.external?.(undefined, last);
       if (v != null) return v;
@@ -255,7 +253,7 @@ function annotation(p: Param, name: string): Annotation | undefined {
   return p.annotations.find((a) => a.name === name);
 }
 
-/** Map-typed `@RequestParam` / `@RequestHeader` collect all of them: nothing to generate. */
+/** Unnamed `@RequestParam` maps and `@RequestHeader` maps collect all values. */
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
@@ -290,9 +288,10 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   for (const p of method.params) {
     const rp = annotation(p, "RequestParam");
     const rh = annotation(p, "RequestHeader");
-    if (rp && !isMap(p.type)) {
-      const name = c.string(rp.args.get("value")) || c.string(rp.args.get("name")) || p.name;
-      query.push({ name, value: c.string(rp.args.get("defaultValue")) });
+    if (rp) {
+      const name = c.string(rp.args.get("value")) || c.string(rp.args.get("name"));
+      if (isMap(p.type) && !name?.trim()) continue;
+      query.push({ name: name || p.name, value: c.string(rp.args.get("defaultValue")) });
     } else if (rh && !isMap(p.type)) {
       const name = c.string(rh.args.get("value")) || c.string(rh.args.get("name")) || p.name;
       headers.push({ name, value: c.string(rh.args.get("defaultValue")) ?? `{{${name}}}` });
@@ -327,6 +326,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;
   return {
+    framework: "Spring",
     className: cls.name,
     methodName: method.name,
     offset: method.nameStart,

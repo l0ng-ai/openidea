@@ -56,6 +56,7 @@ export function ImageDiffHost({
       hasFocus: () => !!root.current?.contains(document.activeElement),
       isReady: () => true,
       chunkCount: () => 0,
+      text: () => null,
     }),
     [],
   );

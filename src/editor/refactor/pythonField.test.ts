@@ -390,7 +390,7 @@ describe("Python Introduce Field", () => {
     });
     await submitName("double");
     const expected =
-      'class C:\n    def __init__(self, value):\n        """Init."""\n        self.double = self.value * 2\n        self.value = value\n\n' +
+      'class C:\n    def __init__(self, value):\n        """Init."""\n        self.value = value\n        self.double = self.value * 2\n\n' +
       "    def compute(self):\n        return self.double\n";
     expect(v.state.doc.toString()).toBe(expected);
     expect(undo(v)).toBe(true);
@@ -821,9 +821,233 @@ describe("Python Introduce Field", () => {
     expect(popup()).toMatchObject({ kind: "rename", initial: "l1" });
     closeName();
     expect(v.state.doc.toString()).toBe(
-      "class C:\n    def __init__(self):\n        self.l1 = self.l\n        self.l = 1\n        self.value = 2\n\n" +
+      "class C:\n    def __init__(self):\n        self.l = 1\n        self.l1 = self.l\n        self.value = 2\n\n" +
         "    def run(self):\n        return self.l1\n",
     );
+  });
+
+  /** `init` and `rest` are the bodies of `__init__(self, a)` and of the class after it. */
+  const initClass = (init: string, rest: string, head = "class C:") =>
+    `${head}\n    def __init__(self, a):\n        ${init}\n\n    ${rest}\n`;
+
+  it.each([
+    [
+      "the last change of the attribute",
+      "self.x = [a]\n        self.x.append(a)\n        self.y = 1",
+      "self.x.append(a)",
+    ],
+    [
+      "a compound statement that sets it",
+      "if a:\n            self.x = [a]\n        else:\n            self.x = []",
+      "= []",
+    ],
+    ["a comment on the line", "self.x = [a]  # items\n        self.y = 1", "# items"],
+    ["several statements on the line", "self.x = [a]; self.y = 1\n        self.z = 1", "self.y = 1"],
+    [
+      "a method that sets it",
+      "self.reset()\n        self.y = 1\n\n    def reset(self):\n        self.x = []",
+      "self.reset()",
+    ],
+    ["an inherited __init__", "super().__init__(a)\n        self.y = 1", "super().__init__(a)", "class C(Base):"],
+    ["a helper that may change it", "self.x = [a]\n        configure(self)\n        self.y = 1", "configure(self)"],
+    [
+      "a method that changes it",
+      "self.x = []\n        self.load()\n        self.y = 1\n\n    def load(self):\n        self.x.append(1)",
+      "self.load()",
+    ],
+    [
+      "an inherited method",
+      "super().__init__()\n        self.setup()\n        self.y = 1",
+      "self.setup()",
+      "class C(Base):",
+    ],
+    ["a helper that gets the receiver", "configure(self)\n        self.y = 1", "configure(self)"],
+  ])("puts the field in __init__ after %s", async (_name, init, before, head?: string) => {
+    const src = initClass(init, "def run(self):\n        return len(self.x)", head);
+    const v = viewWith(src, "len(self.x)");
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toBe(
+      src
+        .replace("return len(self.x)", "return self.value")
+        .replace(before, `${before}\n        self.value = len(self.x)`),
+    );
+  });
+
+  it("follows the attributes read by the methods the expression calls", async () => {
+    const rest = "def total(self):\n        return self.x + 1\n\n    def run(self):\n        return self.total() * 2";
+    const v = viewWith(initClass("self.x = a\n        self.y = 1", rest), "self.total() * 2");
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toContain("self.x = a\n        self.value = self.total() * 2\n        self.y = 1\n");
+  });
+
+  it("puts the field after all attributes when the expression passes the receiver on", async () => {
+    const v = viewWith(
+      initClass("self.x = a\n        self.y = 1\n        print(a)", "def run(self):\n        return render(self)"),
+      "render(self)",
+    );
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toMatch(/self\.y = 1\n {8}self\.\w+ = render\(self\)\n {8}print\(a\)\n/);
+  });
+
+  it.each([
+    ["an inherited method", "self.read_all()"],
+    ["a method of the base class", "super().read()"],
+    ["an item of the object", "self['host']"],
+    ["an item found by the object", "REGISTRY[self]"],
+  ])("puts the field after the attributes when the expression uses %s", async (_name, expr) => {
+    const init = "super().__init__(a)\n        self.path = a\n        print(a)";
+    const v = viewWith(initClass(init, `def run(self):\n        return ${expr}`, "class C(Base):"), expr);
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toMatch(/self\.path = a\n {8}self\.\w+ = .*\n {8}print\(a\)\n/);
+  });
+
+  it("accepts a keyword argument named like a parameter of __init__", async () => {
+    const v = viewWith(initClass("pass", "def run(self):\n        return Foo(a=1)"), "Foo(a=1)");
+    await runField(v);
+    expect(popup()).toMatchObject({ kind: "rename" });
+  });
+
+  it("puts the field after code that may call a method it gets", async () => {
+    const rest = "def add(self, v):\n        self.x.append(v)\n\n    def run(self):\n        return len(self.x)";
+    const v = viewWith(initClass("self.x = []\n        a.walk(self.add)\n        self.y = 1", rest), "len(self.x)");
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toContain(
+      "a.walk(self.add)\n        self.value = len(self.x)\n        self.y = 1\n",
+    );
+  });
+
+  it("follows a method the expression passes on", async () => {
+    const rest =
+      "def rank(self, v):\n        return self.x[v]\n\n    def run(self):\n        return sorted(DATA, key=self.rank)";
+    const v = viewWith(initClass("self.x = a\n        self.y = 1", rest), "sorted(DATA, key=self.rank)");
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toMatch(/self\.x = a\n {8}self\.\w+ = sorted\(DATA, key=self\.rank\)\n {8}self\.y/);
+  });
+
+  it("keeps the start of __init__ for a class attribute it leaves alone", async () => {
+    const rest = "RATE = 3\n\n    def run(self):\n        return self.RATE * 2";
+    const v = viewWith(initClass("super().__init__()\n        self.run()", rest, "class C(Base):"), "self.RATE * 2");
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toMatch(/__init__\(self, a\):\n {8}self\.\w+ = self\.RATE \* 2\n {8}super/);
+  });
+
+  it.each([
+    [
+      "a property setter sets",
+      "self.p = a",
+      "@property\n    def p(self):\n        return self.x\n\n    @p.setter\n    def p(self, v):\n        self.x = v",
+      "self.x + 1",
+    ],
+    [
+      "__new__ sets",
+      "pass",
+      "def __new__(cls, a):\n        obj = super().__new__(cls)\n        obj.x = 1\n        return obj",
+      "self.x + 1",
+    ],
+    ["the class body imports", "pass", "from m import x", "self.x + 1"],
+    ["shares a name with a module __init__ imports from", "from json import loads", "y = 1", "json.dumps(1)"],
+    ["shares a name with a comprehension variable of __init__", "self.y = [c for c in a]", "z = 1", "c + 1"],
+  ])("accepts a name that %s", async (_name, init, member, expr) => {
+    const rest = `${member}\n\n    def load(self):\n        self.x = 2\n\n    def run(self):\n        return ${expr}`;
+    const v = viewWith(initClass(init, rest), expr);
+    await runField(v);
+    expect(showHint).not.toHaveBeenCalled();
+    expect(popup()).toMatchObject({ kind: "rename" });
+  });
+
+  it("ignores attributes of other objects", async () => {
+    const v = viewWith(
+      initClass("self.x = a\n        a.y = 1", "y = 3\n\n    def run(self):\n        return self.y + 1"),
+      "self.y + 1",
+    );
+    await runField(v);
+    closeName();
+    expect(v.state.doc.toString()).toMatch(/__init__\(self, a\):\n {8}self\.\w+ = self\.y \+ 1\n {8}self\.x = a\n/);
+  });
+
+  it.each([
+    [
+      "a parameter of __init__ has a name it uses",
+      "pass",
+      "def run(self):\n        return len(a)",
+      "'a' is a local variable",
+    ],
+    [
+      "a local variable of __init__ has a name it uses",
+      "x = 1",
+      "def run(self):\n        return len(x)",
+      "'x' is a local variable",
+    ],
+    [
+      "only another method sets the attribute",
+      "pass",
+      "def load(self):\n        self.x = []\n\n    def run(self):\n        return len(self.x)",
+      "'self.x', which __init__ does not set",
+    ],
+    ...[
+      ["registers the method that sets the attribute", "a.on_click(self.load)"],
+      ["sets the attribute in a callback", "def cb():\n            self.x = []\n        a.on(cb)"],
+      ["only mentions __init__ in a string", "log('C.__init__')"],
+      ["only declares the attribute", "self.x: list[int]"],
+      ["calls a static method", "self.fmt(a)"],
+    ].map(([name, init]) => [
+      `__init__ ${name}`,
+      init!,
+      "@staticmethod\n    def fmt(v):\n        return str(v)\n\n    def load(self):\n        self.x = []\n\n    def run(self):\n        return len(self.x)",
+      "'self.x', which __init__ does not set",
+    ]),
+    [
+      "__init__ may return first",
+      "if a:\n            return\n        self.x = []",
+      "def run(self):\n        return len(self.x)",
+      "may return before",
+    ],
+    [
+      "__init__ calls the method first",
+      "self.x = []\n        self.start()\n        self.x = [a]",
+      "def start(self):\n        self.run()\n\n    def run(self):\n        return len(self.x)",
+      "uses 'run' before",
+    ],
+  ])("refuses the expression when %s", async (_name, init, rest, reason) => {
+    const src = initClass(init, rest);
+    const v = viewWith(src, rest.slice(rest.lastIndexOf("len(")));
+    await runField(v);
+    expect(showHint).toHaveBeenCalledWith(v, expect.stringContaining(reason));
+    expect(v.state.doc.toString()).toBe(src);
+  });
+
+  it.each([
+    ["the expression", "len(self.x)"],
+    ["a method it calls", "self.total() * 2"],
+  ])("does not create an __init__ where %s reads an attribute only a method sets", async (_name, expr) => {
+    const src =
+      "class C:\n    def load(self):\n        self.x = []\n\n    def total(self):\n        return len(self.x)\n\n" +
+      `    def run(self):\n        return ${expr}\n`;
+    const v = viewWith(src, expr, expr.startsWith("len") ? 1 : 0);
+    await runField(v);
+    expect(showHint).toHaveBeenCalledWith(v, expect.stringContaining("which __init__ would not set"));
+    expect(v.state.doc.toString()).toBe(src);
+  });
+
+  it.each([
+    ["an operator", "1\n            + 2", true],
+    ["adjacent strings", '"a"\n            "b"', true],
+    ["the arguments of a call", "max(\n                1, 2)", false],
+    ["a multi-line string", '"""a\nb"""', false],
+  ])("keeps a value split over lines by %s valid", async (_name, value, parentheses) => {
+    const src = `class C:\n    def run(self):\n        return (\n            ${value}\n        )\n`;
+    const v = viewWith(src, value);
+    await runField(v);
+    if (popup()?.kind === "list") await pick("one");
+    closeName();
+    expect(v.state.doc.toString()).toContain(` = ${parentheses ? `(${value})` : value}\n`);
   });
 
   it("suggests a field name, not a constant name", async () => {

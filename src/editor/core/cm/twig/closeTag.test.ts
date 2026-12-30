@@ -69,6 +69,7 @@ describe("the end tag of a Twig block tag", () => {
     ["{% verbatim %}", "{% endverbatim %}"],
     ["{%- if a -%}", "{%- endif %}"],
     ["{%~ if a %}", "{%~ endif %}"],
+    ["{%- verbatim %}", "{% endverbatim %}"],
     ["{%if a%}", "{%endif%}"],
     ["{% if a % 2 %}", "{% endif %}"],
   ])("is added when %s is typed", async (tag, end) => {

@@ -28,7 +28,13 @@ A configuration that ran shows its console in the detail pane; one debugged from
 
 ## Docker
 
-OpenIDEA drives Docker through the `docker` CLI, so anything that provides a working `docker` command works: Docker Desktop, OrbStack, Colima, Rancher Desktop or a plain Docker Engine. It looks for `docker` in `OPENIDEA_DOCKER`, on `PATH`, and in the usual install folders of those tools.
+OpenIDEA works with Docker Desktop, OrbStack, Colima, Rancher Desktop, Docker Engine and Podman.
+For Podman, choose **Docker CLI default** when you add a connection. Start your Podman machine first if you use one.
+Compose needs a provider such as Docker Compose. That provider requires a running Podman socket.
+
+OpenIDEA looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
+If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
+To choose a specific executable, set `OPENIDEA_DOCKER` to its full path before starting OpenIDEA.
 
 ### Connections
 

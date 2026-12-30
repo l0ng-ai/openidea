@@ -166,12 +166,12 @@ impl Timeline {
                         i
                     }
                 };
-                self.merge_tool(index, update);
+                Self::merge_tool(&mut self.entries[index], update);
                 out.changed.push(index);
             }
             "tool_call_update" => {
                 let Some(&index) = self.tools.get(&str_field(update, "toolCallId")) else { return out };
-                self.merge_tool(index, update);
+                Self::merge_tool(&mut self.entries[index], update);
                 out.changed.push(index);
             }
             "plan" => {
@@ -241,7 +241,7 @@ impl Timeline {
         self.entries.len() - 1
     }
 
-    fn merge_tool(&mut self, index: usize, update: &Value) {
+    pub(crate) fn merge_tool(entry: &mut AgentEntry, update: &Value) {
         let AgentEntry::Tool {
             title,
             kind,
@@ -258,7 +258,7 @@ impl Timeline {
             attribution,
             compaction,
             ..
-        } = &mut self.entries[index]
+        } = entry
         else {
             return;
         };
@@ -517,18 +517,23 @@ impl Timeline {
     pub fn card_activity(&mut self, id: &str, of: &Timeline) -> Option<usize> {
         let &index = self.cards.get(id)?;
         let AgentEntry::Subagent { tools, activity, .. } = &mut self.entries[index] else { return None };
-        let calls = of.entries.iter().filter_map(|e| match e {
-            AgentEntry::Tool { title, kind, .. } => Some(if title.is_empty() { kind } else { title }),
-            _ => None,
-        });
-        let count = calls.clone().count() as u32;
-        let latest = calls.clone().next_back().cloned();
+        let (count, latest) = of.tool_activity();
         if *tools == count && *activity == latest {
             return None;
         }
         *tools = count;
         *activity = latest;
         Some(index)
+    }
+
+    pub fn tool_activity(&self) -> (u32, Option<String>) {
+        let calls = self.entries.iter().filter_map(|e| match e {
+            AgentEntry::Tool { title, kind, .. } => Some(if title.is_empty() { kind } else { title }),
+            _ => None,
+        });
+        let count = calls.clone().count() as u32;
+        let latest = calls.clone().next_back().cloned();
+        (count, latest)
     }
 
     /// Marks the subagents still working as stopped (their agent is gone).
