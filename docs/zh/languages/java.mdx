@@ -153,7 +153,7 @@ Maven 模块会编译到 Maven 自己的输出目录（`target/classes`、`targe
 
 ### 'switch' 中的 'default' 不是最后一个分支
 
-当 `switch` 语句中的 `default` 标签后面还有其他 case 标签时报告。对于箭头规则，**将 'default' 移为最后一个分支**（Alt+Enter）会把它移到 switch 的末尾。对于 `default:` 标签，仅当下一个标签之前的直接语句以 `break` 或 `yield` 语句结束、`default` 之前还有其他标签时其分支也以直接的 `break` 或 `yield` 语句结束，并且最后一个分支以 `break`、`return`、`throw`、`continue` 或 `yield` 结束时才提供修复，从而移动 `default` 不会改变实际执行的分支；移动的范围从 `default` 到下一个标签，包含其中的注释。switch 表达式、`when` 守卫、不完整的 switch 以及存在语法错误的 switch 不作检查。此检查只读取语法树。
+当 `switch` 语句中的 `default` 标签后面还有其他 case 标签时报告。对于箭头规则，**将 'default' 移为最后一个分支**（Alt+Enter）会把它移到 switch 的末尾。对于 `default:` 标签，仅当下一个标签之前的直接语句以 `break` 或 `yield` 语句结束、`default` 之前还有其他标签时其分支也以直接的 `break` 或 `yield` 语句结束，并且最后一个分支以 `break`、`return`、`throw`、`continue` 或 `yield` 结束时才提供修复，从而移动 `default` 不会改变实际执行的分支；移动的范围从 `default` 到下一个标签，包含其中的注释。如果要移动的 `default:` 分支与后面的分支使用同一个变量名，且其中一方在 switch 作用域中声明了该变量，也不提供修复。switch 表达式、`when` 守卫、不完整的 switch 以及存在语法错误的 switch 不作检查。此检查只读取语法树。
 
 ### 修饰符顺序错误
 
