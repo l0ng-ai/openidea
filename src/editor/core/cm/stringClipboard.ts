@@ -1,4 +1,4 @@
-import { Annotation, ChangeSet, EditorState, Prec, Text, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorState, Facet, Prec, Text, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree, getIndentUnit, indentString } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
@@ -7,7 +7,20 @@ import { rubyPlaces } from "./rubyInterpolation";
 /** Files where `name="…"` may be a JSX attribute, which has no escapes, even if the tree shows a string. */
 const JSX = new Set(["javascriptreact", "typescriptreact"]);
 const JS = new Set([...JSX, "javascript", "typescript"]);
-const LANGUAGES = new Set([...JS, "java", "kotlin", "python", "rust", "go", "c", "cpp", "csharp", "swift", "ruby"]);
+const LANGUAGES = new Set([
+  ...JS,
+  "java",
+  "kotlin",
+  "python",
+  "rust",
+  "go",
+  "c",
+  "cpp",
+  "csharp",
+  "swift",
+  "ruby",
+  "sql",
+]);
 /** Ruby's `'…'`, where only `\\` and `\'` are escapes. */
 const RUBY_SINGLE = "ruby-single";
 const BYTE_LANGUAGES = new Set(["go", "c", "cpp", "ruby"]);
@@ -16,13 +29,32 @@ const BYTE_ESCAPE = /^\\[x0-7]/;
 interface PlainString {
   quote: string;
   language: string;
-  /** `\/` is an escape: a JavaScript string, not one of a language embedded in a template literal. */
+  /**
+   * `\/` is an escape: a JavaScript string, not one of a language embedded in a template literal.
+   * In SQL, whether `\` starts an escape at all.
+   */
   slash: boolean;
   /** `\xC3` and `\303` are bytes of UTF-8 text, not code points. */
   bytes: boolean;
   /** Indentation of the following lines when a multi-line paste becomes a `+` concatenation, else null. */
   splitIndent: string | null;
 }
+
+/** Whether the dialect of the SQL file reads backslash escapes in `'…'`, asked at each copy and paste. */
+export const sqlBackslashEscapes = Facet.define<() => boolean>();
+
+const readsBackslashes = (state: EditorState) => state.facet(sqlBackslashEscapes).some((escapes) => escapes());
+
+const SQL_ESCAPES: Record<string, string> = {
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  b: "\b",
+  "0": "\0",
+  Z: "\x1a",
+  "%": "\\%",
+  _: "\\_",
+};
 
 /** Marks a paste whose lines are indented already, such as one split into a `+` concatenation. */
 export const indentedPaste = Annotation.define<boolean>();
@@ -198,11 +230,35 @@ function partOfOtherLiteral(state: EditorState, node: SyntaxNode, language: stri
   return /^\s*#/.test(before) || (previous?.name === "templateDelimiter" && previous.to === node.from);
 }
 
+/** SQL's `'…'`, where `''` is a quote. The parser reads `'it''s'` as two strings next to each other. */
+function sqlStringAt(state: EditorState, node: SyntaxNode, from: number, to: number): PlainString | null {
+  const isString = (n: SyntaxNode | null): n is SyntaxNode =>
+    n?.name === "String" && state.sliceDoc(n.from, n.from + 1) === "'";
+  if (!isString(node)) return null;
+  let first = node;
+  let last = node;
+  for (let n = node.prevSibling; isString(n) && n.to === first.from; n = n.prevSibling) first = n;
+  for (let n = node.nextSibling; isString(n) && n.from === last.to; n = n.nextSibling) last = n;
+  const text = state.sliceDoc(first.from, last.to);
+  // `E'…'` and BigQuery's `r'…'` have escapes of their own.
+  if (/(^|[^\w$])[a-mo-z]$/i.test(state.sliceDoc(Math.max(0, first.from - 2), first.from))) return null;
+  if (text.length < 2 || text.at(-1) !== "'" || from <= first.from || to >= last.to) return null;
+  const backslashes = readsBackslashes(state);
+  for (let i = 1; i < text.length - 1; i++) {
+    if (text[i] !== "'" && !(backslashes && text[i] === "\\")) continue;
+    if (i + 1 >= text.length - 1 || (text[i] === "'" && text[i + 1] !== "'")) return null;
+    if (from === first.from + i + 1 || to === first.from + i + 1) return null;
+    i++;
+  }
+  return { quote: "'", language: "sql", slash: backslashes, bytes: false, splitIndent: null };
+}
+
 function plainStringAt(state: EditorState, from: number, to: number, language: string): PlainString | null {
   const tree = ensureSyntaxTree(state, to, 50);
   if (!tree) return null;
   for (let node = tree.resolveInner(from, 1); ;) {
     if (["String", "StringLiteral", "string"].includes(node.name)) {
+      if (language === "sql") return sqlStringAt(state, node, from, to);
       const text = state.sliceDoc(node.from, node.to);
       const quote = text[0];
       if (
@@ -245,6 +301,7 @@ function plainStringAt(state: EditorState, from: number, to: number, language: s
 
 function escapeText(text: string, literal: PlainString): string {
   if (literal.language === RUBY_SINGLE) return text.replace(/[\\']/g, "\\$&");
+  if (literal.language === "sql") return text.replace(literal.slash ? /[\\']/g : /'/g, (ch) => ch + ch);
   // oxlint-disable-next-line no-control-regex -- pasted control characters need literal escapes
   return text.replace(/[\\"'\n\r\t\x00-\x1f\x85\u2028\u2029$]|#(?=[{$@])/g, (ch) => {
     // `#{x}`, `#$x` and `#@x` interpolate in Ruby.
@@ -283,6 +340,10 @@ function keepLiteral(state: EditorState, from: number, to: number, escaped: stri
 }
 
 function unescapeText(text: string, literal: PlainString): string {
+  if (literal.language === "sql") {
+    if (!literal.slash) return text.replaceAll("''", "'");
+    return text.replace(/''|\\([^])/g, (_, ch?: string) => (ch ? (SQL_ESCAPES[ch] ?? ch) : "'"));
+  }
   let out = "";
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== "\\") out += text[i];
