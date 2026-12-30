@@ -190,6 +190,7 @@ describe("inspections tree", () => {
       "builtin:python-comparison-with-none",
       "builtin:python-list-creation",
       "builtin:python-incorrect-docstring",
+      "builtin:python-missing-docstring",
       "builtin:python-nested-decorators",
       "builtin:python-dict-creation",
       "builtin:python-shadowing-builtins",
@@ -297,8 +298,11 @@ describe("inspections tree", () => {
     expect(checkState(o, f401)).toBe("on");
     expect(checkState(o, e501)).toBe("off");
     o = setEnabled(o, python, true, tree);
-    // The Python group has an inspection that is off by default, so turning it on records that one.
-    expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
+    // The Python group has inspections that are off by default, so turning it on records them.
+    expect(o).toEqual({
+      "builtin:python-augment-assignment": { enabled: true },
+      "builtin:python-missing-docstring": { enabled: true },
+    });
     expect(checkState(o, python)).toBe("on");
   });
 
