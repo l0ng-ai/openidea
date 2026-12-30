@@ -1,4 +1,4 @@
-import type { NotebookSnapshot, NotebookOutputEvent } from "@/bindings";
+import type { NotebookCell, NotebookOutputEvent, NotebookSnapshot } from "@/bindings";
 import { stripAnsi } from "@/ui/ansi";
 
 export type JsonObject = Record<string, unknown>;
@@ -84,6 +84,52 @@ export function cellOutputText(outputs: readonly unknown[], kind: "normal" | "er
   return joined || null;
 }
 
+type ReductionState = {
+  snapshot: NotebookSnapshot;
+  version: number;
+  dirty: boolean;
+  refresh: boolean;
+  applied: boolean;
+  cells: NotebookCell[] | null;
+  positions: Map<string, number[]> | null;
+};
+
+function reductionState(snapshot: NotebookSnapshot): ReductionState {
+  return {
+    snapshot,
+    version: snapshot.version,
+    dirty: snapshot.dirty,
+    refresh: false,
+    applied: false,
+    cells: null,
+    positions: null,
+  };
+}
+
+function cellIndices(cells: readonly NotebookCell[]): Map<string, number[]> {
+  const indices = new Map<string, number[]>();
+  for (let index = 0; index < cells.length; index++) {
+    const id = cells[index]!.id;
+    const list = indices.get(id);
+    if (list) list.push(index);
+    else indices.set(id, [index]);
+  }
+  return indices;
+}
+
+function reductionResult(state: ReductionState): { snapshot: NotebookSnapshot; refresh: boolean } {
+  if (!state.applied) return { snapshot: state.snapshot, refresh: state.refresh };
+  return {
+    snapshot: {
+      ...state.snapshot,
+      cells: state.cells ?? state.snapshot.cells,
+      version: state.version,
+      dirty: state.dirty,
+    },
+    refresh: state.refresh,
+  };
+}
+
 /** Transient protocol state belongs to an execution, never to persisted MIME bundles. */
 export class OutputReducer {
   private waiting = new Set<string>();
@@ -98,11 +144,28 @@ export class OutputReducer {
   }
 
   reduce(snapshot: NotebookSnapshot, event: NotebookOutputEvent): { snapshot: NotebookSnapshot; refresh: boolean } {
-    if (event.id !== snapshot.id) return { snapshot, refresh: false };
+    const state = reductionState(snapshot);
+    this.apply(state, event);
+    return reductionResult(state);
+  }
+
+  /** Folds a frame's events in order, cloning the cell list and snapshot at most once. */
+  reduceBatch(
+    snapshot: NotebookSnapshot,
+    events: readonly NotebookOutputEvent[],
+  ): { snapshot: NotebookSnapshot; refresh: boolean } {
+    const state = reductionState(snapshot);
+    for (const event of events) this.apply(state, event);
+    return reductionResult(state);
+  }
+
+  /** Applies one event's rules to the running state shared by `reduce` and `reduceBatch`. */
+  private apply(state: ReductionState, event: NotebookOutputEvent) {
+    if (event.id !== state.snapshot.id) return;
     const content = object(event.content);
     // A source acknowledgement may overtake a transient backend wait-clear.
     if (event.kind === "clear_output" && content.wait === true) this.waiting.add(event.cell);
-    if (event.version <= snapshot.version) return { snapshot, refresh: false };
+    if (event.version <= state.version) return;
     const producesOutput = ["stream", "display_data", "execute_result", "error", "update_display_data"].includes(
       event.kind,
     );
@@ -113,7 +176,7 @@ export class OutputReducer {
       this.recovering ||
       deferredClear ||
       event.kind === "update_display_data" ||
-      event.version > snapshot.version + 1 ||
+      event.version > state.version + 1 ||
       event.changedCells.some((id) => id !== event.cell);
     // A gap or cross-cell display update needs backend display-id knowledge. Do not
     // advance the local revision until get() has repaired the authoritative state.
@@ -121,10 +184,16 @@ export class OutputReducer {
       if (event.kind === "clear_output" && content.wait === true) this.waiting.add(event.cell);
       else if (producesOutput || (event.kind === "clear_output" && content.wait !== true))
         this.waiting.delete(event.cell);
-      return { snapshot, refresh: true };
+      state.refresh = true;
+      return;
     }
-    const cells = snapshot.cells.map((cell) => {
-      if (cell.id !== event.cell) return cell;
+    state.applied = true;
+    state.version = event.version;
+    state.dirty = event.dirty;
+    const cells = (state.cells ??= state.snapshot.cells.slice());
+    const positions = (state.positions ??= cellIndices(state.snapshot.cells));
+    for (const index of positions.get(event.cell) ?? []) {
+      const cell = cells[index]!;
       let outputs: unknown[] = cell.outputs;
       let executionCount = cell.executionCount;
       let metadata = cell.metadata;
@@ -149,8 +218,7 @@ export class OutputReducer {
           outputs = [...outputs, { ...body, output_type: event.kind }];
         }
       }
-      return { ...cell, outputs: outputs as typeof cell.outputs, executionCount, metadata };
-    });
-    return { snapshot: { ...snapshot, cells, version: event.version, dirty: event.dirty }, refresh: false };
+      cells[index] = { ...cell, outputs: outputs as typeof cell.outputs, executionCount, metadata };
+    }
   }
 }
