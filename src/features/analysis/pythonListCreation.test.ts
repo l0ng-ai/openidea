@@ -122,6 +122,7 @@ describe("list creation", () => {
 
   it("stops at a comment inside the literal, call or between statements", () => {
     expect(check("a = [1,  # c\n    2]\na.append(3)\n")).toEqual([]);
+    expect(check("a = [f(1  # c\n)]\na.append(2)\n")).toEqual([]);
     expect(check("a = []\n# c\na.append(1)\n")).toEqual([]);
     expect(check("a = []  # c\na.append(1)\n")).toEqual([]);
     expect(check("a = []\na.append(1  # c\n)\na.append(2)\n")).toEqual([]);
@@ -157,6 +158,10 @@ describe("list creation", () => {
   it("skips incomplete statements", () => {
     expect(check("a = [\na.append(1)\n")).toEqual([]);
     expect(check("a = []\na.append(\n")).toEqual([]);
+  });
+
+  it("stops at an error nested inside a literal element", () => {
+    expect(check("a = [f(1 2)]\na.append(3)\n")).toEqual([]);
   });
 });
 

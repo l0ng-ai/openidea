@@ -22,11 +22,14 @@ import { editorController, useFindBars, useTabs } from "../controller";
 import {
   countMatches,
   excludeCurrent,
+  findMarks,
   findNext,
+  findOpen,
   findPrevious,
   findScope,
   findResultLines,
   isExcluded,
+  NO_MARKS,
   regexValid,
   replaceAll,
   replaceNext,
@@ -338,11 +341,25 @@ function recount(target: FindTarget) {
   const view = target.view();
   if (!view) return;
   const opts = optionsOf(target.id);
-  const r = countMatches(view.state);
-  const { from, to } = view.state.selection.main;
-  useFindCounts.setState({ [target.id]: opts.search ? { ...r, excluded: isExcluded(view.state, from, to) } : null });
-  useFindScoped.setState({ [target.id]: !!view.state.field(findScope, false) });
-  view.dispatch({ effects: setFindMarks.of(opts.search ? r.starts : []) });
+  const state = view.state;
+  const r = countMatches(state);
+  const { from, to } = state.selection.main;
+  const excluded = opts.search ? isExcluded(state, from, to) : false;
+  const next = opts.search ? { total: r.total, current: r.current, capped: r.capped, excluded } : null;
+  const prev = useFindCounts.getState()[target.id] ?? null;
+  if (
+    prev?.total !== next?.total ||
+    prev?.current !== next?.current ||
+    prev?.capped !== next?.capped ||
+    prev?.excluded !== next?.excluded
+  )
+    useFindCounts.setState({ [target.id]: next });
+  const scoped = !!state.field(findScope, false);
+  if (useFindScoped.getState()[target.id] !== scoped) useFindScoped.setState({ [target.id]: scoped });
+  const desired = opts.search && state.field(findOpen, false) ? r.starts : NO_MARKS;
+  const now = state.field(findMarks, false) ?? NO_MARKS;
+  if (now !== desired && !(now.length === 0 && desired.length === 0))
+    view.dispatch({ effects: setFindMarks.of(desired) });
 }
 
 function rememberQuery(id: string, replace: boolean) {
@@ -409,6 +426,7 @@ export function FindPanel({ target, version, replace, seq, onFocus, onReplaceSho
   const findBoxRef = useRef<HTMLDivElement>(null);
   const replaceBoxRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const pendingRecount = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const moreRef = useRef<HTMLButtonElement>(null);
   const scrollToResults = useFindPreferences((s) => s.scrollToResults);
   const [moreMenu, setMoreMenu] = useState(false);
@@ -489,19 +507,27 @@ export function FindPanel({ target, version, replace, seq, onFocus, onReplaceSho
       view.dispatch({ selection: { anchor: from } });
       findNext(view, { includeCurrent: true });
     }
+    clearTimeout(pendingRecount.current);
+    pendingRecount.current = undefined;
     recount(target);
   }, [opts, target, version, inChanges, replace]);
 
   // Keep the counter current while the document / selection changes.
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const unwatch = target.watch((u) => {
       if (!u.docChanged && !u.selectionSet) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => recount(target), u.docChanged ? 150 : 0);
+      clearTimeout(pendingRecount.current);
+      pendingRecount.current = setTimeout(
+        () => {
+          pendingRecount.current = undefined;
+          recount(target);
+        },
+        u.docChanged ? 150 : 0,
+      );
     });
     return () => {
-      clearTimeout(timer);
+      clearTimeout(pendingRecount.current);
+      pendingRecount.current = undefined;
       unwatch();
     };
   }, [target, version]);
@@ -524,6 +550,8 @@ export function FindPanel({ target, version, replace, seq, onFocus, onReplaceSho
   const run = (cmd: (v: EditorView) => boolean) => {
     const view = target.view();
     if (view) cmd(view);
+    clearTimeout(pendingRecount.current);
+    pendingRecount.current = undefined;
     recount(target);
   };
   const doReplace = () => {

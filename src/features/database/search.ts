@@ -3,6 +3,7 @@ import type { DataSource, DbTableInfo } from "@/platform/ipc";
 import type { DatabaseSearchIndex, DatabaseSearchObject } from "@/workbench/contributions";
 import { loadSavedCatalog } from "./introspection";
 import { sourceIcon, splitTarget, targetOf } from "./model";
+import { tableIcon } from "./nodes";
 import { projectRequest } from "./requests";
 import { allowsPassiveConsoleMetadata, loadCompletion, loadSources, openConsole, useDatabase } from "./store";
 import { openTableData } from "./treeActions";
@@ -68,7 +69,7 @@ async function searchObjects(
     objects.set(key, {
       key,
       name: table.name,
-      icon: table.kind === "table" ? "db-table" : "db-view",
+      icon: tableIcon(table.kind),
       container: [source, db, schema].filter(Boolean).join(" · "),
       open: () => {
         if (current()) openTableData(target, schema, table.name, catalog);
