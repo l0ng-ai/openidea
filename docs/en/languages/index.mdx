@@ -61,7 +61,7 @@ The IDE never needs `sudo`. It installs tools into its own tools folder in the l
 
 | Method                        | Used for                                                                                                                                                                                             |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| npm                           | Node-based servers such as vtsls, Pyright, Intelephense, the Vue, Svelte, Astro, MDX, Angular, CSS, Sass, HTML, JSON, YAML, Bash and Dockerfile servers. Needs Node.js.                              |
+| npm                           | Node-based servers such as vtsls, Pyright, Intelephense, the Vue, Svelte, Astro, MDX, Angular, CSS, Sass, HTML, JSON, YAML, Bash and Dockerfile servers.                                             |
 | pip into a private virtualenv | basedpyright, ty, pyrefly, Ruff (uses `uv` when available).                                                                                                                                          |
 | pip into a private folder     | debugpy.                                                                                                                                                                                             |
 | `go install`                  | gopls, Delve, sqls. Needs Go.                                                                                                                                                                        |
@@ -70,6 +70,10 @@ The IDE never needs `sudo`. It installs tools into its own tools folder in the l
 | `dotnet tool install`         | Roslyn (C#), csharp-ls, FsAutoComplete. Needs the .NET SDK.                                                                                                                                          |
 | Release download              | clangd, CodeLLDB, vscode-js-debug, JDT LS, java-debug, Kotlin LSP, Lua, Marksman, Taplo, ZLS, terraform-ls and others, from GitHub, Open VSX, Maven Central, the Eclipse download site or HashiCorp. |
 | Bundled                       | The Lombok agent for JDT LS ships with the app.                                                                                                                                                      |
+
+OpenIDEA uses your Node.js first. If a tool needs a newer version or npm is missing, you can download a verified copy of Node.js for IDE tools. To prefer, update or remove it, select **Other Tools › Node.js (IDE tools)** on the Language Servers page. The copy stays out of terminals, run configurations and npm scripts.
+
+Each remote machine or container has its own tools folder. On Linux the download needs `curl` and glibc 2.28 or later on x64 or arm64. On Alpine, install Node.js and npm in the image. To use a mirror, set `NODEJS_ORG_MIRROR` where the IDE backend runs.
 
 When the IDE looks for a server, it checks the executable you set in settings first, then its own tools folder, then your `PATH`. Servers that the IDE cannot install (for example sourcekit-lsp, which comes with the Swift toolchain, or the Godot editor's own server) show an install hint instead.
 

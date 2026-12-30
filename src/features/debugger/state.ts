@@ -6,7 +6,7 @@ import { tx } from "@/platform/i18n";
 import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { logError } from "@/platform/errorLog";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction, executeActionQuietly, getAction } from "@/platform/actions";
 import { goSdkRecovery, goSettingsAction } from "@/platform/buildToolRecovery";
 import { create } from "zustand";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
@@ -131,6 +131,8 @@ export interface DebugSession {
   exitCode: number | null;
   /** Stopped by the user; a non-zero exit code then isn't a failure. */
   stopped?: boolean;
+  /** Stop ended `process` too, and it is still shutting down (root sessions); the debugger may be gone already. */
+  processStopping?: boolean;
   /** What the adapter supports (fetched after start). */
   caps: DebugCapabilities | null;
   /** State of the backend that reads a JVM's objects; absent until the backend reports one. */
@@ -296,10 +298,18 @@ export function isLive(s: DebugSession | null | undefined): boolean {
   return !!s && s.status !== "terminated";
 }
 
+/** Whether Stop ended the process this session's tab debugs and that is still shutting down. */
+export const isProcessStopping = (s: DebugSession) => !!rootOf(s).processStopping;
+
+/** Whether the debugger is gone and so is the process its Stop ends. */
+export function isFinished(s: DebugSession): boolean {
+  return !isLive(s) && !isProcessStopping(s);
+}
+
 /** The session the Debug tool window's Stop acts on: the selected one while it runs (any live one when none is selected). */
 export function stopTarget(): DebugSession | null {
   const s = activeSession();
-  if (s) return isLive(s) ? s : null;
+  if (s) return isFinished(s) ? null : s;
   return Object.values(useDebug.getState().sessions).find(isLive) ?? null;
 }
 
@@ -537,7 +547,7 @@ function replaceFinished(name: string, configId?: string, defer = false): Replac
     return { pinned: own.pinned, tabOrder };
   }
   const finished = sessionsInTabOrder(sessions).filter(
-    (s) => s.parent == null && !isLive(s) && !s.pinned && !pendingReplacements.some((r) => r.session === s.id),
+    (s) => s.parent == null && isFinished(s) && !s.pinned && !pendingReplacements.some((r) => r.session === s.id),
   );
   const selected = active != null ? sessions[active] : undefined;
   const ordered =
@@ -1357,6 +1367,12 @@ export async function stopSession(id: DebugSessionId, options: { stopProcess?: b
   }
   const stoppingProcess =
     options.stopProcess !== false && root.process != null ? stopAssociatedProcess(root.process) : null;
+  if (stoppingProcess && getAction("run.whenStopped")) {
+    patch(root.id, { processStopping: true });
+    void executeActionQuietly("run.whenStopped", root.process).then(() => patch(root.id, { processStopping: false }));
+  }
+  // Only its process is left: this Stop was for that.
+  if (!isLive(root) && !isLive(s)) return stoppingProcess ?? undefined;
   try {
     await call(commands.debugStop(root.id));
   } catch (e) {

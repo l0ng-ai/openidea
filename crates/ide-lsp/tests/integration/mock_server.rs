@@ -11625,6 +11625,164 @@ async fn spring_configuration_yaml_is_completed_by_java_analyzer() {
     mgr.shutdown_all().await;
 }
 
+/// A Spring Boot YAML an editor shows is open on java-analyzer with the shipped definitions. A key
+/// that only code reads by name goes to that code there too, and the document stays open.
+/// A `.properties` file is not open there, and is opened for the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_key_of_an_open_yaml_goes_to_the_code_that_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let launcher = Arc::new(MockLauncher::default());
+    let (java, yaml) = (launcher.state("java-analyzer"), launcher.state("yaml-language-server"));
+    for server in [&java, &yaml] {
+        *server.caps.lock() = incremental_caps();
+    }
+    let range = json!({"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}});
+    let elsewhere = json!({"uri": uri_of(&root.join("application-prod.yml")), "range": range});
+    let read = json!({"uri": uri_of(&root.join("Uses.java")), "range": range});
+    java.respond("textDocument/definition", Value::Null);
+    java.respond("textDocument/references", json!([elsewhere, read]));
+    let mgr = LspManager::with_launcher(root.clone(), registry, Arc::new(|_| {}), launcher.clone());
+    let open = |name: &str, language: &str, text: &str| {
+        let (doc, path) = (DocId::next(), root.join(name));
+        std::fs::write(&path, text).unwrap();
+        mgr.did_open(doc, &path, &LanguageId::new(language), 1, text);
+        (doc, path)
+    };
+    let paths = |found: Vec<ide_core::Location>| found.iter().map(|l| l.path.to_path_buf()).collect::<Vec<_>>();
+
+    let (doc, path) = open("application.yml", "yaml", SPRING_YAML);
+    eventually(|| notified_for(&java, &path, "textDocument/didOpen") == 1).await;
+    let found = mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap();
+    assert_eq!(paths(found), [root.join("Uses.java")]);
+    // Only a key has readers, not its value.
+    assert!(mgr.goto(doc, Pos::new(1, 11), GotoKind::Definition).await.unwrap().is_empty());
+    assert_eq!(java.requested("textDocument/references").len(), 1);
+
+    // An edit reaches the server first, and the key is looked up where it is now.
+    let text = format!("a: 1\n{SPRING_YAML}");
+    mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 0), "a: 1\n")], &|| text.clone());
+    let found = mgr.goto(doc, Pos::new(2, 4), GotoKind::Definition).await.unwrap();
+    assert_eq!(paths(found), [root.join("Uses.java")]);
+    for method in ["textDocument/definition", "textDocument/references"] {
+        assert_eq!(java.requested(method).last().unwrap()["position"], json!({"line": 2, "character": 4}), "{method}");
+    }
+    assert_eq!(
+        java.requested("textDocument/references").last().unwrap()["context"],
+        json!({ "includeDeclaration": false })
+    );
+    assert_eq!(notified_for(&java, &path, "textDocument/didOpen"), 1);
+    assert_eq!(notified_for(&java, &path, "textDocument/didClose"), 0);
+
+    // An edit while either request is answered: the old position finds nothing.
+    for (held, version, line) in [("textDocument/definition", 3, 2), ("textDocument/references", 4, 3)] {
+        let gate = Arc::new(Gate::default());
+        let hold = gate.clone();
+        *java.responder.lock() = Some(Arc::new(move |_, method, _| {
+            if method == held {
+                hold.hold();
+            }
+            None
+        }));
+        let asked = java.requested("textDocument/references").len();
+        let text = format!("{}a: 1\n{SPRING_YAML}", "b: 1\n".repeat(line as usize - 1));
+        let edited = async {
+            eventually(|| gate.entered()).await;
+            mgr.did_change(doc, version, &[change(rng(0, 0, 0, 0), "b: 1\n")], &|| text.clone());
+            gate.open();
+        };
+        let (found, ()) = tokio::join!(mgr.goto(doc, Pos::new(line, 4), GotoKind::Definition), edited);
+        assert!(found.unwrap().is_empty(), "{held}");
+        assert_eq!(java.requested("textDocument/references").len() - asked, usize::from(version == 4));
+    }
+    *java.responder.lock() = None;
+
+    // Only java-analyzer finding nothing itself leads to the readers, not another server doing so.
+    yaml.respond("textDocument/definition", Value::Null);
+    let asked = java.requested("textDocument/references").len();
+    java.errors.lock().insert("textDocument/definition".into(), (-32603, "internal error".into()));
+    assert!(mgr.goto(doc, Pos::new(4, 4), GotoKind::Definition).await.unwrap().is_empty());
+    assert_eq!(java.requested("textDocument/references").len(), asked);
+    java.errors.lock().clear();
+    assert_eq!(paths(mgr.goto(doc, Pos::new(4, 4), GotoKind::Definition).await.unwrap()), [root.join("Uses.java")]);
+
+    let (doc, path) = open("application.properties", "properties", "app.timeout=5\n");
+    assert_eq!(notified_for(&java, &path, "textDocument/didOpen"), 0);
+    let found = mgr.goto(doc, Pos::new(0, 6), GotoKind::Definition).await.unwrap();
+    assert_eq!(paths(found), [root.join("Uses.java")]);
+    eventually(|| notified_for(&java, &path, "textDocument/didClose") == 1).await;
+    assert_eq!(notified_for(&java, &path, "textDocument/didOpen"), 1);
+    mgr.shutdown_all().await;
+}
+
+/// The position belongs to the version it was asked at: any change since, also one that leaves the
+/// same text, finds no readers.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_key_position_is_not_used_after_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let registry = Arc::new(LanguageRegistry::load(None).unwrap());
+    let launcher = Arc::new(MockLauncher::default());
+    let java = launcher.state("java-analyzer");
+    *java.caps.lock() = incremental_caps();
+    java.respond("textDocument/definition", Value::Null);
+    let range = json!({"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}});
+    java.respond("textDocument/references", json!([{"uri": uri_of(&root.join("Uses.java")), "range": range}]));
+    let (path, yaml) = (root.join("application.yml"), LanguageId::new("yaml"));
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    std::fs::write(&path, SPRING_YAML).unwrap();
+    let mgr = LspManager::with_launcher(root, registry, Arc::new(|_| {}), launcher.clone());
+    let mut doc = DocId::next();
+    mgr.did_open(doc, &path, &yaml, 1, SPRING_YAML);
+    eventually(|| notified_for(&java, &path, "textDocument/didOpen") == 1).await;
+    assert_eq!(mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap().len(), 1);
+    let asked = java.requested("textDocument/references").len();
+    let edit = |doc, version, old: u32, new: &str| {
+        let text = SPRING_YAML.replace("timeout", new);
+        mgr.did_change(doc, version, &[change(rng(1, 2, 1, 2 + old), new)], &|| text.clone());
+    };
+
+    // The key is renamed before any server is asked.
+    let mut found = Box::pin(mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition));
+    assert!(futures::poll!(&mut found).is_pending());
+    edit(doc, 2, 7, "port");
+    assert!(found.await.unwrap().is_empty());
+    edit(doc, 3, 4, "timeout");
+
+    // The same text again while the definition is looked up: edited and undone, then reopened.
+    for reopen in [false, true] {
+        let gate = Arc::new(Gate::default());
+        let hold = gate.clone();
+        *java.responder.lock() = Some(Arc::new(move |_, method, _| {
+            if method == "textDocument/definition" {
+                hold.hold();
+            }
+            None
+        }));
+        let old = doc;
+        let changed = async {
+            eventually(|| gate.entered()).await;
+            if reopen {
+                mgr.did_close(old);
+                doc = DocId::next();
+                mgr.did_open(doc, &path, &yaml, 5, SPRING_YAML);
+            } else {
+                edit(old, 4, 7, "port");
+                edit(old, 5, 4, "timeout");
+            }
+            gate.open();
+        };
+        let (found, ()) = tokio::join!(mgr.goto(old, Pos::new(1, 4), GotoKind::Definition), changed);
+        assert!(found.unwrap_or_default().is_empty(), "reopen: {reopen}");
+    }
+    assert_eq!(java.requested("textDocument/references").len(), asked);
+    *java.responder.lock() = None;
+    assert_eq!(mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap().len(), 1);
+    mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_usages_merge_native_and_unsaved_profiles_without_sibling_modules() {
     let mut caps = incremental_caps();

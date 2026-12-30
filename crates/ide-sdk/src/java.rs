@@ -791,6 +791,7 @@ fn own_java_version(module_dir: &Path) -> Option<u32> {
     }
     for name in ["build.gradle.kts", "build.gradle"] {
         let Ok(text) = std::fs::read_to_string(module_dir.join(name)) else { continue };
+        let text = ide_core::gradle::strip_comments(&text);
         for key in ["JavaLanguageVersion.of(", "jvmToolchain("] {
             if let Some(i) = text.find(key) {
                 let rest = &text[i + key.len()..];
@@ -1925,6 +1926,24 @@ echo 'openjdk version 1.8'
         ] {
             std::fs::write(dir.join("build.gradle.kts"), script).unwrap();
             assert_eq!(project_java_version(dir), version);
+        }
+    }
+
+    #[test]
+    fn project_java_version_ignores_commented_out_gradle_settings() {
+        for (file, script, version) in [
+            ("build.gradle", "// sourceCompatibility = 8\nsourceCompatibility = '17'", Some(17)),
+            (
+                "build.gradle.kts",
+                "/* java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } } */\nkotlin { jvmToolchain(21) }",
+                Some(21),
+            ),
+            ("build.gradle.kts", "// kotlin { jvmToolchain(17) }", None),
+            ("build.gradle", "def url = 'https://example.org'; targetCompatibility = '1.8'", Some(8)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), script).unwrap();
+            assert_eq!(project_java_version(dir.path()), version, "{script}");
         }
     }
 

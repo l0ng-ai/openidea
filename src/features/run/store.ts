@@ -1932,6 +1932,9 @@ function finishSession(sessionId: string, code: number | null) {
     return;
   }
   rt.exiting = true;
+  // The debugger waits for the exit itself, not for the reports read below (`whenStopped`). Not
+  // `bump`, which redraws the console: its last output is flushed below.
+  patchSession(sessionId, {});
   // Output still on the channel lands before the exit is applied.
   setTimeout(() => {
     void (async () => {
@@ -2233,7 +2236,9 @@ export async function stopSession(sessionId: string): Promise<void> {
     void watchStopping(sessionId, runId);
   } catch (e) {
     const current = getSession(sessionId);
-    if (current && isLive(current) && current.runId === runId) patchSession(sessionId, { status: "running" });
+    // A watched stop was accepted before: only the attempt to kill the process failed.
+    if (current && isLive(current) && current.runId === runId && !watchedStops.has(runId))
+      patchSession(sessionId, { status: "running" });
     notifications().notify({
       group: "run",
       level: "error",
@@ -2321,6 +2326,22 @@ export function waitForExit(sessionIds: readonly string[], timeoutMs: number | n
     const timer = timeoutMs === null ? undefined : setTimeout(done, timeoutMs);
     const unsubscribe = useRun.subscribe(() => {
       if (!live()) done();
+    });
+  });
+}
+
+/** Resolves once the run's process is not shutting down after a Stop: it exited, or could not be stopped. */
+export function whenStopped(runId: RunId): Promise<void> {
+  const stopping = () =>
+    useRun
+      .getState()
+      .sessions.some((s) => s.runId === runId && s.status === "stopping" && !runtimes.get(s.id)?.exiting);
+  if (!stopping()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = useRun.subscribe(() => {
+      if (stopping()) return;
+      unsubscribe();
+      resolve();
     });
   });
 }

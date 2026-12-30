@@ -18832,6 +18832,9 @@ export type NodeAt = {
 	ancestors: SyntaxNode[],
 };
 
+/**  Why the installer offers a download. An upgrade is optional when the current Node can run npm. */
+export type NodeDownload = { reason: "missing" } | { reason: "packageManager" } | { reason: "upgrade"; found: string; required: string };
+
 export type NodeSettings = {
 	/**  `node` executable; empty = the one on `PATH`. */
 	interpreter?: string,
@@ -25235,6 +25238,8 @@ export type ToolDownloadSettings = {
 	 *  crates.io). Off by default.
 	 */
 	configuredRegistriesOnly?: boolean,
+	/**  Use the IDE's Node.js for its npm tools even when the system version is suitable. */
+	preferManagedNode?: boolean,
 	/**  The managed Vue Language Server release. Empty selects it from the project's Vue dependency. */
 	vueLanguageServerVersion?: string,
 	/**
@@ -25292,6 +25297,8 @@ export type ToolInfo = {
 	/**  How it gets installed, e.g. `npm`, `GitHub release`; `None` when not installable. */
 	installMethod: string | null,
 	canInstall: boolean,
+	/**  Ask before downloading the IDE's Node.js to install this package. */
+	nodeDownload?: NodeDownload | null,
 	/**  Why install is impossible right now (missing npm, no build for this platform, …). */
 	unavailableReason: string | null,
 	canUninstall: boolean,
