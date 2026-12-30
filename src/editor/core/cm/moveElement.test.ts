@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import { LanguageDescription, ensureSyntaxTree } from "@codemirror/language";
+import { EditorSelection, type Extension } from "@codemirror/state";
+import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { EditorView } from "@codemirror/view";
+import { parsedState } from "@/test/parsedState";
 import { moveElementLeft, moveElementRight } from "./moveElement";
 
 /** `|` marks the caret; returns the text (with caret) after running `cmd`. */
 function run(text: string, cmd: typeof moveElementLeft, extensions: Extension = []): string {
   const pos = text.indexOf("|");
   const view = new EditorView({
-    state: EditorState.create({ doc: text.replace("|", ""), selection: EditorSelection.cursor(pos), extensions }),
+    state: parsedState({ doc: text.replace("|", ""), selection: EditorSelection.cursor(pos), extensions }),
   });
-  ensureSyntaxTree(view.state, view.state.doc.length, 5000);
   cmd(view);
   const head = view.state.selection.main.head;
   const doc = view.state.doc.toString();
