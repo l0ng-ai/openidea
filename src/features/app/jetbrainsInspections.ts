@@ -15,6 +15,7 @@ import {
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
   CSS_OVERWRITTEN_PROPERTY_INSPECTION,
   CSS_REDUNDANT_UNIT_INSPECTION,
+  HTML_DEPRECATED_TAG_INSPECTION,
   HTML_DUPLICATE_ID_INSPECTION,
   HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION,
   JAVA_SERIAL_VERSION_INSPECTION,
@@ -101,6 +102,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   // This short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
   ["CheckEmptyScriptTag", HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION],
   ["XmlDuplicatedId", HTML_DUPLICATE_ID_INSPECTION],
+  ["HtmlDeprecatedTag", HTML_DEPRECATED_TAG_INSPECTION],
   ["CssRedundantUnit", CSS_REDUNDANT_UNIT_INSPECTION],
   ["CssOverwrittenProperties", CSS_OVERWRITTEN_PROPERTY_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
