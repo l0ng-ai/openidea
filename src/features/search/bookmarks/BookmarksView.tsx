@@ -302,6 +302,41 @@ const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
   (node.kind === "mark" && !!node.bookmark.lost) ||
   (node.kind === "groupNode" && !!node.node.gone);
 
+type ListNode = Extract<Node, { kind: "list" }>;
+
+/** The files of the lists' bookmarks, in tree order; folders and commits are not files to open. */
+const filesOfLists = (lists: readonly ListNode[]): string[] => [
+  ...new Set(
+    lists.flatMap((l) =>
+      l.children.flatMap((n) => (n.kind === "file" && !n.path.startsWith("git-log:") ? [n.path] : [])),
+    ),
+  ),
+];
+
+/** IDEA's Open All Bookmarked Files: a tab for each file that is there, the last one focused. */
+async function openAllFiles(files: readonly string[]) {
+  const { scope } = useBookmarks.getState();
+  const there = new Set<string>();
+  await Promise.all(files.map((path) => openBookmark({ path }, () => there.add(path))));
+  const found = files.filter((path) => there.has(path));
+  for (const path of found) {
+    // Another project may be opened meanwhile.
+    if (useBookmarks.getState().scope !== scope) return;
+    // oxlint-disable-next-line no-await-in-loop -- tabs open in list order
+    await openLocation(path, null, { preview: false, focus: path === found.at(-1) });
+  }
+}
+
+function openAllItem(lists: readonly ListNode[], missing: ReadonlySet<string>): MenuItem {
+  const files = filesOfLists(lists);
+  return {
+    label: "Open All Bookmarked Files",
+    shortcut: "F4",
+    disabled: files.every((path) => isBookmarkMissing(missing, { path })),
+    run: () => void openAllFiles(files),
+  };
+}
+
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
 /** A bookmark node that belongs to a list: a bookmark or a file or folder holding some. */
@@ -416,7 +451,7 @@ export function BookmarksView() {
     for (const [group, groupNodes] of selectedGroups) group.remove?.(groupNodes)?.run();
   };
 
-  const listMenu = (n: Node & { kind: "list" }): MenuItem[] => [
+  const listMenu = (n: ListNode): MenuItem[] => [
     { label: "New List…", icon: "plus", run: () => newList() },
     { label: "Rename List…", shortcut: "F2", run: () => renameList(n.list) },
     {
@@ -424,6 +459,7 @@ export function BookmarksView() {
       disabled: n.isDefault,
       run: () => updateBookmarkData((d) => setDefaultList(d, n.list.id)),
     },
+    openAllItem([n], missing),
     { kind: "separator" },
     { label: "Delete List", danger: true, run: () => void removeList(n.list, n.count) },
   ];
@@ -497,6 +533,11 @@ export function BookmarksView() {
                 open(node, false);
             }}
             onActivate={(n) => open(n)}
+            onJumpToSource={(_, sel) => {
+              const nodes = [...sel].map((k) => byKey.get(k)).filter((n): n is Node => !!n);
+              if (!nodes.length || !nodes.every((n) => n.kind === "list")) return false;
+              void openAllFiles(filesOfLists(nodes));
+            }}
             onContextMenu={(node, sel, e) => {
               const targets = sel.size
                 ? [...sel].map((k) => byKey.get(k)).filter((n): n is Node => !!n)
@@ -528,6 +569,7 @@ export function BookmarksView() {
                 (target): target is ListedNode =>
                   target.kind === "mark" || target.kind === "file" || target.kind === "folder",
               );
+              const listNodes = targets.filter((target) => target.kind === "list");
               const bookmarkTargets = targets.filter(
                 (target) =>
                   target.kind === "list" ||
@@ -545,6 +587,7 @@ export function BookmarksView() {
                 ...(bookmarkNodes.length
                   ? [{ label: "Move to Another List", submenu: moveMenu(bookmarkNodes, lists) }]
                   : []),
+                ...(listNodes.length === targets.length ? [openAllItem(listNodes, missing)] : []),
                 { kind: "separator" as const },
                 {
                   label:

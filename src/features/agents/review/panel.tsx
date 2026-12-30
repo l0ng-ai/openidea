@@ -24,23 +24,20 @@ interface State {
   /** 0-based, the hunk under the caret or the nearest one below. */
   current: number;
   hunks: number;
-  working: boolean;
   pending: boolean;
 }
 
 const stateOf = (view: EditorView): State => {
-  const { current, hunks, controls } = view.state.field(reviewField);
-  return { current, hunks: hunks.length, ...controls };
+  const { current, hunks, pending } = view.state.field(reviewField);
+  return { current, hunks: hunks.length, pending };
 };
-
-const BUSY = "An agent is working in this project: stop it to undo its changes";
 
 /** Below this width of the bar Undo File moves to its menu too (as `Panel.module.css` hides it). */
 const MEDIUM = 480;
 
 function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; store: StoreApi<State> }) {
   const tx = useTx();
-  const { current, hunks, working, pending } = useStore(store);
+  const { current, hunks, pending } = useStore(store);
   const files = useReview((s) => s.files);
   const paths = queueFiles(files);
   const file = paths.indexOf(queuePath(ctx.path));
@@ -71,7 +68,6 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
     );
   }
   const keepKey = shortcutLabel("agents.review.keepFile");
-  const undoBlocked = working ? tx(BUSY) : undefined;
   const keepFile = () => void (pending || keepInEditor(view, ctx));
   const undoFile = () => void (pending || undoInEditor(view, ctx));
   const undoAll = () => void executeAction("agents.review.undoAll");
@@ -80,8 +76,8 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
     const { left, bottom } = button.getBoundingClientRect();
     const narrow = (bar.current?.getBoundingClientRect().width ?? 0) < MEDIUM;
     showContextMenu({ x: left, y: bottom }, [
-      ...(narrow ? [{ label: "Undo File", disabled: working || pending, run: undoFile }] : []),
-      { label: "Undo All", disabled: working, run: undoAll },
+      ...(narrow ? [{ label: "Undo File", disabled: pending, run: undoFile }] : []),
+      { label: "Undo All", run: undoAll },
       { label: "Keep All", run: keepAll },
     ]);
   };
@@ -126,14 +122,7 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
         </span>
         {step("chevron-right", "Next File with Agent Changes", () => void goToFile(1, editor), paths.length < 2)}
         <span className={styles.spacer} />
-        <Button
-          variant="ghost"
-          size="small"
-          className={styles.all}
-          aria-disabled={working || undefined}
-          {...tooltipAttrs(undoBlocked)}
-          onClick={undoAll}
-        >
+        <Button variant="ghost" size="small" className={styles.all} onClick={undoAll}>
           Undo All
         </Button>
         <Button variant="ghost" size="small" className={styles.all} onClick={keepAll}>
@@ -143,8 +132,7 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
           variant="ghost"
           size="small"
           className={styles.undoFile}
-          aria-disabled={working || pending || undefined}
-          {...tooltipAttrs(undoBlocked)}
+          aria-disabled={pending || undefined}
           onClick={undoFile}
         >
           Undo File
@@ -191,5 +179,5 @@ export function reviewPanel(ctx: EditorDocContext): Extension {
     };
   };
   // First among the top panels.
-  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length || s.controls.elsewhere ? create : null)));
+  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length || s.elsewhere ? create : null)));
 }

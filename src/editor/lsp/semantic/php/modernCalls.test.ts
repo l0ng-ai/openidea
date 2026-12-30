@@ -339,6 +339,62 @@ describe("static closures", () => {
     expect(rewrites("$f = static function () {}; $g = static fn() => 1;")).toEqual([]);
   });
 
+  const inClass = (code: string, method = "function run()") =>
+    rewrites(
+      `class A extends \\App\\Base { ${method} { return ${code}; } function own() {} static function make() {} }`,
+    );
+
+  it.each([
+    "fn() => parent::run()",
+    "function () { return parent::run(...); }",
+    "fn() => PARENT::run()",
+    "fn() => Base::run()",
+    "fn() => \\App\\Base::run()",
+    "fn() => self::own()",
+    "fn() => static::own()",
+    "fn() => A::Own()",
+    "fn() => self::inherited()",
+    "fn() => self::$name()",
+    "fn() => [self::make(), self::own()]",
+    "fn() => fn() => parent::run()",
+  ])("leaves %s in a method alone: the call passes $this on", (code) => {
+    expect(inClass(code)).toEqual([]);
+  });
+
+  it.each([
+    "fn() => self::make()",
+    "fn() => static::MAKE()",
+    "fn() => A::make(...)",
+    "fn() => self::LIMIT + parent::LIMIT",
+    "fn() => self::$items",
+    "fn() => Other::run()",
+    "fn() => new class extends Other { function f() { return parent::f(); } }",
+  ])("reports %s in a method", (code) => {
+    expect(inClass(code).map(([, r]) => r)).toEqual([expect.stringContaining(`return static ${code};`)]);
+  });
+
+  it("reports calls on the class where there is no $this to pass on", () => {
+    expect(inClass("fn() => parent::run()", "static function run()")).toHaveLength(1);
+    expect(rewrites("$f = fn() => A::run();")).toHaveLength(1);
+  });
+
+  it.each([
+    ["trait T { function f() { return fn() => self::g(); } function g() {} }", 0],
+    ["trait T { function f() { return fn() => self::g(); } static function g() {} }", 1],
+    ["enum E { function f() { return fn() => self::g(); } function g() {} }", 0],
+    ["enum E { function f() { return fn() => self::g(); } static function g() {} }", 1],
+    ["enum E: string { function f() { return fn($v) => self::tryFrom($v) ?? self::cases()[0]; } }", 1],
+    ["class A { function f() { return fn($v) => self::from($v); } }", 0],
+    ["class A extends B { public $p { get => fn() => parent::run(); } }", 0],
+    ["class A { public $p { get { return fn() => self::g(); } } static function g() {} }", 1],
+    [
+      "class A { static function f() { return new class extends B { public $p { get => fn() => parent::g(); } }; } }",
+      0,
+    ],
+  ])("looks up methods in the class around: %s", (body, count) => {
+    expect(rewrites(body)).toHaveLength(count);
+  });
+
   it("reports only the outer closure when the inner one uses $this", () => {
     expect(rewrites("$f = function () { return fn() => $this; };")).toEqual([]);
     expect(rewrites("$f = function () { return fn() => 1; };").map(([t]) => t)).toEqual(["function", "fn"]);

@@ -332,8 +332,15 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
   const t = tableOf(n);
   const newConsole = act("db.newConsole", n, { label: "Query Console", icon: "db-console" });
   const refresh = act("db.refresh", n);
-  // Nothing in the database stands behind this row.
-  if (n.kind === "prefixGroup") return [refresh];
+  // Nothing in the database stands behind these rows.
+  if (n.kind === "namespaces" || n.kind === "prefixGroup" || n.kind === "queryFiles") return [refresh];
+  if (n.kind === "queryFile") {
+    const paths = selection.flatMap((node) => (node.kind === "queryFile" ? [node.path] : []));
+    return [
+      { kind: "action", action: "project.copyPath", label: "Copy Path", arg: { kind: "absolute", paths } },
+      refresh,
+    ];
+  }
   const quickDoc = act("db.quickDoc", n);
   const rename = act("db.rename", n, {
     disabled: !(n.kind === "source" || (o && canRename(driver, o, sourceById(id)?.user))),
@@ -517,8 +524,11 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sep,
         drop,
       ];
-    case "foreignKey":
-      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), act("db.goToDdl", n)] }];
+    case "foreignKey": {
+      // The table's DDL does not name a virtual key.
+      const ddl = n.virtual ? [] : [act("db.goToDdl", n)];
+      return [refresh, sep, { label: "Navigation", submenu: [act("db.goToReferencedTable", n), ...ddl] }];
+    }
     case "routine":
     case "package":
     case "sequence":

@@ -159,6 +159,50 @@ describe("Flip comparison", () => {
     expect(flipped("x = new A() ¦> b;")).toBe("x = b < new A();");
   });
 
+  it.each([
+    "x = async ¦<T>(a: T) => a;",
+    "x = async <T¦>(a: T): Promise<T> => { return a; };",
+    "f(async ¦<T, U>(a: T) => a);",
+    "f(async <T, U¦>(a: T) => a);",
+    "x = async ¦<T = any>(a: T) => a;",
+    "x = async <T = any¦>(a: T) => a;",
+    'x = f¦<typeof import("a")>();',
+    'x = await f<typeof import("a")¦>("b");',
+    'x = f¦<typeof import("a").b>(c);',
+    'x = f¦<Partial<typeof import("a")>>(c);',
+    'x = f<Partial¦<typeof import("a")>>(c);',
+    'x = f¦<() => typeof import("a")>(c);',
+    'x = f¦<typeof import("a>b")>(c);',
+    'x = f<A¦<B>, typeof import("a")>(c);',
+    'const { a } = f¦<A<typeof import("a").b>, "c">(d);',
+    "const { a: b } = f<\n  A¦<typeof import('a').b>,\n  'c'\n>(d, (e) => e);",
+    'const a = f<A¦<typeof import("a").b>, B>(d);',
+    'x = [f<A, typeof import("a")¦>(c)];',
+    'g(f¦<A, typeof import("a")>(c));',
+    'g(f<typeof import("a"), A¦>(c));',
+    "x = styled(a)¦<{ b: c }>`d`;",
+    "x = <T<A> a={b} c={d}¦>{e}</T>;",
+    'x = <T<A | "b"¦> c={d} e="f" />;',
+  ])("isn't offered on the angle brackets of %s", (code) => {
+    expect(flipped(code)).toBeNull();
+  });
+
+  it("is offered next to code with such angle brackets", () => {
+    expect(flipped("x = a ¦< b && f<T>(c);")).toBe("x = b > a && f<T>(c);");
+    expect(flipped('x = a ¦=== f<typeof import("a")>(c);')).toBe('x = f<typeof import("a")>(c) === a;');
+    expect(flipped("f(a ¦< b, async <T>(c: T) => c);")).toBe("f(b > a, async <T>(c: T) => c);");
+    expect(flipped('f(a ¦< b, () => { g<typeof import("a")>(c); });')).toBe(
+      'f(b > a, () => { g<typeof import("a")>(c); });',
+    );
+    expect(flipped('x = a ¦< b && f<typeof import("a")>(c);')).toBe('x = b > a && f<typeof import("a")>(c);');
+    expect(flipped('x = f<typeof import("a")>(c) && a ¦> b;')).toBe('x = f<typeof import("a")>(c) && b < a;');
+    expect(flipped('f(a ¦< b, g<typeof import("a")>(c));')).toBe('f(b > a, g<typeof import("a")>(c));');
+    expect(flipped('f(g<typeof import("a")>(c), a ¦> b);')).toBe('f(g<typeof import("a")>(c), b < a);');
+    expect(flipped("x = a ¦< b && typeof import.meta.c;")).toBe("x = b > a && typeof import.meta.c;");
+    expect(flipped("x = async ¦=== b;")).toBe("x = b === async;");
+    expect(flipped("x = a ¦> (b = c);")).toBe("x = (b = c) < a;");
+  });
+
   it("isn't offered on other operators, types, broken code, a selection or in a read-only file", () => {
     expect(flipped("x = a ¦in b;")).toBeNull();
     expect(flipped("x = a ¦+ b;")).toBeNull();

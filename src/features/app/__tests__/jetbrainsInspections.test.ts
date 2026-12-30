@@ -18,6 +18,7 @@ const strict =
   '<inspection_tool class="MavenDuplicateDependenciesInspection" enabled="true" level="ERROR" enabled_by_default="true" />' +
   '<inspection_tool class="MarkdownOutdatedTableOfContents" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownMissingHeaderSpace" enabled="true" level="ERROR" enabled_by_default="true" />' +
+  '<inspection_tool class="MarkdownTablePipeInCodeSpan" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownUnusedLinkDefinition" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownDuplicateLinkDefinition" enabled="true" level="ERROR" enabled_by_default="true" />' +
   "</profile>";
@@ -45,6 +46,7 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
             "builtin:maven-duplicate-dependencies": { enabled: true, severity: "error" },
             "builtin:markdown-outdated-toc": { enabled: false, severity: "warning" },
             "builtin:markdown-header-space": { enabled: true, severity: "error" },
+            "builtin:markdown-pipe-in-code-span": { enabled: false, severity: "warning" },
             "builtin:markdown-unused-link-definition": { enabled: false, severity: "warning" },
             "builtin:markdown-duplicate-link-definition": { enabled: true, severity: "error" },
           },
@@ -52,7 +54,7 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
       },
     ],
   ]);
-  expect(result.profiles).toEqual([{ name: "Strict", count: 10, id: "ide:strict", replaces: false }]);
+  expect(result.profiles).toEqual([{ name: "Strict", count: 11, id: "ide:strict", replaces: false }]);
   expect(result.unmapped).toEqual([
     "PyPep8Inspection: W5",
     "SpellCheckingInspection (Tests)",
@@ -455,6 +457,17 @@ it("carries the unnecessary stop statement inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:php-unnecessary-stop-statement": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the duplicate id inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="XmlDuplicatedId" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:html-duplicate-id": { enabled: true, severity: "warning" },
   });
   expect(result.unmapped).toEqual([]);
 });

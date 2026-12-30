@@ -85,6 +85,7 @@ pub enum DbAuth {
     UserPassword,
     /// The signed-in Windows account (SQL Server integrated security, Windows only).
     Windows,
+    Pgpass,
 }
 
 fn is_default_auth(auth: &DbAuth) -> bool {
@@ -693,6 +694,7 @@ impl DataSource {
     /// database, user, SSL and driver properties come from the URL (properties
     /// of the Advanced tab still apply after the URL's).
     pub fn resolved(&self) -> IdeResult<DataSource> {
+        self.validate_pgpass()?;
         self.validate_duck_lake()?;
         if self.driver == DbDriver::Jdbc {
             if !self.url.starts_with("jdbc:") {

@@ -1,5 +1,6 @@
 /** The IDE's own HTML, XML, YAML and properties inspections; they load with the first such editor. */
 import { registerEditorContribution } from "@/editor/api";
+import { htmlDuplicateIdExtension } from "./htmlDuplicateId";
 import { htmlEmptySelfClosingTagExtension } from "./htmlEmptySelfClosingTag";
 import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
 import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
@@ -30,6 +31,7 @@ export function activate(): () => void {
       id: "analysis.html-empty-self-closing-tag",
       extensions: htmlEmptySelfClosingTagExtension,
     }),
+    registerEditorContribution({ id: "analysis.html-duplicate-id", extensions: htmlDuplicateIdExtension }),
     registerEditorContribution({ id: "analysis.xml-empty-tag-body", extensions: xmlEmptyTagBodyExtension }),
   ];
   return () => disposers.reverse().forEach((d) => d());

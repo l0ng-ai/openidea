@@ -63,6 +63,14 @@ function PasswordDialog({ source, resolve }: { source: DataSource; resolve: (ok:
         />
         <span />
         <Checkbox checked={save} onChange={setSave} label="Save password" />
+        {source.driver === "postgres" && (
+          <>
+            <span />
+            <span className={styles.formHint}>
+              <T>To use a password file, choose PostgreSQL password file in the data source.</T>
+            </span>
+          </>
+        )}
       </div>
     </Dialog>
   );

@@ -590,6 +590,76 @@ describe("Tree horizontal scrolling", () => {
     }
   });
 
+  it("measures its rows once after the pane stops resizing", async () => {
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets = new Set<Element>();
+        constructor(callback: ResizeObserverCallback) {
+          observers.push({ callback, targets: this.targets });
+        }
+        observe(target: Element) {
+          this.targets.add(target);
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target);
+        }
+        disconnect() {
+          this.targets.clear();
+        }
+      },
+    );
+    const resize = (tree: HTMLElement, all: boolean) =>
+      act(() => {
+        for (const { callback, targets } of observers) {
+          const entries = [...targets].filter((target) => all || target !== tree).map((target) => ({ target }));
+          if (targets.has(tree) && [...targets].some((target) => target.hasAttribute("data-row")))
+            callback(entries as unknown as ResizeObserverEntry[], {} as ResizeObserver);
+        }
+      });
+    let shown = 300;
+    const pane = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => shown);
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(640);
+    try {
+      const { tree } = setup({ horizontalScroll: true, defaultExpanded: ["src"] });
+      await frame();
+      resize(tree, true); // What the observer reports first.
+      await frame();
+      width.mockClear();
+      width.mockReturnValue(700);
+      for (let i = 0; i < 3; i++) {
+        shown += 10;
+        resize(tree, true);
+        // The rows follow in a batch of their own when the tree renders in between.
+        resize(tree, false);
+        // oxlint-disable-next-line no-await-in-loop -- one resize a frame
+        await frame();
+      }
+      expect(width).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(spacer(tree)?.style.width).toBe("700px"));
+      expect(width).toHaveBeenCalledTimes(tree.querySelectorAll("[data-row]").length);
+
+      // Rows that change alone, as with another font, and a pane shown again are measured right away.
+      width.mockReturnValue(720);
+      resize(tree, false);
+      await frame();
+      expect(spacer(tree)?.style.width).toBe("720px");
+      shown = 0;
+      resize(tree, true);
+      await frame();
+      width.mockReturnValue(740);
+      shown = 300;
+      resize(tree, true);
+      await frame();
+      expect(spacer(tree)?.style.width).toBe("740px");
+    } finally {
+      width.mockRestore();
+      pane.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("removes widths belonging to collapsed descendants", async () => {
     const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
       this: HTMLElement,

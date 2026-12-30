@@ -1131,3 +1131,52 @@ test("the change shortcuts work wherever the focus is, but in a terminal they ar
   await page.locator("#embedded .xterm-screen").click();
   await expectKept("embedded terminal");
 });
+
+for (const action of ["button", "shortcut", "Undo File", "Undo All"] as const) {
+  test(`Undo during agent work via ${action}`, async ({ workbench: page }) => {
+    const background = action === "Undo File" || action === "Undo All";
+    await stubDesktop(page);
+    const path = "/dev/acme-api/retries.txt";
+    await review(page, path, "retries = 4\n\ntimeout = 30\n", [changed(0, "retries = 2"), changed(2, "timeout = 10")]);
+    await expect(bar(page)).toBeVisible();
+    await page.evaluate(async (background) => {
+      const store = "/src/features/agents/storeState.ts";
+      const { useAgents } = await import(/* @vite-ignore */ store);
+      const task = background ? { status: "ready", background: [{ id: "build" }] } : { status: "running" };
+      useAgents.setState({ tasks: new Map([["task", { ...task, id: "task", isolation: "local" }]]) });
+      window.__ipc.handlers.doc_autosave = () => true;
+      window.__ipc.handlers.agent_review_undo_files = () => 1;
+    }, background);
+    const undo = page.locator(".cm-openidea-reviewActions button", { hasText: "Undo" }).first();
+    await editorWidth(page, 900);
+    const mode = background ? "background" : "running";
+    const evidence = action === "button" || action === "Undo File";
+    if (evidence) await capture(page, `undo-${mode}-wide`);
+    await expect(undo).toBeEnabled();
+    await expect(bar(page).getByRole("button", { name: "Undo File" })).toBeEnabled();
+    if (action === "button") {
+      await undo.click();
+    } else if (action === "shortcut") {
+      await caretAt(page, 1);
+      await page.keyboard.press("Alt+Shift+Backspace");
+    } else {
+      await editorWidth(page, 320);
+      await bar(page).getByRole("button", { name: "More Agent Review Actions" }).click();
+      if (evidence) await capture(page, `undo-${mode}-narrow`);
+      await page.getByRole("menuitem", { name: action }).click();
+      if (action === "Undo All") {
+        await page.getByRole("button", { name: "Undo Changes", exact: true }).click();
+        await expect
+          .poll(() => ipcCalls(page, "agent_review_undo_files"))
+          .toEqual([{ targets: [{ path, revision: 1 }] }]);
+        return;
+      }
+    }
+    await expect(page.locator(".cm-content > .cm-line")).toHaveText([
+      "retries = 2",
+      "",
+      action === "Undo File" ? "timeout = 10" : "timeout = 30",
+      "",
+    ]);
+  });
+}

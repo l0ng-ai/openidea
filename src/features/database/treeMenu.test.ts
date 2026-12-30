@@ -47,27 +47,54 @@ describe("a foreign table's menu", () => {
   });
 });
 
-describe("the menu of a prefix group", () => {
-  const group: DbNode = {
-    kind: "prefixGroup",
-    key: "pg/public/tables/:order_",
+describe("the menu of a row with nothing in the database behind it", () => {
+  const schema = { kind: "schema" as const, key: "pg/public", id: "pg", schema: "public" };
+  const table = {
+    kind: "table" as const,
+    key: "pg/public/tables/order_items",
     id: "pg",
     schema: "public",
-    prefix: "order_",
-    members: [
+    table: { name: "order_items", kind: "table" as const },
+  };
+  const groups: [string, DbNode][] = [
+    ["query files", { kind: "queryFiles", key: "pg/:files", id: "pg", files: ["/work/a.sql"] }],
+    [
+      "databases and schemas",
+      { kind: "namespaces", key: "pg/:schemas", id: "pg", label: "schemas", members: [schema] },
+    ],
+    [
+      "a prefix",
       {
-        kind: "table",
-        key: "pg/public/tables/order_items",
+        kind: "prefixGroup",
+        key: "pg/public/tables/:order_",
         id: "pg",
         schema: "public",
-        table: { name: "order_items", kind: "table" },
+        prefix: "order_",
+        members: [table],
       },
     ],
-  };
+  ];
 
-  it("only refreshes, and Drop from the keyboard does nothing", () => {
-    expect(nodeMenu(group)).toEqual([{ kind: "action", action: "db.refresh", arg: group }]);
-    useDatabase.setState({ selectedNode: group, selectedNodes: [group] });
+  it("copies the paths of the selected query files", () => {
+    const file = (path: string): DbNode => ({ kind: "queryFile", key: `pg/:files/${path}`, id: "pg", path });
+    const [first, second] = [file("/work/a.sql"), file("/work/b.sql")];
+    expect(nodeMenu(first!, [first!, second!])).toEqual([
+      {
+        kind: "action",
+        action: "project.copyPath",
+        label: "Copy Path",
+        arg: { kind: "absolute", paths: ["/work/a.sql", "/work/b.sql"] },
+      },
+      { kind: "action", action: "db.refresh", arg: first },
+    ]);
+  });
+
+  it.each(groups)("only refreshes %s", (_name, node) => {
+    expect(nodeMenu(node)).toEqual([{ kind: "action", action: "db.refresh", arg: node }]);
+  });
+
+  it.each(groups)("keeps Drop from the keyboard away from %s", (_name, node) => {
+    useDatabase.setState({ selectedNode: node, selectedNodes: [node] });
     void getAction("db.drop")!.run({} as never);
     expect(useDatabase.getState().dialog).toBeNull();
     useDatabase.setState({ selectedNode: null, selectedNodes: [] });

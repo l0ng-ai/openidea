@@ -119,6 +119,10 @@ Other JVM options for that server go in **Java build process VM options** on the
 
 In a Maven project with Kotlin sources, OpenIDEA builds the Kotlin code in the background after you save. It uses the project's own Maven configuration and writes to a private output folder. The compiled Kotlin classes are then added to jdtls as libraries, so Java code can call Kotlin code from the same or another module. Errors from this build appear in **Problems** under `kotlin-bridge`. The last good build stays in use until the next build succeeds. The bridge covers compiled Kotlin APIs only. Navigating from Java into Kotlin sources, analysis of unsaved Kotlin edits and cross-language refactoring are not part of it.
 
+## Rearrange Code
+
+**Rearrange Code** (Find Action, or the Code menu) orders each Java class's constructors, static methods, instance methods, then nested types, keeping the original order within each group. Fields and initializer blocks stay where they are and form boundaries, so members only move within the runs between them. A declaration moves with its annotations, Javadoc and directly attached comments. Standalone comments also stay in place and form boundaries. Running the action again makes no further changes. **Reformat File** offers **Rearrange entries** for a whole-file run, and the **Actions on Save › Rearrange code** setting applies it when enabled.
+
 ## Markdown documentation comments
 
 Enter after `///` above a method, constructor, record or generic type starts a Markdown documentation comment (Java 23): the caret stays on the summary line, and `@param`, `@return` and `@throws` lines follow as the declaration calls for. Turn this off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. Inside the comment, Enter continues it with `///`. Tags, `[links]` and HTML are highlighted as in Javadoc.
@@ -141,7 +145,7 @@ The check reads only the syntax tree and does not depend on jdtls.
 
 ### Unnecessary code block
 
-Reports a block statement written directly inside a method, constructor, initializer or lambda body, or directly after a `case` or `default` label of a `switch` statement, such as `{ int x = 1; x++; }` inside a method, since its braces can be removed: `int x = 1; x++;`. Blocks that are the body of an `if`, `else`, loop, `try`, `catch`, `finally`, `synchronized`, method, constructor, initializer, lambda or `switch` rule, labeled blocks, incomplete code, and blocks that declare a variable with the same name as a declaration in the enclosing block are left alone. **Unwrap block** (Alt+Enter) replaces the block and its braces with the statements inside, keeping comments and indentation. With **Ignore branches of 'switch' statements** on, blocks directly after a `case` or `default` label are not reported. The inspection is on by default at the INFORMATION level, shown as a hint (the `none` level); the check reads only the syntax tree.
+Reports a block statement written directly inside a method, constructor, initializer or lambda body, or directly after a `case` or `default` label of a `switch` statement, such as `{ int x = 1; x++; }` inside a method, since its braces can be removed: `int x = 1; x++;`. Blocks that are the body of an `if`, `else`, loop, `try`, `catch`, `finally`, `synchronized`, method, constructor, initializer, lambda or `switch` rule, labeled blocks, incomplete code, and blocks that declare a variable or local class whose name the enclosing block also declares, or uses after the block, are left alone. **Unwrap block** (Alt+Enter) replaces the block and its braces with the statements inside, keeping comments and indentation. With **Ignore branches of 'switch' statements** on, blocks directly after a `case` or `default` label are not reported. The inspection is on by default at the INFORMATION level, shown as a hint (the `none` level); the check reads only the syntax tree.
 
 ### Multiple variables in one declaration
 
