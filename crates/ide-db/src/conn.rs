@@ -209,6 +209,7 @@ enum PgReadOnly {
 #[derive(Clone)]
 struct PostgresOptions {
     connection: PgConnectOptions,
+    pgpass: Option<Arc<crate::pgpass::PgLogin>>,
     read_only: PgReadOnly,
     local_settings: Arc<[String]>,
 }
@@ -217,8 +218,23 @@ const PG_READ_ONLY_HINT: &str = "Read-only requires the pooler to track default_
     For PgBouncer, check track_extra_parameters.";
 
 impl PostgresOptions {
+    async fn login(&self) -> Result<PgConnection, sqlx::Error> {
+        let Some(login) = &self.pgpass else {
+            return self.connection.connect().await;
+        };
+        let password = login.password().await.map_err(|e| sqlx::Error::Configuration(e.message.into()))?;
+        login.check().await.map_err(|e| sqlx::Error::Configuration(e.message.into()))?;
+        // Never keep a resolved password in pool options or return server-supplied login errors.
+        self.connection
+            .clone()
+            .password(&password)
+            .connect()
+            .await
+            .map_err(|_| sqlx::Error::Configuration("PostgreSQL password file login failed".into()))
+    }
+
     async fn connect(&self) -> Result<PgConnection, sqlx::Error> {
-        let mut conn = self.connection.connect().await?;
+        let mut conn = self.login().await?;
         // A pooler can silently discard startup options. Check before giving the startup script a connection.
         self.verify_read_only(&mut conn).await?;
         Ok(conn)
@@ -1342,6 +1358,18 @@ impl Pool {
 
     /// Opens a pool and one connection (so bad settings fail here).
     pub async fn connect(source: &DataSource, password: Option<&str>, root: Option<&Path>) -> IdeResult<Self> {
+        Self::connect_authorized(source, password, root, None).await
+    }
+
+    pub(crate) async fn connect_authorized(
+        source: &DataSource,
+        password: Option<&str>,
+        root: Option<&Path>,
+        pgpass: Option<Arc<crate::pgpass::PgLogin>>,
+    ) -> IdeResult<Self> {
+        if (source.auth == DbAuth::Pgpass) != pgpass.is_some() {
+            return Err(IdeError::invalid("Review the PostgreSQL password file destination"));
+        }
         const MAX: u32 = 4;
         if source.driver == DbDriver::Mongodb {
             // Boxed, here and in `lib.rs`: the driver's futures are large enough to overflow a debug build's stack.
@@ -1401,7 +1429,8 @@ impl Pool {
                 Ok(Pool::Sqlite(pool))
             }
             DbDriver::Postgres => {
-                let mut opts = PgConnectOptions::new()
+                let mut opts = PgConnectOptions::new_without_pgpass()
+                    .password(password.unwrap_or_default())
                     .host(&source.host)
                     .port(source.port.unwrap_or(5432))
                     .username(&source.user)
@@ -1425,9 +1454,6 @@ impl Pool {
                 if !source.database.is_empty() {
                     opts = opts.database(&source.database);
                 }
-                if let Some(p) = password {
-                    opts = opts.password(p);
-                }
                 if let Some(n) = setup.statement_cache {
                     opts = opts.statement_cache_capacity(n);
                 }
@@ -1441,7 +1467,12 @@ impl Pool {
                 }
                 let mode = if source.read_only { PgReadOnly::Session } else { PgReadOnly::Off };
                 let mut manager = PgManager {
-                    options: PostgresOptions { connection: opts, read_only: mode, local_settings: Arc::default() },
+                    options: PostgresOptions {
+                        connection: opts,
+                        pgpass,
+                        read_only: mode,
+                        local_settings: Arc::default(),
+                    },
                     init: init.clone(),
                     timeout,
                 };
@@ -1450,8 +1481,7 @@ impl Pool {
                 let first = loop {
                     let mut login_failed = false;
                     let result = tokio::time::timeout(timeout, async {
-                        let mut conn =
-                            manager.options.connection.connect().await.inspect_err(|_| login_failed = true)?;
+                        let mut conn = manager.options.login().await.inspect_err(|_| login_failed = true)?;
                         manager.options.verify_read_only(&mut conn).await?;
                         manager.initialize(conn).await
                     })
@@ -3098,6 +3128,7 @@ mod tests {
     async fn fake_postgres(
         mut socket: tokio::net::TcpStream,
         cancel_statements: Arc<AtomicUsize>,
+        expected: Option<&[u8]>,
     ) -> std::io::Result<()> {
         socket.set_nodelay(true)?;
         let mut len_buf = [0u8; 4];
@@ -3108,6 +3139,14 @@ mod tests {
         }
         let mut startup = vec![0u8; startup_len - 4];
         socket.read_exact(&mut startup).await?;
+        if let Some(expected) = expected {
+            socket.write_all(&pg_msg(b'R', &3i32.to_be_bytes())).await?;
+            let mut response = vec![0; expected.len() + 6];
+            socket.read_exact(&mut response).await?;
+            if response != pg_msg(b'p', &[expected, &[0]].concat()) {
+                return Err(std::io::Error::other("unexpected mock login"));
+            }
+        }
         socket.write_all(&pg_startup_ok()).await?;
         socket.flush().await?;
         loop {
@@ -3140,6 +3179,170 @@ mod tests {
                 _ => return Ok(()),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pgpass_logins() {
+        // Never mutate the test runner's environment or discover a developer's password file.
+        let tmp = tempfile::tempdir().unwrap();
+        for custom in [false, true] {
+            let home = tmp.path().join(if custom { "custom" } else { "default" });
+            std::fs::create_dir(&home).unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .env_clear()
+                .env("HOME", &home)
+                .env("TMPDIR", &home)
+                .env("PGHOSTADDR", "127.0.0.1")
+                .env("MOCK_PG_HOME", &home);
+            if custom {
+                command.env("PGPASSFILE", home.join("fixture"));
+            }
+            assert!(
+                command.args(["--exact", "conn::tests::pgpass_login_child", "--ignored"]).status().unwrap().success()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "only via pgpass_logins with a private environment"]
+    async fn pgpass_login_child() {
+        use crate::{DbManager, DbSsh, DbSshAuth};
+        use std::os::unix::fs::PermissionsExt;
+        let root = PathBuf::from(std::env::var_os("MOCK_PG_HOME").expect("isolated child"));
+        assert_eq!(std::env::home_dir().as_deref(), Some(root.as_path()));
+        let default = root.join(".pgpass");
+        let file = std::env::var_os("PGPASSFILE").map(PathBuf::from).unwrap_or_else(|| default.clone());
+        assert_eq!(file.parent(), Some(root.as_path()));
+        std::fs::File::create_new(&default).unwrap();
+        if file != default {
+            std::fs::File::create_new(&file).unwrap();
+        }
+        let write = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write(&default, "*:*:*:*:fallback");
+        ide_ssh::secrets::testing::use_memory_store();
+        let trusted = Arc::new(AtomicBool::new(false));
+        let manager = |project: &str| {
+            DbManager::new(
+                root.join(project),
+                root.join("unused"),
+                root.join("history"),
+                Arc::new(ide_ssh::SshManager::new(root.join("ssh"))),
+            )
+            .with_project_trust(trusted.clone())
+            .with_global_sources(root.join("app"))
+            .with_local_external_tunnels(true)
+        };
+        let db = manager("project");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut source = DataSource {
+            id: "pg".into(),
+            name: "sample".into(),
+            driver: DbDriver::Postgres,
+            auth: DbAuth::Pgpass,
+            user: "reader".into(),
+            database: "a:b".into(),
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            ssl: DbSslMode::Disable,
+            ..Default::default()
+        };
+        assert!(db.approve_pgpass(&source).await.is_err());
+        trusted.store(true, Ordering::Release);
+        assert!(db.test(&source, None, None).await.is_err());
+        db.approve_pgpass(&source).await.unwrap();
+        db.save_sources(vec![source.clone()]).await.unwrap();
+        assert_eq!(db.source("pg").unwrap().auth, DbAuth::Pgpass);
+        assert!(db.pool("pg:other").await.is_err());
+        assert!(manager("other").test(&source, None, None).await.is_err());
+        let mut edited = source.clone();
+        edited.user.push('x');
+        assert!(db.test(&edited, None, None).await.is_err());
+        edited = source.clone();
+        edited.port = Some(port.wrapping_add(1));
+        assert!(db.authorized_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.host = "other.invalid".into();
+        assert!(db.authorized_pgpass(&edited, None).await.is_err());
+        edited = source.clone();
+        edited.properties.push(DbProperty { name: "passfile".into(), value: "ignored".into() });
+        assert!(db.approve_pgpass(&edited).await.is_err());
+        edited = source.clone();
+        edited.url_only = true;
+        edited.url = "postgres://127.0.0.1/other?host=other.invalid".into();
+        assert!(db.approve_pgpass(&edited).await.is_err());
+        edited = source.clone();
+        edited.host = "*".into();
+        assert!(db.approve_pgpass(&edited).await.is_err());
+        edited = source.clone();
+        edited.ssh = Some(DbSsh {
+            enabled: true,
+            host: "jump.invalid".into(),
+            user: "proxy".into(),
+            auth: DbSshAuth::Password,
+            ..Default::default()
+        });
+        assert!(db.test_tunnel(&edited, None).await.is_err());
+        let mut ssh = edited.clone();
+        ssh.id = "routed".into();
+        ssh.host = "db.invalid".into();
+        ssh.port = None;
+        db.approve_pgpass(&ssh).await.unwrap();
+        write(&file, r"db.invalid:5432:a\:b:reader:routed");
+        let login = db.authorized_pgpass(&ssh, None).await.unwrap().unwrap();
+        assert!(login.password().await.is_ok_and(|value| value.as_str() == "routed"));
+        ssh.ssh.as_mut().unwrap().host = "changed.invalid".into();
+        assert!(db.authorized_pgpass(&ssh, None).await.is_err());
+        let mut shared = source.clone();
+        shared.id = "shared".into();
+        shared.global = true;
+        db.approve_pgpass(&shared).await.unwrap();
+        db.save_sources(vec![source.clone(), shared.clone()]).await.unwrap();
+        let other = manager("other");
+        assert!(other.authorized_pgpass(&other.source("shared").unwrap(), None).await.is_ok());
+        shared.global = false;
+        assert!(other.authorized_pgpass(&shared, None).await.is_err());
+        write(&file, "*:*:other:*:decoy");
+        let error = db.test(&source, None, None).await.unwrap_err();
+        assert!(!error.message.contains("decoy") && !error.message.contains("fallback"));
+        assert!(!serde_json::to_string(&db.sources().unwrap()).unwrap().contains("decoy"));
+        write(&file, &format!("# ignored\nmalformed\n127.0.0.1:{port}:a\\:b:reader:first\\:part\\\\end\n*:*:*:*:last"));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(db.pool("pg").await.is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(30), listener.accept()).await.is_err());
+        let server = tokio::spawn(async move {
+            for expected in [b"first:part\\end".as_slice(), b"second", b"third", b"manual"] {
+                let (socket, _) = listener.accept().await.unwrap();
+                tokio::spawn(fake_postgres(socket, Arc::default(), Some(expected)));
+            }
+        });
+        assert!(db.test(&source, None, None).await.is_ok());
+        write(&file, "*:*:*:reader:second");
+        let pool = db.pool("pg").await.unwrap();
+        let mut changed = source.clone();
+        changed.host = "other.invalid".into();
+        crate::source::save(&root.join("project"), &[changed]).unwrap();
+        assert!(db.pool("pg").await.is_err());
+        crate::source::save(&root.join("project"), std::slice::from_ref(&source)).unwrap();
+        write(&file, "*:*:*:*:third");
+        let Pool::Postgres(pg) = pool.as_ref() else { unreachable!() };
+        assert!(pg.inner.dedicated_connection().await.is_ok());
+        assert!(!serde_json::to_string(&db.sources().unwrap()).unwrap().contains("third"));
+        trusted.store(false, Ordering::Release);
+        assert!(db.pool("pg").await.is_err());
+        assert!(pg.inner.dedicated_connection().await.is_err());
+        trusted.store(true, Ordering::Release);
+        db.disconnect("pg").await;
+        source.auth = DbAuth::UserPassword;
+        assert!(db.test(&source, Some("manual".into()), None).await.is_ok());
+        server.await.unwrap();
     }
 
     fn pg_msg(tag: u8, body: &[u8]) -> Vec<u8> {
@@ -3288,7 +3491,7 @@ mod tests {
                 opened_task.fetch_add(1, Ordering::SeqCst);
                 let cancel_statements = Arc::clone(&cancel_task);
                 tokio::spawn(async move {
-                    let _ = fake_postgres(socket, cancel_statements).await;
+                    let _ = fake_postgres(socket, cancel_statements, None).await;
                 });
             }
         });
@@ -3296,7 +3499,8 @@ mod tests {
 
         let manager = PgManager {
             options: PostgresOptions {
-                connection: PgConnectOptions::new()
+                pgpass: None,
+                connection: PgConnectOptions::new_without_pgpass()
                     .host("127.0.0.1")
                     .port(port)
                     .username("postgres")
@@ -3417,7 +3621,8 @@ mod tests {
 
         let manager = PgManager {
             options: PostgresOptions {
-                connection: PgConnectOptions::new()
+                pgpass: None,
+                connection: PgConnectOptions::new_without_pgpass()
                     .host("127.0.0.1")
                     .port(port)
                     .username("postgres")

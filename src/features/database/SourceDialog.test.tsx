@@ -18,6 +18,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       dbJdbcDrivers: request("dbJdbcDrivers"),
       dbTest: request("dbTest"),
+      dbApprovePgpass: request("dbApprovePgpass"),
       dbTestTunnel: request("dbTestTunnel"),
       dbTestExternalTunnel: request("dbTestExternalTunnel"),
       dbApproveExternalTunnel: request("dbApproveExternalTunnel"),
@@ -47,6 +48,51 @@ beforeEach(() => {
 });
 
 describe("new data source", () => {
+  it("requires a fresh destination review and omits the password for PostgreSQL password files", async () => {
+    render(<SourceDialog initial={null} preset={{ host: "db.invalid", user: "reader", database: "sample" }} />);
+    select("PostgreSQL authentication", "PostgreSQL password file");
+    expect(screen.queryByRole("checkbox", { name: "Save password" })).toBeNull();
+    expect(button("Test Connection")).toBeDisabled();
+    const approve = () => fireEvent.click(screen.getByRole("checkbox", { name: /Allow password file/ }));
+    approve();
+    fireEvent.change(screen.getByLabelText("Database:"), { target: { value: "next" } });
+    expect(button("OK")).toBeDisabled();
+    approve();
+    const source = expect.objectContaining({ auth: "pgpass", database: "next", savePassword: false });
+    fireEvent.click(button("Test Connection"));
+    await waitFor(() => expect(ipc.call).toHaveBeenCalledWith(["dbTest", source, null, null]));
+    expect(ipc.call).toHaveBeenCalledWith(["dbApprovePgpass", source]);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalledWith(source, null, undefined));
+  });
+
+  it("does not allow a project preset or edited SSH route to approve itself", () => {
+    render(
+      <SourceDialog
+        initial={{
+          id: "pg",
+          driver: "postgres",
+          host: "db.invalid",
+          user: "reader",
+          database: "sample",
+          auth: "pgpass",
+          ssh: { enabled: true, host: "jump.invalid", user: "proxy", auth: "password" },
+        }}
+      />,
+    );
+    expect(button("Test Connection")).toBeDisabled();
+    expect(button("URL only")).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Allow password file/ }));
+    sshTab();
+    expect(button("Test SSH Tunnel")).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Host:", { selector: "#db-ssh-host" }), {
+      target: { value: "next.invalid" },
+    });
+    expect(button("Test SSH Tunnel")).toBeDisabled();
+    expect(button("Test Connection")).toBeDisabled();
+    expect(ipc.call).not.toHaveBeenCalledWith(["dbApprovePgpass", expect.anything()]);
+  });
+
   it("starts PostgreSQL with the postgres database", () => {
     render(<SourceDialog initial={null} />);
     expect(screen.getByLabelText("Database:")).toHaveValue("postgres");

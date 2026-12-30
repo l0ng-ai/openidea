@@ -277,12 +277,13 @@ impl DbManager {
         source: &DataSource,
         password: Option<&str>,
         testing: bool,
+        pgpass: Option<std::sync::Arc<crate::pgpass::PgLogin>>,
     ) -> IdeResult<crate::Pool> {
         if let Some(lake) = &source.duck_lake {
             return self.open_ducklake(source, lake, testing).await;
         }
         if source.driver != crate::DbDriver::Jdbc {
-            return crate::Pool::connect(source, password, Some(&self.root)).await;
+            return crate::Pool::connect_authorized(source, password, Some(&self.root), pgpass).await;
         }
         let driver = self.approved_jdbc_driver(source, testing)?;
         let cache = self.jdbc_registry()?.with_file_name("jdbc");

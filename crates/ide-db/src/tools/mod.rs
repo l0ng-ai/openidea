@@ -317,6 +317,8 @@ pub fn connection(tool: DbTool, executable: &Path, source: &DataSource) -> (Vec<
     args.push("--no-password".into());
 
     let mut env = vec![
+        // libpq otherwise searches the user's password file even with --no-password.
+        ("PGPASSFILE".to_owned(), if cfg!(windows) { "NUL" } else { "/dev/null" }.to_owned()),
         ("PGAPPNAME".to_owned(), format!("OpenIDEA {}", tool.program())),
         (
             "PGSSLMODE".to_owned(),
@@ -454,6 +456,7 @@ pub fn prepare(job: &DbToolJob, executable: &Path, source: &DataSource, password
             secret = Some(file);
         }
         Some(p) => env.push(("PGPASSWORD".into(), p.to_owned())),
+        None if tool.driver() == DbDriver::Postgres => env.push(("PGPASSWORD".into(), String::new())),
         None => {}
     }
     Ok(Prepared { args, env, input: job.input().map(PathBuf::from), _secret: secret })
@@ -577,6 +580,7 @@ mod tests {
         let (args, env) = connection(DbTool::PgDump, Path::new("pg_dump"), &pg());
         assert_eq!(args, ["--host=db.example.test", "--port=6543", "--username=app", "--dbname=shop", "--no-password"]);
         assert!(env.contains(&("PGSSLMODE".into(), "prefer".into())));
+        assert!(env.iter().any(|(k, v)| k == "PGPASSFILE" && !v.is_empty()));
         assert!(!env.iter().any(|(k, _)| k == "PGPASSWORD" || k == "PGOPTIONS"));
     }
 
