@@ -255,6 +255,34 @@ describe("reformatCommitMessage", () => {
     );
   });
 
+  it.each([
+    ["an issue number", "The parser drops the last row, see #1234 for the full report", 35],
+    ["several issue numbers", "This covers the crashes from #12 #345 #6789 and the slow start", 34],
+    ["a quote mark", "The check now accepts values that are > 10 and rejects the others", 38],
+    ["a dash", "The cache is dropped on every save - it was stale after a rebase", 34],
+    ["a year at the end of a sentence", "This has been broken since the summer of 2019. Nobody noticed it", 41],
+  ])("never starts a wrapped line with %s", (_name, body, limit) => {
+    const once = reformatCommitMessage(`Subject\n\n${body}`, limit);
+    const lines = once.split("\n").slice(2);
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) {
+      expect(line).not.toMatch(/^(?:[#>]|- |\d+\. )/);
+      expect(line.length).toBeLessThanOrEqual(limit);
+    }
+    expect(lines.join(" ")).toBe(body);
+    expect(reformatCommitMessage(once, limit)).toBe(once);
+    expect(reformatCommitMessage(once, 200)).toBe(`Subject\n\n${body}`);
+  });
+
+  it("goes over the limit rather than start a line with an issue number", () => {
+    const url = "https://example.com/a/long/path/to/a/page";
+    expect(reformatCommitMessage(`Subject\n\nSee ${url} #1234 for details`, 30)).toBe(
+      `Subject\n\nSee\n${url} #1234\nfor details`,
+    );
+    // A line that merely looks like a trailer is fine when nothing else fits.
+    expect(reformatCommitMessage(`Subject\n\n${url} issue #1234`, 45)).toBe(`Subject\n\n${url}\nissue #1234`);
+  });
+
   it("returns single-line messages unchanged", () => {
     expect(reformatCommitMessage("Only a subject line that is very long", 20)).toBe(
       "Only a subject line that is very long",
