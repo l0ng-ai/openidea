@@ -100,6 +100,10 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 `⌥⏎` / `Alt+Enter` on a regular expression literal in a JavaScript, TypeScript, JSX or TSX file offers **Check RegExp**. It shows the expression and a sample text, and says as you type whether the sample matches, with the literal's flags. An expression edited there is written back to the file when the popup closes, as one undo step, unless it's incomplete (an open `[` or a trailing `\`). The check runs in the IDE's web view (WebKit on macOS and Linux, Chromium on Windows), so for syntax that is newer than the web view it says that it can't check it. A match that takes longer than 2 seconds is stopped.
 
+### Duplicate branch in alternation
+
+A branch that repeats an earlier one in a regular expression literal, such as the second `alpha` in `/alpha|bravo|alpha/`, is reported by the **RegExp › Duplicate branch in alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate branch**. Alternations inside groups are checked too. Branches are compared as text, so `[ab]` and `[ba]` count as different. A repeated branch with a capturing group is left alone, because removing it would renumber the groups after it, and so are empty branches and patterns passed to `new RegExp(…)` as strings.
+
 ### Flip 'if-else'
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.

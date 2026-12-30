@@ -565,6 +565,9 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+Plugins can add [settings actions](#settings-actions-api-128) to a single schema
+and place buttons beside individual fields on any settings page.
+
 Use `engines.openidea = "^1.28"` for `host::fs::begin_write`. A write session
 can copy unchanged byte ranges from the source and append replacement bytes
 without sending the whole file through the plugin.
@@ -3877,6 +3880,17 @@ values (the body already uses the text colour, UI font and size):
 | `--openidea-change-added`, `--openidea-change-modified`, `--openidea-change-deleted`                              | API 1.10: the editor's VCS change markers                        |
 | `--openidea-font-ui`, `--openidea-font-mono`, `--openidea-font-size`                                              | Fonts (web fonts the IDE bundles are not available in the frame) |
 
+Every page of a web view, custom editor, web tab, overlay or dialog also gets
+`openidea.view`:
+
+| `openidea.view`  | What it does                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
+| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+
+The values are read-only and need no capability. Check `if (openidea.view)`
+when the page also runs in older hosts.
+
 Scripts get the same as `openidea.theme` (`{ dark, vars }`) and
 `openidea.onThemeChange(fn)`, for drawing on a canvas, say. Variables are only
 ever added.
@@ -4201,10 +4215,15 @@ plugin was disabled meanwhile), the overlay shows nothing.
 The page gets `openidea.overlay` (only an overlay's page has it), besides
 `postMessage` / `onMessage` to the plugin's code and the theme:
 
-| `openidea.overlay`                    | What it does                                                                                                                                        |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get()`                               | `{ anchor, width, height }`: where the overlay is and its size, the declaration's until the page changes them                                       |
-| `place({ anchor?, width?, height? })` | Moves the overlay to another anchor and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+| `openidea.overlay`                            | What it does                                                                                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get()`                                       | `{ anchor, width, height }`, plus `x` and `y` for a `custom` anchor: where the overlay is and its size, the declaration's until the page changes them                              |
+| `place({ anchor?, x?, y?, width?, height? })` | Moves the overlay to another anchor or `custom` window coordinates and/or resizes it (sizes clamped to 40–800 and to the window); resolves with `get()`, rejects an unknown anchor |
+
+`anchor = "custom"` places the overlay with its top-left corner at `(x, y)` in
+window CSS pixels, so a page can open a panel beside a control instead of at
+one of the nine anchors. `place({ x, y })` also switches to a custom position;
+`place({ anchor })` with a named anchor clears `x` and `y`.
 
 The placement lasts while the overlay is shown; the next time `when` holds it
 starts again from the declaration. To fit a picture, the page measures it and
@@ -5074,9 +5093,29 @@ With `engines.openidea = "^1.26"`, `[contributes.settings]` also accepts
 **Settings › Tools** while keeping its child `pages`, stored values, project
 scope, search keywords and `host::open_settings` working as before.
 
+#### Settings actions (API 1.28)
+
+With `engines.openidea = "^1.28"`, add actions directly to the single-schema
+page under the plugin node. Each command must appear in `[[contributes.commands]]`.
+
+```toml
+[[contributes.settings.actions]]
+title = "Check context"
+command = "check-context"
+key = "context"
+```
+
+The optional `key` names a top-level property of this page's schema. The
+button sits beside that field and follows its visibility. Omit `key` to
+place the button below the fields. Both placements use the same
+[apply and command behavior](#multiple-pages-groups-lists-and-tables-api-13)
+and count toward the limit of 32 actions per page. API 1.28 also supports
+`key` on `[[contributes.settings.pages.actions]]`. See the
+[working example](../crates/ide-plugin/tests/fixtures/mcp-visibility/plugin.toml).
+
 #### Multiple pages, groups, lists and tables (API 1.3)
 
-Require `engines.openidea = "^1.3"` when using pages, groups, arrays or actions.
+Require `engines.openidea = "^1.3"` when using pages, groups, arrays or page footer actions.
 The single `schema` form above remains supported; do not combine it with `pages`.
 
 ```toml

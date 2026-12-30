@@ -142,7 +142,7 @@ describe("python overrides", () => {
   it("passes the parameters on, keyword-only ones by keyword", () => {
     expect(forwardedArgs("def f(self, a, b: int = 2, /, c=None, *, d, **kw) -> None:")).toBe("a, b, c, d=d, **kw");
     expect(forwardedArgs("def g(cls, *args: Any, key: str = 'x') -> int:")).toBe("*args, key=key");
-    expect(forwardedArgs("def h(x: dict[str, int] = {}):")).toBe("x");
+    expect(forwardedArgs("def h(x: dict[str, int] = {}):", false)).toBe("x");
   });
 
   it("calls the base through super(), without return for __init__ and None", () => {
@@ -236,6 +236,99 @@ describe("python override review cases", () => {
   });
 });
 
+describe("python overrides call the base with what it takes", () => {
+  /** The last lines of the override of the method `method` declares: what follows its signature. */
+  const body = (...method: string[]) => {
+    const [member] = classMembers(["class B:", ...method.map((l) => `    ${l}`)], 1);
+    const text = overrideText(member!, "C", "", "    ")!.split("\n");
+    expect(text.slice(0, member!.lines.length)).toEqual(member!.lines);
+    return text.slice(member!.lines.length);
+  };
+
+  it("passes the parameters around comments and continued lines", () => {
+    expect(body("def f(", "    self,", "    a,  # don't drop b, c", "    # d,", "    e=')',", "):", "    ...")).toEqual(
+      ["    return super().f(a, e)"],
+    );
+    expect(body("def f(self, a, \\", "      b='#', c=1):", "    ...")).toEqual(["    return super().f(a, b, c)"]);
+    expect(body("def f(self,  # note", "      a) -> None:  # done", "    ...")).toEqual(["    super().f(a)"]);
+  });
+
+  it("reads no names from the comments of a signature", () => {
+    const [f] = classMembers(["class B:", "    def f(self, a: A,  # isn't Path", "          b: B = C): ..."], 1);
+    expect(signatureNames(f!)).toEqual(["A", "B", "C"]);
+  });
+
+  it("passes the class to __new__ only", () => {
+    expect(body("def __new__(cls, x): ...")).toEqual(["    return super().__new__(cls, x)"]);
+    expect(body("def __new__(mcs, name, bases, ns, **kw): ...")).toEqual([
+      "    return super().__new__(mcs, name, bases, ns, **kw)",
+    ]);
+    expect(body("def __init_subclass__(cls, **kw): ...")).toEqual(["    return super().__init_subclass__(**kw)"]);
+  });
+
+  it("drops the first parameter whatever its name, but not of a static method", () => {
+    expect(body("def f(this, x): ...")).toEqual(["    return super().f(x)"]);
+    expect(body("@classmethod", "def f(klass, x): ...")).toEqual(["    return super().f(x)"]);
+    expect(body("@staticmethod", "def f(self, x): ...")).toEqual(["    return super(C, C).f(self, x)"]);
+    expect(body("@abc.abstractstaticmethod", "def f(x): ...")).toEqual(["    return super(C, C).f(x)"]);
+  });
+
+  it("takes self out of *args", () => {
+    expect(body("def f(*args, key=1, **kw): ...")).toEqual([
+      "    return super(__class__, args[0]).f(*args[1:], key=key, **kw)",
+    ]);
+    expect(body("@staticmethod", "def f(*args): ...")).toEqual(["    return super(C, C).f(*args)"]);
+  });
+
+  it("iterates over an async generator", () => {
+    const loop = ["    async for value in super().f(n):", "        yield value"];
+    expect(body("async def f(self, n):", "    for i in range(n):", "        yield i")).toEqual(loop);
+    expect(body("async def f(self, n): yield n")).toEqual(loop);
+    expect(body("async def f(self, n):", "    def g():", "        return 1", "    yield g()")).toEqual(loop);
+    expect(body("async def f(self, n):", "    reply = (", "        yield n", "    )")).toEqual(loop);
+    expect(body("async def f(", "    self, n", "):", "    x = 1 + \\", "        (yield n)")).toEqual(loop);
+  });
+
+  it.each([
+    ["a nested function", ["    def g():", "        if n:", "            yield 1", "    return g()"]],
+    ["a string or a comment", ['    log("yield")  # yield', "    return n"]],
+    ["a docstring", ['    """Does not', "    yield anything.", '    """', "    return n"]],
+    [
+      "a call in a nested function",
+      ["    def g():", "        return h(", "            (yield 1)", "        )", "    return g"],
+    ],
+    ["another name", ["    return n.yield_all(yields)"]],
+    ["the next method", ["    return n", "def g(self):", "    yield 1"]],
+  ])("awaits a coroutine with a yield in %s only", (_, lines) => {
+    expect(body("async def f(self, n):", ...lines)).toEqual(["    return await super().f(n)"]);
+  });
+
+  it("makes the async context manager a stub declares with a plain def async", () => {
+    const [f] = classMembers(["class B:", "    @asynccontextmanager", "    def f(self) -> AsyncIterator[int]: ..."], 1);
+    expect(overrideText(f!, "C", "", "    ")!.split("\n")).toEqual([
+      "@asynccontextmanager",
+      "async def f(self) -> AsyncIterator[int]:",
+      "    async with super().f() as value:",
+      "        yield value",
+    ]);
+  });
+
+  it("returns a plain generator as it is", () => {
+    expect(body("def f(self):", "    yield 1")).toEqual(["    return super().f()"]);
+  });
+
+  it("enters a context manager", () => {
+    expect(body("@contextmanager", "def f(self, x):", "    yield x")).toEqual([
+      "    with super().f(x) as value:",
+      "        yield value",
+    ]);
+    expect(body("@contextlib.asynccontextmanager", "async def f(self):", "    yield 1")).toEqual([
+      "    async with super().f() as value:",
+      "        yield value",
+    ]);
+  });
+});
+
 describe("python overrides follow the MRO", () => {
   const base = (name: string, src: string[]): PythonBase => ({
     name,
@@ -283,6 +376,34 @@ describe("python class headers spanning lines", () => {
     expect(enclosingClass(src, 6)).toBe(1);
     expect(enclosingClass(src, 2)).toBe(1);
     expect(classMembers(src, 1).map((m) => m.name)).toEqual(["own"]);
+  });
+
+  it.each([
+    ["class C(Generic[K, V, T], Base):", ["Generic", "Base"]],
+    ["class C(Mapping[str, Item[int]]):", ["Mapping"]],
+    ["class C(mixin(First, Second, Third), Base, metaclass=Meta):", ["Base"]],
+    ["class C(Table['a, b, c'], Base):", ["Table", "Base"]],
+  ])("takes no argument of a base for a base: %s", (line, names) => {
+    const bases = classBases([line, "    pass"], 1);
+    expect(bases.map((b) => b.name)).toEqual(names);
+    for (const { name, col } of bases) expect(line.slice(col)).toMatch(new RegExp(`^${name}\\b`));
+  });
+
+  it("locates a base below type arguments spanning lines", () => {
+    const lines = [
+      "class C(",
+      "    Generic[",
+      "        K,",
+      "        V,  # [",
+      "    ],",
+      "    Base,",
+      "):",
+      "    pass",
+    ];
+    expect(classBases(lines, 1)).toEqual([
+      { name: "Generic", line: 1, col: 4 },
+      { name: "Base", line: 5, col: 4 },
+    ]);
   });
 
   it("locates each base on its own line", () => {

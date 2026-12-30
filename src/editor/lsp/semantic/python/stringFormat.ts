@@ -72,6 +72,9 @@ function groups(node: SyntaxNode): SyntaxNode[][] {
   return out.filter((g) => g.length);
 }
 
+/** Whether a comment sits between `node`'s children, where a conversion would drop it or cut the code after it. */
+const hasComment = (node: SyntaxNode) => node.getChild("Comment") !== null;
+
 const argOf = (doc: Text, g: SyntaxNode[]): Arg => ({
   text: doc.sliceString(g[0]!.from, g[g.length - 1]!.to),
   node: g.length === 1 ? g[0]! : null,
@@ -211,6 +214,12 @@ const KEYWORDS = new Set(
 
 const ATOMIC = new Set(["VariableName", "MemberExpression", "CallExpression", "SubscriptExpression"]);
 
+/** Whether `node` ends in a lambda no bracket closes: in a field, its `:` would start the format spec. */
+function endsInLambda(node: SyntaxNode): boolean {
+  for (let n: SyntaxNode | null = node; n; n = n.lastChild) if (n.name === "LambdaExpression") return true;
+  return false;
+}
+
 /** `parts` with each field's argument inlined, or null if that is not safe. */
 function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quote: string): string | null {
   const used = new Map<Arg, number>();
@@ -239,7 +248,7 @@ function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quo
     // Before Python 3.12 an f-string field cannot hold its quote, a backslash or a comment.
     if (text.includes("\\") || text.includes("#") || text.includes(quote[0]!)) return null;
     if (text.includes("\n") && quote.length === 1) return null;
-    const bare = value !== arg || (arg.node && arg.node.name !== "LambdaExpression" && !text.includes(":="));
+    const bare = value !== arg || (arg.node && !endsInLambda(arg.node) && !text.includes(":="));
     let expr = bare ? text : `(${text})`;
     if (part.tail) {
       if ([...part.tail.matchAll(/\.(\w+)/g)].some(([, attr]) => KEYWORDS.has(attr!))) return null;
@@ -264,6 +273,8 @@ function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quo
 /** The `%` operands: positional arguments, or the entries of a dict literal. */
 function percentArgs(doc: Text, rhs: SyntaxNode): { positional: Arg[]; keyword: Map<string, Arg> } | null {
   const keyword = new Map<string, Arg>();
+  // One value in parentheses keeps them, and the comment inside.
+  if (rhs.name !== "ParenthesizedExpression" && hasComment(rhs)) return null;
   if (rhs.name === "TupleExpression") {
     const items = groups(rhs);
     if (items.some((g) => g[0]!.name === "*")) return null;
@@ -285,6 +296,7 @@ function percentArgs(doc: Text, rhs: SyntaxNode): { positional: Arg[]; keyword: 
 function percentConversions(doc: Text, node: SyntaxNode): StringConversion[] {
   const [str, op, rhs] = [node.firstChild, node.firstChild?.nextSibling, node.lastChild];
   if (str?.name !== "String" || op?.name !== "ArithOp" || doc.sliceString(op.from, op.to) !== "%" || !rhs) return [];
+  if (hasComment(node)) return [];
   const lit = literal(doc.sliceString(str.from, str.to));
   const parts = lit && percentParts(lit.body, lit.raw);
   const args = rhs && percentArgs(doc, rhs);
@@ -330,6 +342,7 @@ function formatConversion(doc: Text, call: SyntaxNode): StringConversion[] {
   if (member?.name !== "MemberExpression" || str?.name !== "String" || name?.name !== "PropertyName" || !argList)
     return [];
   if (doc.sliceString(name.from, name.to) !== "format") return [];
+  if (hasComment(call) || hasComment(member) || hasComment(argList)) return [];
   const lit = literal(doc.sliceString(str.from, str.to));
   const parts = lit && formatParts(lit.body, lit.raw);
   if (!lit || !parts) return [];
@@ -489,7 +502,7 @@ function strField(doc: Text, node: SyntaxNode, quote: string): string | null {
   // Before Python 3.12 a replacement field cannot hold its quote, a backslash or a comment.
   if (text.includes("\\") || text.includes("#") || text.includes(quote[0]!)) return null;
   if (quote.length === 1 && (text.includes("\n") || text.includes("\r"))) return null;
-  const bare = arg.node.name !== "LambdaExpression" && !text.includes(":=");
+  const bare = !endsInLambda(arg.node) && !text.includes(":=");
   let expr = bare ? text : `(${text})`;
   if (expr.startsWith("{")) expr = ` ${expr}`;
   return `{${expr}}`;
@@ -518,6 +531,11 @@ function mergeFormatString(node: SyntaxNode, lit: Literal, quote: string, raw: b
   }
   const tail = requote(lit.body.slice(at), lit.quote, quote, raw);
   return tail === null ? null : out + tail;
+}
+
+/** `body` followed by `part`; null when an octal escape would take in `part`'s first digit. */
+function join(body: string, part: string, raw: boolean): string | null {
+  return !raw && /^[0-7]/.test(part) && /(?:^|[^\\])(?:\\\\)*\\[0-7]{1,2}$/.test(body) ? null : body + part;
 }
 
 function concatOperand(doc: Text, node: SyntaxNode, quote: string, raw: boolean): string | null {
@@ -557,8 +575,9 @@ function concatConversions(doc: Text, node: SyntaxNode): StringConversion[] {
   let body = escapedLiteral(rootLit.body, rootLit.raw);
   for (const operand of operands.slice(1)) {
     const part = concatOperand(doc, operand, rootLit.quote, rootLit.raw);
-    if (part === null) return [];
-    body += part;
+    const joined = part === null ? null : join(body, part, rootLit.raw);
+    if (joined === null) return [];
+    body = joined;
   }
   return [
     {
@@ -570,8 +589,7 @@ function concatConversions(doc: Text, node: SyntaxNode): StringConversion[] {
   ];
 }
 
-/** Conversions of the `%` expression, `.format()` call or string `+` chain around `pos`, innermost first. */
-export function stringConversions(tree: Tree, doc: Text, pos: number): StringConversion[] {
+function conversionsAround(tree: Tree, doc: Text, pos: number): StringConversion[] {
   for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
     if (n.name === "BinaryExpression") {
       const found = percentConversions(doc, n);
@@ -584,6 +602,15 @@ export function stringConversions(tree: Tree, doc: Text, pos: number): StringCon
     } else if (/Statement$|^Body$|^Script$/.test(n.name)) break;
   }
   return [];
+}
+
+/** Conversions of the `%` expression, `.format()` call or string `+` chain around `pos`, innermost first. */
+export function stringConversions(tree: Tree, doc: Text, pos: number): StringConversion[] {
+  return conversionsAround(tree, doc, pos).map((c) => {
+    // In `return"…"` a new prefix would run into the keyword.
+    const glued = /^\w/.test(c.text) && /\w/.test(doc.sliceString(Math.max(0, c.from - 1), c.from));
+    return glued ? { ...c, text: ` ${c.text}` } : c;
+  });
 }
 
 export function pythonStringIntentions(view: EditorView): ContributedIntention[] {

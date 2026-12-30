@@ -282,6 +282,7 @@ describe("fileIconName", () => {
     ["Pipfile", "file-pipenv"],
     ["notebook.ipynb", "file-jupyter"],
     ["index.js", "file-js"],
+    ["index.ejs", "file-js"],
     ["App.jsx", "file-jsx"],
     ["api.ts", "file-ts"],
     ["Index.ets", "file-arkts"],

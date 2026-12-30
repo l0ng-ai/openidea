@@ -1,11 +1,11 @@
-import { CompletionContext } from "@codemirror/autocomplete";
+import { CompletionContext, currentCompletions } from "@codemirror/autocomplete";
 import { StandardSQL } from "@codemirror/lang-sql";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { act } from "@testing-library/react";
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sortByNearest } from "@/editor/lsp/completion";
+import { completionExtension, sortByNearest } from "@/editor/lsp/completion";
 import { useProject } from "@/platform/project";
 import { completionSource, consoleExtension, executeInView, previewRanges } from "./console";
 import { SQL_LANGUAGE } from "./sqlLanguage";
@@ -118,6 +118,40 @@ function makeView(doc: string, anchor: number, head = anchor) {
   });
   return view;
 }
+
+it.each([
+  ["\t--  ", "a\n  b\n\nc", "\t--  a\n\t--    b\n\t--  \n\t--  c"],
+  ["--", "a\nb", "--a\n--b"],
+  ["  SELECT 1; -- note ", "a\nb", "  SELECT 1; -- note a\n  -- b"],
+  ["SELECT '-- ", "a\nb", "SELECT '-- a\nb"],
+  ["/* -- ", "a\nb", "/* -- a\nb"],
+  ["SELECT ", "a\nb", "SELECT a\nb"],
+])("continues only actual SQL line comments after %j", (before, text, expected) => {
+  const view = makeView(before, before.length);
+  try {
+    view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input.paste" });
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.state.selection.main.head).toBe(expected.length);
+  } finally {
+    view.destroy();
+  }
+});
+
+it("shows SQL suggestions before the next character at a 60 ms typing interval", async () => {
+  vi.useFakeTimers();
+  const view = makeView("", 0);
+  try {
+    view.dispatch({ effects: StateEffect.appendConfig.of(completionExtension()) });
+    view.focus();
+    view.dispatch({ ...view.state.replaceSelection("s"), userEvent: "input.type" });
+    await vi.advanceTimersByTimeAsync(55);
+    const labels = currentCompletions(view.state).map((item) => item.label.toUpperCase());
+    expect(labels).toContain("SELECT");
+  } finally {
+    view.destroy();
+    vi.useRealTimers();
+  }
+});
 
 /** The text each execution-range box surrounds (jsdom has no layout to draw the boxes in). */
 const bordered = (view: EditorView) => previewRanges(view.state).map((r) => view.state.sliceDoc(r.from, r.to));

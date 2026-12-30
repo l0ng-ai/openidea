@@ -1,26 +1,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BranchInfo } from "@/bindings";
 
-const ipc = vi.hoisted(() => ({ branchInfo: vi.fn() }));
+const ipc = vi.hoisted(() => ({ branchInfo: vi.fn(), commitRefs: vi.fn() }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
-  return { ...real, commands: { ...real.commands, vcsBranchInfo: ipc.branchInfo } };
+  return {
+    ...real,
+    commands: { ...real.commands, vcsBranchInfo: ipc.branchInfo, vcsCommitRefs: ipc.commitRefs },
+  };
 });
 
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { getFileDecoration } from "@/workbench/contributions";
-import { installRootSync, rootBranchSuffix, rootSyncSuffix } from "../rootSync";
+import { installRootSync, rootBranchSuffix, rootSyncSuffix, type RootBranchInfo } from "../rootSync";
 import { useVcs } from "../store";
 
-const info = (head: string | null, upstream: string | null, ahead = 0, behind = 0): BranchInfo => ({
+const info = (
+  head: string | null,
+  upstream: string | null,
+  ahead = 0,
+  behind = 0,
+  extra: Partial<RootBranchInfo> = {},
+): RootBranchInfo => ({
   head,
-  headCommit: "c1",
+  headCommit: "6709906a1b2",
   upstream,
   ahead,
   behind,
   operation: null,
+  ...extra,
 });
+
+const detached = { text: "6709906", color: "var(--fg-muted)", label: "Detached HEAD at 6709906a1b2" };
 
 const COLORS = {
   withRemote: "var(--git-master-with-remote, var(--fg-muted))",
@@ -56,8 +67,14 @@ describe("rootBranchSuffix", () => {
     expect(rootBranchSuffix(info("master", null))?.color).toBe(COLORS.withoutRemote);
   });
 
-  it("shows nothing for a detached HEAD", () => {
-    expect(rootBranchSuffix(info(null, null))).toBeNull();
+  it("shows the tag or short commit for a detached HEAD, muted with a tooltip", () => {
+    expect(rootBranchSuffix(info(null, null))).toEqual(detached);
+    expect(rootBranchSuffix(info(null, null, 0, 0, { detachedTag: "v1.46.0" }))).toEqual({
+      text: "v1.46.0",
+      color: "var(--fg-muted)",
+      label: "Detached HEAD at 6709906a1b2",
+    });
+    expect(rootBranchSuffix(info(null, null, 0, 0, { headCommit: null }))).toBeNull();
   });
 });
 
@@ -138,13 +155,43 @@ describe("installRootSync", () => {
     expect(ipc.branchInfo).toHaveBeenCalledTimes(4);
   });
 
-  it("removes a branch when a detached HEAD replaces it", async () => {
+  it("replaces a branch with the detached HEAD tag or short commit, and back", async () => {
     dispose = installRootSync();
-    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeDefined());
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.[0]?.text).toBe("main"));
+    ipc.commitRefs.mockResolvedValueOnce({ status: "ok", data: { "6709906a1b2": ["HEAD", "tag: v1.46.0"] } });
     ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: info(null, null) });
     gitChanged();
-    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toBeUndefined());
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toEqual([{ ...detached, text: "v1.46.0" }]));
+    expect(ipc.commitRefs).toHaveBeenCalledWith("/p", ["6709906a1b2"]);
     expect(getFileDecoration("/p/lib")?.suffix?.[0]?.text).toBe("dev");
+    // No tag at the commit, or a failed lookup: the short commit still shows.
+    ipc.commitRefs.mockResolvedValueOnce({ status: "error", error: "boom" });
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: info(null, null) });
+    gitChanged();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix).toEqual([detached]));
+    ipc.branchInfo.mockResolvedValueOnce({ status: "ok", data: info("main", null) });
+    gitChanged();
+    await vi.waitFor(() => expect(getFileDecoration("/p")?.suffix?.[0]?.text).toBe("main"));
+  });
+
+  it("shows the separator and working-tree marker for a detached HEAD with sync details", async () => {
+    useProject.setState({
+      settings: { vcs: { git: { showBranchInProjectView: true, showSyncDetailsInProjectView: true } } },
+    } as never);
+    ipc.commitRefs.mockResolvedValue({ status: "ok", data: { "6709906a1b2": ["tag: v1.46.0"] } });
+    ipc.branchInfo.mockImplementation(async (root: string) => ({
+      status: "ok",
+      data: root === "/p" ? info(null, null) : info("dev", null),
+    }));
+    useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [] });
+    dispose = installRootSync();
+    await vi.waitFor(() =>
+      expect(getFileDecoration("/p")?.suffix).toEqual([
+        { text: "v1.46.0", color: "var(--fg-muted)", label: "Detached HEAD at 6709906a1b2" },
+        expect.objectContaining({ text: "/" }),
+        expect.objectContaining({ text: "∅" }),
+      ]),
+    );
   });
 
   it("shows nothing and queries nothing while the setting is off", async () => {
@@ -333,8 +380,11 @@ describe("rootSyncSuffix", () => {
     expect(rootSyncSuffix(info("master", null))?.[0]?.color).toBe(COLORS.withoutRemote);
   });
 
-  it("shows nothing for a detached HEAD", () => {
-    expect(rootSyncSuffix(info(null, null))).toBeNull();
+  it("shows the tag or short commit, separator and working-tree marker for a detached HEAD", () => {
+    const suffix = rootSyncSuffix(info(null, null, 0, 0, { detachedTag: "v1.46.0" }), 2);
+    expect(suffix?.map((s) => s.text)).toEqual(["v1.46.0", "/", "2 Δ"]);
+    expect(suffix?.[0]).toMatchObject({ color: "var(--fg-muted)", label: "Detached HEAD at 6709906a1b2" });
+    expect(rootSyncSuffix(info(null, null))?.map((s) => s.text)).toEqual(["6709906", "/", "∅"]);
   });
 });
 
@@ -352,6 +402,7 @@ describe("detailed Project view suffix", () => {
       status: "ok",
       data: root === "/p" ? info("main", "origin/main", 1, 0) : info("dev", null),
     }));
+    ipc.commitRefs.mockReset().mockResolvedValue({ status: "ok", data: {} });
     useVcs.setState({ available: true, roots: ["/p", "/p/lib"], kinds: {}, status: [] });
   });
 

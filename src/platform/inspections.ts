@@ -336,6 +336,7 @@ export const WORKFLOW_CYCLIC_NEEDS_PRODUCER = "github-workflow-cyclic-needs";
 export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
+export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -344,6 +345,10 @@ export const MARKDOWN_OUTDATED_TOC_INSPECTION = "builtin:markdown-outdated-toc";
 /** Markdown headings without a space after `#` (`features/viewers/markdown/headerSpace.ts`). */
 export const MARKDOWN_HEADER_SPACE_PRODUCER = "markdown-header-space";
 export const MARKDOWN_HEADER_SPACE_INSPECTION = "builtin:markdown-header-space";
+
+/** Markdown table cells cut inside a code span (`features/viewers/markdown/pipeInCodeSpan.ts`). */
+export const MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER = "markdown-pipe-in-code-span";
+export const MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION = "builtin:markdown-pipe-in-code-span";
 
 /** Markdown `[label]: address` lines (`features/viewers/markdown/linkDefinitionInspections.ts`). */
 export const MARKDOWN_UNUSED_LINK_DEFINITION_PRODUCER = "markdown-unused-link-definition";
@@ -430,6 +435,9 @@ export const JS_ARROW_FUNCTION_BRACES_INSPECTION = "builtin:js-arrow-function-br
 /** WebStorm's string concatenation inspection (`editor/lsp/semantic/javascript/stringConcatenation.ts`). */
 export const JS_STRING_CONCATENATION_PRODUCER = "js-string-concatenation-template";
 export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenation-template";
+/** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
+export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
+export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -579,6 +587,10 @@ export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-tit
 /** JetBrains' "Empty tag" inspection (`features/analysis/htmlEmptySelfClosingTag.ts`). */
 export const HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER = "html-empty-self-closing-tag";
 export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-closing-tag";
+
+/** IDEA's "Duplicate 'id' attribute" inspection in HTML files (`features/analysis/htmlDuplicateId.ts`). */
+export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
+export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1032,6 +1044,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:editorconfig-duplicate-section",
+    producer: EDITORCONFIG_DUPLICATE_SECTION_PRODUCER,
+    name: "Duplicate section",
+    group: "EditorConfig",
+    description:
+      "Reports sections of .editorconfig with the same file pattern. Alt+Enter merges two of them when no file gets another value from it.",
+    defaultLevel: "warning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1047,6 +1068,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Markdown",
     description:
       "Reports text such as '##Title' at the start of a Markdown paragraph: without a space after '#' it is not a heading. A number after '#', as in '#12', is not reported. Alt+Enter inserts the space.",
+    defaultLevel: "warning",
+  },
+  {
+    id: MARKDOWN_PIPE_IN_CODE_SPAN_INSPECTION,
+    producer: MARKDOWN_PIPE_IN_CODE_SPAN_PRODUCER,
+    name: "Unescaped pipe in code span",
+    group: "Markdown",
+    description:
+      "Reports code spans in a Markdown table with an unescaped '|', such as `a|b`: it starts a new cell there too. In the header, it keeps the table from showing. Alt+Enter escapes it.",
     defaultLevel: "warning",
   },
   {
@@ -1234,6 +1264,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
       'Reports a + chain that joins string literals and expressions, such as "result: " + a + ".", and offers to replace it with a template literal: `result: ${a}.`. The chain must start with a string literal and contain at least one expression; chains of constants and chains with comments are left alone.',
     // As in WebStorm, INFORMATION means no highlighting by default; the action is offered at the caret either way.
     defaultLevel: "none",
+  },
+  {
+    id: REGEXP_DUPLICATE_BRANCH_INSPECTION,
+    suppressId: "RegExpDuplicateAlternationBranch",
+    producer: REGEXP_DUPLICATE_BRANCH_PRODUCER,
+    name: "Duplicate branch in alternation",
+    group: "RegExp",
+    description:
+      "Reports a branch that repeats an earlier one in a regular expression literal in JavaScript and TypeScript, such as the second alpha in /alpha|bravo|alpha/. It can never match anything the first one doesn't. Alt+Enter removes it. Branches with a capturing group are left alone, because removing one would renumber the groups after it.",
+    defaultLevel: "warning",
   },
   {
     id: DJANGO_CLOSE_TAG_INSPECTION,
@@ -1702,6 +1742,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: HTML_DUPLICATE_ID_INSPECTION,
+    suppressId: "XmlDuplicatedId",
+    producer: HTML_DUPLICATE_ID_PRODUCER,
+    name: "Duplicate 'id' attribute",
+    group: "HTML",
+    description:
+      "Reports each id that more than one element of an HTML file has. The content of a <template> or <noscript> element and of a Thymeleaf fragment is checked on its own. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}}, ids filled in by a template, and elements shown on a condition (v-if, *ngIf, th:if) with their content are left alone.",
+    defaultLevel: "error",
+  },
+  {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
     suppressId: "PhpUnnecessaryElseBranchInspection",
     producer: PHP_UNNECESSARY_ELSE_BRANCH_PRODUCER,
@@ -1725,6 +1775,20 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
 
 const BUILTIN_BY_PRODUCER = new Map(BUILTIN_INSPECTIONS.map((b) => [b.producer, b]));
 const BUILTIN_BY_ID = new Map(BUILTIN_INSPECTIONS.map((b) => [b.id, b]));
+
+/**
+ * Default levels for language-server diagnostic codes that should not open at
+ * the level the server reports. A profile's severity override still wins.
+ */
+const SERVER_CODE_DEFAULT_LEVELS: Readonly<Record<string, InspectionLevel>> = {
+  // marksman's "Link to non-existent document": missing `[[notes]]` targets are common.
+  "lsp:marksman:2": "warning",
+};
+
+/** Default level of inspection `id`, or `undefined` when it uses the reported level. */
+export function defaultLevelOf(id: string): InspectionLevel | undefined {
+  return BUILTIN_BY_ID.get(id)?.defaultLevel ?? SERVER_CODE_DEFAULT_LEVELS[id];
+}
 
 /** Whether inspection `id` is on when a profile doesn't say. */
 export function enabledByDefault(id: string): boolean {
@@ -1798,12 +1862,13 @@ export function applyProfile<D extends Diagnostic>(
   let changed = false;
   const out: D[] = [];
   for (const d of items) {
-    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
+    const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
+    const code = codeId ? profile[codeId] : undefined;
     if (code?.enabled === false) {
       changed = true;
       continue;
     }
-    const level = code?.severity ?? own?.severity ?? fallback;
+    const level = code?.severity ?? own?.severity ?? (codeId && defaultLevelOf(codeId)) ?? fallback;
     const severity = level ? levelSeverity(level) : d.severity;
     if (level === "typo") {
       changed = true;
@@ -1848,8 +1913,9 @@ export function applyProfileSeverity<D extends Diagnostic>(
   let changed = false;
   const out: D[] = [];
   for (const d of items) {
-    const code = d.code ? profile[codeInspectionId(base, d.code)] : undefined;
-    const level = code?.severity ?? own?.severity ?? fallback;
+    const codeId = d.code ? codeInspectionId(base, d.code) : undefined;
+    const code = codeId ? profile[codeId] : undefined;
+    const level = code?.severity ?? own?.severity ?? (codeId && defaultLevelOf(codeId)) ?? fallback;
     const severity = level ? levelSeverity(level) : d.severity;
     if (level === "typo") {
       changed = true;

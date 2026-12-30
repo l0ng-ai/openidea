@@ -46,7 +46,7 @@ import { displayPath } from "./compareData";
 import { openDialog } from "./dialogs";
 import { KIND_COLOR, baseName, dirName, stripSlash } from "./model";
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
-import { FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
+import { ChangeChecklist, FileChecklist, defaultChangeFiles, reportApply } from "./shelf";
 import {
   activeList,
   flushChangelists,
@@ -574,9 +574,11 @@ function PatchFileRow({
           ? t(placement.error)
           : file.missingBase
             ? t("Missing base file")
-            : file.applies
-              ? t("Applies cleanly")
-              : t("Does not apply cleanly: a 3-way merge will be attempted")
+            : file.exists
+              ? t("The file already exists: you can overwrite it on Apply")
+              : file.applies
+                ? t("Applies cleanly")
+                : t("Does not apply cleanly: a 3-way merge will be attempted")
       }
     >
       <Checkbox
@@ -682,6 +684,70 @@ function PatchDirectoryRow({
         <span className={styles.fileDir}>{count === 1 ? t`${count} file` : t`${count} files`}</span>
       </span>
     </span>
+  );
+}
+
+/**
+ * Overwrite Existing Files, as IDEA asks before applying: the files the patch creates that are
+ * already on disk. Checked ones are overwritten; cleared ones are left alone and not applied.
+ */
+function chooseOverwrites(
+  files: readonly PatchFile[],
+  shownPath: (file: PatchFile) => string,
+  rootName: string,
+): Promise<ReadonlySet<string> | null> {
+  return new Promise((resolve) => {
+    openDialog((close) => (
+      <OverwriteExistingFilesDialog
+        files={files}
+        shownPath={shownPath}
+        rootName={rootName}
+        onDone={(chosen) => {
+          close();
+          resolve(chosen);
+        }}
+      />
+    ));
+  });
+}
+
+function OverwriteExistingFilesDialog({
+  files,
+  shownPath,
+  rootName,
+  onDone,
+}: {
+  files: readonly PatchFile[];
+  shownPath: (file: PatchFile) => string;
+  rootName: string;
+  onDone: (chosen: ReadonlySet<string> | null) => void;
+}) {
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(files.map((file) => file.path)));
+  return (
+    <Dialog
+      open
+      title="Overwrite Existing Files"
+      onClose={() => onDone(null)}
+      width={460}
+      buttons={[
+        { label: "Overwrite", role: "default", onClick: () => onDone(chosen) },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <div className={styles.section}>
+        <T>The following files should be created by patch, but they already exist. Do you want to overwrite them?</T>
+      </div>
+      <ChangeChecklist
+        files={files}
+        keyOf={(file) => file.path}
+        relPath={shownPath}
+        colorOf={() => KIND_COLOR.added}
+        rootName={rootName}
+        selected={chosen}
+        onChange={setChosen}
+        label={tx("Existing files")}
+      />
+    </Dialog>
   );
 }
 
@@ -854,7 +920,8 @@ function ApplyPatchDialog({
   const available = files?.filter((f) => !f.missingBase && !placements.get(f.path)?.error) ?? [];
   const included = available.filter((f) => !excluded.has(f.path));
   const selected = included.length;
-  const failing = included.filter((f) => !f.applies).length;
+  // A file the patch creates over an existing one is asked about on Apply, not merged.
+  const failing = included.filter((f) => !f.applies && !f.exists).length;
   const toggle = ({ path }: PatchFile) => {
     setExcluded((current) => {
       const next = new Set(current);
@@ -1017,7 +1084,20 @@ function ApplyPatchDialog({
     if (!selected || !validList) return;
     const projectRoot = useProject.getState().project?.root;
     const changelist = staging ? null : existingList ? { id: existingList.id } : { name: chosenName.trim() };
-    const paths = selected === count ? null : included.map((f) => f.path);
+    const existing = included.filter((f) => f.exists);
+    let chosen = included;
+    if (existing.length) {
+      const shown = (file: PatchFile) => {
+        const target = placements.get(file.path)?.target;
+        return target ? displayPath(target, base ?? repo ?? root) : file.path;
+      };
+      const overwrite = await chooseOverwrites(existing, shown, baseName(base ?? repo ?? root ?? ""));
+      if (!overwrite) return;
+      chosen = included.filter((f) => !f.exists || overwrite.has(f.path));
+      if (!chosen.length) return;
+    }
+    const overwrite = chosen.some((f) => f.exists);
+    const paths = chosen.length === count ? null : chosen.map((f) => f.path);
     onClose();
     await saveAll();
     if (useProject.getState().project?.root !== projectRoot) return;
@@ -1025,9 +1105,9 @@ function ApplyPatchDialog({
     const result = await runOp(
       title,
       async () => {
-        if (mapped) return call(commands.vcsApplyMappedPatch(repo, base ?? null, patch, paths, mapped));
-        if (base) return call(commands.vcsApplyProjectPatch(base, patch, paths));
-        const outcome = await call(commands.vcsApplyPatch(repo, patch, paths));
+        if (mapped) return call(commands.vcsApplyMappedPatch(repo, base ?? null, patch, paths, mapped, overwrite));
+        if (base) return call(commands.vcsApplyProjectPatch(base, patch, paths, overwrite));
+        const outcome = await call(commands.vcsApplyPatch(repo, patch, paths, overwrite));
         return { outcome, failures: [], conflictedRepositories: repo ? [repo] : undefined };
       },
       { refresh: false },

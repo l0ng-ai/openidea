@@ -6,6 +6,7 @@
     // Syntax
     "--syn-keyword": "#e0a46e",
     "--syn-string": "#9ccc7a",
+    "--syn-yaml-value": "var(--fg-editor)",
     "--syn-type": "#8fd4c9",
     "--syn-function": "#f2d07a",
     "--syn-function-call": "#d9dfe8",

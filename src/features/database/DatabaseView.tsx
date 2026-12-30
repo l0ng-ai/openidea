@@ -2,14 +2,19 @@
  * Database tool window (IDEA's layout): data source → database (PostgreSQL) → schema → `tables` /
  * `foreign tables` / `views` / `materialized views` / `routines` (optionally `procedures` / `functions`) /
  * `packages` / `sequences` folders → table → `columns` / `keys` / `foreign keys` / `indexes` / `checks` /
- * `triggers`, with counts and column types, loaded lazily. Double-click a table to open its data, a data
- * source to open its query console.
+ * `triggers`, with counts and column types, loaded lazily. After the databases come the data source's
+ * `query files`. Folders and groups are view options: a row's key names the folder and group it belongs to
+ * even while they are not shown, and never a group that only an option adds, so what is expanded, selected
+ * and navigated to stays the same.
+ * Double-click a table to open its data, a data source to open its query console.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { DbDatabases, DbTableDetails } from "@/platform/ipc";
+import type { DataSource, DbDatabases, DbTableDetails } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { formatClock, formatDateTime } from "@/platform/dateFormat";
 import { shortcutLabel } from "@/platform/keymap";
+import { basename } from "@/platform/project";
 import {
   Button,
   EmptyState,
@@ -25,33 +30,26 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
-import {
-  databaseKey,
-  passesObjectFilter,
-  schemaNodeKey,
-  shownNames,
-  sourceIcon,
-  splitTarget,
-  targetOf,
-  treeIdentifier,
-} from "./model";
+import { databaseKey, schemaNodeKey, shownNames, sourceIcon, splitTarget, targetOf, treeIdentifier } from "./model";
 import { runsSql } from "./objects";
 import { IntrospectionPicker } from "./IntrospectionPicker";
 import {
   FOLDER_LABELS,
+  OBJECT_KINDS,
+  nodeSchema,
   nodeTarget,
-  isOtherFolder,
-  otherFolder,
+  objectName,
   routineFolder,
   schemaObjectOf,
-  tableFolder,
   tableIcon,
   type DbNode as Node,
   type Folder,
   type Group,
+  type NamespaceNode,
 } from "./nodes";
 import {
   connect,
+  consoleSource,
   detailsKey,
   duckdbCatalogTree,
   listsTreeDatabases,
@@ -64,17 +62,31 @@ import {
   loadTables,
   moveSourcesToFolder,
   openConsole,
+  openConsoleFile,
   openObjectDdl,
   saveSourceVisibility,
   schemasKey,
   tablesKey,
+  tablesReadAt,
   useDatabase,
   type Loaded,
 } from "./store";
 import { DB_COLUMNS_DRAG } from "./columnDrop";
-import { partitionsOf, topLevelTables } from "./partitions";
-import { DB_VIEW_FOCUS, databaseTree, openTableData } from "./treeActions";
+import { partitionsOf } from "./partitions";
+import { openQueryFiles, useQueryFiles } from "./queryFiles";
+import { routineKey, schemaRows } from "./schemaRows";
+import { MANAGED_CONSOLE_PATH } from "./sqlLanguage";
+import { DB_VIEW_FOCUS, databaseTree, openTableData, useViewOptionsMenu } from "./treeActions";
 import { newMenu, nodeMenu } from "./treeMenu";
+import {
+  canHaveFolder,
+  canHaveGroup,
+  isNamespace,
+  listedNames,
+  listedWithoutGroups,
+  onlyNamespace,
+} from "./viewOptions";
+import { declaredKeys, virtualKeysOf } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { formatMessage, tx, useI18n, useTx } from "@/platform/i18n";
 import { databaseRequest } from "./requests";
@@ -84,33 +96,14 @@ const GROUP_LABELS: Record<Group, string> = {
   partitions: "partitions",
   keys: "keys",
   foreignKeys: "foreign keys",
+  virtualForeignKeys: "virtual foreign keys",
   indexes: "indexes",
   checks: "checks",
   triggers: "triggers",
 };
 
-const OTHERS: readonly Folder[] = ["stages", "streams", "tasks", "pipes", "fileFormats"];
-const FOLDERS: readonly Folder[] = [
-  "tables",
-  "foreignTables",
-  "views",
-  "materializedViews",
-  "routines",
-  "packages",
-  "sequences",
-  ...OTHERS,
-];
-const SEPARATE_FOLDERS: readonly Folder[] = [
-  "tables",
-  "foreignTables",
-  "views",
-  "materializedViews",
-  "procedures",
-  "functions",
-  "packages",
-  "sequences",
-  ...OTHERS,
-];
+const GROUPS = Object.keys(GROUP_LABELS) as Group[];
+
 const SOURCE_DRAG = "application/x-openidea-db-sources";
 
 /** Ghost for a column drag: the dragged names only, one per line — not the full-width row. */
@@ -128,6 +121,45 @@ function columnDragGhost(payload: string): HTMLElement {
 /** IntelliJ lists data sources alphabetically, not in save order. */
 const byName = (a: { name?: string }, b: { name?: string }) => (a.name ?? "").localeCompare(b.name ?? "");
 
+type SourceNode = Extract<Node, { kind: "source" }>;
+type DatabaseNode = Extract<Node, { kind: "database" }>;
+/** A row whose children are databases or schemas, or the rows of the only one (*Single-Object Levels*). */
+const holdsNamespaces = (n: Node): n is SourceNode | DatabaseNode => n.kind === "source" || n.kind === "database";
+/** Rows whose grey text is a count. */
+const COUNTED = new Set<Node["kind"]>([
+  "source",
+  "sourceFolder",
+  "namespaces",
+  "folder",
+  "prefixGroup",
+  "group",
+  "queryFiles",
+]);
+/** Rows whose grey text describes the object, which *Comments Instead of Details* replaces. */
+const DETAILED = new Set<Node["kind"]>([
+  "table",
+  "column",
+  "routine",
+  "sequence",
+  "object",
+  "trigger",
+  "key",
+  "foreignKey",
+  "index",
+  "check",
+]);
+const hasDetails = (n: Node) => DETAILED.has(n.kind);
+/** A row that only a view option adds, around rows that are listed without it too. */
+const isAddedGroup = (n: Node) => n.kind === "namespaces" || n.kind === "prefixGroup";
+
+const sourceNode = (source: DataSource): SourceNode => ({ kind: "source", key: source.id ?? "", source });
+
+/** What the tree calls the level of names under a source or database: these keep tables right in their databases. */
+const levelLabel = (source: DataSource | undefined, databases: boolean) =>
+  databases || source?.driver === "clickhouse" || source?.vendor === "clickhouse" || source?.driver === "mongodb"
+    ? "databases"
+    : "schemas";
+
 function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[]): Node[] | undefined {
   if (!l) return undefined;
   if (l.status === "loading") return undefined;
@@ -138,22 +170,9 @@ function status<T>(key: string, l: Loaded<T> | undefined, map: (v: T) => Node[])
 
 const primaryKey = (d: DbTableDetails) => d.columns.filter((c) => c.primaryKey).map((c) => c.name);
 
-/** Rows under a table: IDEA's columns / keys / foreign keys / indexes / checks folders (empty ones left out). */
-function groupsOf(d: DbTableDetails, partitions: number): Group[] {
-  const g: Group[] = ["columns"];
-  // A partitioned table's partitions sit with its columns and indexes (issue #13735).
-  if (partitions) g.push("partitions");
-  if (primaryKey(d).length) g.push("keys");
-  if (d.foreignKeys.length) g.push("foreignKeys");
-  if (d.indexes.length) g.push("indexes");
-  if (d.checks?.length) g.push("checks");
-  if (d.triggers.length) g.push("triggers");
-  return g;
-}
-
-function groupSize(d: DbTableDetails, g: Group): number {
+/** How many members the details of a table list in `g`. */
+function groupSize(d: DbTableDetails, g: Exclude<Group, "partitions" | "virtualForeignKeys">): number {
   if (g === "columns") return d.columns.length;
-  if (g === "partitions") return 0; // counted from the schema's table list, not the details
   if (g === "keys") return primaryKey(d).length ? 1 : 0;
   if (g === "foreignKeys") return d.foreignKeys.length;
   if (g === "checks") return d.checks?.length ?? 0;
@@ -195,17 +214,36 @@ export function DatabaseView() {
       tableSizes: s.tableSizes,
       details: s.details,
       objects: s.objects,
+      hiddenKinds: s.hiddenKinds,
+      groupNamespaces: s.groupNamespaces,
+      groupSchemaObjects: s.groupSchemaObjects,
+      groupObjectElements: s.groupObjectElements,
+      groupByPrefix: s.groupByPrefix,
       separateProceduresAndFunctions: s.separateProceduresAndFunctions,
+      naturalOrder: s.naturalOrder,
+      sortSources: s.sortSources,
+      showAllNamespaces: s.showAllNamespaces,
+      showEmptyGroups: s.showEmptyGroups,
+      showSingleLevels: s.showSingleLevels,
+      showVirtualObjects: s.showVirtualObjects,
+      showQueryFiles: s.showQueryFiles,
       showTableComments: s.showTableComments,
       showTableSizes: s.showTableSizes,
+      commentsInsteadOfDetails: s.commentsInsteadOfDetails,
+      showRefreshTime: s.showRefreshTime,
+      boldSources: s.boldSources,
       treeExpanded: s.treeExpanded,
       treeReveal: s.treeReveal,
     })),
   );
-  const folders = st.separateProceduresAndFunctions ? SEPARATE_FOLDERS : FOLDERS;
+  const queryFiles = useQueryFiles((s) => s.files);
+  const folders = OBJECT_KINDS.flatMap((kind): readonly Folder[] => {
+    if (st.hiddenKinds.includes(kind)) return [];
+    return kind === "routines" && st.separateProceduresAndFunctions ? ["procedures", "functions"] : [kind];
+  });
   const tree = useRef<TreeHandle>(null);
   const treeHost = useRef<HTMLDivElement>(null);
-  const retrying = useRef(new Set<string>());
+  const connecting = useRef(new Set<string>());
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   useEffect(() => {
     if (!st.loaded) void loadSources();
@@ -240,62 +278,34 @@ export function DatabaseView() {
       },
     });
   }, [st.folders.length, st.sources.length]);
-  // Go to Declaration from a console, Select Opened File: the rows exist once the expanded nodes render.
-  useEffect(() => {
-    if (!st.treeReveal) return;
-    const path = st.treeReveal.path;
-    const frame = requestAnimationFrame(() => {
-      // Spread + reverse instead of toReversed(), which needs Safari 16.4 (the floor is 15.4).
-      [...path].reverse().some((key) => tree.current?.reveal(key));
-      tree.current?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [st.treeReveal]);
-
   const roots = useMemo<Node[]>(() => {
     const grouped = new Set(st.folders.flatMap((folder) => folder.sources));
+    const sourceFolders = [...st.folders];
+    const ungrouped = st.sources.filter((source) => !grouped.has(source.id ?? ""));
+    if (st.sortSources) {
+      sourceFolders.sort((a, b) => a.order - b.order || byName(a, b));
+      ungrouped.sort(byName);
+    }
     return [
-      ...[...st.folders]
-        .sort((a, b) => a.order - b.order || byName(a, b))
-        .map((folder): Node => ({ kind: "sourceFolder", key: `source-folder:${folder.id}`, folder })),
-      ...st.sources
-        .filter((source) => !grouped.has(source.id ?? ""))
-        .sort(byName)
-        .map((source): Node => ({ kind: "source", key: source.id ?? "", source })),
+      ...sourceFolders.map((folder): Node => ({ kind: "sourceFolder", key: `source-folder:${folder.id}`, folder })),
+      ...ungrouped.map(sourceNode),
       { kind: "workspace", key: ":query-workspace" },
     ];
-  }, [st.folders, st.sources]);
+  }, [st.folders, st.sources, st.sortSources]);
 
-  /** Schemas tab › Object filter of the data source of target `id`. */
-  const shown = (id: string) => {
-    const filter = sourceOf(id)?.introspection?.objectFilter;
-    return (o: { name: string }) => passesObjectFilter(o.name, filter);
-  };
-  const tablesOf = (id: string, schema: string, catalog?: string) => {
-    const t = st.tables[tablesKey(id, schema, catalog)];
-    return t?.status === "ok" ? t.value.filter(shown(id)) : null;
-  };
-  const routinesOf = (id: string, schema: string) =>
-    (st.objects[tablesKey(id, schema)]?.routines ?? []).filter(shown(id));
-  const sequencesOf = (id: string, schema: string) =>
-    (st.objects[tablesKey(id, schema)]?.sequences ?? []).filter(shown(id));
-  const packagesOf = (id: string, schema: string) =>
-    (st.objects[tablesKey(id, schema)]?.packages ?? []).filter(shown(id));
-  const othersOf = (id: string, schema: string, folder: Folder) =>
-    (st.objects[tablesKey(id, schema)]?.others ?? []).filter((o) => otherFolder(o.kind) === folder).filter(shown(id));
-  /** Members of a schema folder, after object filtering. */
-  const folderSize = (id: string, schema: string, folder: Folder, catalog?: string): number => {
-    if (catalog !== undefined)
-      return (tablesOf(id, schema, catalog) ?? []).filter((t) => tableFolder(t.kind) === folder).length;
-    if (isOtherFolder(folder)) return othersOf(id, schema, folder).length;
-    if (folder === "routines" || folder === "procedures" || folder === "functions")
-      return routinesOf(id, schema).filter(
-        (routine) => routineFolder(routine.kind, st.separateProceduresAndFunctions) === folder,
-      ).length;
-    if (folder === "packages") return packagesOf(id, schema).length;
-    if (folder === "sequences") return sequencesOf(id, schema).length;
-    // A partition whose parent is shown counts under that parent's partitions group, not here.
-    return topLevelTables(schema, tablesOf(id, schema) ?? []).filter((t) => tableFolder(t.kind) === folder).length;
+  /** What the loaded schema `n` is, or is in, lists. */
+  const rowsOf = (n: { id: string; schema: string; catalog?: string }) => {
+    const { id, schema, catalog } = n;
+    const tables = st.tables[tablesKey(id, schema, catalog)];
+    if (tables?.status !== "ok") return undefined;
+    // A DuckDB catalog lists tables and views only.
+    const objects = catalog === undefined ? st.objects[tablesKey(id, schema)] : undefined;
+    return schemaRows({ id, schema, catalog }, tables.value, objects, {
+      objectFilter: sourceOf(id)?.introspection?.objectFilter,
+      naturalOrder: st.naturalOrder,
+      separateRoutines: st.separateProceduresAndFunctions,
+      byPrefix: st.groupByPrefix,
+    });
   };
   const detailsOf = (id: string, schema: string, table: string, catalog?: string) => {
     const d = st.details[detailsKey(id, schema, table, catalog)];
@@ -303,6 +313,7 @@ export function DatabaseView() {
   };
 
   const sourceOf = (target: string) => st.sources.find((s) => s.id === splitTarget(target).id);
+  const driverOf = (target: string) => sourceOf(target)?.driver ?? "sqlite";
   const schemaOverride = (target: string, database: string | null) => {
     const overrides = sourceOf(target)?.introspection?.schemasByDatabase;
     return database !== null && overrides && Object.hasOwn(overrides, database) ? overrides[database] : undefined;
@@ -327,115 +338,126 @@ export function DatabaseView() {
 
   const schemasOf = (key: string, id: string, database: string | null, catalog?: string) =>
     status(key, st.schemas[schemasKey(id, catalog)], (v) =>
-      shownSchemas(id, v, database).map((schema): Node => ({
+      listedNames(v, shownSchemas(id, v, database), st.showAllNamespaces).map(({ name, leftOut }): Node => ({
         kind: "schema",
-        key: schemaNodeKey(id, schema, catalog),
+        key: schemaNodeKey(id, name, catalog),
         id,
-        schema,
+        schema: name,
         catalog,
+        leftOut,
       })),
     );
 
+  /** The databases or schemas listed under `n`; `undefined` while they are not loaded. */
+  const namespacesOf = (n: SourceNode | DatabaseNode): Node[] | undefined => {
+    if (n.kind === "database") return schemasOf(n.key, n.id, n.name, n.catalog);
+    const id = n.source.id ?? "";
+    if (!listsTreeDatabases(n.source)) return schemasOf(n.key, id, null);
+    const duckdb = duckdbCatalogTree(n.source);
+    return status(n.key, st.databases[id], (v) =>
+      listedNames(v.names, shownDatabases(id, v), st.showAllNamespaces).map(({ name, leftOut }) => ({
+        kind: "database",
+        key: databaseKey(id, name, duckdb),
+        id: duckdb ? id : targetOf(id, name, v.current),
+        name,
+        current: name === v.current,
+        catalog: duckdb ? name : undefined,
+        leftOut,
+      })),
+    );
+  };
+
+  /** The database or schema under `n` that has no row of its own (*Single-Object Levels*). */
+  const hiddenLevel = (n: SourceNode | DatabaseNode) => (st.showSingleLevels ? null : onlyNamespace(namespacesOf(n)));
+
+  /** The databases or schemas of `n`, followed by `others`. */
+  const namespaceRows = (n: SourceNode | DatabaseNode, others: readonly Node[] = []): readonly Node[] | undefined => {
+    const hidden = hiddenLevel(n);
+    const rows = hidden ? children(hidden) : namespacesOf(n);
+    const members = hidden ? [] : (rows?.filter(isNamespace) ?? []);
+    // Without `others` the folder is the only row of its level, which *Single-Object Levels* off leaves out.
+    if (!rows || !members.length || !st.groupNamespaces || (!st.showSingleLevels && !others.length))
+      return rows && others.length ? [...rows, ...others] : rows;
+    const [source, id] = n.kind === "source" ? [n.source, n.source.id ?? ""] : [sourceOf(n.id), n.id];
+    const label = levelLabel(source, n.kind === "source" && listsTreeDatabases(n.source));
+    return [{ kind: "namespaces", key: `${n.key}/:${label}`, id, label, members }, ...others];
+  };
+
+  const queryFileRows = (id: string): Node[] => {
+    const files = (st.showQueryFiles && queryFiles[id]) || [];
+    return files.length ? [{ kind: "queryFiles", key: `${id}/:files`, id, files }] : [];
+  };
+
+  const virtualKeys = (n: { id: string; schema: string; catalog?: string }, table: string, d: DbTableDetails) =>
+    // They are declared for the databases of a connection, not for a DuckDB catalog.
+    st.showVirtualObjects && n.catalog === undefined ? virtualKeysOf(n.schema, table, d, declaredKeys(n.id)) : [];
+
+  /** How many members `group` of `table` has. Only the partitions need the schema's tables, which can be thousands. */
+  const sizeOf = (
+    n: { id: string; schema: string; catalog?: string },
+    table: string,
+    d: DbTableDetails,
+    group: Group,
+  ) =>
+    group === "partitions"
+      ? partitionsOf(`${n.schema}.${table}`, rowsOf(n)?.tables ?? []).length
+      : group === "virtualForeignKeys"
+        ? virtualKeys(n, table, d).length
+        : groupSize(d, group);
+
   const children = (n: Node): readonly Node[] | undefined => {
     switch (n.kind) {
-      case "sourceFolder":
-        return n.folder.sources
-          .flatMap((id) => {
-            const source = st.sources.find((candidate) => candidate.id === id);
-            return source ? [{ kind: "source" as const, key: source.id ?? "", source }] : [];
-          })
-          .sort((a, b) => byName(a.source, b.source));
-      case "source": {
-        const id = n.source.id ?? "";
-        if (listsTreeDatabases(n.source)) {
-          const duckdb = duckdbCatalogTree(n.source);
-          return status(n.key, st.databases[id], (v) =>
-            shownDatabases(id, v).map((name) => ({
-              kind: "database",
-              key: databaseKey(id, name, duckdb),
-              id: duckdb ? id : targetOf(id, name, v.current),
-              name,
-              current: name === v.current,
-              catalog: duckdb ? name : undefined,
-            })),
-          );
-        }
-        return schemasOf(n.key, id, null);
+      case "sourceFolder": {
+        const sources = n.folder.sources.flatMap((id) => st.sources.find((candidate) => candidate.id === id) ?? []);
+        return (st.sortSources ? sources.sort(byName) : sources).map(sourceNode);
       }
+      case "source":
+        return namespaceRows(n, queryFileRows(n.source.id ?? ""));
       case "database":
-        return schemasOf(n.key, n.id, n.name, n.catalog);
-      case "schema":
-        return status(n.key, st.tables[tablesKey(n.id, n.schema, n.catalog)], () =>
-          folders
-            .filter((f) => folderSize(n.id, n.schema, f, n.catalog) > 0)
-            .map((folder): Node => ({
-              kind: "folder",
-              key: `${n.key}/${folder}`,
-              id: n.id,
-              schema: n.schema,
-              catalog: n.catalog,
-              folder,
-            })),
-        );
-      case "folder": {
-        const at = { id: n.id, schema: n.schema, catalog: n.catalog };
-        if (n.folder === "routines" || n.folder === "procedures" || n.folder === "functions")
-          // Overloads share a name: the key tells them apart by their arguments.
-          return routinesOf(n.id, n.schema)
-            .filter((routine) => routineFolder(routine.kind, st.separateProceduresAndFunctions) === n.folder)
-            .map((routine) => ({
-              kind: "routine",
-              key: `${n.key}/${routine.name}(${routine.arguments})`,
-              routine,
-              ...at,
-            }));
-        if (n.folder === "packages")
-          return packagesOf(n.id, n.schema).map((pkg) => ({
-            kind: "package" as const,
-            key: `${n.key}/${pkg.name}`,
-            package: pkg,
-            ...at,
-          }));
-        if (isOtherFolder(n.folder))
-          return othersOf(n.id, n.schema, n.folder).map((object) => ({
-            kind: "object",
-            key: `${n.key}/${object.name}`,
-            object,
-            ...at,
-          }));
-        if (n.folder === "sequences")
-          return sequencesOf(n.id, n.schema).map((sequence) => ({
-            kind: "sequence",
-            key: `${n.key}/${sequence.name}`,
-            sequence,
-            ...at,
-          }));
-        const tables = topLevelTables(n.schema, tablesOf(n.id, n.schema, n.catalog) ?? []);
-        return tables
-          .filter((t) => tableFolder(t.kind) === n.folder)
-          .map((table) => ({
-            kind: "table",
-            key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
-            table,
-            ...at,
-          }));
-      }
-      case "table": {
-        const d = st.details[detailsKey(n.id, n.schema, n.table.name, n.catalog)];
-        if (!d || d.status === "loading") return undefined;
-        if (d.status === "error") return [{ kind: "message", key: `${n.key}/err`, text: d.message, error: true }];
-        const parentTables = tablesOf(n.id, n.schema, n.catalog) ?? [];
-        const partitions = partitionsOf(`${n.schema}.${n.table.name}`, parentTables).length;
-        return groupsOf(d.value, partitions).map((group) => ({
-          kind: "group",
-          key: `${n.key}/${group}`,
-          id: n.id,
-          schema: n.schema,
-          table: n.table.name,
-          catalog: n.catalog,
-          group,
+        return namespaceRows(n);
+      case "queryFiles":
+        return n.files.map((path) => ({
+          kind: "queryFile",
+          key: `${n.key}/${path}`,
+          id: consoleSource(path) ?? n.id,
+          path,
         }));
-      }
+      case "namespaces":
+      case "prefixGroup":
+        return n.members;
+      case "schema":
+        return status(n.key, st.tables[tablesKey(n.id, n.schema, n.catalog)], () => {
+          // Only DuckDB's nodes have a catalog, and DuckDB has no materialized views.
+          const possible = (folder: Folder) =>
+            canHaveFolder(driverOf(n.id), folder) && (folder !== "materializedViews" || n.catalog === undefined);
+          const listed = rowsOf(n)?.folders;
+          const nodes = folders.flatMap((folder): Node[] => {
+            const empty = !listed?.has(folder);
+            if (empty && !(st.showEmptyGroups && possible(folder))) return [];
+            const at = { id: n.id, schema: n.schema, catalog: n.catalog };
+            return [{ kind: "folder", key: `${n.key}/${folder}`, folder, empty, ...at }];
+          });
+          const shown = st.groupSchemaObjects ? nodes : nodes.flatMap((folder) => children(folder) ?? []);
+          if (!shown.length && listed?.size)
+            return [{ kind: "message", key: `${n.key}/filtered`, text: t("Hidden by the filter") }];
+          return shown;
+        });
+      case "folder":
+        return rowsOf(n)?.folders.get(n.folder)?.rows ?? [];
+      case "table":
+        return status(n.key, st.details[detailsKey(n.id, n.schema, n.table.name, n.catalog)], (d) => {
+          const possible = (group: Group) =>
+            canHaveGroup(driverOf(n.id), n.table.kind, group) && (group !== "partitions" || !!d.partitioning);
+          const nodes = GROUPS.flatMap((group): Node[] => {
+            // The columns are listed even when there are none.
+            const empty = group !== "columns" && sizeOf(n, n.table.name, d, group) === 0;
+            if (empty && !(st.showEmptyGroups && possible(group))) return [];
+            if (!st.groupObjectElements && !listedWithoutGroups(group)) return [];
+            const at = { id: n.id, schema: n.schema, table: n.table.name, catalog: n.catalog };
+            return [{ kind: "group", key: `${n.key}/${group}`, group, empty, ...at }];
+          });
+          return st.groupObjectElements ? nodes : nodes.flatMap((group) => children(group) ?? []);
+        });
       case "group": {
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
         if (!d) return undefined;
@@ -443,7 +465,7 @@ export function DatabaseView() {
         const at = { id: n.id, schema: n.schema, table: n.table, catalog: n.catalog };
         switch (n.group) {
           case "partitions":
-            return partitionsOf(`${n.schema}.${n.table}`, tablesOf(n.id, n.schema, n.catalog) ?? []).map((table) => ({
+            return partitionsOf(`${n.schema}.${n.table}`, rowsOf(n)?.tables ?? []).map((table) => ({
               kind: "table" as const,
               key: `${n.key}/${treeIdentifier(table.name, n.catalog)}`,
               id: n.id,
@@ -463,6 +485,14 @@ export function DatabaseView() {
             return [{ kind: "key", key: `${n.key}/pk`, columns: primaryKey(d), ...at }];
           case "foreignKeys":
             return d.foreignKeys.map((fk, i) => ({ kind: "foreignKey", key: `${n.key}/${i}`, fk, ...at }));
+          case "virtualForeignKeys":
+            return virtualKeys(n, n.table, d).map((fk, i) => ({
+              kind: "foreignKey",
+              key: `${n.key}/${i}`,
+              fk,
+              virtual: true,
+              ...at,
+            }));
           case "indexes":
             return d.indexes.map((index) => ({ kind: "index", key: `${n.key}/${index.name}`, index, ...at }));
           case "checks":
@@ -477,6 +507,7 @@ export function DatabaseView() {
     }
   };
 
+  /** Connects to and reads what `n` lists. */
   const load = async (n: Node) => {
     if (n.kind === "source") {
       const id = n.source.id ?? "";
@@ -506,22 +537,33 @@ export function DatabaseView() {
     else if (n.kind === "table") await loadDetails(n.id, n.schema, n.table.name, n.catalog);
   };
 
-  const failed = (n: Node): boolean => {
-    if (n.kind === "source") {
-      const id = n.source.id ?? "";
-      return (listsTreeDatabases(n.source) ? st.databases[id] : st.schemas[id])?.status === "error";
-    }
-    return n.kind === "database" && st.schemas[schemasKey(n.id, n.catalog)]?.status === "error";
+  /** What was read of a source, database or schema: databases, schemas or tables. */
+  const loadedOf = (n: SourceNode | NamespaceNode): Loaded<unknown> | undefined => {
+    const now = useDatabase.getState();
+    if (n.kind === "schema") return now.tables[tablesKey(n.id, n.schema, n.catalog)];
+    if (n.kind === "database") return now.schemas[schemasKey(n.id, n.catalog)];
+    const id = n.source.id ?? "";
+    return listsTreeDatabases(n.source) ? now.databases[id] : now.schemas[id];
   };
-  /** Connects a node whose last connection failed again, once at a time: a retry may be asking for a password. */
-  const retry = async (n: Node) => {
-    if (retrying.current.has(n.key)) return;
-    retrying.current.add(n.key);
-    useDatabase.setState((s) => ({ treeExpanded: new Set(s.treeExpanded).add(n.key) }));
+  /** `n`, or the hidden database under it, when its last connection failed. */
+  const failedLevel = (n: Node): SourceNode | DatabaseNode | null => {
+    if (!holdsNamespaces(n)) return null;
+    if (loadedOf(n)?.status === "error") return n;
+    const hidden = hiddenLevel(n);
+    return hidden && failedLevel(hidden);
+  };
+  const expand = (keys: readonly string[]) => {
+    if (keys.length) useDatabase.setState((s) => ({ treeExpanded: new Set([...s.treeExpanded, ...keys]) }));
+  };
+  /** Opens and loads `n`, once at a time: connecting may be asking for a password. */
+  const loadOnce = async (n: Node) => {
+    if (connecting.current.has(n.key)) return;
+    connecting.current.add(n.key);
+    expand([n.key]);
     try {
       await load(n);
     } finally {
-      retrying.current.delete(n.key);
+      connecting.current.delete(n.key);
     }
   };
 
@@ -539,10 +581,7 @@ export function DatabaseView() {
       : st.schemas[schemasKey(target, n.kind === "database" ? n.catalog : undefined)];
     const intro = source.introspection;
     const name = label(n);
-    const kind =
-      listDatabases || source.driver === "clickhouse" || source.vendor === "clickhouse" || source.driver === "mongodb"
-        ? "databases"
-        : "schemas";
+    const kind = levelLabel(source, listDatabases);
     const title = kind === "databases" ? tx("Choose databases for {name}") : tx("Choose schemas for {name}");
     const override = schemaOverride(target, database);
     const hasPattern = (value: string) => /[*?]/.test(value);
@@ -608,11 +647,24 @@ export function DatabaseView() {
   const expandable = (n: Node) =>
     n.kind === "source" ||
     n.kind === "sourceFolder" ||
-    n.kind === "database" ||
-    n.kind === "schema" ||
-    n.kind === "folder" ||
+    isNamespace(n) ||
+    isAddedGroup(n) ||
+    n.kind === "queryFiles" ||
     n.kind === "table" ||
-    n.kind === "group";
+    ((n.kind === "folder" || n.kind === "group") && !n.empty);
+
+  /** The shown nodes with keys in `keys`, in tree order. */
+  const shownNodes = (keys: ReadonlySet<string>): Node[] => {
+    const out: Node[] = [];
+    const walk = (nodes: readonly Node[]) => {
+      for (const n of nodes) {
+        if (keys.has(n.key)) out.push(n);
+        if (st.treeExpanded.has(n.key)) walk(children(n) ?? []);
+      }
+    };
+    walk(roots);
+    return out;
+  };
 
   // Expand All opens the nodes already loaded: it connects to nothing and runs no query.
   useEffect(() => {
@@ -629,38 +681,161 @@ export function DatabaseView() {
       walk(roots);
       useDatabase.setState({ treeExpanded: next });
     };
+    databaseTree.shows = (nodes) => {
+      const keys = new Set(nodes.map((n) => n.key));
+      return shownNodes(keys).length === keys.size;
+    };
     return () => {
       databaseTree.expandAll = null;
+      databaseTree.shows = null;
     };
   });
 
-  /** The shown nodes with keys in `keys`, in tree order. */
-  const shownNodes = (keys: ReadonlySet<string>): Node[] => {
-    const out: Node[] = [];
+  /** The closed groups that hold rows of `keys`. Nothing else knows these groups, so what is in them opens them here. */
+  const groupsHolding = (keys: ReadonlySet<string>, isGroup: (n: Node) => boolean = isAddedGroup): string[] => {
+    const out: string[] = [];
     const walk = (nodes: readonly Node[]) => {
       for (const n of nodes) {
-        if (keys.has(n.key)) out.push(n);
-        if (st.treeExpanded.has(n.key)) walk(children(n) ?? []);
+        const open = st.treeExpanded.has(n.key);
+        if (!open && !isGroup(n)) continue;
+        const members = children(n) ?? [];
+        if (!open && members.some((member) => keys.has(member.key))) out.push(n.key);
+        walk(members);
       }
     };
     walk(roots);
     return out;
   };
 
+  const openGroupsOf = useEffectEvent((path: readonly string[]) => expand(groupsHolding(new Set(path))));
+  // Go to Declaration from a console, Select Opened File: the rows exist once the expanded nodes render.
+  useEffect(() => {
+    if (!st.treeReveal) return;
+    const path = st.treeReveal.path;
+    openGroupsOf(path);
+    const frame = requestAnimationFrame(() => {
+      // Spread + reverse instead of toReversed(), which needs Safari 16.4 (the floor is 15.4).
+      [...path].reverse().some((key) => tree.current?.reveal(key));
+      tree.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [st.treeReveal]);
+
+  /** The open sources, databases and schemas. `row` shows a level that has no row of its own. */
+  const openLevels = () => {
+    const out: { level: SourceNode | NamespaceNode; row?: Node }[] = [];
+    const visit = (n: Node, row?: Node): void => {
+      if (n.kind === "source" || isNamespace(n)) out.push({ level: n, row });
+      const hidden = holdsNamespaces(n) && hiddenLevel(n);
+      if (hidden) return visit(hidden, row ?? n);
+      if (!holdsNamespaces(n) && n.kind !== "sourceFolder" && n.kind !== "namespaces") return;
+      for (const child of children(n) ?? []) if (st.treeExpanded.has(child.key)) visit(child);
+    };
+    for (const root of roots) if (st.treeExpanded.has(root.key)) visit(root);
+    return out;
+  };
+
+  // A level without a row is open while the row that shows its children is, and nothing but this loads it.
+  const hiddenOpen = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (st.showSingleLevels) {
+      hiddenOpen.current = new Set();
+      return;
+    }
+    const hidden = openLevels().filter(({ row }) => row);
+    const wasOpen = hiddenOpen.current;
+    hiddenOpen.current = new Set(hidden.map(({ level }) => level.key));
+    const { treeExpanded } = useDatabase.getState();
+    const closed = hidden.filter(({ level }) => !treeExpanded.has(level.key));
+    // Disconnecting closes what it forgets: the row closes too, or this would connect again.
+    const disconnected = closed.flatMap(({ level, row }) => (wasOpen.has(level.key) ? [row!.key] : []));
+    if (disconnected.length) {
+      useDatabase.setState((s) => ({
+        treeExpanded: new Set([...s.treeExpanded].filter((key) => !disconnected.includes(key))),
+      }));
+      return;
+    }
+    expand(closed.map(({ level }) => level.key));
+    // Later, as a refresh that dropped the level reads it again itself.
+    const timer = setTimeout(() => {
+      for (const { level } of hidden) if (!loadedOf(level)) void loadOnce(level);
+    });
+    return () => clearTimeout(timer);
+  });
+
+  /** Selects row `key` of `n`, or its nearest shown parent. */
+  const selectNearest = (n: Node, key: string) => {
+    const path = key.split("/");
+    const parents = path.map((_, i) => path.slice(0, path.length - i).join("/"));
+    const { id, database } = splitTarget(nodeTarget(n) ?? "");
+    const databases = st.databases[id];
+    const name = database ?? (databases?.status === "ok" ? databases.value.current : null);
+    // The key of a schema does not name the row of its database. The other rows right under the source,
+    // such as the query files, are in none, and DuckDB's keys name theirs (`@`), which need not be the
+    // current one.
+    const ofSource = /^[:@]/.test(path[1] ?? "");
+    if (name && !ofSource) parents.splice(-1, 0, databaseKey(id, name));
+    [...parents, id].some((parent) => tree.current?.reveal(parent));
+  };
+
+  // A view option can hide the selected row. Its nearest shown parent is selected instead, so that no
+  // action runs on a row that is not there.
+  const grouping = [
+    st.hiddenKinds,
+    st.groupNamespaces,
+    st.groupSchemaObjects,
+    st.groupObjectElements,
+    st.groupByPrefix,
+    st.separateProceduresAndFunctions,
+    st.showAllNamespaces,
+    st.showEmptyGroups,
+    st.showSingleLevels,
+    st.showVirtualObjects,
+    st.showQueryFiles,
+  ].join();
+  const { groupSchemaObjects, groupObjectElements } = st;
+  const lastGrouping = useRef({ grouping, groupSchemaObjects, groupObjectElements });
+  useEffect(() => {
+    const last = lastGrouping.current;
+    if (last.grouping === grouping) return;
+    const { selectedNode: lead, selectedNodes, treeExpanded } = useDatabase.getState();
+    // The rows of a schema are gone while it is read again. Once they are back, this runs again.
+    const schema = lead && nodeSchema(lead);
+    const catalog = lead && "catalog" in lead ? lead.catalog : undefined;
+    if (schema && st.tables[tablesKey(nodeTarget(lead) ?? "", schema, catalog)]?.status === "loading") return;
+    let key = lead?.key ?? "";
+    if (lead?.kind === "routine") {
+      const folder = `${schemaNodeKey(lead.id, lead.schema)}/${routineFolder(lead.routine.kind, st.separateProceduresAndFunctions)}`;
+      key = routineKey(folder, lead.routine);
+      // Separating the routines gave it another folder. Once that is open, this runs again and selects it.
+      if (key !== lead.key && !treeExpanded.has(folder)) {
+        useDatabase.setState({ treeExpanded: new Set([...treeExpanded, folder]) });
+        return;
+      }
+    }
+    const keys = new Set((lead ? [lead, ...selectedNodes] : []).map((n) => n.key));
+    // What was open or selected may be in a new group or folder now. Once that is open, this runs again.
+    const isNew = (n: Node) =>
+      isAddedGroup(n) ||
+      (!last.groupSchemaObjects && n.kind === "folder") ||
+      (!last.groupObjectElements && n.kind === "group");
+    const groups = groupsHolding(new Set([...treeExpanded, ...keys, key]), isNew);
+    if (groups.length) return expand(groups);
+    lastGrouping.current = { grouping, groupSchemaObjects, groupObjectElements };
+    if (lead && shownNodes(keys).length !== keys.size) selectNearest(lead, key);
+  });
+
+  useEffect(() => {
+    if (!st.showQueryFiles) return;
+    for (const { id, driver } of st.sources) if (id && st.treeExpanded.has(id) && runsSql(driver)) openQueryFiles(id);
+    // `queryFiles`: they are forgotten when another project opens.
+  }, [st.showQueryFiles, st.sources, st.treeExpanded, queryFiles]);
+
   useEffect(() => {
     if (!st.showTableSizes) return;
-    const visitExpanded = (nodes: readonly Node[]) => {
-      for (const node of nodes) {
-        if (!st.treeExpanded.has(node.key)) continue;
-        if (node.kind === "schema") {
-          if (node.catalog === undefined && st.tables[tablesKey(node.id, node.schema)]?.status === "ok")
-            void loadTableSizes(node.id, node.schema);
-        } else if (node.kind === "sourceFolder" || node.kind === "source" || node.kind === "database") {
-          visitExpanded(children(node) ?? []);
-        }
-      }
-    };
-    visitExpanded(roots);
+    for (const { level } of openLevels())
+      if (level.kind === "schema" && level.catalog === undefined && loadedOf(level)?.status === "ok")
+        void loadTableSizes(level.id, level.schema);
   });
 
   const tableSize = (n: Extract<Node, { kind: "table" }>) => {
@@ -671,17 +846,28 @@ export function DatabaseView() {
 
   const columnType = (n: Extract<Node, { kind: "column" }>) =>
     n.column.default ? `${n.column.dataType} = ${n.column.default}` : n.column.dataType;
-  const columnComment = (n: Extract<Node, { kind: "column" }>) =>
-    st.showTableComments ? n.column.comment?.replace(/\s+/g, " ").trim() || undefined : undefined;
+  /** The comment of a table or column on one line, when a view option shows it. */
+  const commentOf = (n: Node): string | undefined => {
+    if (!st.showTableComments && !st.commentsInsteadOfDetails) return undefined;
+    const comment = n.kind === "table" ? n.table.comment : n.kind === "column" ? n.column.comment : undefined;
+    return comment?.replace(/\s+/g, " ").trim() || undefined;
+  };
 
   const tooltip = (n: Node): string | undefined => {
+    // The row of an object in a group shows the rest of its name only.
+    const name = "prefix" in n && n.kind !== "prefixGroup" && n.prefix ? label(n) : undefined;
+    return [name, hint(n)].filter(Boolean).join("\n") || undefined;
+  };
+  const hint = (n: Node): string | undefined => {
     if (n.kind === "source") return n.source.comment || undefined;
+    if (n.kind === "queryFile") return n.path;
     if (n.kind === "column") {
-      const comment = columnComment(n);
-      return comment ? `${columnType(n)} · ${comment}` : undefined;
+      const comment = commentOf(n);
+      return comment || st.commentsInsteadOfDetails ? [columnType(n), comment].filter(Boolean).join(" · ") : undefined;
     }
-    if (n.kind !== "table") return undefined;
-    const comment = st.showTableComments ? n.table.comment?.trim() : undefined;
+    // What the row leaves out.
+    if (n.kind !== "table") return st.commentsInsteadOfDetails && hasDetails(n) ? detailsOfNode(n) : undefined;
+    const comment = commentOf(n) && n.table.comment?.trim();
     const size = tableSize(n);
     if (!size) return comment || undefined;
     const data = sizeText(size.dataBytes, sizeFormat);
@@ -711,22 +897,26 @@ export function DatabaseView() {
         return n.name;
       case "schema":
         return n.schema;
+      case "namespaces":
+        return t(n.label);
       case "folder":
         return n.folder === "tables" && isMongo(n.id) ? t("collections") : t(FOLDER_LABELS[n.folder]);
+      case "prefixGroup":
+        return n.prefix;
+      case "table":
       case "routine":
-        return n.routine.name;
       case "package":
-        return n.package.name;
       case "sequence":
-        return n.sequence.name;
       case "object":
-        return n.object.name;
+        return objectName(n);
       case "trigger":
         return n.trigger.name;
-      case "table":
-        return n.table.name;
       case "group":
         return n.group === "columns" && isMongo(n.id) ? t("fields") : t(GROUP_LABELS[n.group]);
+      case "queryFiles":
+        return t("query files");
+      case "queryFile":
+        return basename(n.path);
       case "column":
         return n.column.name;
       // Unnamed (SQLite) keys are numbered like IDEA's `key #1` / `foreign-key #1`.
@@ -743,8 +933,14 @@ export function DatabaseView() {
     }
   };
 
-  /** Grey text after the label: counts, column types, key columns. */
+  /** Grey text after the label. */
   const detail = (n: Node): string | undefined => {
+    if (!st.commentsInsteadOfDetails || !hasDetails(n)) return detailsOfNode(n);
+    const comment = commentOf(n);
+    return comment && n.kind === "column" ? clipComment(comment, 40) : comment;
+  };
+  /** Counts, column types, key columns. */
+  const detailsOfNode = (n: Node): string | undefined => {
     switch (n.kind) {
       case "source": {
         if (n.source.driver !== "sqlite") return undefined;
@@ -755,7 +951,21 @@ export function DatabaseView() {
       case "sourceFolder":
         return String(n.folder.sources.length);
       case "folder":
-        return String(folderSize(n.id, n.schema, n.folder, n.catalog));
+        return n.empty ? undefined : String(rowsOf(n)?.folders.get(n.folder)?.size ?? 0);
+      case "namespaces":
+      case "prefixGroup":
+        return String(n.members.length);
+      case "queryFiles":
+        return String(n.files.length);
+      case "queryFile":
+        // Two files called `console.sql` differ in their database.
+        return splitTarget(n.id).database ?? undefined;
+      case "schema": {
+        const tables = st.showRefreshTime ? st.tables[tablesKey(n.id, n.schema, n.catalog)] : undefined;
+        const readAt = tables?.status === "ok" ? tablesReadAt(tables.value) : undefined;
+        if (!readAt) return undefined;
+        return readAt.toDateString() === new Date().toDateString() ? formatClock(readAt) : formatDateTime(readAt);
+      }
       case "routine":
         return `(${n.routine.arguments})${n.routine.returns ? `: ${n.routine.returns}` : ""}`;
       case "sequence":
@@ -765,16 +975,14 @@ export function DatabaseView() {
       case "trigger":
         return `${n.trigger.timing} ${n.trigger.events}`.trim();
       case "group": {
-        if (n.group === "partitions")
-          return String(partitionsOf(`${n.schema}.${n.table}`, tablesOf(n.id, n.schema, n.catalog) ?? []).length);
         const d = detailsOf(n.id, n.schema, n.table, n.catalog);
-        if (!d) return undefined;
-        const size = groupSize(d, n.group);
+        if (!d || n.empty) return undefined;
+        const size = sizeOf(n, n.table, d, n.group);
         // Collections have no schema: the backend reads the fields off a sample of documents.
         return n.group === "columns" && isMongo(n.id) ? tx`${size} inferred` : String(size);
       }
       case "column": {
-        const comment = columnComment(n);
+        const comment = commentOf(n);
         return comment ? `${columnType(n)} · ${clipComment(comment, 40)}` : columnType(n);
       }
       case "key":
@@ -786,9 +994,8 @@ export function DatabaseView() {
       case "check":
         return n.check.expression;
       case "table": {
-        const comment = st.showTableComments ? n.table.comment?.replace(/\s+/g, " ").trim() : undefined;
         const size = tableSize(n);
-        return [size && sizeText(size.totalBytes, sizeFormat), comment].filter(Boolean).join(" · ") || undefined;
+        return [size && sizeText(size.totalBytes, sizeFormat), commentOf(n)].filter(Boolean).join(" · ") || undefined;
       }
       default:
         return undefined;
@@ -807,9 +1014,16 @@ export function DatabaseView() {
         return "db-database";
       case "schema":
         return "db-schema";
+      case "namespaces":
       case "folder":
-      case "group":
+      case "queryFiles":
         return "db-folder";
+      case "group":
+        return n.group === "virtualForeignKeys" ? "db-virtual-folder" : "db-folder";
+      case "queryFile":
+        return MANAGED_CONSOLE_PATH.test(n.path) ? "db-console" : "file-sql";
+      case "prefixGroup":
+        return "db-prefix-group";
       case "table":
         return tableIcon(n.table.kind);
       case "routine":
@@ -837,6 +1051,14 @@ export function DatabaseView() {
     }
   };
 
+  const labelClass = (n: Node) => {
+    if (n.kind === "message" && n.error) return styles.treeError;
+    if (n.kind === "key" || n.kind === "foreignKey") return styles.keyLabel;
+    if (isNamespace(n) && n.leftOut) return styles.leftOutLabel;
+    if (st.boldSources && (n.kind === "source" || n.kind === "sourceFolder")) return styles.boldLabel;
+    return styles.nodeLabel;
+  };
+
   const empty = st.loaded && st.foldersLoaded && !st.sources.length && !st.folders.length;
   return (
     <div className={styles.dbView}>
@@ -853,7 +1075,7 @@ export function DatabaseView() {
           getLabel={label}
           getChildren={children}
           isExpandable={expandable}
-          loadChildren={load}
+          loadChildren={(n) => (holdsNamespaces(n) && hiddenLevel(n) ? undefined : load(n))}
           getIcon={(n) => icon(n)}
           getDetail={detail}
           getTooltip={tooltip}
@@ -879,14 +1101,8 @@ export function DatabaseView() {
           renderNode={(n: Node, state) => {
             const i = icon(n);
             const d = detail(n);
-            const counted =
-              n.kind === "source" || n.kind === "sourceFolder" || n.kind === "folder" || n.kind === "group";
-            const labelClass =
-              n.kind === "message" && n.error
-                ? styles.treeError
-                : n.kind === "key" || n.kind === "foreignKey"
-                  ? styles.keyLabel
-                  : styles.nodeLabel;
+            // Under `account_`, `account_users` shows as `users`; search still finds the full name.
+            const hidden = n.kind !== "prefixGroup" && "prefix" in n ? (n.prefix?.length ?? 0) : 0;
             const live = n.kind === "source" && [...st.connected].some((t) => splitTarget(t).id === n.source.id);
             return (
               <span className={styles.nodeRow} title={tooltip(n)}>
@@ -897,7 +1113,11 @@ export function DatabaseView() {
                     {live && <span className={styles.connectedDot} title={tx("Connected")} />}
                   </span>
                 )}
-                <HighlightedText className={labelClass} text={label(n)} indices={state.matches} />
+                <HighlightedText
+                  className={labelClass(n)}
+                  text={label(n).slice(hidden)}
+                  indices={hidden ? state.matches?.flatMap((i) => (i < hidden ? [] : [i - hidden])) : state.matches}
+                />
                 {n.kind === "source" && n.source.global && (
                   <span className={styles.treeDetail} title={tx("Available in all projects")}>
                     {tx("global")}
@@ -909,7 +1129,7 @@ export function DatabaseView() {
                     className={
                       n.kind === "source"
                         ? styles.treeBadge
-                        : counted
+                        : COUNTED.has(n.kind)
                           ? styles.treeCount
                           : n.kind === "column"
                             ? styles.treeType
@@ -931,8 +1151,13 @@ export function DatabaseView() {
             })
           }
           onActivate={(n) => {
+            const failed = failedLevel(n);
             if (n.kind === "workspace") void executeAction("db.queryWorkspace");
-            else if (failed(n)) void retry(n);
+            else if (failed) {
+              // The level that failed can have no row of its own.
+              expand([n.key]);
+              void loadOnce(failed);
+            } else if (n.kind === "queryFile") void openConsoleFile(n.id, n.path);
             else if (isMongo(nodeTarget(n) ?? "")) return;
             else if (n.kind === "table") openTableData(n.id, n.schema, n.table.name, n.catalog);
             else if (n.kind === "column") openTableData(n.id, n.schema, n.table, n.catalog, n.column.name);
@@ -943,7 +1168,7 @@ export function DatabaseView() {
               if (o) void openObjectDdl(o.id, o.schema, o.kind, o.name);
             }
           }}
-          activateExpandable={(n) => (n.kind === "table" && !isMongo(n.id)) || failed(n)}
+          activateExpandable={(n) => (n.kind === "table" && !isMongo(n.id)) || !!failedLevel(n)}
           onContextMenu={(n, selection, e) => {
             const items = nodeMenu(n, shownNodes(selection));
             if (items.length) showContextMenu(e, items);
@@ -968,7 +1193,7 @@ export function DatabaseView() {
 /**
  * The toolbar row of IDEA's Database tool window, always shown under the
  * title: New ▸, Properties | Refresh, Deactivate | Jump to Query Console,
- * Edit Data, DDL.
+ * Edit Data, DDL | View Options.
  */
 function DatabaseToolbar() {
   const node = useDatabase((s) => s.selectedNode);
@@ -978,6 +1203,11 @@ function DatabaseToolbar() {
   const plus = useRef<HTMLButtonElement>(null);
   const newOpen = useDatabase((s) => s.newMenuOpen);
   const setNewOpen = (v: boolean) => useDatabase.setState({ newMenuOpen: v });
+  const eye = useRef<HTMLButtonElement>(null);
+  const viewOpen = useDatabase((s) => s.viewMenuOpen);
+  const setViewOpen = (v: boolean) => useDatabase.setState({ viewMenuOpen: v });
+  const viewOptions = useViewOptionsMenu();
+  const filtered = useDatabase((s) => s.hiddenKinds.length > 0);
   const table = node?.kind === "table" || node?.kind === "column" || node?.kind === "group";
   const target = node ? nodeTarget(node) : sources.length === 1 ? (sources[0]!.id ?? null) : null;
   const selectedSources = selectedNodes.filter((selected) => selected.kind === "source");
@@ -1037,6 +1267,25 @@ function DatabaseToolbar() {
       >
         <T>DDL</T>
       </button>
+      <span className={styles.dbToolbarSep} />
+      <IconButton
+        ref={eye}
+        {...button}
+        icon="eye"
+        title="View Options"
+        aria-haspopup="menu"
+        aria-expanded={viewOpen}
+        pressed={filtered}
+        onClick={() => setViewOpen(!viewOpen)}
+      />
+      <Menu
+        open={viewOpen}
+        anchor={eye}
+        items={viewOptions}
+        placement="bottom-start"
+        onClose={() => setViewOpen(false)}
+        aria-label="View Options"
+      />
     </Toolbar>
   );
 }

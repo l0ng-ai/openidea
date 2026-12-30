@@ -23,6 +23,8 @@ describe("IDEA keymap parity", () => {
     ["editor.resetFontSizeAll", [], []],
     ["vcs.changelist.move", ["Meta+Shift+M"], ["Alt+Shift+M"]],
     ["vcs.changelist.edit", ["F2", "Shift+F6"], ["F2", "Shift+F6"]],
+    ["code.previousMethodOverload", ["Alt+Up"], ["Ctrl+Up"]],
+    ["code.nextMethodOverload", ["Alt+Down"], ["Ctrl+Down"]],
     ["code.quickDocumentation", ["F1", "Ctrl+J"], ["Ctrl+Q"]],
     ["code.externalDocumentation", ["Shift+F1"], ["Shift+F1"]],
     // Git.Branches: the macOS keymaps remove ⇧⌘` (it cycles windows there).
@@ -38,6 +40,7 @@ describe("IDEA keymap parity", () => {
     ["project.open", ["F4", "Meta+Down"], ["F4"]],
     ["project.quickPreview", ["Space"], ["Space"]],
     ["diff.compareFileWithEditor", [], []],
+    ["vcs.showCurrentChange", [], []],
     ["file.lineSeparators.crLf", [], []],
     ["file.lineSeparators.lf", [], []],
     ["file.lineSeparators.cr", [], []],

@@ -31,7 +31,7 @@ Inside an ordinary Python string literal, typing a name after `{`, or invoking c
 
 Pressing **Basic** again while a Python lookup is open adds top-level classes, functions and variables from the project index, with their module shown beside the name. Accepting one adds `from <module> import <name>` when the file does not already bind the name at module level. Project symbols are not added after `.`, in `import` statements, or inside strings and comments.
 
-Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move between arguments. By default it lists only the parameters; turn on **Show full method signatures** in **Settings › Editor › General › Code Completion › Parameter Info** to also show the function or method name and its return type.
+Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move between arguments. When a function has several overloads, **Previous Method Overload** and **Next Method Overload** (`⌥↑` / `⌥↓` on macOS, `Ctrl+Up` / `Ctrl+Down` elsewhere) select another one; it stays selected while you fill in that call. By default it lists only the parameters; turn on **Show full method signatures** in **Settings › Editor › General › Code Completion › Parameter Info** to also show the function or method name and its return type.
 
 **Cyclic Expand Word** completes the word at the caret from other words in the file and in open editors, without a language server. Press it again to cycle.
 
@@ -145,6 +145,10 @@ These list what the language server can generate at the caret (constructors, get
 In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings. A table whose entries differ from the headings is marked with a warning (the **Outdated table of contents** inspection); `⌥↵` / `Alt+Enter` › **Update Table of Contents** on it does the same. To keep a heading out of it, choose **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Omit heading from table of contents** on the heading, which adds `<!-- omit from toc -->` above it, and update the table. The comment also works at the end of the heading itself, and `<!-- omit in toc -->` means the same.
 
 Text such as `##Title`, which Markdown does not show as a heading, gets a warning too (**Missing space after header marker**); `⌥↵` / `Alt+Enter` › **Insert space after header marker** fixes it.
+
+So does a code span with an unescaped `|` in a table, such as `` `a|b` ``: Markdown starts a new cell at the `|` even there, and in the header this keeps the table from showing. This is the **Unescaped pipe in code span** inspection, and `⌥↵` / `Alt+Enter` › **Escape '|'** writes `\|` instead.
+
+In a shell script, **Generate…** offers **For Loop**, **While Loop** and **Until Loop**. The loop goes on the blank line at the caret, or below the command there. In a script that starts with `#!/bin/sh`, **For Loop** writes `for i in "$@"`, as `for ((…))` does not work in every `sh`. `Tab` moves from the loop variable, the limits or the condition to the body.
 
 ## Semantic highlighting
 

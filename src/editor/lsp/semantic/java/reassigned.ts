@@ -154,7 +154,7 @@ function reassignedVariables(tree: Tree, doc: Text): Map<number, Reassigned> {
 }
 
 /** `b` in `a.b` and method names are not variable references. */
-function isMemberName(node: SyntaxNode) {
+export function isMemberName(node: SyntaxNode) {
   const parent = node.parent;
   return parent?.name === "MethodName" || (parent?.name === "FieldAccess" && node.prevSibling?.name === ".");
 }

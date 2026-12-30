@@ -8,10 +8,22 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { registerActions, type Action, type ActionContext } from "@/platform/actions";
+import type { MenuItem } from "@/ui";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
-import { isTable, nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
+import {
+  isTable,
+  nodeSchema,
+  nodeTarget,
+  objectOf,
+  OBJECT_KINDS,
+  schemaObjectOf,
+  tableFolder,
+  tableOf,
+  type DbNode,
+  type ObjectKind,
+} from "./nodes";
 import {
   canDrop,
   canModifyTable,
@@ -54,16 +66,16 @@ import {
   revealInTree,
   revealOpened,
   runScriptFileOn,
+  setViewOptions,
   sourceById,
   tableDropTarget,
   tablesKey,
   targetLabel,
-  toggleSeparateProceduresAndFunctions,
-  toggleShowTableComments,
-  toggleShowTableSizes,
+  toggleViewOption,
   useDatabase,
   withConnection,
   removeSources,
+  type DbViewOption,
 } from "./store";
 import { revealColumnWhenOpen, tableInput, type TableRef } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
@@ -71,14 +83,19 @@ import { dumpScope, mysqlDumpScope } from "./dumpTools";
 import type { ContextKeys } from "@/platform/context";
 import { tx, txTemplate } from "@/platform/i18n";
 import { chooseItem, pickItems } from "@/workbench/inputDialogs";
+import { loadQueryFiles } from "./queryFiles";
 import { databaseRequest, projectRequest } from "./requests";
 import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 
 /** Context key: the Database tree has focus. */
 export const DB_VIEW_FOCUS = "databaseViewFocus";
 
-/** Set while the Database view is mounted: Expand All walks its tree's loaded nodes. */
-export const databaseTree: { expandAll: (() => void) | null } = { expandAll: null };
+/** Set while the Database view is mounted: only its tree knows the rows. */
+export const databaseTree: {
+  /** Expand All: opens the loaded nodes. */
+  expandAll: (() => void) | null;
+  shows: ((nodes: readonly DbNode[]) => boolean) | null;
+} = { expandAll: null, shows: null };
 
 const OPEN = "projectOpen";
 
@@ -310,7 +327,7 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
       if (!current()) return null;
       const l = useDatabase.getState().schemas[id];
       schemas = l?.status === "ok" ? l.value : [];
-    }
+    } else return null;
     const parts: string[] = [];
     for (const schema of schemas) {
       // oxlint-disable-next-line no-await-in-loop -- schemas load in turn so cancellation is checked after each schema and DDL stays grouped by schema
@@ -512,7 +529,8 @@ function refreshNode(n: DbNode | null) {
   }
   const id = nodeTarget(n);
   if (!id) return;
-  if (n.kind === "schema" || n.kind === "folder") void loadTables(id, n.schema, n.catalog);
+  if (n.kind === "queryFiles" || n.kind === "queryFile") return void loadQueryFiles(splitTarget(id).id);
+  if (n.kind === "schema" || n.kind === "folder" || n.kind === "prefixGroup") void loadTables(id, n.schema, n.catalog);
   else if (tableOf(n)) {
     const t = tableOf(n)!;
     void loadDetails(t.id, t.schema, t.table, t.catalog);
@@ -537,6 +555,72 @@ const SQL_ACTIONS = new Set([
 
 const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
 
+const KIND_LABELS: Record<ObjectKind, string> = {
+  tables: "Tables",
+  foreignTables: "Foreign Tables",
+  views: "Views",
+  materializedViews: "Materialized Views",
+  routines: "Routines",
+  packages: "Packages",
+  sequences: "Sequences",
+  stages: "Stages",
+  streams: "Streams",
+  tasks: "Tasks",
+  pipes: "Pipes",
+  fileFormats: "File Formats",
+};
+
+/** The kinds of schema objects the tree lists. The menu stays open while they are picked. */
+function filterMenu(hidden: readonly ObjectKind[]): MenuItem[] {
+  return [
+    ...OBJECT_KINDS.map((kind): MenuItem => {
+      const checked = !hidden.includes(kind);
+      return {
+        label: KIND_LABELS[kind],
+        checked,
+        keepOpen: true,
+        run: () => setViewOptions({ hiddenKinds: checked ? [...hidden, kind] : hidden.filter((k) => k !== kind) }),
+      };
+    }),
+    { kind: "separator" },
+    { label: "Show All", disabled: !hidden.length, run: () => setViewOptions({ hiddenKinds: [] }) },
+  ];
+}
+
+/** IDEA's View Options of the Database view: the menu of the toolbar's eye button. */
+export function useViewOptionsMenu(): MenuItem[] {
+  const hidden = useDatabase((s) => s.hiddenKinds);
+  const option = (id: DbViewOption, label?: string): MenuItem => ({ kind: "action", action: `db.${id}`, label });
+  return [
+    // The check mark says that something is filtered out.
+    { label: "Filter", icon: "filter", checked: hidden.length > 0 || undefined, submenu: filterMenu(hidden) },
+    { kind: "separator" },
+    { kind: "header", label: "View in Groups" },
+    option("groupNamespaces", "Databases and Schemas"),
+    option("groupSchemaObjects", "Schema Objects"),
+    option("groupObjectElements", "Object Elements"),
+    option("groupByPrefix", "Schema Objects by Prefix"),
+    { kind: "separator" },
+    option("separateProceduresAndFunctions"),
+    option("naturalOrder", "Use Natural Order When Sorting"),
+    option("sortSources", "Sort Folders and Data Sources"),
+    { kind: "separator" },
+    { kind: "header", label: "Show Elements" },
+    option("showAllNamespaces", "All Namespaces"),
+    option("showEmptyGroups", "Empty Groups"),
+    option("showSingleLevels", "Single-Object Levels"),
+    option("showVirtualObjects", "Virtual Objects"),
+    option("showQueryFiles", "Query Files"),
+    { kind: "separator" },
+    { kind: "header", label: "Node Details" },
+    option("showTableComments", "Table Comments"),
+    option("showTableSizes", "Table Sizes"),
+    option("commentsInsteadOfDetails", "Comments Instead of Details"),
+    option("showRefreshTime", "Schema Refresh Time"),
+    option("boldSources", "Bold Folders and Data Sources"),
+  ];
+}
+
 export function registerDatabaseTreeActions(): () => void {
   const tree = (a: Omit<Action, "category">): Action => ({
     category: "Database",
@@ -545,6 +629,14 @@ export function registerDatabaseTreeActions(): () => void {
     ...(SQL_ACTIONS.has(a.id) ? { enabled: ({ arg }) => onSqlSource(nodeFrom(arg)) } : {}),
     ...a,
   });
+  const viewOption = (option: DbViewOption, title: string): Action =>
+    tree({
+      id: `db.${option}`,
+      title,
+      keywords: ["view options"],
+      toggled: () => useDatabase.getState()[option],
+      run: () => toggleViewOption(option),
+    });
   return registerActions([
     tree({
       id: "db.properties",
@@ -687,6 +779,9 @@ export function registerDatabaseTreeActions(): () => void {
         // The menu snapshots visible rows; the keyboard acts on the current selection.
         if (Array.isArray(arg) && !arg.every(isNode)) return;
         const nodes: DbNode[] = Array.isArray(arg) ? arg : nodesFrom(arg);
+        const n = nodeFrom(arg);
+        // What the keyboard drops can be in a closed folder, or in a group that a new table made.
+        if (arg === undefined && databaseTree.shows?.(n ? [...nodes, n] : nodes) === false) return;
         if (nodes.some((node) => node.kind === "database")) {
           const target = databaseDropTarget(nodes);
           if (target) openDialog(target);
@@ -700,7 +795,6 @@ export function registerDatabaseTreeActions(): () => void {
         if (Array.isArray(arg)) return;
         const sources = sourcesFrom(arg);
         if (sources.length > 1) return void removeSources(sources.map((source) => source.source));
-        const n = nodeFrom(arg);
         if (!n) return;
         if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
@@ -1051,20 +1145,32 @@ export function registerDatabaseTreeActions(): () => void {
       },
     }),
     tree({
-      id: "db.separateProceduresAndFunctions",
-      title: "Separate Procedures and Functions",
-      run: toggleSeparateProceduresAndFunctions,
+      id: "db.filterObjects",
+      title: "Filter Database Objects…",
+      icon: "filter",
+      keywords: ["view options", "hide tables", "object kinds"],
+      run: () => {
+        toolWindowService().show(DB_TOOL_WINDOW, false);
+        useDatabase.setState({ viewMenuOpen: true });
+      },
     }),
-    tree({
-      id: "db.showTableComments",
-      title: "Show Table Comments",
-      run: toggleShowTableComments,
-    }),
-    tree({
-      id: "db.showTableSizes",
-      title: "Show Table Sizes",
-      run: toggleShowTableSizes,
-    }),
+    viewOption("groupNamespaces", "Group Databases and Schemas"),
+    viewOption("groupSchemaObjects", "Group Schema Objects"),
+    viewOption("groupObjectElements", "Group Object Elements"),
+    viewOption("groupByPrefix", "Group Schema Objects by Prefix"),
+    viewOption("separateProceduresAndFunctions", "Separate Procedures and Functions"),
+    viewOption("naturalOrder", "Sort Database Objects in Natural Order"),
+    viewOption("sortSources", "Sort Data Source Folders and Data Sources"),
+    viewOption("showAllNamespaces", "Show All Databases and Schemas"),
+    viewOption("showEmptyGroups", "Show Empty Database Groups"),
+    viewOption("showSingleLevels", "Show Single-Object Database Levels"),
+    viewOption("showVirtualObjects", "Show Virtual Foreign Keys"),
+    viewOption("showQueryFiles", "Show Query Files"),
+    viewOption("showTableComments", "Show Table Comments"),
+    viewOption("showTableSizes", "Show Table Sizes"),
+    viewOption("commentsInsteadOfDetails", "Show Database Comments Instead of Details"),
+    viewOption("showRefreshTime", "Show Schema Refresh Time"),
+    viewOption("boldSources", "Show Data Source Folders and Data Sources in Bold"),
     tree({
       id: "db.selectOpened",
       title: "Select Opened File",

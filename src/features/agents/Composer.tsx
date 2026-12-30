@@ -145,6 +145,7 @@ import {
   setReferences,
   touchSuggestion,
 } from "./composerEditor";
+import { formatExtensions } from "./composerFormat";
 import {
   composerImageFiles,
   highestImageNumber,
@@ -588,6 +589,7 @@ export function Composer(props: ComposerProps) {
             }),
           ),
           referenceExtensions(),
+          formatExtensions(),
           lineDirectionExtensions(),
           composerImageExtensions(),
           keymap.of([

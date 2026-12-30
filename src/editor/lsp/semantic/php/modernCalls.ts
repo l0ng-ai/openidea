@@ -712,11 +712,63 @@ function usesThis(node: SyntaxNode, doc: Text): boolean {
   return found;
 }
 
-/** `function () {…}` → `static function () {…}` when the closure never reads `$this`. */
+/** The last part of a class name in lower case: `\App\Base` → `base`. */
+const shortName = (doc: Text, node: SyntaxNode | null | undefined) =>
+  node ? text(doc, node).toLowerCase().split("\\").at(-1)! : null;
+
+const CLASS_BODIES = new Set(["DeclarationList", "EnumBody"]);
+/** Static methods that PHP adds to enums. */
+const ENUM_METHODS = new Set(["cases", "from", "tryfrom"]);
+
+/** The body of the class whose `$this` a closure in an instance method or property hook has, else null. */
+function classOfThis(closure: SyntaxNode): SyntaxNode | null {
+  let member = closure.parent;
+  while (member && member.name !== "MethodDeclaration" && member.name !== "PropertyHook") {
+    if (member.name === "FunctionDefinition") return null;
+    member = member.parent;
+  }
+  if (!member || member.getChild("static")) return null;
+  let body = member.parent;
+  while (body && !CLASS_BODIES.has(body.name)) body = body.parent;
+  return body;
+}
+
+/**
+ * `parent::run()` and `self::run()` pass `$this` on when `run` is an instance method. Only a method that
+ * the class itself declares `static` is known not to need it.
+ */
+function callsWithThis(closure: SyntaxNode, doc: Text): boolean {
+  const body = classOfThis(closure);
+  const owner = body?.parent;
+  if (!body || !owner) return false;
+  const own = new Set(["self", "static", shortName(doc, owner.getChild("Name"))]);
+  const base = shortName(doc, owner.getChild("BaseClause")?.lastChild);
+  const isStatic = (name: string) =>
+    (body.name === "EnumBody" && ENUM_METHODS.has(name)) ||
+    body
+      .getChildren("MethodDeclaration")
+      .some((m) => m.getChild("static") && shortName(doc, m.getChild("Name")) === name);
+  let found = false;
+  closure.cursor().iterate(({ name, node }) => {
+    // `self` and `parent` mean another class in the body of an anonymous class.
+    if (found || CLASS_BODIES.has(name)) return false;
+    const callee = name === "CallExpression" ? node.firstChild : null;
+    if (callee?.name !== "ScopedExpression") return undefined;
+    const cls = callee.firstChild!;
+    if (cls.name !== "Name" && cls.name !== "QualifiedName") return undefined;
+    const target = shortName(doc, cls)!;
+    if (target === "parent" || target === base) found = true;
+    else if (own.has(target)) found = !isStatic(text(doc, callee.lastChild!).toLowerCase());
+    return undefined;
+  });
+  return found;
+}
+
+/** `function () {…}` → `static function () {…}` when the closure never needs `$this`. */
 function staticClosure(closure: SyntaxNode, doc: Text): ModernCall | null {
   const keyword = closure.firstChild;
   if (!keyword || (keyword.name !== "function" && keyword.name !== "fn")) return null;
-  if (hasCommentOrError(closure) || usesThis(closure, doc)) return null;
+  if (hasCommentOrError(closure) || usesThis(closure, doc) || callsWithThis(closure, doc)) return null;
   return {
     rule: "staticClosure",
     from: keyword.from,
