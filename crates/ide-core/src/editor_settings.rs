@@ -496,6 +496,8 @@ pub struct InlayHintsSettings {
     pub code_vision_no_usages: bool,
     /// Code vision: where the usages go, above the declaration or at the end of its line.
     pub code_vision_usages_position: CodeVisionPosition,
+    /// Code vision: where the inheritors count goes, above the declaration or at the end of its line.
+    pub code_vision_inheritors_position: CodeVisionPosition,
     /// Code vision: where the author goes, above the declaration or at the end of its line.
     pub code_vision_author_position: CodeVisionPosition,
 }
@@ -526,6 +528,7 @@ impl Default for InlayHintsSettings {
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
+            code_vision_inheritors_position: CodeVisionPosition::Top,
             code_vision_author_position: CodeVisionPosition::Top,
         }
     }
