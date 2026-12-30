@@ -3,7 +3,7 @@
  * source root before the class is created, and adds an import when the package differs.
  */
 import type { EditorView } from "@codemirror/view";
-import type { CodeAction, FileEdit, Pos, TextEdit, WorkspaceEdit } from "@/bindings";
+import type { CodeAction, FileEdit, TextEdit, WorkspaceEdit } from "@/bindings";
 import { currentRoots } from "@/platform/projectRoots";
 import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
@@ -176,15 +176,23 @@ function defaultTypeText(packageName: string, name: string, kind: CreateTypeKind
   return `${packageName ? `package ${packageName};\n\n` : ""}${header} {\n}\n`;
 }
 
-/** Insertion point for a new import: after the package line and existing imports. */
-export function importInsertion(text: string): Pos {
+const DECLARATION = /^\s*(?:@|(?:public|final|abstract|strictfp|sealed|non-sealed|class|interface|enum|record)\b)/;
+
+/** Adds an import of `name` after the ordinary imports, or in a paragraph of its own below the package line. */
+export function importEdit(text: string, name: string): TextEdit {
   const lines = text.split(/\r?\n/);
   let line = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const current = lines[i]!;
-    if (/^\s*package\s+[\w.$]+\s*;/.test(current) || /^\s*import\b/.test(current)) line = i + 1;
+  let after: "nothing" | "package" | "import" = "nothing";
+  for (let i = 0; i < lines.length && !DECLARATION.test(lines[i]!); i++) {
+    if (/^\s*package\s+[\w.$]+\s*;/.test(lines[i]!)) after = "package";
+    else if (/^\s*import\s+(?!static\b)/.test(lines[i]!)) after = "import";
+    else continue;
+    line = i + 1;
   }
-  return { line, col: 0 };
+  const at = { line, col: 0 };
+  const above = after === "package" ? "\n" : "";
+  const below = after !== "import" && lines[line]?.trim() ? "\n" : "";
+  return { range: { start: at, end: at }, new_text: `${above}import ${name};\n${below}` };
 }
 
 function alreadyImports(text: string, packageName: string, name: string): boolean {
@@ -248,17 +256,13 @@ export function adaptCreateTypeEdit(edit: WorkspaceEdit, target: CreateTypeTarge
     target.name &&
     !alreadyImports(target.currentText, packageName, target.name)
   ) {
-    const at = importInsertion(target.currentText);
-    const importEdit: TextEdit = {
-      range: { start: at, end: at },
-      new_text: `import ${packageName}.${target.name};\n`,
-    };
+    const added = importEdit(target.currentText, `${packageName}.${target.name}`);
     const existing = files.findIndex((file) => file.kind === "edit" && samePath(file.path, target.currentPath));
     if (existing >= 0) {
       const file = files[existing]!;
-      if (file.kind === "edit") files[existing] = { ...file, edits: [...file.edits, importEdit] };
+      if (file.kind === "edit") files[existing] = { ...file, edits: [...file.edits, added] };
     } else {
-      files.push({ kind: "edit", path: target.currentPath, edits: [importEdit] });
+      files.push({ kind: "edit", path: target.currentPath, edits: [added] });
     }
   }
   return { ...edit, files };

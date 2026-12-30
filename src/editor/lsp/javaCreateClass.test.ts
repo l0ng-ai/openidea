@@ -33,7 +33,7 @@ const {
   applyCreateTypeQuickFix,
   collectJavaPackages,
   createTypeInfo,
-  importInsertion,
+  importEdit,
   javaPackageOf,
   javaPackageProblem,
   rewritePackage,
@@ -161,8 +161,28 @@ describe("Java create type quick fix helpers", () => {
       "/p/src/main/java/com/acme/util/Widget.java",
     );
     expect(targetJavaFile("/p/src/main/java", "", "Widget.java")).toBe("/p/src/main/java/Widget.java");
-    expect(importInsertion("package com.acme.app;\n\nclass Main {}\n")).toEqual({ line: 1, col: 0 });
-    expect(importInsertion("import a.B;\nimport c.D;\n\nclass Main {}\n")).toEqual({ line: 2, col: 0 });
+  });
+
+  it.each([
+    ["below the package line", "package a;\n\nclass Main {}\n", "package a;\n\nimport x.Y;\n\nclass Main {}\n"],
+    ["with no blank line there", "package a;\nclass Main {}\n", "package a;\n\nimport x.Y;\n\nclass Main {}\n"],
+    ["after the imports", "import a.B;\n\nclass Main {}\n", "import a.B;\nimport x.Y;\n\nclass Main {}\n"],
+    [
+      "before static imports",
+      "package a;\n\nimport a.B;\n\nimport static a.C.d;\n\nclass Main {}\n",
+      "package a;\n\nimport a.B;\nimport x.Y;\n\nimport static a.C.d;\n\nclass Main {}\n",
+    ],
+    [
+      "not at a line of a text block",
+      'package a;\n\nclass Main {\n  String s = """\nimport q.R;\n""";\n}\n',
+      'package a;\n\nimport x.Y;\n\nclass Main {\n  String s = """\nimport q.R;\n""";\n}\n',
+    ],
+    ["without a package", "class Main {}\n", "import x.Y;\n\nclass Main {}\n"],
+  ])("adds an import %s", (_, text, expected) => {
+    const { range, new_text } = importEdit(text, "x.Y");
+    const lines = text.split("\n");
+    const at = lines.slice(0, range.start.line).join("\n").length + (range.start.line ? 1 : 0);
+    expect(text.slice(0, at) + new_text + text.slice(at)).toBe(expected);
   });
 
   it("moves the created class to another package and adds its import to the current file", () => {
@@ -191,7 +211,7 @@ describe("Java create type quick fix helpers", () => {
       edits: [
         {
           range: { start: { line: 1, col: 0 }, end: { line: 1, col: 0 } },
-          new_text: "import com.acme.util.Widget;\n",
+          new_text: "\nimport com.acme.util.Widget;\n",
         },
       ],
     });
@@ -314,7 +334,7 @@ describe("Java create type quick fix flow", () => {
     );
     expect(current).toMatchObject({
       kind: "edit",
-      edits: [{ new_text: "import com.acme.util.Widget;\n" }],
+      edits: [{ new_text: "\nimport com.acme.util.Widget;\n" }],
     });
     view.destroy();
   });
