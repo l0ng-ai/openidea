@@ -9,7 +9,7 @@ import { activeEditor } from "@/editor/api";
 import { NAVIGATE_EVENT } from "@/editor/core/model/navHistory";
 import { editorService, notifications } from "@/workbench/contributions";
 import { hunkAtCaret, reviewField, reviewHunks, type ReviewHunk } from "./hunks";
-import { queuePath, useReview } from "./store";
+import { queueFiles, queuePath, useReview } from "./store";
 import { watchUser, type Watch } from "./userActed";
 import { hunkWords } from "./words";
 
@@ -95,13 +95,6 @@ async function openAt(path: string, end: End) {
   const editor = activeEditor();
   if (editor && queuePath(editor.ctx.path) === path) arriveKept(editor.view, editor.ctx.path);
 }
-
-/** The files of the queue that have something to show, in the order they are walked. */
-export const queueFiles = (files = useReview.getState().files) =>
-  [...files.values()]
-    .filter((f) => f.hunks > 0)
-    .map((f) => f.path)
-    .sort();
 
 /** The file after or before `path` in the queue, going round; `path` need not be in it. */
 function adjacent(path: string | undefined, direction: 1 | -1): string | undefined {

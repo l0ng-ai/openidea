@@ -760,6 +760,11 @@ export const commands = {
 	features: CargoPackageFeature[],
 } | null, IdeError>(__TAURI_INVOKE("cargo_dependency_features", { doc, offset, request })),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
+	/**
+	 *  A number that changes whenever the clipboard does, without requesting its contents: an owner
+	 *  that does not answer blocks a read on macOS (#10098). None on Linux, which has no such number.
+	 */
+	clipboardChangeCount: () => typedError<number | null, IdeError>(__TAURI_INVOKE("clipboard_change_count")),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
 	/**  Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
@@ -916,6 +921,7 @@ export const commands = {
 	dbSources: () => typedError<DataSource_Serialize[], IdeError>(__TAURI_INVOKE("db_sources")),
 	dbStatements: (id: string, text: string, from: number, to: number, request: number | null) => typedError<SqlStatement[], IdeError>(__TAURI_INVOKE("db_statements", { id, text, from, to, request })),
 	dbTableDetails: (id: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_table_details", { id, schema, table })),
+	dbTableElements: (id: string, schema: string) => typedError<DbTableElements[], IdeError>(__TAURI_INVOKE("db_table_elements", { id, schema })),
 	dbTableGrants: (id: string, schema: string, table: string) => typedError<DbTableGrant[], IdeError>(__TAURI_INVOKE("db_table_grants", { id, schema, table })),
 	dbTablePage: (request: RequestId, id: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number, cursor: string | null) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_table_page", { request, id, schema, table, filter, sort, offset, limit, cursor })),
 	dbTableSizes: (id: string, schema: string) => typedError<DbTableSize[], IdeError>(__TAURI_INVOKE("db_table_sizes", { id, schema })),
@@ -1221,6 +1227,8 @@ export const commands = {
 	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
+	/**  Creates a network or volume. */
+	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
@@ -3100,7 +3108,7 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("run_cargo_targets", { file, request })),
 	runCloseStdin: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_close_stdin", { id })),
 	/**  Detected configs followed by user-defined ones (user ids win on conflict). */
-	runConfigs: () => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs")),
+	runConfigs: (retainedIds: string[] | null) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs", { retainedIds })),
 	/**
 	 *  The file here of a path a run in a container of `target` printed (`/app/main.py`, a
 	 *  `site-packages` module in a traceback): in a folder of the project the container mounts,
@@ -11205,6 +11213,17 @@ export type DbTableDetails = {
 	persistence?: DbPersistence | null,
 };
 
+/**  The keys, indexes, checks and triggers of one table or view, as in its [`TableDetails`]. */
+export type DbTableElements = {
+	table: string,
+	/**  The primary key's columns, in key order; empty when there is none. */
+	primaryKey: string[],
+	indexes: DbIndexInfo[],
+	foreignKeys: DbForeignKey[],
+	triggers: DbTriggerInfo[],
+	checks: DbCheckInfo[],
+};
+
 /**
  *  One object privilege on a table: `grantee` may run `privilege` (`SELECT`, …), granted
  *  by `grantor` (unknown on MySQL), and may grant it on when `grantable`.
@@ -11497,6 +11516,8 @@ export type DebuggerSettings = {
 	showOnBreakpoint?: boolean,
 	focusAppOnBreakpoint?: boolean,
 	hideOnTermination?: boolean,
+	/**  Mute Breakpoints goes off once the last debug session ends. */
+	unmuteOnFinish?: boolean,
 	/**  A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front. */
 	variablesOnBreakpoint?: boolean,
 	breakpointsAnyFile?: boolean,
@@ -13401,6 +13422,8 @@ export type ExternalTool = {
 	workingDirectory?: string,
 	synchronizeAfter?: boolean,
 	openConsole?: boolean,
+	/**  Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file. */
+	outputFilters?: string[],
 };
 
 /**  The files of an external an update fetched: another repository, at its own revision. */
@@ -22516,6 +22539,10 @@ export type RunOutputEvent = {
 export type RunSettings = {
 	/**  Target for configurations without an explicit target. Empty = local. */
 	defaultTarget?: string,
+	/**  Whether to populate the run configuration list from project files. */
+	autoDetectConfigurations?: boolean,
+	/**  Stable configuration kind ids. Saved configurations are never filtered. */
+	excludedConfigurationTypes?: string[],
 	confirmRerun?: boolean,
 	/**  Ask before closing a Run tab whose process is still running. */
 	confirmTerminate?: boolean,

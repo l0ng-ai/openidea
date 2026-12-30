@@ -14,10 +14,11 @@ const IPYTHON_VALUE = /^=\s*[%!]/;
 const TRAILING_HELP = /^\?\??\s*$/;
 const BLOCK = /^\s*(?:if|elif|else|for|while|with|try|except|finally|def|class|async|case)\b/;
 
+/** `text` as comments. A line that starts with `%%` gets a backslash, or it would read as a cell marker. */
 function commented(text: string): string {
   return text
     .split("\n")
-    .map((line) => (line ? `# ${line}` : "#"))
+    .map((line) => (line ? `# ${line.replace(/^\s*(?=\\*%%)/, "$&\\")}` : "#"))
     .join("\n");
 }
 
@@ -76,7 +77,7 @@ const indentOf = (line: string) => line.length - line.trimStart().length;
 
 function codeCell(source: string): string {
   // A cell magic (`%%bash`, `%%html`) makes the whole cell something other than Python.
-  if (source.trimStart().startsWith("%%")) return commented(source);
+  if (source.trimStart().startsWith("%%")) return commented(source.replace(/^\s*\n/, "")).replace("\\", "");
   const lines = source.split("\n");
   const base = indentOf(lines.find((line) => /^\s*[^\s#]/.test(line)) ?? "");
   const out: string[] = [];
@@ -104,7 +105,7 @@ export function notebookToScript(cells: ScriptCell[]): string {
 }
 
 function uncommented(lines: string[]): string[] {
-  return lines.map((line) => line.replace(/^#( |$)/, ""));
+  return lines.map((line) => line.replace(/^# (\s*)\\(?=\\*%%)/, "$1").replace(/^#( |$)/, ""));
 }
 
 function trimBlank(lines: string[]): string {

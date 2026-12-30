@@ -1103,7 +1103,9 @@ pub fn run() {
     }));
     // HTTPS clients (iroh's relays) need a process-wide crypto provider.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = ssh::install(tauri::Builder::default());
+    let builder = ssh::install(tauri::Builder::default())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(system_bars_plugin());
     // Pairing by QR code: the camera reads the code the desktop shows.

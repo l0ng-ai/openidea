@@ -40,6 +40,7 @@ import {
   Toggle,
   T,
   showContextMenu,
+  type MenuItem,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { Transaction } from "@codemirror/state";
@@ -536,6 +537,7 @@ interface BpRow {
 
 type DialogRow =
   | { type: "section"; key: string; label: string }
+  | { type: "group"; key: string; name: string; members: DescribedRow[] }
   | ({ type: "line"; key: string } & BpRow)
   | { type: "special"; key: string; bp: SpecialBreakpoint }
   | { type: "anyException"; key: string }
@@ -558,10 +560,35 @@ async function editDescription(r: DescribedRow) {
     validate: () => null,
   });
   if (text === null) return;
-  const description = text || undefined;
-  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, { description });
-  else if (r.type === "special") updateSpecial(r.bp.id, { description });
-  else updateExceptionClass(r.bp.id, { description });
+  updateRow(r, { description: text || undefined });
+}
+
+function updateRow(r: DescribedRow, patch: Partial<Pick<BreakpointEntry, "enabled" | "description" | "group">>) {
+  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, patch);
+  else if (r.type === "special") updateSpecial(r.bp.id, patch);
+  else updateExceptionClass(r.bp.id, patch);
+}
+
+const groupKey = (name: string) => `group:${name}`;
+
+/** Move to Group: the other groups, out of the current one, or a new one. */
+function moveToGroupMenu(
+  current: string | undefined,
+  names: readonly string[],
+  move: (group: string | undefined) => void,
+): MenuItem {
+  const others = names.filter((name) => name !== current);
+  const submenu: MenuItem[] = others.map((name) => ({ label: name, verbatim: true, run: () => move(name) }));
+  if (current !== undefined) submenu.push({ label: "No Group", run: () => move(undefined) });
+  if (submenu.length) submenu.push({ kind: "separator" });
+  submenu.push({
+    label: "New Group…",
+    run: () =>
+      void promptInput({ title: tx("New Group"), label: tx("Group name:") }).then((name) => {
+        if (name) move(name);
+      }),
+  });
+  return { label: "Move to Group", submenu };
 }
 
 /** The end of a row: the breakpoint's description, or where it is when it has none. */
@@ -604,7 +631,7 @@ function BreakpointsDialog() {
   const any = anyException(knownFilters, filterChoices);
   const root = useProject((s) => s.project?.root ?? "");
   const rows = useMemo<DialogRow[]>(() => {
-    const lines: DialogRow[] = Object.keys({ ...byFile, ...lost })
+    const lines: DescribedRow[] = Object.keys({ ...byFile, ...lost })
       .sort()
       .flatMap((path) =>
         sortByLine([...(byFile[path] ?? []), ...(lost[path] ?? [])]).map((bp) => ({
@@ -615,22 +642,22 @@ function BreakpointsDialog() {
         })),
       );
     const out: DialogRow[] = [];
-    const section = (label: string, list: DialogRow[]) => {
+    const special = (bp: SpecialBreakpoint) => ({ type: "special" as const, key: bp.id, bp });
+    const classes = exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp }));
+    const groups = new Map<string, DescribedRow[]>();
+    for (const r of [...lines, ...methods.map(special), ...fields.map(special), ...classes]) {
+      if (r.bp.group) groups.set(r.bp.group, [...(groups.get(r.bp.group) ?? []), r]);
+    }
+    for (const [name, members] of [...groups].sort(([a], [b]) => a.localeCompare(b)))
+      out.push({ type: "group", key: groupKey(name), name, members }, ...members);
+    const section = (label: string, all: DialogRow[]) => {
+      const list = all.filter((r) => !hasDescription(r) || !r.bp.group);
       if (list.length) out.push({ type: "section", key: `section:${label}`, label }, ...list);
     };
     section("Line Breakpoints", lines);
-    section(
-      "Method Breakpoints",
-      methods.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section(
-      "Field Watchpoints",
-      fields.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section("Java Exception Breakpoints", [
-      { type: "anyException", key: ANY_EXCEPTION_KEY },
-      ...exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp })),
-    ]);
+    section("Method Breakpoints", methods.map(special));
+    section("Field Watchpoints", fields.map(special));
+    section("Java Exception Breakpoints", [{ type: "anyException", key: ANY_EXCEPTION_KEY }, ...classes]);
     return out;
   }, [byFile, lost, methods, fields, exceptionClasses]);
   const items = rows.filter((r) => r.type !== "section");
@@ -651,7 +678,8 @@ function BreakpointsDialog() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [open]);
-  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items[0];
+  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items.find((r) => r.type !== "group");
+  const groupNames = rows.flatMap((r) => (r.type === "group" ? [r.name] : []));
   const select = (key: string | null) => {
     commitRef.current?.();
     setSelected(key);
@@ -741,10 +769,20 @@ function BreakpointsDialog() {
             activeIndex={current ? rows.indexOf(current) : -1}
             onActiveChange={(i) => select(rows[i]?.key ?? null)}
             onContextMenu={(r, _i, e) => {
+              if (r.type === "group") {
+                select(r.key);
+                const move = (group: string | undefined) => {
+                  for (const member of r.members) updateRow(member, { group });
+                  setSelected(group ? groupKey(group) : r.members[0]!.key);
+                };
+                showContextMenu(e, [moveToGroupMenu(r.name, groupNames, move)]);
+                return;
+              }
               if (!hasDescription(r)) return;
               select(r.key);
               showContextMenu(e, [
                 { label: "Edit Description…", icon: "edit", shortcut: "F2", run: () => void editDescription(r) },
+                moveToGroupMenu(r.bp.group, groupNames, (group) => updateRow(r, { group })),
               ]);
             }}
             // A click selects; double-click or Enter goes to the source.
@@ -760,6 +798,26 @@ function BreakpointsDialog() {
             }
             renderItem={(r) => {
               if (r.type === "section") return null;
+              if (r.type === "group") {
+                const on = r.members.filter((member) => member.bp.enabled).length;
+                return (
+                  <div className={styles.bpRow}>
+                    <Checkbox
+                      checked={on === r.members.length}
+                      indeterminate={on > 0 && on < r.members.length}
+                      onChange={(enabled) => {
+                        // Sent again, one that is already so could restart its hit count.
+                        for (const member of r.members)
+                          if (member.bp.enabled !== enabled) updateRow(member, { enabled });
+                      }}
+                      aria-label={tx`Enable group ${r.name}`}
+                    />
+                    <span className={styles.bpName} title={r.name}>
+                      {r.name}
+                    </span>
+                  </div>
+                );
+              }
               if (r.type === "anyException") {
                 return (
                   <div className={styles.bpRow}>
@@ -781,7 +839,7 @@ function BreakpointsDialog() {
               if (r.type === "exceptionClass") {
                 const name = r.bp.className || tx("No class chosen");
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateExceptionClass(r.bp.id, { enabled })}
@@ -798,7 +856,7 @@ function BreakpointsDialog() {
               if (r.type === "special") {
                 const st = specialStatus[r.bp.id];
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateSpecial(r.bp.id, { enabled })}
@@ -824,7 +882,7 @@ function BreakpointsDialog() {
               }
               const st = r.bp.lost ? undefined : status[r.bp.id];
               return (
-                <div className={clsx(styles.bpRow, r.bp.lost && styles.bpMissing)}>
+                <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped, r.bp.lost && styles.bpMissing)}>
                   <Checkbox
                     checked={r.bp.enabled}
                     onChange={(enabled) => updateBreakpoint(r.path, r.bp.id, { enabled })}

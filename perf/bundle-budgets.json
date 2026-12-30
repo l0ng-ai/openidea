@@ -19,7 +19,7 @@
   "settings": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/settingsWindowBoot.ts"],
     "maxKb": 4200,
-    "forbidden": ["@codemirror/view"]
+    "forbidden": ["@codemirror/view", "src/features/plugins/views/PluginView", "src/ui/LogPane"]
   },
   "newProject": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/newProjectWindowBoot.ts"],

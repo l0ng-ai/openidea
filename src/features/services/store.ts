@@ -537,6 +537,11 @@ export function removeObjects(connId: string, object: DockerObject, ids: string[
   return object === "container" ? holding(connId, ids, "remove", run) : run();
 }
 
+export function createObject(connId: string, object: "network" | "volume", name: string): Promise<boolean> {
+  const failure = object === "network" ? tx("Could not create network") : tx("Could not create volume");
+  return guarded(connId, failure, () => call(commands.dockerCreate(endpointOf(connId), object, name)));
+}
+
 /** Runs a streaming operation, showing its latest output line in the view's banner. */
 async function task(
   connId: string,

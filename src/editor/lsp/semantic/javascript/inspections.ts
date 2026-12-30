@@ -5,6 +5,8 @@ import { operatorAssignmentExtension } from "./operatorAssignment";
 import { shorthandPropertyExtension } from "./shorthandProperty";
 import { stringConcatenationExtension } from "./stringConcatenation";
 import { duplicateAlternationBranchExtension } from "./duplicateAlternationBranch";
+import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
+import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
 
 export const javascriptInspections = (): Extension => [
   arrowFunctionBracesExtension(),
@@ -12,4 +14,6 @@ export const javascriptInspections = (): Extension => [
   shorthandPropertyExtension(),
   stringConcatenationExtension(),
   duplicateAlternationBranchExtension(),
+  duplicateClassCharacterExtension(),
+  suspiciousBackReferenceExtension(),
 ];

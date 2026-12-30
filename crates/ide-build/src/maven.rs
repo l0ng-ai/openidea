@@ -20,6 +20,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 mod activation;
 pub mod completion;
+/// Policy for IDE-owned public metadata requests, independent of Maven execution.
+pub mod metadata_policy;
 mod schema;
 pub mod sources;
 pub mod wrapper;

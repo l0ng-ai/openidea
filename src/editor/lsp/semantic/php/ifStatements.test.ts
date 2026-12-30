@@ -60,6 +60,17 @@ describe("Merge 'else-if'", () => {
     expect(ids("if ($a) {} else { i¦f ($b) {} }")).not.toContain("php.mergeElseIf");
   });
 
+  it("leaves an else of a statement further out where it is", () => {
+    const merge = "php.mergeElseIf";
+    expect(ids("if ($z) if ($a) {} el¦se { if ($b) f(); } else g();")).not.toContain(merge);
+    expect(ids("if ($z): if ($a) {} el¦se { if ($b) f(); } /* c */ else: g(); endif;")).not.toContain(merge);
+    expect(ids("if ($z): if ($a) {} el¦se { if ($b) f(); } endif;")).toContain(merge);
+    expect(ids("if ($z): if ($a) {} el¦se { if ($b) f(); } ?><b>t</b><?php else: g(); endif;")).toContain(merge);
+    expect(applied(merge, "if ($z) if ($a) {} el¦se { if ($b) f(); else h(); } else g();")).toBe(
+      "if ($z) if ($a) {} elseif ($b) f(); else h(); else g();",
+    );
+  });
+
   it("leaves HTML after the inner if in the else", () => {
     expect(ids("if ($a) {} el¦se { if ($b) f() ?><b>t</b><?php }")).not.toContain("php.mergeElseIf");
     expect(ids("if ($a) {} el¦se { if ($b) { f(); } ?><b>t</b><?php }")).not.toContain("php.mergeElseIf");

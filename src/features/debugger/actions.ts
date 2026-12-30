@@ -18,6 +18,7 @@ import { followLaunchBuild } from "@/workbench/contributions";
 import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { setUnmuteOnFinish, workflowSettings } from "@/platform/workflowSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
@@ -471,7 +472,12 @@ async function startConfig(arg: unknown) {
       notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
       return;
     }
-    const configs = (await call(commands.runConfigs())).filter((c) => c.debugAdapter);
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
+    if ((!autoDetectConfigurations || excludedConfigurationTypes.length) && getAction("run.chooseDebugConfig")) {
+      await executeAction("run.chooseDebugConfig");
+      return;
+    }
+    const configs = (await call(commands.runConfigs([]))).filter((c) => c.debugAdapter);
     if (!configs.length) {
       notifications().notify({
         group: "run",
@@ -762,6 +768,7 @@ export function registerDebugActions(): () => void {
         const line = Math.max(0, breakpoint.line - 1);
         const current = breakpointsOf(path);
         const list = current.filter((b) => b.line !== line);
+        const replaced = current.find((b) => b.line === line);
         setFileBreakpoints(
           path,
           sortByLine([
@@ -773,8 +780,9 @@ export function registerDebugActions(): () => void {
               logMessage: breakpoint.logMessage ?? null,
               // A log message makes a logpoint (DAP never suspends for it).
               suspend: breakpoint.logMessage ? false : undefined,
-              // The user's note about the line isn't part of the agent's edit.
-              description: current.find((b) => b.line === line)?.description,
+              // The user's note about the line and its group aren't part of the agent's edit.
+              description: replaced?.description,
+              group: replaced?.group,
             }),
           ]),
         );
@@ -1603,6 +1611,13 @@ export function registerDebugActions(): () => void {
       keywords: ["unmute", "disable all"],
       toggled: () => useBreakpoints.getState().muted,
       run: () => setMuted(!useBreakpoints.getState().muted),
+    },
+    {
+      id: "debug.unmuteOnFinish",
+      title: "Unmute Breakpoints on Session Finish",
+      category: "Debug",
+      toggled: () => workflowSettings().debugger.unmuteOnFinish,
+      run: () => report("Could not save settings", setUnmuteOnFinish(!workflowSettings().debugger.unmuteOnFinish)),
     },
     {
       id: "debug.removeAllBreakpoints",

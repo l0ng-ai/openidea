@@ -125,7 +125,8 @@ const isFixItem = (item: ListPopupItem) => item.quickFix ?? item.icon === "bulb-
 
 /** Local and language-server fixes share icons and are grouped separately from other actions. */
 export function listedIntentions(view: EditorView, items: ListPopupItem[]): ListPopupItem[] {
-  const rank = (item: ListPopupItem) => (item.disabled ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
+  const rank = (item: ListPopupItem) =>
+    (item.disabled ? 8 : 0) + (item.gutter ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
   const lineIcon = quickFixIcon(view);
   const icon = (item: ListPopupItem) => (item.errorFix === undefined ? lineIcon : item.errorFix ? "bulb-fix" : "bulb");
   return items
@@ -134,7 +135,9 @@ export function listedIntentions(view: EditorView, items: ListPopupItem[]): List
       return {
         ...item,
         ...(fix && { quickFix: true, icon: icon(item) }),
-        section: item.section ?? { id: item.disabled ? "unavailable" : fix ? "quick-fixes" : "intentions" },
+        section: item.section ?? {
+          id: item.disabled ? "unavailable" : item.gutter ? "gutter" : fix ? "quick-fixes" : "intentions",
+        },
       };
     })
     .sort((a, b) => rank(a) - rank(b));
@@ -652,8 +655,9 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
     const submenu = controls(inspections[0]!);
     return items.map((i) => (fixes.includes(i) ? { ...i, submenu } : i));
   }
+  const others = items.filter((i) => !i.gutter);
   return [
-    ...items,
+    ...others,
     ...inspections.map((inspection) => ({
       id: `inspection:${inspection.id}`,
       label: tx`Inspection '${txPart(inspection.name)}' options`,
@@ -662,6 +666,7 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
       run: () => editInspectionSettings(inspection.id),
       submenu: controls(inspection),
     })),
+    ...items.filter((i) => i.gutter),
   ];
 }
 
@@ -734,7 +739,11 @@ export async function showIntentions(view: EditorView) {
 
   const timer = setTimeout(() => {
     // IDEA shows the list while it is still being filled; the rows found locally come first.
-    display(itemsFor([]), true);
+    // Without the gutter mark's, one of which would be selected: Enter meant for a fix must not remove a breakpoint.
+    display(
+      itemsFor([]).filter((i) => !i.gutter),
+      true,
+    );
   }, INTENTIONS_POPUP_DELAY_MS);
 
   const asked = new AbortController();

@@ -33,6 +33,8 @@ import {
 import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import { CONSOLE_LEVELS, type ChunkKind, type ConsoleLine, type ConsoleModel, type TestDiff } from "./console";
+import { applyOutputFilters, type OutputFilter } from "@/platform/outputFilters";
+import { findConsoleJson, wholeLine } from "./consoleJson";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { openTestDiff } from "./testConsole";
@@ -91,14 +93,19 @@ const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
 const WHEEL_GESTURE_MS = 150;
 
+const NO_FILTERS: readonly OutputFilter[] = [];
+
 // Open lines mutate as output arrives. Reuse parsing across viewport scans and row renders.
-const parsed = new WeakMap<ConsoleLine, { text: string; links: OutputLink[]; frame?: FileTarget }>();
-function lineLinks(line: ConsoleLine) {
+const parsed = new WeakMap<
+  ConsoleLine,
+  { text: string; filters: readonly OutputFilter[]; links: OutputLink[]; frame?: FileTarget }
+>();
+function lineLinks(line: ConsoleLine, filters: readonly OutputFilter[]) {
   const cached = parsed.get(line);
-  if (cached?.text === line.text) return cached;
-  const links = line.kind === "system" ? [] : findOutputLinks(line.text);
+  if (cached?.text === line.text && cached.filters === filters) return cached;
+  const links = line.kind === "system" ? [] : applyOutputFilters(line.text, findOutputLinks(line.text), filters);
   const frame = links.find((l) => l.kind === "file" && l.target.resolve === "name" && l.target.className);
-  const result = { text: line.text, links, frame: frame?.kind === "file" ? frame.target : undefined };
+  const result = { text: line.text, filters, links, frame: frame?.kind === "file" ? frame.target : undefined };
   parsed.set(line, result);
   return result;
 }
@@ -118,6 +125,7 @@ const Line = memo(
     marks,
     rules,
     pluginLinks,
+    filters,
     library,
     cwd,
     module,
@@ -128,6 +136,7 @@ const Line = memo(
     marks?: readonly SegmentMark[];
     rules?: ConsoleRuleMatch;
     pluginLinks: readonly PluginConsoleLinkMatch[];
+    filters: readonly OutputFilter[];
     library: boolean;
     text: string;
     length: number;
@@ -141,7 +150,7 @@ const Line = memo(
   }) {
     // Not memoised: the open (last) line mutates in place; `memo` below re-renders when the text or its length changes.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const { links: outputLinks, frame } = lineLinks(line);
+    const { links: outputLinks, frame } = lineLinks(line, filters);
     const { links: allLinks, hover } = useLoggerLinks(line.text, outputLinks, module);
     const links: readonly RunLink[] = line.diff
       ? [{ kind: "diff", start: 0, end: line.text.length, diff: line.diff }]
@@ -230,6 +239,7 @@ const Line = memo(
     a.marks === b.marks &&
     a.rules === b.rules &&
     a.pluginLinks === b.pluginLinks &&
+    a.filters === b.filters &&
     a.currentLink === b.currentLink,
 );
 
@@ -251,11 +261,15 @@ function copyLine(line: ConsoleLine): ConsoleLine {
   return { ...line, spans: line.spans.map((span) => ({ ...span })) };
 }
 
-export function fileLinks(lines: readonly ConsoleLine[], shown: (index: number) => boolean): FileLink[] {
+export function fileLinks(
+  lines: readonly ConsoleLine[],
+  shown: (index: number) => boolean,
+  filters: readonly OutputFilter[] = NO_FILTERS,
+): FileLink[] {
   const links: FileLink[] = [];
   lines.forEach((line, i) => {
     if (line.kind === "system" || !shown(i)) return;
-    for (const link of findOutputLinks(line.text))
+    for (const link of lineLinks(line, filters).links)
       if (link.kind === "file") links.push({ line: i, lineId: line.id, start: link.start, link });
   });
   return links;
@@ -600,6 +614,8 @@ export interface ConsoleViewProps {
   occurrences?: string;
   /** Levels to show; absent shows every line. Lines without a level are always shown. */
   levels?: ReadonlySet<LogLevel>;
+  /** The external tool's output filters: what they match links to a file. */
+  filters?: readonly OutputFilter[];
   "aria-label"?: string;
 }
 
@@ -618,6 +634,7 @@ export function ConsoleView({
   onFindOpenChange,
   occurrences,
   levels,
+  filters = NO_FILTERS,
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -961,13 +978,14 @@ export function ConsoleView({
   const linksCache = useRef<{
     rows: readonly DisplayRow[];
     rowOfLine: Map<number, number>;
+    filters: readonly OutputFilter[];
     links: FileLink[];
   } | null>(null);
   useOccurrenceNavigator(occurrences ?? null, (dir, focus) => {
     let cache = linksCache.current;
-    if (!cache || cache.rows !== rows) {
+    if (!cache || cache.rows !== rows || cache.filters !== filters) {
       const rowOfLine = lineRows(rows);
-      cache = { rows, rowOfLine, links: fileLinks(lines, (i) => rowOfLine.has(i)) };
+      cache = { rows, rowOfLine, filters, links: fileLinks(lines, (i) => rowOfLine.has(i), filters) };
       linksCache.current = cache;
     }
     const { rowOfLine, links } = cache;
@@ -1033,7 +1051,7 @@ export function ConsoleView({
     const index = (target as Element).closest?.("[data-index]")?.getAttribute("data-index");
     const row = index == null ? undefined : rows[Number(index)];
     const line = row?.kind === "line" ? lines[row.index] : undefined;
-    return line && line.kind !== "system" ? line.text : null;
+    return line && line.kind !== "system" ? line : null;
   };
 
   /** IDEA's Compare with Clipboard: the selected output, or all of it without a selection. */
@@ -1057,7 +1075,12 @@ export function ConsoleView({
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
-    const foldText = foldLineText(selection, lineAt(e.target));
+    const clicked = lineAt(e.target);
+    const foldText = foldLineText(selection, clicked?.text ?? null);
+    // WebKit selects the word under the pointer before the menu opens: without JSON in it, take the line.
+    const json =
+      findConsoleJson(foldLineText(selection, null) ?? "") ??
+      (clicked && findConsoleJson(wholeLine(allLines, clicked) ?? ""));
     showContextMenu(e, [
       {
         label: "Copy",
@@ -1080,6 +1103,15 @@ export function ConsoleView({
         disabled: !selection.trim(),
         run: () => void openUrl(`https://www.google.com/search?q=${encodeURIComponent(selection.trim())}`),
       },
+      ...(json
+        ? [
+            {
+              label: "Show as JSON",
+              icon: "file-json",
+              run: () => void executeAction("viewer.showJson", { json: json.json, name: json.prefix }),
+            },
+          ]
+        : []),
       { kind: "separator" },
       {
         label: "Fold Lines Like This",
@@ -1277,7 +1309,7 @@ export function ConsoleView({
     for (const item of items) {
       const row = rows[item.index];
       const line = row?.kind === "line" && lines[row.index];
-      const target = line && lineLinks(line).frame;
+      const target = line && lineLinks(line, filters).frame;
       if (target && target.className && !cache.classes.has(target.className)) missing.set(target.className, target);
       if (missing.size === 8) break;
     }
@@ -1294,7 +1326,7 @@ export function ConsoleView({
       for (const [name, library] of results) cache.classes.set(name, library);
       setRevision((n) => n + 1);
     });
-  }, [items, rows, lines, cache, module, version, revision]);
+  }, [items, rows, lines, cache, module, version, revision, filters]);
   return (
     <div className={styles.consoleWrap}>
       {/* A console whose find bar is not driven by a toolbar (a stack-trace tab, say) still
@@ -1474,7 +1506,8 @@ export function ConsoleView({
                   marks={marksByLine.get(row.index)}
                   rules={ruled}
                   pluginLinks={pluginLinks}
-                  library={cache.classes.get(lineLinks(line).frame?.className ?? "") === true}
+                  filters={filters}
+                  library={cache.classes.get(lineLinks(line, filters).frame?.className ?? "") === true}
                   text={line.text}
                   length={line.text.length}
                   cwd={cwd}

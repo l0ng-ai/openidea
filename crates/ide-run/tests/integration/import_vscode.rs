@@ -731,3 +731,171 @@ fn dart_programs_outside_flutter_run_with_dart() {
     assert_eq!(get(&r, "Server (absolute)").args, s(&["run", "bin/server.dart"]));
     assert_eq!(reason(&r, "Nothing"), &SkipReason::NothingToRun);
 }
+
+/// The parameters of the Go form, which the runner and the debugger read.
+fn param<'a>(c: &'a RunConfig, key: &str) -> &'a str {
+    c.extras.params.get(key).map_or("", String::as_str)
+}
+
+fn touch(root: &Path, files: &[&str]) {
+    for f in files {
+        fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+        fs::write(root.join(f), "").unwrap();
+    }
+}
+
+#[test]
+fn go_launches_build_and_run_the_package_in_its_own_folder() {
+    let dir = project(
+        r#"{ "configurations": [
+        { "name": "Server", "type": "go", "request": "launch", "mode": "auto", "program": "${workspaceFolder}/cmd/server",
+          "args": ["--config", "${workspaceFolder}/dev.yml", "--name", "a b"], "buildFlags": "-tags=dev -ldflags='-X main.v=1'",
+          "env": { "PORT": 8080 }, "envFile": ["${workspaceFolder}/.env", "${workspaceFolder}/.env.local"],
+          "showLog": true },
+        { "name": "Root", "type": "go", "request": "launch", "mode": "debug", "program": "${workspaceFolder}",
+          "buildFlags": ["-race", "-ldflags=-s -w"], "args": "serve 'x y'" },
+        { "name": "From root", "type": "go", "request": "launch", "program": "./cmd/server/", "cwd": "${workspaceFolder}" },
+        { "name": "File", "type": "go", "request": "launch", "program": "cmd/tool/main.go" },
+        { "name": "Import path", "type": "go", "request": "launch", "program": "example.com/app/cmd/server" }
+    ] }"#,
+    );
+    touch(dir.path(), &["go.mod", "cmd/server/main.go", "cmd/tool/main.go"]);
+    let r = import_from(dir.path(), &[]);
+    assert!(r.skipped.is_empty(), "{r:#?}");
+
+    let c = get(&r, "Server");
+    assert_eq!((c.kind.as_str(), c.command.as_str(), c.is_test), ("go", "go", false));
+    assert_eq!(c.debug_adapter.as_deref(), Some("delve"));
+    assert_eq!(c.args, s(&["build", "-tags=dev", "-ldflags=-X main.v=1", "./cmd/server"]));
+    assert_eq!(cwd(c), Some(PathBuf::from("cmd/server")));
+    assert_eq!((param(c, "goKind"), param(c, "scope"), param(c, "target")), ("build", "directory", "./cmd/server"));
+    // Present although empty: a missing module means the working directory.
+    assert_eq!(c.extras.params.get("module").map(String::as_str), Some(""));
+    assert_eq!((param(c, "runAfterBuild"), param(c, "useTags")), ("true", "true"));
+    assert_eq!(param(c, "toolArgs"), "-tags=dev '-ldflags=-X main.v=1'");
+    assert_eq!(param(c, "programArgs"), "--config ../../dev.yml --name 'a b'");
+    assert_eq!(param(c, "programArgv"), r#"["--config","../../dev.yml","--name","a b"]"#);
+    assert_eq!(c.env, BTreeMap::from([("PORT".into(), "8080".into())]));
+    assert_eq!(c.extras.env_files, s(&[".env", ".env.local"]));
+    assert_eq!(ignored(&r, "Server"), ["showLog"]);
+
+    let c = get(&r, "Root");
+    assert_eq!(c.args, s(&["build", "-race", "-ldflags=-s -w", "."]));
+    assert_eq!((cwd(c), param(c, "target")), (None, "."));
+    assert_eq!(param(c, "programArgv"), r#"["serve","x y"]"#);
+
+    let c = get(&r, "From root");
+    assert_eq!((cwd(c), param(c, "target")), (None, "./cmd/server"));
+
+    let c = get(&r, "File");
+    assert_eq!((param(c, "scope"), param(c, "target")), ("file", "cmd/tool/main.go"));
+    assert_eq!(cwd(c), Some(PathBuf::from("cmd/tool")));
+
+    let c = get(&r, "Import path");
+    assert_eq!((param(c, "scope"), param(c, "target")), ("package", "example.com/app/cmd/server"));
+    assert_eq!(cwd(c), None);
+}
+
+#[test]
+fn go_tests_run_by_package_with_the_arguments_after_args() {
+    let dir = project(
+        r#"{ "configurations": [
+        { "name": "Package", "type": "go", "request": "launch", "mode": "test", "program": "${workspaceFolder}/store",
+          "args": ["-test.run", "^TestGet$", "${workspaceFolder}/store/testdata/a.json"] },
+        { "name": "Test file", "type": "go", "request": "launch", "mode": "auto", "program": "store/store_test.go" },
+        { "name": "Other cwd", "type": "go", "request": "launch", "mode": "test", "program": "store",
+          "cwd": "${workspaceFolder}", "args": ["${workspaceFolder}/a.json"] },
+        { "name": "Same cwd", "type": "go", "request": "launch", "mode": "test", "program": "store", "cwd": "store" },
+        { "name": "Home cwd", "type": "go", "request": "launch", "mode": "debug", "program": "store", "cwd": "~/data" },
+        { "name": "Tagged", "type": "go", "request": "launch", "mode": "test", "program": "store",
+          "buildFlags": "-tags store" }
+    ] }"#,
+    );
+    touch(dir.path(), &["go.mod", "store/store_test.go"]);
+    let r = import_from(dir.path(), &[]);
+    let c = get(&r, "Package");
+    assert!(c.is_test);
+    assert_eq!(c.args, s(&["test", "./store", "-args", "-test.run", "^TestGet$", "testdata/a.json"]));
+    assert_eq!((param(c, "goKind"), param(c, "scope"), param(c, "target")), ("test", "directory", "./store"));
+    assert_eq!(param(c, "programArgs"), "-test.run '^TestGet$' testdata/a.json");
+    assert_eq!(param(c, "runAfterBuild"), "");
+
+    let c = get(&r, "Test file");
+    assert!(c.is_test);
+    assert_eq!((c.args.clone(), param(c, "scope")), (s(&["test", "./store"]), "directory"));
+
+    // `go test` starts in the package folder: a path relative to `cwd` would not be found.
+    let c = get(&r, "Other cwd");
+    assert_eq!(c.args.last(), Some(&format!("{}/a.json", dir.path().display())));
+    assert_eq!(ignored(&r, "Other cwd"), ["cwd"]);
+    assert!(ignored(&r, "Package").is_empty() && ignored(&r, "Same cwd").is_empty());
+    // On Windows the root's drive comes first.
+    assert!(cwd(get(&r, "Home cwd")).unwrap().ends_with("home/me/data"));
+    assert!(get(&r, "Home cwd").extras.local);
+
+    // The folder is named like a build tag: only the folder becomes the package to test.
+    let build = ide_run::go::plan(dir.path(), get(&r, "Tagged")).unwrap().unwrap().build;
+    assert_eq!(build.args, s(&["test", "-tags", "store", "."]));
+}
+
+#[test]
+fn go_packages_build_in_the_closest_module() {
+    let dir = project(
+        r#"{ "configurations": [
+        { "name": "Api", "type": "go", "request": "launch", "program": "services/api/cmd/api" },
+        { "name": "Module root", "type": "go", "request": "launch", "program": "services/api" },
+        { "name": "No module", "type": "go", "request": "launch", "program": "scripts/gen" }
+    ] }"#,
+    );
+    touch(dir.path(), &["services/api/go.mod", "services/api/cmd/api/main.go", "scripts/gen/main.go"]);
+    let r = import_from(dir.path(), &[]);
+    let at = |name| (param(get(&r, name), "module"), param(get(&r, name), "target"));
+    assert_eq!(at("Api"), ("services/api", "./cmd/api"));
+    assert_eq!(at("Module root"), ("services/api", "."));
+    assert_eq!(at("No module"), ("", "./scripts/gen"));
+    assert_eq!(cwd(get(&r, "Api")), Some(PathBuf::from("services/api/cmd/api")));
+}
+
+#[test]
+fn go_remote_attach_with_its_path_mapping() {
+    let (_dir, r) = run(r#"{ "configurations": [
+        { "name": "Mapped", "type": "go", "request": "attach", "mode": "remote", "host": "10.0.0.5", "port": 4000,
+          "substitutePath": [{ "from": "${workspaceFolder}/api", "to": "/go/src/api" }, { "from": "/a", "to": "/b" }] },
+        { "name": "Old", "type": "go", "request": "launch", "mode": "remote", "remotePath": "/app",
+          "cwd": "${workspaceFolder}" },
+        { "name": "Bare", "type": "go", "request": "attach", "mode": "remote", "remotePath": "",
+          "cwd": "${workspaceFolder}/api" },
+        { "name": "Trimmed", "type": "go", "request": "attach", "mode": "remote", "remotePath": "/app",
+          "substitutePath": [{ "from": "${workspaceFolder}", "to": "" }] }
+    ] }"#);
+    let params = |v: &[(&str, &str)]| v.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect::<BTreeMap<_, _>>();
+    let c = get(&r, "Mapped");
+    assert_eq!((c.kind.as_str(), c.debug_adapter.as_deref()), ("go-remote", Some("delve")));
+    assert_eq!(
+        c.extras.params,
+        params(&[("host", "10.0.0.5"), ("localRoot", "api"), ("port", "4000"), ("remoteRoot", "/go/src/api")])
+    );
+    assert_eq!(ignored(&r, "Mapped"), ["substitutePath"]);
+    let c = get(&r, "Old");
+    assert_eq!(c.extras.params, params(&[("host", "127.0.0.1"), ("port", "2345"), ("remoteRoot", "/app")]));
+    assert!(ignored(&r, "Old").is_empty());
+    assert_eq!(ignored(&r, "Trimmed"), ["remotePath", "substitutePath"]);
+    assert_eq!(get(&r, "Bare").extras.params, params(&[("host", "127.0.0.1"), ("port", "2345")]));
+}
+
+#[test]
+fn go_launches_without_an_equivalent_are_skipped() {
+    let (_dir, r) = run(r#"{ "configurations": [
+        { "name": "Open file", "type": "go", "request": "launch", "mode": "auto", "program": "${fileDirname}" },
+        { "name": "Binary", "type": "go", "request": "launch", "mode": "exec", "program": "${workspaceFolder}/bin/app" },
+        { "name": "No program", "type": "go", "request": "launch" },
+        { "name": "Process", "type": "go", "request": "attach", "mode": "local", "processId": 0 },
+        { "name": "Default attach", "type": "go", "request": "attach" }
+    ] }"#);
+    assert!(r.imported.is_empty(), "{r:#?}");
+    assert_eq!(reason(&r, "Open file"), &SkipReason::Variable { variable: "${fileDirname}".into() });
+    assert_eq!(reason(&r, "Binary"), &SkipReason::UnsupportedRequest { request: "exec".into() });
+    assert_eq!(reason(&r, "No program"), &SkipReason::NothingToRun);
+    assert_eq!(reason(&r, "Process"), &SkipReason::UnsupportedAttach);
+    assert_eq!(reason(&r, "Default attach"), &SkipReason::UnsupportedAttach);
+}

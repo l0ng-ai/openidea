@@ -122,6 +122,8 @@ export const intellijMacos: Record<string, string[]> = {
   "code.cutLineEnd": ["Ctrl+K"],
   "code.killToWordStart": [],
   "code.killToWordEnd": [],
+  "code.killSelectedRegion": [],
+  "code.saveToKillRing": [],
   "code.hungryBackspace": [],
   "editor.swapSelectionBoundaries": [],
   "editor.toggleStickySelection": [],
@@ -273,6 +275,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.openProject": ["Meta+Shift+Alt+O"],
   "file.newScratchFile": ["Meta+Shift+N"],
   "file.newScratchBuffer": [],
+  "file.showScratchFiles": [],
   "editor.closeTab": ["Meta+W"],
   "toolwindow.closeContent": ["Meta+W", "Ctrl+Shift+F4"],
   "editor.reopenClosedTab": [],
@@ -388,6 +391,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Run / debug
   "run.run": ["Ctrl+R"],
   "run.debug": ["Ctrl+D"],
+  "run.recentTests": ["Meta+Shift+;"],
   "run.runContext": ["Ctrl+Shift+R"],
   // In HTML editors (keyWhen) Run opens the browser; listed later, so it wins over run.runContext.
   "web.openInBrowser": ["Ctrl+Shift+R"],
@@ -410,6 +414,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.viewBreakpoints": ["Meta+Shift+F8"],
   "debug.removeAllBreakpoints": [],
   "debug.removeAllBreakpointsInFile": [],
+  "debug.unmuteOnFinish": [],
   "debug.resume": ["Meta+Alt+R", "F9"],
   "debug.stepOver": ["F8"],
   "debug.stepInto": ["F7"],

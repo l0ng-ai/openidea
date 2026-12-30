@@ -23,7 +23,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, keymap, WidgetType, type Command } from "@codemirror/view";
 import { isExternalChange } from "@/editor/api";
-import { restoreFieldBraces } from "./snippetBraces";
+import { escapedToFieldBraces, restorePlaceholders } from "./snippetBraces";
 
 interface SnippetSite {
   from: number;
@@ -270,13 +270,13 @@ export function snippetFieldMoved(tr: Transaction): number | undefined {
   return codeMirrorSnippet(tr)?.active;
 }
 
-const restoreBraces = (text: Text) => Text.of(restoreFieldBraces(text.toString()).split("\n"));
+const restoreText = (text: Text) => Text.of(restorePlaceholders(text.toString()).split("\n"));
 
-/** The view as a target for `snippet()`, with the braces restored before any transaction filter sees the text. */
-function bracedTarget(view: EditorView) {
+/** The view as a target for `snippet()`, with the placeholders restored before any transaction filter sees the text. */
+function restoringTarget(view: EditorView) {
   const { state } = view;
   const update = (spec: TransactionSpec & { changes: { from: number; to: number; insert: Text } }) =>
-    state.update({ ...spec, changes: { ...spec.changes, insert: restoreBraces(spec.changes.insert) } });
+    state.update({ ...spec, changes: { ...spec.changes, insert: restoreText(spec.changes.insert) } });
   return {
     state: Object.create(state, { update: { value: update } }) as EditorState,
     dispatch: (tr: Transaction) => view.dispatch(tr),
@@ -301,7 +301,7 @@ function instantiate(source: EditorState, site: SnippetSite) {
       state,
       dispatch(tr) {
         tr.changes.iterChanges((_from, _to, _start, _end, text) => {
-          insert = restoreBraces(text);
+          insert = restoreText(text);
         });
         ranges = codeMirrorSnippet(tr)?.ranges ?? [];
       },
@@ -323,13 +323,14 @@ function instantiate(source: EditorState, site: SnippetSite) {
 export function applySnippet(view: EditorView, sites: readonly SnippetSite[], completion: Completion | null = null) {
   const { state } = view;
   const { main } = state.selection;
+  sites = sites.map((site) => ({ ...site, snippet: escapedToFieldBraces(site.snippet) }));
   const entries = sites.map((site) =>
     instantiate(state, { ...site, to: sites.length === 1 && site.to === main.from ? main.to : site.to }),
   );
   if (entries.length === 1 && entries[0]!.segments.every((segment) => segment.primary)) {
     const { snippet: source, from, to } = sites[0]!;
     clearLinkedSnippet(view);
-    snippet(source)(restoreFieldBraces(source) === source ? view : bracedTarget(view), completion, from, to);
+    snippet(source)(restorePlaceholders(source) === source ? view : restoringTarget(view), completion, from, to);
     return;
   }
 

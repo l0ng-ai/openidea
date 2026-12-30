@@ -132,6 +132,8 @@ it("ignores data attributes written in a reply, keeping its own", () => {
 it.each([
   ["/Users/thomas/vmos-shots/tiktok-home.jpg", "/Users/thomas/vmos-shots/tiktok-home.jpg", undefined],
   ["images/home.jpg", "/repo/images/home.jpg", undefined],
+  ["./sdks/claude-sdk/main.py#L92", "/repo/sdks/claude-sdk/main.py", { line: 91, col: 0 }],
+  ["././.venv/./main.py:3:5", "/repo/.venv/main.py", { line: 2, col: 4 }],
   ["/tmp/截图%20one.jpg", "/tmp/截图 one.jpg", undefined],
   ["/repo/main.rs:12:5", "/repo/main.rs", { line: 11, col: 4 }],
   ["/repo/main.rs#L7", "/repo/main.rs", { line: 6, col: 0 }],
@@ -279,6 +281,7 @@ it.each([
 it.each([
   "#section",
   "//example.com/image.jpg",
+  "/.//example.com/share/image.jpg",
   "javascript:alert(1)",
   "/tmp/%ZZ.jpg",
   "E:relative.md",
