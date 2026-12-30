@@ -220,3 +220,68 @@ describe("Cycle Identifier Case and escape sequences", () => {
     expect(await toggled(file, language, code("user"), "user")).toBe(code("USER"));
   });
 });
+
+describe("regular expressions", () => {
+  it.each([
+    ["a.ts", "typescript", raw`/\sfoo_b|ar\d/`, raw`/\s‹FOO_BAR›\d/`],
+    ["a.vue", "vue", raw`<script>x = /\sfoo_b|ar/</script>`, raw`<script>x = /\s‹FOO_BAR›/</script>`],
+    ["a.js", "javascript", raw`new RegExp("\\sfoo_b|ar")`, raw`new RegExp("\\s‹FOO_BAR›")`],
+    ["a.py", "python", raw`re.compile(r"\sfoo_b|ar")`, raw`re.compile(r"\s‹FOO_BAR›")`],
+    ["a.py", "python", raw`re.sub(rf"{x}\sfoo_b|ar", "")`, raw`re.sub(rf"{x}\s‹FOO_BAR›", "")`],
+    ["a.py", "python", raw`re.sub("\\sfoo_b|ar", "")`, raw`re.sub("\\s‹FOO_BAR›", "")`],
+    ["a.py", "python", 're.compile(\n  r"a"\n  r"\\sfoo_b|ar")', 're.compile(\n  r"a"\n  r"\\s‹FOO_BAR›")'],
+    ["a.go", "go", "x = regexp.MustCompile(`\\sfoo_b|ar`)", "x = regexp.MustCompile(`\\s‹FOO_BAR›`)"],
+    ["a.go", "go", raw`x = regexp.MustCompile("\\sfoo_b|ar")`, raw`x = regexp.MustCompile("\\s‹FOO_BAR›")`],
+    ["a.go", "go", "x = regexp.MustCompile(`a` + `\\sfoo_b|ar`)", "x = regexp.MustCompile(`a` + `\\s‹FOO_BAR›`)"],
+    ["a.py", "python", raw`re.compile(rf"{x}\\server_n|ame")`, raw`re.compile(rf"{x}\\‹SERVER_NAME›")`],
+    ["a.ts", "typescript", "x = /foo_b|ar", "x = /‹FOO_BAR›"],
+    ["a.ts", "typescript", raw`x = /[/a\/foo_b|ar`, raw`x = /[/a\/‹FOO_BAR›`],
+    ["A.java", "java", raw`p = Pattern.compile("a" + "\\sfoo_b|ar");`, raw`p = Pattern.compile("a" + "\\s‹FOO_BAR›");`],
+    ["A.java", "java", raw`p = s.split("\\sfoo_b|ar");`, raw`p = s.split("\\s‹FOO_BAR›");`],
+  ])(
+    "Cycle Identifier Case keeps the escape before the name in %s (%s): %s",
+    async (file, language, code, expected) => {
+      expect((await cycled(file, language, code)).text).toBe(expected);
+    },
+  );
+
+  it.each([
+    ["a.ts", "typescript", raw`/a\sb\bc/gi`, raw`/A\sB\bC/gi`],
+    ["a.ts", "typescript", raw`/a\p{Lu}b\cJc\x1bd\u00e9e\u{1f600}f/u`, raw`/A\p{Lu}B\cJC\x1bD\u00e9E\u{1f600}F/u`],
+    ["a.ts", "typescript", raw`/(?<year>\d)\k<year>/`, raw`/(?<YEAR>\d)\k<YEAR>/`],
+    ["a.ts", "typescript", raw`/a[/\s]b/g`, raw`/A[/\s]B/g`],
+    ["a.ts", "typescript", raw`/\\sa/`, raw`/\\SA/`],
+    ["a.py", "python", raw`(?P<year>\d+)(?P=year)(?i:x)`, raw`(?P<YEAR>\d+)(?P=YEAR)(?i:X)`],
+    ["a.py", "python", raw`\(?abc`, raw`\(?ABC`],
+  ])("Toggle Case keeps what is not a letter to match in %s (%s): %s", async (file, language, code, expected) => {
+    const inFile = (text: string) => (language === "python" ? `re.compile(r"${text}")` : text);
+    expect(await toggled(file, language, inFile(code), code)).toBe(inFile(expected));
+  });
+
+  it.each([
+    [raw`\\sa`, raw`\\sA`],
+    [raw`\\\\sa`, raw`\\\\SA`],
+    [raw`\\\"sa`, raw`\\\"SA`],
+    [raw`a\tb\\p{Lu}`, raw`A\tB\\p{Lu}`],
+  ])("reads a string's own escapes first: %s", async (text, expected) => {
+    const code = (pattern: string) => `x = Pattern.compile("${pattern}");`;
+    expect(await toggled("A.java", "java", code(text), text)).toBe(code(expected));
+  });
+
+  it("keeps an escape the selection starts inside", async () => {
+    expect(await toggled("a.ts", "typescript", raw`/\sfoo/`, "sfoo")).toBe(raw`/\sFOO/`);
+    expect(await toggled("a.ts", "typescript", raw`/\\sfoo/`, "sfoo")).toBe(raw`/\\SFOO/`);
+  });
+
+  it.each([
+    ["a.py", "python", raw`x = open(r"c:\new")`, raw`c:\new`],
+    ["a.py", "python", raw`x = re.escape(r"c:\new")`, raw`c:\new`],
+    ["a.py", "python", raw`x = re.sub(p, r"c:\new", s)`, raw`c:\new`],
+    ["a.py", "python", raw`x = regex.search(r"c:\new")`, raw`c:\new`],
+    ["a.rs", "rust", raw`x = re.split(r"c:\new");`, raw`c:\new`],
+    ["a.go", "go", "x = regexp.QuoteMeta(`c:\\new`)", raw`c:\new`],
+    ["A.java", "java", raw`x = f("c:\\new");`, raw`c:\\new`],
+  ])("converts other strings whole in %s (%s): %s", async (file, language, code, text) => {
+    expect(await toggled(file, language, code, text)).toBe(code.replace(text, () => text.toUpperCase()));
+  });
+});
