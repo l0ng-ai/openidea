@@ -8,6 +8,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { registerActions, type Action, type ActionContext } from "@/platform/actions";
+import type { MenuItem } from "@/ui";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
@@ -58,12 +59,11 @@ import {
   tableDropTarget,
   tablesKey,
   targetLabel,
-  toggleSeparateProceduresAndFunctions,
-  toggleShowTableComments,
-  toggleShowTableSizes,
+  toggleViewOption,
   useDatabase,
   withConnection,
   removeSources,
+  type DbViewOption,
 } from "./store";
 import { revealColumnWhenOpen, tableInput, type TableRef } from "./tableInput";
 import { DIAGRAM_TABLE_LIMIT, diagramInput, type DiagramData, type DiagramTable } from "./erDiagram";
@@ -77,8 +77,12 @@ import { activeCellGrid, type CopyReferenceTarget } from "./cellActions";
 /** Context key: the Database tree has focus. */
 export const DB_VIEW_FOCUS = "databaseViewFocus";
 
-/** Set while the Database view is mounted: Expand All walks its tree's loaded nodes. */
-export const databaseTree: { expandAll: (() => void) | null } = { expandAll: null };
+/** Set while the Database view is mounted: only its tree knows the rows. */
+export const databaseTree: {
+  /** Expand All: opens the loaded nodes. */
+  expandAll: (() => void) | null;
+  shows: ((nodes: readonly DbNode[]) => boolean) | null;
+} = { expandAll: null, shows: null };
 
 const OPEN = "projectOpen";
 
@@ -310,7 +314,7 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
       if (!current()) return null;
       const l = useDatabase.getState().schemas[id];
       schemas = l?.status === "ok" ? l.value : [];
-    }
+    } else return null;
     const parts: string[] = [];
     for (const schema of schemas) {
       // oxlint-disable-next-line no-await-in-loop -- schemas load in turn so cancellation is checked after each schema and DDL stays grouped by schema
@@ -512,7 +516,7 @@ function refreshNode(n: DbNode | null) {
   }
   const id = nodeTarget(n);
   if (!id) return;
-  if (n.kind === "schema" || n.kind === "folder") void loadTables(id, n.schema, n.catalog);
+  if (n.kind === "schema" || n.kind === "folder" || n.kind === "prefixGroup") void loadTables(id, n.schema, n.catalog);
   else if (tableOf(n)) {
     const t = tableOf(n)!;
     void loadDetails(t.id, t.schema, t.table, t.catalog);
@@ -537,6 +541,22 @@ const SQL_ACTIONS = new Set([
 
 const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
 
+/** IDEA's View Options of the Database view: the menu of the toolbar's eye button. */
+export function useViewOptionsMenu(): MenuItem[] {
+  const option = (id: DbViewOption, label?: string): MenuItem => ({ kind: "action", action: `db.${id}`, label });
+  return [
+    { kind: "header", label: "View in Groups" },
+    option("groupByPrefix", "Schema Objects by Prefix"),
+    { kind: "separator" },
+    option("separateProceduresAndFunctions"),
+    option("naturalOrder", "Use Natural Order When Sorting"),
+    { kind: "separator" },
+    { kind: "header", label: "Node Details" },
+    option("showTableComments", "Table Comments"),
+    option("showTableSizes", "Table Sizes"),
+  ];
+}
+
 export function registerDatabaseTreeActions(): () => void {
   const tree = (a: Omit<Action, "category">): Action => ({
     category: "Database",
@@ -545,6 +565,14 @@ export function registerDatabaseTreeActions(): () => void {
     ...(SQL_ACTIONS.has(a.id) ? { enabled: ({ arg }) => onSqlSource(nodeFrom(arg)) } : {}),
     ...a,
   });
+  const viewOption = (option: DbViewOption, title: string): Action =>
+    tree({
+      id: `db.${option}`,
+      title,
+      keywords: ["view options"],
+      toggled: () => useDatabase.getState()[option],
+      run: () => toggleViewOption(option),
+    });
   return registerActions([
     tree({
       id: "db.properties",
@@ -687,6 +715,9 @@ export function registerDatabaseTreeActions(): () => void {
         // The menu snapshots visible rows; the keyboard acts on the current selection.
         if (Array.isArray(arg) && !arg.every(isNode)) return;
         const nodes: DbNode[] = Array.isArray(arg) ? arg : nodesFrom(arg);
+        const n = nodeFrom(arg);
+        // What the keyboard drops can be in a closed folder, or in a group that a new table made.
+        if (arg === undefined && databaseTree.shows?.(n ? [...nodes, n] : nodes) === false) return;
         if (nodes.some((node) => node.kind === "database")) {
           const target = databaseDropTarget(nodes);
           if (target) openDialog(target);
@@ -700,7 +731,6 @@ export function registerDatabaseTreeActions(): () => void {
         if (Array.isArray(arg)) return;
         const sources = sourcesFrom(arg);
         if (sources.length > 1) return void removeSources(sources.map((source) => source.source));
-        const n = nodeFrom(arg);
         if (!n) return;
         if (n.kind === "sourceFolder") return void removeSourceFolder(n.folder);
         const id = nodeTarget(n);
@@ -1050,21 +1080,11 @@ export function registerDatabaseTreeActions(): () => void {
         if (node?.kind === "sourceFolder") void removeSourceFolder(node.folder);
       },
     }),
-    tree({
-      id: "db.separateProceduresAndFunctions",
-      title: "Separate Procedures and Functions",
-      run: toggleSeparateProceduresAndFunctions,
-    }),
-    tree({
-      id: "db.showTableComments",
-      title: "Show Table Comments",
-      run: toggleShowTableComments,
-    }),
-    tree({
-      id: "db.showTableSizes",
-      title: "Show Table Sizes",
-      run: toggleShowTableSizes,
-    }),
+    viewOption("groupByPrefix", "Group Schema Objects by Prefix"),
+    viewOption("separateProceduresAndFunctions", "Separate Procedures and Functions"),
+    viewOption("naturalOrder", "Sort Database Objects in Natural Order"),
+    viewOption("showTableComments", "Show Table Comments"),
+    viewOption("showTableSizes", "Show Table Sizes"),
     tree({
       id: "db.selectOpened",
       title: "Select Opened File",
