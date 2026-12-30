@@ -58,8 +58,8 @@ OpenIDEA, çekirdeği Rust ile yazılmış hafif ve açık kaynaklı bir IDE’d
 - **Kod desteği** — Kod tamamlama, kod içinde gezinme, denetimler, hızlı düzeltmeler ve yeniden düzenleme.
 - **Çalıştırma ve hata ayıklama** — Kesme noktaları, test çalıştırma, kod kapsamı ölçümü ve profil oluşturma.
 - **Yerleşik araçlar** — Git, GitHub çekme istekleri, Docker, terminal, HTTP istemcisi ve veritabanı istemcisi.
-- **Uzaktan geliştirme** — Projeleri SSH veya P2P bağlantısıyla, WSL’de ya da geliştirme konteynerlerinde açın.
-- **Mobil** — Projelerinize, terminallerinize ve ajanlarınıza telefonunuzdan erişin.
+- **Uzaktan geliştirme** — Projeleri [SSH](https://openidea.sh/en/guide/remote/ssh) veya [P2P](https://openidea.sh/en/guide/remote/p2p) bağlantısıyla, WSL’de ya da [geliştirme konteynerlerinde](https://openidea.sh/en/guide/remote/containers) açın.
+- **[Mobil](https://openidea.sh/en/guide/remote/mobile)** — Projelerinize, terminallerinize ve ajanlarınıza telefonunuzdan erişin.
 - **Eklentiler** — [Mağazadan](https://openidea.sh/plugins) yüklediğiniz eklentiler WebAssembly korumalı alanında çalışır.
 
 ## Kodlama ajanları
@@ -91,14 +91,6 @@ Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor ve OpenCode’u mevcut he
 - **Zamanlama** — Görevleri kendi bilgisayarınızda veya uzak bir makinede düzenli aralıklarla çalıştırın.
 
 [Ajanlar hakkında daha fazla bilgi →](https://openidea.sh/en/guide/agents)
-
-## Uzaktan geliştirme
-
-Kodunuzu uzak bir makinede tutun. Dil sunucuları, derleme işlemleri ve ajanlar orada çalışır. Dizüstü bilgisayarınızın kapağını kapatsanız da işlemler devam eder.
-
-Başka bir bilgisayardan bağlanarak aynı terminallere ve ajan oturumlarına dönebilirsiniz. OpenIDEA Mobile ile doğrudan sunucuya bağlanıp komutları onaylayabilir, soruları yanıtlayabilir ve yeni görevler başlatabilirsiniz.
-
-[SSH](https://openidea.sh/en/guide/remote/ssh) · [Geliştirme konteynerleri](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [Mobil](https://openidea.sh/en/guide/remote/mobile)
 
 ## Performans testi
 

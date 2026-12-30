@@ -58,8 +58,8 @@ OpenIDEA nüvəsi Rust dilində yazılmış yüngül, açıq mənbəli proqramla
 - **Kod yazmağa kömək** — Kodun tamamlanması, kod daxilində naviqasiya, yoxlamalar, sürətli düzəlişlər və refaktorinq.
 - **İşə salma və sazlama** — Dayanma nöqtələri, testlərin icrası, kodun testlərlə əhatəsinin ölçülməsi və profilləmə.
 - **Daxili alətlər** — Git, GitHub birləşdirmə sorğuları, Docker, terminal, HTTP müştərisi və verilənlər bazası müştərisi.
-- **Uzaqdan proqramlaşdırma** — Layihələri SSH və ya P2P bağlantısı ilə, WSL-də və ya proqramlaşdırma konteynerlərində açın.
-- **Mobil tətbiq** — Layihələrə, terminallara və agentlərə telefonunuzdan daxil olun.
+- **Uzaqdan proqramlaşdırma** — Layihələri [SSH](https://openidea.sh/en/guide/remote/ssh) və ya [P2P](https://openidea.sh/en/guide/remote/p2p) bağlantısı ilə, WSL-də və ya [proqramlaşdırma konteynerlərində](https://openidea.sh/en/guide/remote/containers) açın.
+- **[Mobil tətbiq](https://openidea.sh/en/guide/remote/mobile)** — Layihələrə, terminallara və agentlərə telefonunuzdan daxil olun.
 - **Plaginlər** — [Mağazadan](https://openidea.sh/plugins) quraşdırdığınız plaginlər təcrid olunmuş WebAssembly mühitində işləyir.
 
 ## Proqramlaşdırma agentləri
@@ -91,14 +91,6 @@ Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor və OpenCode ilə işləm
 - **Planlaşdırma** — Tapşırıqları öz kompüterinizdə və ya uzaq kompüterdə müntəzəm olaraq işə salın.
 
 [Agentlər haqqında ətraflı →](https://openidea.sh/en/guide/agents)
-
-## Uzaqdan proqramlaşdırma
-
-Kodu uzaq kompüterdə saxlayın. Dil serverlərini və agentləri orada işə salın, layihəni də orada yığın. Noutbukun qapağını bağlasanız belə, iş davam edir.
-
-Başqa kompüterdən yenidən qoşulub eyni terminallara və agent sessiyalarına qayıda bilərsiniz. OpenIDEA Mobile ilə birbaşa serverə qoşularaq əmrləri təsdiqləyə, sualları cavablandıra və yeni tapşırıqlar verə bilərsiniz.
-
-[SSH](https://openidea.sh/en/guide/remote/ssh) · [Proqramlaşdırma konteynerləri](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [Mobil tətbiq](https://openidea.sh/en/guide/remote/mobile)
 
 ## Performans testi
 

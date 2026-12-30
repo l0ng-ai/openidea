@@ -58,8 +58,8 @@ OpenIDEA is a lightweight, open-source IDE with a Rust core. If you've used Inte
 - **Code intelligence** — Completion, navigation, inspections, quick fixes and refactoring.
 - **Run and debug** — Breakpoints, test runners, code coverage and profiling.
 - **Built-in tools** — Git, GitHub pull requests, Docker, a terminal, an HTTP client and a database client.
-- **Remote development** — Open projects over SSH, in WSL or dev containers, or through a peer-to-peer connection.
-- **Mobile** — Access your projects, terminals and agents from your phone.
+- **Remote development** — Open projects over [SSH](https://openidea.sh/en/guide/remote/ssh), in WSL or [dev containers](https://openidea.sh/en/guide/remote/containers), or through a [peer-to-peer connection](https://openidea.sh/en/guide/remote/p2p).
+- **[Mobile](https://openidea.sh/en/guide/remote/mobile)** — Access your projects, terminals and agents from your phone.
 - **Plugins** — Extend the IDE with sandboxed WebAssembly plugins from the [marketplace](https://openidea.sh/plugins).
 
 ## Coding Agents
@@ -91,14 +91,6 @@ Use your existing accounts with Claude Code, Codex, Gemini CLI, GitHub Copilot, 
 - **Schedule** — Run recurring tasks locally or on a remote machine.
 
 [Learn more about agents →](https://openidea.sh/en/guide/agents)
-
-## Remote Development
-
-Keep your code, language servers, builds and agents on a remote machine. Close your laptop and let them keep working.
-
-Reconnect from another computer to the same terminals and agent sessions. With OpenIDEA Mobile, you can connect directly to the server to approve commands, answer questions and start new tasks.
-
-[SSH](https://openidea.sh/en/guide/remote/ssh) · [Dev Containers](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [Mobile](https://openidea.sh/en/guide/remote/mobile)
 
 ## Benchmark
 

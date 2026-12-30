@@ -58,8 +58,8 @@ OpenIDEA は、コアを Rust で実装した軽量なオープンソースの I
 - **コーディング支援** — コード補完、定義への移動、インスペクション、クイックフィックス、リファクタリング。
 - **実行とデバッグ** — ブレークポイント、テストの実行、コードカバレッジの計測、プロファイリング。
 - **組み込みツール** — Git、GitHub のプルリクエスト、Docker、ターミナル、HTTP クライアント、データベースクライアント。
-- **リモート開発** — SSH や P2P で接続したり、WSL や開発コンテナ内のプロジェクトを開いたりできます。
-- **モバイル** — スマートフォンからプロジェクト、ターミナル、エージェントにアクセスできます。
+- **リモート開発** — [SSH](https://openidea.sh/en/guide/remote/ssh) や [P2P](https://openidea.sh/en/guide/remote/p2p) で接続したり、WSL や[開発コンテナ](https://openidea.sh/en/guide/remote/containers)内のプロジェクトを開いたりできます。
+- **[モバイル](https://openidea.sh/en/guide/remote/mobile)** — スマートフォンからプロジェクト、ターミナル、エージェントにアクセスできます。
 - **プラグイン** — [マーケットプレイス](https://openidea.sh/plugins)から IDE の機能を拡張できます。プラグインは WebAssembly サンドボックス内で動作します。
 
 ## コーディングエージェント
@@ -91,14 +91,6 @@ Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor、OpenCode をお使�
 - **スケジュール** — ローカルやリモートマシンでタスクを定期的に実行できます。
 
 [エージェントについて詳しく見る →](https://openidea.sh/en/guide/agents)
-
-## リモート開発
-
-コードをリモートマシンに置き、そこで言語サーバー、ビルド、エージェントを実行できます。ノート PC を閉じても、リモートでの処理は続きます。
-
-別の PC から再接続すると、同じターミナルやエージェントのセッションで作業を再開できます。OpenIDEA Mobile からサーバーに直接接続して、コマンドの承認、質問への回答、新しいタスクの開始もできます。
-
-[SSH](https://openidea.sh/en/guide/remote/ssh) · [開発コンテナ](https://openidea.sh/en/guide/remote/containers) · [P2P](https://openidea.sh/en/guide/remote/p2p) · [モバイル](https://openidea.sh/en/guide/remote/mobile)
 
 ## ベンチマーク
 

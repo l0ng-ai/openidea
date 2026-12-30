@@ -58,8 +58,8 @@ OpenIDEA 是一款轻量、开源的 IDE，核心用 Rust 编写。如果你用�
 - **智能编码辅助** — 代码补全、导航、检查、快速修复和重构。
 - **运行与调试** — 设置断点、运行测试、查看代码覆盖率和分析性能。
 - **内置工具** — Git、GitHub 拉取请求、Docker、终端、HTTP 客户端和数据库客户端。
-- **远程开发** — 通过 SSH 或点对点连接打开项目，也可以在 WSL 或开发容器中工作。
-- **移动端** — 在手机上访问项目、终端和 Agent 会话。
+- **远程开发** — 通过 [SSH](https://openidea.sh/zh/guide/remote/ssh) 或[点对点连接](https://openidea.sh/zh/guide/remote/p2p)打开项目，也可以在 WSL 或[开发容器](https://openidea.sh/zh/guide/remote/containers)中工作。
+- **[移动端](https://openidea.sh/zh/guide/remote/mobile)** — 在手机上访问项目、终端和 Agent 会话。
 - **插件** — 从[插件市场](https://openidea.sh/plugins)安装扩展，插件在 WebAssembly 沙箱中运行。
 
 ## 编程 Agent
@@ -91,14 +91,6 @@ OpenIDEA 是一款轻量、开源的 IDE，核心用 Rust 编写。如果你用�
 - **定时任务** — 在本机或远程服务器上定期运行任务。
 
 [了解更多 Agent 功能 →](https://openidea.sh/zh/guide/agents)
-
-## 远程开发
-
-把项目放在远程机器上，让语言服务器、构建任务和 Agent 在那里运行。合上笔记本，远程任务仍会继续。
-
-换一台电脑重新连接，就能回到原来的终端和 Agent 会话。你也可以用 OpenIDEA Mobile 直连服务器，批准命令、回答问题或发起新任务。
-
-[SSH](https://openidea.sh/zh/guide/remote/ssh) · [开发容器](https://openidea.sh/zh/guide/remote/containers) · [P2P](https://openidea.sh/zh/guide/remote/p2p) · [移动端](https://openidea.sh/zh/guide/remote/mobile)
 
 ## 性能测试
 
