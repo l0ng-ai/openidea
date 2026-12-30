@@ -178,8 +178,8 @@ export function AddInterpreterDialog({
   const browseExisting = async (directory: boolean) => {
     const p = await choosePath(
       directory
-        ? { directory: true, title: "Select Python Environment Folder", defaultPath: root }
-        : { directory: false, title: "Select Python Interpreter", defaultPath: root },
+        ? { directory: true, title: "Select Python Environment Folder", defaultPath: root, keepLinks: true }
+        : { directory: false, title: "Select Python Interpreter", defaultPath: root, keepLinks: true },
     );
     if (p)
       checkExisting(p, (sdk) => {
@@ -478,7 +478,11 @@ export function AddInterpreterDialog({
                     size="small"
                     title="Browse…"
                     onClick={async () => {
-                      const p = await choosePath({ directory: false, title: "Select Base Interpreter" });
+                      const p = await choosePath({
+                        directory: false,
+                        title: "Select Base Interpreter",
+                        keepLinks: true,
+                      });
                       if (p) setBase(p);
                     }}
                   />

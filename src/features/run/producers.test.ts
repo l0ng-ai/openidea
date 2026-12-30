@@ -1721,6 +1721,10 @@ describe("project producers", () => {
       produceDirectory({ path: `${ROOT}/services/api/src/test/java/com/acme`, root: ROOT, configs: gradle })!.config!
         .args,
     ).toEqual([":services:api:test", "--tests", "com.acme.*"]);
+    const maven = [cfg({ id: "maven:test", kind: "maven", command: "mvn", args: ["test"], isTest: true })];
+    expect(
+      produceDirectory({ path: `${ROOT}/src/test/java/com/acme`, root: ROOT, configs: maven })!.config,
+    ).toMatchObject({ name: "Tests in 'com.acme'", args: expect.arrayContaining(["-Dtest=com/acme/**/*"]) });
     expect(produceDirectory({ path: `${ROOT}/src/main`, root: ROOT, configs })).toBeNull();
     expect(produceDirectory({ path: ROOT, root: ROOT, configs })).toBeNull();
   });

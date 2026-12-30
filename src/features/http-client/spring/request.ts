@@ -84,19 +84,20 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
     for (const c of configs)
       for (const k of keys) {
         const v = resolveConfigValue(c.get(k));
-        if (v) return v;
+        // A profile can explicitly clear a value such as the base context path.
+        if (v !== null) return v;
       }
     return null;
   };
   const quarkusHttps = /^disabled$/i.test(get("quarkus.http.insecure-requests") ?? "");
   // `server.ssl.enabled` defaults to true, so a key store alone turns TLS on; an explicit false turns it off.
-  const enabled = get("server.ssl.enabled") ?? "";
+  const enabled = get("server.ssl.enabled")?.trim() ?? "";
   const micronautHttps = /^true$/i.test(get("micronaut.server.ssl.enabled", "micronaut.ssl.enabled") ?? "");
   const ssl =
     quarkusHttps ||
     micronautHttps ||
-    /^true$/i.test(enabled) ||
-    (!/^false$/i.test(enabled) && !!get(...springPropertyNames("server.ssl.key-store")));
+    /^(?:true|on|yes|1)$/i.test(enabled) ||
+    (!/^(?:false|off|no|0)$/i.test(enabled) && !!get(...springPropertyNames("server.ssl.key-store")));
   const port = quarkusHttps
     ? (get("quarkus.http.ssl-port") ?? "8443")
     : micronautHttps

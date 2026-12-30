@@ -20,6 +20,8 @@ pub enum ToolKind {
 /// Where release archives come from.
 #[derive(Clone, Copy, Debug)]
 pub enum ReleaseSource {
+    /// Official LTS distribution with the npm that ships with it.
+    Node,
     /// One pinned archive, verified against its SHA-256 before extraction.
     Fixed { version: &'static str, url: &'static str, sha256: &'static str },
     /// Latest GitHub release of `owner/repo`; assets plus links in the release notes.
@@ -86,7 +88,7 @@ impl Method {
             Method::Release { source: ReleaseSource::EclipseJdtls, .. } => "Eclipse download",
             Method::Release { source: ReleaseSource::OpenVsx { .. }, .. } => "Open VSX",
             Method::Release { source: ReleaseSource::MavenCentral { .. }, .. } => "Maven Central",
-            Method::Release { source: ReleaseSource::Fixed { .. }, .. } => "Verified download",
+            Method::Release { source: ReleaseSource::Fixed { .. } | ReleaseSource::Node, .. } => "Verified download",
             Method::Release { .. } => "GitHub release",
         }
     }
@@ -178,6 +180,26 @@ pub static TOOLS: &[ToolSpec] = &[
         version: ver("prettier"),
         needs: NODE,
         homepage: "https://prettier.io",
+    },
+    ToolSpec {
+        name: crate::node::NAME,
+        display: "Node.js (IDE tools)",
+        kind: Cli,
+        commands: &["node"],
+        method: Method::Release {
+            source: ReleaseSource::Node,
+            assets: &[
+                any_arch(Mac, "*.tar.xz"),
+                any_arch(Linux, "*.tar.xz"),
+                any_arch(Linux, "*.tar.gz"),
+                any_arch(Windows, "*.zip"),
+            ],
+            locate: &["node"],
+        },
+        fallback: None,
+        version: V,
+        needs: &[],
+        homepage: "https://nodejs.org",
     },
     ToolSpec {
         name: "devcontainer",

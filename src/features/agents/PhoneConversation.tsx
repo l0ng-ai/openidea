@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
   type RefObject,
 } from "react";
 import clsx from "clsx";
@@ -35,7 +36,7 @@ interface Scope {
   head: string | null;
 }
 
-export function PhoneHeader({ task, head }: Scope) {
+export function PhoneHeader({ task, head, selectionAction }: Scope & { selectionAction: ReactNode }) {
   const tx = useTx();
   const { workspace, select } = useContext(PhoneSession)!;
   const swarm = useSwarm(task.swarm?.swarmId);
@@ -57,6 +58,7 @@ export function PhoneHeader({ task, head }: Scope) {
           </>
         )}
         <span>{remote ? host : isWorktreeSession(task, workspace?.path) ? tx("Worktree") : tx("Shared checkout")}</span>
+        {selectionAction}
       </div>
       {swarm && members && (
         <>

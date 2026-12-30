@@ -875,6 +875,19 @@ function importSpecifier(text: string, binding: string): string | null {
   return new RegExp(`\\bimport\\s+${binding}\\s+from\\s*(['"])([^'"]+)\\1`).exec(text)?.[2] ?? null;
 }
 
+/** Whether `offset` is on `{ name }` in an object literal, which reads the variable as well as naming the property. */
+function onShorthandProperty(state: EditorState, offset: number): boolean {
+  return ([1, -1] as const).some((side) => {
+    const key = syntaxTree(state).resolveInner(offset, side);
+    return (
+      key.name === "PropertyDefinition" &&
+      !key.nextSibling &&
+      key.parent?.name === "Property" &&
+      key.parent.parent?.name === "ObjectExpression"
+    );
+  });
+}
+
 /** Only a default binding or its explicit local .vue path can name the component file. */
 function localVueSpecifier(view: EditorView, offsets: Set<number>): string | null {
   const { state } = view;
@@ -1253,6 +1266,12 @@ async function gotoResolved(
           : NOT_FOUND[kind],
     );
     return;
+  }
+  // TypeScript answers `{ name }` with the variable and, when the object's type is inferred from it
+  // (Vue's `setup`), with the property itself. The variable is what the caret is on.
+  if (declaration && onShorthandProperty(view.state, offset)) {
+    const elsewhere = locs.filter((l) => !isSelfTarget([l], doc.path, pos));
+    if (elsewhere.length) locs = elsewhere;
   }
   // IDEA: ⌘B on a declaration shows its usages — also when a plugin adds targets of its own,
   // such as a MyBatis mapper method's XML statement (#1745), which its gutter icon still reaches.

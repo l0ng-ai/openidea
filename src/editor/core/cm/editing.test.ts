@@ -28,6 +28,7 @@ import {
   unselectOccurrence,
   toggleCaseText,
 } from "./editing";
+import { parsedState } from "@/test/parsedState";
 import { batchLanguage, commentTokens, findLanguageDescription, loadSupport } from "./languages";
 import { toggleCaret } from "./multiCaret";
 import { restructuredtextLanguage } from "./restructuredtext";
@@ -60,7 +61,7 @@ function make(text: string, extensions: Extension = []) {
     else doc += ch;
   }
   const view = new EditorView({
-    state: EditorState.create({
+    state: parsedState({
       doc,
       selection: EditorSelection.create(ranges.length ? ranges : [EditorSelection.cursor(0)]),
       extensions: [EditorState.allowMultipleSelections.of(true), extensions, indentUnit.of("  ")],

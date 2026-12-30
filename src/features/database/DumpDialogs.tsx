@@ -53,6 +53,7 @@ import {
   type TargetProblem,
 } from "./dumpTools";
 import { splitTarget } from "./model";
+import { isTable } from "./nodes";
 import {
   closeDialog,
   loadDatabases,
@@ -260,7 +261,7 @@ export function useTableNames(
   for (const schema of schemas) {
     const loaded = all[tablesKey(id, schema)];
     if (loaded?.status !== "ok") return null;
-    for (const t of loaded.value) if (t.kind === "table") out.push({ schema, name: t.name });
+    for (const t of loaded.value) if (isTable(t.kind)) out.push({ schema, name: t.name });
   }
   return out;
 }

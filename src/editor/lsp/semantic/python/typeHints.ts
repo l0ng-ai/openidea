@@ -93,10 +93,15 @@ export function declaredGlobal(scope: SyntaxNode, doc: Text, name: string): bool
     .getChild("Body")
     ?.cursor()
     .iterate((n) => {
+      if (n.name === "ScopeStatement") {
+        if (n.node.getChildren("VariableName").some((v) => doc.sliceString(v.from, v.to) === name)) found = true;
+        return false;
+      }
+      // A nested scope's global/nonlocal does not apply to `scope`.
       if (/^(?:FunctionDefinition|ClassDefinition|LambdaExpression)$/.test(n.name)) return false;
-      if (n.name !== "ScopeStatement") return;
-      if (n.node.getChildren("VariableName").some((v) => doc.sliceString(v.from, v.to) === name)) found = true;
-      return false;
+      // Only blocks/compound statements can hold a ScopeStatement; pruning expressions
+      // makes this O(statements) instead of O(function AST). Error nodes still descend.
+      return n.type.isError || /(?:Statement|Body|Clause|Group)$/.test(n.name);
     });
   return found;
 }
@@ -209,6 +214,8 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
   const tree = syntaxTree(state);
   const target = annotationTarget(tree, state.doc, selection.head);
   if (!target) return [];
+  // Fully annotated signature: there is no return slot and no defaulted parameter to annotate.
+  if (target.kind === "function" && target.returns === null && target.params.length === 0) return [];
   await whenSynced(view);
   const live = () => !signal.aborted && view.state.doc === state.doc;
   if (!live()) return [];

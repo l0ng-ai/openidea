@@ -1265,6 +1265,7 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
   const out: Extension[] = [
     codeLensPositions.of({
       usages: prefs.inlay.codeVisionUsagesPosition,
+      inheritors: prefs.inlay.codeVisionInheritorsPosition,
       author: prefs.inlay.codeVisionAuthorPosition,
     }),
   ];

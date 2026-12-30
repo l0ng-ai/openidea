@@ -287,6 +287,16 @@ describe("yamlIncompatibleTypesFindings", () => {
     expect(check("items:\n  - key: one\n  - key: two\n")).toEqual([]);
   });
 
+  it("compares single-quoted keys using their decoded apostrophes", () => {
+    expect(check("- user's id: alpha\n- 'user''s id': 1\n")).toEqual(["1"]);
+    expect(check("- 'user''s id': alpha\n- \"user's id\": 1\n")).toEqual(["1"]);
+  });
+
+  it("keeps two literal apostrophes distinct from one escaped apostrophe", () => {
+    expect(check("- user''s id: alpha\n- 'user''s id': 1\n")).toEqual([]);
+    expect(check("- \"user''s id\": alpha\n- 'user''s id': 1\n")).toEqual([]);
+  });
+
   it("breaks ties by the first sibling's type", () => {
     expect(check("items:\n  - first\n  - 1\n")).toEqual(["1"]);
     expect(findingsOf("items:\n  - first\n  - 1\n")[0]).toMatchObject({ actual: "number", popular: "string" });

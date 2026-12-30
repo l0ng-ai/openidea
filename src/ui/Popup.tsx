@@ -45,6 +45,7 @@ export type PopupAnchor =
   | RefObject<Element | null>
   | { x: number; y: number }
   | "center"
+  | "top-center"
   | null;
 
 export interface PopupProps {
@@ -174,7 +175,7 @@ function watchPopupSize(reference: Element | VirtualElement, floating: HTMLEleme
 }
 
 function toReference(anchor: PopupAnchor): Element | VirtualElement | null {
-  if (!anchor || anchor === "center") return null;
+  if (!anchor || typeof anchor === "string") return null;
   if ("current" in anchor) return anchor.current;
   if ("getBoundingClientRect" in anchor) return anchor;
   const { x, y } = anchor;
@@ -219,7 +220,8 @@ function PopupInner({
   const window = document.defaultView!;
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const moved = position !== null;
-  const centered = anchor === "center" && !moved;
+  const centered = typeof anchor === "string" && !moved;
+  const topCentered = centered && anchor === "top-center";
   const reference = toReference(position ?? anchor);
   const hasInlineMaxHeight = style?.maxHeight != null && style.maxHeight !== "";
   const atPoint = !!anchor && typeof anchor === "object" && "x" in anchor && !("getBoundingClientRect" in anchor);
@@ -469,11 +471,12 @@ function PopupInner({
           },
         }));
       }
+      // A top-centered popup grows equally on both sides as its right edge follows the pointer.
+      const maxWidth = topCentered
+        ? window.innerWidth - 12
+        : (x === "left" ? rect.right : window.innerWidth - rect.left) - 6;
       last = {
-        w: Math.min(
-          Math.max(rect.width + dx, minWidth),
-          (x === "left" ? rect.right : window.innerWidth - rect.left) - 6,
-        ),
+        w: Math.min(Math.max(rect.width + (topCentered ? 2 * dx : dx), minWidth), maxWidth),
         h: Math.min(
           Math.max(rect.height + dy, minHeight),
           (y === "top" ? rect.bottom : window.innerHeight - rect.top) - 6,
@@ -512,7 +515,13 @@ function PopupInner({
       aria-describedby={aria["aria-describedby"]}
       tabIndex={-1}
       onPointerDown={draggable ? drag : undefined}
-      className={clsx(styles.popup, centered && styles.centered, !unstyled && styles.surface, className)}
+      className={clsx(
+        styles.popup,
+        centered && styles.centered,
+        topCentered && styles.topCentered,
+        !unstyled && styles.surface,
+        className,
+      )}
       data-positioned={centered || isPositioned || undefined}
       data-resized={size ? "" : undefined}
       style={{

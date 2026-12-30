@@ -11,12 +11,15 @@ use super::library_classes;
 use cache::LaunchEvents;
 use ide_build::BuildModel;
 use ide_build::compile::{self, BuildEvent};
-use ide_build::jbuild::{Built, JavaBuild, JavaBuildService, LaunchOutputs, SourceSet, Target, java_sources};
+use ide_build::jbuild::{
+    Built, EachBuilt, JavaBuild, JavaBuildService, LaunchOutputs, SourceSet, Target, java_sources,
+};
 use ide_core::error::ErrorKind;
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath, RequestId};
 use ide_lsp::jdtls::{JavaBuildStatus, JavaLaunchInfo};
 use ide_run::BuildPolicy;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Converts a WHATWG encoding label to the Java charset name `javac -encoding` expects.
@@ -496,6 +499,18 @@ impl ServiceBuild<'_> {
             }
         }
     }
+
+    /// Builds the builds `keys` one by one, see [`JavaBuild::build_each`].
+    pub fn build_each(
+        &self,
+        keys: HashSet<String>,
+        kind: compile::BuildKind,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+    ) -> IdeResult<EachBuilt> {
+        self.with(self.root, |build| build.build_each(keys.clone(), kind, cancel, on_event))
+            .unwrap_or_else(|| Ok(EachBuilt { left: keys, ..Default::default() }))
+    }
 }
 
 /// `gradle`: without the Maven projects, which a folder with both builds belongs to.
@@ -611,6 +626,15 @@ pub(crate) fn project_served_by_service(model: &BuildModel, settings: &Settings)
     match (maven, gradle) {
         (None, None) => false,
         (maven, gradle) => maven.unwrap_or(true) && gradle.unwrap_or(true),
+    }
+}
+
+/// Whether the IDE's Java build takes the place of `step` when it doesn't build the whole project.
+pub(crate) fn step_served_by_service(step: &compile::BuildStep, settings: &Settings) -> bool {
+    match step.java_build() {
+        Some((compile::BuildSystem::Maven, _)) => !settings.languages.java.maven.delegate_build,
+        Some((compile::BuildSystem::Gradle, _)) => gradle_served(settings),
+        _ => false,
     }
 }
 

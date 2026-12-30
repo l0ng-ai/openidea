@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { AgentEntry, AgentTask } from "../src/bindings";
-import { expect, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
+import { expect, finger, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -680,3 +680,68 @@ for (const theme of ["light", "dark"] as const) {
     expect(await ipcCalls(page, "agent_prompt")).toEqual([]);
   });
 }
+
+test("phone conversation keeps native text selection, quotes just the selection and exposes code copy", async ({
+  page,
+  browserName,
+}) => {
+  await openAgents(page);
+  const code = "const amount = calculateTotalBeforeStoreCredit(cart, currency);";
+  await page.evaluate((code) => {
+    window.__ipc.handlers.agent_entries = () => [
+      { type: "user", text: "Check the cart.", attachments: [] },
+      {
+        type: "agent",
+        text: "The cart rounds each item.\n\n[Details](https://example.com)\n\n```js\n" + code + "\n```",
+      },
+    ];
+    window.__ipc.handlers.clipboard_write_text = () => null;
+  }, code);
+  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  const reply = detail.getByText("The cart rounds each item.", { exact: true });
+  const copy = detail.getByRole("button", { name: "Copy Code", exact: true });
+  await expect(copy).toHaveCSS("opacity", "1");
+  expect((await copy.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  await copy.tap();
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toEqual([{ text: code }]);
+
+  if (browserName === "chromium") {
+    const touch = await finger(page);
+    const box = (await reply.boundingBox())!;
+    await touch.down(box.x + 35, box.y + 10);
+    await page.waitForTimeout(700);
+    await touch.up();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    const link = (await detail.getByRole("link", { name: "Details" }).boundingBox())!;
+    await touch.down(link.x + 10, link.y + 8);
+    await expect(page.getByRole("menuitem", { name: "Copy Link Address" })).toBeVisible();
+    await touch.up();
+    await page.keyboard.press("Escape");
+  }
+
+  // Touch emulation doesn't provide the OS selection handles.
+  await reply.evaluate((el) => window.getSelection()!.setBaseAndExtent(el.firstChild!, 4, el.firstChild!, 15));
+  await detail.getByRole("button", { name: "Quote", exact: true }).tap();
+  const composer = detail.locator("[data-agent-composer] .cm-content");
+  await expect(composer).toContainText("cart rounds");
+  await expect(composer).not.toContainText("each item");
+  await expect(composer).toBeFocused();
+});
+
+test("find in conversation from the phone task menu searches the displayed session", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await openAgents(page, "dark");
+  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
+  await page.getByRole("button", { name: "Task Actions" }).tap();
+  await page.getByRole("menuitem", { name: "Find in Conversation" }).tap();
+  const bar = page.locator("[data-phone-detail]").getByRole("search");
+  const field = bar.getByLabel("Find in Conversation");
+  await expect(field).toBeFocused();
+  await field.fill("rounds");
+  await expect(bar).toContainText("1/2");
+  await bar.getByRole("button", { name: "Next Occurrence" }).tap();
+  await expect(bar).toContainText("2/2");
+  await bar.getByRole("button", { name: "Close", exact: true }).tap();
+  await expect(bar).toBeHidden();
+});

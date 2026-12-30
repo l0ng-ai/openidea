@@ -76,15 +76,17 @@ test("opening a Java class holds its Code Vision rows: the code stays put when t
       start: { line, col },
       end: { line, col: col + length },
     });
-    const item = (name: string, kind: string, line: number, col: number) => ({
+    const item = (name: string, kind: string, line: number, col: number, children: unknown[] = []) => ({
       name,
       kind,
       detail: null,
       range: at(line, col, name.length),
       selection_range: at(line, col, name.length),
-      children: [],
+      children,
     });
-    window.__ipc.handlers.doc_outline = () => [item("InvoiceService", "class", 2, 13), item("issue", "method", 5, 15)];
+    window.__ipc.handlers.doc_outline = () => [
+      item("InvoiceService", "class", 2, 13, [item("issued", "field", 3, 16), item("issue", "method", 5, 15)]),
+    ];
     // The counts wait until the test lets them through.
     const released = new Promise<void>((resolve) => ((window as unknown as { release: () => void }).release = resolve));
     window.__ipc.handlers.lsp_references = async () => {
@@ -106,11 +108,11 @@ test("opening a Java class holds its Code Vision rows: the code stays put when t
   const editor = page.locator('.cm-editor[data-language="Java"]');
   const method = editor.locator(".cm-line", { hasText: "public int issue()" });
   await expect(method).toBeVisible();
-  await expect(editor.locator(".cm-openidea-lensPlaceholder")).toHaveCount(2);
+  await expect(editor.locator(".cm-openidea-lensPlaceholder")).toHaveCount(3);
   const before = (await method.boundingBox())!.y;
 
   await page.evaluate(() => (window as unknown as { release: () => void }).release());
-  await expect(editor.locator(".cm-openidea-lens", { hasText: "1 usage" })).toHaveCount(2);
+  await expect(editor.locator(".cm-openidea-lens", { hasText: "1 usage" })).toHaveCount(3);
   await expect(editor.locator(".cm-openidea-lensPlaceholder")).toHaveCount(0);
   expect((await method.boundingBox())!.y).toBe(before);
 });

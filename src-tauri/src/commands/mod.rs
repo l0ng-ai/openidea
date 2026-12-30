@@ -25,6 +25,7 @@ pub mod perf;
 pub mod plugin;
 pub mod profiler;
 pub mod ssh;
+pub mod tool_window;
 pub mod vcs;
 pub mod web;
 pub mod window;
@@ -223,6 +224,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop vcs;
         desktop web;
         desktop window;
+        desktop tool_window;
         desktop window_drag;
         desktop window_group;
         desktop wsl;

@@ -5934,8 +5934,22 @@ impl HostApi for PluginApi {
         Ok(loaded.text)
     }
 
-    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+    fn check_file_write(&self, real: &Path) -> Result<bool, HostError> {
         check_unsaved(self.shared.workspace(), real)?;
+        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
+        check_write_path(real)?;
+        Ok(private)
+    }
+
+    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+        let private = self.check_file_write(real)?;
         // Write back in the file's own encoding, so a GBK properties file stays
         // one; a file that is not there yet becomes UTF-8.
         let (encoding, has_bom) = match ide_vfs::load_text(real) {
@@ -5946,15 +5960,6 @@ impl HostApi for PluginApi {
             Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => ("utf-8".to_string(), false),
             Err(e) => return Err(not_writable(real, e)),
         };
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
         if private {
             let bytes = ide_vfs::encode(text, &encoding, has_bom).map_err(|e| not_writable(real, e))?;
             ide_vfs::write_atomic_private(real, &bytes).map(drop).map_err(|e| not_writable(real, e))
@@ -5964,16 +5969,7 @@ impl HostApi for PluginApi {
     }
 
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError> {
-        check_unsaved(self.shared.workspace(), real)?;
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
+        let private = self.check_file_write(real)?;
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
