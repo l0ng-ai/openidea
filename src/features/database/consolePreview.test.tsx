@@ -119,6 +119,24 @@ function makeView(doc: string, anchor: number, head = anchor) {
   return view;
 }
 
+it.each([
+  ["\t--  ", "a\n  b\n\nc", "\t--  a\n\t--    b\n\t--  \n\t--  c"],
+  ["--", "a\nb", "--a\n--b"],
+  ["  SELECT 1; -- note ", "a\nb", "  SELECT 1; -- note a\n  -- b"],
+  ["SELECT '-- ", "a\nb", "SELECT '-- a\nb"],
+  ["/* -- ", "a\nb", "/* -- a\nb"],
+  ["SELECT ", "a\nb", "SELECT a\nb"],
+])("continues only actual SQL line comments after %j", (before, text, expected) => {
+  const view = makeView(before, before.length);
+  try {
+    view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input.paste" });
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.state.selection.main.head).toBe(expected.length);
+  } finally {
+    view.destroy();
+  }
+});
+
 it("shows SQL suggestions before the next character at a 60 ms typing interval", async () => {
   vi.useFakeTimers();
   const view = makeView("", 0);
