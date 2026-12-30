@@ -22,6 +22,16 @@ export const queuePath = (path: string) => realPaths.get(path) ?? path;
 /** The queue's entry for the file an editor shows. */
 export const queuedFile = (path: string, files = useReview.getState().files) => files.get(queuePath(path));
 
+/** The files of the queue that have something to show, in the order they are walked. */
+export const queueFiles = (files = useReview.getState().files) =>
+  [...files.values()]
+    .filter((f) => f.hunks > 0)
+    .map((f) => f.path)
+    .sort();
+
+/** Whether a file other than the one an editor shows has something to show. */
+export const queuedElsewhere = (path: string) => queueFiles().some((f) => f !== queuePath(path));
+
 let generation = 0;
 /** Counts the projects: an answer about an earlier one is not for this queue. */
 let project = 0;
