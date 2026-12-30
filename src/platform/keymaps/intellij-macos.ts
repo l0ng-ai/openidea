@@ -122,6 +122,8 @@ export const intellijMacos: Record<string, string[]> = {
   "code.cutLineEnd": ["Ctrl+K"],
   "code.killToWordStart": [],
   "code.killToWordEnd": [],
+  "code.killSelectedRegion": [],
+  "code.saveToKillRing": [],
   "code.hungryBackspace": [],
   "editor.swapSelectionBoundaries": [],
   "editor.toggleStickySelection": [],

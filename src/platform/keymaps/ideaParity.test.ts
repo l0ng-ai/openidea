@@ -113,9 +113,11 @@ describe("IDEA keymap parity", () => {
     ["code.deleteToLineStart", [], []],
     ["code.deleteToLineEnd", [], []],
     ["code.hungryBackspace", [], []],
-    // EditorKillToWordStart / End: only the Emacs keymap binds them.
+    // EditorKillToWordStart / End, EditorKillRegion, EditorKillRingSave: only the Emacs keymap binds them.
     ["code.killToWordStart", [], []],
     ["code.killToWordEnd", [], []],
+    ["code.killSelectedRegion", [], []],
+    ["code.saveToKillRing", [], []],
     // EditorTranspose has no shortcut.
     ["code.transpose", [], []],
     // EditorSwapSelectionBoundaries has no shortcut.

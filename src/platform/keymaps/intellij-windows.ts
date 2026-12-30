@@ -123,6 +123,8 @@ export const intellijWindows: Record<string, string[]> = {
   "code.cutLineEnd": [],
   "code.killToWordStart": [],
   "code.killToWordEnd": [],
+  "code.killSelectedRegion": [],
+  "code.saveToKillRing": [],
   "code.hungryBackspace": [],
   "editor.swapSelectionBoundaries": [],
   "editor.toggleStickySelection": [],
