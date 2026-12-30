@@ -171,6 +171,7 @@ import {
   rerunConfig,
   rerunSession,
   resetRuns,
+  ownsRunTab,
   runningSessions,
   saveUserConfigs,
   dropStaleContextConfigs,
@@ -1600,14 +1601,44 @@ export function activate(): () => void {
           const config = configFromArg(arg);
           if (!config) return;
           // `{ config, onExit }`: told when the process exits, or right away when it didn't start.
-          const onExit = (arg as { onExit?: (code: number | null, stopped: boolean) => void } | null)?.onExit;
+          // With it, `show: false` leaves the Run window closed, aborting `signal` stops the process, and
+          // runs with the same `launch` keep each other's tabs.
+          const { onExit, show, signal, launch } = (typeof arg === "object" && arg !== null ? arg : {}) as {
+            onExit?: (code: number | null, stopped: boolean) => void;
+            show?: boolean;
+            signal?: AbortSignal;
+            launch?: string;
+          };
           if (typeof onExit !== "function") {
             await startRun(config);
             return;
           }
-          const session = await startRun(config, undefined, undefined, { onExit });
-          if (!session || session.status === "failed") onExit(null, false);
-          else if (session.runId === null && session.status === "finished") onExit(session.exitCode, !!session.stopped);
+          let ended = false;
+          const end = (code: number | null, stopped: boolean) => {
+            if (ended) return;
+            ended = true;
+            onExit(code, stopped);
+          };
+          const session = await startRun(config, undefined, undefined, {
+            onExit: end,
+            show,
+            chain: launch ? [launch] : undefined,
+          });
+          if (!session || session.status === "failed") return end(null, false);
+          if (session.runId === null && session.status === "finished") return end(session.exitCode, !!session.stopped);
+          const { id } = session;
+          // A tab closed or rerun meanwhile takes its exit listener with it.
+          const watch = () => {
+            if (!ended && !ownsRunTab(id, end)) end(null, true);
+            if (ended) unsubscribe();
+          };
+          const unsubscribe = useRun.subscribe(watch);
+          watch();
+          const stop = () => {
+            if (!ended && ownsRunTab(id, end)) void stopSession(id);
+          };
+          if (signal?.aborted) stop();
+          else signal?.addEventListener("abort", stop, { once: true });
         },
       },
       {

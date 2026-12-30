@@ -17115,5 +17115,16 @@
   "roles": "角色",
   "server roles": "服务器角色",
   "tablespaces": "表空间",
-  "users": "用户"
+  "users": "用户",
+  "Execute Before Build": "构建前执行",
+  "Execute After Build": "构建后执行",
+  "Execute Before Rebuild": "重新构建前执行",
+  "Execute After Rebuild": "重新构建后执行",
+  "Before Build": "构建前",
+  "After Build": "构建后",
+  "Before Rebuild": "重新构建前",
+  "After Rebuild": "重新构建后",
+  "Running '{name}'…": "正在运行“{name}”…",
+  "Maven goal '{name}' did not start": "Maven 目标“{name}”未能启动",
+  "Maven goal '{name}' failed with exit code {code}. See its output in the Run window.": "Maven 目标“{name}”失败，退出代码为 {code}。请在“运行”窗口中查看输出。"
 }
