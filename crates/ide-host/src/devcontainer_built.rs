@@ -288,7 +288,7 @@ pub fn remove_container(
     config: &str,
     container: &str,
 ) -> IdeResult<()> {
-    crate::devcontainer::cli(data_dir)?;
+    crate::devcontainer::cli(data_dir, Default::default())?;
     if !containers(ep, folder, config)?.iter().any(|id| id == container) {
         return Err(IdeError::unavailable("The dev container changed in the meantime. Open the project again."));
     }
