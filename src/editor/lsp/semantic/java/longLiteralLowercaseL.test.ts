@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { Diagnostic, Settings } from "@/bindings";
 import { javaWithInjections } from "@/editor/core/cm/javaInjections";
@@ -177,6 +177,25 @@ describe("the problems", () => {
     void javaLongLiteralLowercaseLFixes(view, at, at + 4)[0]!.run();
     await settle();
     expect(diagnosticsFor(PATH)).toEqual([]);
+  });
+
+  it("appear when the grammar loads after the file is opened", async () => {
+    vi.useFakeTimers();
+    const grammar = new Compartment();
+    const view = new EditorView({
+      doc: inMethod("long a = 1l;"),
+      extensions: [
+        lspDoc.of({ doc: 3, path: PATH, language: "java", uiMode: "java", readOnly: false }),
+        grammar.of([]),
+        longLiteralLowercaseLExtension(),
+      ],
+    });
+    views.push(view);
+    await settle();
+    expect(diagnosticsFor(PATH)).toEqual([]);
+    view.dispatch({ effects: grammar.reconfigure(javaWithInjections()) });
+    await settle();
+    expect(diagnosticsFor(PATH)).toHaveLength(1);
   });
 
   it("follow the profile", async () => {

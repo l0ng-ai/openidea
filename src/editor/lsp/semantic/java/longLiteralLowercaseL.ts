@@ -105,7 +105,8 @@ class LongLiteralLowercaseLPlugin {
   }
 
   update(u: ViewUpdate) {
-    if (u.docChanged) this.schedule();
+    // The grammar can load, or finish a long file, after the file is opened.
+    if (u.docChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) this.schedule();
   }
 
   destroy() {
