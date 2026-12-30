@@ -338,6 +338,155 @@ def definition_edit(d, rows):
     return start, end, join_items(d.src, start, end, items)
 
 
+# ---------------------------------------------------------------- docstrings
+
+
+DOC_NAME = r"(?:\\{0,2}\*){0,2}\w+"
+DOC_NAMES = rf"{DOC_NAME}(?:\s*,\s*{DOC_NAME})*"
+# `:param int x: …`, `:type x: …` and the same with `@`
+DOC_FIELD = re.compile(
+    rf"\s*[:@](?:param|parameter|arg|argument|key|keyword|kwarg|type|paramtype|kwtype)\s+(?:[^:]*?\s)??({DOC_NAMES})\s*:(?!`)"
+)
+DOC_ANY_FIELD = re.compile(r"\s*[:@]\w[^:`]*:(?!`)")  # not a role: ":class:`Foo`"
+DOC_SECTION = re.compile(
+    r"\s*(?:args|arguments|params|parameters|other parameters|keyword args|keyword arguments)\s*(:?)\s*", re.I
+)
+DOC_UNDERLINE = re.compile(r"\s*-{3,}\s*")
+GOOGLE_ENTRY = re.compile(rf"\s*({DOC_NAMES})\s*(?:\(.*?\)\s*)?:(?!:)")
+NUMPY_ENTRY = re.compile(rf"\s*({DOC_NAMES})\s*(?::.*)?")
+
+
+class Docstring:
+    """The lines between the quotes of a docstring and the parameters they describe."""
+
+    def __init__(self, src, node):
+        self.lines = []  # (offset, text without the line end)
+        first = node.body[0]
+        if not (isinstance(first, ast.Expr) and isinstance(getattr(first.value, "value", None), str)):
+            return
+        start, end = src.span(first.value)
+        # one literal, not several next to each other, and not all its lines in one of the source
+        m = re.fullmatch(r"""\w{0,2}(\"{3}|'{3}|"|')((?:\\.|(?!\1).)*)\1""", src.text[start:end], re.S)
+        if not m or ("\\n" in m[2] and "\n" not in m[2]):
+            return
+        self.quote = m[1]
+        self.start, self.end = start + m.start(2), start + m.end(2)
+        self.margin = src.indent_at(start)
+        offset = self.start
+        for line in m[2].split("\n"):
+            self.lines.append((offset, line.rstrip("\r")))
+            offset += len(line) + 1
+
+    def blank(self, i):
+        return not self.lines[i][1].strip()
+
+    def indent(self, i):
+        line = self.lines[i][1]
+        lead = line[: len(line) - len(line.lstrip())]
+        return len((lead if i else self.margin + lead).expandtabs())
+
+    def body_end(self, i):
+        """The line after the entry that starts at `i`: what is indented deeper belongs to it."""
+        end = i + 1
+        for j in range(i + 1, len(self.lines)):
+            if self.blank(j):
+                continue
+            if self.indent(j) <= self.indent(i):
+                break
+            end = j + 1
+        return end
+
+    def entries(self):
+        """(line, match, section) of every entry; `section` is (heading, first line, end line)."""
+        count = len(self.lines)
+        out, i = [], 0
+        while i < count:
+            text = self.lines[i][1]
+            header = DOC_SECTION.fullmatch(text)
+            numpy = header and not header[1] and i + 1 < count and DOC_UNDERLINE.fullmatch(self.lines[i + 1][1])
+            field = DOC_FIELD.match(text)
+            if field:
+                out.append((i, field, None))
+            if not numpy and not (header and header[1]):
+                i += 1
+                continue
+            first = next((j for j in range(i + (2 if numpy else 1), count) if not self.blank(j)), count)
+            if first == count or (self.indent(first) < self.indent(i) if numpy else self.indent(first) <= self.indent(i)):
+                i += 1
+                continue
+            found, end = [], first
+            for j in range(first, count):
+                if self.blank(j):
+                    continue
+                if self.indent(j) < self.indent(first):
+                    break
+                if numpy and j + 1 < count and DOC_UNDERLINE.fullmatch(self.lines[j + 1][1]):
+                    break
+                end = j + 1
+                if self.indent(j) == self.indent(first):
+                    line = self.lines[j][1]
+                    m = NUMPY_ENTRY.fullmatch(line) if numpy else GOOGLE_ENTRY.match(line) or DOC_FIELD.match(line)
+                    if m:
+                        found.append((j, m))
+            out += [(j, m, (i, first, end)) for j, m in found]
+            i = end
+        return out
+
+    def removal(self, first, end):
+        """The edit that deletes the lines from `first` up to `end` and the blank ones they leave."""
+        count = len(self.lines)
+        after = end
+        while after < count and self.blank(after):
+            after += 1
+        if after < count:
+            if first == 0:
+                line = self.lines[after][1]
+                return self.start, self.lines[after][0] + len(line) - len(line.lstrip()), ""
+            return self.lines[first][0], self.lines[after if self.blank(first - 1) else end][0], ""
+        while first > 0 and self.blank(first - 1):
+            first -= 1
+        if first == 0:
+            return self.start, self.end, ""
+        offset, text = self.lines[first - 1]
+        if end < count:  # the closing quotes stay on their own line
+            return offset + len(text), self.lines[-1][0] - 1, ""
+        # a quote or a backslash would join the closing quotes
+        return offset + len(text), self.end, " " if text.endswith((self.quote[0], "\\")) else ""
+
+    def edits(self, names, params):
+        """The edits that carry out `names`: {old name: new name, or None for a removed parameter}.
+        `params` are the parameters before the change, None if `**kwargs` allows any name."""
+        out, gone = [], set()
+        entries = self.entries()
+        bases_of = {i: [n.lstrip("\\*") for n in re.findall(DOC_NAME, m[1])] for i, m, _ in entries}
+        starts = {i for i, bases in bases_of.items() if params is None or params.issuperset(bases)}
+        for i, m, section in entries:
+            words, bases = re.findall(DOC_NAME, m[1]), bases_of[i]
+            kept = [w[: len(w) - len(b)] + names.get(b, b) for w, b in zip(words, bases) if names.get(b, b)]
+            offset = self.lines[i][0] + m.start(1)
+            if kept:
+                if any(b in names for b in bases):
+                    out.append((offset, offset + len(m[1]), ", ".join(kept)))
+                continue
+            end = self.body_end(i)
+            wrapped = end < len(self.lines) and not self.blank(end) and end not in starts
+            if wrapped and (section is None or end < section[2]) and not DOC_ANY_FIELD.match(self.lines[end][1]):
+                continue  # text that isn't indented under its entry: where it ends is a guess
+            gone.add((i, end, section))
+        for section in {g[2] for g in gone if g[2]}:  # nothing left in it: the heading goes too
+            covered = {j for a, b, own in gone if own == section for j in range(a, b)}
+            if all(self.blank(j) or j in covered for j in range(section[1], section[2])):
+                gone.add((section[0], section[2], section))
+        runs = []  # neighbours go in one edit
+        for a, b, _ in sorted(gone, key=lambda g: g[:2]):
+            if runs and all(self.blank(j) for j in range(runs[-1][1], a)):
+                runs[-1][1] = max(b, runs[-1][1])
+            else:
+                runs.append([a, b])
+        out += [self.removal(a, b) for a, b in runs]
+        return out
+
+
 # ---------------------------------------------------------------- calls
 
 
@@ -1047,6 +1196,10 @@ def change(req):
             def_scopes = Scopes(target_tree)
             implicit_default = 0 if kind in ("function", "static") else 1
             same_shape = shape(target)
+            new_names = {r["name"].lstrip("*") for r in rows}
+            documented = {row.base(): None for row in d.rows if row.kind != "marker" and row.base() not in new_names}
+            described_params = None if any(r.kind == "kwarg" for r in d.rows) else {r.base() for r in d.rows}
+            documented.update((d.rows[i].base(), name) for i, name in renamed)
             # read before the renames: they would touch the names in a default as well
             lost = {r["originalIndex"]: lost_default(r, d.rows) for r in rows if lost_default(r, d.rows)}
             # appending parameters leaves a call through a stored reference valid; anything else may not
@@ -1088,7 +1241,7 @@ def change(req):
                 every = calls_of(tree)
                 calls = {s.span(node.func)[1]: node for node in every}
                 uses = value_uses(s, tree)
-                file_defs, _ = defs_by_name_offset(s)
+                file_defs, defs_tree = defs_by_name_offset(s)
                 found_calls = {}  # end of the callee -> (node, is_ctor, receiver_is_class)
                 definitions = []
 
@@ -1111,6 +1264,12 @@ def change(req):
                             es, ee, et = definition_edit(od, rows if own else override_rows(rows, target, od))
                             if et != s.text[es:ee]:
                                 definitions.append((es, ee, et))
+                            described = [od.node]
+                            if od.node.name == "__init__":  # a class often documents its constructor
+                                described += [c for c in ast.walk(defs_tree) if isinstance(c, ast.ClassDef) and od.node in c.body]
+                            for node in described:
+                                for edit in Docstring(s, node).edits(documented, described_params):
+                                    add(resource.real_path, *edit)
                         elif occ.is_called():
                             node = calls.get(end)
                             if node is None:

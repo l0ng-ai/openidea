@@ -1084,3 +1084,135 @@ fn imports_from_a_file_with_a_syntax_error_do_not_stop_the_change() {
     );
     assert!(warnings.iter().any(|w| w.starts_with("u.py:4:")), "{warnings:?}");
 }
+
+/// Renames `a` to `first` and removes `b` in a function with this docstring; the new docstring.
+#[track_caller]
+fn documented(doc: &str) -> String {
+    let source = |head: &str, doc: &str| format!("def f({head}):\n    {doc}\n    return 1\n");
+    let project = Project::new(&[("m.py", &source("a, b, c=3, *args", doc))]);
+    let rows = vec![("first", "", 0), ("c", "3", 2), ("*args", "", 3)];
+    let (files, warnings) = project.change(&change("m.py", "def f(", "f(", "f", rows)).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (head, tail) = ("def f(first, c=3, *args):\n    ", "\n    return 1\n");
+    files["m.py"].strip_prefix(head).and_then(|t| t.strip_suffix(tail)).expect(&files["m.py"]).to_owned()
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn follows_the_parameters_in_a_sphinx_or_epytext_docstring() {
+    assert_eq!(
+        documented(
+            "\"\"\"Adds a and b.\n\n    :param int a: the a value,\n        on two lines\n    :type a: int\n    :param b: gone\n\n        with a paragraph\n    :type b: str\n    :param c: kept, see :param b:\n    :returns: a\n    \"\"\""
+        ),
+        "\"\"\"Adds a and b.\n\n    :param int first: the a value,\n        on two lines\n    :type first: int\n    :param c: kept, see :param b:\n    :returns: a\n    \"\"\""
+    );
+    assert_eq!(documented("'''\n    @param a: x\n    @type b: int\n    '''"), "'''\n    @param first: x\n    '''");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn follows_the_parameters_in_a_google_docstring() {
+    assert_eq!(
+        documented(
+            "\"\"\"Do.\n\n    Args:\n        a (dict[str, int], optional): the a value\n            b: not an entry\n        b: gone\n            too\n        *args: rest\n\n    Returns:\n        a: not a parameter\n    \"\"\""
+        ),
+        "\"\"\"Do.\n\n    Args:\n        first (dict[str, int], optional): the a value\n            b: not an entry\n        *args: rest\n\n    Returns:\n        a: not a parameter\n    \"\"\""
+    );
+    assert_eq!(
+        documented("\"\"\"Do.\n\n    Args:\n        b: gone\n\n    Returns:\n        One.\n    \"\"\""),
+        "\"\"\"Do.\n\n    Returns:\n        One.\n    \"\"\"",
+        "an empty section goes too"
+    );
+    assert_eq!(documented("\"\"\"Do.\n\n    Args:\n        b: gone\n    \"\"\""), "\"\"\"Do.\n    \"\"\"");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn follows_the_parameters_in_a_numpy_docstring() {
+    assert_eq!(
+        documented(
+            "\"\"\"Do.\n\n    Parameters\n    ----------\n    a, b : int\n        Both.\n    b\n        Gone.\n    c : {1, 2}\n        Kept.\n\n    Returns\n    -------\n    a : int\n    \"\"\""
+        ),
+        "\"\"\"Do.\n\n    Parameters\n    ----------\n    first : int\n        Both.\n    c : {1, 2}\n        Kept.\n\n    Returns\n    -------\n    a : int\n    \"\"\""
+    );
+    assert_eq!(
+        documented(
+            "\"\"\"Do.\n\n    Parameters\n    ----------\n    b : int\n        Gone.\n\n    Returns\n    -------\n    int\n    \"\"\""
+        ),
+        "\"\"\"Do.\n\n    Returns\n    -------\n    int\n    \"\"\""
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn leaves_the_rest_of_a_docstring_alone() {
+    // prose, several literals in a row, and a description that isn't indented under its entry
+    for doc in [
+        "\"\"\"Adds a to b, see `a`: a or b.\"\"\"",
+        "\"Do.\" \":param b: x\"",
+        "\"\"\"Do.\n\n    :param b: a long\n    description\n    \"\"\"",
+        "\"\"\"Do.\n\n    Args:\n        b: a long\n        description\n        c: x\n    \"\"\"",
+        "\"\"\"Do.\n\n    Args:\n        b: a long\n        default: 3\n    \"\"\"",
+        "\"\"\"Do.\n\n    :param b: uses\n    :class:`Foo` to work\n    \"\"\"",
+        "\":param b: x\\n:param c: y\"",
+    ] {
+        assert_eq!(documented(doc), doc);
+    }
+    // what else a section or a field describes stays
+    assert_eq!(
+        documented("\"\"\"Do.\n\n    Args:\n        In metres.\n        `c`: kept\n        b: gone\n    \"\"\""),
+        "\"\"\"Do.\n\n    Args:\n        In metres.\n        `c`: kept\n    \"\"\""
+    );
+    assert_eq!(
+        documented("\"\"\":param b, a: x\n    :param dict[str, int] a: y\n    \"\"\""),
+        "\"\"\":param first: x\n    :param dict[str, int] first: y\n    \"\"\""
+    );
+    // the closing quotes on the last line
+    assert_eq!(documented("\"\"\"Do.\n\n    :param b: x\"\"\""), "\"\"\"Do.\"\"\"");
+    assert_eq!(documented("\"\"\"Say \"x\"\n\n    :param b: x\"\"\""), "\"\"\"Say \"x\" \"\"\"");
+    assert_eq!(documented("\"\"\":param b: x\n    :param c: y\"\"\""), "\"\"\":param c: y\"\"\"");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn follows_the_parameters_in_the_docstrings_of_overrides_and_of_the_class() {
+    check(
+        &[
+            ("m.py", "class A:\n    def m(self, a):\n        \"\"\":param a: base\"\"\"\n"),
+            (
+                "n.py",
+                "from m import A\n\n\nclass B(A):\n    def m(self, a):\n        \"\"\":param a: own\"\"\"\n\n    def other(self, a):\n        \"\"\":param a: other\"\"\"\n",
+            ),
+        ],
+        change("m.py", "def m(", "m(", "m", vec![("self", "", 0), ("x", "", 1)]),
+        &[
+            ("m.py", "class A:\n    def m(self, x):\n        \"\"\":param x: base\"\"\"\n"),
+            (
+                "n.py",
+                "from m import A\n\n\nclass B(A):\n    def m(self, x):\n        \"\"\":param x: own\"\"\"\n\n    def other(self, a):\n        \"\"\":param a: other\"\"\"\n",
+            ),
+        ],
+    );
+    check(
+        &[(
+            "m.py",
+            "class C:\n    \"\"\"One.\n\n    Args:\n        a: value\n    \"\"\"\n\n    def __init__(self, a):\n        self.a = a\n\n\nC(a=1)\n",
+        )],
+        change("m.py", "def __init__(", "__init__(", "__init__", vec![("self", "", 0), ("x", "", 1)]),
+        &[(
+            "m.py",
+            "class C:\n    \"\"\"One.\n\n    Args:\n        x: value\n    \"\"\"\n\n    def __init__(self, x):\n        self.a = x\n\n\nC(x=1)\n",
+        )],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn keeps_the_entry_when_a_new_parameter_takes_the_removed_name() {
+    let source = |head: &str| format!("def f({head}):\n    \"\"\":param b: x\"\"\"\n");
+    check(
+        &[("m.py", &source("a, b"))],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "2", -1)]),
+        &[("m.py", &source("a, b=2"))],
+    );
+}
