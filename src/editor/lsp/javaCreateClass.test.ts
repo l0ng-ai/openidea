@@ -107,6 +107,38 @@ describe("Java create type quick fix helpers", () => {
       kind: "interface",
     });
     expect(createTypeInfo(action({ title: "Extract method", data: null }))).toBeNull();
+    expect(createTypeInfo(action({ title: "Create class 'Order' in package 'com.acme.shop'", data: null }))).toEqual({
+      id: "create_class",
+      name: "Order",
+      kind: "class",
+      packageName: "com.acme.shop",
+    });
+  });
+
+  it.each([
+    "Create class 'Part' in type 'Order'",
+    "Create member class 'Part'",
+    "Create enum constant 'RED' in 'Color'",
+    "Create record 'Part' in type 'Order'",
+    "Create new class in package 'com.acme'",
+  ])("leaves %s to the server", (title) => {
+    expect(createTypeInfo(action({ title, data: null }))).toBeNull();
+  });
+
+  it("adds no import for a reference that names the package", () => {
+    const target = {
+      name: "Widget",
+      kind: "class" as const,
+      root: "/p/src/main/java",
+      currentPath: "/p/src/main/java/com/acme/app/Main.java",
+      currentText: "package com.acme.app;\n",
+      currentPackage: "com.acme.app",
+      qualifier: "com.acme.shop",
+    };
+    const edited = (packageName: string) =>
+      adaptCreateTypeEdit(baseEdit, { ...target, packageName }).files.map((file) => ("path" in file ? file.path : ""));
+    expect(edited("com.acme.shop")).not.toContain(target.currentPath);
+    expect(edited("com.acme.util")).toContain(target.currentPath);
   });
 
   it("reads and validates packages and rewrites the package line", () => {

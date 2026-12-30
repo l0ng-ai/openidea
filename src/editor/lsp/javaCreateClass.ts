@@ -52,6 +52,8 @@ export interface CreateTypeInfo {
   id: string;
   name: string;
   kind: CreateTypeKind;
+  /** The package the reference names, as in `com.acme.Widget`; it needs no import. */
+  packageName?: string;
 }
 
 export interface CreateTypeTarget extends JavaCreateClassResult {
@@ -60,6 +62,8 @@ export interface CreateTypeTarget extends JavaCreateClassResult {
   currentPath: string;
   currentText: string;
   currentPackage: string;
+  /** The package the reference names itself. */
+  qualifier?: string;
 }
 
 function nameFromTitle(title: string): string | null {
@@ -87,14 +91,14 @@ export function createTypeInfo(action: CodeAction): CreateTypeInfo | null {
     const name = nameFromTitle(action.title);
     if (kind && name) return { id, name, kind };
   }
+  // Not `Create class 'A' in type 'B'`, `Create member class 'A'` or `Create enum constant 'A' in 'B'`.
   const match =
-    /^Create\s+(class|interface|enum|record|annotation)\b/i.exec(action.title) ??
-    /^新建\s*(类|接口|枚举|记录|注解)/.exec(action.title);
+    /^Create\s+(class|interface|enum|record|annotation)\s+[`'"]([\w$]+)[`'"](?:\s+in package\s+[`'"]([\w.$]+)[`'"])?$/i.exec(
+      action.title,
+    ) ?? /^新建\s*(类|接口|枚举|记录|注解)\s*[`'"]([\w$]+)[`'"]$/.exec(action.title);
   if (!match) return null;
-  const kind = TITLE_KINDS[match[1]!.toLowerCase()] ?? TITLE_KINDS[match[1]!];
-  const name = nameFromTitle(action.title);
-  if (!kind || !name) return null;
-  return { id: `create_${kind}`, name, kind };
+  const kind = TITLE_KINDS[match[1]!.toLowerCase()]!;
+  return { id: `create_${kind}`, name: match[2]!, kind, ...(match[3] ? { packageName: match[3] } : {}) };
 }
 
 /** The Java package declared by a file, or "". */
@@ -240,6 +244,7 @@ export function adaptCreateTypeEdit(edit: WorkspaceEdit, target: CreateTypeTarge
   if (
     packageName &&
     packageName !== target.currentPackage &&
+    packageName !== target.qualifier &&
     target.name &&
     !alreadyImports(target.currentText, packageName, target.name)
   ) {
@@ -321,11 +326,12 @@ export async function applyCreateTypeQuickFix(
   const detected = javaSourceRoots(base, currentRoots());
   const rootPaths = detected.length ? detected : [dirname(doc.path)];
   const defaultRoot = defaultSourceRoot(doc.path, text, rootPaths);
+  if (!rootPaths.includes(defaultRoot)) rootPaths.unshift(defaultRoot);
   const roots: JavaCreateClassRoot[] = rootPaths.map((path) => ({ path, label: rootLabel(base, path) }));
   const chosen = await chooseJavaCreateClass(view, {
     name: info.name,
     kind: info.kind,
-    currentPackage,
+    currentPackage: info.packageName ?? currentPackage,
     roots,
     defaultRoot,
     loadPackages: () => collectJavaPackages(rootPaths),
@@ -333,8 +339,9 @@ export async function applyCreateTypeQuickFix(
   // Cancel: create nothing.
   if (!chosen) return true;
   const target: CreateTypeTarget = {
-    ...chosen,
     ...info,
+    ...chosen,
+    qualifier: info.packageName,
     currentPath: doc.path,
     currentText: text,
     currentPackage,
