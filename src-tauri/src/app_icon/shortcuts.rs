@@ -71,7 +71,7 @@ mod native {
     use std::path::{Path, PathBuf};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize, IPersistFile, STGM_READWRITE,
+        CoUninitialize, IPersistFile, STGM_READ,
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
@@ -210,7 +210,8 @@ mod native {
             let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = shell_link.cast()?;
             let path = HSTRING::from(link);
-            file.Load(&path, STGM_READWRITE)?;
+            // Read-only: other programs' all-users shortcuts can't be opened for writing.
+            file.Load(&path, STGM_READ)?;
             let mut target = [0u16; 1024];
             shell_link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
             if !is_exe(&wide(&target), exe) {
