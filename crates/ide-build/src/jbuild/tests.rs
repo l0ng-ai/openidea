@@ -3227,6 +3227,35 @@ fn the_servers_class_path_listing_keeps_the_order_of_the_entries() {
     assert!(f.out("t.app/test-classes/r/LaterTest.class").is_file(), "{}", f.build_states());
 }
 
+/// The server's own listing with what goes beyond plain classes: sources a processor generates into
+/// a package it also reads, a class that is gone, and an incremental build that has the module's own
+/// classes on the class path while it writes them.
+#[test]
+fn the_servers_class_path_listing_sees_what_the_compilation_writes() {
+    generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n")]);
+
+    let Some(f) = Fixture::new(&[
+        (".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n"),
+        ("lib/src/main/java/p/Used.java", "package p;\npublic class Used { public static int v() { return 1; } }\n"),
+        ("app/src/main/java/r/One.java", "package r;\npublic class One { int v = p.Used.v(); Two two; }\n"),
+        ("app/src/main/java/r/Two.java", "package r;\npublic class Two {}\n"),
+    ]) else {
+        return;
+    };
+    f.launch(true);
+    f.write(
+        "app/src/main/java/r/One.java",
+        "package r;\npublic class One { int v = p.Used.v(); Two two; Three three; }\n",
+    );
+    f.write("app/src/main/java/r/Three.java", "package r;\npublic class Three { Two two; }\n");
+    f.launch(true);
+    assert!(f.out("t.app/classes/r/Three.class").is_file(), "{}", f.build_states());
+
+    fs::remove_file(f.root.join("lib/src/main/java/p/Used.java")).unwrap();
+    let failed = f.launch(false);
+    assert!(failed.failure.is_some(), "a removed class is not found any more: {:?}", failed.messages);
+}
+
 /// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
 /// so the server's wrapper must leave it alone (#3971).
 #[test]
