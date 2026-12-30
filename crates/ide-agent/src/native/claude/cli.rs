@@ -6,7 +6,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-/// The flags every session runs with: the Agent SDK's, as its process transport passes them.
+/// The flags every session runs with: the Agent SDK's, as its process transport passes them,
+/// minus `--thinking-display`, which stays with Claude Code's own default so the model keeps
+/// its native balance between the thinking and the visible channels (a hardcoded
+/// `summarized` made some models go silent in the text channel while their thinking grew,
+/// #15443).
 pub(super) const BASE_ARGS: &[&str] = &[
     "-p",
     "--input-format",
@@ -17,8 +21,6 @@ pub(super) const BASE_ARGS: &[&str] = &[
     "--permission-prompt-tool",
     "stdio",
     "--include-partial-messages",
-    "--thinking-display",
-    "summarized",
     ALLOW_BYPASS,
 ];
 
@@ -465,6 +467,14 @@ mod tests {
             tail(Start::Fork { from: "a".into(), id: "b".into(), at: None }),
             "--resume a --fork-session --session-id b"
         );
+    }
+
+    #[test]
+    fn the_cli_keeps_its_own_thinking_display() {
+        // A hardcoded `--thinking-display summarized` tipped reasoning models into a silent
+        // mode: the text channel stayed empty while the thinking channel grew (#15443). The
+        // CLI's own default, as when started in a terminal, is what a terminal session gets.
+        assert!(!BASE_ARGS.contains(&"--thinking-display"));
     }
 
     #[test]
