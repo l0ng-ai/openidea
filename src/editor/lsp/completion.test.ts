@@ -2232,6 +2232,10 @@ describe("server-declared completion triggers", () => {
     expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
   });
 
+  it("keeps the usual triggers of a language that has its own", async () => {
+    expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
+  });
+
   it("does not ask the server when it does not declare the character", async () => {
     expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
   });

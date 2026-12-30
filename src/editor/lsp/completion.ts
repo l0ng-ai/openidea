@@ -66,6 +66,7 @@ import {
   completionSymbolKind,
   identifierEnd,
   toCmCompletion,
+  followsServerTriggers,
   triggerCharacter,
   typeColumnText,
   withoutDuplicates,
@@ -1100,7 +1101,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
   let trigger = triggerCharacter(beforeText, doc.language);
-  if (!trigger && !word) trigger = triggerCharacter(beforeText, doc.language, [...(await languageServerTriggers(doc))]);
+  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsServerTriggers(doc.language))
+    trigger = triggerCharacter(beforeText, doc.language, [...(await languageServerTriggers(doc))]);
   const fstringEligible =
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&
