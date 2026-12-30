@@ -1025,7 +1025,7 @@ function DatabaseToolbar() {
       />
       <span className={styles.dbToolbarSep} />
       <IconButton {...button} icon="db-console" action="db.jumpToConsole" disabled={!target || !sql} />
-      <IconButton {...button} icon="db-table" action="db.editData" disabled={!table || !sql} />
+      <IconButton {...button} icon="db-table-outline" action="db.editData" disabled={!table || !sql} />
       {/* IDEA labels this one with text. */}
       <button
         type="button"

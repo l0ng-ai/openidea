@@ -615,7 +615,7 @@ export function registerDatabaseTreeActions(): () => void {
     tree({
       id: "db.editData",
       title: "Edit Data",
-      icon: "db-table",
+      icon: "db-table-outline",
       keywords: ["open table", "table editor"],
       keyWhen: `${DB_VIEW_FOCUS} || editorTextFocus`,
       enabled: ({ ctx, arg }) => {
