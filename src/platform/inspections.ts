@@ -340,6 +340,8 @@ export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-s
 export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
 export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
 export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
+export const EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER = "editorconfig-unnecessary-braces";
+export const EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER = "editorconfig-redundant-alternative";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -1131,6 +1133,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports properties in .editorconfig that repeat the value the same files already have from an earlier section. Alt+Enter removes them.",
     defaultLevel: "weakWarning",
+  },
+  {
+    id: "builtin:editorconfig-unnecessary-braces",
+    producer: EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER,
+    name: "Unnecessary braces",
+    group: "EditorConfig",
+    description:
+      "Reports braces around a single name in a file pattern of .editorconfig: in other tools [*.{js}] can match only files that end with .{js}. Alt+Enter removes the braces.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-alternative",
+    producer: EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER,
+    name: "Duplicate or redundant pattern",
+    group: "EditorConfig",
+    description:
+      "Reports alternatives in a file pattern of .editorconfig that are listed twice, as in [*.{js,ts,js}], or that another one covers, as in [{*.js,*}]. Alt+Enter removes them.",
+    defaultLevel: "warning",
   },
   {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
