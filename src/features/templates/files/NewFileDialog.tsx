@@ -3,8 +3,10 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type Keybo
 import clsx from "clsx";
 import { relativePath, useProject } from "@/platform/project";
 import { isImeKey } from "@/platform/ime";
+import { open as openDialog } from "@/platform/dialog";
+import { ipcPath, isAbsolutePath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { notifications } from "@/workbench/contributions";
-import { Dialog, Icon, Input, List, listNavigate } from "@/ui";
+import { Dialog, Icon, IconButton, Input, List, listNavigate } from "@/ui";
 import { createFromTemplate, packageFor, packageStyleFor } from "./create";
 import { planFile, withKind, type FileTemplate } from "./model";
 import { availableFileTemplates, useFileTemplates } from "./store";
@@ -14,6 +16,18 @@ import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
 import { useNewFile } from "./newFileState";
 
 const close = () => useNewFile.setState({ request: null });
+
+/** Absolute target folder: absolute input as written, relative input under the project root. */
+function resolveDirectory(input: string, root: string): string | null {
+  const value = input.trim();
+  if (!value) return root ? root.replace(/\/+$/, "") || "/" : null;
+  const typed = ipcPath(value);
+  if (isAbsolutePath(typed)) return typed.replace(/\/+$/, "") || "/";
+  if (!root) return null;
+  const relative = value.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const base = root.replace(/\/+$/, "") || "/";
+  return !relative ? base : base === "/" ? `/${relative}` : `${base}/${relative}`;
+}
 
 /** Both layouts use the same module template, including any user edits. */
 function withModuleLayout(template: FileTemplate): FileTemplate {
@@ -138,24 +152,46 @@ function NameStep({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pkg, setPkg] = useState("");
+  const [target, setTarget] = useState(directory);
   const root = useProject((s) => s.project?.root ?? "");
   const effective = withKind(template, template.kinds[kind]);
-  const plan = planFile(effective, directory, name, template.kinds[kind]?.id);
+  const targetDirectory = resolveDirectory(target, root);
+  const directoryValid = !!targetDirectory && !isArchivePath(targetDirectory) && !isArchiveFilePath(targetDirectory);
+  const plan = planFile(effective, targetDirectory ?? "", name, template.kinds[kind]?.id);
   const packageStyle = packageStyleFor(effective);
 
   useEffect(() => {
     if (!packageStyle) return;
     let live = true;
-    void packageFor(withKind(template, template.kinds[kind]), plan?.directory ?? directory).then(
+    void packageFor(withKind(template, template.kinds[kind]), plan?.directory ?? targetDirectory ?? "").then(
       (p) => live && setPkg(p),
     );
     return () => {
       live = false;
     };
-  }, [template, kind, directory, plan?.directory, packageStyle]);
+  }, [template, kind, targetDirectory, plan?.directory, packageStyle]);
+
+  const browseDirectory = async () => {
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        defaultPath: targetDirectory ?? (root || undefined),
+      });
+      if (typeof picked !== "string") return;
+      setTarget(ipcPath(picked));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const submit = async () => {
     if (submitting.current) return;
+    if (!directoryValid) {
+      setError(tx("Invalid directory"));
+      return;
+    }
     if (!plan) {
       setError(tx(name.trim() ? "Invalid name" : "Enter a name"));
       return;
@@ -171,7 +207,7 @@ function NameStep({
       await createFromTemplate(
         template,
         template.kinds[kind] ?? template.kinds[0]!,
-        directory,
+        targetDirectory!,
         name,
         () => {
           created = true;
@@ -223,7 +259,7 @@ function NameStep({
     }
   };
 
-  const where = plan ? relativePath(root, plan.path) : relativePath(root, directory) || "/";
+  const where = plan ? relativePath(root, plan.path) : relativePath(root, targetDirectory ?? target) || "/";
   return (
     <Dialog
       open
@@ -305,6 +341,27 @@ function NameStep({
             />
           </div>
         )}
+        <div className={styles.directoryField}>
+          <Input
+            className={styles.directoryInput}
+            disabled={busy}
+            value={target}
+            invalid={!directoryValid}
+            placeholder={tx("Directory")}
+            aria-label="Directory"
+            onChange={(e) => {
+              setTarget(e.target.value);
+              setError(null);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <IconButton
+            icon="folder-open"
+            title="Browse for target directory"
+            disabled={busy}
+            onClick={() => void browseDirectory()}
+          />
+        </div>
         <div
           id={hintId}
           className={clsx(styles.hint, error && styles.error)}

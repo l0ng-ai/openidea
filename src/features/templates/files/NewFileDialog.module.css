@@ -65,6 +65,19 @@
   border-top: 1px solid var(--border);
   padding-block: var(--space-1);
 }
+.directoryField {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.nameDialog .directoryField {
+  padding: 0 var(--space-2) var(--space-1);
+}
+.directoryInput {
+  flex: 1;
+  min-width: 0;
+}
 .kindList {
   --list-inset: 0px;
   max-height: min(240px, 40vh);
