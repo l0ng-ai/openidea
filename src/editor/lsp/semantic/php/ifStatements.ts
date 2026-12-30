@@ -18,6 +18,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { closedCode, codeEnd, continuesAfterTag, holdsCloseTag, isStatement } from "./closeTag";
+import { elseFollows, endsInOpenIf } from "./danglingElse";
 
 interface Rewrite {
   from: number;
@@ -91,6 +92,8 @@ function mergeElseIf(state: EditorState, pos: number): Rewrite | null {
     if (unsafe(block, state) || isAlternative(statement)) return null;
     // `else { if ($b) x(); ?>…<?php }`: the HTML runs in the `else`, not in the `if`.
     if (holdsCloseTag(inner!)) return null;
+    // `if ($a) if ($b) …; else { if ($c) …; } else …;`: the last `else` would belong to the new `elseif`.
+    if (endsInOpenIf(inner!) && elseFollows(block)) return null;
     const ifKeyword = inner!.firstChild!;
     const text = state.sliceDoc(ifKeyword.to, inner!.to);
     const insert = `elseif${reindent(text, lineIndent(state, inner!.from), lineIndent(state, elseKeyword.from))}`;

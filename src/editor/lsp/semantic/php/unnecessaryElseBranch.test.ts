@@ -260,6 +260,27 @@ describe("unnecessaryElseBranches", () => {
       expect(all[0]!.caret, body).toBeUndefined();
     }
   });
+
+  it("offers no fix when the else of an outer if would move to an inner one", () => {
+    for (const body of [
+      "if ($a): if ($b) { return 1; } else { if ($c) f(); } else: g(); endif;",
+      "if ($a): if ($b) { return 1; } else { foreach ($c as $d) if ($d) f(); } /* c */ elseif ($e): g(); endif;",
+      "if ($a): if ($b) { return 1; } else {} else: g(); endif;",
+    ]) {
+      const all = findingsOf(body);
+      expect(all, body).toHaveLength(1);
+      expect(all[0]!.change, body).toBeUndefined();
+    }
+    expect(removed("if ($a): if ($b) { return 1; } else { if ($c) f(); else h(); } else: g(); endif;")).toBe(
+      "if ($a): if ($b) { return 1; } if ($c) f(); else h(); else: g(); endif;",
+    );
+    expect(removed("if ($a): if ($b) { return 1; } else { if ($c) f(); } ?><b>t</b><?php else: g(); endif;")).toBe(
+      "if ($a): if ($b) { return 1; } if ($c) f(); ?><b>t</b><?php else: g(); endif;",
+    );
+    expect(removed("if ($a): if ($b) { return 1; } else { if ($c) f(); } endif;")).toBe(
+      "if ($a): if ($b) { return 1; } if ($c) f(); endif;",
+    );
+  });
 });
 
 describe("the Remove else fix edit", () => {

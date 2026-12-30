@@ -36,6 +36,7 @@ import {
 import { holdFileDiagnostics, setFileDiagnostics } from "../../diagnostics";
 import { debounce, docOf } from "../../lsp";
 import { offsetsToRange } from "../../positions";
+import { elseFollows, endsInOpenIf } from "./danglingElse";
 
 const INTENTION_ID = "php.removeElse";
 /** Parents whose children are a statement list, so the `else` body can follow the `if` as a statement of its own. */
@@ -325,6 +326,11 @@ function findingOf(ifNode: SyntaxNode, state: EditorState): UnnecessaryElseBranc
   const message = messageOf();
   const base = { from: parts.elseKeyword.from, to: parts.elseKeyword.to, message };
   if (hasComment(elseBody)) return base;
+  if (elseBody.name === "Block" && elseFollows(ifNode)) {
+    // `if ($a): if ($b) return 1; else { if ($c) f(); } else: …`: the `else:` would belong to the last `if`.
+    const last = lastDirectStatement(elseBody);
+    if (!last || endsInOpenIf(last)) return base;
+  }
   const computed = changeOf(state, parts);
   return computed ? { ...base, ...computed } : base;
 }
