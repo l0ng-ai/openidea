@@ -23,6 +23,7 @@ import { pythonShadowingBuiltinsInspection } from "./pythonShadowingBuiltins";
 import { pythonSimplifyBooleanCheckInspection } from "./pythonSimplifyBooleanCheck";
 import { pythonSingleQuotedDocstringInspection } from "./pythonSingleQuotedDocstring";
 import { pythonSyntaxExtensions } from "./pythonSyntaxRunner";
+import { pythonTrailingSemicolonInspection } from "./pythonTrailingSemicolon";
 import { pythonUnnecessaryBackslashInspection } from "./pythonUnnecessaryBackslash";
 
 /** The syntax-only inspections run together in one pass per editor view. */
@@ -48,6 +49,7 @@ const syntaxInspections = [
   pythonBroadExceptionInspection,
   pythonPropertyDefinitionInspection,
   pythonDuplicateDictKeysInspection,
+  pythonTrailingSemicolonInspection,
 ];
 
 export function activate(): () => void {
