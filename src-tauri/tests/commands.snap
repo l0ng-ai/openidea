@@ -432,6 +432,7 @@ docker_container_op                          trusted            project_host bin
 docker_container_stats                       trusted            project_host bindings async
 docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
+docker_create                                trusted            project_host bindings async
 docker_devcontainer_set_limits               trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
