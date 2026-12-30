@@ -269,6 +269,8 @@ impl DelegatedRun {
             .args(["-c", ": > \"$3\"; while [ ! -e \"$2\" ]; do sleep 0.05; done", "java", &self.token])
             .arg(release)
             .arg(&started)
+            // As when the build script hands Gradle's system properties on to the application.
+            .arg("-Dorg.gradle.appname=gradlew")
             .process_group(0)
             .spawn()
             .expect("start the application");
