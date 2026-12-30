@@ -61,7 +61,7 @@ Groovy has no installer: build [groovy-language-server](https://github.com/Groov
 
 ### JDK detection
 
-OpenIDEA looks for installed JDKs in `JAVA_HOME`, the `java` on `PATH`, `/Library/Java/JavaVirtualMachines` (system and user), `/usr/lib/jvm`, Homebrew, SDKMAN, mise, asdf, `~/.jdks` and the usual vendor folders under `Program Files` on Windows. JDKs it downloaded are found as well. Use **Detect again** next to a JDK list to rescan.
+OpenIDEA looks for installed JDKs in `JAVA_HOME`, the `java` on `PATH`, `/Library/Java/JavaVirtualMachines` (system and user), `/usr/lib/jvm`, Homebrew, SDKMAN, mise, asdf, `~/.jdks` and the usual vendor folders under `Program Files` on Windows, then in the folders that hold the JDKs of `JAVA_HOME` and `PATH`. JDKs it downloaded are found as well. Use **Detect again** next to a JDK list to rescan.
 
 Two JDK settings live in **Settings › Languages & Frameworks › Java**:
 
