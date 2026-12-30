@@ -5,9 +5,12 @@ impl LspManager {
         if server.root == self.project_root {
             // An explicitly linked external Maven project has to be in the
             // same import. Otherwise the analyzer resolves only the old
-            // installed JAR, even while jbuild sees the current sources.
+            // installed JAR, even while jbuild sees the current sources. The
+            // project's own modules come with its POM: java-analyzer loses the
+            // links between them when each is a workspace folder as well.
+            let own = self.own_maven_modules.read();
             for root in self.jdtls_import_roots.read().iter() {
-                if root.is_absolute() && root.is_dir() && !roots.contains(root) {
+                if root.is_absolute() && root.is_dir() && !roots.contains(root) && !own.contains(root) {
                     roots.push(root.clone());
                 }
             }
@@ -52,6 +55,11 @@ mod external_maven_analyzer_tests {
         let folders = manager.workspace_folders(&primary);
         assert_eq!(folders.as_array().unwrap().len(), 2);
         assert_ne!(manager.server_for(cfg, &language, &unrelated.join("src/main/java/C.java")).id, primary.id);
+        // A module of the opened POM keeps the server, which reads it through that POM.
+        manager.set_own_maven_modules(vec![producer.clone()]);
+        assert_eq!(manager.server_workspace_roots(&primary), vec![app.clone()]);
+        assert_eq!(manager.server_for(cfg, &language, &producer.join("src/main/java/B.java")).id, primary.id);
+        manager.set_own_maven_modules(Vec::new());
         // Changing the list removes the imported root. The restart helper
         // reroutes already-open documents; here the servers are still idle.
         manager.set_jdtls_import_roots(Vec::new());

@@ -493,6 +493,8 @@ pub struct LspManager {
     /// import them as workspace folders; jdtls keeps `projectConfigurations`
     /// unset so the opened root is still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
+    /// The ones of these the POM of `project_root` lists as modules (`<module>../core</module>`).
+    own_maven_modules: RwLock<Vec<PathBuf>>,
     /// Folders of Maven or Gradle builds inside `project_root` (canonical). Two or more
     /// independent builds share one java-analyzer at the opened
     /// root, so navigation between them reaches workspace sources, not library copies.
@@ -925,6 +927,7 @@ impl LspManager {
             project_root,
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
+            own_maven_modules: RwLock::new(Vec::new()),
             linked_build_roots: RwLock::new(Vec::new()),
             next_linked_build_roots: Mutex::new(None),
             java_build_exclusions: RwLock::new(ide_vfs::ExcludeMatcher::new(&[])),
@@ -1034,6 +1037,11 @@ impl LspManager {
                 self.runtime.spawn(async move { me.restart_java_analyzer().await });
             }
         }
+    }
+
+    /// Which of the next [`Self::set_jdtls_import_roots`] the project's own POM lists as modules.
+    pub fn set_own_maven_modules(&self, modules: Vec<PathBuf>) {
+        *self.own_maven_modules.write() = modules;
     }
 
     /// Folders whose build markers must not start a separate Java server.
