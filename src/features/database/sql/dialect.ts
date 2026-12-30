@@ -57,6 +57,25 @@ const SQLSERVER_RESERVED = new Set(
   ).split(" "),
 );
 
+/**
+ * Words that may follow a FROM / JOIN item as its modifier clause and are never an implicit alias
+ * of it: `TABLESAMPLE`/`PARTITION` (PostgreSQL, MySQL, Oracle), MySQL's index hints (`FORCE INDEX`…),
+ * ClickHouse's `FINAL`/`PREWHERE`/`SAMPLE`/`SETTINGS`, Oracle's `PIVOT`/`AS OF`/`VERSIONS BETWEEN`.
+ * Snowflake's and SQL Server's are in their reserved lists.
+ */
+const TABLE_MODIFIERS: Partial<Record<SqlDriver, Set<string>>> = {
+  postgres: new Set(["PARTITION", "TABLESAMPLE"]),
+  mysql: new Set(["PARTITION", "FORCE", "USE", "IGNORE"]),
+  oracle: new Set(["PARTITION", "SUBPARTITION", "PIVOT", "UNPIVOT", "SAMPLE", "VERSIONS", "OF"]),
+  clickhouse: new Set(["FINAL", "PREWHERE", "SAMPLE", "SETTINGS"]),
+  duckdb: new Set(["TABLESAMPLE"]),
+};
+
+/** Whether `word` is a table modifier of `driver`: never an implicit alias of the item before it. */
+export function isTableModifier(word: string, driver: SqlDriver): boolean {
+  return TABLE_MODIFIERS[driver]?.has(sqlWordUpper(word, driver)) ?? false;
+}
+
 // Public keyword categories from DuckDB 1.5's duckdb_keywords().
 const DUCKDB_RESERVED = new Set(
   (
