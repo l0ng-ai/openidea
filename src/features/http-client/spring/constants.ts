@@ -21,6 +21,8 @@ const EXTENSIONS = [".java", ".kt"];
 /** Classes looked up per pool, and how many hops from a controller to a constant's class. */
 const MAX_CLASSES = 256;
 const MAX_DEPTH = 3;
+/** Annotations looked up per pool, on top of the classes: they never take a constant's place. */
+const MAX_ANNOTATIONS = 128;
 /** Qualifiers Spring and the JDK own: never project classes. */
 const LIBRARY = new Set(["MediaType", "RequestMethod", "HttpMethod", "HttpHeaders", "HttpStatus", "String", "Integer"]);
 
@@ -198,6 +200,7 @@ export class ConstantPool {
   /** Simple and qualified class names → the file declaring them, for composing annotations. */
   private readonly declarations = new Map<string, SourceFile>();
   private readonly annotationConstants = new WeakMap<SourceFile, Constants>();
+  private annotationLookups = 0;
 
   constructor(private readonly files: ConstantFiles) {}
 
@@ -303,7 +306,7 @@ export class ConstantPool {
         this.remember(file);
         for (const name of referencedClasses(file)) {
           if (this.classes.has(name) && !this.pending.has(name)) continue;
-          if (!this.pending.has(name) && this.classes.size >= MAX_CLASSES) continue;
+          if (!this.pending.has(name) && this.classes.size - this.annotationLookups >= MAX_CLASSES) continue;
           const isNew = !this.pending.has(name);
           // oxlint-disable-next-line no-await-in-loop -- lookup seeds classes/pending and the loaded file drives the next breadth-first round
           const loaded = await this.lookup(name, file, walk, resolution);
@@ -316,7 +319,8 @@ export class ConstantPool {
           if (KNOWN_ANNOTATIONS.has(name)) continue;
           if (this.classes.has(name) || this.pending.has(name)) continue;
           if (this.declarations.has(name) || (qualified && this.declarations.has(qualified))) continue;
-          if (this.classes.size >= MAX_CLASSES) continue;
+          if (this.annotationLookups >= MAX_ANNOTATIONS) continue;
+          this.annotationLookups++;
           // oxlint-disable-next-line no-await-in-loop -- a custom route annotation's declaration drives the next round
           const loaded = await this.lookup(name, file, walk, resolution, qualified);
           if (!loaded) continue;
