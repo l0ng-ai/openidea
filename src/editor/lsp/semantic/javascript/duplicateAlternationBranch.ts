@@ -86,10 +86,12 @@ const inspection = regExpInspection({
   producer: REGEXP_DUPLICATE_BRANCH_PRODUCER,
   find: duplicateBranches,
   message: () => tx("Duplicate branch in alternation"),
-  fixId: "javascript.removeDuplicateBranch",
-  fixLabel: () => tx("Remove duplicate branch"),
-  // With the `|` in front of it: a repeated branch is never the first one.
-  removed: ({ from, to }) => ({ from: from - 1, to }),
+  fix: {
+    id: "javascript.removeDuplicateBranch",
+    label: () => tx("Remove duplicate branch"),
+    // With the `|` in front of it: a repeated branch is never the first one.
+    removed: ({ from, to }) => ({ from: from - 1, to }),
+  },
 });
 
 export const duplicateAlternationBranches = inspection.problems;
