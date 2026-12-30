@@ -231,6 +231,9 @@ impl DelegatedRun {
         std::fs::create_dir_all(java.parent().unwrap()).unwrap();
         // Not `fs::copy`: a test forking meanwhile would inherit the open file, and starting it would fail.
         assert!(Command::new("cp").arg("/bin/bash").arg(&java).status().unwrap().success());
+        // macOS kills a copy of a system program that still has Apple's signature.
+        #[cfg(target_os = "macos")]
+        assert!(Command::new("codesign").args(["-f", "-s", "-"]).arg(&java).output().unwrap().status.success());
         let token = format!("-Dopenidea.run.token={}", tmp.path().display());
         Self { tmp, java, token, stop_command: None, apps: Vec::new() }
     }
@@ -256,17 +259,21 @@ impl DelegatedRun {
         pm.start(self.tmp.path(), &config, &StartOptions::default(), sink, Box::new(|_| {})).expect("start")
     }
 
-    /// Starts an application that exits once `release` exists.
+    /// Starts an application that exits once `release` exists, and waits until it runs: before that
+    /// the process table does not show it as a JVM (a new executable takes macOS a moment to start).
     fn fork_app(&mut self) -> usize {
         use std::os::unix::process::CommandExt;
         let release = self.release_file(self.apps.len());
+        let started = self.tmp.path().join(format!("started-{}", self.apps.len()));
         let app = Command::new(&self.java)
-            .args(["-c", "while [ ! -e \"$2\" ]; do sleep 0.05; done", "java", &self.token])
+            .args(["-c", ": > \"$3\"; while [ ! -e \"$2\" ]; do sleep 0.05; done", "java", &self.token])
             .arg(release)
+            .arg(&started)
             .process_group(0)
             .spawn()
             .expect("start the application");
         self.apps.push(app);
+        wait_for("the application to start", || started.exists());
         self.apps.len() - 1
     }
 
