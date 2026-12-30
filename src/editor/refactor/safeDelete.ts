@@ -28,6 +28,7 @@ import { confirmChecked } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
 import { openPopup, type PreviewOccurrence } from "@/editor/lsp/popupStore";
 import { cannotPerform } from "./catalog";
+import { declarationStart } from "./declarationStart";
 import { cancelled, languageName } from "./query";
 import { tx, txPart } from "@/platform/i18n";
 import { askUsagesDetected } from "./SafeDeleteUsages";
@@ -135,7 +136,8 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 function kindLabel(kind: string): string {
-  return KIND_LABEL[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
+  // `KIND_LABEL.constructor` would be Object's.
+  return (Object.hasOwn(KIND_LABEL, kind) && KIND_LABEL[kind]) || kind.charAt(0).toUpperCase() + kind.slice(1);
 }
 
 /** Innermost outline item whose name range contains `pos`. */
@@ -155,6 +157,8 @@ const DECLARATION_STATEMENT =
   /declaration|assignment|^let|local|^var|^const|import|^use|expression_statement|property|short_var|definition$/;
 const COMPOUND_STATEMENT = /^(for|while|if|with|try|catch|switch|match|do|loop|foreach|enhanced_for|case)/;
 const FUNCTION_STATEMENT = /function|method|^def|^fn|func|procedure/;
+
+const DECLARES_OTHERS = "The declaration declares other names too";
 
 /** Declaration statement of a syntax-resolved local, or why it can't be deleted on its own. */
 export function localDeclaration(doc: Text, symbol: LocalSymbol, statement: SyntaxNode | null): Range | string {
@@ -176,7 +180,7 @@ export function localDeclaration(doc: Text, symbol: LocalSymbol, statement: Synt
   const after = doc.sliceString(defEnd, to);
   let declarator = doc.sliceString(from, defEnd) + after.slice(0, Math.max(0, after.search(/=|;|$/)));
   for (let i = 0; i < 5; i++) declarator = declarator.replace(/<[^<>]*>/g, "");
-  if (/[,([{]/.test(declarator)) return "The declaration declares other names too";
+  if (/[,([{]/.test(declarator)) return DECLARES_OTHERS;
   return statement.range;
 }
 
@@ -205,17 +209,23 @@ async function resolveTarget(view: EditorView, ctx: EditorDocContext): Promise<R
   const outline = await lspRequest(() => commands.docOutline(ctx.doc)).catch(() => [] as OutlineItem[]);
   const item = outlineItemAt(outline, defPos);
   if (item && !UNDELETABLE.has(item.kind)) {
-    if (lsp)
+    if (lsp) {
+      const { from, to } = rangeToOffsets(doc, item.range);
+      const at = item.selection_range.start;
+      const name = rangeToOffsets(doc, item.selection_range).from;
+      const start = declarationStart(view.state, ctx.language, { from, to, name });
+      if (start === null) return { status: "refused", reason: DECLARES_OTHERS };
       return {
         status: "ok",
         target: {
           name: item.name,
           kind: kindLabel(item.kind),
-          at: item.selection_range.start,
-          range: item.range,
+          at,
+          range: { start: offsetToPos(doc, start), end: item.range.end },
           local: null,
         },
       };
+    }
   }
 
   const locals = await structure.locals(ctx.doc, defPos).catch((e: unknown) => {
