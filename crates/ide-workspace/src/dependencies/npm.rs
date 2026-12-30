@@ -116,6 +116,26 @@ pub fn dependency_at(text: &str, offset: u32) -> Option<ManifestDependency> {
     None
 }
 
+/// A project npmrc can route a package away from npmjs.org. Suppress direct public
+/// lookups rather than trying to resolve a registry or interpolate credentials.
+pub fn has_non_public_registry(text: &str, package: &str) -> bool {
+    let scope = package.strip_prefix('@').and_then(|name| name.split_once('/')).map(|(scope, _)| scope);
+    text.lines().any(|line| {
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.starts_with(['#', ';']) {
+            return false;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let key = key.trim().trim_matches(['\'', '"']);
+        let applies = key.eq_ignore_ascii_case("registry")
+            || key
+                .strip_prefix('@')
+                .and_then(|key| key.strip_suffix(":registry"))
+                .is_some_and(|key| Some(key) == scope);
+        applies && value.trim().trim_matches(['\'', '"']).trim_end_matches('/') != "https://registry.npmjs.org"
+    })
+}
+
 /// Registry URL path of a package (`@scope/name` → `@scope%2fname`).
 pub fn registry_path(package: &str) -> Option<String> {
     package_name(package).then(|| package.replacen('/', "%2f", 1))
@@ -142,6 +162,23 @@ pub fn registry_versions(text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_registry_routing_without_resolving_credentials() {
+        assert!(has_non_public_registry("@private:registry=https://packages.invalid/", "@private/pkg"));
+        assert!(!has_non_public_registry("@private:registry=https://packages.invalid/", "@public/pkg"));
+        assert!(!has_non_public_registry("@private:registry=https://packages.invalid/", "public"));
+        assert!(has_non_public_registry("registry=${REGISTRY}", "public"));
+        assert!(has_non_public_registry("registry=https://registry.npmjs.org.invalid", "public"));
+        assert!(has_non_public_registry("\u{feff}@private:registry=https://packages.invalid/", "@private/pkg"));
+        assert!(has_non_public_registry("registry=https://registry.npmjs.org/private/", "public"));
+        assert!(!has_non_public_registry("registry=\"https://registry.npmjs.org/\"", "@public/pkg"));
+        assert!(!has_non_public_registry(
+            "; registry=https://packages.invalid/\n# @private:registry=https://packages.invalid/",
+            "@private/pkg"
+        ));
+        assert!(!has_non_public_registry("//packages.invalid/:_authToken=synthetic", "@private/pkg"));
+    }
 
     fn at(text: &str) -> Option<ManifestDependency> {
         let offset = text.split_once('|').unwrap().0.encode_utf16().count() as u32;

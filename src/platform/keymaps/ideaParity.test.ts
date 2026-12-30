@@ -40,9 +40,11 @@ describe("IDEA keymap parity", () => {
     ["project.open", ["F4", "Meta+Down"], ["F4"]],
     ["project.quickPreview", ["Space"], ["Space"]],
     ["diff.compareFileWithEditor", [], []],
+    ["vcs.showCurrentChange", [], []],
     ["file.lineSeparators.crLf", [], []],
     ["file.lineSeparators.lf", [], []],
     ["file.lineSeparators.cr", [], []],
+    ["file.associateFileType", [], []],
     // Diff.OpenInEditor copies EditSource's shortcuts.
     ["diff.jumpToSource", ["F4", "Meta+Down"], ["F4"]],
     ["project.delete", ["Delete", "Backspace", "Meta+Backspace"], ["Delete"]],

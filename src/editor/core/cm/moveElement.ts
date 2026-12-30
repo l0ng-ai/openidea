@@ -10,9 +10,11 @@ import type { SyntaxNode } from "@lezer/common";
 
 const OPEN = "([{";
 const CLOSE = ")]}";
-const NOT_CODE = /String|Comment|Regexp|Char|Template/;
-/** Text whose quotes, commas and brackets are not the list's: comments, a Rust lifetime (`'a`). */
-const NOT_LIST = /lifetime|comment/i;
+const NOT_CODE = /String|Comment|Reg[Ee]xp|Char|Template|^Escape/;
+/** Strings, characters and regular expressions. */
+const LITERAL = /string|regexp|^char|rune|textblock|quoted|heredoc|nowdoc|templatetype/i;
+/** Text whose quotes, commas and brackets are not the list's: comments, a Rust lifetime (`'a`), Markdown's `\(`. */
+const NOT_LIST = /lifetime|comment|^escape/i;
 const COMMENT = /comment/i;
 /** The start of a comment that ends with its line, not `--[[` (Lua) or `#=` (Julia). */
 const LINE_COMMENT = /^(?:\/\/|#(?!=)|--(?!\[=*\[)|['!%;])/;
@@ -20,13 +22,44 @@ const COMMENT_CLOSE = /(?:\*\/|\*\)|-\}|\]=*\]|=#|#>)$/;
 /** Lists longer than this are not scanned. */
 const MAX_SCAN = 20_000;
 
-/** Whether a bracket at `pos` counts; one in a stream parser's comment does when the comment reaches `until`. */
+/** Whether `node` is a literal, not the divisions in `w / 2, h / 2` that a stream parser takes for a regular expression. */
+function isLiteral(state: EditorState, node: SyntaxNode): boolean {
+  if (node.type.isTop || !LITERAL.test(node.name)) return false;
+  if (!/special|^regexp/.test(node.name) || state.sliceDoc(node.from, node.from + 1) !== "/") return true;
+  return !/[\p{L}\p{N}_)\]}"'!?][ \t]*$/u.test(state.sliceDoc(Math.max(0, node.from - 20), node.from));
+}
+
+/** Whether `node` is a literal from quote to quote, not a line or a part around `${…}`, which stream parsers have nodes for. */
+function isWholeLiteral(state: EditorState, node: SyntaxNode): boolean {
+  if (!isLiteral(state, node)) return false;
+  if (/^[A-Z]/.test(node.name)) return true;
+  if (/[\w}]/.test(state.sliceDoc(Math.max(0, node.from - 1), node.from))) return false;
+  const quote = /^[@$]{0,2}(["'`])/.exec(state.sliceDoc(node.from, node.from + 3));
+  return !!quote && node.to - node.from > quote[0].length && state.sliceDoc(node.to - 1, node.to) === quote[1];
+}
+
+/** Whether a bracket at `pos` counts; one in a stream parser's comment or a literal does when that reaches `until`. */
 function inCode(state: EditorState, pos: number, until: number): boolean {
   const tree = syntaxTree(state);
   const node = tree.resolveInner(pos, 1);
   // The document node is code even when named like a string (PHP's `Template`).
   if (!tree.length || node.type.isTop) return true;
-  return !NOT_CODE.test(node.name) && (!COMMENT.test(node.name) || node.to >= until);
+  if (NOT_CODE.test(node.name)) return false;
+  return node.to >= until || !(COMMENT.test(node.name) || isWholeLiteral(state, node));
+}
+
+/** The end of the string, character or regular expression at `pos`, or -1. */
+function literalEnd(state: EditorState, pos: number): number {
+  let node = syntaxTree(state).resolveInner(pos, 1);
+  // An opening quote may have a node of its own.
+  while (!isLiteral(state, node) && node.parent?.from === pos) node = node.parent;
+  return isLiteral(state, node) ? node.to : -1;
+}
+
+/** Whether the quote at `pos` is part of a word: a C++ `1'000`, a Haskell `x'`, a YAML `it's`. */
+function inWord(state: EditorState, pos: number): boolean {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  return /^\w[\w']*$/.test(state.sliceDoc(Math.max(node.from, pos - 50), pos));
 }
 
 /** `[open, close]` offsets of the innermost bracket pair around `pos` that holds a comma list. */
@@ -55,10 +88,10 @@ function matchingClose(state: EditorState, open: number, ch: string): number | n
   const doc = state.doc;
   const want = CLOSE[OPEN.indexOf(ch)]!;
   const node = syntaxTree(state).resolveInner(open, 1);
-  // A list in a comment ends in it.
-  const comment = COMMENT.test(node.name);
-  const max = Math.min(comment ? node.to : doc.length, open + MAX_SCAN);
-  const until = comment ? open : Infinity;
+  // A list in a comment or literal ends in it.
+  const text = COMMENT.test(node.name) || isWholeLiteral(state, node);
+  const max = Math.min(text ? node.to : doc.length, open + MAX_SCAN);
+  const until = text ? open : Infinity;
   let depth = 0;
   for (let p = open + 1; p < max; p++) {
     const c = doc.sliceString(p, p + 1);
@@ -157,6 +190,7 @@ export function listElements(state: EditorState, from: number, to: number): { fr
   const notList = (pos: number) => NOT_LIST.test(syntaxTree(state).resolveInner(pos, 1).name);
   // Stream parsers' comments are searched for lists too: there everything is comment.
   const inComment = from > 0 && notList(from - 1);
+  const inString = from > 0 && isLiteral(state, syntaxTree(state).resolveInner(from - 1, 1));
   const out: { from: number; to: number }[] = [];
   let depth = 0;
   let quote: string | null = null;
@@ -177,8 +211,16 @@ export function listElements(state: EditorState, from: number, to: number): { fr
       else if (c === quote) quote = null;
       continue;
     }
-    if (/["'`,<()[\]{}]/.test(c) && !inComment && notList(from + i)) continue;
-    if (c === '"' || c === "'" || c === "`") quote = c;
+    if (/["'`,<()[\]{}]/.test(c) && !inComment) {
+      if (notList(from + i)) continue;
+      const end = inString ? -1 : literalEnd(state, from + i);
+      if (end >= 0) {
+        i = end - from - 1;
+        continue;
+      }
+    }
+    // Quotes the tree has no literal for, as in Markdown code.
+    if (c === '"' || c === "`" || (c === "'" && !inWord(state, from + i))) quote = c;
     else if (c === "<") {
       const end = angleEnd(state, from + i, to);
       if (end > 0) i = end - from - 1;

@@ -7,6 +7,7 @@ import type { EditorDocContext } from "@/editor/api";
 import { javaWithInjections } from "@/editor/core/cm/javaInjections";
 import { lspDoc } from "../../lsp";
 import { ensureLanguageSemantics, languageSemantics } from "../languages";
+import { swapIfStatementsChange } from "./swapIfStatements";
 
 const views: EditorView[] = [];
 
@@ -142,6 +143,72 @@ describe("Swap 'if' statements", () => {
       "if (b) { /* B */ b(); } else if (a) { // A\n    a();\n}",
     );
     expect(swapped("if (a) x(/* c */); el|se if (b) y();")).toBe("if (b) y(); else if (a) x(/* c */);");
+  });
+
+  it("moves a comment beside the condition with it", () => {
+    expect(swapped("if (/* A */ a) a(); el|se if (b) b();")).toBe("if (b) b(); else if (/* A */ a) a();");
+    expect(swapped("if (a) a(); el|se if (/* B */ b /* C */) b();")).toBe(
+      "if (/* B */ b /* C */) b(); else if (a) a();",
+    );
+    expect(swapped("if (/* A */ a) a(); el|se if (/* B */ b) b();")).toBe(
+      "if (/* B */ b) b(); else if (/* A */ a) a();",
+    );
+  });
+
+  it("moves a comment between the condition and the branch with the branch", () => {
+    expect(swapped("if (a) /* A */ a(); el|se if (b) b();")).toBe("if (b) b(); else if (a) /* A */ a();");
+    expect(swapped("if (a) // A\n    a();\nel|se if (b) { // B\n    b();\n}")).toBe(
+      "if (b) { // B\n    b();\n}\nelse if (a) // A\n    a();",
+    );
+    expect(swapped("if (a) { a(); } el|se if (b) // B\n{ b(); }")).toBe("if (b) // B\n{ b(); } else if (a) { a(); }");
+  });
+
+  it("keeps the closing parenthesis out of a line comment", () => {
+    expect(swapped("if (a // A\n    ) a(); el|se if (b) b();")).toBe("if (b) b(); else if (a // A\n    ) a();");
+    expect(swapped("if (a) a(); el|se if ( // B\n    b) b();")).toBe("if (// B\n    b) b(); else if ( a) a();");
+  });
+
+  it("isn't offered when a pattern variable of one condition is used by the other if", () => {
+    expect(swapped("if (!(o instanceof String s)) a(); el|se if (s.isEmpty()) b();")).toBeNull();
+    expect(swapped("if (!(o instanceof String s)) a(); el|se if (b) b(s);")).toBeNull();
+    // Swapped, `s` in the second `if` would be the pattern variable instead of the field.
+    expect(swapped("if (s == null) a(); el|se if (!(o instanceof String s)) b();")).toBeNull();
+    expect(swapped("if (o instanceof A s) a(s); el|se if (!(p instanceof B s)) b();")).toBeNull();
+  });
+
+  it("is still offered when the pattern variables stay with their own if", () => {
+    expect(swapped("if (o instanceof A x) a(x); el|se if (o instanceof B x) b(x);")).toBe(
+      "if (o instanceof B x) b(x); else if (o instanceof A x) a(x);",
+    );
+    expect(swapped("if (n == 0 /* n */ && x) a(); el|se if (!(o instanceof String s)) b(); else c(s);")).toBe(
+      "if (!(o instanceof String s)) b(); else if (n == 0 /* n */ && x) a(); else c(s);",
+    );
+    expect(swapped("if (!(o instanceof A _)) a(); el|se if (!(p instanceof B _)) b();")).toBe(
+      "if (!(p instanceof B _)) b(); else if (!(o instanceof A _)) a();",
+    );
+    expect(swapped("if (!(o instanceof A x)) a(); el|se if (b) f(B::x);")).toBe(
+      "if (b) f(B::x); else if (!(o instanceof A x)) a();",
+    );
+    expect(swapped("if (!(o instanceof A x)) a(); el|se if (b) f(x::y);")).toBeNull();
+    expect(swapped("if (!(o instanceof A x)) a(); el|se if (b.x) x();")).toBe(
+      "if (b.x) x(); else if (!(o instanceof A x)) a();",
+    );
+    expect(swapped("if (!(o instanceof A x) && c) a(); el|se if (x) b();")).toBe(
+      "if (x) b(); else if (!(o instanceof A x) && c) a();",
+    );
+  });
+
+  it("follows pattern variables through or, not and parentheses", () => {
+    // `editor` splits the marked source on `|`.
+    const change = (source: string) => {
+      const state = EditorState.create({ doc: source, extensions: [javaWithInjections()] });
+      ensureSyntaxTree(state, state.doc.length, 5000);
+      return swapIfStatementsChange(state, source.indexOf("else") + 2);
+    };
+    expect(change("if (!(!(o instanceof A x && c))) a(); else if (x) b();")).not.toBeNull();
+    expect(change("if (c || !(o instanceof A x)) a(); else if (x.ok()) b();")).toBeNull();
+    expect(change("if (c || /* no */ (!(o instanceof A x))) a(); else if (d) b(x);")).toBeNull();
+    expect(change("if (c || o instanceof A x) a(); else if (x) b();")).not.toBeNull();
   });
 
   it("is not offered while the parse has errors", () => {

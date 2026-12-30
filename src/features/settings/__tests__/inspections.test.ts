@@ -4,6 +4,7 @@ import {
   canResetToEmpty,
   checkState,
   copyProfile,
+  defaultSeverityOf,
   deleteProfile,
   emptyProfileOverrides,
   exportInspectionProfile,
@@ -233,6 +234,7 @@ describe("inspections tree", () => {
       "builtin:html-extra-closing-tag",
       "builtin:html-required-title-element",
       "builtin:html-empty-self-closing-tag",
+      "builtin:html-duplicate-id",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
@@ -292,6 +294,14 @@ describe("inspections tree", () => {
     let o = setLevel({}, "builtin:spelling", "warning");
     expect(o).toEqual({ "builtin:spelling": { severity: "warning" } });
     o = setLevel(o, "builtin:spelling", "typo");
+    expect(o).toEqual({});
+  });
+
+  it("defaults marksman's unresolved-link code to Warning and keeps an Error override", () => {
+    expect(defaultSeverityOf("lsp:marksman:2")).toBe("warning");
+    let o = setLevel({}, "lsp:marksman:2", "error");
+    expect(o).toEqual({ "lsp:marksman:2": { severity: "error" } });
+    o = setLevel(o, "lsp:marksman:2", "warning");
     expect(o).toEqual({});
   });
 

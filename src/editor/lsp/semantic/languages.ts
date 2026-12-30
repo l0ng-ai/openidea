@@ -147,6 +147,7 @@ const modules = {
   rust: () => import("./rust"),
   scala: () => import("./scala"),
   shell: () => import("./shell"),
+  toml: () => import("./toml"),
   yaml: () => import("./yaml"),
 };
 const loaders: Record<string, keyof typeof modules> = {
@@ -175,6 +176,7 @@ const loaders: Record<string, keyof typeof modules> = {
   rust: "rust",
   scala: "scala",
   shellscript: "shell",
+  toml: "toml",
   yaml: "yaml",
 };
 const loading = new Map<string, Promise<void>>();

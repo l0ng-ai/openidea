@@ -834,6 +834,8 @@ export const commands = {
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
 	dbApproveExternalTunnel: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_external_tunnel", { source })),
 	dbApproveJdbcSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_jdbc_source", { source })),
+	/**  Allows the local PostgreSQL password file for the destination reviewed in the dialog. */
+	dbApprovePgpass: (source: DataSource_Deserialize, reviewedHost: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_pgpass", { source, reviewedHost })),
 	dbCatalogTableDetails: (id: string, catalog: string, schema: string, table: string) => typedError<DbTableDetails, IdeError>(__TAURI_INVOKE("db_catalog_table_details", { id, catalog, schema, table })),
 	dbCatalogTablePage: (request: RequestId, id: string, catalog: string, schema: string, table: string, filter: string | null, sort: DbSortKey[], offset: number, limit: number) => typedError<DbTablePage, IdeError>(__TAURI_INVOKE("db_catalog_table_page", { request, id, catalog, schema, table, filter, sort, offset, limit })),
 	dbCompletion: (id: string) => typedError<DbCompletion, IdeError>(__TAURI_INVOKE("db_completion", { id })),
@@ -872,6 +874,8 @@ export const commands = {
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
 	dbJdbcDrivers: () => typedError<DbJdbcDriver_Serialize[], IdeError>(__TAURI_INVOKE("db_jdbc_drivers")),
 	dbObjectDdl: (id: string, schema: string, kind: DbObjectKind, name: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_object_ddl", { id, schema, kind, name })),
+	/**  Show the resolved SSH host and existing local permissions without reading any secrets. */
+	dbPgpassReview: (source: DataSource_Deserialize) => typedError<[string | null, boolean, boolean], IdeError>(__TAURI_INVOKE("db_pgpass_review", { source })),
 	dbReleaseConsole: (console: string, id: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_console", { console, id })),
 	/**  Closes the cursor of one All-rows load (a cancelled/closed result or table view). */
 	dbReleaseCursor: (load: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_release_cursor", { load })),
@@ -899,6 +903,7 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("db_saved_catalog", { id })),
 	dbSchemaObjects: (id: string, schema: string) => typedError<DbSchemaObjects, IdeError>(__TAURI_INVOKE("db_schema_objects", { id, schema })),
 	dbSchemas: (id: string) => typedError<string[], IdeError>(__TAURI_INVOKE("db_schemas", { id })),
+	dbServerObjects: (id: string) => typedError<DbServerObjects, IdeError>(__TAURI_INVOKE("db_server_objects", { id })),
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
@@ -10578,7 +10583,7 @@ export type DbAuth =
 /**  The user and password of the data source. */
 "userPassword" | 
 /**  The signed-in Windows account (SQL Server integrated security, Windows only). */
-"windows";
+"windows" | "pgpass";
 
 export type DbCatalogDatabase = {
 	name: string,
@@ -11019,6 +11024,32 @@ export type DbSchemaSelection = {
 export type DbSequenceInfo = {
 	name: string,
 	dataType: string,
+};
+
+export type DbServerObject = {
+	name: string,
+	/**  An extension's version, a foreign server's wrapper, an event trigger's event. */
+	detail?: string | null,
+};
+
+/**  The objects of one kind, by name; empty when there are none. */
+export type DbServerObjectGroup = {
+	kind: DbServerObjectKind,
+	objects: DbServerObject[],
+};
+
+/**  The kinds of objects that belong to no schema. */
+export type DbServerObjectKind = "accessMethod" | "cast" | "collation" | "eventTrigger" | "extension" | "foreignDataWrapper" | "foreignServer" | "language" | "linkedServer" | "login" | "publication" | "role" | "serverRole" | "tablespace" | "user";
+
+/**
+ *  The objects that belong to no schema. A kind the database doesn't have, or the login may not
+ *  read, is absent.
+ */
+export type DbServerObjects = {
+	/**  The server's: the same for each of its databases. */
+	server: DbServerObjectGroup[],
+	/**  Those of the database the target connects to. */
+	database: DbServerObjectGroup[],
 };
 
 /**  What a Snowflake session computes with and acts as, and what it may switch to. */

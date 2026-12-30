@@ -1263,6 +1263,78 @@ pub fn routines(driver: DbDriver, schema: &str) -> Option<String> {
     }
 }
 
+/// The queries of the objects that belong to no schema: the server's, then the current database's.
+/// Rows: `name, detail` (absent for none). Each kind has a query of its own, because a login may read
+/// some of these catalogs and not others.
+pub fn server_objects(driver: DbDriver) -> [&'static [(crate::DbServerObjectKind, &'static str)]; 2] {
+    use crate::DbServerObjectKind as K;
+    match driver {
+        // Never the options of the foreign servers and wrappers: they may hold passwords.
+        DbDriver::Postgres => [
+            &[
+                (K::Role, "SELECT rolname FROM pg_roles ORDER BY 1"),
+                (K::Tablespace, "SELECT spcname FROM pg_tablespace ORDER BY 1"),
+            ],
+            &[
+                (K::AccessMethod, "SELECT amname FROM pg_am ORDER BY 1"),
+                (
+                    K::Cast,
+                    "SELECT format_type(castsource, NULL) || ' as ' || format_type(casttarget, NULL) FROM pg_cast ORDER BY 1",
+                ),
+                (K::Extension, "SELECT extname, extversion FROM pg_extension ORDER BY 1"),
+                (K::ForeignDataWrapper, "SELECT fdwname FROM pg_foreign_data_wrapper ORDER BY 1"),
+                (
+                    K::ForeignServer,
+                    "SELECT s.srvname, w.fdwname FROM pg_foreign_server s \
+                     JOIN pg_foreign_data_wrapper w ON w.oid = s.srvfdw ORDER BY 1",
+                ),
+                (K::Language, "SELECT lanname FROM pg_language ORDER BY 1"),
+                (K::EventTrigger, "SELECT evtname, evtevent FROM pg_event_trigger ORDER BY 1"),
+                (K::Publication, "SELECT pubname FROM pg_publication ORDER BY 1"),
+            ],
+        ],
+        DbDriver::Mysql => [
+            &[
+                // `'root'@'%'` as `root@%`. `mysql.user` is for administrators only; here every login
+                // sees at least itself.
+                (
+                    K::User,
+                    "SELECT DISTINCT TRIM(BOTH '''' FROM REPLACE(grantee, '''@''', '@')) \
+                     FROM information_schema.user_privileges ORDER BY 1",
+                ),
+                (K::Collation, "SELECT collation_name FROM information_schema.collations ORDER BY 1"),
+            ],
+            &[],
+        ],
+        DbDriver::SqlServer => [
+            &[
+                (
+                    K::Login,
+                    "SELECT name FROM sys.server_principals WHERE type IN ('S', 'U', 'G', 'E', 'X', 'C', 'K') ORDER BY 1",
+                ),
+                (K::ServerRole, "SELECT name FROM sys.server_principals WHERE type = 'R' ORDER BY 1"),
+                (K::LinkedServer, "SELECT name FROM sys.servers WHERE is_linked = 1 ORDER BY 1"),
+            ],
+            &[
+                (
+                    K::User,
+                    "SELECT name FROM sys.database_principals WHERE type IN ('S', 'U', 'G', 'E', 'X', 'C', 'K') ORDER BY 1",
+                ),
+                (K::Role, "SELECT name FROM sys.database_principals WHERE type IN ('R', 'A') ORDER BY 1"),
+            ],
+        ],
+        DbDriver::Oracle => [
+            &[
+                (K::User, "SELECT username FROM all_users ORDER BY 1"),
+                (K::Role, "SELECT role FROM dba_roles ORDER BY 1"),
+                (K::Tablespace, "SELECT tablespace_name FROM user_tablespaces ORDER BY 1"),
+            ],
+            &[],
+        ],
+        _ => [&[], &[]],
+    }
+}
+
 /// Rows: `name` of a schema's packages (Oracle only; their procedures and functions are not
 /// listed separately, as in IDEA).
 pub fn packages(driver: DbDriver, schema: &str) -> Option<String> {

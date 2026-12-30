@@ -623,3 +623,11 @@ async fn a_dropped_or_cancelled_read_only_query_leaves_the_pool_writable() -> Id
     assert_eq!(rows, vec![vec![Some("20".into())]]);
     Ok(())
 }
+
+#[tokio::test]
+async fn sqlite_has_no_server_or_database_objects() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let objects = db.server_objects("s1").await?;
+    assert_eq!((objects.server, objects.database), (vec![], vec![]));
+    Ok(())
+}

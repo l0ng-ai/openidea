@@ -11,6 +11,13 @@ import { ipcPath } from "@/platform/paths";
 import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
 import { sshLabel } from "@/platform/remoteSettings";
 import { useLocalSshConfigs } from "@/platform/sshSessions";
+import {
+  existingSshConfig,
+  loadSshConfigHosts,
+  sshConfigFromHost,
+  sshConfigHostDetail,
+  type SshConfigHost,
+} from "@/platform/sshConfigHosts";
 import { isWebMode } from "@/platform/webBridge";
 import { Button, Dialog, Icon, Input, ProgressBar, Select, Spinner, type DialogButton } from "@/ui";
 import { openRemoteProject } from "@/workbench/projectWindow";
@@ -34,6 +41,8 @@ export function ConnectHost() {
 }
 
 const SSH_SETTINGS_PAGE = "tools.sshConfigurations";
+const LOCAL_SSH_PREFIX = "ssh-config:";
+const localSshValue = (alias: string) => `${LOCAL_SSH_PREFIX}${alias}`;
 const absolutePath = (path: string) => path.startsWith("/") || /^[A-Za-z]:\//.test(path);
 
 function Frame({
@@ -77,7 +86,39 @@ export function ConnectDialog({
   const tx = useTx();
   const configs = useLocalSshConfigs();
   const [picked, setSsh] = useState("");
-  const ssh = configs.some((c) => c.id === picked) ? picked : (configs[0]?.id ?? "");
+  const [localHosts, setLocalHosts] = useState<SshConfigHost[]>([]);
+  const importedConfigs = useRef(new Map<string, string>());
+  const localPicked = localHosts.find((host) => localSshValue(host.alias) === picked);
+  const ssh = configs.some((c) => c.id === picked)
+    ? picked
+    : localPicked
+      ? picked
+      : (configs[0]?.id ?? (localHosts[0] ? localSshValue(localHosts[0].alias) : ""));
+  useEffect(() => {
+    if (isWebMode()) return;
+    let live = true;
+    void loadSshConfigHosts().then(
+      (hosts) => live && setLocalHosts(hosts),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const ensureSshConfig = async (): Promise<string> => {
+    if (!ssh.startsWith(LOCAL_SSH_PREFIX)) return ssh;
+    const alias = ssh.slice(LOCAL_SSH_PREFIX.length);
+    const host = localHosts.find((candidate) => candidate.alias === alias);
+    if (!host) throw new Error(tx`SSH host ${alias} is no longer available.`);
+    const existing = existingSshConfig(configs, host.alias);
+    if (existing) return existing.id;
+    const known = importedConfigs.current.get(alias);
+    if (known) return known;
+    const config = sshConfigFromHost(host);
+    await call(commands.settingsSet("global", "ssh.configs", JSON.stringify([...configs, config])));
+    importedConfigs.current.set(alias, config.id);
+    return config.id;
+  };
   const [kind, setKind] = useState<RemoteTarget["kind"]>("ssh");
   // Installed WSL distributions; none (or no WSL at all) hides the WSL choice.
   const [distros, setDistros] = useState<string[]>([]);
@@ -156,6 +197,7 @@ export function ConnectDialog({
     : iroh
       ? { kind: "iroh", host: irohHost }
       : { kind: "ssh", config: ssh };
+  const sshTarget = target;
 
   useEffect(() => {
     if (!absolutePath(folder)) return;
@@ -300,7 +342,9 @@ export function ConnectDialog({
       const destination: RemoteTarget =
         container && config
           ? { kind: "devContainer", folder, config: devContainerTargetConfig(containerConfigs, config) }
-          : target;
+          : sshTarget.kind === "ssh" && sshTarget.config.startsWith(LOCAL_SSH_PREFIX)
+            ? { kind: "ssh", config: await ensureSshConfig() }
+            : sshTarget;
       const opened = onConnect
         ? await onConnect(destination, dir)
         : destination.kind === "devContainer"
@@ -314,13 +358,24 @@ export function ConnectDialog({
     }
   };
 
-  const options = configs.map((c) => ({
-    value: c.id,
-    verbatim: true,
-    verbatimDetail: true,
-    label: c.name.trim() || sshLabel(c),
-    detail: sshLabel(c),
-  }));
+  const options = [
+    ...configs.map((c) => ({
+      value: c.id,
+      verbatim: true,
+      verbatimDetail: true,
+      label: c.name.trim() || sshLabel(c),
+      detail: sshLabel(c),
+    })),
+    ...localHosts
+      .filter((host) => !existingSshConfig(configs, host.alias))
+      .map((host) => ({
+        value: localSshValue(host.alias),
+        verbatim: true,
+        verbatimDetail: true,
+        label: host.alias,
+        detail: sshConfigHostDetail(host),
+      })),
+  ];
   const irohOptions = irohHosts.map((h) => ({
     value: h.id,
     verbatim: true,
@@ -479,7 +534,10 @@ export function ConnectDialog({
           />
           {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
           <Button
-            disabled={busy || (!container && !name)}
+            disabled={busy || (!container && !name) || (!iroh && ssh.startsWith(LOCAL_SSH_PREFIX))}
+            title={
+              !iroh && ssh.startsWith(LOCAL_SSH_PREFIX) ? tx("Open the project once to import this host.") : undefined
+            }
             onClick={() => void (container ? browseLocal() : wsl ? browseWsl() : list(path.trim() || "~"))}
           >
             {tx("Browse")}

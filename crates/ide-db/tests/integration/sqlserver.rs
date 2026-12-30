@@ -291,6 +291,9 @@ async fn sqlserver_introspection_works_under_a_case_sensitive_collation() {
         (&fk.map(String::from)[..], &["NO_ACTION", "NO_ACTION"].map(String::from)[..])
     );
     assert_eq!(cells(pool.rows(sql::foreign_keys(d), 100).await.unwrap()), [fk]);
+    for (_, q) in sql::server_objects(d).into_iter().flatten() {
+        pool.rows(q, 100).await.unwrap_or_else(|e| panic!("{q}: {}", e.message));
+    }
     assert_eq!(cells(pool.rows(&sql::completion_columns(d, sql::CompletionScope::All), 100).await.unwrap()).len(), 4);
     assert_eq!(cells(pool.rows(&sql::routines(d, "dbo").unwrap(), 100).await.unwrap())[0][..2], ["Touch", "procedure"]);
     let properties = cells(pool.rows(&sql::table_properties(d, "dbo", "Child").unwrap(), 100).await.unwrap());
@@ -567,5 +570,43 @@ async fn sqlserver_table_properties_are_read_and_the_compression_changes() {
         format!("drop schema {name}"),
     ] {
         run(statement).await;
+    }
+}
+
+#[tokio::test]
+async fn sqlserver_lists_server_and_database_objects() {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("oi_objects_{}", std::process::id());
+    db.execute("s", &format!("CREATE DATABASE {name}"), 1, &c).await.unwrap();
+    let target = format!("s:{name}");
+    for stmt in [
+        format!("CREATE LOGIN {name} WITH PASSWORD = 'Oi_objects_1'"),
+        format!("CREATE USER shopkeeper FOR LOGIN {name}"),
+        "CREATE ROLE readers".to_owned(),
+        format!("EXEC sp_addlinkedserver @server = '{name}', @srvproduct = 'SQL Server'"),
+    ] {
+        db.execute(&target, &stmt, 1, &c).await.unwrap();
+    }
+    let all = db.server_objects(&target).await.unwrap();
+    assert_eq!(kinds(&all.server), "Login ServerRole LinkedServer");
+    let logins = objects(&all.server, Kind::Login);
+    assert!(logins.contains(&"sa".to_owned()) && logins.contains(&name), "{logins:?}");
+    assert!(objects(&all.server, Kind::ServerRole).contains(&"sysadmin".to_owned()));
+    assert_eq!(objects(&all.server, Kind::LinkedServer), [name.as_str()]);
+    assert_eq!(kinds(&all.database), "User Role");
+    assert_eq!(objects(&all.database, Kind::User), ["dbo", "guest", "INFORMATION_SCHEMA", "shopkeeper", "sys"]);
+    let roles = objects(&all.database, Kind::Role);
+    assert!(roles.contains(&"db_owner".to_owned()) && roles.contains(&"readers".to_owned()), "{roles:?}");
+    db.disconnect(&target).await;
+    for stmt in [
+        format!("EXEC sp_dropserver '{name}'"),
+        format!("ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {name}"),
+        format!("DROP LOGIN {name}"),
+    ] {
+        db.execute("s", &stmt, 1, &c).await.unwrap();
     }
 }
