@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorState, Text } from "@codemirror/state";
-import { Tree } from "@lezer/common";
+import { NodeType, Tree } from "@lezer/common";
 import { EditorView } from "@codemirror/view";
 import { acceptCompletion, completionStatus, currentCompletions, startCompletion } from "@codemirror/autocomplete";
 import { languages } from "@codemirror/language-data";
@@ -267,6 +267,81 @@ describe("Python f-string occurrence from the syntax tree", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("does not copy a large literal when the caret line has no `{` inside it", () => {
+    const long = "x".repeat(4000);
+    const { text, pos, state } = pythonSyntaxState(`d = {"a": """${long}\n  ta|il\n"""\n}`);
+    const line = state.doc.lineAt(pos);
+    const spy = vi.spyOn(state.doc, "sliceString");
+    try {
+      const found = pythonFStringOccurrenceInState(state, pos);
+      const lengths = spy.mock.calls.map(([from, to]) => (to === undefined ? Number.POSITIVE_INFINITY : to - from));
+      expect(lengths.length).toBeGreaterThan(0);
+      expect(Math.max(...lengths)).toBeLessThanOrEqual(line.text.length);
+      expect(found).toBeNull();
+      expect(found).toEqual(pythonFStringOccurrence(text, pos));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("ignores a brace on an earlier line of a triple-quoted literal", () => {
+    for (const raw of [`s = """{a}\nlong\n...|"""`, `s = """{a\nlong\n...|"""`]) {
+      const { text, pos, state } = pythonSyntaxState(raw);
+      const found = pythonFStringOccurrenceInState(state, pos);
+      expect(found, raw).toBeNull();
+      expect(found, raw).toEqual(pythonFStringOccurrence(text, pos));
+    }
+  });
+
+  it("keeps nested quote and closing-brace scans inside the literal body", () => {
+    for (const raw of [`s = "hello {na|" + x}`, `d = {"k": "hello {na|"}`, `s = 'x {f("b", na|'`]) {
+      const { text, pos, state } = pythonSyntaxState(raw);
+      const found = pythonFStringOccurrenceInState(state, pos);
+      expect(found, raw).not.toBeNull();
+      expect(found, raw).toEqual(pythonFStringOccurrence(text, pos));
+      expect(found!.exprStart, raw).toBe(text.lastIndexOf("{"));
+      expect(found!.hasClosingBrace, raw).toBe(false);
+    }
+  });
+
+  it("falls back to the document scan when a recovered String node disagrees with the scan", () => {
+    const { text, pos, state } = pythonSyntaxState(`s = '{"id": {na|, "b": 1}'`);
+    const stringType = NodeType.define({ name: "String", id: 71 });
+    const recovered = new Tree(stringType, [], [], text.length - 5);
+    vi.mocked(syntaxTree).mockReturnValueOnce(new Tree(NodeType.none, [recovered], [4], text.length));
+    const found = pythonFStringOccurrenceInState(state, pos);
+    expect(found).not.toBeNull();
+    expect(found).toEqual(pythonFStringOccurrence(text, pos));
+    expect(found!.exprStart).toBe(text.lastIndexOf("{"));
+  });
+
+  it("returns null when the brace before the caret is already closed", () => {
+    for (const raw of [`s = "hello {a} lo|ng {b"`, `d = {"k": "hello {a} lo|ng {b"}`]) {
+      const { text, pos, state } = pythonSyntaxState(raw);
+      const found = pythonFStringOccurrenceInState(state, pos);
+      expect(found, raw).toBeNull();
+      expect(found, raw).toEqual(pythonFStringOccurrence(text, pos));
+    }
+  });
+
+  it("does not let a `\\N{` escape see a brace after the literal", () => {
+    const { text, pos, state } = pythonSyntaxState(`d = {"k": "\\N{x {na|"}`);
+    const found = pythonFStringOccurrenceInState(state, pos);
+    expect(found).not.toBeNull();
+    expect(found).toEqual(pythonFStringOccurrence(text, pos));
+    expect(found!.exprStart).toBe(text.lastIndexOf("{"));
+    expect(found!.textBraces).toEqual([text.indexOf("\\N{") + 2]);
+    expect(found!.hasClosingBrace).toBe(false);
+  });
+
+  it("stops closing-brace scans at the literal body", () => {
+    const { text, pos, state } = pythonSyntaxState(`d = {"k": "hello {a|ng"}`);
+    const found = pythonFStringOccurrenceInState(state, pos);
+    expect(found).not.toBeNull();
+    expect(found).toEqual(pythonFStringOccurrence(text, pos));
+    expect(found).toMatchObject({ exprStart: text.lastIndexOf("{"), hasClosingBrace: false });
   });
 
   it("caches document text and line starts per Text snapshot", () => {
