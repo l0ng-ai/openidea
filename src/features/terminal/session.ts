@@ -35,7 +35,7 @@ import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
 import { osc7Directory } from "./osc7";
-import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
+import { watchWindowsPty, windowsPtyOptions, withoutConsoleBlack } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
@@ -417,7 +417,7 @@ export class TerminalSession {
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
     hidden: () => typeof document !== "undefined" && document.hidden,
-    write: (data) => this.term.write(data),
+    write: (data) => this.term.write(withoutConsoleBlack(this.term, data)),
   });
   private lastSize = { cols: 0, rows: 0 };
   /** Per-tab font size offset (px) relative to `workflowSettings().terminal.fontSize`. */

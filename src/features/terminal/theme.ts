@@ -156,15 +156,20 @@ export function documentTokenReader(): TokenReader {
   };
 }
 
+export function isDarkBackground(background: string | undefined): boolean {
+  const bg = parseColor(background ?? "");
+  return !!bg && (bg[0] + bg[1] + bg[2]) / 3 < 128;
+}
+
 /**
  * On Windows, PowerShell's line editor draws the text being typed on the console's background,
  * which ConPTY reports as an explicit ANSI black: a black block on a dark grey terminal. The default
  * black takes the terminal's background there; a palette that sets its own black keeps it.
  */
 export function blendConsoleBlack(theme: ITheme): ITheme {
-  const bg = parseColor(theme.background ?? "");
-  const dark = bg && (bg[0] + bg[1] + bg[2]) / 3 < 128;
-  return dark && theme.black === "#000000" ? { ...theme, black: theme.background } : theme;
+  return isDarkBackground(theme.background) && theme.black === "#000000"
+    ? { ...theme, black: theme.background }
+    : theme;
 }
 
 export function readTerminalTheme(): ITheme {
