@@ -20,7 +20,8 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { exportData } from "./export";
+import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { parseInsertPaste } from "./pasteInsert";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
@@ -63,17 +64,7 @@ export interface GridColumn {
   enumValues?: readonly string[];
 }
 
-const NUMERIC_TYPE = /int|num|dec|real|float|double|money|serial|^bit$|^fixed\b/i;
-const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
-
-/** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
-export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
-  // ENUM contains "num", but even digit-only labels are strings.
-  if (/^enum(?:8|16)?\b/i.test(type)) return false;
-  if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
-  const values = sample.filter((v): v is string => v !== null);
-  return values.length > 0 && values.every((v) => NUMBER.test(v));
-}
+export { isNumericColumn } from "./model";
 
 /** The class of each Table Color Mapping wash; the cell sets its share of the wash in `--heat`. */
 const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
@@ -82,7 +73,7 @@ const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
 };
 
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
-export type CopyFormat = "tsv" | "csv" | "onerow";
+export type CopyFormat = "tsv" | "csv" | "tsvHeader" | "csvHeader" | "onerow" | "json" | "markdown" | "html";
 
 export interface GridProps {
   columns: readonly GridColumn[];
@@ -125,8 +116,8 @@ export interface GridProps {
   /** Extra context menu items for the selected rows. */
   /** Extra context-menu items for the selected rows (and columns). */
   rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
-  /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
-  copyAs?: (rows: number[]) => MenuItem[];
+  /** SQL statements use whole rows. WHERE uses the selected columns. */
+  copyAs?: (rows: number[], cols: number[]) => MenuItem[];
   /** Copy Reference of the selected cell's column; absent on grids without table columns. */
   columnReference?: (column: string) => string | null;
   /** Row number shown for row 0 (paging). */
@@ -646,7 +637,19 @@ export function Grid(props: GridProps) {
       if (!full) return;
       cut.forEach(({ i, j }, k) => (rows[i]![j] = full[k]!));
     }
-    const head = header ? cols.map((c) => columns[c]!.name) : null;
+    // Use the grid snapshot to keep row order, pending edits and full values without loading the entire page.
+    if (format === "json" || format === "markdown" || format === "html") {
+      const text = exportData(format, {
+        columns: cols.map((col) => columns[col]!),
+        rows,
+        table: "",
+        driver: props.driver ?? "sqlite",
+      });
+      void writeClipboardText(text);
+      return;
+    }
+    const withHeader = header || format === "csvHeader" || format === "tsvHeader";
+    const head = withHeader ? cols.map((c) => columns[c]!.name) : null;
     // One-Row lists SQL literals, so it keeps the stored values.
     const shownRows = () => rows.map((row) => row.map((v, j) => shownValue(cols[j]!, v)));
     const text =
@@ -654,7 +657,7 @@ export function Grid(props: GridProps) {
         ? toOneRow(rows, (v, c) =>
             sqlLiteral(v, props.driver, literalKind(props.driver, columns[cols[c]!]!.type, !!numeric[cols[c]!])),
           )
-        : format === "tsv"
+        : format === "tsv" || format === "tsvHeader"
           ? toTsv(head, shownRows())
           : toCsv(head, shownRows());
     void writeClipboardText(text);
@@ -1020,10 +1023,16 @@ export function Grid(props: GridProps) {
         label: "Copy as",
         submenu: [
           { kind: "action", action: "db.copyAsTsv", label: "TSV", arg: cellActions.current },
+          { kind: "action", action: "db.copyAsTsvHeader", label: "TSV with header", arg: cellActions.current },
           { kind: "action", action: "db.copyAsCsv", label: "CSV", arg: cellActions.current },
+          { kind: "action", action: "db.copyAsCsvHeader", label: "CSV with header", arg: cellActions.current },
+          { kind: "separator" },
+          { kind: "action", action: "db.copyAsJson", label: "JSON", arg: cellActions.current },
+          { kind: "action", action: "db.copyAsMarkdown", label: "Markdown", arg: cellActions.current },
+          { kind: "action", action: "db.copyAsHtml", label: "HTML", arg: cellActions.current },
           { kind: "action", action: "db.copyAsOneRow", label: "One-Row", arg: cellActions.current },
           ...(() => {
-            const more = props.copyAs?.(selectedRows()) ?? [];
+            const more = props.copyAs?.(selectedRows(), selectedCols()) ?? [];
             return more.length ? [{ kind: "separator" } as const, ...more] : [];
           })(),
         ],

@@ -64,6 +64,26 @@ async function openExport(page: Page) {
   return dialog;
 }
 
+test("the toolbar extractor copies only selected cells and Copy as leaves it selected", async ({ workbench: page }) => {
+  await seedResult(page);
+  const extractor = page.getByRole("button", { name: "Data extractor", exact: true });
+  await extractor.click();
+  await page.getByRole("option", { name: "JSON", exact: true }).click();
+  const amount = page.getByRole("gridcell").nth(1);
+  await amount.click();
+  await page.keyboard.press("Control+c");
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(1);
+  expect((await ipcCalls(page, "clipboard_write_text"))[0]!.text).toBe(
+    '[\n  {\n    "amount": 1.0000000000000000002\n  }\n]',
+  );
+  await amount.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as", exact: true }).click();
+  await page.getByRole("menuitem", { name: "CSV with header", exact: true }).click();
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(2);
+  expect((await ipcCalls(page, "clipboard_write_text"))[1]!.text).toBe("amount\r\n1.0000000000000000002");
+  await expect(extractor).toHaveText("JSON");
+});
+
 test("Copy as JSON preserves exact numeric values", async ({ workbench: page }) => {
   await seedResult(page);
   await page.getByRole("button", { name: "Export Data", exact: true }).click();

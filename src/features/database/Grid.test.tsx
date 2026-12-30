@@ -1670,7 +1670,7 @@ describe("the data view's context menu (DataGrip)", () => {
 
     open();
     fireEvent.click(screen.getByRole("menuitem", { name: /Data Extractor/ }));
-    expect(screen.getByRole("menuitemcheckbox", { name: /^CSV/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitemcheckbox", { name: /^CSV$/ })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /SQL Inserts/ }));
     expect(onExtractor).toHaveBeenCalledWith("sql");
 
@@ -1718,6 +1718,9 @@ describe("the data view's context menu (DataGrip)", () => {
     expect(await copyAs("SQL INSERT")).toBe("INSERT INTO cities (id, city) VALUES (2, 'Beijing');");
     expect(await copyAs("SQL UPDATE")).toBe("UPDATE cities SET city = 'Beijing' WHERE id = 2;");
     expect(await copyAs("SQL DELETE")).toBe("DELETE FROM cities WHERE id = 2;");
+    expect(await copyAs("Where Clause")).toBe("WHERE city = 'Beijing'");
+    expect(await copyAs("JSON")).toBe('[\n  {\n    "city": "Beijing"\n  }\n]');
+    expect(await copyAs("CSV with header")).toBe("city\r\nBeijing");
   });
 
   it.each([
@@ -1845,6 +1848,33 @@ describe("the data view's context menu (DataGrip)", () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city IN ('Shanghai', 'Beijing')");
   });
 
+  it.each([
+    ["json", '[\n  {\n    "city": "Beijing"\n  }\n]'],
+    ["markdown", "| city |\n| --- |\n| Beijing |"],
+    ["csvHeader", "city\r\nBeijing"],
+    ["tsvHeader", "city\nBeijing"],
+    ["html", "<table>\n<thead><tr><th>city</th></tr></thead>\n<tbody>\n<tr><td>Beijing</td></tr>\n</tbody>\n</table>"],
+  ] as const)("copies only selected cells as %s on Ctrl+C", async (format, expected) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const table = vi.fn(() => ({ columns, rows: data, table: "cities", driver: "postgres" as const }));
+    render(
+      <DataView
+        columns={columns}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: format, onChange: () => {}, table }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(expected));
+    expect(table).not.toHaveBeenCalled();
+  });
+
   it("keeps non-SQL extractors working from the context menu Copy item", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -1857,7 +1887,6 @@ describe("the data view's context menu (DataGrip)", () => {
           value={value}
           panel={null}
           onPanelChange={() => {}}
-          copyFormat="csv"
           extractor={{ value: "csv", onChange: () => {}, table }}
         />
         <ContextMenuHost />

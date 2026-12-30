@@ -10,6 +10,17 @@ const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): E
   driver,
 });
 
+it("escapes HTML headers and values, keeping NULL as an empty cell", () => {
+  const result = { ...data("<img>&", "TEXT"), columns: [{ name: "a&b<c>", type: "TEXT" }], rows: [["<img>&"], [null]] };
+  const html = exportData("html", result);
+  expect(html).toContain("<th>a&amp;b&lt;c&gt;</th>");
+  expect(html).toContain("<td>&lt;img&gt;&amp;</td>");
+  expect(html).toContain("<td></td>");
+  expect(exportData("html", result, { columnHeader: false, rowHeader: true, transpose: true })).not.toContain(
+    "<thead>",
+  );
+});
+
 const jsonNumber = (value: string) => `[\n  {\n    "value": ${value}\n  }\n]`;
 
 it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in JSON and SQL", (type) => {

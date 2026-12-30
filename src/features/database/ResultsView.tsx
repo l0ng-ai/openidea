@@ -32,11 +32,11 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  copyFormatOf,
+  type ExtractorFormat,
   exportMenu,
   type DataPanel,
 } from "./DataView";
-import { queryTable, type ExportData, type ExportFormat } from "./export";
+import { queryTable, type ExportData } from "./export";
 import { quoteIdent } from "./sql/complete";
 import {
   buildRowEdits,
@@ -313,7 +313,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const [view, setView] = useState<"table" | "chart">("table");
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExportFormat>("csv");
+  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
   const r = tab.outcome.result;
   const columns = useMemo(() => (r ? r.columns.map((c) => ({ name: c.name, type: c.typeName })) : []), [r]);
   const source = useDatabase((s) => s.sources.find((source) => source.id === splitTarget(tab.sourceId).id));
@@ -748,7 +748,6 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               panel={panel}
               onPanelChange={setPanel}
               onSelectedRowsChange={onSelectedRowsChange}
-              copyFormat={copyFormatOf(extractor)}
               extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
