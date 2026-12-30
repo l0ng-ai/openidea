@@ -9555,6 +9555,7 @@
   "{file} already has a request named {name}": "{file} already has a request named {name}",
   "The moved requests read {name}, which {file} defines as @{name}": "The moved requests read {name}, which {file} defines as @{name}",
   "{path} is not rewritten for the folder of {file}": "{path} is not rewritten for the folder of {file}",
+  "{path} is not a UTF-8 text file": "{path} is not a UTF-8 text file",
   "run {run} is moved into the file it runs": "run {run} is moved into the file it runs",
   "run {run} is moved and will find the request of {file} instead": "run {run} is moved and will find the request of {file} instead",
   "{file} has an error, so its requests cannot run: {unreadable}": "{file} has an error, so its requests cannot run: {unreadable}",

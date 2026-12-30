@@ -15343,6 +15343,7 @@
   "{path} changed since you approved it.": "{path} 自批准后已更改。",
   "{path} is a directory": "{path} 是目录",
   "{path} is not a folder": "{path} 不是文件夹",
+  "{path} is not a UTF-8 text file": "{path} 不是 UTF-8 文本文件",
   "{path} is not a writable dictionary file": "{path} 不是可写的词典文件",
   "{path} is unavailable.": "{path} 不可用。",
   "{path} no longer exists": "{path} 已不存在",
