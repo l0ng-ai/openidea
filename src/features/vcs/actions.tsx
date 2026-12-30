@@ -370,11 +370,12 @@ function focusedSelection(arg: unknown, ctx: { projectViewFocus?: unknown }): st
 }
 
 /**
- * The active editor's 0-based caret line when Show Diff came from the editor (toolbar button,
- * shortcut); undefined from the Project view, Commit/Changes tree or Git log (#15208).
+ * The 0-based line where the diff of `paths` starts: the one `arg` names, or the active editor's caret when
+ * the action came from the editor (toolbar button, shortcut), not from a tree or list of changes.
  */
-function editorCaretLine(arg: unknown, ctx: ContextKeys, paths: readonly string[]): number | undefined {
-  if (arg !== undefined || paths.length !== 1) return undefined;
+function diffLine(arg: unknown, ctx: ContextKeys, paths: readonly string[]): number | undefined {
+  if (arg && typeof arg === "object" && "line" in arg) return Number(arg.line);
+  if (arg !== undefined || paths.length !== 1 || commitDialogTreeSelection()) return undefined;
   if (ctx.projectViewFocus || projectViewContextLead()) return undefined;
   if (ctx.activeToolWindow && ctx.activeToolWindow !== "editor") return undefined;
   const handle = activeEditor();
@@ -1015,8 +1016,7 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
-        const line =
-          arg && typeof arg === "object" && "line" in arg ? Number(arg.line) : editorCaretLine(arg, ctx, paths);
+        const line = diffLine(arg, ctx, paths);
         if (await showDirectoryWorkingDiff(paths)) return;
         if (arg === undefined && !paths.some((path) => statusOf(path))) return notifyNoLocalChanges(paths[0]!);
         const tree = currentChangeTree();
@@ -1126,9 +1126,10 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       enabled: ({ arg }) => hasFileHistory(argPath(arg) ?? maybeEditorService()?.activePath()),
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();
-        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path));
+        const line = diffLine(arg, ctx, path ? [path] : []);
+        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path, line));
       },
     },
     {
