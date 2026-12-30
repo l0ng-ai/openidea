@@ -134,7 +134,9 @@ fn describe(container: &DockerContainer) -> String {
 fn daemon() -> IdeResult<()> {
     match ide_docker::availability(&DockerEndpoint::Default) {
         DockerAvailability::Ready { .. } => {}
-        DockerAvailability::NotInstalled => return Err(IdeError::unavailable("Docker is not installed")),
+        DockerAvailability::NotInstalled => {
+            return Err(IdeError::unavailable("Neither Docker nor Podman is installed"));
+        }
         DockerAvailability::DaemonDown { message, .. } => return Err(IdeError::unavailable(message)),
     }
     if ide_docker::endpoint_is_local(&DockerEndpoint::Default)? {
@@ -441,8 +443,7 @@ async fn start(call: Call) -> IdeResult<Output> {
         .host
         .blocking(move || {
             daemon()?;
-            let docker =
-                ide_docker::docker_executable().ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
+            let docker = ide_docker::binary(&DockerEndpoint::Default)?;
             Ok((crate::devcontainer::cli(&data_dir)?, docker))
         })
         .await?;
@@ -655,8 +656,7 @@ started in the container may keep running there. The container must be running (
                 .host
                 .blocking(move || {
                     daemon()?;
-                    let docker = ide_docker::docker_executable()
-                        .ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
+                    let docker = ide_docker::binary(&DockerEndpoint::Default)?;
                     Ok((crate::devcontainer::cli(&data_dir)?, docker))
                 })
                 .await?;

@@ -79,7 +79,7 @@ fn test_blank_username(ep: &DockerEndpoint, address: &str, cancel: &Cancellation
         // outlive the request or wait on a registry that is not answering.
         Err(error) if matches!(error.kind, ErrorKind::Cancelled | ErrorKind::TimedOut) => Err(error),
         Err(error) => {
-            let out = login_in(ep, None, &target.canonical, None, Some(cancel))?;
+            let out = login_in(&crate::resolve(ep), None, &target.canonical, None, Some(cancel))?;
             if out.success {
                 Ok(CLI_CREDENTIALS_OK.to_owned())
             } else {

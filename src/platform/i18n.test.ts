@@ -216,12 +216,12 @@ describe("t / locales", () => {
   });
 
   it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
-    await setLocale("zh-TW");
+    await setLocale("ko");
     const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
     expect(txTemplate(rearrange)).toBe(rearrange);
     expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
     // Also when a `tx` tag has built the same text.
-    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit 실패");
     expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
     expect(tx("Amend commit failed")).toBe("Amend commit failed");
     // Text built at runtime still matches templates.

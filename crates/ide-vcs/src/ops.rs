@@ -741,11 +741,10 @@ pub(crate) fn parse_numstat(text: &str) -> Vec<(String, u32, u32)> {
 pub(crate) fn diff_numstat(r: &Repo, from: &str, to: &str, paths: &[String]) -> IdeResult<Vec<FileLineStats>> {
     check_commits(&[from.to_string(), to.to_string()])?;
     let mut args =
-        vec!["--literal-pathspecs", "diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to];
+        vec!["--literal-pathspecs", "diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to, "--"];
     // Windows command lines are short; past this, the unfiltered diff still contains these paths.
     let limited = !paths.is_empty() && paths.iter().map(|p| p.len() + 1).sum::<usize>() <= 16_000;
     if limited {
-        args.push("--");
         args.extend(paths.iter().filter(|p| !p.is_empty()).map(String::as_str));
     }
     let out = run(r.root(), &args, None)?;

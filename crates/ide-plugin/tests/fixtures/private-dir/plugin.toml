@@ -1,7 +1,7 @@
 id = "test.private-dir"
 name = "Private directory fixture"
 version = "0.1.0"
-engines.openidea = "^1.23"
+engines.openidea = "^1.28"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 
@@ -32,6 +32,22 @@ title = "Read a byte range"
 [[contributes.commands]]
 id = "write"
 title = "Write file"
+
+[[contributes.commands]]
+id = "replace-error"
+title = "Replace the first ERROR with WARNING"
+
+[[contributes.commands]]
+id = "choose-save"
+title = "Choose a Save As destination"
+
+[[contributes.commands]]
+id = "hold-write"
+title = "Hold an uncommitted write"
+
+[[contributes.commands]]
+id = "commit-held"
+title = "Commit the held write"
 
 [[contributes.commands]]
 id = "open"

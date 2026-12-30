@@ -105,10 +105,18 @@ function dispatch(event: IdeEvent) {
   notifyEach(handlers.get("*") ?? [], (h) => h(event), what);
 }
 
+/** One backend payload: a single event, or a batched array of them in arrival order (#14379). */
+function dispatchPayload(payload: IdeEvent | IdeEvent[]) {
+  if (Array.isArray(payload)) for (const event of payload) dispatch(event);
+  else dispatch(payload);
+}
+
 function ensureListening() {
   if (unlisten || !isTauri()) return;
   // Window-scoped: a global `listen` also receives events emitted to other windows.
-  unlisten = getCurrentWebviewWindow().listen<IdeEvent>(IDE_EVENT, ({ payload }) => dispatch(payload));
+  unlisten = getCurrentWebviewWindow().listen<IdeEvent | IdeEvent[]>(IDE_EVENT, ({ payload }) =>
+    dispatchPayload(payload),
+  );
 }
 
 /** Resolves once backend events reach this window's handlers. */
@@ -131,9 +139,9 @@ export function onIdeEvent<K extends IdeEvent["type"]>(
   return () => set.delete(h);
 }
 
-/** Test helper: dispatch an event as if it came from the backend. */
-export function emitLocalIdeEvent(event: IdeEvent) {
-  dispatch(event);
+/** Test helper: dispatch an event, or a batched array of them, as if they came from the backend. */
+export function emitLocalIdeEvent(event: IdeEvent | IdeEvent[]) {
+  dispatchPayload(event);
 }
 
 export function isTauri(): boolean {
