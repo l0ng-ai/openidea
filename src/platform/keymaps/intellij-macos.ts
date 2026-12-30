@@ -98,6 +98,8 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.inlineCompletion.next": ["Alt+]"],
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Meta+P"],
+  "code.previousMethodOverload": ["Alt+Up"],
+  "code.nextMethodOverload": ["Alt+Down"],
   "code.quickDocumentation": ["F1", "Ctrl+J"],
   "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Alt+Space", "Meta+Y"],

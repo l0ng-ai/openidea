@@ -154,6 +154,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.inlineCompletion.next": ["Alt+]"],
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Meta+Shift+Space"],
+  "code.previousMethodOverload": ["Alt+Up"],
+  "code.nextMethodOverload": ["Alt+Down"],
   "code.quickDocumentation": ["Meta+K Meta+I"],
   "code.externalDocumentation": [],
   "code.quickDefinition": ["Alt+F12"],

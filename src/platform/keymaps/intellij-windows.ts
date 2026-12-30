@@ -99,6 +99,8 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.inlineCompletion.next": ["Alt+]"],
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Ctrl+P"],
+  "code.previousMethodOverload": ["Ctrl+Up"],
+  "code.nextMethodOverload": ["Ctrl+Down"],
   "code.quickDocumentation": ["Ctrl+Q"],
   "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Ctrl+Shift+I"],
