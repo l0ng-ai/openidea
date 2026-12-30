@@ -1365,6 +1365,21 @@ describe("names", () => {
     expect(kinds("select count(*) as count from users")).toEqual(["users=table"]);
   });
 
+  it("colours a cast's type as a type, not an alias", () => {
+    expect(kinds("select cast(id as int) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as bool) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as float) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as decimal) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as int4) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as int) from orders", "sqlite")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as int) from orders", "duckdb")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as bool) from orders", "mysql")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as int) from orders", "snowflake")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as int) from orders", "oracle")).toEqual(["id=column", "orders=table"]);
+    // The same words are no alias after AS either, like `integer` already was not.
+    expect(kinds("select id as int from users")).toEqual(["id=column", "users=table"]);
+  });
+
   it("paints a row-lock clause without a phantom table or alias", () => {
     expect(kinds("select id from users where id > 10 for update skip locked")).toEqual([
       "id=column",
