@@ -41,7 +41,7 @@ import {
   type RemoteFailure,
   type RemoteTarget,
 } from "./ops";
-import { PushChanges, pushChangesKey } from "./PushChanges";
+import { PushChanges, pushChangesRange } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
 import { RepoColor } from "./RepoColor";
@@ -899,11 +899,12 @@ function MultiPushDialog({
     const commit = shownCommitId && repoCommits.find((c) => c.id === shownCommitId);
     return commit ? [commit] : repoCommits;
   }, [shownCommitId, repoCommits]);
-  const {
-    diff,
-    show: showDiff,
-    close: closeDiff,
-  } = usePushDiff(shownRepo ? pushChangesKey(shownRepo.root, shownCommits) : "");
+  const changes = pushChangesRange(
+    shownRepo?.root ?? null,
+    shownCommits,
+    shownRepo ? inspection.resultOf(selectionOf(shownRepo)) : undefined,
+  );
+  const { diff, show: showDiff, close: closeDiff } = usePushDiff(changes.key);
 
   return (
     <Dialog
@@ -1099,7 +1100,8 @@ function MultiPushDialog({
         changes={
           shownRepo && (
             <PushChanges
-              key={pushChangesKey(shownRepo.root, shownCommits)}
+              key={changes.key}
+              base={changes.base}
               repo={shownRepo.root}
               commits={shownCommits}
               onSelectFile={showDiff}
@@ -1246,7 +1248,6 @@ function PushDialog({
     () => (commits && shownCommit >= 0 && commits[shownCommit] ? [commits[shownCommit]] : (commits ?? [])),
     [commits, shownCommit],
   );
-  const { diff, show: showDiff, close: closeDiff } = usePushDiff(pushChangesKey(repo, shownCommits));
   const [error, setError] = useState<string | null>(null);
   const [force, setForce] = useState(false);
   const [remoteVersion, reloadRemote] = useState(0);
@@ -1348,6 +1349,8 @@ function PushDialog({
       : null;
   const inspection = usePushInspection(selection ? [selection] : []);
   const checked = inspection.resultOf(selection);
+  const changes = pushChangesRange(repo, shownCommits, checked);
+  const { diff, show: showDiff, close: closeDiff } = usePushDiff(changes.key);
   const inspectedTip = checked?.state === "fetchRequired" ? null : checked?.remoteTip;
 
   const isTrackedTarget = !specialRef && remote === trackedRemote && target === trackedBranch;
@@ -1582,7 +1585,8 @@ function PushDialog({
           commits={commitList}
           changes={
             <PushChanges
-              key={pushChangesKey(repo, shownCommits)}
+              key={changes.key}
+              base={changes.base}
               repo={repo}
               commits={shownCommits}
               onShowAll={shownCommit >= 0 && commits.length > 1 ? () => setShownCommit(-1) : undefined}

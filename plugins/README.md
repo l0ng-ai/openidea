@@ -946,7 +946,9 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`,
   `lsp_references` (capped by `limit`), `lsp_hover_info` and
   `lsp_document_symbols` ask the running language servers, also for read-only
-  `jdt://` documents. Results outside the project's roots are dropped.
+  library classes: jdtls names them by a `jdt://` URI, java-analyzer by a file in
+  its cache. Pass that path back as it is. Other results outside the project's
+  roots are dropped.
 - **Console links and run output.** `host::set_console_links` makes regex
   matches in Run and Debug console output clickable; a click runs one of the
   plugin's declared commands. With the `run.output` capability, plugins

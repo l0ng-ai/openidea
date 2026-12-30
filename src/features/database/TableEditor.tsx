@@ -843,7 +843,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={(e) => showExport({ x: e.clientX, y: e.clientY })}
         />
         <IconButton
-          icon="import"
+          icon="general-import"
           title="Import Data from File…"
           disabled={!rowsEditable}
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}

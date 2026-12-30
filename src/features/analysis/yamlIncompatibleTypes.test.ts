@@ -297,6 +297,21 @@ describe("yamlIncompatibleTypesFindings", () => {
     expect(check("- \"user''s id\": alpha\n- 'user''s id': 1\n")).toEqual([]);
   });
 
+  it("compares double-quoted keys by their decoded value and quotes only the mismatched scalar", () => {
+    const source = '- name: first\n- "na\\u006de": 42\n- "n\\x61me": last\n';
+    expect(check(source)).toEqual(["42"]);
+    expect(apply(source, [findingsOf(source)[0]!.fix!])).toBe(source.replace("42", '"42"'));
+    expect(check(String.raw`[{'a"b': first}, {"a\"b": 1}]`)).toEqual(["1"]);
+    expect(check(String.raw`[{🚀: first}, {"\U0001F680": 2}]`)).toEqual(["2"]);
+    expect(check(String.raw`[{name: first}, {"n\x61me": 3}]`)).toEqual(["3"]);
+  });
+
+  it("distinguishes double-quoted escapes from literal backslashes", () => {
+    expect(check(String.raw`[{'one\ntwo': first}, {"one\ntwo": 1}]`)).toEqual([]);
+    expect(check(String.raw`[{'one\ntwo': first}, {"one\\ntwo": 1}]`)).toEqual(["1"]);
+    expect(check(String.raw`[{name: first}, {"\UFFFFFFFF": 1}]`)).toEqual([]);
+  });
+
   it("breaks ties by the first sibling's type", () => {
     expect(check("items:\n  - first\n  - 1\n")).toEqual(["1"]);
     expect(findingsOf("items:\n  - first\n  - 1\n")[0]).toMatchObject({ actual: "number", popular: "string" });

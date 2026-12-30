@@ -92,7 +92,7 @@ function dataSourceItems(): MenuItem[] {
       ],
     },
     { label: "Data Source from File…", icon: "folder", run: () => void sourceFromFile() },
-    { label: "Data Source from URL…", icon: "external-link", run: () => openDialog({ kind: "sourceUrl" }) },
+    { label: "Data Source from URL…", icon: "web", run: () => openDialog({ kind: "sourceUrl" }) },
     { label: "Import from Clipboard", icon: "paste", run: () => void sourceFromClipboard() },
   ];
 }

@@ -530,7 +530,7 @@ export function nodeMenu(
       if (ignoredDirectory(first)) {
         items.push({ kind: "action", action: "project.revealInFinder", arg: first.path });
       } else {
-        items.push({ label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) });
+        items.push({ label: "Jump to Source", icon: "edit-source", run: () => jumpToChangeSource(first) });
       }
     }
     if (openInAssociatedApp && associatedPaths.length) items.push(openInAssociatedApp);
@@ -700,7 +700,7 @@ export function nodeMenu(
       : []),
     {
       label: "Jump to Source",
-      icon: "external-link",
+      icon: "edit-source",
       shortcut: "F4",
       disabled: jumpTargetsFor(nodes).length === 0,
       run: () => void jumpToChangeSources(nodes),

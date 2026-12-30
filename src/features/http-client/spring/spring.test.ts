@@ -171,6 +171,20 @@ class Users {
     });
   });
 
+  it("renders named Map request parameters but skips maps that collect all values", () => {
+    const [controller] = springControllers(`@RestController
+class SearchController {
+    @GetMapping("/search")
+    String search(@RequestParam("filter") Map<String, String> filters,
+                  @RequestParam(name = "sort", defaultValue = "id:asc") java.util.Map<String, String> order,
+                  @RequestParam Map<String, String> all,
+                  @RequestHeader Map<String, String> headers) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost:8080" })).toBe(
+      "### SearchController.search\nGET http://localhost:8080/search?filter={{filter}}&sort=id%3Aasc\n",
+    );
+  });
+
   it("encodes literal query parameters without escaping request variables", () => {
     const [controller] = springControllers(`@RestController
 class SearchController {
@@ -506,6 +520,19 @@ describe("server address", () => {
       const config = parseYaml(`server:\n  ssl:\n    enabled: "${value}"`);
       expect(hostFromConfig([config])).toBe("https://localhost:8080");
     }
+  });
+
+  it("uses HTTPS for a server SSL bundle or PEM certificate unless explicitly disabled", () => {
+    const bundle = parseProperties("server.port=8443\nserver.ssl.bundle=web");
+    const pem = parseYaml(
+      "server:\n  port: 8443\n  ssl:\n    certificate: classpath:server.crt\n    certificate-private-key: classpath:server.key",
+    );
+    for (const config of [bundle, pem]) {
+      expect(hostFromConfig([config])).toBe("https://localhost:8443");
+      expect(hostFromConfig([parseProperties("server.ssl.enabled=off"), config])).toBe("http://localhost:8443");
+    }
+    const unused = parseProperties("spring.ssl.bundle.pem.web.keystore.certificate=classpath:server.crt");
+    expect(hostFromConfig([unused])).toBe("http://localhost:8080");
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {
