@@ -2708,6 +2708,7 @@
   "Commands": "命令",
   "Commands with substitutions, redirections or variable assignments always ask.": "包含替换、重定向或变量赋值的命令始终需要确认。",
   "Comment": "评论",
+  "Comments in the parameter list may be removed": "形参列表中的注释可能会被删除",
   "Comment Code": "注释代码",
   "Comment range cannot be adjusted while reviewing a single commit": "审查单个提交时无法调整评论范围",
   "Comment with Block Comment": "使用块注释",
