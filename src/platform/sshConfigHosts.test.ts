@@ -27,6 +27,20 @@ describe("splitSshConfigArgs", () => {
     expect(splitSshConfigArgs('"my host" other')).toEqual(["my host", "other"]);
     expect(splitSshConfigArgs("dev prod")).toEqual(["dev", "prod"]);
   });
+
+  it("stops at a comment, which only starts at the start of a word", () => {
+    expect(splitSshConfigArgs("web # production box")).toEqual(["web"]);
+    expect(splitSshConfigArgs("web #production")).toEqual(["web"]);
+    expect(splitSshConfigArgs("# production")).toEqual([]);
+    expect(splitSshConfigArgs("web#1 db")).toEqual(["web#1", "db"]);
+    expect(splitSshConfigArgs('"#web" "a # b" \'c\'#d')).toEqual(["#web", "a # b", "c#d"]);
+  });
+
+  it("removes only the escapes ssh knows", () => {
+    expect(splitSshConfigArgs(String.raw`/a\ b\\c\d`)).toEqual([String.raw`/a b\c\d`]);
+    expect(splitSshConfigArgs(String.raw`"a\"b" "a\ b" it\'s`)).toEqual(['a"b', String.raw`a\ b`, "it's"]);
+    expect(splitSshConfigArgs(String.raw`C:\Users\me\.ssh\id_rsa`)).toEqual([String.raw`C:\Users\me\.ssh\id_rsa`]);
+  });
 });
 
 describe("loadSshConfigHosts", () => {
@@ -76,6 +90,38 @@ describe("loadSshConfigHosts", () => {
         port: 2222,
         identityFile: "~/.ssh/id_ed25519",
         proxyJump: "bastion",
+      },
+    ]);
+  });
+
+  it("leaves out trailing comments", async () => {
+    const hosts = await loadSshConfigHosts(
+      memoryIo({
+        "/home/me/.ssh/config": [
+          "Host web # production box",
+          "  HostName 10.0.0.1 # main",
+          "  User al#ice # admin",
+          "  Port 2222 # not 22",
+          '  IdentityFile "~/.ssh/my key" # work',
+          "  ProxyJump bastion, inner # office",
+          "Include extra.conf # more hosts",
+          "Host plain",
+          "  ProxyJump none # direct",
+          "  IdentityFile none # agent",
+        ].join("\n"),
+        "/home/me/.ssh/extra.conf": "Host extra\n",
+      }),
+    );
+    expect(hosts).toEqual([
+      { alias: "extra", hostname: "extra", user: "", port: null, identityFile: "", proxyJump: "" },
+      { alias: "plain", hostname: "plain", user: "", port: null, identityFile: "", proxyJump: "" },
+      {
+        alias: "web",
+        hostname: "10.0.0.1",
+        user: "al#ice",
+        port: 2222,
+        identityFile: "~/.ssh/my key",
+        proxyJump: "bastion, inner",
       },
     ]);
   });
