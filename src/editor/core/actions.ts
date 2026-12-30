@@ -198,7 +198,7 @@ import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
 import { showContextMenu } from "@/ui";
-import { openNavBarPopup } from "./view/NavBarPopup";
+import { openNavBarPopup } from "./view/navBarState";
 import {
   cachedStructureQueries,
   completeStatementStructural,
