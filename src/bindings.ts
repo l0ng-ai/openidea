@@ -3864,9 +3864,9 @@ export const commands = {
 	script: string,
 	request: RequestId,
 } | null) => typedError<WorktreeCreation, IdeError>(__TAURI_INVOKE("vcs_add_worktree", { repo, path, commitish, newBranch, copyConfig, setup })),
-	vcsApplyMappedPatch: (repo: string | null, base: string | null, patch: string, paths: string[] | null, mappings: PatchPathMapping[]) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_mapped_patch", { repo, base, patch, paths, mappings })),
-	vcsApplyPatch: (repo: string | null, patch: string, paths: string[] | null) => typedError<ApplyOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_patch", { repo, patch, paths })),
-	vcsApplyProjectPatch: (base: string, patch: string, paths: string[] | null) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_project_patch", { base, patch, paths })),
+	vcsApplyMappedPatch: (repo: string | null, base: string | null, patch: string, paths: string[] | null, mappings: PatchPathMapping[], overwrite: boolean) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_mapped_patch", { repo, base, patch, paths, mappings, overwrite })),
+	vcsApplyPatch: (repo: string | null, patch: string, paths: string[] | null, overwrite: boolean) => typedError<ApplyOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_patch", { repo, patch, paths, overwrite })),
+	vcsApplyProjectPatch: (base: string, patch: string, paths: string[] | null, overwrite: boolean) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_project_patch", { base, patch, paths, overwrite })),
 	/**  Creates a changelist of the working copy at `repo`; returns its id. */
 	vcsBackendChangelistCreate: (repo: string | null, name: string, comment: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_create", { repo, name, comment })),
 	vcsBackendChangelistDelete: (repo: string | null, id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_delete", { repo, id })),
@@ -19290,6 +19290,8 @@ export type PatchFile = {
 	/**  Applies cleanly to the working tree (otherwise a 3-way merge is attempted). */
 	applies: boolean,
 	missingBase?: boolean,
+	/**  The patch creates the file, but a file is already at its path. */
+	exists?: boolean,
 };
 
 export type PatchFileDiff = {

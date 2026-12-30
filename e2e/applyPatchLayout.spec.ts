@@ -145,7 +145,7 @@ test("Apply Patch previews clipboard contents and applies them to the previewed 
   await expect(apply).toBeEnabled();
   await apply.click();
   await expect(dialog).toBeHidden();
-  await expect.poll(() => ipcCalls(page, "vcs_apply_patch")).toEqual([{ repo, patch, paths: null }]);
+  await expect.poll(() => ipcCalls(page, "vcs_apply_patch")).toEqual([{ repo, patch, paths: null, overwrite: false }]);
 });
 
 test("Apply Patch groups files by directory and includes a directory at once", async ({ workbench: page }) => {
@@ -176,7 +176,7 @@ test("Apply Patch groups files by directory and includes a directory at once", a
   await expect(dialog).toBeHidden();
   await expect
     .poll(() => ipcCalls(page, "vcs_apply_patch"))
-    .toEqual([{ repo, patch, paths: [invoice.path, settle.path] }]);
+    .toEqual([{ repo, patch, paths: [invoice.path, settle.path], overwrite: false }]);
 
   // The choice is remembered for the next patch.
   await openPatch(page, "file", [invoice, settle]);
@@ -208,7 +208,9 @@ test("Apply Patch applies only included files and updates the merge count", asyn
   await expect(dialog.getByText("1 of 2 selected")).toBeVisible();
   await apply.click();
   await expect(dialog).toBeHidden();
-  await expect.poll(() => ipcCalls(page, "vcs_apply_patch")).toEqual([{ repo, patch, paths: [invoice.path] }]);
+  await expect
+    .poll(() => ipcCalls(page, "vcs_apply_patch"))
+    .toEqual([{ repo, patch, paths: [invoice.path], overwrite: false }]);
 });
 
 test("Apply Patch opens a read-only diff for the selected row and loads its neighbours on demand", async ({
@@ -309,7 +311,7 @@ test("Apply Patch keeps project mappings through preview, target changes and par
   await expect(dialog).toBeHidden();
   await expect
     .poll(() => ipcCalls(page, "vcs_apply_project_patch"))
-    .toEqual([{ base: project, patch, paths: [billing.path] }]);
+    .toEqual([{ base: project, patch, paths: [billing.path], overwrite: false }]);
   expect(await ipcCalls(page, "vcs_apply_patch")).toEqual([]);
   expect(await ipcCalls(page, "vcs_patch_preview")).toEqual([
     { repo, patch, target: null, mappings: null },
@@ -376,7 +378,7 @@ test("Apply Patch maps a selected file and strips path components for both Diff 
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_apply_mapped_patch"))
-    .toEqual([{ repo, base: project, patch, paths: [moved.path], mappings }]);
+    .toEqual([{ repo, base: project, patch, paths: [moved.path], mappings, overwrite: false }]);
   expect(await ipcCalls(page, "vcs_apply_project_patch")).toEqual([]);
   expect(await ipcCalls(page, "vcs_apply_patch")).toEqual([]);
 });
@@ -437,7 +439,7 @@ test("Apply Patch lets a missing base use an existing file without renaming it",
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_apply_mapped_patch"))
-    .toEqual([{ repo, base: null, patch, paths: [missing.path], mappings }]);
+    .toEqual([{ repo, base: null, patch, paths: [missing.path], mappings, overwrite: false }]);
 });
 
 test("Apply Patch detects a matching directory and leaves equally good matches for review", async ({
@@ -498,7 +500,7 @@ test("Apply Patch detects a matching directory and leaves equally good matches f
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_apply_mapped_patch"))
-    .toEqual([{ repo, base: "/dev", patch, paths: null, mappings }]);
+    .toEqual([{ repo, base: "/dev", patch, paths: null, mappings, overwrite: false }]);
 });
 
 test("Apply Patch keeps a new file selected when its directory has several matches", async ({ workbench: page }) => {
@@ -539,7 +541,7 @@ test("Apply Patch keeps a new file selected when its directory has several match
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect
     .poll(() => ipcCalls(page, "vcs_apply_mapped_patch"))
-    .toEqual([{ repo, base: "/dev", patch, paths: null, mappings: [chosen, auto] }]);
+    .toEqual([{ repo, base: "/dev", patch, paths: null, mappings: [chosen, auto], overwrite: false }]);
 });
 
 test("Apply Patch assigns only successful and conflicted files to the chosen changelist", async ({
@@ -663,7 +665,48 @@ test("Apply Patch uses the working tree directly in staging mode", async ({ work
   const dialog = page.getByRole("dialog", { name: "Apply Patch: adjust-invoices.patch", exact: true });
   await expect(dialog.getByRole("textbox", { name: "Target changelist", exact: true })).toHaveCount(0);
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect.poll(() => ipcCalls(page, "vcs_apply_patch")).toEqual([{ repo, patch, paths: null }]);
+  await expect.poll(() => ipcCalls(page, "vcs_apply_patch")).toEqual([{ repo, patch, paths: null, overwrite: false }]);
   expect(await ipcCalls(page, "vcs_changelists_save")).toEqual([]);
   expect(await ipcCalls(page, "vcs_stage_without_content")).toEqual([]);
 });
+
+test("Apply Patch asks before overwriting the files it creates that already exist", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  const created = { ...invoice, kind: "added" as const, removed: 0, applies: false, exists: true };
+  const docs = { ...created, path: "api/resource/docs.ts" };
+  const openApi = { ...created, path: "api/resource/open-api.ts" };
+  const input = { ...created, path: "api/input/login.ts" };
+  await openPatch(page, "file", [invoice, docs, openApi, input]);
+  const dialog = page.getByRole("dialog", { name: "Apply Patch: adjust-invoices.patch", exact: true });
+  await expect(dialog.getByText("4 files", { exact: true })).toBeVisible();
+  // Files to overwrite are not counted as merges.
+  await expect(dialog.getByRole("status")).toHaveCount(0);
+  const apply = dialog.getByRole("button", { name: "Apply", exact: true });
+
+  await apply.click();
+  const ask = page.getByRole("dialog", { name: "Overwrite Existing Files", exact: true });
+  await expect(ask).toBeVisible();
+  const tree = ask.getByRole("tree", { name: "Existing files", exact: true });
+  await expect(tree.getByRole("treeitem")).toHaveCount(7);
+  await expect(tree.getByText(baseNameOf(invoice.path), { exact: true })).toHaveCount(0);
+  await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(ask).toBeHidden();
+  await expect(dialog).toBeVisible();
+  expect(await ipcCalls(page, "vcs_apply_patch")).toEqual([]);
+
+  await apply.click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole("checkbox", { name: "Include input", exact: true }).uncheck();
+  await expect(ask.getByRole("checkbox", { name: "Include billing", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "mixed",
+  );
+  await ask.getByRole("button", { name: "Overwrite", exact: true }).click();
+  await expect(ask).toBeHidden();
+  await expect(dialog).toBeHidden();
+  await expect
+    .poll(() => ipcCalls(page, "vcs_apply_patch"))
+    .toEqual([{ repo, patch, paths: [invoice.path, docs.path, openApi.path], overwrite: true }]);
+});
+
+const baseNameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
