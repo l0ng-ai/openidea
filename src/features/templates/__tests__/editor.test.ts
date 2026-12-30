@@ -418,6 +418,14 @@ describe("Tab expansion", () => {
     expect(expandPostfixAtCaret(v)).toBe(false);
   });
 
+  it("puts the caret after an expression with nested braces", async () => {
+    const v = await editor("typescript", "send({ to: { id: 1 }, meta: {} }).log");
+    expect(expandPostfixAtCaret(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("console.log(send({ to: { id: 1 }, meta: {} }));");
+    expect(v.state.selection.main.head).toBe(v.state.doc.length);
+  });
+
   it("wraps compound expressions for .not and offers a chooser", async () => {
     const v = await editor("java", "class A { void f() { boolean b = x > y.not");
     expect(expandPostfixAtCaret(v)).toBe(true);
