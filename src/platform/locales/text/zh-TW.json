@@ -1095,6 +1095,8 @@
   "Delete to Line End": "刪除至行尾",
   "Cut Line Backward": "向後剪下行",
   "Cut up to Line End": "剪下至行尾",
+  "Kill Selected Region": "剪下所選區域",
+  "Save to Kill Ring": "儲存到剪下環",
   "Kill to Word Start": "剪下至詞首",
   "Kill to Word End": "剪下至詞尾",
   "Hungry Backspace": "貪婪退格",
