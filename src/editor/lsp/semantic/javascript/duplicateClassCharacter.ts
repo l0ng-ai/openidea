@@ -105,9 +105,11 @@ const inspection = regExpInspection({
     SHORTHAND.test(text)
       ? tx`Duplicate predefined character class '${text}' inside character class`
       : tx`Duplicate character '${text}' inside character class`,
-  fixId: "javascript.removeDuplicateClassCharacter",
-  fixLabel: (text) => tx`Remove duplicate '${text}' from character class`,
-  removed: (found) => found,
+  fix: {
+    id: "javascript.removeDuplicateClassCharacter",
+    label: (text) => tx`Remove duplicate '${text}' from character class`,
+    removed: (found) => found,
+  },
 });
 
 export const duplicateClassCharacterFixes = inspection.fixes;

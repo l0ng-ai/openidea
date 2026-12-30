@@ -18,17 +18,19 @@ export interface RegExpProblem {
   to: number;
 }
 
-interface RegExpInspection {
+interface RegExpInspection<P extends RegExpProblem> {
   inspection: string;
   producer: string;
   /** The problems in `source`, a literal's text between its slashes. */
-  find: (source: string, flags: string) => RegExpProblem[];
+  find: (source: string, flags: string) => P[];
   /** The message for a problem whose code is `text`. */
-  message: (text: string) => string;
-  fixId: string;
-  fixLabel: (text: string) => string;
-  /** What the fix deletes. */
-  removed: (found: RegExpProblem) => RegExpProblem;
+  message: (text: string, found: P) => string;
+  fix?: {
+    id: string;
+    label: (text: string) => string;
+    /** What the fix deletes. */
+    removed: (found: P) => RegExpProblem;
+  };
 }
 
 /** The offset after the class that opens at `open`, or -1 when it doesn't end. */
@@ -43,24 +45,25 @@ export function classEnd(source: string, open: number, nested: boolean): number 
   return -1;
 }
 
-export function regExpInspection(options: RegExpInspection) {
-  const { inspection, producer } = options;
+export function regExpInspection<P extends RegExpProblem>(options: RegExpInspection<P>) {
+  const { inspection, producer, fix } = options;
 
   /** On by default; a profile can turn it off. */
   const isOn = () => inspectionProfile()[inspection]?.enabled ?? enabledByDefault(inspection);
 
   /** The problems of the regular expression literal at `from`..`to`. */
-  function problemsOf(doc: Text, from: number, to: number): RegExpProblem[] {
+  function problemsOf(doc: Text, from: number, to: number): P[] {
     const literal = /^\/(.+)\/(\w*)$/.exec(doc.sliceString(from, to));
     if (!literal) return [];
     return options.find(literal[1]!, literal[2]!).map((found) => ({
+      ...found,
       from: from + 1 + found.from,
       to: from + 1 + found.to,
     }));
   }
 
   /** Visits `tree` and the expressions a mixed parser (Svelte) mounted on top of it. */
-  function collect(tree: Tree, offset: number, doc: Text, parsed: number, out: RegExpProblem[]): void {
+  function collect(tree: Tree, offset: number, doc: Text, parsed: number, out: P[]): void {
     tree.iterate({
       enter(ref) {
         // Overlaid trees (Svelte's `{…}`) are not visited by `iterate`, so recurse into their mounts.
@@ -80,14 +83,14 @@ export function regExpInspection(options: RegExpInspection) {
   }
 
   /** Every problem in the regular expression literals of `state`, in document order. */
-  function problems(state: EditorState, tree: Tree = syntaxTree(state)): RegExpProblem[] {
-    const out: RegExpProblem[] = [];
+  function problems(state: EditorState, tree: Tree = syntaxTree(state)): P[] {
+    const out: P[] = [];
     collect(tree, 0, state.doc, tree.length, out);
     return out.sort((a, b) => a.from - b.from);
   }
 
   /** The problem at exactly `from`..`to`, or for a caret the innermost one around it, the one after it if two touch it. */
-  function problemAt(state: EditorState, from: number, to: number): RegExpProblem | null {
+  function problemAt(state: EditorState, from: number, to: number): P | null {
     const tree = syntaxTree(state);
     for (const side of [1, -1] as const) {
       const node = tree.resolveInner(from, side);
@@ -102,17 +105,22 @@ export function regExpInspection(options: RegExpInspection) {
     return null;
   }
 
-  function fixOf(view: EditorView, found: RegExpProblem, doc: Text): ContributedIntention {
+  function fixOf(
+    view: EditorView,
+    { id, label, removed }: NonNullable<typeof fix>,
+    found: P,
+    doc: Text,
+  ): ContributedIntention {
     return {
-      id: options.fixId,
-      label: options.fixLabel(doc.sliceString(found.from, found.to)),
+      id,
+      label: label(doc.sliceString(found.from, found.to)),
       icon: "bulb",
       quickFix: true,
       emphasis: true,
       run: () => {
         // The document may have changed while the popup was open.
         if (view.state.doc !== doc || view.state.readOnly || docOf(view)?.readOnly) return;
-        const { from, to } = options.removed(found);
+        const { from, to } = removed(found);
         view.dispatch({
           changes: { from, to },
           selection: { anchor: from },
@@ -126,9 +134,9 @@ export function regExpInspection(options: RegExpInspection) {
   /** The fix for the problem reported at `from`..`to`. */
   function fixes(view: EditorView, from: number, to: number): ContributedIntention[] {
     const { state } = view;
-    if (state.readOnly || docOf(view)?.readOnly || !isOn()) return [];
+    if (!fix || state.readOnly || docOf(view)?.readOnly || !isOn()) return [];
     const found = problemAt(state, from, to);
-    return found ? [fixOf(view, found, state.doc)] : [];
+    return found ? [fixOf(view, fix, found, state.doc)] : [];
   }
 
   /** The fix for the problem at the caret. */
@@ -180,7 +188,7 @@ export function regExpInspection(options: RegExpInspection) {
         problems(state, tree).map((found) => ({
           range: offsetsToRange(state.doc, found.from, found.to),
           severity: "warning",
-          message: options.message(state.sliceDoc(found.from, found.to)),
+          message: options.message(state.sliceDoc(found.from, found.to), found),
           source: "RegExp",
           code: inspection,
         })),
