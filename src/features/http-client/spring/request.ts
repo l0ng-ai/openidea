@@ -84,7 +84,8 @@ export function hostFromConfig(configs: Map<string, string>[]): string {
     for (const c of configs)
       for (const k of keys) {
         const v = resolveConfigValue(c.get(k));
-        if (v) return v;
+        // A profile can explicitly clear a value such as the base context path.
+        if (v !== null) return v;
       }
     return null;
   };

@@ -33,6 +33,7 @@ import {
   commands,
   nextRequestId,
   onIdeEvent,
+  type BlameLine,
   type OutlineItem,
   type Pos,
   type RequestId,
@@ -46,7 +47,7 @@ import { posToOffset } from "./positions";
 import { featureBackoff, onLspRefresh, onServerSettled } from "./availability";
 import { inForeground, onForeground } from "./foreground";
 import { editorPrefs } from "@/platform/editorSettings";
-import { authorLabel, authorSummary, authorTooltip, blameFor, onBlameInvalidated } from "./authorLens";
+import { authorLabel, authorSummary, authorTooltip, blameFor, cachedBlameFor, onBlameInvalidated } from "./authorLens";
 import { tx } from "@/platform/i18n";
 import { languageInfo, languagesForPath } from "@/editor/core/cm/languages";
 import { overrideKey, userFileType, validateFileTypeOverrides, validateFileTypes } from "@/platform/fileTypes";
@@ -68,12 +69,19 @@ const MAX_PER_PASS = 40;
 const CONCURRENCY = 4;
 /** The Dart analyzer is a single isolate; overlapping references stall completion. */
 const DART_CONCURRENCY = 1;
-/** Lines above/below the viewport that are counted too, so scrolling feels instant. */
-const MARGIN_LINES = 10;
-/** A pass starts this long after what calls for it: an edit, a scroll, a change in another file. */
-const PASS_DELAY_MS = 900;
+/** Lines above/below the viewport that are counted first, so scrolling feels instant. */
+const MARGIN_LINES = 40;
+/** Delay before the first pass on open, or after settings / blame / server refreshes. */
+const INITIAL_DELAY_MS = 50;
+/** Delay before counting declarations scrolled into view. */
+const SCROLL_DELAY_MS = 100;
+/** Minimum delay after an edit or a change in another file before recounting. */
+const EDIT_DELAY_MS = 900;
+/** Delay before retrying a count that came back incomplete while the server was indexing. */
+const RETRY_DELAY_MS = 960;
 /** The longest an edit puts off the next pass, however long this editor's passes take. */
 const MAX_EDIT_DELAY_MS = 10_000;
+const MAX_CACHED_DOCS = 32;
 /**
  * Passes that ask again for a count that came back incomplete. Servers call an empty answer
  * incomplete while any of their progress runs, and jdtls reports progress for a few
@@ -116,7 +124,14 @@ export interface LensTarget {
   /** 0-based lines of the whole declaration. */
   startLine: number;
   endLine: number;
+  /** Whether VCS Code Author (`authorLens`) applies here (types and callables, not member fields). */
+  author?: boolean;
 }
+
+const TYPE_CONTAINER_KINDS = new Set<SymbolKind>(["class", "interface", "struct", "enum", "trait"]);
+const MEMBER_LENS_KINDS = new Set<SymbolKind>(["field", "property", "constant", "enumMember"]);
+/** Languages whose fields, constants and properties get a usages lens, not only types and callables. */
+const MEMBER_LENS_LANGUAGES = new Set(["java", "kotlin"]);
 
 /** Servers name callbacks and anonymous functions (`<function>`, `map() callback`); they have no usages. */
 const anonymous = (name: string) => /^<.*>$/.test(name) || / callback$/.test(name);
@@ -135,10 +150,19 @@ function anonymousPhp({ name, kind, selection_range }: OutlineItem, text: Text):
 /** Declarations worth a usages lens, in document order. Exported for tests. */
 export function lensTargets(items: readonly OutlineItem[], language: string, text: Text): LensTarget[] {
   const php = language === "php" || language === "blade";
+  const allowMembers = MEMBER_LENS_LANGUAGES.has(language);
   const out: LensTarget[] = [];
-  const walk = (list: readonly OutlineItem[]) => {
+  const walk = (list: readonly OutlineItem[], parentKind: SymbolKind | null) => {
     for (const it of list) {
-      if (LENS_KINDS.has(it.kind) && !anonymous(it.name) && !(php && anonymousPhp(it, text)))
+      const primary = LENS_KINDS.has(it.kind);
+      const member =
+        !primary &&
+        allowMembers &&
+        parentKind !== null &&
+        TYPE_CONTAINER_KINDS.has(parentKind) &&
+        MEMBER_LENS_KINDS.has(it.kind);
+      const skipAnon = anonymous(it.name) || (php && anonymousPhp(it, text));
+      if ((primary || member) && !skipAnon)
         out.push({
           name: it.name,
           line: it.selection_range.start.line,
@@ -146,11 +170,12 @@ export function lensTargets(items: readonly OutlineItem[], language: string, tex
           col: it.selection_range.start.col + (/^[.#][\w-]/.test(it.name) ? 1 : 0),
           startLine: it.range.start.line,
           endLine: it.range.end.line,
+          author: primary,
         });
-      if (it.children.length) walk(it.children);
+      if (it.children.length) walk(it.children, skipAnon ? null : it.kind);
     }
   };
-  walk(items);
+  walk(items, null);
   const seen = new Set<number>();
   return out
     .sort((a, b) => a.line - b.line || a.col - b.col)
@@ -223,7 +248,10 @@ const usagesEnabled = () => editorPrefs().inlay.codeVision && editorPrefs().inla
  * bodies holding none worth one (a local class is no outline target). IDEA's Code Vision collects
  * its placeholders from the syntax tree the same way, before any count runs.
  */
-const PLACEHOLDER_SYNTAX: Record<string, { declarations: ReadonlySet<string>; bodies: ReadonlySet<string> }> = {
+const PLACEHOLDER_SYNTAX: Record<
+  string,
+  { declarations: ReadonlySet<string>; members: ReadonlySet<string>; bodies: ReadonlySet<string> }
+> = {
   java: {
     declarations: new Set([
       "ClassDeclaration",
@@ -235,25 +263,32 @@ const PLACEHOLDER_SYNTAX: Record<string, { declarations: ReadonlySet<string>; bo
       "ConstructorDeclaration",
       "CompactConstructorDeclaration",
     ]),
-    bodies: new Set(["Block", "ConstructorBody"]),
+    members: new Set(["FieldDeclaration", "ConstantDeclaration", "EnumConstant", "RecordComponent"]),
+    bodies: new Set(["Block", "ConstructorBody", "ObjectCreationExpression"]),
   },
 };
 
 /**
- * Placeholders for the usages lenses of the declarations the syntax tree has parsed so far, at
+ * Placeholders for the Code Vision rows of the declarations the syntax tree has parsed so far, at
  * their names, so the rows are held from the editor's first frame. Exported for tests.
  */
-export function placeholderLenses(state: EditorState): CodeLens[] {
+export function placeholderLenses(state: EditorState, kind: CodeLens["kind"] = "usages"): CodeLens[] {
   const syntax = placeholderSyntax(state);
   if (!syntax) return [];
+  const includeMembers = kind === "usages";
   const title = usagesLabel(0);
   const out: CodeLens[] = [];
   syntaxTree(state).iterate({
     enter(node) {
       if (syntax.bodies.has(node.name)) return false;
-      if (!syntax.declarations.has(node.name)) return;
-      const name = node.node.getChild("Definition") ?? node.node.getChild("Identifier");
-      if (name) out.push({ pos: name.from, title, order: 10, kind: "usages", placeholder: true });
+      const isMember = includeMembers && syntax.members.has(node.name);
+      if (!isMember && !syntax.declarations.has(node.name)) return;
+      const name =
+        node.node.getChild("Definition") ??
+        node.node.getChild("Identifier") ??
+        node.node.getChild("VariableDeclarator")?.getChild("Definition");
+      if (name) out.push({ pos: name.from, title, order: 10, kind, placeholder: true });
+      if (isMember) return false;
     },
   });
   return out;
@@ -262,19 +297,69 @@ export function placeholderLenses(state: EditorState): CodeLens[] {
 const placeholderSyntax = (state: EditorState) => PLACEHOLDER_SYNTAX[state.facet(language)?.name ?? ""];
 
 /**
- * Whether this editor's usages lenses are counted, so their rows are worth holding: a language
- * server is configured for its language. A row held where no count can come would only be taken
- * away again when the count fails, moving the code up instead.
+ * Which top-positioned Code Vision kind needs rows held above declarations before its pass finishes:
+ * `usages` when shown above declarations, else `author` when shown above declarations (e.g. when
+ * `usages` is placed at the end of the line). Null when no per-declaration top row will come.
  */
-function placeholdersWanted(state: EditorState): boolean {
+function placeholderHoldKind(state: EditorState): CodeLens["kind"] | null {
   const doc = state.facet(lspDoc);
-  return (
-    !!doc &&
-    !!languageInfo(doc.language)?.languageServers?.length &&
-    usagesEnabled() &&
-    !isLibrarySource(doc) &&
-    !usagesBackoff.active(doc.doc)
-  );
+  if (!doc || !languageInfo(doc.language)?.languageServers?.length || isLibrarySource(doc)) return null;
+  const inlay = editorPrefs().inlay;
+  if (!inlay.codeVision) return null;
+  if (inlay.codeVisionUsages && !usagesBackoff.active(doc.doc) && inlay.codeVisionUsagesPosition !== "right")
+    return "usages";
+  if (inlay.codeVisionAuthor && !doc.virtual && inlay.codeVisionAuthorPosition !== "right") return "author";
+  return null;
+}
+
+interface CachedDocUsages {
+  doc: Text;
+  epoch: number;
+  outline: { items: OutlineItem[]; targets: LensTarget[] } | null;
+  counts: Map<string, number>;
+}
+
+const docUsages = new Map<string, CachedDocUsages>();
+let usagesEpoch = 0;
+let watchingUsages = false;
+
+function watchUsagesChanges() {
+  if (watchingUsages) return;
+  watchingUsages = true;
+  onEditorEvent((e) => {
+    if (e.type === "docChanged" || e.type === "docClosed") usagesEpoch++;
+  });
+  onIdeEvent("docPatched", () => {
+    usagesEpoch++;
+  });
+  onIdeEvent("workspaceEditApplied", () => {
+    usagesEpoch++;
+  });
+  onIdeEvent("fsChanged", (e) => {
+    if (touchesSource(e)) usagesEpoch++;
+  });
+  onNavigationProvidersChanged(() => {
+    usagesEpoch++;
+  });
+  onIdeEvent("lspRefresh", (e) => {
+    if (e.kind === "codeLens") usagesEpoch++;
+  });
+}
+
+function peekDocUsages(path: string, doc: Text): CachedDocUsages | undefined {
+  const entry = docUsages.get(path);
+  return entry && entry.doc === doc && entry.epoch === usagesEpoch ? entry : undefined;
+}
+
+function ensureDocUsages(path: string, doc: Text): CachedDocUsages {
+  let entry = docUsages.get(path);
+  if (!entry || entry.doc !== doc || entry.epoch !== usagesEpoch) {
+    entry = { doc, epoch: usagesEpoch, outline: null, counts: new Map() };
+  }
+  docUsages.delete(path);
+  docUsages.set(path, entry);
+  if (docUsages.size > MAX_CACHED_DOCS) docUsages.delete(docUsages.keys().next().value!);
+  return entry;
 }
 
 const setLenses = StateEffect.define<CodeLens[]>();
@@ -285,10 +370,113 @@ interface LensState {
   counted: boolean;
 }
 
-const held = (state: EditorState): LensState => ({
-  lenses: placeholdersWanted(state) ? placeholderLenses(state) : [],
-  counted: false,
-});
+const targetKey = (t: LensTarget) => `${t.line}:${t.col}:${t.name}`;
+
+function buildTargetLenses(
+  state: EditorState,
+  doc: NonNullable<ReturnType<typeof docOf>>,
+  targets: readonly LensTarget[],
+  counts: ReadonlyMap<string, number>,
+  incomplete: ReadonlySet<string>,
+  lines: readonly BlameLine[] | null | undefined,
+  shown: ReadonlyMap<number, CodeLens>,
+): CodeLens[] {
+  const text = state.doc;
+  const usagesWanted = usagesEnabled() && !isLibrarySource(doc);
+  const usages = usagesWanted && !usagesBackoff.active(doc.doc);
+  const authors = authorEnabled() && !doc.virtual;
+  const allowNoUsages = editorPrefs().inlay.codeVisionNoUsages;
+  const holdKind = placeholderSyntax(state) ? placeholderHoldKind(state) : null;
+  const holdUsages = usages && holdKind === "usages";
+  const holdAuthor = authors && holdKind === "author" && lines === undefined;
+  const lenses: CodeLens[] = [];
+  // WebStorm's Code Vision on a Vue or Svelte component: its usages from other files, on request.
+  if (usagesWanted && (doc.language === "vue" || doc.language === "svelte") && !doc.virtual) {
+    const path = doc.path;
+    lenses.push({
+      pos: 0,
+      title: tx("Show component usages"),
+      tooltip: tx("Find where this component is imported and used"),
+      order: 5,
+      kind: "usages",
+      run: () => void import("@/editor/refactor").then((m) => m.showFileUsages(path)),
+    });
+  }
+  for (const t of targets) {
+    const offset = posToOffset(text, { line: t.line, col: t.col });
+    const who = authors && lines && t.author !== false ? authorSummary(lines, t.startLine, t.endLine) : null;
+    if (who)
+      lenses.push({
+        pos: offset,
+        title: authorLabel(who),
+        tooltip: authorTooltip(who),
+        icon: "user",
+        order: 20,
+        kind: "author",
+        run: toggleAnnotations,
+      });
+    else if (holdAuthor && t.author !== false)
+      lenses.push({ pos: offset, title: usagesLabel(0), order: 20, kind: "author", placeholder: true });
+    const k = targetKey(t);
+    const n = usages ? counts.get(k) : undefined;
+    if (n !== undefined) {
+      if (n === 0 && !allowNoUsages) continue;
+      // An entry point is used by the runtime, not the source: no usages hint, as for Java's main.
+      if (
+        n === 0 &&
+        doc.language === "go" &&
+        t.name === "main" &&
+        !doc.path.endsWith("_test.go") &&
+        isGoEntryPoint(state, offset)
+      )
+        continue;
+      const run: NonNullable<CodeLens["run"]> = (v) => {
+        const current = v.state.facet(codeLenses).find((l) => l.run === run);
+        if (current) openUsages(v, Math.min(current.pos, v.state.doc.length));
+      };
+      lenses.push({
+        pos: offset,
+        title: usagesLabel(n),
+        tooltip: tx`Show usages of ${t.name}`,
+        order: 10,
+        kind: "usages",
+        run,
+      });
+      continue;
+    }
+    // No fresh count: keep the lens already shown (with its mapped position)
+    // until a complete answer replaces it.
+    if (!usagesWanted) continue;
+    const stale = shown.get(t.line);
+    if (stale && (allowNoUsages || stale.title !== usagesLabel(0))) lenses.push(stale);
+    // Still counting: hold its row until the count arrives.
+    else if (!stale && holdUsages && !counts.has(k) && !incomplete.has(k))
+      lenses.push({ pos: offset, title: usagesLabel(0), order: 10, kind: "usages", placeholder: true });
+  }
+  return lenses;
+}
+
+const NO_INCOMPLETE: ReadonlySet<string> = new Set();
+const NO_SHOWN: ReadonlyMap<number, CodeLens> = new Map();
+
+const held = (state: EditorState): LensState => {
+  const doc = state.facet(lspDoc);
+  if (doc) {
+    const warm = peekDocUsages(doc.path, state.doc);
+    if (warm?.outline) {
+      const blame = authorEnabled() && !doc.virtual ? cachedBlameFor(doc.path, state.doc) : null;
+      return {
+        lenses: buildTargetLenses(state, doc, warm.outline.targets, warm.counts, NO_INCOMPLETE, blame, NO_SHOWN),
+        counted: true,
+      };
+    }
+  }
+  const kind = placeholderHoldKind(state);
+  return {
+    lenses: kind ? placeholderLenses(state, kind) : [],
+    counted: false,
+  };
+};
 
 const lensField = StateField.define<LensState>({
   create: held,
@@ -358,21 +546,23 @@ class UsagesLensPlugin {
   private closed = false;
 
   constructor(private view: EditorView) {
-    this.refresh();
+    watchUsagesChanges();
+    this.refresh(INITIAL_DELAY_MS);
     this.unsubscribe = useProject.subscribe((s, prev) => {
       if (s.settings === prev.settings) return;
       this.heldUntil = 0;
-      this.refresh();
+      this.refresh(INITIAL_DELAY_MS);
     });
-    // Counts computed while the server was indexing may be incomplete.
+    // Counts computed while the server was indexing may be incomplete. Counting can itself make a server
+    // send this, so these keep the longer delay.
     this.offReady = onLspRefresh("codeLens", () => this.invalidate());
     this.offSettled = onServerSettled(() => {
       if (!this.incomplete.size) return;
       this.incomplete.clear();
       this.retries.clear();
-      this.refresh();
+      this.refresh(INITIAL_DELAY_MS);
     });
-    this.offBlame = onBlameInvalidated(() => this.refresh());
+    this.offBlame = onBlameInvalidated(() => this.refresh(INITIAL_DELAY_MS));
     // Requests the user waits for go first (Go to Declaration, ⌥↵, a refactoring): counts search
     // the whole project on the same server, so in-flight ones are cancelled and asked again once
     // the user's request is done.
@@ -383,7 +573,7 @@ class UsagesLensPlugin {
         this.yielded = true;
       } else if (this.yielded) {
         this.yielded = false;
-        this.schedule();
+        this.schedule(INITIAL_DELAY_MS);
       }
     });
     // Counts cover the whole project, so a change anywhere can outdate them
@@ -393,18 +583,18 @@ class UsagesLensPlugin {
     // statement is indexed after its Java declaration). This view's own edits
     // already refresh through `update`.
     const offDocs = onEditorEvent((e) => {
-      if (e.type === "docChanged" && e.doc !== docOf(this.view)?.doc) this.invalidate();
-      else if (e.type === "docClosed") this.invalidate();
+      if (e.type === "docChanged" && e.doc !== docOf(this.view)?.doc) this.invalidate(EDIT_DELAY_MS);
+      else if (e.type === "docClosed") this.invalidate(EDIT_DELAY_MS);
     });
     const offPatches = onIdeEvent("docPatched", (e) => {
-      if (e.doc !== docOf(this.view)?.doc) this.invalidate();
+      if (e.doc !== docOf(this.view)?.doc) this.invalidate(EDIT_DELAY_MS);
     });
     const offBackend = [
-      onIdeEvent("workspaceEditApplied", () => this.invalidate()),
+      onIdeEvent("workspaceEditApplied", () => this.invalidate(EDIT_DELAY_MS)),
       onIdeEvent("fsChanged", (e) => {
-        if (touchesSource(e)) this.invalidate();
+        if (touchesSource(e)) this.invalidate(EDIT_DELAY_MS);
       }),
-      onNavigationProvidersChanged(() => this.invalidate()),
+      onNavigationProvidersChanged(() => this.invalidate(EDIT_DELAY_MS)),
     ];
     this.offChanges = () => {
       offDocs();
@@ -414,11 +604,12 @@ class UsagesLensPlugin {
   }
 
   /** Counts are cached until anything in the project may have changed them. */
-  private invalidate() {
-    this.cache.clear();
+  private invalidate(delayMs = EDIT_DELAY_MS) {
+    this.cache = new Map();
+    this.cacheDoc = null;
     this.incomplete.clear();
     this.retries.clear();
-    this.refresh();
+    this.refresh(delayMs);
   }
 
   update(u: ViewUpdate) {
@@ -429,21 +620,21 @@ class UsagesLensPlugin {
       // An edit outdates every count on screen. On a server that takes seconds to count them again,
       // a pass in each short pause delays the completion of the next word typed.
       this.heldUntil = performance.now() + Math.min(this.passCost, MAX_EDIT_DELAY_MS);
-      this.schedule();
+      this.schedule(EDIT_DELAY_MS);
     } else if (u.viewportChanged || shownAgain(u)) {
       // Scrolling and layout changes don't invalidate references. Keep the current
       // batch's counts and look at the latest viewport once they come back.
       if (this.activeGeneration === this.generation) this.viewportChanged = true;
       else {
         this.heldUntil = 0;
-        this.schedule();
+        this.schedule(shownAgain(u) ? INITIAL_DELAY_MS : SCROLL_DELAY_MS);
       }
     }
   }
 
-  private schedule() {
+  private schedule(baseDelay = INITIAL_DELAY_MS) {
     clearTimeout(this.timer);
-    const delay = Math.max(PASS_DELAY_MS, this.heldUntil - performance.now());
+    const delay = Math.max(baseDelay, this.heldUntil - performance.now());
     this.timer = setTimeout(() => void this.run(), delay);
   }
 
@@ -463,9 +654,24 @@ class UsagesLensPlugin {
     this.pending.clear();
   }
 
-  private refresh() {
+  private refresh(delayMs = INITIAL_DELAY_MS) {
     this.cancel();
-    this.schedule();
+    this.schedule(delayMs);
+  }
+
+  private publishLenses(
+    doc: NonNullable<ReturnType<typeof docOf>>,
+    targets: readonly LensTarget[],
+    lines: readonly BlameLine[] | null | undefined,
+  ) {
+    const view = this.view;
+    const shown = new Map<number, CodeLens>();
+    for (const l of view.state.facet(codeLenses)) {
+      if (l.kind === "usages" && !l.placeholder) shown.set(view.state.doc.lineAt(l.pos).number - 1, l);
+    }
+    const lenses = buildTargetLenses(view.state, doc, targets, this.cache, this.incomplete, lines, shown);
+    const before = view.state.field(lensField);
+    if (!before.counted || !sameLenses(before.lenses, lenses)) view.dispatch({ effects: setLenses.of(lenses) });
   }
 
   private async run() {
@@ -495,19 +701,23 @@ class UsagesLensPlugin {
       if (view.state.field(lensField).lenses.length) view.dispatch({ effects: setLenses.of([]) });
       return;
     }
-    // Counts no longer come (switched off, or the server is unavailable): the rows held for them go.
+    // Top rows no longer come (switched off, placed at line end, or the server is unavailable): free held rows.
     const shownNow = view.state.field(lensField).lenses;
-    if (!usages && shownNow.some((l) => l.placeholder))
+    if (!placeholderHoldKind(view.state) && shownNow.some((l) => l.placeholder))
       view.dispatch({ effects: setLenses.of(shownNow.filter((l) => !l.placeholder)) });
     const text = view.state.doc;
     const wanted = () => gen === this.generation && view.state.doc === text;
     // Blame runs beside the reference requests; it never holds up the counts.
     const blame = authors ? blameFor(doc.path, text) : Promise.resolve(null);
-    if (this.cacheDoc !== text) {
-      this.cache = new Map();
+    const shared = ensureDocUsages(doc.path, text);
+    if (this.cacheDoc !== text || this.cache !== shared.counts) {
+      this.cache = shared.counts;
       this.incomplete = new Set();
       this.retries = new Map();
       this.cacheDoc = text;
+    }
+    if (shared.outline && this.outline?.doc !== text) {
+      this.outline = { doc: text, ...shared.outline };
     }
     const whole = usages && !this.cache.size && !this.incomplete.size;
     this.activeGeneration = gen;
@@ -516,20 +726,27 @@ class UsagesLensPlugin {
       if (this.outline?.doc !== text) {
         const items = await lspRequest(() => commands.docOutline(doc.doc), wanted);
         if (!wanted()) return;
-        this.outline = { doc: text, items, targets: lensTargets(items, doc.language, text) };
+        const targets = lensTargets(items, doc.language, text);
+        this.outline = { doc: text, items, targets };
+        shared.outline = { items, targets };
       }
       const { from, to } = view.viewport;
-      const firstLine = Math.max(0, text.lineAt(from).number - 1 - MARGIN_LINES);
-      const lastLine = text.lineAt(to).number - 1 + MARGIN_LINES;
+      const viewFirst = text.lineAt(from).number - 1;
+      const viewLast = text.lineAt(to).number - 1;
+      const firstLine = Math.max(0, viewFirst - MARGIN_LINES);
+      const lastLine = viewLast + MARGIN_LINES;
+      const viewDistance = (t: LensTarget) =>
+        t.line < viewFirst ? viewFirst - t.line : t.line > viewLast ? t.line - viewLast : 0;
       const visible = this.outline.targets
         .filter((t) => t.line >= firstLine && t.line <= lastLine)
-        .slice(0, MAX_PER_PASS);
-      const key = (t: LensTarget) => `${t.line}:${t.col}:${t.name}`;
+        .sort((a, b) => viewDistance(a) - viewDistance(b) || a.line - b.line)
+        .slice(0, MAX_PER_PASS)
+        .sort((a, b) => a.line - b.line);
       const todo = usages
         ? visible.filter(
             (t) =>
-              !this.cache.has(key(t)) &&
-              !this.incomplete.has(key(t)) &&
+              !this.cache.has(targetKey(t)) &&
+              !this.incomplete.has(targetKey(t)) &&
               !skipInheritedLifecycleUsages(doc.language, t.name, text, t.line),
           )
         : [];
@@ -567,11 +784,12 @@ class UsagesLensPlugin {
                 : own.locations;
               const incomplete = [own, ...inherited].some((r) => r.incomplete);
               if (wanted()) {
-                if (!incomplete) this.cache.set(key(t), refs.length);
+                const k = targetKey(t);
+                if (!incomplete) this.cache.set(k, refs.length);
                 else {
-                  const tries = (this.retries.get(key(t)) ?? 0) + 1;
-                  this.retries.set(key(t), tries);
-                  if (tries > INCOMPLETE_RETRIES) this.incomplete.add(key(t));
+                  const tries = (this.retries.get(k) ?? 0) + 1;
+                  this.retries.set(k, tries);
+                  if (tries > INCOMPLETE_RETRIES) this.incomplete.add(k);
                   else retry = true;
                 }
               }
@@ -582,7 +800,7 @@ class UsagesLensPlugin {
               this.inflight--;
               if (this.inflight === 0 && this.drain && !this.closed) {
                 this.drain = false;
-                this.schedule();
+                this.schedule(INITIAL_DELAY_MS);
               }
             }
           }),
@@ -592,91 +810,10 @@ class UsagesLensPlugin {
       }
       if (unavailable) usagesBackoff.mark(doc.doc);
       this.endPass(whole && !unavailable && !retry && !this.incomplete.size && !this.viewportChanged);
-      if (retry) this.schedule();
+      if (retry) this.schedule(RETRY_DELAY_MS);
       const lines = await blame;
       if (!wanted()) return;
-      // Usages lenses already shown (the field keeps them on their lines through
-      // edits): reused when a target's count is still computing or came back
-      // incomplete while the server was busy, so the row doesn't blink away and
-      // shift the layout below it.
-      const shown = new Map<number, CodeLens>();
-      for (const l of view.state.facet(codeLenses)) {
-        if (l.kind === "usages" && !l.placeholder) shown.set(view.state.doc.lineAt(l.pos).number - 1, l);
-      }
-      const allowNoUsages = editorPrefs().inlay.codeVisionNoUsages;
-      const holdRows = usages && !!placeholderSyntax(view.state) && placeholdersWanted(view.state);
-      const lenses: CodeLens[] = [];
-      // WebStorm's Code Vision on a Vue or Svelte component: its usages from other files, on request.
-      if (usagesWanted && (doc.language === "vue" || doc.language === "svelte") && !doc.virtual) {
-        const path = doc.path;
-        lenses.push({
-          pos: 0,
-          title: tx("Show component usages"),
-          tooltip: tx("Find where this component is imported and used"),
-          order: 5,
-          kind: "usages",
-          run: () => void import("@/editor/refactor").then((m) => m.showFileUsages(path)),
-        });
-      }
-      for (const t of visible) {
-        const offset = posToOffset(text, { line: t.line, col: t.col });
-        const who = lines && authorSummary(lines, t.startLine, t.endLine);
-        if (who)
-          lenses.push({
-            pos: offset,
-            title: authorLabel(who),
-            tooltip: authorTooltip(who),
-            icon: "user",
-            order: 20,
-            kind: "author",
-            run: toggleAnnotations,
-          });
-        const n = usages ? this.cache.get(key(t)) : undefined;
-        if (n !== undefined) {
-          if (n === 0 && !allowNoUsages) continue;
-          // An entry point is used by the runtime, not the source: no usages hint, as for Java's main.
-          if (
-            n === 0 &&
-            doc.language === "go" &&
-            t.name === "main" &&
-            !doc.path.endsWith("_test.go") &&
-            isGoEntryPoint(view.state, offset)
-          )
-            continue;
-          const run: NonNullable<CodeLens["run"]> = (v) => {
-            const current = v.state.facet(codeLenses).find((l) => l.run === run);
-            if (current) openUsages(v, Math.min(current.pos, v.state.doc.length));
-          };
-          lenses.push({
-            pos: offset,
-            title: usagesLabel(n),
-            tooltip: tx`Show usages of ${t.name}`,
-            order: 10,
-            kind: "usages",
-            run,
-          });
-          continue;
-        }
-        // No fresh count: keep the lens already shown (with its mapped position)
-        // until a complete answer replaces it.
-        if (!usagesWanted) continue;
-        const stale = shown.get(t.line);
-        if (stale && (allowNoUsages || stale.title !== usagesLabel(0))) lenses.push(stale);
-        // Still counting: hold its row until the count arrives.
-        else if (!stale && holdRows && !this.cache.has(key(t)) && !this.incomplete.has(key(t)))
-          lenses.push({ pos: offset, title: usagesLabel(0), order: 10, kind: "usages", placeholder: true });
-      }
-      // Declarations this pass did not reach (off screen, or past its limit) keep their rows held
-      // until a pass counts them: scrolling to them then does not move the code either.
-      if (holdRows) {
-        const last = visible.length === MAX_PER_PASS ? visible[visible.length - 1]!.line : lastLine;
-        for (const p of placeholderLenses(view.state)) {
-          const line = text.lineAt(p.pos).number - 1;
-          if (line < firstLine || line > last) lenses.push(p);
-        }
-      }
-      const before = view.state.field(lensField);
-      if (!before.counted || !sameLenses(before.lenses, lenses)) view.dispatch({ effects: setLenses.of(lenses) });
+      this.publishLenses(doc, this.outline.targets, lines);
     } catch (e) {
       if (wanted() && isUnavailable(e)) {
         usagesBackoff.mark(doc.doc);
@@ -690,7 +827,7 @@ class UsagesLensPlugin {
         this.endPass();
         if (this.viewportChanged && wanted() && !this.closed) {
           this.viewportChanged = false;
-          this.schedule();
+          this.schedule(SCROLL_DELAY_MS);
         }
       }
     }
