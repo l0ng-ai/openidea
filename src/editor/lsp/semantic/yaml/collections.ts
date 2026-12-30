@@ -126,9 +126,11 @@ function blockText(
         const own = nested && value.props ? `${value.props.trimEnd()}\n${" ".repeat(indent + 2)}` : "";
         return `- ${own}${text}`.trimEnd();
       }
+      // In column zero a plain key can become a document marker.
+      const name = indent === 0 && /^(?:---|\.\.\.)[ \t]/.test(key) ? JSON.stringify(key) : key;
       const at = indent + unit;
-      if (!nested) return `${key}: ${keptText(value)}`.trimEnd();
-      return `${`${key}: ${value.props}`.trimEnd()}\n${" ".repeat(at)}${blockText(nested, at, unit, expands)}`;
+      if (!nested) return `${name}: ${keptText(value)}`.trimEnd();
+      return `${`${name}: ${value.props}`.trimEnd()}\n${" ".repeat(at)}${blockText(nested, at, unit, expands)}`;
     })
     .join(`\n${" ".repeat(indent)}`);
 }
