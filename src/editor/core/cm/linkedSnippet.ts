@@ -23,7 +23,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, keymap, WidgetType, type Command } from "@codemirror/view";
 import { isExternalChange } from "@/editor/api";
-import { restoreFieldBraces } from "./snippetBraces";
+import { escapedToFieldBraces, restoreFieldBraces } from "./snippetBraces";
 
 interface SnippetSite {
   from: number;
@@ -323,6 +323,7 @@ function instantiate(source: EditorState, site: SnippetSite) {
 export function applySnippet(view: EditorView, sites: readonly SnippetSite[], completion: Completion | null = null) {
   const { state } = view;
   const { main } = state.selection;
+  sites = sites.map((site) => ({ ...site, snippet: escapedToFieldBraces(site.snippet) }));
   const entries = sites.map((site) =>
     instantiate(state, { ...site, to: sites.length === 1 && site.to === main.from ? main.to : site.to }),
   );
