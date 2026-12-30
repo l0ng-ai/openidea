@@ -586,6 +586,10 @@ export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-de
 export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
 export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
 
+/** PyCharm's "Redundant semicolon" inspection (`features/analysis/pythonTrailingSemicolon.ts`). */
+export const PYTHON_TRAILING_SEMICOLON_PRODUCER = "python-trailing-semicolon";
+export const PYTHON_TRAILING_SEMICOLON_INSPECTION = "builtin:python-trailing-semicolon";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -1636,6 +1640,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_TRAILING_SEMICOLON_INSPECTION,
+    suppressId: "PyTrailingSemicolon",
+    producer: PYTHON_TRAILING_SEMICOLON_PRODUCER,
+    name: "Redundant semicolon",
+    group: "Python",
+    description:
+      "Reports a semicolon after the last statement of a line, where it separates nothing. In a script with '# %%' cells, a semicolon after a top-level expression is left alone: it hides the expression's output. Alt+Enter removes the semicolon.",
     defaultLevel: "warning",
   },
   {
