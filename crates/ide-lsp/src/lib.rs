@@ -3260,8 +3260,10 @@ impl LspManager {
     /// the working copy back would both re-parse the file and invalidate the
     /// mapping.
     pub async fn goto_with(&self, doc: DocId, pos: Pos, kind: GotoKind, restore: bool) -> IdeResult<Vec<Location>> {
+        let mut asked_at = None;
         if matches!(kind, GotoKind::Definition) {
             let snap = self.snapshot(doc)?;
+            asked_at = Some(snap.version);
             let excludes = self.excludes_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
             if let Some(found) = unity::guid_navigation(
                 self.project_root.clone(),
@@ -3299,7 +3301,8 @@ impl LspManager {
         }
         let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets_impl(doc, feature, |c| c.has(cap), restore).await?;
-        let result = self.goto_in(&snap, &targets, method, pos, None, None).await;
+        let mut found_none = Vec::new();
+        let result = self.goto_noting(&snap, &targets, method, pos, None, None, &mut found_none).await;
         // JDT's selection-based definition can name the functional interface method for an
         // inherited method reference. Ask the Java binding command when that is what came back,
         // when the caret is on a method reference, or when the server found no target at all.
@@ -3322,6 +3325,12 @@ impl LspManager {
             && !found.is_empty()
         {
             return Ok(found);
+        }
+        if let Some(version) = asked_at
+            && result.as_ref().is_ok_and(Vec::is_empty)
+            && let Some(readers) = self.open_configuration_readers(doc, version, &snap, &found_none, pos).await
+        {
+            return Ok(readers);
         }
         result
     }
@@ -3799,6 +3808,22 @@ impl LspManager {
         cancel: Option<&CancellationToken>,
         partial: Partial<'_>,
     ) -> IdeResult<Vec<Location>> {
+        self.goto_noting(snap, targets, method, pos, cancel, partial, &mut Vec::new()).await
+    }
+
+    /// [`Self::goto_in`]; `found_none` receives the servers that answered with no location, unlike
+    /// those that failed.
+    #[allow(clippy::too_many_arguments)]
+    async fn goto_noting<'t>(
+        &self,
+        snap: &DocSnap,
+        targets: &'t [Target],
+        method: &str,
+        pos: Pos,
+        cancel: Option<&CancellationToken>,
+        partial: Partial<'_>,
+        found_none: &mut Vec<&'t Target>,
+    ) -> IdeResult<Vec<Location>> {
         let mut out = Outcome::new();
         for t in targets.iter().filter(|t| snap.asks(t, pos)) {
             // Found in the sources before the standard request searches the dependencies too.
@@ -3846,10 +3871,14 @@ impl LspManager {
                     if !locs.is_empty() {
                         return Ok(locs);
                     }
+                    found_none.push(t);
                     out.value = Some(Vec::new());
                 }
                 Ok(None) if !first.is_empty() => return Ok(first),
-                Ok(None) => out.value = Some(Vec::new()),
+                Ok(None) => {
+                    found_none.push(t);
+                    out.value = Some(Vec::new());
+                }
                 // Those shown stay valid when the rest can't be found.
                 Err(e) if !first.is_empty() && e.kind != ErrorKind::Cancelled => {
                     tracing::debug!("go to implementation in the dependencies: {}", e.message);

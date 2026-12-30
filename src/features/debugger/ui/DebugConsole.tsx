@@ -42,6 +42,7 @@ import {
   clearConsole,
   evaluate,
   isLive,
+  isProcessStopping,
   MAX_LINE_LENGTH,
   readsProgramInput,
   sendProgramInput,
@@ -189,6 +190,7 @@ export function DebugServiceConsole({ sessionId }: { sessionId: number }) {
 }
 
 export function DebugConsole({ session, interactive = true }: { session: DebugSession; interactive?: boolean }) {
+  const processStopping = useDebug(() => isProcessStopping(session));
   const lines = useDebug((s) => s.console[session.id]);
   const dropped = useDebug((s) => s.consoleDropped[session.id] ?? 0);
   const count = dropped.toLocaleString();
@@ -817,7 +819,9 @@ export function DebugConsole({ session, interactive = true }: { session: DebugSe
                 onKeyDown={onKeyDown}
                 placeholder={
                   !isLive(session)
-                    ? "Session finished"
+                    ? processStopping
+                      ? tx("Stopping…")
+                      : "Session finished"
                     : program
                       ? tx("Input for the program (pause to evaluate)")
                       : "Evaluate in the debug console"

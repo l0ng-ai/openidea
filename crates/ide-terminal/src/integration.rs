@@ -172,10 +172,84 @@ const FISH_INIT: &str = concat!(
     r#"bind \e\[9999\~ 'commandline ""' 2>/dev/null; bind -M insert \e\[9999\~ 'commandline ""' 2>/dev/null"#,
 );
 
-/// Wraps `Clear-Host` (and `cls`) to also clear the scrollback. Read through the function
-/// drive and redefined as a plain function: `Get-Command` and `.GetNewClosure()` made
-/// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
-const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }"#;
+/// Runs after the profile. Wraps `Clear-Host` (and `cls`) to also clear the scrollback, the prompt to
+/// mark its end (OSC 133 B) and `PSConsoleHostReadLine` to mark where a command starts. Functions are
+/// read through the function drive and redefined as plain ones: `Get-Command` and `.GetNewClosure()`
+/// made every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
+///
+/// The three keys complete the typed line inside the session, as only it knows its cmdlets: the
+/// reply is `OSC 133;OpenIDEA;Completion;<base64>` (`powershellCompletion.ts` reads it). While
+/// typing, no command's own completer runs, as it would block the prompt.
+const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }
+if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and ${function:PSConsoleHostReadLine}) {
+  $global:__openideaPrompt = ${function:prompt}
+  $global:__openideaReadLine = ${function:PSConsoleHostReadLine}
+  function global:prompt {
+    $__ok = $?; $__exit = $global:LASTEXITCODE
+    $__status = if ($__ok) { 0 } elseif ($__exit) { $__exit } else { 1 }
+    $__mark = [char]27 + ']133;'
+    # The wrapped prompt sees the same $? as without this one.
+    if (-not $__ok) { Write-Error 'failed' -ErrorAction Ignore }
+    $__text = (& $global:__openideaPrompt) -join ' '
+    $__mark + 'D;' + $__status + [char]7 + $__text + $__mark + 'B' + [char]7
+  }
+  $global:__openideaReady = $false
+  function global:PSConsoleHostReadLine {
+    if (-not $global:__openideaReady) { $global:__openideaReady = $true; __openidea_setup }
+    $__line = & $global:__openideaReadLine
+    if ($__line -and $__line.Trim()) { [Console]::Write([char]27 + ']133;C' + [char]7) }
+    $__line
+  }
+  # Once the first prompt shows, which it would hold back by tens of milliseconds.
+  function global:__openidea_setup {
+    $file = ''; $options = [Microsoft.PowerShell.PSConsoleReadLine]::GetOptions()
+    if ($options.HistorySaveStyle -ne 'SaveNothing' -and $options.HistorySavePath -match '^([a-zA-Z]):\\(.*)$') {
+      $file = '/' + $Matches[1] + '/' + $Matches[2].Replace('\', '/')
+    }
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler(@('Ctrl+Alt+Shift+F10'), { __openidea_complete 'parameters' }, 'OpenIDEACompletion', '')
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler(@('Ctrl+Alt+Shift+F11'), { __openidea_complete 'always' }, 'OpenIDEACompletion', '')
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler(@('Ctrl+Alt+Shift+F12'), { __openidea_complete 'shortcut' }, 'OpenIDEACompletion', '')
+    [Console]::Write([char]27 + ']133;OpenIDEA;History;powershell;' + $file + [char]7)
+  }
+  function global:__openidea_complete($mode) {
+    $line = $null; $cursor = 0; $start = 0; $length = 0; $found = @()
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+    try {
+      $all = $mode -eq 'shortcut'
+      if (-not $all) {
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseInput($line, [ref]$tokens, [ref]$errors)
+        $token = $tokens | Where-Object { $_.Extent.EndOffset -eq $cursor -and $_.Extent.Text } | Select-Object -First 1
+        $command = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.Extent.StartOffset -lt $cursor -and $node.Extent.EndOffset -ge $cursor }, $true) | Select-Object -Last 1
+        if ($token -and $command) {
+          $word = $token.Extent.Text; $name = $command.GetCommandName()
+          if ($command.CommandElements[0].Extent.EndOffset -ge $cursor) { $all = $mode -eq 'always' }
+          elseif ($word -match '^-\w') {
+            $all = $name -and (Get-Command $name -ErrorAction Ignore).CommandType -in 'Cmdlet', 'Function', 'Filter', 'Alias'
+          }
+          # Listing a share signs in to its server: typing one must not.
+          elseif ($word -notmatch '^(-|[$@(\[{]|[\x27\x22]?[\\/]{2})') {
+            $start = $token.Extent.StartOffset; $length = $cursor - $start
+            $found = [Management.Automation.CompletionCompleters]::CompleteFilename($word)
+            if ($name -match '^(cd|chdir|sl|pushd|Set-Location|Push-Location)$') { $found = $found | Where-Object ResultType -eq 'ProviderContainer' }
+          }
+        }
+      }
+      if ($all) {
+        $result = TabExpansion2 $line $cursor
+        $start = $result.ReplacementIndex; $length = $result.ReplacementLength; $found = $result.CompletionMatches
+      }
+    } catch { $found = @() }
+    $rows = @($found | Where-Object { $_.CompletionText -notmatch '[\x00-\x1f\x7f]' } | Select-Object -First 100 | ForEach-Object {
+      # A path says no more than its name does.
+      $about = if ($_.ResultType -notlike 'Provider*') { @($_.ToolTip -split '[\r\n]+' | Where-Object { $_.Trim() })[0] -replace '[\x00-\x1f\x7f]', ' ' }
+      if ($about.Length -gt 100) { $about = $about.Substring(0, 100) }
+      @($_.ResultType, $_.CompletionText, ($_.ListItemText -replace '[\x00-\x1f\x7f]', ' '), $about) -join [char]9
+    })
+    $reply = (@($line.Substring(0, $cursor), $start, $length) + $rows) -join [char]10
+    [Console]::Write([char]27 + ']133;OpenIDEA;Completion;' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($reply)) + [char]7)
+  }
+}"#;
 
 const POWERSHELL_ARGS: [&str; 4] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command"];
 

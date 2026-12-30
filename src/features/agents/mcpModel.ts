@@ -441,13 +441,21 @@ export const useMcpCatalog = create<McpCatalogState>(() => ({
 }));
 
 let listenerAttached = false;
+let catalogSeq = 0;
+
+export function resetMcpCatalog(): void {
+  catalogSeq++;
+  useMcpCatalog.setState({ servers: [], sources: [], loaded: false, probes: {}, probing: {} });
+}
 
 export async function refreshMcpCatalog(): Promise<void> {
   if (!isTauri()) return;
+  const seq = ++catalogSeq;
   const [servers, sources] = await Promise.all([
     defaultMcpBackend.list().catch(() => null),
     defaultMcpBackend.discoverSources?.().catch(() => null) ?? Promise.resolve(null),
   ]);
+  if (seq !== catalogSeq || (servers === null && sources === null)) return;
   useMcpCatalog.setState((prev) => ({
     servers: servers ?? prev.servers,
     sources: sources ?? prev.sources,
@@ -457,6 +465,7 @@ export async function refreshMcpCatalog(): Promise<void> {
 
 export function useMcpCatalogSync(eager: boolean): void {
   const root = useProject((s) => s.project?.root);
+  const trusted = useProject((s) => s.project?.trusted);
   useEffect(() => {
     if (!isTauri()) return;
     const onFocus = () => void refreshMcpCatalog();
@@ -473,5 +482,5 @@ export function useMcpCatalogSync(eager: boolean): void {
       });
     }
     return () => window.removeEventListener("focus", onFocus);
-  }, [eager, root]);
+  }, [eager, root, trusted]);
 }

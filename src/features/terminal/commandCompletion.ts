@@ -1,5 +1,5 @@
 /**
- * Command completion at a shell prompt (bash, zsh and fish with shell integration, which marks
+ * Command completion at a shell prompt (bash, zsh, fish and PowerShell with shell integration, which marks
  * the prompt's end). The popup opens by itself while a word is typed, as Settings › Tools ›
  * Terminal says, or on Basic Completion. Typing runs nothing but fish's own completions: the
  * project's host lists folders. Past commands only show on Basic Completion, as they may hold
@@ -16,6 +16,7 @@ import {
   type ShellSyntax,
   type TypedWord,
 } from "./commandLine";
+import type { ShellCompletion } from "./powershellCompletion";
 import type { PromptEnd } from "./smartCommands";
 
 const DELAY_MS = 60;
@@ -42,6 +43,8 @@ export interface CommandCompletionHost {
   syntax(): ShellSyntax;
   mode(): CompletionPopupMode;
   suggest(word: TypedWord, line: string): Promise<TerminalSuggestion[]>;
+  /** What a shell that completes the line itself (PowerShell) offers; null for the others. */
+  ask(line: string, mode: CompletionPopupMode | "shortcut"): Promise<ShellCompletion> | null;
   /** Past commands that start with `line`, newest first; null when the shell keeps none. */
   history(line: string): Promise<string[] | null>;
   send(data: string): void;
@@ -168,6 +171,8 @@ export class CommandCompletion implements IDisposable {
     const request = ++this.request;
     this.line = line;
     this.stale = false;
+    const asked = this.host.ask(line, this.explicit ? "shortcut" : this.host.mode());
+    if (asked) return this.showAnswer(asked, line, request);
     const syntax = this.host.syntax();
     const word = typedWord(line, syntax);
     if (!this.explicit && !(word && this.opensFor(word))) return this.show(null);
@@ -182,15 +187,34 @@ export class CommandCompletion implements IDisposable {
           return input ? [{ ...suggestion, input }] : [];
         });
         const items = word?.command ? [...past, ...names] : [...names, ...past];
-        if (!items.length) return this.show(null);
-        const { cursorX, cursorY } = this.term.buffer.active;
-        this.show({ items, index: 0, anchor: { x: Math.max(0, cursorX - typed.length), y: cursorY } });
+        this.offer(items, typed.length);
       },
-      (error: unknown) => {
-        console.error("terminal completion failed", error);
-        if (request === this.request) this.close();
-      },
+      (error: unknown) => this.failed(error, request),
     );
+  }
+
+  private showAnswer(asked: Promise<ShellCompletion>, line: string, request: number) {
+    Promise.all([asked, this.explicit ? this.pastCommands(line) : []]).then(
+      ([{ typed, items }, past]) => {
+        if (request !== this.request) return;
+        const word = line.slice(line.length - typed);
+        // A name already typed in full leaves Enter to run the command.
+        if (!this.explicit && items.some((item) => item.name === word)) return this.show(null);
+        this.offer([...items, ...past], typed);
+      },
+      (error: unknown) => this.failed(error, request),
+    );
+  }
+
+  private offer(items: CompletionItem[], typed: number) {
+    if (!items.length) return this.show(null);
+    const { cursorX, cursorY } = this.term.buffer.active;
+    this.show({ items, index: 0, anchor: { x: Math.max(0, cursorX - typed), y: cursorY } });
+  }
+
+  private failed(error: unknown, request: number) {
+    console.error("terminal completion failed", error);
+    if (request === this.request) this.close();
   }
 
   private async pastCommands(line: string): Promise<CompletionItem[]> {

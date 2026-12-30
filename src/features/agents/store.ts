@@ -44,7 +44,9 @@ import {
 } from "./diffReviewComments";
 import { clearDismissedAssets } from "./sessionAssetsModel";
 import { forgetHiddenEdits } from "./hiddenEdits";
-import { useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
+import { resetMcpCatalog } from "./mcpModel";
+import { resetMemoryCatalog } from "./memoryModel";
+import { resetSkillsCatalog, useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { defaultTaskProject } from "./project";
@@ -1306,6 +1308,9 @@ export function disconnect() {
   resetAllAgentFontZoom();
   resetAgentDiffComments();
   resetSwarms();
+  resetMcpCatalog();
+  resetSkillsCatalog();
+  resetMemoryCatalog();
   useAgents.setState({
     limits: new Map(),
     limitInfo: new Map(),
