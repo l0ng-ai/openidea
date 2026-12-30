@@ -3495,7 +3495,7 @@ impl Runtime {
                 // Typically the panic message: "panicked at src/lib.rs:1:2:\nboom".
                 if !stderr.tail.is_empty() {
                     let tail = stderr.tail.join("\n");
-                    msg = format!("{msg}\n{}", clip(tail, 1024));
+                    msg = format!("{msg}\n{}", clip(tail, 2048));
                 }
                 Err(CallError::Trap(msg))
             }

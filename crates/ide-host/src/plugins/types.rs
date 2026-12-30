@@ -124,6 +124,37 @@ fn default_true() -> bool {
     true
 }
 
+/// What stage a plugin failure happened in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginFailureKind {
+    /// Manifest parsing, package validation or contribution registration failed.
+    Load,
+    /// Wasm compilation, instantiation or `activate()` failed.
+    Activation,
+    /// Runtime Wasm trap (panic, fuel/memory/table limit or timeout).
+    Crash,
+    /// An updated version failed to start and was rolled back to the previous version.
+    UpdateRollback,
+}
+
+/// Sanitized, bounded failure diagnostic attached to a plugin or crash notice for
+/// the opt-in "Report to Author…" flow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFailure {
+    pub kind: PluginFailureKind,
+    /// Version of the plugin that failed (for `UpdateRollback`, the broken update's version).
+    pub version: String,
+    /// Single-line sanitized reason for notifications and the pre-filled issue title.
+    pub summary: String,
+    /// Sanitized and truncated error message plus stderr tail.
+    pub detail: String,
+    /// Whether this failure represents a plugin error suitable for reporting to its author
+    /// (`false` for security revocations or incomplete local uninstalls).
+    pub reportable: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
@@ -157,6 +188,9 @@ pub struct PluginInfo {
     pub project_override: Option<bool>,
     pub status: PluginStatus,
     pub error: Option<String>,
+    /// Last sanitized failure in this session, for the opt-in "Report to Author…" dialog.
+    #[serde(default)]
+    pub last_failure: Option<PluginFailure>,
     pub has_code: bool,
     /// Declared capabilities with risk and grant state.
     pub capabilities: Vec<CapabilityInfo>,
@@ -435,6 +469,20 @@ pub enum PluginEvent {
         /// Buttons running the plugin's own commands (`ui.notify`).
         actions: Vec<ide_plugin::NotificationAction>,
     },
+    /// Host-originated crash / failure / update-rollback notice (distinct from plugin
+    /// `Notification` so plugins cannot spoof host crash-reporting actions and the UI
+    /// can localize the copy).
+    #[serde(rename_all = "camelCase")]
+    FailureNotice {
+        plugin_id: String,
+        plugin_name: String,
+        /// True when the plugin was disabled for this session (`PluginStatus::Failed`).
+        disabled: bool,
+        /// Set for `PluginFailureKind::UpdateRollback` with the restored version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_version: Option<String>,
+        failure: PluginFailure,
+    },
     /// A plugin's status bar item was set (`item`) or removed.
     #[serde(rename_all = "camelCase")]
     StatusItemChanged { plugin_id: String, id: String, item: Option<StatusItem> },
@@ -590,6 +638,7 @@ impl PluginEvent {
             | Self::EndpointsChanged { plugin_id, .. }
             | Self::RunConfigurationsChanged { plugin_id, .. }
             | Self::Notification { plugin_id, .. }
+            | Self::FailureNotice { plugin_id, .. }
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
             | Self::ContextChanged { plugin_id, .. }

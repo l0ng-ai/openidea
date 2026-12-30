@@ -10207,5 +10207,20 @@
   "Function call can be replaced with set literal": "Function call can be replaced with set literal",
   "Replace function call with set literal": "Replace function call with set literal",
   "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.": "Reports a call to the built-in set() with a single argument that is a non-empty list, tuple or set literal, such as set([1, 2]) or set((1, 2)), which can be written as a set literal such as {1, 2}. Calls without arguments, empty literals, string arguments, dictionary literals such as set({1: 2}), generator and comprehension arguments, parenthesized non-tuples, calls with multiple or keyword arguments or * and ** unpacking, calls with comments inside them, calls with syntax errors, and calls where the file binds or imports the name set are left alone. Alt+Enter replaces the call with a set literal; a multi-line call is reported without the fix. Unlike PyCharm, dictionary literals are not reported because rewriting set({1: 2}) to {1: 2} would change the result from a set to a dictionary. '# noinspection PySetFunctionToLiteral' suppresses the inspection. The check reads only the syntax tree.",
-  "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version.": "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version."
+  "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version.": "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version.",
+  "Report to Author…": "Report to Author…",
+  "Show Plugins": "Show Plugins",
+  "Open on GitHub…": "Open on GitHub…",
+  "Open Homepage…": "Open Homepage…",
+  "Copy diagnostic report": "Copy diagnostic report",
+  "Report Issue for {pluginName}": "Report Issue for {pluginName}",
+  "Nothing is sent automatically. Continuing opens a pre-filled GitHub issue form in your browser so you can review and submit it yourself.": "Nothing is sent automatically. Continuing opens a pre-filled GitHub issue form in your browser so you can review and submit it yourself.",
+  "Nothing is sent automatically. Copy the diagnostics below and open the plugin's page in your browser to report the issue.": "Nothing is sent automatically. Copy the diagnostics below and open the plugin's page in your browser to report the issue.",
+  "Diagnostic summary (local paths and common tokens redacted; editable before sending)": "Diagnostic summary (local paths and common tokens redacted; editable before sending)",
+  "The browser URL length limit was reached, so the pre-filled form will be truncated. Use Copy to paste the full diagnostics.": "The browser URL length limit was reached, so the pre-filled form will be truncated. Use Copy to paste the full diagnostics.",
+  "{name} update rolled back": "{name} update rolled back",
+  "Plugin “{name}” was disabled": "Plugin “{name}” was disabled",
+  "Plugin “{name}” crashed": "Plugin “{name}” crashed",
+  "{name} {version} failed to start ({reason}); version {restored} was restored.": "{name} {version} failed to start ({reason}); version {restored} was restored.",
+  "{reason}\nIt restarts the next time it is needed.": "{reason}\nIt restarts the next time it is needed."
 }
