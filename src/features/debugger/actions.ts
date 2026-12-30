@@ -17,6 +17,7 @@ import { downloadJdkActions } from "@/platform/jdk";
 import { followLaunchBuild } from "@/workbench/contributions";
 import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { isRemoteWindow } from "@/platform/remote";
 import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
@@ -471,7 +472,12 @@ async function startConfig(arg: unknown) {
       notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
       return;
     }
-    const configs = (await call(commands.runConfigs())).filter((c) => c.debugAdapter);
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
+    if ((!autoDetectConfigurations || excludedConfigurationTypes.length) && getAction("run.chooseDebugConfig")) {
+      await executeAction("run.chooseDebugConfig");
+      return;
+    }
+    const configs = (await call(commands.runConfigs([]))).filter((c) => c.debugAdapter);
     if (!configs.length) {
       notifications().notify({
         group: "run",

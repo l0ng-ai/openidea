@@ -201,6 +201,8 @@ export interface DebuggerSettingsValid {
 
 export interface RunSettingsValid {
   defaultTarget: string;
+  autoDetectConfigurations: boolean;
+  excludedConfigurationTypes: string[];
   confirmRerun: boolean;
   confirmTerminate: boolean;
   showOnStart: boolean;
@@ -479,6 +481,8 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
   },
   run: {
     defaultTarget: "",
+    autoDetectConfigurations: true,
+    excludedConfigurationTypes: [],
     confirmRerun: true,
     confirmTerminate: true,
     showOnStart: true,
@@ -747,6 +751,8 @@ export function validateRun(raw: unknown): RunSettingsValid {
   const v = obj(raw);
   return {
     defaultTarget: text(v.defaultTarget, ""),
+    autoDetectConfigurations: bool(v.autoDetectConfigurations, d.autoDetectConfigurations),
+    excludedConfigurationTypes: strings(v.excludedConfigurationTypes, d.excludedConfigurationTypes),
     confirmRerun: bool(v.confirmRerun, d.confirmRerun),
     confirmTerminate: bool(v.confirmTerminate, d.confirmTerminate),
     showOnStart: bool(v.showOnStart, d.showOnStart),

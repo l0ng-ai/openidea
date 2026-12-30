@@ -96,6 +96,10 @@
 .small {
   width: 64px;
 }
+.excludedType {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* Editable tables / lists. */
 .tableBox {

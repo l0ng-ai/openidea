@@ -3090,7 +3090,7 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("run_cargo_targets", { file, request })),
 	runCloseStdin: (id: RunId) => typedError<null, IdeError>(__TAURI_INVOKE("run_close_stdin", { id })),
 	/**  Detected configs followed by user-defined ones (user ids win on conflict). */
-	runConfigs: () => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs")),
+	runConfigs: (retainedIds: string[] | null) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_configs", { retainedIds })),
 	/**
 	 *  The file here of a path a run in a container of `target` printed (`/app/main.py`, a
 	 *  `site-packages` module in a traceback): in a folder of the project the container mounts,
@@ -22478,6 +22478,10 @@ export type RunOutputEvent = {
 export type RunSettings = {
 	/**  Target for configurations without an explicit target. Empty = local. */
 	defaultTarget?: string,
+	/**  Whether to populate the run configuration list from project files. */
+	autoDetectConfigurations?: boolean,
+	/**  Stable configuration kind ids. Saved configurations are never filtered. */
+	excludedConfigurationTypes?: string[],
 	confirmRerun?: boolean,
 	/**  Ask before closing a Run tab whose process is still running. */
 	confirmTerminate?: boolean,

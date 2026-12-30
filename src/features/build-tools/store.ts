@@ -349,7 +349,7 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
   try {
     const [model, configs] = await Promise.all([
       call(commands.buildModel()),
-      call(commands.runConfigs()).catch(() => [] as RunConfig[]),
+      call(commands.runConfigs(null)).catch(() => [] as RunConfig[]),
     ]);
     if (gen !== generation || read !== latestRead) return;
     // Another reload finished while the hashes were being read. It may already have covered the change.
@@ -809,7 +809,7 @@ export async function linkGradleBuildFiles(root: string, paths: string[]) {
   const added = (model.gradle ?? []).map((b) => b.dir).filter((dir) => !before.has(dir));
   updateSettings((s) => ({ ...s, skippedBuilds: s.skippedBuilds.filter((dir) => !added.includes(dir)) }));
   for (const dir of added) linkedByUser.add(`gradle:${dir}`);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
       model,
@@ -859,7 +859,7 @@ export async function unlinkGradleProjects(buildDir: string | null) {
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   setBuildSkipped(build.dir);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   useBuild.setState((s) => ({
     model: next,
@@ -901,7 +901,7 @@ export async function linkSbtBuildFiles(root: string, paths: string[]) {
   if (useProject.getState().project?.trusted === false) return;
   const model = await call(commands.sbtLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation) useBuild.setState({ model, configs });
 }
 
@@ -942,7 +942,7 @@ export async function unlinkSbtProjects(buildDir: string | null) {
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   setBuildSkipped(build.dir);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation) {
     useBuild.setState((s) => ({
       model: next,
@@ -1104,7 +1104,7 @@ async function runSyncTool(
       return;
     }
     if (useBuild.getState().root !== root || gen !== generation) return;
-    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
     if (cancelled) {
       ended = true;
       return;
@@ -1245,7 +1245,7 @@ export async function syncSbt(automatic = false): Promise<void> {
     const syncedSaveSeq = buildSaveSeq;
     const model = await call(commands.sbtSync(request, channel));
     if (cancelled || useBuild.getState().root !== root || gen !== generation) return;
-    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
     if (cancelled || useBuild.getState().root !== root || gen !== generation) return;
     useBuild.setState((s) => ({
       model,
@@ -1358,7 +1358,7 @@ export async function generateSources(pom?: string | null): Promise<void> {
 
 export async function createRunConfig(config: RunConfig) {
   await executeAction("run.createConfig", config);
-  const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+  const configs = await call(commands.runConfigs(null)).catch(() => useBuild.getState().configs);
   useBuild.setState({ configs });
 }
 

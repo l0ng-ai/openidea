@@ -37,6 +37,8 @@ Plugins can contribute more detectors. Detected configurations reload when a bui
 
 If you edit a detected configuration, the change is saved as a user configuration that overrides it. Removing a detected configuration hides it for this workspace.
 
+To stop adding configurations automatically, open **Settings › Build, Execution, Deployment › Run/Debug** and choose **Global** or **This project**. Clear **Automatically detect run configurations** to turn detection off, or leave it on and add types to **Excluded types**. For example, exclude **pytest** and **Python unittest** to keep test suggestions out of a large Python workspace. Saved, temporary, recent and pinned configurations stay available, as do the launchers that saved configurations depend on. Removing a type from the list restores its suggestions, except those you removed individually. These preferences affect the Run/Debug list, not the build tools.
+
 ## Run code from the editor
 
 <Steps>
