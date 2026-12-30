@@ -346,6 +346,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "web-ls",
+        display: "web-ls",
+        kind: LanguageServer,
+        commands: &["web-ls"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "l0ng-ai/web-ls" },
+            assets: &[
+                rule(Mac, Arm64, "web-ls-macos-aarch64.gz"),
+                rule(Mac, X64, "web-ls-macos-x86_64.gz"),
+                rule(Linux, Arm64, "web-ls-linux-aarch64.gz"),
+                rule(Linux, X64, "web-ls-linux-x86_64.gz"),
+                rule(Windows, Arm64, "web-ls-windows-aarch64.zip"),
+                rule(Windows, X64, "web-ls-windows-x86_64.zip"),
+            ],
+            locate: &["web-ls"],
+        },
+        fallback: None,
+        version: ver("web-ls"),
+        homepage: "https://github.com/l0ng-ai/web-ls",
+        needs: &[],
+    },
+    ToolSpec {
         name: "vtsls",
         display: "vtsls (TypeScript)",
         kind: LanguageServer,
@@ -1681,6 +1703,8 @@ mod tests {
         let mut known = std::collections::HashSet::new();
         // The Unity debugger comes with Unity projects, apart from the C# debugger.
         known.insert(("unity-debug".to_owned(), "unity-debug".to_owned()));
+        // web-ls is selected explicitly in project settings, never by default.
+        known.insert(("web-ls".to_owned(), "web-ls".to_owned()));
         for l in &langs {
             for s in &l.language_servers {
                 known.insert((s.name.clone(), s.command.clone()));
