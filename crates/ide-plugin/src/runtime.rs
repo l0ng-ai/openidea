@@ -2055,7 +2055,8 @@ impl Runtime {
     }
 
     /// Completions for `field` of this plugin's configuration `config` (API 1.18); none
-    /// without the export. Items whose range falls outside `text` are dropped.
+    /// without the export. Items whose range falls outside `text`, or whose text is over the
+    /// limit, are dropped.
     pub fn run_configuration_complete(
         &mut self,
         config: &str,
@@ -2077,8 +2078,9 @@ impl Runtime {
             .into_iter()
             .filter(|i| i.replace_start <= i.replace_end && i.replace_end <= len)
             .take(crate::MAX_RUN_CONFIG_COMPLETIONS)
+            .filter(|i| i.insert.as_ref().unwrap_or(&i.label).len() <= MAX_RUN_CONFIG_INSERT)
             .map(|i| crate::RunConfigCompletion {
-                insert: clip(i.insert.unwrap_or_else(|| i.label.clone()), 4096),
+                insert: i.insert.unwrap_or_else(|| i.label.clone()),
                 label: clip(i.label, MAX_TITLE),
                 detail: i.detail.map(|d| clip(d, MAX_TITLE)),
                 replace_start: i.replace_start,
@@ -2418,18 +2420,13 @@ impl Runtime {
                     label: clip(i.label, MAX_TITLE),
                     detail: i.detail.map(|d| clip(d, MAX_TITLE)),
                     kind: i.kind.map(|k| clip(k, 32)),
-                    insert_text: clip(i.insert_text, 64 << 10),
+                    insert_text: i.insert_text,
                     snippet: i.snippet,
                     replace: i.replace.map(range_from_wit),
                     sort_text: i.sort_text.map(|t| clip(t, 64)),
                     filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
                     documentation: i.documentation.map(|d| clip(d, 16 << 10)),
-                    additional_edits: i
-                        .additional_edits
-                        .into_iter()
-                        .take(MAX_ADDITIONAL_EDITS)
-                        .map(edit_from_wit)
-                        .collect(),
+                    additional_edits: i.additional_edits.into_iter().map(edit_from_wit).collect(),
                 }
             }};
         }
@@ -2444,14 +2441,26 @@ impl Runtime {
             let list = self.call("completion", invocation, timeout, |exports, store| {
                 exports.completion_list.as_ref().expect("checked").call_completion(store, &d, pos_to_wit(at), trigger)
             })?;
-            let items = list.items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect();
+            let items = list
+                .items
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .filter(|i| completion_fits(&i.insert_text, &i.additional_edits))
+                .map(|i| item!(i))
+                .collect();
             return Ok((items, list.incomplete));
         }
         let d = doc_to_wit(doc);
         let items = self.provider_call("completion", &doc.path, timeout, |p, s| {
             p.call_completion(s, &d, pos_to_wit(at), trigger)
         })?;
-        Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
+        let items = items
+            .into_iter()
+            .take(MAX_PROVIDER_ITEMS)
+            .filter(|i| completion_fits(&i.insert_text, &i.additional_edits))
+            .map(|i| item!(i))
+            .collect();
+        Ok((items, false))
     }
 
     /// Completion items carrying opaque `resolve` tokens (`completion-resolve-provider`, API 1.21),
@@ -2483,24 +2492,19 @@ impl Runtime {
                 .items
                 .into_iter()
                 .take(MAX_PROVIDER_ITEMS)
+                .filter(|r| completion_fits(&r.item.insert_text, &r.item.additional_edits))
                 .map(|r| PluginCompletionItemRef {
                     item: CompletionItem {
                         label: clip(r.item.label, MAX_TITLE),
                         detail: r.item.detail.map(|d| clip(d, MAX_TITLE)),
                         kind: r.item.kind.map(|k| clip(k, 32)),
-                        insert_text: clip(r.item.insert_text, 64 << 10),
+                        insert_text: r.item.insert_text,
                         snippet: r.item.snippet,
                         replace: r.item.replace.map(range_from_wit),
                         sort_text: r.item.sort_text.map(|t| clip(t, 64)),
                         filter_text: r.item.filter_text.map(|t| clip(t, MAX_TITLE)),
                         documentation: r.item.documentation.map(|d| clip(d, 16 << 10)),
-                        additional_edits: r
-                            .item
-                            .additional_edits
-                            .into_iter()
-                            .take(MAX_ADDITIONAL_EDITS)
-                            .map(edit_from_wit)
-                            .collect(),
+                        additional_edits: r.item.additional_edits.into_iter().map(edit_from_wit).collect(),
                     },
                     data: r.data.map(|d| clip(d, 64 << 10)),
                 })
@@ -2515,6 +2519,7 @@ impl Runtime {
     }
 
     /// Resolves details/edits of a completion item previously listed with `data` (API 1.21).
+    /// More edits than the limit are all left out, so the item keeps the ones it was listed with.
     pub fn resolve_completion_item(
         &mut self,
         doc: &ProviderDocument,
@@ -2559,18 +2564,17 @@ impl Runtime {
                 label: clip(i.label, MAX_TITLE),
                 detail: i.detail.map(|d| clip(d, MAX_TITLE)),
                 kind: i.kind.map(|k| clip(k, 32)),
-                insert_text: clip(i.insert_text, 64 << 10),
+                insert_text: clip(i.insert_text, MAX_INSERT_TEXT),
                 snippet: i.snippet,
                 replace: i.replace.map(range_from_wit),
                 sort_text: i.sort_text.map(|t| clip(t, 64)),
                 filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
                 documentation: i.documentation.map(|d| clip(d, 16 << 10)),
-                additional_edits: i
-                    .additional_edits
-                    .into_iter()
-                    .take(MAX_ADDITIONAL_EDITS)
-                    .map(edit_from_wit)
-                    .collect(),
+                additional_edits: if i.additional_edits.len() <= MAX_ADDITIONAL_EDITS {
+                    i.additional_edits.into_iter().map(edit_from_wit).collect()
+                } else {
+                    Vec::new()
+                },
             })
             .map_err(|e| CallError::Guest(e.into()))
     }
@@ -2605,10 +2609,8 @@ impl Runtime {
         Ok(found
             .into_iter()
             .take(MAX_INLINE_SUGGESTIONS)
-            .map(|(text, replace)| InlineSuggestion {
-                insert_text: clip(text, 64 << 10),
-                replace: replace.map(range_from_wit),
-            })
+            .filter(|(text, _)| completion_fits(text, &[]))
+            .map(|(insert_text, replace)| InlineSuggestion { insert_text, replace: replace.map(range_from_wit) })
             .collect())
     }
 
@@ -3624,6 +3626,16 @@ const MAX_HTML: usize = 4 << 20;
 
 /// Most additional edits of a completion item.
 const MAX_ADDITIONAL_EDITS: usize = 100;
+/// Longest text a completion item or inline suggestion inserts.
+const MAX_INSERT_TEXT: usize = 64 << 10;
+/// Longest text a run configuration field completion inserts.
+const MAX_RUN_CONFIG_INSERT: usize = 4096;
+
+/// Whether a completion is within the limits. One over them is left out rather than cut short:
+/// the range it replaces would lose whatever the cut removed.
+fn completion_fits(insert_text: &str, additional_edits: &[wit_types::TextEdit]) -> bool {
+    insert_text.len() <= MAX_INSERT_TEXT && additional_edits.len() <= MAX_ADDITIONAL_EDITS
+}
 
 fn edit_from_wit(e: wit_types::TextEdit) -> ide_core::TextEdit {
     ide_core::TextEdit { range: range_from_wit(e.range), new_text: e.text }
