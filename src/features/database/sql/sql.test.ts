@@ -465,6 +465,39 @@ describe("analysis", () => {
     expect(at("create table |").context.kind).not.toBe("table");
   });
 
+  it("reads a FROM item's modifier clause as no alias of it", () => {
+    expect(at("select * from users tablesample system (10) where |", "postgres").refs[0]).toMatchObject({
+      name: "users",
+      alias: null,
+    });
+    expect(at("select * from users partition (p0) where |", "postgres").refs[0]).toMatchObject({ alias: null });
+    expect(at("select * from orders final where |", "clickhouse").refs[0]).toMatchObject({ alias: null });
+    expect(at("select * from orders force index (idx) where |", "mysql").refs[0]).toMatchObject({ alias: null });
+    expect(at("select * from orders pivot (sum(total) for status in (1, 2)) where |", "oracle").refs[0]).toMatchObject({
+      alias: null,
+    });
+    expect(at("select * from users as of timestamp sysdate where |", "oracle").refs[0]).toMatchObject({ alias: null });
+    // An alias written before the modifier stays one.
+    expect(at("select * from users u partition (p0) where |", "postgres").refs[0]).toMatchObject({
+      name: "users",
+      alias: "u",
+    });
+  });
+
+  it("expects nothing inside a FROM item's modifier list", () => {
+    expect(at("select * from orders force index (id|x) where id = 1", "mysql").context.kind).toBe("none");
+    expect(at("select * from users partition (p|0) where id > 1", "postgres").context.kind).toBe("none");
+    // A table function's arguments and a pivot's list stay columns.
+    expect(at("select * from users, jsonb_array_elements(email) j where |").context).toEqual({
+      kind: "column",
+      clause: "where",
+    });
+    expect(at("select * from orders pivot (sum(total) for status in (1|, 2))", "oracle").context).toEqual({
+      kind: "column",
+      clause: "from",
+    });
+  });
+
   it("does not take a function's FROM for the query's FROM", () => {
     expect(at("select extract(year from created_at|) y from users").context).toEqual({
       kind: "column",
@@ -1115,6 +1148,12 @@ describe("resolve", () => {
     expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
   });
 
+  it("takes the lists of a FROM item's modifiers for no names of the model", () => {
+    expect(problems("select * from orders force index (idx) where id = 1;", "mysql")).toEqual([]);
+    expect(problems("select * from orders use key (idx), users where users.id = orders.id;", "mysql")).toEqual([]);
+    expect(problems("select * from users partition (p0) where id > 1;", "postgres")).toEqual([]);
+  });
+
   it("keeps the row-lock clause out of the FROM list", () => {
     expect(problems("select id from users where id > 10 for update skip locked;", "postgres")).toEqual([]);
     expect(problems("select id from users order by id for update of email;", "postgres")).toEqual([]);
@@ -1397,6 +1436,22 @@ describe("names", () => {
       "id=column",
       "id=column",
     ]);
+  });
+
+  it("paints a table modifier clause without a phantom alias", () => {
+    expect(kinds("select * from users tablesample system (10)")).toEqual(["users=table"]);
+    expect(kinds("select * from users partition (p0) where id > 1")).toEqual(["users=table", "id=column"]);
+    expect(kinds("select * from orders final where id = 1", "clickhouse")).toEqual(["orders=table", "id=column"]);
+    expect(kinds("select * from orders force index (idx) where id = 1", "mysql")).toEqual([
+      "orders=table",
+      "id=column",
+    ]);
+    expect(kinds("select * from orders pivot (sum(total) for status in (1, 2))", "oracle")).toEqual([
+      "orders=table",
+      "total=column",
+      "status=column",
+    ]);
+    expect(kinds("select * from users as of timestamp sysdate", "oracle")).toEqual(["users=table"]);
   });
 
   it("sees no alias outside the output list or after a word that needs a name", () => {
