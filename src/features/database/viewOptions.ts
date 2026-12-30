@@ -89,6 +89,10 @@ export const serverObjectKinds = (driver: DbDriver, scope: ObjectScope): readonl
 export const objectScopes = (driver: DbDriver): readonly ObjectScope[] =>
   (["database", "server"] as const).filter((scope) => serverObjectKinds(driver, scope).length);
 
+/** The drivers whose tables' elements can be read for a whole schema (`table_elements` in `ide-db`). */
+const READS_ELEMENTS: readonly DbDriver[] = ["sqlite", "postgres", "mysql", "sqlServer", "oracle"];
+export const readsTableElements = (driver: DbDriver): boolean => READS_ELEMENTS.includes(driver);
+
 /**
  * Whether the members of `group` are listed right under their table while *Object Elements* is off.
  * As in IDEA those are the columns; a partition is a table with no other place in the tree.

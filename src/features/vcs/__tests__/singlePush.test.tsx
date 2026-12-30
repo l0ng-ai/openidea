@@ -673,9 +673,12 @@ it("fetches the reviewed destination and refreshes the warning when the target c
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
 
-  const fetch = await screen.findByRole("button", { name: /^Fetch$/ });
-  expect(screen.queryByRole("button", { name: /^Push$/ })).toBeNull();
+  const push = await screen.findByRole("button", { name: /^Push$/ });
+  await screen.findByText(/"origin\/feature" has new commits that were not fetched\./);
+  expect(push).toBeEnabled();
   expect(screen.getByRole("checkbox", { name: "Force (with lease)" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Force Push" })).toBeNull();
+  const fetch = screen.getByRole("button", { name: /^Fetch$/ });
   fireEvent.click(fetch);
   expect(mocks.remote).toHaveBeenCalledWith({
     op: "fetchPushTarget",
@@ -694,6 +697,33 @@ it("fetches the reviewed destination and refreshes the warning when the target c
       }),
     ),
   );
+});
+
+it("pushes without fetching when the remote has commits that were not fetched", async () => {
+  mocks.inspect.mockReturnValue({
+    state: "fetchRequired",
+    localTip: "c2",
+    remoteTip: "r1",
+    remoteCommits: 0,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  const push = await screen.findByRole("button", { name: /^Push$/ });
+  expect(push).toBeEnabled();
+  expect(screen.getByText(/"origin\/feature" has new commits that were not fetched\./)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Fetch$/ })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Force (with lease)" })).toBeDisabled();
+  fireEvent.click(push);
+  await waitFor(() =>
+    expect(mocks.remote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "pushSelected",
+        selection: { branch: "feature", revision: null, remote: "origin", target: "feature" },
+      }),
+    ),
+  );
+  expect(mocks.remote.mock.calls.some(([op]) => (op as RemoteOp).op === "fetchPushTarget")).toBe(false);
 });
 
 it("checks a configured destination and fetches its history before falling back to the Push dialog", async () => {

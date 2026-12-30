@@ -37,6 +37,13 @@ function scopeAround(node: SyntaxNode): SyntaxNode {
   return node;
 }
 
+/** The scope the binding `node` gives a value in: `:=` in a comprehension binds in the scope around it. */
+export function bindingScope(node: SyntaxNode): SyntaxNode {
+  let owner = scopeAround(node);
+  if (node.parent!.name === "NamedExpression") while (isComprehension(owner)) owner = scopeAround(owner);
+  return owner;
+}
+
 /** The names bound by the `for` clauses of `comprehension` itself. */
 export function comprehensionTargets(state: EditorState, comprehension: SyntaxNode): Set<string> {
   const names = new Set<string>();
@@ -127,12 +134,6 @@ export function loopVariablesClash(
   });
   if (declared) return true;
 
-  /** `:=` in a comprehension binds in the scope around it. */
-  const bindingScope = (node: SyntaxNode) => {
-    let owner = scopeAround(node);
-    if (node.parent!.name === "NamedExpression") while (isComprehension(owner)) owner = scopeAround(owner);
-    return owner;
-  };
   const owners = bindings.map((node) => ({ node, name: textOf(node), owner: bindingScope(node) }));
 
   return reads.some((read) => {

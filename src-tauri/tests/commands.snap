@@ -308,6 +308,7 @@ db_source_folders                            trusted            project_host bin
 db_sources                                   trusted            project_host bindings sync
 db_statements                                trusted            project_host bindings async
 db_table_details                             trusted            project_host bindings async
+db_table_elements                            trusted            project_host bindings async
 db_table_grants                              trusted            project_host bindings async
 db_table_page                                trusted            project_host bindings async
 db_table_sizes                               trusted            project_host bindings async

@@ -379,6 +379,20 @@ pub struct TableDetails {
     pub persistence: Option<DbPersistence>,
 }
 
+/// The keys, indexes, checks and triggers of one table or view, as in its [`TableDetails`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[serde(rename = "DbTableElements")]
+pub struct TableElements {
+    pub table: String,
+    /// The primary key's columns, in key order; empty when there is none.
+    pub primary_key: Vec<String>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKey>,
+    pub triggers: Vec<TriggerInfo>,
+    pub checks: Vec<CheckInfo>,
+}
+
 /// Whether a table's changes are written to the write-ahead log, and whether it outlives the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -613,6 +627,72 @@ async fn catalog_rows(pool: &Pool, q: &str) -> IdeResult<Vec<Vec<Option<String>>
         },
         rows => rows,
     }
+}
+
+type Rows = Vec<Vec<Option<String>>>;
+
+/// Rows of catalog query `q`; none without one, or, with `what` in the log, on a server that refuses it.
+async fn optional_rows(pool: &Pool, what: &str, q: Option<&str>) -> Rows {
+    let Some(q) = q else { return Vec::new() };
+    pool.rows(q, MAX_META_ROWS).await.unwrap_or_else(|e| {
+        tracing::warn!("{what}: {}", e.message);
+        Vec::new()
+    })
+}
+
+/// [`sql::indexes`] rows as `(table, index)`.
+fn read_indexes(rows: Rows) -> Vec<(String, IndexInfo)> {
+    let mut out: Vec<(String, IndexInfo)> = Vec::new();
+    // Not only the row before: a catalog that sorts without case mixes the rows of `Orders` and `orders`.
+    let mut known = HashMap::<(String, String), usize>::new();
+    for r in rows {
+        let mut it = r.into_iter();
+        let mut next = || it.next().flatten();
+        let (Some(name), unique, Some(column), key) = (next(), next(), next(), next()) else { continue };
+        let table = next().unwrap_or_default();
+        let at = *known.entry((table.clone(), name.clone())).or_insert(out.len());
+        match out.get_mut(at) {
+            Some((_, index)) => index.columns.push(column),
+            None => out.push((
+                table,
+                IndexInfo {
+                    name,
+                    unique: flag(&unique),
+                    columns: vec![column],
+                    key: DbKeyKind::from_catalog(key.as_deref()),
+                },
+            )),
+        }
+    }
+    out
+}
+
+/// [`sql::triggers`] rows as `(table, trigger)`.
+fn read_triggers(driver: DbDriver, rows: Rows) -> Vec<(String, TriggerInfo)> {
+    rows.into_iter()
+        .filter_map(|r| {
+            let mut it = r.into_iter();
+            let name = it.next().flatten()?;
+            let mut next = || it.next().flatten().unwrap_or_default();
+            let (timing, events) = match driver {
+                DbDriver::Sqlite => sql::sqlite_trigger_event(&next()),
+                _ => (next(), next()),
+            };
+            Some((next(), TriggerInfo { name, timing, events }))
+        })
+        .collect()
+}
+
+/// [`sql::checks`] rows as `(table, check)`.
+fn read_checks(driver: DbDriver, rows: Rows) -> Vec<(String, CheckInfo)> {
+    rows.into_iter()
+        .filter_map(|r| {
+            let mut it = r.into_iter();
+            let name = it.next().flatten()?;
+            let expression = sql::check_expression(driver, &it.next().flatten()?)?;
+            Some((it.next().flatten().unwrap_or_default(), CheckInfo { name, expression }))
+        })
+        .collect()
 }
 
 /// MySQL's [`sql::table_properties`] row and `SHOW CREATE TABLE` into `details`.
@@ -1897,47 +1977,21 @@ impl DbManager {
         // (`table_page_on` calls this for the primary key), which is what makes opening a table
         // feel slow on a remote server. Five queries against a pool of four (`conn.rs`'s `MAX`),
         // so one waits — still one round trip rather than five.
-        type Rows = Vec<Vec<Option<String>>>;
         let keys = !matches!(driver, DbDriver::Clickhouse | DbDriver::Snowflake);
-        let (index_q, fk_q, trigger_q) = (
-            sql::indexes(driver, schema, table),
-            sql::table_foreign_keys(driver, schema, table),
-            sql::triggers(driver, schema, table),
+        let (index_q, fk_q, trigger_q, check_q) = (
+            sql::indexes(driver, schema, Some(table)),
+            keys.then(|| sql::table_foreign_keys(driver, schema, Some(table))),
+            keys.then(|| sql::triggers(driver, schema, Some(table))),
+            sql::checks(driver, schema, Some(table)),
         );
         let ddl_q =
             (driver == DbDriver::Mysql).then(|| format!("SHOW CREATE TABLE {}", sql::qualified(driver, schema, table)));
         let (index_rows, fk_rows, trigger_rows, check_rows, comment_rows, property_rows, ddl_rows) = futures::join!(
             pool.rows(&index_q, MAX_META_ROWS),
-            async {
-                if !keys {
-                    return Ok::<Rows, IdeError>(Vec::new());
-                }
-                match pool.rows(&fk_q, MAX_META_ROWS).await {
-                    Ok(rows) => Ok(rows),
-                    Err(e) => {
-                        tracing::warn!("foreign keys: {}", e.message);
-                        Ok(Vec::new())
-                    }
-                }
-            },
-            async {
-                if !keys {
-                    return Ok::<Rows, IdeError>(Vec::new());
-                }
-                match pool.rows(&trigger_q, MAX_META_ROWS).await {
-                    Ok(rows) => Ok(rows),
-                    Err(e) => {
-                        tracing::warn!("triggers: {}", e.message);
-                        Ok(Vec::new())
-                    }
-                }
-            },
-            async {
-                match sql::checks(driver, schema, table) {
-                    Some(q) => pool.rows(&q, MAX_META_ROWS).await,
-                    None => Ok::<Rows, IdeError>(Vec::new()),
-                }
-            },
+            optional_rows(pool, "foreign keys", fk_q.as_deref()),
+            optional_rows(pool, "triggers", trigger_q.as_deref()),
+            // MySQL has no `check_constraints` before 8.0.16.
+            optional_rows(pool, "check constraints", check_q.as_deref()),
             async {
                 // The engines with a `table_properties` query read it there.
                 match sql::table_comment(driver, schema, table) {
@@ -1958,24 +2012,7 @@ impl DbManager {
                 }
             },
         );
-        let mut indexes: Vec<IndexInfo> = Vec::new();
-        for r in index_rows? {
-            let mut it = r.into_iter();
-            let (Some(name), unique, Some(col)) = (it.next().flatten(), it.next().flatten(), it.next().flatten())
-            else {
-                continue;
-            };
-            match indexes.last_mut() {
-                Some(last) if last.name == name => last.columns.push(col),
-                _ => indexes.push(IndexInfo {
-                    name,
-                    unique: flag(&unique),
-                    columns: vec![col],
-                    key: DbKeyKind::from_catalog(it.next().flatten().as_deref()),
-                }),
-            }
-        }
-        let fk_rows = fk_rows?;
+        let indexes = read_indexes(index_rows?).into_iter().map(|(_, index)| index).collect();
         let mut foreign_keys = group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite);
         // SQLite keys that reference the primary key implicitly: look it up.
         for k in foreign_keys.iter_mut().filter(|k| k.ref_columns.is_empty()) {
@@ -1988,32 +2025,8 @@ impl DbManager {
                 .collect();
         }
         foreign_keys.retain(|k| k.columns.len() == k.ref_columns.len());
-        let triggers = trigger_rows?
-            .into_iter()
-            .filter_map(|r| {
-                let mut it = r.into_iter();
-                let name = it.next().flatten()?;
-                let (timing, events) = if driver == DbDriver::Sqlite {
-                    sql::sqlite_trigger_event(&it.next().flatten().unwrap_or_default())
-                } else {
-                    (it.next().flatten().unwrap_or_default(), it.next().flatten().unwrap_or_default())
-                };
-                Some(TriggerInfo { name, timing, events })
-            })
-            .collect();
-        // MySQL has no `check_constraints` before 8.0.16.
-        let checks = check_rows
-            .unwrap_or_else(|e| {
-                tracing::warn!("check constraints: {}", e.message);
-                Vec::new()
-            })
-            .into_iter()
-            .filter_map(|r| {
-                let mut it = r.into_iter();
-                let name = it.next().flatten()?;
-                Some(CheckInfo { name, expression: sql::check_expression(driver, &it.next().flatten()?)? })
-            })
-            .collect();
+        let triggers = read_triggers(driver, trigger_rows).into_iter().map(|(_, trigger)| trigger).collect();
+        let checks = read_checks(driver, check_rows).into_iter().map(|(_, check)| check).collect();
         let comment = comment_rows.map_or_else(
             |e| {
                 tracing::warn!("table comment: {}", e.message);
@@ -2054,6 +2067,64 @@ impl DbManager {
             Err(e) => tracing::warn!("table properties: {}", e.message),
         }
         Ok(details)
+    }
+
+    /// The keys, indexes, checks and triggers of every table of `schema` that has some, by table name.
+    /// Empty on the engines whose catalog isn't read here: ClickHouse, Snowflake, MongoDB and JDBC.
+    pub async fn table_elements(&self, id: &str, schema: &str) -> IdeResult<Vec<TableElements>> {
+        let pool = self.pool(id).await?;
+        let driver = pool.driver();
+        if !matches!(
+            driver,
+            DbDriver::Postgres | DbDriver::Mysql | DbDriver::SqlServer | DbDriver::Oracle | DbDriver::Sqlite
+        ) {
+            return Ok(Vec::new());
+        }
+        let (index_q, key_q, fk_q, trigger_q, check_q) = (
+            sql::indexes(driver, schema, None),
+            sql::primary_keys(driver, schema),
+            sql::table_foreign_keys(driver, schema, None),
+            sql::triggers(driver, schema, None),
+            sql::checks(driver, schema, None),
+        );
+        let (index_rows, key_rows, fk_rows, trigger_rows, check_rows) = futures::join!(
+            pool.rows(&index_q, MAX_META_ROWS),
+            optional_rows(&pool, "primary keys", key_q.as_deref()),
+            optional_rows(&pool, "foreign keys", Some(&fk_q)),
+            optional_rows(&pool, "triggers", Some(&trigger_q)),
+            optional_rows(&pool, "check constraints", check_q.as_deref()),
+        );
+        let mut tables = BTreeMap::<String, TableElements>::new();
+        for r in key_rows {
+            if let [Some(table), Some(column)] = r.as_slice() {
+                tables.entry(table.clone()).or_default().primary_key.push(column.clone());
+            }
+        }
+        for (table, index) in read_indexes(index_rows?) {
+            let elements = tables.entry(table).or_default();
+            if key_q.is_none() && index.key == Some(DbKeyKind::Primary) {
+                elements.primary_key = index.columns.clone();
+            }
+            elements.indexes.push(index);
+        }
+        for (table, trigger) in read_triggers(driver, trigger_rows) {
+            tables.entry(table).or_default().triggers.push(trigger);
+        }
+        for (table, check) in read_checks(driver, check_rows) {
+            tables.entry(table).or_default().checks.push(check);
+        }
+        for mut key in group_foreign_keys(fk_rows, &[], driver != DbDriver::Sqlite) {
+            // A SQLite key that names no columns references the primary key.
+            if key.ref_columns.is_empty()
+                && let Some((_, target)) = tables.iter().find(|(name, _)| name.eq_ignore_ascii_case(&key.ref_table))
+            {
+                key.ref_columns = target.primary_key.clone();
+            }
+            if key.columns.len() == key.ref_columns.len() {
+                tables.entry(key.table.clone()).or_default().foreign_keys.push(key);
+            }
+        }
+        Ok(tables.into_iter().map(|(table, elements)| TableElements { table, ..elements }).collect())
     }
 
     /// The server's and the current database's objects that belong to no schema (roles, extensions…);

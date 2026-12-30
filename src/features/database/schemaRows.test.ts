@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { DbTableInfo } from "@/platform/ipc";
+import type { DbTableElements, DbTableInfo } from "@/platform/ipc";
 import type { DbNode } from "./nodes";
-import { namePrefix, schemaRows, type SchemaRowOptions } from "./schemaRows";
+import { elementRows, namePrefix, schemaRows, type SchemaRowOptions } from "./schemaRows";
 
 const AT = { id: "pg", schema: "public" };
 const DEFAULTS: SchemaRowOptions = {
@@ -98,5 +98,58 @@ describe("schemaRows", () => {
     const rows = schemaRows(AT, tables, undefined, DEFAULTS);
     expect(schemaRows({ ...AT }, tables, undefined, { ...DEFAULTS })).toBe(rows);
     expect(schemaRows(AT, tables, undefined, { ...DEFAULTS, byPrefix: true })).not.toBe(rows);
+  });
+});
+
+describe("elementRows", () => {
+  const index = (name: string) => ({ name, unique: false, columns: ["id"] });
+  const of = (name: string, more: Partial<DbTableElements>): DbTableElements => ({
+    table: name,
+    primaryKey: [],
+    indexes: [],
+    foreignKeys: [],
+    triggers: [],
+    checks: [],
+    ...more,
+  });
+  const elements = [
+    of("orders_10", { primaryKey: ["id"], indexes: [index("idx_10"), index("PRIMARY")] }),
+    of("orders_2", { primaryKey: ["id"], indexes: [index("idx_2"), index("PRIMARY")] }),
+    of("hidden", { primaryKey: ["id"], indexes: [index("idx_1")] }),
+  ];
+  const tables = [table("orders_10"), table("orders_2")];
+  const keys = (naturalOrder: boolean) =>
+    Object.fromEntries(
+      [...elementRows(AT, elements, tables, [], naturalOrder)].map(([k, rows]) => [k, rows.map((n) => n.key)]),
+    );
+
+  it("leaves out the elements of the kinds of tables that Filter hides", () => {
+    const all = [...tables, { ...table("hidden"), kind: "materializedView" as const }];
+    const rows = elementRows(AT, elements, all, ["tables"], true);
+    expect(rows.get("indexes")!.map((n) => n.key)).toEqual(["pg/public/:indexes/hidden/idx_1"]);
+  });
+
+  it("sorts the elements of the listed tables by name, and keys by table", () => {
+    expect(keys(true)).toEqual({
+      keys: ["pg/public/:keys/orders_2/pk", "pg/public/:keys/orders_10/pk"],
+      foreignKeys: [],
+      indexes: [
+        "pg/public/:indexes/orders_2/idx_2",
+        "pg/public/:indexes/orders_10/idx_10",
+        "pg/public/:indexes/orders_10/PRIMARY",
+        "pg/public/:indexes/orders_2/PRIMARY",
+      ],
+      checks: [],
+      triggers: [],
+    });
+  });
+
+  it("keeps the database's order without natural order", () => {
+    expect(keys(false).indexes).toEqual([
+      "pg/public/:indexes/orders_10/idx_10",
+      "pg/public/:indexes/orders_10/PRIMARY",
+      "pg/public/:indexes/orders_2/idx_2",
+      "pg/public/:indexes/orders_2/PRIMARY",
+    ]);
   });
 });

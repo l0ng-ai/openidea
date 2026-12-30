@@ -158,6 +158,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   JsonCopyPointer: "editor.copyJsonPointer",
   NewScratchFile: "file.newScratchFile",
   NewScratchBuffer: "file.newScratchBuffer",
+  "Scratch.ShowFilesPopup": "file.showScratchFiles",
   CloseContent: "editor.closeTab",
   CloseEditor: "editor.closeTab",
   CloseAllEditors: "editor.closeAllTabs",

@@ -60,6 +60,27 @@ describe("endpoints in Search Everywhere", () => {
     expect(matchRoutes(routes, "deeplink", 5).items).toHaveLength(2);
   });
 
+  it("ranks a full path match ahead of another controller with the same method name", () => {
+    const sameMethod = [
+      route({
+        url: "/api/open/v1/seal/fetchSignResult",
+        controller: "LegacyController",
+        methodName: "fetchSignResult",
+        path: "/p/src/LegacyController.java",
+      }),
+      route({
+        url: "/api/open/v2/seal/fetchSignResult",
+        controller: "ExampleController",
+        methodName: "fetchSignResult",
+        path: "/p/src/ExampleController.java",
+      }),
+    ];
+    expect(matchRoutes(sameMethod, "/api/open/v2/seal/fetchSignResult", 5).items[0]?.container).toBe(
+      "ExampleController.fetchSignResult",
+    );
+    expect(matchRoutes(sameMethod, "fetchSignResult", 5).items).toHaveLength(2);
+  });
+
   it("highlights the matched path after a letter that lower-cases to two code units", () => {
     // "İ".toLowerCase() is "i̇" (two code units), which shifted the highlight one letter right.
     const turkish = [route({ method: "GET", url: "/api/İller/{id}/ilçeler", methodName: "ilceler" })];

@@ -1458,6 +1458,50 @@ async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn lists_the_elements_of_every_table_of_a_schema() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_elements CASCADE",
+        "DROP SCHEMA IF EXISTS oi_elements_other CASCADE",
+        "CREATE SCHEMA oi_elements",
+        "CREATE SCHEMA oi_elements_other",
+        "CREATE TABLE oi_elements_other.orders (id int PRIMARY KEY)",
+        "CREATE TABLE oi_elements.customers (id int, email text CONSTRAINT customers_email UNIQUE, \
+         PRIMARY KEY (id) INCLUDE (email))",
+        "CREATE TABLE oi_elements.order_items (line int, order_id int, customer int, \
+         PRIMARY KEY (order_id, line), CONSTRAINT items_line CHECK (line > 0), \
+         CONSTRAINT items_customer FOREIGN KEY (customer) REFERENCES oi_elements.customers ON DELETE CASCADE)",
+        "CREATE INDEX items_by_line ON oi_elements.order_items (line, customer)",
+        "CREATE FUNCTION oi_elements.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
+        "CREATE TRIGGER items_touch BEFORE INSERT OR UPDATE ON oi_elements.order_items \
+         FOR EACH ROW EXECUTE FUNCTION oi_elements.touch()",
+    ] {
+        db.execute("p", stmt, 1, &c).await?;
+    }
+    assert_eq!(
+        crate::common::element_lines(&db.table_elements("p", "oi_elements").await?),
+        [
+            "customers key (id)",
+            "customers index customers_email (email) unique true Some(Unique)",
+            // The index has a column that is not in the key.
+            "customers index customers_pkey (id, email) unique true Some(Primary)",
+            "order_items key (order_id, line)",
+            "order_items index items_by_line (line, customer) unique false None",
+            "order_items index order_items_pkey (order_id, line) unique true Some(Primary)",
+            "order_items foreign key items_customer (customer) to customers (id) Some(Cascade)",
+            "order_items check items_line (line > 0)",
+            "order_items trigger items_touch before insert or update",
+        ]
+    );
+    for schema in ["oi_elements", "oi_elements_other"] {
+        db.execute("p", &format!("DROP SCHEMA {schema} CASCADE"), 1, &c).await?;
+    }
+    Ok(())
+}
+
 /// In a database of its own, because `REVOKE` on a catalog and an event trigger concern all of it.
 #[tokio::test]
 async fn lists_server_and_database_objects_the_login_may_read() -> IdeResult<()> {

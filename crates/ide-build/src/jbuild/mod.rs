@@ -26,7 +26,10 @@ mod javac;
 mod model;
 mod old_jdk;
 
-pub use classfile::{ClassFile, ConstantValue, class_file_access, class_file_header, class_file_name, constant_fields};
+pub use classfile::{
+    AnnotationDecl, AnnotationMember, AnnotationUse, ClassFile, ConstantValue, ElementValue, annotation_decl,
+    class_file_access, class_file_header, class_file_name, constant_fields,
+};
 pub(crate) use javac::with_ide_options;
 pub use javac::{JavacPool, Reply, ServerKey};
 
