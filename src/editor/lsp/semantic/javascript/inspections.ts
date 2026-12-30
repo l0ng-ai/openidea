@@ -10,6 +10,7 @@ import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
 import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
 import { singleCharAlternationExtension } from "./singleCharAlternation";
 import { unnecessaryNonCapturingGroupExtension } from "./unnecessaryNonCapturingGroup";
+import { redundantEscapeExtension } from "./redundantEscape";
 import { unexpectedAnchorExtension } from "./unexpectedAnchor";
 
 export const javascriptInspections = (): Extension => [
@@ -23,5 +24,6 @@ export const javascriptInspections = (): Extension => [
   suspiciousBackReferenceExtension(),
   singleCharAlternationExtension(),
   unnecessaryNonCapturingGroupExtension(),
+  redundantEscapeExtension(),
   unexpectedAnchorExtension(),
 ];
