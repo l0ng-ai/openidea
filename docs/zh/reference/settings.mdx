@@ -18,6 +18,10 @@ description: "OpenIDEA 的设置保存在哪里、全局文件与项目文件如
 
 每个文件只保存与下层不同的值。表（table）按键逐个合并；而单个值或数组会整个替换下层的值（例如在项目中设置 `files.exclude`，会替换全局的整个列表）。
 
+部署服务器是个例外。OpenIDEA 会同时显示两个文件中 `deployment.servers` 列出的服务器。如果名称或 ID 相同，则优先使用项目服务器。在**设置 › 部署**中取消勾选**仅对此项目可见**，即可将服务器移到全局设置文件中。如果通过 Git 共享项目设置文件，同事拉取更改后将失去这条配置。
+
+添加第一台项目服务器时，OpenIDEA 会将原有的全局默认服务器以 `deployment.defaultServer` 和 `deployment.defaultScope = "global"` 的形式记录在项目设置文件中。你也可以将项目服务器设为默认服务器。没有 `defaultScope` 的文件会保留原来的自动上传目标。旧版本会忽略此键，如果项目有自己的服务器列表，则只显示该列表。
+
 有些设置在项目文件中会被忽略：`mcpServer`、导入的配色方案（`editor.customSchemes`）和 `agents.newTaskApprovals` 只能全局配置。项目信任状态永远不会从设置文件中读取。
 
 项目文件不能放宽编码智能体的权限：`agentSecurity.allowedCommands`、`agents.defaults` 和 `agents.customModels` 只能全局配置；项目中的 `agentSecurity.blockedCommands` 会追加到全局列表中，而不是替换它。项目 `agents.mcpServers` 中的 MCP 服务器会保持关闭，直到你在 **设置 › 智能体 › MCP › 外部服务器** 中将其开启；服务器定义改变后也需要重新开启。

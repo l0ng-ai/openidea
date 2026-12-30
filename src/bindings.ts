@@ -3428,6 +3428,8 @@ export const commands = {
 	 *  project in one group, only recent projects).
 	 */
 	setRecentProjectGroups: (groups: RecentProjectGroup[]) => typedError<RecentProjectGroup[], IdeError>(__TAURI_INVOKE("set_recent_project_groups", { groups })),
+	/**  The current global and project deployment settings on disk, for the dialog’s Apply check. */
+	settingsDeploymentLayers: () => typedError<[DeploymentSettings_Serialize, DeploymentSettings_Serialize], IdeError>(__TAURI_INVOKE("settings_deployment_layers")),
 	/**
 	 *  File › Manage IDE Settings › Export Settings…: the global settings plus the
 	 *  frontend's IDE-level `storage` (live / file templates, macros) to `path`.
@@ -11783,11 +11785,21 @@ export type DeploymentMapping = {
 	web?: string,
 };
 
+/**  Editing boundary of an effective list. Never loaded from or written to settings.toml. */
+export type DeploymentProject = {
+	serverCount: number,
+	groups: DeploymentGroup[],
+	defaultServer: string | null,
+};
+
 /**  Resolved root and project mappings of the Remote Host browser. */
 export type DeploymentRoot = {
 	root: string,
 	mappings: ResolvedMapping[],
 };
+
+/**  Which settings file owns a deployment default chosen in a project. */
+export type DeploymentScope = "global" | "project";
 
 /**  A deployment filesystem and how project folders map onto it. */
 export type DeploymentServer = {
@@ -11808,12 +11820,17 @@ export type DeploymentServer = {
 };
 
 /**  Build, Execution, Deployment › Deployment (and its Options page). */
-export type DeploymentSettings = {
+export type DeploymentSettings = DeploymentSettings_Serialize | DeploymentSettings_Deserialize;
+
+/**  Build, Execution, Deployment › Deployment (and its Options page). */
+export type DeploymentSettings_Deserialize = {
 	servers?: DeploymentServer[],
 	/**  Server groups: Upload to… on a group uploads to each of its servers. */
 	groups?: DeploymentGroup[],
 	/**  Server used by Upload / Download / Sync and automatic upload; empty = none. */
 	defaultServer?: string,
+	/**  Absent in older files: use only targets the old whole-list merge could reach. */
+	defaultScope?: DeploymentScope | null,
 	autoUpload?: AutoUpload,
 	/**  Stop uploads when the deployed content changed since the last transfer. */
 	warnOnOverwrite?: boolean,
@@ -11823,6 +11840,27 @@ export type DeploymentSettings = {
 	preserveTimestamps?: boolean,
 	/**  File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI). */
 	exclude?: string[],
+};
+
+/**  Build, Execution, Deployment › Deployment (and its Options page). */
+export type DeploymentSettings_Serialize = {
+	servers: DeploymentServer[],
+	project?: DeploymentProject | null,
+	/**  Server groups: Upload to… on a group uploads to each of its servers. */
+	groups: DeploymentGroup[],
+	/**  Server used by Upload / Download / Sync and automatic upload; empty = none. */
+	defaultServer: string,
+	/**  Absent in older files: use only targets the old whole-list merge could reach. */
+	defaultScope: DeploymentScope | null,
+	autoUpload: AutoUpload,
+	/**  Stop uploads when the deployed content changed since the last transfer. */
+	warnOnOverwrite: boolean,
+	/**  Delete remote files when their local file is deleted (automatic upload). */
+	deleteRemote: boolean,
+	/**  Keep local modification times on uploaded files. */
+	preserveTimestamps: boolean,
+	/**  File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI). */
+	exclude: string[],
 };
 
 export type DeploymentType = "sftp" | "ftp" | 
@@ -23228,7 +23266,7 @@ export type Settings_Deserialize = {
 	ssh?: SshSettings,
 	remoteDevelopment?: RemoteDevelopmentSettings,
 	/**  Build, Execution, Deployment › Deployment. */
-	deployment?: DeploymentSettings,
+	deployment?: DeploymentSettings_Deserialize,
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets?: RunTarget[],
 	cmake?: CMakeSettings_Deserialize,
@@ -23323,7 +23361,7 @@ export type Settings_Serialize = {
 	ssh: SshSettings,
 	remoteDevelopment: RemoteDevelopmentSettings,
 	/**  Build, Execution, Deployment › Deployment. */
-	deployment: DeploymentSettings,
+	deployment: DeploymentSettings_Serialize,
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets: RunTarget[],
 	cmake: CMakeSettings_Serialize,
