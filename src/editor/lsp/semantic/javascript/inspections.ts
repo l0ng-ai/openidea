@@ -9,6 +9,7 @@ import { repeatedSpaceExtension } from "./repeatedSpace";
 import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
 import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
 import { singleCharAlternationExtension } from "./singleCharAlternation";
+import { unnecessaryNonCapturingGroupExtension } from "./unnecessaryNonCapturingGroup";
 import { unexpectedAnchorExtension } from "./unexpectedAnchor";
 
 export const javascriptInspections = (): Extension => [
@@ -21,5 +22,6 @@ export const javascriptInspections = (): Extension => [
   duplicateClassCharacterExtension(),
   suspiciousBackReferenceExtension(),
   singleCharAlternationExtension(),
+  unnecessaryNonCapturingGroupExtension(),
   unexpectedAnchorExtension(),
 ];

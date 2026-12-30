@@ -459,6 +459,9 @@ export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspi
 /** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
 export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
 export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
+/** IDEA's unnecessary non-capturing group inspection (`editor/lsp/semantic/javascript/unnecessaryNonCapturingGroup.ts`). */
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER = "regexp-unnecessary-non-capturing-group";
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp-unnecessary-non-capturing-group";
 /** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
 export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
 export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
@@ -1386,6 +1389,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports an alternation of single characters in a regular expression literal in JavaScript and TypeScript, such as a|b|c. The character class [abc] matches the same, is simpler and can be faster. Alt+Enter replaces the alternation with it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION,
+    suppressId: "RegExpUnnecessaryNonCapturingGroup",
+    producer: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER,
+    name: "Unnecessary non-capturing group",
+    group: "RegExp",
+    description:
+      "Reports a non-capturing group that changes nothing in a regular expression literal in JavaScript and TypeScript, such as the one in /abc (?:def) ghi/. Without it the expression matches the same and is easier to read. Alt+Enter removes its parentheses.",
     defaultLevel: "warning",
   },
   {
