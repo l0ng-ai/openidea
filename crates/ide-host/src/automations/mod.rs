@@ -183,6 +183,10 @@ impl AutomationService {
         self.headless_worker_mode.store(enabled, Ordering::Release);
     }
 
+    pub fn is_headless_worker_mode(&self) -> bool {
+        self.headless_worker_mode.load(Ordering::Acquire)
+    }
+
     pub fn in_flight_claim_counts(&self) -> (usize, usize) {
         let inf = self.in_flight.lock();
         (inf.runs.len(), inf.sessions.len())

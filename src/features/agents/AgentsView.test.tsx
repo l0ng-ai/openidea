@@ -3,6 +3,8 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import type { AgentTask } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
+import { commands } from "@/platform/ipc";
+import { useConversationJump } from "./historySearch";
 import { getContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
@@ -1323,4 +1325,99 @@ it("uses the shared pinned, custom and status order on the phone, and finds filt
   fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
+});
+
+describe("Agents conversation history search (Layer 2)", () => {
+  afterEach(() => {
+    useConversationJump.setState({ jump: null, lastQueryByTask: {} });
+    vi.restoreAllMocks();
+  });
+
+  it("renders In Conversations below Tier 1, highlights snippets, toggles tool output, and jumps to the exact entry", async () => {
+    const searchSpy = vi.spyOn(commands, "agentSearchHistory").mockImplementation(async (_req, q, includeTools) => ({
+      status: "ok",
+      data: {
+        indexing: false,
+        plainQuery: q,
+        results: [
+          {
+            taskId: "two",
+            archived: true,
+            matchCount: 5,
+            topHits: [
+              {
+                subagentId: "sub-9",
+                entryIndex: 14,
+                kind: includeTools ? "tool" : "agent",
+                snippet: includeTools ? "stdout: retry_backoff_ms=500" : "Updated retry_backoff_ms to 500ms",
+                highlights: [{ start: 8, end: 24 }],
+                timestampMs: 1000,
+              },
+            ],
+          },
+        ],
+      },
+    }));
+    vi.spyOn(commands, "cancelRequest").mockResolvedValue(undefined);
+
+    const tasks = new Map<string, AgentTask>([
+      ["one", { ...task("one"), title: "Deployment checklist" }],
+      ["two", { ...task("two", "archived"), title: "Auth cleanup" }],
+    ]);
+    useAgents.setState({ loaded: true, tasks, unread: new Set(), organize: { groups: [], groupOf: {}, pinned: [] } });
+    render(<AgentsView />);
+
+    const field = screen.getByLabelText("Search tasks");
+    fireEvent.change(field, { target: { value: "backoff" } });
+
+    await waitFor(() => expect(screen.getByText("In Conversations")).toBeInTheDocument());
+    expect(searchSpy).toHaveBeenCalledWith(expect.any(Number), "backoff", false, 30);
+
+    // Shows the matched archived task header with +4 more and the highlighted snippet row.
+    expect(screen.getByText("Auth cleanup")).toBeInTheDocument();
+    expect(screen.getByText("+4 more")).toBeInTheDocument();
+    const hitRow = screen
+      .getAllByRole("treeitem")
+      .find((item) => item.textContent?.includes("Updated retry_backoff_ms to 500ms"))!;
+    expect(hitRow).toBeDefined();
+    expect(hitRow.textContent).toContain("Agent");
+    expect([...hitRow.querySelectorAll("mark")].map((m) => m.textContent).join("")).toBe("retry_backoff_ms");
+
+    // Clicking the snippet row sets the deep-link jump (including subagent & entryIndex) and opens the task.
+    fireEvent.click(hitRow);
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    expect(useConversationJump.getState().jump).toMatchObject({
+      task: "two",
+      subagent: "sub-9",
+      entryIndex: 14,
+      findQuery: "backoff",
+    });
+
+    // Toggling "Include tool output and thinking" re-queries with includeTools = true.
+    const toolToggle = screen.getByRole("button", { name: "Include tool output and thinking" });
+    fireEvent.click(toolToggle);
+    await waitFor(() => expect(searchSpy).toHaveBeenLastCalledWith(expect.any(Number), "backoff", true, 30));
+    await waitFor(() => expect(screen.getByText(/stdout:/)).toBeInTheDocument());
+  });
+
+  it("shows Indexing indicator non-blockingly while Layer 1 matches stay visible", async () => {
+    vi.spyOn(commands, "agentSearchHistory").mockResolvedValue({
+      status: "ok",
+      data: {
+        indexing: true,
+        plainQuery: "deploy",
+        results: [],
+      },
+    });
+    vi.spyOn(commands, "cancelRequest").mockResolvedValue(undefined);
+
+    const tasks = new Map<string, AgentTask>([["one", { ...task("one"), title: "Deployment checklist" }]]);
+    useAgents.setState({ loaded: true, tasks, unread: new Set(), organize: { groups: [], groupOf: {}, pinned: [] } });
+    render(<AgentsView />);
+
+    fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "deploy" } });
+    // Layer 1 shows synchronously before Layer 2 resolves (title split by <mark> highlights).
+    expect(treeRows().some((text) => text.includes("Deployment checklist"))).toBe(true);
+    await waitFor(() => expect(screen.getByText("Indexing…")).toBeInTheDocument());
+  });
 });

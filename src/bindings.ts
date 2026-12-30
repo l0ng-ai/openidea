@@ -370,6 +370,12 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
+	/**
+	 *  Full-text, typo-tolerant search across persisted agent conversation history (Layer 2).
+	 *  Runs on the blocking pool against Tantivy's lock-free reader and never blocks on indexing.
+	 *  Cancel with `cancel_request(request)`.
+	 */
+	agentSearchHistory: (request: RequestId, query: string, includeTools: boolean, limit: number) => typedError<AgentHistorySearchResult, IdeError>(__TAURI_INVOKE("agent_search_history", { request, query, includeTools, limit })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  The agent's own session id for `task`, for resuming it in the agent's CLI. */
@@ -5448,6 +5454,15 @@ export type AgentFormOption = {
 	description?: string,
 };
 
+/**  Result of searching across a project's agent conversation history. */
+export type AgentHistorySearchResult = {
+	results: AgentSearchTaskResult[],
+	/**  True while background startup reconciliation is still indexing saved task files. */
+	indexing: boolean,
+	/**  Query text with structured operators stripped (useful for seeding Find in Conversation). */
+	plainQuery: string,
+};
+
 /**  An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`. */
 export type AgentIcon = {
 	/**  The files its own agent file names (`icon`, `iconDark`). */
@@ -6580,6 +6595,33 @@ export type AgentSample = {
 	output?: number | null,
 	cacheRead?: number | null,
 	cacheCreation?: number | null,
+};
+
+/**  Highlight range in UTF-16 code units within [`AgentSearchHit::snippet`]. */
+export type AgentSearchHighlight = {
+	start: number,
+	end: number,
+};
+
+/**  One matching entry inside a task's conversation (or one of its subagents). */
+export type AgentSearchHit = {
+	subagentId: string | null,
+	entryIndex: number,
+	kind: AgentSearchHitKind,
+	snippet: string,
+	highlights: AgentSearchHighlight[],
+	timestampMs: number | null,
+};
+
+/**  Kind of conversation entry that matched a history search query. */
+export type AgentSearchHitKind = "user" | "agent" | "subagent" | "tool" | "thought" | "plan" | "question";
+
+/**  Ranked task group returned by conversation-history search. */
+export type AgentSearchTaskResult = {
+	taskId: string,
+	archived: boolean,
+	matchCount: number,
+	topHits: AgentSearchHit[],
 };
 
 /**  Tools › Agents: Command Execution Policy (whitelist and blacklist patterns). */

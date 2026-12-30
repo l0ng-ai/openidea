@@ -46,6 +46,7 @@ import {
 import { isHiddenPermission } from "../permission";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
+import { clearConversationJump } from "../historySearch";
 import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
@@ -342,6 +343,8 @@ interface StreamProps {
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
   traceEntry?: number;
+  searchJump?: { entryIndex: number; seq: number } | null;
+  initialFindQuery?: string;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -440,6 +443,8 @@ export function Stream({
   rootCardIndex,
   onOpenSubagent,
   traceEntry,
+  searchJump,
+  initialFindQuery,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -1263,25 +1268,29 @@ export function Stream({
       jumpToTurn(target);
     }
   }, [jumpToTurn, start, offset]);
-  // A trace can target a folded tool in a page that hasn't been mounted yet.
+  // A trace or history-search hit can target a folded entry in a page that hasn't been mounted yet.
+  const jumpEntry = searchJump ? searchJump.entryIndex : traceEntry;
+  const jumpSeq = searchJump?.seq;
   useEffect(() => {
     const el = ref.current;
-    if (!el || !entries || traceEntry == null) return;
-    if (traceEntry < offset) {
-      void loadEarlierEntries(task.id, null, traceEntry);
+    if (!el || !entries || jumpEntry == null) return;
+    if (jumpEntry < offset) {
+      void loadEarlierEntries(task.id, child, jumpEntry);
       return;
     }
-    const index = traceEntry - offset;
+    const index = jumpEntry - offset;
     if (index < start) {
       setShown((n) => Math.max(n, entries.length - index + ENTRY_BATCH));
       return;
     }
+    let clearHitTimer: ReturnType<typeof setTimeout> | null = null;
     const frame = requestAnimationFrame(() => {
-      useObservabilityUi.setState({ jump: undefined });
+      if (jumpSeq !== undefined) clearConversationJump(jumpSeq);
+      else useObservabilityUi.setState({ jump: undefined });
       const group = [...el.querySelectorAll<HTMLElement>(":scope > [data-entry-index]")].find(
         (row) =>
-          Number(row.dataset.entryIndex) <= traceEntry &&
-          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= traceEntry,
+          Number(row.dataset.entryIndex) <= jumpEntry &&
+          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= jumpEntry,
       );
       if (!group) return;
       follow.release(el.scrollTop);
@@ -1289,12 +1298,25 @@ export function Stream({
       const fold = group.querySelector<HTMLDetailsElement>("details");
       if (fold && !fold.open) fold.querySelector<HTMLElement>(":scope > summary")?.click();
       const target = group.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? group;
+      for (let node = target.parentElement; node && node !== el; node = node.parentElement) {
+        if (node instanceof HTMLDetailsElement && !node.open) node.open = true;
+      }
+      if (target instanceof HTMLDetailsElement && !target.open) target.open = true;
       target.scrollIntoView({ block: "center" });
+      if (jumpSeq !== undefined) {
+        target.removeAttribute("data-search-hit");
+        void target.offsetWidth;
+        target.setAttribute("data-search-hit", "");
+        clearHitTimer = setTimeout(() => target.removeAttribute("data-search-hit"), 1800);
+      }
       follow.release(el.scrollTop);
       updateJumpVisibility(el);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [traceEntry, task.id, entries, offset, start, follow, updateJumpVisibility]);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (clearHitTimer !== null) clearTimeout(clearHitTimer);
+    };
+  }, [jumpEntry, jumpSeq, task.id, child, entries, offset, start, follow, updateJumpVisibility]);
   const paintRow = useCallback(
     (row: ConversationRow) => {
       const index = subagent ? (rootCardIndex ?? -1) : offset + row.index;
@@ -1380,7 +1402,9 @@ export function Stream({
     <OpenFolds.Provider value={openFolds}>
       <KeepFoldHeader.Provider value={keepFoldHeader}>
         <div className={styles.streamArea}>
-          {findOpen && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
+          {findOpen && (
+            <FindBar streamRef={ref} focus={findFocus} initialQuery={initialFindQuery} onClose={onCloseFind} />
+          )}
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.

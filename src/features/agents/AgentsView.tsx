@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { AgentTask } from "@/bindings";
+import type { AgentSearchHit, AgentSearchTaskResult, AgentTask } from "@/bindings";
 import { isWorktreeSession } from "./worktreePath";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
@@ -82,6 +82,7 @@ import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summar
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
+import { highlightRangesToIndices, hitKindLabel, jumpToHistoryHit, useHistorySearch } from "./historySearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
 import { AgentsPhone } from "./AgentsPhone";
@@ -121,13 +122,25 @@ export function AgentsHeaderActions() {
 
 type ListedTask = AgentTask & TaskListState;
 
+interface HistoryTaskItem {
+  task: ListedTask;
+  result: AgentSearchTaskResult;
+}
+
+const HISTORY_SECTION_KEY = "h:conversations";
+const historyTaskKey = (taskId: string) => `ht:${taskId}`;
+const historyHitKey = (taskId: string, hit: AgentSearchHit) => `hh:${taskId}:${hit.subagentId ?? ""}:${hit.entryIndex}`;
+
 type Node =
   | { kind: "pinned"; tasks: ListedTask[] }
   | { kind: "custom"; group: OrganizeGroup; tasks: ListedTask[] }
   | { kind: "group"; group: TaskGroup }
   | { kind: "project"; root: string; tasks: ListedTask[] }
   | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
-  | { kind: "task"; task: ListedTask; inComparison?: boolean };
+  | { kind: "task"; task: ListedTask; inComparison?: boolean }
+  | { kind: "historySection"; items: HistoryTaskItem[]; indexing: boolean }
+  | { kind: "historyTask"; key: string; task: ListedTask; result: AgentSearchTaskResult }
+  | { kind: "historyHit"; key: string; taskId: string; hit: AgentSearchHit };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -143,6 +156,12 @@ function nodeKey(n: Node): string {
       return n.key;
     case "task":
       return n.task.id;
+    case "historySection":
+      return HISTORY_SECTION_KEY;
+    case "historyTask":
+      return n.key;
+    case "historyHit":
+      return n.key;
   }
 }
 
@@ -210,17 +229,20 @@ function GroupRow({
   label,
   count,
   actions,
+  trailing,
 }: {
   icon?: string;
   label: ReactNode;
   count: number;
   actions?: ReactNode;
+  trailing?: ReactNode;
 }) {
   return (
     <span className={styles.row}>
       {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
       <span className={styles.groupLabel}>{label}</span>
       <span className={styles.count}>{count}</span>
+      {trailing && <span className={styles.groupTrailing}>{trailing}</span>}
       {actions && <span className={styles.rowActions}>{actions}</span>}
     </span>
   );
@@ -290,7 +312,29 @@ function AgentsDesktopView() {
   const loaded = useAgents((s) => s.loaded);
   const error = useAgents((s) => s.error);
   const [query, setQuery] = useState("");
+  const [includeTools, setIncludeTools] = useState(false);
   const { tasks, unread, organize, matches, pinned, custom, groups, swarmMembers } = useTaskList(query);
+  const history = useHistorySearch(query, includeTools, loaded && tasks.size > 0);
+  const historyItems = useMemo<HistoryTaskItem[]>(() => {
+    if (!matches) return [];
+    const out: HistoryTaskItem[] = [];
+    for (const result of history.results) {
+      const task = tasks.get(result.taskId);
+      if (task) out.push({ task, result });
+    }
+    return out;
+  }, [matches, history.results, tasks]);
+  const historyTargets = useMemo(() => {
+    const map = new Map<string, { taskId: string; hit: AgentSearchHit }>();
+    for (const item of historyItems) {
+      const first = item.result.topHits[0];
+      if (first) map.set(historyTaskKey(item.task.id), { taskId: item.task.id, hit: first });
+      for (const hit of item.result.topHits) {
+        map.set(historyHitKey(item.task.id, hit), { taskId: item.task.id, hit });
+      }
+    }
+    return map;
+  }, [historyItems]);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
@@ -376,24 +420,36 @@ function AgentsDesktopView() {
       ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as const] : []),
       ...custom.map(({ group, tasks }) => ({ kind: "custom", group, tasks }) as const),
     ];
-    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const)];
+    const historyNode: Node[] =
+      matches !== null && (historyItems.length > 0 || history.indexing)
+        ? [{ kind: "historySection", items: historyItems, indexing: history.indexing }]
+        : [];
+    if (!rootOf) return [...top, ...groups.map((group) => ({ kind: "group", group }) as const), ...historyNode];
     const split = projectGroups(groups, workspaceProjects, rootOf);
     return [
       ...top,
       ...split.projects.map((p) => ({ kind: "project", ...p }) as const),
       ...split.rest.map((group) => ({ kind: "group", group }) as const),
+      ...historyNode,
     ];
-  }, [pinned, custom, groups, rootOf, workspaceProjects]);
+  }, [pinned, custom, groups, rootOf, workspaceProjects, matches, historyItems, history.indexing]);
   const expanded = useMemo(() => {
     const keys = roots.flatMap((r) => {
       const rk = nodeKey(r);
+      if (r.kind === "historySection") {
+        return [rk, ...r.items.map((item) => historyTaskKey(item.task.id))];
+      }
       const children =
-        r.kind === "task" || r.kind === "comparison"
+        r.kind === "task" || r.kind === "comparison" || r.kind === "historyTask" || r.kind === "historyHit"
           ? []
           : sectionChildren(rk, r.kind === "group" ? r.group.tasks : r.tasks);
       return [rk, ...children.filter((c) => c.kind === "comparison").map(nodeKey)];
     });
-    return new Set([...keys, ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)));
+    return new Set(
+      [...keys, ...swarmMembers.byCoordinator.keys()].filter((k) =>
+        k === HISTORY_SECTION_KEY || k.startsWith("ht:") ? !collapsed.has(k) : matches || !collapsed.has(k),
+      ),
+    );
   }, [roots, collapsed, matches, swarmMembers]);
   const searchingRef = useRef(false);
   useEffect(() => {
@@ -584,6 +640,13 @@ function AgentsDesktopView() {
     if (inline) showTask(task);
     else void executeAction("agents.openTask", { task, focus: false });
   };
+  const openHistoryKey = (key: string, focus: boolean): boolean => {
+    const target = historyTargets.get(key);
+    if (!target) return false;
+    setHistoryOpen(false);
+    jumpToHistoryHit(target.taskId, target.hit, history.plainQuery, { focus: inline ? true : focus });
+    return true;
+  };
   const dockedTitle = docked ? (tasks.get(docked)?.title ?? docked) : null;
   const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
     suppressClickRef.current = false;
@@ -601,7 +664,9 @@ function AgentsDesktopView() {
                   ? [n.task]
                   : n.kind === "comparison"
                     ? n.members
-                    : n.tasks,
+                    : n.kind === "pinned" || n.kind === "custom" || n.kind === "project"
+                      ? n.tasks
+                      : [],
             )
             .map((t) => t.id)
             .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
@@ -639,11 +704,11 @@ function AgentsDesktopView() {
       const members =
         root.kind === "group"
           ? root.group.tasks
-          : root.kind === "task"
-            ? []
-            : root.kind === "comparison"
-              ? root.members
-              : root.tasks;
+          : root.kind === "comparison"
+            ? root.members
+            : root.kind === "pinned" || root.kind === "custom" || root.kind === "project"
+              ? root.tasks
+              : [];
       const at = members.findIndex((t) => t.id === task);
       if (at >= 0) return members.slice(at + 1);
     }
@@ -717,6 +782,7 @@ function AgentsDesktopView() {
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
         if (key && tasks.has(key)) previewTask(key);
+        else if (key && openHistoryKey(key, false)) return;
         else if (key) {
           const cmpBatch = comparisonBatchIdFromKey(key);
           if (cmpBatch) openComparison(cmpBatch, { focus: false });
@@ -735,6 +801,19 @@ function AgentsDesktopView() {
           value={query}
           onChange={setQuery}
           clearable
+          toggles={
+            query.trim()
+              ? [
+                  {
+                    id: "includeTools",
+                    icon: "terminal",
+                    title: tx("Include tool output and thinking"),
+                    pressed: includeTools,
+                    onToggle: setIncludeTools,
+                  },
+                ]
+              : undefined
+          }
           placeholder={tx("Search tasks")}
           aria-label={tx("Search tasks")}
           onKeyDown={(e) => {
@@ -746,6 +825,8 @@ function AgentsDesktopView() {
               if (lead && tasks.has(lead)) {
                 e.preventDefault();
                 showTask(lead);
+              } else if (lead && openHistoryKey(lead, true)) {
+                e.preventDefault();
               }
             } else if (e.key === "Escape" && query) {
               e.preventDefault();
@@ -769,26 +850,52 @@ function AgentsDesktopView() {
                   : tx("Judge")
                 : attemptDisplayLabel(n.task)
               : taskDisplayTitle(n.task)
-            : n.kind === "comparison"
-              ? n.title
-              : n.kind === "pinned"
-                ? "Pinned"
-                : n.kind === "custom"
-                  ? n.group.name
-                  : n.kind === "project"
-                    ? basename(n.root)
-                    : n.group.label
+            : n.kind === "historyTask"
+              ? taskDisplayTitle(n.task)
+              : n.kind === "historyHit"
+                ? n.hit.snippet
+                : n.kind === "historySection"
+                  ? tx("In Conversations")
+                  : n.kind === "comparison"
+                    ? n.title
+                    : n.kind === "pinned"
+                      ? "Pinned"
+                      : n.kind === "custom"
+                        ? n.group.name
+                        : n.kind === "project"
+                          ? basename(n.root)
+                          : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
             ? matches
               ? undefined
               : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
-            : n.kind === "comparison"
-              ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
-              : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
+            : n.kind === "historySection"
+              ? n.items.map((item) => ({ kind: "historyTask", key: historyTaskKey(item.task.id), ...item }) as Node)
+              : n.kind === "historyTask"
+                ? n.result.topHits.map(
+                    (hit) =>
+                      ({
+                        kind: "historyHit",
+                        key: historyHitKey(n.task.id, hit),
+                        taskId: n.task.id,
+                        hit,
+                      }) as Node,
+                  )
+                : n.kind === "historyHit"
+                  ? undefined
+                  : n.kind === "comparison"
+                    ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
+                    : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
         }
-        isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
+        isExpandable={(n) =>
+          n.kind === "historyHit"
+            ? false
+            : n.kind === "historyTask"
+              ? n.result.topHits.length > 0
+              : n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))
+        }
         expanded={expanded}
         onExpandedChange={(_next, node, open) =>
           setCollapsed((c) => {
@@ -804,19 +911,22 @@ function AgentsDesktopView() {
           selectedRef.current = sel;
           notifyTaskListSelectionChanged();
           // Mouse clicks open on release (`onClick`) so starting a drag never opens the task.
-          if (
-            reason !== "contextMenu" &&
-            !mouseSelectingRef.current &&
-            !inline &&
-            sel.size === 1 &&
-            lead?.kind === "task" &&
-            sel.has(lead.task.id)
-          )
-            previewTask(lead.task.id);
+          if (reason !== "contextMenu" && !mouseSelectingRef.current && !inline && sel.size === 1 && lead) {
+            if (lead.kind === "task" && sel.has(lead.task.id)) previewTask(lead.task.id);
+            else if (lead.kind === "historyHit" && sel.has(lead.key))
+              jumpToHistoryHit(lead.taskId, lead.hit, history.plainQuery, { focus: false });
+            else if (lead.kind === "historyTask" && sel.has(lead.key) && lead.result.topHits[0])
+              jumpToHistoryHit(lead.task.id, lead.result.topHits[0], history.plainQuery, { focus: false });
+          }
         }}
         onActivate={(n) => {
           if (n.kind === "task") showTask(n.task.id);
-          else if (n.kind === "comparison") openComparison(n.batchId);
+          else if (n.kind === "historyHit") jumpToHistoryHit(n.taskId, n.hit, history.plainQuery, { focus: true });
+          else if (n.kind === "historyTask") {
+            if (n.result.topHits[0])
+              jumpToHistoryHit(n.task.id, n.result.topHits[0], history.plainQuery, { focus: true });
+            else showTask(n.task.id);
+          } else if (n.kind === "comparison") openComparison(n.batchId);
         }}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
@@ -838,6 +948,10 @@ function AgentsDesktopView() {
             showContextMenu(e, taskMenu(n.members));
             return;
           }
+          if (n.kind === "historyTask") {
+            showContextMenu(e, taskMenu([n.task]));
+            return;
+          }
           if (n.kind !== "task") return;
           const selection = [...sel].flatMap((id) => {
             const task = tasks.get(id);
@@ -852,6 +966,54 @@ function AgentsDesktopView() {
         }}
         renderNode={(n) => {
           switch (n.kind) {
+            case "historySection":
+              return (
+                <GroupRow
+                  icon="search"
+                  label={<T>In Conversations</T>}
+                  count={n.items.length}
+                  trailing={
+                    n.indexing ? (
+                      <span className={styles.indexingStatus} title={tx("Indexing conversations…")}>
+                        <Spinner size={11} />
+                        <T>Indexing…</T>
+                      </span>
+                    ) : undefined
+                  }
+                />
+              );
+            case "historyTask": {
+              const displayTitle = taskDisplayTitle(n.task);
+              const extraMatches = n.result.matchCount - n.result.topHits.length;
+              return (
+                <span className={styles.row} title={displayTitle}>
+                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
+                  <span className={styles.title}>{displayTitle}</span>
+                  {n.result.archived && (
+                    <span className={styles.autoTag}>
+                      <T>Archived</T>
+                    </span>
+                  )}
+                  {extraMatches > 0 ? (
+                    <span className={styles.hitCount}>{tx`+${extraMatches} more`}</span>
+                  ) : n.result.matchCount > 1 ? (
+                    <span className={styles.hitCount}>{n.result.matchCount}</span>
+                  ) : null}
+                  <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
+                </span>
+              );
+            }
+            case "historyHit": {
+              const kindText = tx(hitKindLabel(n.hit.kind));
+              return (
+                <span className={styles.row} title={`${kindText}: ${n.hit.snippet}`}>
+                  <span className={styles.hitKind}>{kindText}</span>
+                  <span className={styles.hitSnippet}>
+                    <HighlightedText text={n.hit.snippet} indices={highlightRangesToIndices(n.hit.highlights)} />
+                  </span>
+                </span>
+              );
+            }
             case "pinned":
               return <GroupRow label={<T>Pinned</T>} count={n.tasks.length} />;
             case "custom":

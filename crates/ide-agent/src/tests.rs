@@ -20219,3 +20219,91 @@ exit $code
         assert_eq!(mgr.review_hunks(&repo.dir.join("a")).unwrap().hunks[0].start, 0);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_history_reconciles_disk_tasks_and_tracks_delete_and_ephemeral() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let task_id = "11111111111141118111111111111112";
+    let saved_task = json!({
+        "task": {
+            "id": task_id,
+            "title": "Routine check",
+            "provider": "claude",
+            "model": "big",
+            "status": "ready",
+            "isolation": "local",
+            "cwd": tmp.path(),
+            "branch": "feat/search-test",
+            "base": null,
+            "baseCommit": null,
+            "error": null,
+            "createdMs": 100.0,
+            "updatedMs": 250.0,
+            "config": [],
+            "commands": [],
+            "usage": null,
+            "queue": [],
+            "capabilities": {},
+            "resetsMs": null,
+            "retry": null
+        },
+        "sessionId": "s-search",
+        "entries": [
+            {"type": "user", "text": "Fix Kubernetes deployment timeout", "attachments": [], "sentMs": 100.0, "doneMs": 200.0, "steered": false},
+            {"type": "agent", "text": "Updated retry_backoff_ms in connection pool", "sentMs": 210.0}
+        ],
+        "wanted": []
+    });
+    std::fs::write(store.join(format!("{task_id}.json")), serde_json::to_vec(&saved_task).unwrap()).unwrap();
+
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    mgr.reconcile_search_index();
+
+    // Poll briefly for asynchronous background reconciliation to commit.
+    let mut found = None;
+    for _ in 0..100 {
+        let res = mgr.search_history("deployemnt", false, 10).unwrap();
+        if !res.results.is_empty() {
+            found = Some(res);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let res = found.expect("expected background reconciliation to index persisted task");
+    assert_eq!(res.results.len(), 1);
+    assert_eq!(res.results[0].task_id, task_id);
+    assert_eq!(res.results[0].top_hits[0].entry_index, 0);
+    // Background search indexing must not eagerly hydrate in-memory TaskState histories.
+    assert!(!mgr.task(task_id).unwrap().state.lock().history.is_loaded());
+
+    // Ephemeral tasks are never persisted or indexed.
+    let eph = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("secret_ephemeral_marker"),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!store.join(format!("{}.json", eph.id)).exists());
+    assert!(mgr.search_history("secret_ephemeral_marker", false, 10).unwrap().results.is_empty());
+
+    // Deleting a persisted task removes it from the index on the debounced background flush.
+    mgr.delete(task_id, false, false).await.unwrap();
+    let mut removed = false;
+    for _ in 0..100 {
+        let res = mgr.search_history("deployemnt", false, 10).unwrap();
+        if res.results.is_empty() {
+            removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(removed, "expected deleted task to be removed from search index");
+    mgr.shutdown();
+}

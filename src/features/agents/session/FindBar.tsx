@@ -22,17 +22,19 @@ function revealRange(range: Range, stream: HTMLElement) {
 export function FindBar({
   streamRef,
   focus,
+  initialQuery = "",
   onClose,
 }: {
   streamRef: RefObject<HTMLDivElement | null>;
   focus: number;
+  initialQuery?: string;
   onClose: () => void;
 }) {
   const tx = useTx();
   const visible = usePaneShown();
   const setPaneHighlights = usePaneHighlights();
   const input = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [ranges, setRanges] = useState<Range[]>([]);
   const [current, setCurrent] = useState(0);
 

@@ -1763,6 +1763,11 @@ impl Host {
             &live_external,
         ));
         agents.start_swarms();
+        if self.automations.is_headless_worker_mode() {
+            agents.set_search_indexing_enabled(false);
+        } else {
+            agents.reconcile_search_index();
+        }
         let settings = settings.clone();
         {
             let settings = settings.clone();

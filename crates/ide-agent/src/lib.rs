@@ -38,6 +38,7 @@ mod provider;
 mod quota;
 pub mod registry;
 pub mod review;
+pub mod search;
 pub mod security;
 mod shell;
 pub mod skill_installer;
@@ -61,6 +62,10 @@ pub use mcp_registry::{
 pub use model::*;
 pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
+pub use search::{
+    AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchIndex,
+    AgentSearchTaskResult,
+};
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
@@ -652,6 +657,8 @@ struct Shared {
     /// their captured epoch and exit quietly instead of failing the task or overwriting
     /// what shutdown persisted.
     shutdown_epoch: AtomicU64,
+    /// Derived local full-text index over conversation history (Layer 2).
+    search_index: Arc<search::TantivySearchIndex>,
 }
 
 struct LocalChangeClaim {
@@ -1336,8 +1343,11 @@ fn read_head(bytes: &[u8]) -> Result<(TaskFile, usize), String> {
 /// The history saved in the task file at `path`.
 fn read_body(path: &Path) -> Result<History, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let body: SavedBody = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    drop(bytes);
+    read_body_bytes(&bytes)
+}
+
+fn read_body_bytes(bytes: &[u8]) -> Result<History, String> {
+    let body: SavedBody = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let entries = body
         .entries
         .into_iter()
@@ -1348,6 +1358,22 @@ fn read_body(path: &Path) -> Result<History, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     Ok(History::new(entries, body.subagents, body.turn, body.turns, body.unsent_turns))
+}
+
+/// Reads a persisted `<task_id>.json` (plus any `.subagents` sidecar) into a search input,
+/// skipping ephemeral or non-task files.
+fn read_task_for_search(path: &Path) -> Option<search::TaskSearchInput> {
+    let bytes = std::fs::read(path).ok()?;
+    let (file, _) = read_head(&bytes).ok()?;
+    if file.ephemeral {
+        return None;
+    }
+    let mut history = read_body_bytes(&bytes).ok()?;
+    drop(bytes);
+    overlay_subagent_sidecar(&mut history, path);
+    let subagents = history.conversation.saved_subagents().into_iter().map(|s| (s.id, s.entries)).collect();
+    let stamp = search::stamp_for_task_file(path);
+    Some(search::TaskSearchInput::from_task(&file.task, history.conversation.main.entries, subagents, stamp))
 }
 
 /// A session to start as a fork of the recorded one: its source, and the id the host
@@ -2215,6 +2241,7 @@ impl AgentManager {
         let known = paths.catalogs.store(&paths.models_file);
         let providers = paths.specs_with_env(None);
         let pending = paths.env_secrets.is_some() && providers.iter().any(|p| !p.env.is_empty());
+        let search_index = search::TantivySearchIndex::new(&paths.store_dir, runtime.clone(), true);
         let shared = Arc::new(Shared {
             _checkpoint_store: checkpoint_store,
             providers_flight: Mutex::new(None),
@@ -2273,6 +2300,7 @@ impl AgentManager {
             local_change_claims: Mutex::new(HashMap::new()),
             local_ide_writes: Mutex::new(HashMap::new()),
             shutdown_epoch: AtomicU64::new(0),
+            search_index,
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
@@ -6312,6 +6340,7 @@ impl AgentManager {
             }
         }
         // The list drops the task now; removing a large worktree's folder can take a while.
+        self.shared.search_index.enqueue_remove(id);
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
         // Its change claims go with it: a new task may claim the files it left in the checkout.
         self.shared.local_change_claims.lock().retain(|_, claim| claim.task != id);
@@ -7690,7 +7719,35 @@ impl AgentManager {
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
+        self.shared.search_index.shutdown();
         self.shared.review_finish(under_way);
+    }
+
+    /// Controls whether this manager may write to `<store_dir>/search-index/`.
+    /// Headless `--scheduler` workers set this to `false` so they never contend on Tantivy's
+    /// writer lock while interactive hosts index saved files on demand.
+    pub fn set_search_indexing_enabled(&self, writable: bool) {
+        self.shared.search_index.set_writable(writable);
+    }
+
+    /// Starts low-priority background reconciliation of saved `<task_id>.json` files into the
+    /// local full-text search index.
+    pub fn reconcile_search_index(&self) {
+        self.shared.search_index.reconcile_in_background(self.shared.paths.store_dir.clone(), read_task_for_search);
+    }
+
+    /// Searches across all persisted conversation history in this project's task store.
+    /// Strictly non-blocking with respect to background indexing/writes (reads only through
+    /// Tantivy's lock-free [`IndexReader`]). Callers on async runtimes should still invoke
+    /// via `spawn_blocking` so query execution never runs on the UI or Tokio reactor thread.
+    pub fn search_history(
+        &self,
+        query: &str,
+        include_tools: bool,
+        limit: usize,
+    ) -> IdeResult<search::AgentHistorySearchResult> {
+        self.shared.search_index.trigger_reconcile_if_stale(self.shared.paths.store_dir.clone(), read_task_for_search);
+        self.shared.search_index.search_history(query, include_tools, limit)
     }
 }
 
@@ -9205,13 +9262,24 @@ impl Task {
             task_file(&s)
         };
         let bytes = serde_json::to_vec(&copy);
-        drop(copy);
+        let search_input = self.shared.search_index.is_writable().then(|| {
+            search::TaskSearchInput::from_task(
+                &copy.task,
+                copy.entries,
+                copy.subagents.into_iter().map(|s| (s.id, s.entries)).collect(),
+                None,
+            )
+        });
         let path = self.shared.paths.store_dir.join(format!("{}.json", self.id));
         match bytes.map_err(|e| e.to_string()).and_then(|b| write_file(&path, &b)) {
             Ok(()) => {
                 file.saved = asked;
                 self.state.lock().history.set_file(path.clone());
                 remove_subagent_sidecar(&path);
+                if let Some(mut input) = search_input {
+                    input.stamp = search::stamp_for_task_file(&path);
+                    self.shared.search_index.enqueue_upsert(input);
+                }
             }
             Err(e) => tracing::warn!("saving agent task {}: {e}", self.id),
         }
@@ -9223,13 +9291,13 @@ impl Task {
         if file.deleted || self.state.lock().ephemeral {
             return;
         }
-        let copy = {
+        let (copy, task_snapshot, main_entries) = {
             let s = self.state.lock();
             if s.history.unreadable {
                 tracing::warn!("not saving agent task {}: its conversation couldn't be read", self.id);
                 return;
             }
-            SubagentSidecar {
+            let sidecar = SubagentSidecar {
                 subagents: s.history.conversation.saved_subagents(),
                 cards: s
                     .history
@@ -9238,11 +9306,26 @@ impl Task {
                     .into_iter()
                     .map(|(owner, entry)| SavedSubagentCard { owner, entry })
                     .collect(),
-            }
+            };
+            let extra = if self.shared.search_index.is_writable() {
+                (Some(s.task.clone()), Some(s.history.conversation.main.entries.clone()))
+            } else {
+                (None, None)
+            };
+            (sidecar, extra.0, extra.1)
         };
-        let path = subagent_sidecar_path(&self.shared.paths.store_dir.join(format!("{}.json", self.id)));
+        let task_path = self.shared.paths.store_dir.join(format!("{}.json", self.id));
+        let path = subagent_sidecar_path(&task_path);
         match serde_json::to_vec(&copy).map_err(|e| e.to_string()).and_then(|b| write_sidecar(&path, &b)) {
-            Ok(()) => {}
+            Ok(()) => {
+                if let (Some(task), Some(entries)) = (task_snapshot, main_entries) {
+                    let subagents = copy.subagents.into_iter().map(|s| (s.id, s.entries)).collect();
+                    let stamp = search::stamp_for_task_file(&task_path);
+                    self.shared
+                        .search_index
+                        .enqueue_upsert(search::TaskSearchInput::from_task(&task, entries, subagents, stamp));
+                }
+            }
             Err(e) => tracing::warn!("saving subagents of agent task {}: {e}", self.id),
         }
     }
