@@ -107,6 +107,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "debugger.hotSwapAfterCompile",
   "debugger.inlineValues",
   "debugger.sortValues",
+  "debugger.hideNullElements",
   "debugger.valueTooltip",
   "debugger.valueTooltipOnSelection",
   "debugger.valueTooltipDelay",

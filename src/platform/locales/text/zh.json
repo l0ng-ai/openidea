@@ -8212,6 +8212,8 @@
   "No usages of '{name}' found": "未找到 '{name}' 的用法",
   "No valid embedded images found": "未找到有效的嵌入图片",
   "No valid {name} installation found at {path}.": "在 {path} 未找到有效的 {name} 安装。",
+  "Hide null elements in arrays and collections": "隐藏数组和集合中的 null 元素",
+  "Null elements are hidden": "已隐藏 null 元素",
   "No variables": "无变量",
   "No variables changed.": "没有变量发生变化。",
   "No web URL for remote '{remote}'": "远程 '{remote}' 没有 Web URL",

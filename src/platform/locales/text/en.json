@@ -4713,6 +4713,8 @@
   "No unused MCP overhead": "No unused MCP overhead",
   "No usages match the filters": "No usages match the filters",
   "No valid {name} installation found at {path}.": "No valid {name} installation found at {path}.",
+  "Hide null elements in arrays and collections": "Hide null elements in arrays and collections",
+  "Null elements are hidden": "Null elements are hidden",
   "No variables": "No variables",
   "No workflow runs": "No workflow runs",
   "No workflow runs for {branch}": "No workflow runs for {branch}",

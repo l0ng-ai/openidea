@@ -11528,6 +11528,8 @@ export type DebuggerSettings = {
 	inlineValues?: boolean,
 	/**  Data Views: list variables by name instead of the adapter's order. */
 	sortValues?: boolean,
+	/**  Data Views: leave null elements out of arrays and collections. */
+	hideNullElements?: boolean,
 	/**  Data Views: evaluate watches while the program runs, where the debugger can (JavaScript). */
 	liveWatches?: boolean,
 	valueTooltip?: boolean,
