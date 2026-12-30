@@ -85,16 +85,23 @@ static SEND_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 const BATCH_WINDOW: Duration = Duration::from_millis(32);
 /// Buffered events past which a batch flushes without waiting for [`BATCH_WINDOW`].
 const MAX_BATCH_EVENTS: usize = 256;
-/// Buffered payload bytes past which a batch flushes without waiting for [`BATCH_WINDOW`].
-const MAX_BATCH_BYTES: usize = 1024 * 1024;
+/// Buffered payload bytes past which a batch flushes without waiting for [`BATCH_WINDOW`]:
+/// kept small, so one flush stays a cheap eval for the renderer's main thread.
+const MAX_BATCH_BYTES: usize = 128 * 1024;
 
 /// The events that arrive in bursts and carry nothing a command's caller waits to read:
-/// progress bars and diagnostics repaint on the frame after the last of a burst either way,
-/// so the whole burst rides one message. Everything else keeps the old behaviour — sent at
-/// once, after the queue drains, so it cannot lag behind the commands around it, and cannot
-/// jump ahead of the queued bursts either (#14740 review).
+/// progress bars, diagnostics and language-server status repaint on the frame after the
+/// last of a burst either way, so the whole burst rides one message. Everything else keeps
+/// the old behaviour — sent at once, after the queue drains, so it cannot lag behind the
+/// commands around it, and cannot jump ahead of the queued bursts either (#14740 review).
 fn batches(event: &IdeEvent) -> bool {
-    matches!(event, IdeEvent::Task { .. } | IdeEvent::Diagnostics { .. })
+    matches!(
+        event,
+        IdeEvent::Task { .. }
+            | IdeEvent::Diagnostics { .. }
+            | IdeEvent::LspRefresh { .. }
+            | IdeEvent::LanguageServer { .. }
+    )
 }
 
 /// Where an event goes: the windows that hear it. A window event goes to its project's
