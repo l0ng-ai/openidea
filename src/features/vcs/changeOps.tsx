@@ -532,9 +532,11 @@ async function prepareAndCommit(
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
         committing = true;
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await commitWithRequest(root, message, repo.options);
+        const { id, output } = await commitWithRequest(root, message, repo.options);
         committing = false;
         commits.push({ repo: root, id });
+        // Git hooks print to stderr; `git commit -q` keeps it on success, so show it here.
+        if (output) logConsole("out", output);
         remaining.shift();
         if (remaining.length) hold();
         if (postpone && checkRoot && projectIsOpen()) {

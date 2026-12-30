@@ -56,7 +56,7 @@ let dispose: () => void;
 /** Opens the dialog on Changes (b.ts); Feature (a.ts) is the active list. */
 beforeEach(() => {
   localStorage.clear();
-  mocks.commit.mockReset().mockResolvedValue("c1");
+  mocks.commit.mockReset().mockResolvedValue({ id: "c1", output: "" });
   mocks.saveAll.mockReset().mockResolvedValue(undefined);
   provideNotificationService({ notify: vi.fn() } as never);
   useProject.setState({ settings: null, project: null });
@@ -135,7 +135,7 @@ it.each(["before", "after"])(
       tick("c.ts");
     };
     tick("b.ts");
-    const committing = deferred<string>();
+    const committing = deferred<{ id: string; output: string }>();
     mocks.commit.mockReturnValueOnce(committing.promise);
     press("Commit");
     await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
@@ -145,7 +145,7 @@ it.each(["before", "after"])(
     tick("a.ts");
     if (when === "before") chooseC();
     act(() => useVcs.setState({ status: [file("a.ts"), file("c.ts")] }));
-    await act(async () => committing.resolve("c1"));
+    await act(async () => committing.resolve({ id: "c1", output: "" }));
     await finished();
     if (when === "after") chooseC();
 
@@ -169,14 +169,14 @@ it("does not commit the active list when the dialog is closed while the files ar
 });
 
 it.each(["Commit", "Commit and Push…"])("keeps a dialog reopened while %s runs", async (button) => {
-  const committing = deferred<string>();
+  const committing = deferred<{ id: string; output: string }>();
   mocks.commit.mockReturnValueOnce(committing.promise);
   press(button);
   await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
   press("Cancel");
   act(() => showCommitDialog("default"));
   act(() => useCommit.setState({ message: "Second" }));
-  await act(async () => committing.resolve("c1"));
+  await act(async () => committing.resolve({ id: "c1", output: "" }));
   await finished();
   if (button !== "Commit") {
     const push = await screen.findByRole("dialog", { name: /^Push/ });
@@ -210,13 +210,13 @@ describe("a file committed in part while the dialog is reopened", () => {
       state: { ...state, active, files: { ...state.files, "c.ts": "default" } },
     }));
     await commitFiles(b);
-    const committing = deferred<string>();
+    const committing = deferred<{ id: string; output: string }>();
     mocks.commit.mockReturnValueOnce(committing.promise);
     press("Commit");
     await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
     press("Cancel");
     await meanwhile();
-    await act(async () => committing.resolve("c1"));
+    await act(async () => committing.resolve({ id: "c1", output: "" }));
     await finished();
     act(() => useVcs.setState({ status: [a, b, c] }));
     mocks.commit.mockClear();
@@ -265,12 +265,12 @@ describe("a file committed in part while the dialog is reopened", () => {
 describe("a file whose inclusion changes while it is committed", () => {
   const b = "/p/b.ts";
   async function commitWhile(change: () => void) {
-    const committing = deferred<string>();
+    const committing = deferred<{ id: string; output: string }>();
     mocks.commit.mockReturnValueOnce(committing.promise);
     const done = commitChanges();
     await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
     act(change);
-    await act(async () => committing.resolve("c1"));
+    await act(async () => committing.resolve({ id: "c1", output: "" }));
     await done;
   }
   it("is included again when it was unchecked in the Commit window", async () => {

@@ -16,7 +16,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     call: async (p: Promise<{ status: "ok"; data: unknown }>) => (await p).data,
     commands: {
       ...real.commands,
-      vcsCommit: commit.mockImplementation(() => ok("commit1")),
+      vcsCommit: commit.mockImplementation(() => ok({ id: "commit1", output: "" })),
       vcsPendingPatch: pendingPatch.mockImplementation(() => ok("diff --git a/f b/f\n")),
       vcsConfigGet: () => ok("configured"),
       vcsFileAt: fileAt,

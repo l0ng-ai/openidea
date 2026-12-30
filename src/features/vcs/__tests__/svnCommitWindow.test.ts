@@ -19,7 +19,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
     commands: {
       ...real.commands,
-      vcsCommit: commit.mockImplementation(() => ok("2")),
+      vcsCommit: commit.mockImplementation(() => ok({ id: "2", output: "" })),
       vcsPendingPatch: pendingPatch.mockImplementation(() => ok("diff --git a/a.txt b/a.txt\n")),
       // A Subversion root is no Git repository: reading Git's config there fails.
       vcsConfigGet: () => Promise.resolve({ status: "error", error: { message: "not a git repository" } }),

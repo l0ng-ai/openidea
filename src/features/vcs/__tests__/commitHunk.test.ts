@@ -78,7 +78,7 @@ beforeEach(() => {
   git.hunks = [hunk(0, "one\n"), hunk(2, "three\n")];
   git.commit.mockImplementation(async () => {
     git.index = "ONE\ntwo\nthree\n";
-    return "c1";
+    return { id: "c1", output: "" };
   });
   provideNotificationService({ notify } as never);
   useProject.setState({ settings: null, project: { root: "/p" } as never });

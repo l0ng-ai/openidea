@@ -957,13 +957,14 @@ pub(crate) fn commit_metadata_flags(
     flags
 }
 
+/// Commits the index and returns `(new HEAD id, captured hook output)`.
 pub(crate) fn commit(
     r: &Repo,
     message: &str,
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     cancel: &CancellationToken,
-) -> IdeResult<String> {
+) -> IdeResult<(String, String)> {
     if matches!(r.operation()?.as_deref(), Some("cherry-pick" | "revert")) {
         return Err(IdeError::invalid("Use Continue to commit the paused cherry-pick or revert"));
     }
@@ -986,7 +987,8 @@ pub(crate) fn commit(
     args.extend(flags.iter().map(String::as_str));
     if let Some(target) = specific {
         args.extend(["-F", "-"]);
-        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding, cancel);
+        let id = crate::commit_rewrite::amend(r, target, message, &args, options, encoding, cancel)?;
+        return Ok((id, String::new()));
     }
     let encoded;
     let stdin = if options.amend && message.trim().is_empty() {
@@ -1000,15 +1002,28 @@ pub(crate) fn commit(
         encoded = commit_message_bytes(r, message)?;
         Some(encoded.as_slice())
     };
-    if selects(options) {
-        commit_selected(r, &args, stdin, options, encoding, cancel)?;
+    let out = if selects(options) {
+        commit_selected(r, &args, stdin, options, encoding, cancel)?
     } else {
-        cli::run_env_cancellable(r.root(), &args, stdin, &[], cancel)?;
-    }
+        cli::run_env_cancellable(r.root(), &args, stdin, &[], cancel)?
+    };
+    let output = commit_output(&out);
     // A commit concluding a merge brings back the local changes put aside for it.
     let _ = crate::preserve::restore(r);
     let repo = r.gix()?;
-    Ok(repo.head_id().map_err(gx)?.detach().to_string())
+    Ok((repo.head_id().map_err(gx)?.detach().to_string(), output))
+}
+
+/// Output a successful `git commit -q` emitted: with `-q`, hook stdout/stderr
+/// land on git's stderr, so capture both without losing ANSI colour codes.
+fn commit_output(out: &cli::Output) -> String {
+    [&out.stdout, &out.stderr]
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes))
+        .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Removes the temporary index however the partial commit ends.
@@ -1037,14 +1052,15 @@ fn commit_selected(
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     cancel: &CancellationToken,
-) -> IdeResult<()> {
+) -> IdeResult<cli::Output> {
     let tmp = TempIndex(r.git_dir.join("openidea-partial-index"));
     let env = [("GIT_INDEX_FILE", tmp.0.as_os_str())];
     let rels = select_into(r, &tmp, options, encoding)?;
-    cli::run_env_cancellable(r.root(), commit_args, stdin, &env, cancel)?;
+    let out = cli::run_env_cancellable(r.root(), commit_args, stdin, &env, cancel)?;
     // The user's index still holds the partial files' previous entries: align them with
     // the commit so the remaining changes show as unstaged, nothing as staged.
-    run_paths(r, &["reset", "-q", "HEAD"], &rels)
+    run_paths(r, &["reset", "-q", "HEAD"], &rels)?;
+    Ok(out)
 }
 
 /// Fills `tmp`, a copy of the index, with what a commit of `options` holds: `exclude`

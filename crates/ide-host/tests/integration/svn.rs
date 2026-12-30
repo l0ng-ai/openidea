@@ -246,7 +246,8 @@ async fn a_working_copy_through_the_shared_commands() {
         ide_core::RequestId::next(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
     assert_eq!(rev, "2");
     let log = vcs::vcs_log(&host, "main", None, LogQuery { limit: 10, ..Default::default() }).await.unwrap();
     assert_eq!(log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["add a 中文", "layout"]);
@@ -346,7 +347,8 @@ async fn an_image_at_a_revision() {
         ide_core::RequestId::next(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .id;
     std::fs::write(&png, b"\x89PNG second").unwrap();
     let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
     assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));

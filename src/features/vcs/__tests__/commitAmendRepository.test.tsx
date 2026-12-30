@@ -96,7 +96,7 @@ let dispose: Array<() => void>;
 
 beforeEach(() => {
   localStorage.clear();
-  mocks.commit.mockReset().mockResolvedValue("c1");
+  mocks.commit.mockReset().mockResolvedValue({ id: "c1", output: "" });
   mocks.log.mockReset().mockImplementation(async (root: string) => [{ id: root, message: `HEAD of ${root}\n` }]);
   mocks.saveAll.mockReset().mockResolvedValue(undefined);
   mocks.notify.mockReset();

@@ -85,7 +85,7 @@ async function open(roots: string[], nonModal = true) {
 
 beforeEach(() => {
   localStorage.clear();
-  mocks.commit.mockReset().mockResolvedValue("c1");
+  mocks.commit.mockReset().mockResolvedValue({ id: "c1", output: "" });
   mocks.push.mockReset();
   mocks.log.mockReset().mockResolvedValue([]);
   mocks.branchInfo.mockReset().mockResolvedValue({ head: "main", headCommit: "c1", upstream: null, operation: null });
@@ -163,12 +163,12 @@ it.each([
   ["Commit and Rebase", "the same commit", target, "squash"],
 ] as const)("%s keeps the target prepared meanwhile for %s (%#)", async (name, _, next, kind) => {
   await open(["/p"]);
-  const committing = deferred<string>();
+  const committing = deferred<{ id: string; output: string }>();
   mocks.commit.mockReturnValueOnce(committing.promise);
   fireEvent.click(button(name)!);
   await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
   await act(() => prepareFixup(next, kind));
-  await act(async () => committing.resolve("c1"));
+  await act(async () => committing.resolve({ id: "c1", output: "" }));
   await settled();
   // The rebase is the committed target's.
   const rebased = expect.objectContaining({ range: "b..c1" });

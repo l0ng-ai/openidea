@@ -2161,6 +2161,7 @@ impl Repo {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
         write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
+            .map(|(id, _)| id)
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -2179,6 +2180,17 @@ impl Repo {
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
         cancel: &CancellationToken,
     ) -> IdeResult<String> {
+        self.commit_with_output_cancel(message, options, encoding, cancel).map(|(id, _)| id)
+    }
+    /// [`commit_with_cancel`](Self::commit_with_cancel) keeping the output a successful
+    /// `git commit` emitted, so the Git Console can show hook stdout/stderr.
+    pub fn commit_with_output_cancel<E: Into<TextEncoding>>(
+        &self,
+        message: &str,
+        options: &CommitOptions,
+        encoding: &dyn Fn(&Path) -> IdeResult<E>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<(String, String)> {
         let _scope = self.execution_scope();
         write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
     }

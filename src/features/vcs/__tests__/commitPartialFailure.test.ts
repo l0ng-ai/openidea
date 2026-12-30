@@ -49,7 +49,7 @@ function open(...names: string[]) {
 const failIn = (name: string, error: Error) =>
   commit.mockImplementation(async (root: string) => {
     if (root === `/p/${name}`) throw error;
-    return "c1";
+    return { id: "c1", output: "" };
   });
 
 beforeEach(() => {
@@ -115,7 +115,7 @@ it("does not name a repository as stopped when the cancelled commit never reache
     // The task appears after a short delay.
     await vi.waitFor(() => expect(committing()).toBeDefined(), { timeout: 2000 });
     committing()!.cancel!();
-    return "c1";
+    return { id: "c1", output: "" };
   });
   await commitChanges();
   expect(commit).toHaveBeenCalledOnce();
@@ -143,7 +143,7 @@ it("still names the repositories after the project's metadata was read again", a
   open("api", "docs");
   useProject.setState({ project: { root: "/p" } as never });
   commit.mockImplementation(async (root: string) => {
-    if (root === "/p/api") return "c1";
+    if (root === "/p/api") return { id: "c1", output: "" };
     useProject.setState({ project: { root: "/p" } as never });
     throw new Error(HOOK);
   });
@@ -154,7 +154,7 @@ it("still names the repositories after the project's metadata was read again", a
 it("does not name repositories in a project opened while the commit ran", async () => {
   open("api", "docs");
   commit.mockImplementation(async (root: string) => {
-    if (root === "/p/api") return "c1";
+    if (root === "/p/api") return { id: "c1", output: "" };
     useProject.setState({ project: { root: "/other" } as never });
     throw new Error(HOOK);
   });

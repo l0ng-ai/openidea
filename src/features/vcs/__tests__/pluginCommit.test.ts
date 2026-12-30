@@ -12,7 +12,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     call: async (p: Promise<{ status: "ok"; data: unknown }>) => (await p).data,
     commands: {
       ...real.commands,
-      vcsCommit: commit.mockImplementation(() => ok("commit1")),
+      vcsCommit: commit.mockImplementation(() => ok({ id: "commit1", output: "" })),
       vcsConfigGet: () => ok("configured"),
       vcsPendingPatch: createPatch.mockImplementation(() => ok("diff --git a/p b/p\n")),
     },
@@ -313,13 +313,13 @@ describe("contributed before-commit checks", () => {
   });
 
   it("shows Committing… in the status bar until the commit finishes", async () => {
-    const written = deferred<{ status: "ok"; data: string }>();
+    const written = deferred<{ status: "ok"; data: { id: string; output: string } }>();
     commit.mockImplementationOnce(() => written.promise);
     const committing = () => useTasks.getState().tasks.find((t) => t.title === "Committing…");
     const pending = commitChanges();
     await vi.waitFor(() => expect(committing()).toMatchObject({ done: false }), { timeout: 2000 });
     expect(committing()?.cancel).toEqual(expect.any(Function));
-    written.resolve({ status: "ok", data: "commit1" });
+    written.resolve({ status: "ok", data: { id: "commit1", output: "" } });
     expect(await pending).toEqual([{ repo: "/p", id: "commit1" }]);
     expect(committing()?.done ?? true).toBe(true);
   });

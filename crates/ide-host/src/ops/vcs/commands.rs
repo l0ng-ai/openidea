@@ -1617,6 +1617,14 @@ pub async fn vcs_rollback_submodules(
     .await
 }
 
+/// The new commit id plus any output a successful commit emitted (Git hook stdout/stderr).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitOutput {
+    pub id: String,
+    pub output: String,
+}
+
 /// Commit hooks may run for a long time. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn vcs_commit(
@@ -1626,7 +1634,7 @@ pub async fn vcs_commit(
     message: String,
     options: CommitOptions,
     request: RequestId,
-) -> IdeResult<String> {
+) -> IdeResult<CommitOutput> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
@@ -1636,11 +1644,12 @@ pub async fn vcs_commit(
         project.with_backend_recorded(repo.as_deref(), None, |r| {
             let encoding = |path: &Path| project.vcs_encoding(path, None);
             match r.as_git() {
-                Some(git) => {
-                    project.agents.review_commit(git, || git.commit_with_cancel(&message, &options, &encoding, &cancel))
-                }
+                Some(git) => project.agents.review_commit(git, || {
+                    git.commit_with_output_cancel(&message, &options, &encoding, &cancel)
+                        .map(|(id, output)| CommitOutput { id, output })
+                }),
                 None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
-                None => r.commit(&message, &options, &encoding),
+                None => r.commit(&message, &options, &encoding).map(|id| CommitOutput { id, output: String::new() }),
             }
         })
     })

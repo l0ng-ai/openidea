@@ -8,7 +8,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...real,
     isTauri: () => false,
     call: async (p: Promise<{ status: "ok"; data: unknown }>) => (await p).data,
-    commands: { ...real.commands, vcsCommit: () => ok("commit1"), vcsConfigGet: () => ok("configured") },
+    commands: {
+      ...real.commands,
+      vcsCommit: () => ok({ id: "commit1", output: "" }),
+      vcsConfigGet: () => ok("configured"),
+    },
   };
 });
 

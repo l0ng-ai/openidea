@@ -60,7 +60,7 @@ beforeEach(() => {
     if (root === orders.path.replace("/f.txt", "") && ordersFails) throw new Error("hook");
     // The watcher reports the commit before the next repository's hook is done.
     useVcs.setState((s) => ({ status: s.status.filter((f) => !f.path.startsWith(`${root}/`)) }));
-    return "c1";
+    return { id: "c1", output: "" };
   });
   provideNotificationService({ notify: vi.fn() } as never);
   useProject.setState({ settings: null, project: null });

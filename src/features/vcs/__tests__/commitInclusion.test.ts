@@ -18,7 +18,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       vcsUnstage: unstage.mockImplementation(() => ok(null)),
       vcsStage: stage.mockImplementation(() => ok(null)),
-      vcsCommit: commit.mockImplementation(() => ok("commit1")),
+      vcsCommit: commit.mockImplementation(() => ok({ id: "commit1", output: "" })),
       vcsConfigGet: () => ok("configured"),
       vcsFileAt: fileAt,
       fsReadText: readText,
@@ -48,7 +48,7 @@ describe("changes left out of a commit (#1539)", () => {
     localStorage.clear();
     unstage.mockClear();
     stage.mockClear();
-    commit.mockReset().mockImplementation(() => Promise.resolve({ status: "ok", data: "commit1" }));
+    commit.mockReset().mockImplementation(() => Promise.resolve({ status: "ok", data: { id: "commit1", output: "" } }));
     useVcs.setState({
       available: false,
       root: "/p",
@@ -214,7 +214,7 @@ describe("changes left out of a commit (#1539)", () => {
     it("starts over when the file was checked again while it was committed", async () => {
       commit.mockImplementationOnce(() => {
         useCommit.setState({ checks: new Map([[file.path, "all"]]), excludedHunks: new Map() });
-        return Promise.resolve({ status: "ok", data: "commit1" });
+        return Promise.resolve({ status: "ok", data: { id: "commit1", output: "" } });
       });
       expect(await commitChanges()).toHaveLength(1);
       expect(inclusion()).toEqual([undefined, false, false]);
@@ -222,7 +222,9 @@ describe("changes left out of a commit (#1539)", () => {
 
     describe("with a commit that stopped at a later repository (#14968)", () => {
       const hookFails = (root: string) =>
-        root === "/p" ? Promise.resolve({ status: "ok", data: "commit1" }) : Promise.reject(new Error("hook"));
+        root === "/p"
+          ? Promise.resolve({ status: "ok", data: { id: "commit1", output: "" } })
+          : Promise.reject(new Error("hook"));
       const committedRoots = () => commit.mock.calls.map(([root]) => root as string);
 
       beforeEach(() => {
@@ -241,7 +243,7 @@ describe("changes left out of a commit (#1539)", () => {
         // The block left out is edited meanwhile, and the hook refuses once more.
         useVcs.setState({ status: [{ ...file }, other] });
         expect(await commitChanges()).toBeUndefined();
-        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: "commit2" }));
+        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: { id: "commit2", output: "" } }));
         expect(await commitChanges()).toHaveLength(1);
         expect(committedRoots()).toEqual(["/p", "/p/nested", "/p/nested", "/p/nested"]);
         expect(commit.mock.calls.at(-1)?.[2]).toMatchObject({ amend, stage: [other.path], partial: [] });
@@ -251,7 +253,7 @@ describe("changes left out of a commit (#1539)", () => {
       it("commits a block that is checked again for the retry", async () => {
         await commitChanges();
         useCommit.setState((s) => ({ checks: new Map(s.checks).set(file.path, "all") }));
-        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: "commit2" }));
+        commit.mockImplementation(() => Promise.resolve({ status: "ok", data: { id: "commit2", output: "" } }));
         expect(await commitChanges()).toHaveLength(2);
         expect(committedRoots()).toEqual(["/p", "/p/nested", "/p", "/p/nested"]);
       });

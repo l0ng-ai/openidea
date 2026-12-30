@@ -3900,7 +3900,7 @@ export const commands = {
 	/**  Moves a running clone/checkout task to the background so closing its dialog does not cancel it. */
 	vcsCloneBackground: (request: RequestId) => __TAURI_INVOKE<void>("vcs_clone_background", { request }),
 	/**  Commit hooks may run for a long time. Cancel with `cancel_request(request)`. */
-	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize, request: RequestId) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options, request })),
+	vcsCommit: (repo: string | null, message: string, options: CommitOptions_Deserialize, request: RequestId) => typedError<CommitOutput, IdeError>(__TAURI_INVOKE("vcs_commit", { repo, message, options, request })),
 	vcsCommitCrlfPaths: (repo: string, paths: string[], options: CommitOptions_Deserialize, request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_commit_crlf_paths", { repo, paths, options, request })),
 	/**
 	 *  What `commit` did to one file (`path`, relative to the repository), without listing the
@@ -9525,6 +9525,12 @@ export type CommitOptions_Serialize = {
 	stage: IpcPath[],
 	/**  Staged files left out of the commit; they stay staged afterwards. */
 	exclude: IpcPath[],
+};
+
+/**  The new commit id plus any output a successful commit emitted (Git hook stdout/stderr). */
+export type CommitOutput = {
+	id: string,
+	output: string,
 };
 
 /**  A problem a plugin's before-commit check reported (WIT `commit-checker.commit-problem`). */

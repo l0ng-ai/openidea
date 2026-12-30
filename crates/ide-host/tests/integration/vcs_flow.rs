@@ -100,6 +100,7 @@ impl Flow {
         ops::vcs::vcs_commit(&self.host, WINDOW, None, message.into(), options, ide_core::RequestId::next())
             .await
             .unwrap()
+            .id
     }
 
     async fn head(&self) -> ide_vcs::Commit {

@@ -1501,6 +1501,39 @@ fn commit_amend_and_signoff() {
 }
 
 #[test]
+fn successful_commit_captures_hook_output() {
+    let fx = Fixture::new();
+    fx.write("a", "1\n");
+    fx.commit_all("init");
+    let hook = fx.path(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'pre-commit stdout'\necho 'pre-commit stderr' >&2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let repo = fx.repo();
+    fx.write("a", "2\n");
+    repo.stage(&[fx.path("a")]).unwrap();
+    let hooked = CommitOptions { run_hooks: true, ..Default::default() };
+    let (id, output) = repo
+        .commit_with_output_cancel("hooked", &hooked, &|_| Ok(encoding_rs::UTF_8), &CancellationToken::new())
+        .unwrap();
+    assert_eq!(id, fx.git(&["rev-parse", "HEAD"]));
+    assert!(output.contains("pre-commit stdout"), "output: {output:?}");
+    assert!(output.contains("pre-commit stderr"), "output: {output:?}");
+
+    // With hooks disabled, no hook output is captured.
+    fx.write("a", "3\n");
+    repo.stage(&[fx.path("a")]).unwrap();
+    let no_hooks = CommitOptions { run_hooks: false, ..Default::default() };
+    let (_, output) = repo
+        .commit_with_output_cancel("no hooks", &no_hooks, &|_| Ok(encoding_rs::UTF_8), &CancellationToken::new())
+        .unwrap();
+    assert!(output.is_empty(), "output: {output:?}");
+}
+
+#[test]
 fn commit_with_author_and_without_hooks() {
     let fx = Fixture::new();
     fx.write("a", "1\n");

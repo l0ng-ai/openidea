@@ -74,7 +74,7 @@ let dispose: (() => void)[];
 
 beforeEach(() => {
   localStorage.clear();
-  mocks.commit.mockReset().mockResolvedValue("c1");
+  mocks.commit.mockReset().mockResolvedValue({ id: "c1", output: "" });
   mocks.log.mockReset().mockResolvedValue([{ id: "head", message: "Last commit\n" }]);
   provideNotificationService({ notify: vi.fn() } as never);
   useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings, project: null });
@@ -208,12 +208,12 @@ describe("with Amend on over a draft and an author in both changelists", () => {
   };
   /** Presses Amend Commit, and does `meanwhile` before the commit ends. */
   async function amendAndMeanwhile(meanwhile: () => unknown) {
-    const committing = deferred<string>();
+    const committing = deferred<{ id: string; output: string }>();
     mocks.commit.mockReturnValueOnce(committing.promise);
     press("Amend Commit");
     await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
     await meanwhile();
-    await act(async () => committing.resolve("c1"));
+    await act(async () => committing.resolve({ id: "c1", output: "" }));
     await waitFor(() => expect(useCommit.getState().operation).toBeNull());
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Commit Changes" })).toBeNull());
   }
