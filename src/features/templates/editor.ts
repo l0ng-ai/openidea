@@ -84,7 +84,7 @@ import {
   snippetFieldMoved,
 } from "@/editor/core/cm/linkedSnippet";
 import { VERBATIM_BREAK } from "@/editor/core/cm/snippetBraces";
-import { stringContinuationLines } from "@/editor/core/cm/reformatOnBrace";
+import { commandEndLine, stringContinuationLines } from "@/editor/core/cm/reformatOnBrace";
 import { charAround } from "@/platform/codePoints";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
@@ -559,6 +559,11 @@ function reindentableText(state: EditorState, from: number, to: number): string 
   if (kept.has(first.number) && !doc.sliceString(first.from, from).trim()) return text;
   const tree = ensureSyntaxTree(state, to, 50) ?? syntaxTree(state);
   for (const n of kept) if (skipsIndent(state, tree, doc.line(n).from - 1, language)) kept.delete(n);
+  if (language === "shellscript") {
+    // `"a"\` joins the next line's text to the word, unless that is indented.
+    for (let n = first.number; n < last; n++)
+      if (/[^\s\\](?:\\\\)*\\$/.test(doc.line(n).text) && /^\S/.test(doc.line(n + 1).text)) kept.add(n + 1);
+  }
   if (language === "ruby") {
     for (let n = first.number; n <= last; n++) {
       if (kept.has(n)) continue;
@@ -635,6 +640,10 @@ export function surroundWith(
     const heredoc = heredocs(state.doc, last).at(-1);
     if (heredoc) to = state.doc.line(heredoc.last).to;
     last = state.doc.lineAt(to);
+  }
+  if (lines && (language === "shellscript" || language === "powershell")) {
+    const end = state.doc.line(commandEndLine(state, first.number, last.number));
+    if (end.number > last.number) ({ to } = last = end);
   }
   const selection = state.sliceDoc(from, to);
   const inline = selected && first.number === last.number && !!selection.trim();
