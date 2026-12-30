@@ -253,6 +253,8 @@ export interface GitMenuContext {
   /** Show Add to .gitignore: the selection excludes the project root (which cannot be ignored). */
   ignore?: boolean;
   editorSelection?: boolean;
+  /** 0-based caret line when the menu opens in the editor; Show Diff starts there (#15208). */
+  caretLine?: number;
 }
 
 /**
@@ -265,7 +267,7 @@ export function vcsMenuLabel(paths?: readonly string[]): string {
   return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
 }
 
-export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
+export function gitMenuItems({ paths, dirs, file, ignore, editorSelection, caretLine }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
@@ -309,6 +311,12 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("github.shareProject"),
     action("github.actions.show"),
   ]);
+  // 1.1 从编辑器菜单打开时带上 0 基光标行；项目树、提交窗口等入口保持按第一个差异打开。
+  const showDiffArg =
+    editorSelection && caretLine !== undefined && single && !dirs?.[0] ? { path: single, line: caretLine } : arg;
+  const showDiffItem: MenuItem | null = listed("vcs.showDiff")
+    ? { kind: "action", action: "vcs.showDiff", arg: showDiffArg, label: "Show Diff" }
+    : null;
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
@@ -322,7 +330,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
       : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
-    act("vcs.showDiff", "Show Diff"),
+    showDiffItem,
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
     ...(some ? ([act("vcs.showHistory", "Show History")] as (MenuItem | null)[]) : []),

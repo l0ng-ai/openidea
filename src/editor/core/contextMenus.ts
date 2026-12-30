@@ -239,7 +239,13 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
           localHistoryMenu(slot.model.path, true),
           {
             label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+            submenu: gitMenuItems({
+              paths: [slot.model.path],
+              file: true,
+              ignore: true,
+              editorSelection: true,
+              caretLine,
+            }),
           },
           { kind: "separator" },
           {
@@ -542,7 +548,13 @@ function phoneEditorMenu(
           { kind: "separator" },
           {
             label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+            submenu: gitMenuItems({
+              paths: [slot.model.path],
+              file: true,
+              ignore: true,
+              editorSelection: true,
+              caretLine,
+            }),
           },
         ] as MenuItem[])),
   ];
