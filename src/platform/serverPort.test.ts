@@ -1,4 +1,3 @@
-// ------------------- AI GENERATED CODE START [TAG-AICODE] -------------------
 import { describe, expect, it } from "vitest";
 import { springBootStartupEvent, startedServer } from "./serverPort";
 
@@ -22,4 +21,3 @@ describe("BES startup output", () => {
     expect(startedServer(line.replace("8081", "65536"))).toBeNull();
   });
 });
-// ------------------- AI GENERATED CODE END [TAG-AICODE] -------------------

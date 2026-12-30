@@ -6,10 +6,8 @@
  * context path on the same line; Netty and Undertow never do.
  */
 const STARTED = /\b(?:Tomcat|Netty|Undertow|Jetty)\b.*?\bstarted on port(?:\(s\))?:?\s*(\d{1,5})/i;
-// ------------------- AI GENERATED CODE START [TAG-AICODE] -------------------
 // BES reports the servlet context on its own listening line. Ignore generic listener logs.
 const BES_LISTENING = /\bBesWebServer\b.*?\bServer listening on port\(s\):\s*(\d{1,5})\b/i;
-// ------------------- AI GENERATED CODE END [TAG-AICODE] -------------------
 const CONTEXT = /\bwith context path\s+['"]([^'"]*)['"]/i;
 // eslint-disable-next-line no-control-regex
 const ANSI_ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]/g;
@@ -27,11 +25,9 @@ export interface StartedServer {
 }
 
 export function startedServer(line: string): StartedServer | null {
-  // ------------------- AI GENERATED CODE START [TAG-AICODE] -------------------
   // Keep the fast path for unrelated console output and share port validation across servers.
   if (!line.includes("tarted on port") && !line.includes("BesWebServer")) return null;
   const m = STARTED.exec(line) ?? BES_LISTENING.exec(line);
-  // ------------------- AI GENERATED CODE END [TAG-AICODE] -------------------
   if (!m) return null;
   const port = Number(m[1]);
   if (!(port > 0 && port < 65536)) return null;
