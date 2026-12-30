@@ -1297,6 +1297,14 @@ const INLAY_HINTS = editorPage({
               t: "check",
               key: `${P}.inlay.codeVisionInheritors`,
               label: "Inheritors",
+              children: [
+                {
+                  t: "select",
+                  key: `${P}.inlay.codeVisionInheritorsPosition`,
+                  label: "Position",
+                  options: CODE_VISION_POSITIONS,
+                },
+              ],
             },
             {
               t: "check",
