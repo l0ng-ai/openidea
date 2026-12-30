@@ -343,9 +343,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const layoutKey = useMemo(() => JSON.stringify([tab.id, columns]), [tab.id, columns]);
   const [layout, setLayout] = useState<{ key: string; order: number[] } | null>(null);
   const order = layout?.key === layoutKey ? layout.order : null;
-  const moveColumn = (from: number, to: number) => {
-    const next = order ? [...order] : columns.map((_, i) => i);
-    next.splice(to, 0, ...next.splice(from, 1));
+  const reorderColumns = (indices: readonly number[]) => {
+    const next = indices.map((i) => order?.[i] ?? i);
     setLayout({ key: layoutKey, order: next });
   };
   const resultNames = useMemo(() => r?.columns.map((c) => c.name) ?? [], [r]);
@@ -755,7 +754,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           <div className={styles.fill}>
             <DataView
               columns={displayColumns}
-              onMoveColumn={moveColumn}
+              onReorderColumns={reorderColumns}
               rowCount={rowCount}
               fixedRows={loaded}
               driver={driver}

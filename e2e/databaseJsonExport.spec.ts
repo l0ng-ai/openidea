@@ -76,6 +76,9 @@ test("dragging a result header moves its values and exported field together", as
   await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(1);
   const json = (await ipcCalls(page, "clipboard_write_text"))[0]!.text as string;
   expect(json.trimStart()).toMatch(/^\[\s*\{\s*"note": "9007199254740993"/);
+  await headers.first().getByText("note").dragTo(headers.nth(2).getByText("amount"));
+  await expect(headers.first()).toContainText("id");
+  await expect(grid.getByRole("gridcell").first()).toContainText("9223372036854775807");
 });
 
 test("the toolbar extractor copies only selected cells and Copy as leaves it selected", async ({ workbench: page }) => {

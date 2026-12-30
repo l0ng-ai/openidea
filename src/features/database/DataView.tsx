@@ -351,8 +351,8 @@ export interface DataViewProps extends Pick<
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
-  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
-  onMoveColumn?: GridProps["onMoveColumn"];
+  /** Each new position maps to a column in the current display order. */
+  onReorderColumns?: (indices: readonly number[]) => void;
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
   /** A new object opens and focuses the search bar, or moves to the next or previous match. */
@@ -398,7 +398,7 @@ export function DataView(props: DataViewProps) {
       filter: new Map([...filter].map(([i, values]) => [indices.indexOf(i), values])),
       sort: localSort && { ...localSort, column: indices.indexOf(localSort.column) },
     });
-    props.onMoveColumn?.(from, to);
+    props.onReorderColumns?.(indices);
   };
   const local = !props.onSort;
   // Display row → loaded row; `null` keeps the identity (no filter, no local sort).
@@ -589,7 +589,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
-            onMoveColumn={props.onMoveColumn && moveColumn}
+            onMoveColumn={props.onReorderColumns && moveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
