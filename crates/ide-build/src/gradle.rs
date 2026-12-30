@@ -3,10 +3,11 @@
 //! `gradle tasks --all` (after a sync; until then the usual tasks of the
 //! applied plugins are shown).
 
+use ide_core::gradle::strip_comments;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -141,6 +142,9 @@ pub struct GradleProject {
     #[serde(default)]
     #[specta(optional)]
     pub android: bool,
+    /// The selected build variant of an Android module that has some.
+    #[serde(skip)]
+    pub android_variant: Option<String>,
 }
 
 /// A `Test` task and the source folders of the source sets whose test classes it runs.
@@ -164,52 +168,6 @@ pub struct GradleTask {
 
 fn task(group: &str, name: &str) -> GradleTask {
     GradleTask { name: name.to_owned(), group: group.to_owned(), description: None }
-}
-
-/// A Groovy / Kotlin script with `//` and `/* */` comments removed.
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut quote: Option<char> = None;
-    while let Some(c) = chars.next() {
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            } else if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '"' | '\'' => {
-                quote = Some(c);
-                out.push(c);
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                for n in chars.by_ref() {
-                    if n == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut prev = ' ';
-                for n in chars.by_ref() {
-                    if prev == '*' && n == '/' {
-                        break;
-                    }
-                    prev = n;
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// Quoted string literals in `s`.
@@ -485,6 +443,7 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         build: None,
         test_tasks: None,
         android: false,
+        android_variant: None,
     }
 }
 
@@ -872,8 +831,23 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
     if build_dir.is_empty() {
         return cache.to_path_buf();
     }
-    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    cache.join("gradle").join(format!("{hash:016x}"))
+    cache.join("gradle").join(dir_key(build_dir))
+}
+
+/// A folder name standing for the path `dir`.
+pub(crate) fn dir_key(dir: &str) -> String {
+    let hash = dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    format!("{hash:016x}")
+}
+
+/// Where the state of the project file or folder `path` is kept: always inside `base`, also when
+/// `path` is outside the root (absolute, or through `..`).
+pub(crate) fn state_path(base: &Path, path: &str) -> PathBuf {
+    if Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(path)
+    } else {
+        base.join("_linked").join(dir_key(path))
+    }
 }
 
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.

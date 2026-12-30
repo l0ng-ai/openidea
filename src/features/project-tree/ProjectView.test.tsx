@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Profiler } from "react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { emitLocalIdeEvent } from "@/platform/ipc";
@@ -123,6 +124,11 @@ function dispatchViaKeymap() {
   setContext("projectOpen", true);
   uninstallDispatcher = installKeyboardDispatcher(window);
 }
+
+// Delete loads it on first use; under load that import can outlast a waitFor.
+beforeAll(async () => {
+  await import("@/editor/refactor");
+});
 
 beforeEach(() => {
   localStorage.clear();
@@ -2091,6 +2097,36 @@ describe("Show Members", () => {
     expect(opts).toMatchObject({ focus: true, selection: { line: 10, col: 0 } });
   });
 
+  it("opens a file or a class with members on double click and Enter without expanding it", async () => {
+    ipc.docOpen.mockResolvedValue(ok({ id: 7 }));
+    ipc.docClose.mockResolvedValue(ok(null));
+    ipc.docOutline.mockResolvedValue(
+      ok([item("App", "class", 3, [item("render", "method", 4)]), item("main", "function", 10)]),
+    );
+    const { tree, row, rows } = setup();
+    act(() => useProjectTree.setState({ expanded: new Set([ROOT, "/w/acme/src"]) }));
+    await waitFor(() => expect(rows()).toContain("App.kt"));
+    act(() => setViewOption("showMembers", true));
+    fireEvent.doubleClick(row("App.kt"));
+    await waitFor(() => expect(openFile.mock.calls.at(-1)).toEqual([APP, expect.objectContaining({ focus: true })]));
+    expect(rows()).not.toContain("App");
+
+    openFile.mockClear();
+    fireEvent.mouseDown(row("App.kt"));
+    fireEvent.keyDown(tree, { key: "Enter" });
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith(APP, expect.objectContaining({ focus: true })));
+    expect(rows()).not.toContain("App");
+
+    expand(tree, "App.kt", row);
+    await waitFor(() => expect(rows()).toContain("App"));
+    const member = within(tree)
+      .getAllByRole("treeitem")
+      .find((r) => r.textContent === "App")!;
+    fireEvent.doubleClick(member);
+    await waitFor(() => expect(openFile.mock.calls.at(-1)![1]).toMatchObject({ selection: { line: 3 } }));
+    expect(rows()).not.toContain("render");
+  });
+
   it.each([true, false])(
     "loads restored expanded files when Show Members becomes enabled (initially %s)",
     async (enabled) => {
@@ -2452,6 +2488,104 @@ it("offers the Solution view, lists logical projects/references/packages and ope
   }
 });
 
+it("opens a .NET project's project file and its solution file with Jump to Source (F4) and the context menu", async () => {
+  act(() => setViewOption("showMembers", false));
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+      },
+      { id: "reference", label: "Core", icon: "project-dotnet", leaf: true, target: "/w/acme/Core/Core.csproj" },
+    ],
+  });
+  try {
+    dispatchViaKeymap();
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    fireEvent.doubleClick(row("Solution 'App'"));
+    await waitFor(() => expect(rows()).toContain("App"));
+
+    // F4 on the project node opens its project file instead of opening module settings.
+    fireEvent.mouseDown(row("App"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "F4", code: "F4" });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App/App.csproj", expect.objectContaining({ focus: true })),
+    );
+    // The context menu offers Jump to Source for the same project file.
+    openFile.mockClear();
+    fireEvent.contextMenu(row("App"));
+    const projectJump = () => {
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      return items.find((i) => "label" in i && i.label === "Jump to Source");
+    };
+    await waitFor(() => expect(projectJump()).toBeTruthy());
+    act(() => {
+      const item = projectJump();
+      if (item && "run" in item) item.run?.();
+    });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App/App.csproj", expect.objectContaining({ focus: true })),
+    );
+    act(() => hideContextMenu());
+
+    // F4 and the context menu of the solution node open the .sln file.
+    openFile.mockClear();
+    fireEvent.mouseDown(row("Solution 'App'"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "F4", code: "F4" });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App.sln", expect.objectContaining({ focus: true })),
+    );
+    openFile.mockClear();
+    fireEvent.contextMenu(row("Solution 'App'"));
+    const solutionJump = () => {
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      return items.find((i) => "label" in i && i.label === "Jump to Source");
+    };
+    await waitFor(() => expect(solutionJump()).toBeTruthy());
+    act(() => {
+      const item = solutionJump();
+      if (item && "run" in item) item.run?.();
+    });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/App.sln", expect.objectContaining({ focus: true })),
+    );
+
+    // A project reference leaf opens the project file it stands for, not its tree key.
+    openFile.mockClear();
+    fireEvent.mouseDown(row("Core"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: "F4", code: "F4" });
+    await waitFor(() =>
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/Core/Core.csproj", expect.objectContaining({ focus: true })),
+    );
+  } finally {
+    act(() => hideContextMenu());
+    disposeRoot();
+  }
+});
+
 it("reveals a .NET Dependencies leaf in ProjectView for a csharp: decompiled URI", async () => {
   fs = new MemoryFs(
     {
@@ -2747,6 +2881,90 @@ it("shows a decoration's display label and icon in place of the physical name", 
   expect(screen.queryByText("src")).not.toBeInTheDocument();
   act(() => setFileDecorations("test-label", new Map()));
   await waitFor(() => expect(row("src")).toBeTruthy());
+});
+
+it("re-sorts siblings when a label decoration is added, changed or removed", async () => {
+  fs = new MemoryFs(
+    {
+      "/w/acme/b.txt": "x",
+      "/w/acme/c.txt": "x",
+      "/w/acme/d.txt": "x",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const { rows } = setup();
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "d.txt"]));
+
+  // A label without `propagate` (like a database console) replaces the name and decides the order.
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/d.txt`, { label: "Alpha" }]])));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "Alpha", "b.txt", "c.txt"]));
+
+  // Changing the label re-sorts again.
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/d.txt`, { label: "Zulu" }]])));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "Zulu"]));
+
+  // Removing the label restores the physical order.
+  act(() => setFileDecorations("test-label", new Map()));
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txt", "c.txt", "d.txt"]));
+
+  // A suffix/error update that carries no label keeps the order.
+  act(() =>
+    setFileDecorations(
+      "test-suffix",
+      new Map([[`${ROOT}/b.txt`, { suffix: [{ text: "main" }], error: true, propagate: true }]]),
+    ),
+  );
+  await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "b.txtmain", "c.txt", "d.txt"]));
+  act(() => setFileDecorations("test-suffix", new Map()));
+});
+
+it("renders for label decorations but not for problems-only updates", async () => {
+  let commits = 0;
+  render(
+    <>
+      <Profiler id="project" onRender={() => commits++}>
+        <ProjectView />
+      </Profiler>
+      <MessagesHost />
+      <FileRefactorDialogHost />
+      <LspPopups />
+    </>,
+  );
+  const tree = screen.getByRole("tree", { name: "Project" });
+  const rows = () =>
+    within(tree)
+      .queryAllByRole("treeitem")
+      .map((r) => r.textContent);
+  await waitFor(() => expect(rows()).toContain("README.md"));
+  await act(async () => {});
+  commits = 0;
+
+  // The path is outside the tree so no row subscribes to it: only the view itself could render.
+  act(() =>
+    setFileDecorations(
+      "problems",
+      new Map([["/elsewhere/Other.kt", { error: true, propagate: true, tooltip: "1 error" }]]),
+    ),
+  );
+  expect(commits).toBe(0);
+
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/src`, { label: "Orders" }]])));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("Orders"));
+
+  commits = 0;
+  act(() => setFileDecorations("test-label", new Map([[`${ROOT}/src`, { label: "Customers" }]])));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("Customers"));
+
+  commits = 0;
+  act(() => setFileDecorations("test-label", new Map()));
+  expect(commits).toBeGreaterThan(0);
+  await waitFor(() => expect(rows()).toContain("src"));
+
+  act(() => setFileDecorations("problems", new Map()));
 });
 
 it("marks file and folder symlinks with the link arrow, leaving real folders and files alone", async () => {

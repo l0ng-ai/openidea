@@ -365,11 +365,66 @@ const SANITIZE = {
   // The preview shares the IDE's document: a `<style>` in a file would restyle the whole IDE.
   // `srcset` and `<source>` would pick an image past the one the preview loads.
   FORBID_TAGS: ["style", "form", "source"],
-  FORBID_ATTR: ["style", "srcset"],
+  FORBID_ATTR: ["style", "srcset", "data-md-nowrap", "data-md-breakable"],
 };
 
 const wrap = (line: number, endLine: number, html: string) =>
   `<div data-line="${line}" data-end-line="${endLine}">${html}</div>`;
+
+const TABLE_NOWRAP_MAX_WIDTH = 20;
+const TABLE_BREAKABLE_MIN_RUN = 25;
+// CJK, Kana, and Hangul glyphs already allow line breaks between characters under UAX #14.
+const WIDE_BREAKABLE_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+
+/**
+ * Classifies an inline `<code>` or `<a>` span inside a Markdown table cell:
+ * - `"nowrap"`: short single token (≤ 20 display columns, no spaces) kept intact on one line.
+ * - `"breakable"`: has an unbreakable run ≥ 25 chars (long path, URL, hash, identifier) allowed to wrap.
+ * - `null`: default `overflow-wrap: break-word` at spaces/hyphens while preserving word min-content.
+ */
+export function classifyTableToken(text: string): "nowrap" | "breakable" | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (!/\s/.test(trimmed)) {
+    let width = 0;
+    for (const ch of trimmed) {
+      width += WIDE_BREAKABLE_RE.test(ch) ? 2 : 1;
+      if (width > TABLE_NOWRAP_MAX_WIDTH) break;
+    }
+    if (width <= TABLE_NOWRAP_MAX_WIDTH) return "nowrap";
+  }
+  let run = 0;
+  for (const ch of trimmed) {
+    if (ch === "-" || /\s/.test(ch) || WIDE_BREAKABLE_RE.test(ch)) {
+      run = 0;
+      continue;
+    }
+    if (++run >= TABLE_BREAKABLE_MIN_RUN) return "breakable";
+  }
+  return null;
+}
+
+function textOutsideCode(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+  if (node.nodeType !== Node.ELEMENT_NODE || (node as Element).tagName === "CODE") return "";
+  let text = "";
+  for (const child of node.childNodes) text += textOutsideCode(child);
+  return text;
+}
+
+function annotateTableTokens(root: HTMLElement): void {
+  if (root.getElementsByTagName("table").length === 0) return;
+  for (const el of root.querySelectorAll<HTMLElement>("th code, td code, th a, td a")) {
+    if (el.tagName === "CODE" && el.closest("pre")) continue;
+    if (el.tagName === "A" && el.querySelector("code")) {
+      if (classifyTableToken(textOutsideCode(el)) === "breakable") el.setAttribute("data-md-breakable", "");
+      continue;
+    }
+    const kind = classifyTableToken(el.textContent ?? "");
+    if (kind === "nowrap") el.setAttribute("data-md-nowrap", "");
+    else if (kind === "breakable") el.setAttribute("data-md-breakable", "");
+  }
+}
 
 /** DOMPurify's string result (`body.innerHTML`), then drop the parser document. */
 function sanitizeHtml(
@@ -377,6 +432,7 @@ function sanitizeHtml(
   config: NonNullable<Parameters<ReturnType<typeof DOMPurify>["sanitize"]>[1]>,
 ): string {
   const root = purify().sanitize(dirty, { ...config, RETURN_DOM: true });
+  if (root instanceof HTMLElement) annotateTableTokens(root);
   return takeDetachedHtml(root instanceof HTMLElement ? root : null);
 }
 
@@ -701,11 +757,8 @@ export function previewOffsetForLine(
   return bottom + ((line - endLine) / (b.line - endLine)) * (b.top - bottom);
 }
 
-/** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
-export function previewLineAtOffset(
-  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
-  offset: number,
-): number {
+/** Index of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
+function blockIndexAt(blocks: ReadonlyArray<{ top: number }>, offset: number): number {
   // Read only the offsets needed for the lookup. Reading every block's layout on each
   // scroll frame stutters on dense previews, and cached offsets would miss later reflows.
   let lo = 0;
@@ -715,6 +768,35 @@ export function previewLineAtOffset(
     if (blocks[mid]!.top <= offset + 1) lo = mid + 1;
     else hi = mid;
   }
-  const block = blocks[Math.max(0, lo - 1)];
+  return Math.max(0, lo - 1);
+}
+
+/** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
+export function previewLineAtOffset(
+  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
+  offset: number,
+): number {
+  const block = blocks[blockIndexAt(blocks, offset)];
   return block?.lineAtOffset?.(offset) ?? block?.line ?? 0;
+}
+
+/** Source line at `offset` of the preview, with the progress through it: the inverse of `previewOffsetForLine`. */
+export function previewPositionAtOffset(
+  blocks: Parameters<typeof previewOffsetForLine>[0],
+  offset: number,
+  end: number,
+  sourceOffsets?: readonly number[],
+): number {
+  const index = blockIndexAt(blocks, offset);
+  const block = blocks[index];
+  if (!block || offset <= 0) return 0;
+  // Search inside the block at the offset: looking up a line measures the block it is in.
+  let lo = block.line;
+  let hi = blocks[index + 1]?.line ?? block.endLine ?? block.line + 1;
+  while (hi - lo > 0.001) {
+    const mid = (lo + hi) / 2;
+    if (previewOffsetForLine(blocks, mid, end, sourceOffsets) <= offset) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }

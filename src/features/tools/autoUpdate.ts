@@ -7,6 +7,7 @@
  */
 import type { ToolUpdate } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { backgroundRequestsBlocked } from "@/platform/backgroundRequests";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
@@ -141,7 +142,7 @@ export function downloadAllToolUpdates(): Promise<ToolUpdate[]> {
 
 /** One look: a lookup when the last one is a day old and checking is on, then its announcement. */
 export async function lookForToolUpdates(now = Date.now()): Promise<void> {
-  if (!toolUpdateSettings().check) return;
+  if (!toolUpdateSettings().check || backgroundRequestsBlocked()) return;
   const found = await loadToolUpdates(now);
   if (found) await announceToolUpdates(found);
 }

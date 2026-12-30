@@ -255,7 +255,12 @@ impl Negotiated {
     }
 
     /// First authentication method the agent can run over ACP (`type` absent or `"agent"`).
+    /// None for CodeBuddy: its methods are account sites only the user can choose from, the first
+    /// one (`iOA`) for Tencent's own staff.
     pub fn agent_auth_method(&self) -> Option<&str> {
+        if self.auth_methods.iter().any(|m| m.get("id").and_then(Value::as_str) == Some("iOA")) {
+            return None;
+        }
         self.auth_methods.iter().find_map(|m| {
             let kind = m.get("type").and_then(Value::as_str).unwrap_or("agent");
             (kind == "agent" && m.pointer("/_meta/terminal-auth").is_none())
@@ -404,8 +409,10 @@ impl Dialect {
         } else {
             children.remove(&child);
         }
-        let tasks: Vec<Value> =
-            children.keys().map(|id| json!({ "task_id": id, "task_type": "local_agent" })).collect();
+        let tasks: Vec<Value> = children
+            .keys()
+            .map(|id| json!({ "task_id": id, "task_type": "local_agent", (crate::CHILD_SESSION): true }))
+            .collect();
         self.deliver(&root, json!({ "sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks }));
     }
 
@@ -413,10 +420,11 @@ impl Dialect {
     /// another connection may have taken over the session.
     fn end_children(&self) {
         let mut lock = self.children.lock();
-        let Some(mut children) = lock.take() else { return };
-        for mut child in children.clone().into_values() {
+        let Some(children) = lock.take() else { return };
+        for mut child in children.into_values() {
             child["status"] = json!("interrupted");
-            self.on_opencode_child(&mut children, child);
+            // Each as the last one: those left would look like new work of a task that was just stopped.
+            self.on_opencode_child(&mut BTreeMap::new(), child);
         }
     }
 

@@ -5,6 +5,9 @@
 
 export const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT"];
 
+/** What may start a request line: the HTTP methods, and `GRPC`. */
+export const REQUEST_KINDS = [...METHODS, "GRPC"];
+
 /** One line of a script: the offset just past its `%}`, or -1 while it stays open. */
 export function scriptEnd(text: string): number {
   const end = text.indexOf("%}");
@@ -15,7 +18,7 @@ export const INLINE_SCRIPT = /^\s*[<>]\s+\{%/;
 
 const REQUEST_LINE = new RegExp(
   // An extension method (`PROPFIND`) needs an address after it.
-  `^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|[A-Z][A-Z0-9_-]*\\s+(?:https?://|\\{\\{|/)|https?://|\\{\\{|/(?!/))`,
+  `^\\s*(?:(?:${REQUEST_KINDS.join("|")})\\s+\\S|[A-Z][A-Z0-9_-]*\\s+(?:https?://|\\{\\{|/)|https?://|\\{\\{|/(?!/))`,
 );
 
 /**

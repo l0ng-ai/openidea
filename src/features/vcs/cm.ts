@@ -64,11 +64,15 @@ import {
   findStyles,
   markWidgetStyles,
   overviewStyles,
+  textCursorFor,
 } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
-import { getDiffInsights, hasInnerFragments } from "./diffOptions";
+import { usePlatform } from "@/platform/platformInfo";
+import { whitespaceMarks } from "@/editor/core/cm/prefs";
+import { indentGuides } from "@/editor/core/cm/indentGuides";
+import { getDiffInsights, hasInnerFragments, type DiffViewOptions } from "./diffOptions";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
 export type DiffKind = "modified" | "inserted" | "deleted";
@@ -702,6 +706,8 @@ export function viewerBase(opts: {
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
     embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
+    // Before the theme, whose `cursor` it replaces.
+    textCursorFor(usePlatform.getState().os),
     viewerTheme,
     changedLines,
     EditorState.readOnly.of(opts.readOnly),
@@ -715,6 +721,16 @@ export function viewerBase(opts: {
     richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+  ];
+}
+
+export function diffAppearance(
+  opts: Pick<DiffViewOptions, "showWhitespaces" | "showIndentGuides" | "showLineNumbers">,
+): Extension {
+  return [
+    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
+    opts.showIndentGuides ? indentGuides : [],
+    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
   ];
 }
 

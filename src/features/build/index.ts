@@ -4,6 +4,7 @@
  * the build system of the project or module: Maven, Gradle, Cargo, Go,
  * TypeScript, CMake or javac.
  */
+import { lazyComponent } from "@/ui";
 import type { DotnetCommand } from "@/bindings";
 import { getContext, type ContextKeys } from "@/platform/context";
 import { registerActions } from "@/platform/actions";
@@ -19,8 +20,7 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { BuildTitleItem } from "./BuildTitleItem";
-import { BuildHeaderActions, BuildTabs, BuildView } from "./BuildView";
-import { useBuildSync } from "@/platform/buildSync";
+import { revealSyncBuild, useBuildSync } from "@/platform/buildSync";
 import {
   BUILD_RUNNING,
   followLaunchBuild,
@@ -36,6 +36,10 @@ import {
   useBuildRun,
   useBuildTab,
 } from "./store";
+
+const BuildHeaderActions = lazyComponent(() => import("./BuildView").then((m) => m.BuildHeaderActions));
+const BuildTabs = lazyComponent(() => import("./BuildView").then((m) => m.BuildTabs));
+const BuildView = lazyComponent(() => import("./BuildView").then((m) => m.BuildView));
 
 const WHEN = `projectOpen && !${BUILD_RUNNING}`;
 
@@ -265,7 +269,10 @@ export function activate(): () => void {
         description: "Shows the last Gradle sync, build by build, in the Build tool window",
         category: "Build",
         when: "projectOpen",
-        run: () => showSync(true),
+        run: ({ arg }) => {
+          revealSyncBuild(typeof arg === "string" ? arg : undefined);
+          showSync(true);
+        },
       },
     ]),
     registerMenuGroup({
@@ -294,7 +301,8 @@ export function activate(): () => void {
     }),
     // A failed sync shows its Sync tab, as IDEA does; one that succeeds stays out of the way.
     useBuildSync.subscribe((s, prev) => {
-      if (s.run?.status === "failed" && prev.run?.status === "running" && s.run.id === prev.run.id) showSync(false);
+      if (s.run?.status === "failed" && s.run.reveal && prev.run?.status === "running" && s.run.id === prev.run.id)
+        showSync(false);
     }),
   ];
   return () => {

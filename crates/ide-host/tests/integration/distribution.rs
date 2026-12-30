@@ -306,6 +306,7 @@ fn signed(
         updated_at: None,
         featured: false,
         suggest: vec![],
+        depends: vec![],
     };
     (out, entry)
 }
@@ -576,6 +577,33 @@ fn a_failing_download_without_a_fresh_entry_still_names_its_source() {
     assert!(err.message.contains("acme.hello-1.0.0.oiplugin"), "{}", err.message);
 }
 
+/// The list says when it was read, also after a restart, and a failed refresh leaves it as it is.
+#[test]
+fn the_marketplace_knows_when_it_was_read() {
+    let f = fixture();
+    assert_eq!(f.host.market_read_at(), None);
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let url = write_index(&market, &key, vec![], vec![], false);
+    f.host.set_market_url(Some(url.clone()));
+    let before = std::time::SystemTime::now();
+    f.host.refresh_market().unwrap();
+    let read = f.host.market_read_at().unwrap();
+    assert!(read >= before);
+
+    std::fs::remove_file(url).unwrap();
+    f.host.refresh_market().unwrap_err();
+    assert_eq!(f.host.market_read_at(), Some(read));
+
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let kept = std::fs::File::options().write(true).open(f.plugins_dir.join(MARKET_INDEX_FILE)).unwrap();
+    kept.set_modified(read - day).unwrap();
+    let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    let age = read.duration_since(again.market_read_at().unwrap()).unwrap();
+    assert!(age.abs_diff(day) < std::time::Duration::from_secs(1), "{age:?}");
+}
+
 #[test]
 fn a_failing_download_still_names_its_source_when_refresh_removes_the_offer() {
     let f = fixture();
@@ -747,6 +775,70 @@ fn serve_bytes(bytes: Vec<u8>, paths: Arc<Mutex<Vec<String>>>) -> String {
         }
     });
     base
+}
+
+/// A watched download tells how much of the package is here, and of how much.
+#[test]
+fn a_watched_download_tells_how_much_is_here() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (package, mut entry) = signed_hello(&market, "1.0.0", &key, &f.host);
+    let bytes = std::fs::read(package).unwrap();
+    let size = bytes.len() as u64;
+    entry.download = format!("{}/hello.oiplugin", serve_bytes(bytes, Arc::default()));
+    f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    let told = Mutex::new(Vec::new());
+    let watch = DownloadWatch {
+        progress: &|read, total| told.lock().push((read, total)),
+        cancel: &ide_core::CancellationToken::new(),
+    };
+    let dir = f.host.download_market_version_watched("acme.hello", None, Some(watch)).unwrap();
+    assert_eq!(f.host.preview_install(&dir).unwrap().version, "1.0.0");
+    let told = told.into_inner();
+    assert!(told.is_sorted() && told.iter().all(|(_, total)| *total == Some(size)), "{told:?}");
+    assert_eq!(told.last(), Some(&(size, Some(size))));
+}
+
+/// Cancelled half way, a download ends although its server still holds it: nothing of the
+/// package stays, and the mirror it came through is not taken for a broken one.
+#[test]
+fn a_cancelled_download_ends_at_once_and_leaves_nothing() {
+    use std::io::Write;
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (package, mut entry) = signed_hello(&market, "1.0.0", &key, &f.host);
+    entry.download = "https://github.com/acme/openidea-hello/releases/download/v1.0.0/hello.oiplugin".into();
+    let download = entry.download.clone();
+    f.host.set_market_url(Some(write_index(&market, &key, vec![entry], vec![], false)));
+    f.host.refresh_market().unwrap();
+
+    let bytes = std::fs::read(package).unwrap();
+    let (_test, over) = std::sync::mpsc::channel::<()>();
+    let mirror = serve_with(move |stream| {
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len());
+        let _ = stream.write_all(&bytes[..bytes.len() / 2]);
+        // The other half never comes.
+        let _ = over.recv();
+    });
+    let downloads = download_sources(mirror.trim_end_matches("index.json"));
+    f.host.set_downloads(downloads.clone());
+
+    let cancel = ide_core::CancellationToken::new();
+    let watch = DownloadWatch { progress: &|_, _| cancel.cancel(), cancel: &cancel };
+    let started = std::time::Instant::now();
+    let err = f.host.download_market_version_watched("acme.hello", None, Some(watch)).unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled, "{}", err.message);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    let left: Vec<_> = std::fs::read_dir(f.plugins_dir.join(".downloads")).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+    let next = ide_tools::mirror::candidates(&download, &downloads);
+    assert!(next[0].mirror.is_some(), "the mirror keeps its turn");
 }
 
 /// A listing's screenshots come from the file the index names, only when its hash matches;
@@ -1311,4 +1403,72 @@ fn url_handler_hosts_require_install_consent_and_reprompt_when_update_adds_hosts
     let updated = f.host.set_capability("acme.hello", "url.handle:slack.com", false).unwrap();
     assert!(updated.capabilities.iter().any(|c| c.id == "url.handle:slack.com" && !c.granted));
     assert!(updated.capabilities.iter().any(|c| c.id == "url.handle:*.slack.com" && c.granted));
+}
+
+/// Download updates automatically: the newer version is downloaded, checked and kept until the
+/// next start, which lists it once; installed, it is no longer listed.
+#[test]
+fn a_plugin_update_downloaded_ahead_waits_for_the_next_start() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, old) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![old], vec![], false)));
+    f.host.refresh_market().unwrap();
+    assert_eq!(f.host.download_plugin_update("acme.hello").unwrap(), None, "not installed: no update");
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    f.host.install_from_dir(&dir, &Consent::all()).unwrap();
+    assert_eq!(f.host.download_plugin_update("acme.hello").unwrap(), None, "up to date");
+
+    let (package, fresh) = signed_hello(&market, "1.1.0", &key, &f.host);
+    write_index(&market, &key, vec![fresh], vec![], false);
+    f.host.refresh_market().unwrap();
+    let update = f.host.download_plugin_update("acme.hello").unwrap().expect("downloaded");
+    assert_eq!((update.id.as_str(), update.version.as_str()), ("acme.hello", "1.1.0"));
+    assert!(update.dir.starts_with(f.plugins_dir.join(".updates")), "{}", update.dir.display());
+    assert_eq!(f.host.info_of("acme.hello").unwrap().version, "1.0.0", "not installed while the IDE runs");
+
+    // Kept: not downloaded again, and listed after a restart even when the marketplace is gone.
+    std::fs::remove_file(&package).unwrap();
+    assert_eq!(f.host.download_plugin_update("acme.hello").unwrap().as_ref(), Some(&update));
+    let again = PluginHost::new(f.plugins_dir.clone(), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+    again.load_all();
+    assert_eq!(again.downloaded_plugin_updates(), std::slice::from_ref(&update));
+
+    let preview = again.preview_install(&update.dir).unwrap();
+    assert!(!preview.needs_consent, "same publisher and capabilities: nothing to confirm");
+    assert_eq!(again.install_from_dir(&update.dir, &Consent::all()).unwrap().version, "1.1.0");
+    assert!(again.downloaded_plugin_updates().is_empty(), "installed: removed");
+    assert!(!f.plugins_dir.join(".updates/acme.hello").exists());
+}
+
+/// A downloaded update that changed on disk, or that the marketplace revoked, is not installed.
+#[test]
+fn a_tampered_or_revoked_downloaded_plugin_update_is_dropped() {
+    let f = fixture();
+    let market = f.work.join("market");
+    std::fs::create_dir_all(&market).unwrap();
+    let key = PublisherKey::from_seed([3; 32]);
+    let (_, old) = signed_hello(&market, "1.0.0", &key, &f.host);
+    f.host.set_market_url(Some(write_index(&market, &key, vec![old], vec![], false)));
+    f.host.refresh_market().unwrap();
+    let dir = f.host.download_market_plugin("acme.hello").unwrap();
+    f.host.install_from_dir(&dir, &Consent::all()).unwrap();
+    let (_, fresh) = signed_hello(&market, "1.1.0", &key, &f.host);
+    write_index(&market, &key, vec![fresh.clone()], vec![], false);
+    f.host.refresh_market().unwrap();
+
+    let update = f.host.download_plugin_update("acme.hello").unwrap().unwrap();
+    let manifest = update.dir.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("Sample plugin", "Totally safe plugin")).unwrap();
+    assert!(f.host.downloaded_plugin_updates().is_empty(), "changed after the download");
+    assert!(!update.dir.exists());
+
+    f.host.download_plugin_update("acme.hello").unwrap().unwrap();
+    let revoked = vec![Revocation { id: "acme.hello".into(), versions: vec!["1.1.0".into()], reason: "bad".into() }];
+    write_index(&market, &key, vec![fresh], revoked, false);
+    let _ = f.host.refresh_market();
+    assert!(f.host.downloaded_plugin_updates().is_empty(), "revoked");
 }

@@ -7,7 +7,17 @@ import { phoneServes } from "@/phone/route";
 import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject } from "@/platform/ipc";
-import { HighlightedText, Icon, IconButton, PickerPopup, SearchField, showContextMenu, type IconName, T } from "@/ui";
+import {
+  HighlightedText,
+  Icon,
+  IconButton,
+  PickerPopup,
+  pointerRests,
+  SearchField,
+  showContextMenu,
+  type IconName,
+  T,
+} from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
 import { askRemoveRecent, openProjectMenu, ProjectBadge, recentMenu, unavailableTitle } from "./RecentList";
 import { RemoteKindTag } from "@/workbench/ProjectBadge";
@@ -15,7 +25,7 @@ import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } fro
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
-import { projectWindowOverride, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import { projectWindowOverride, requestProjectWindow, type ProjectWindowOverride } from "@/workbench/projectWindow";
 
 type Entry =
   | { kind: "action"; id: string; label: string; icon: IconName }
@@ -91,7 +101,9 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     if (e.kind === "action") void executeAction(e.id);
     // An open project goes to its window; the phone opens it alongside the desktop's.
     else if (e.open && !import.meta.env.VITE_OPENIDEA_PHONE && !parseRemoteLocation(e.m.project.path))
-      void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
+      void requestProjectWindow(e.m.project.path, false)
+        .then((outcome) => outcome.kind === "current" && openRecent(e.m.project, override))
+        .catch(() => undefined);
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
   };
@@ -183,7 +195,7 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
               aria-selected={i === current}
               data-index={i}
               className={clsx(styles.row, e.kind === "project" && styles.projectRow, i === current && styles.active)}
-              onMouseMove={() => i !== current && setActive(i)}
+              onMouseMove={(ev) => i !== current && !pointerRests(ev) && setActive(i)}
               onClick={(ev) => activate(e, projectWindowOverride(ev))}
               onContextMenu={(ev) => {
                 if (e.kind !== "project") return;

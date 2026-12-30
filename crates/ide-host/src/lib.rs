@@ -44,6 +44,7 @@ pub(crate) mod singleflight;
 pub mod svn;
 pub mod swarm_machines;
 mod swiftlint;
+mod sync_output;
 pub mod trust;
 mod ts_code_style;
 mod tsc_watch;
@@ -149,7 +150,7 @@ pub struct Host {
     pub dependency_versions: Arc<ide_workspace::dependencies::VersionCache>,
     pub pypi_names: Arc<ide_workspace::dependencies::pypi::NameCache>,
     pub terminals: TerminalManager,
-    pub processes: ProcessManager,
+    pub processes: Arc<ProcessManager>,
     /// Debug sessions (adapters run on this machine, next to the project).
     pub debugger: Arc<ide_dap::DebugManager>,
     /// Heap snapshots open in any window, captured from a debug session or opened from a file.
@@ -386,7 +387,7 @@ impl Host {
             pypi_names: Arc::new(ide_workspace::dependencies::pypi::NameCache::new(data_dir.join("cache"))),
             // Sessions, runs and terminals report to the window that started them (`window_sink`).
             terminals: TerminalManager::new(),
-            processes: ProcessManager::new(),
+            processes: Arc::new(ProcessManager::new()),
             debugger: {
                 // Downloaded .NET symbols and Source Link files; ILSpy for assemblies without.
                 ide_dap::set_cache_root(local_data_dir.join("cache"));
@@ -423,6 +424,9 @@ impl Host {
             open_locks: Default::default(),
         };
         host.apply_proxy();
+        // Children can't read a PAC script: they get a local proxy that follows it.
+        #[cfg(target_os = "macos")]
+        ide_core::process::set_auto_proxy(ide_http::child_proxy_url);
         host.apply_added_jdks();
         host.apply_git_executable();
         // Before any project starts jdtls; the deleting itself can take a while.
@@ -979,12 +983,15 @@ impl Host {
             .filter(|(w, _)| gone(w) && !connected(w))
             .map(|(w, p)| (w.clone(), p.clone()))
             .collect();
+        // A New Project client owns a running generator before it has any open project.
+        for (_, requests) in self.project_requests.write().extract_if(|w, _| gone(w) && !connected(w)) {
+            for id in requests {
+                self.cancel_request(id);
+            }
+        }
         for (window, project) in &windows {
             self.mcp_reports.forget_window(window);
             self.mcp_requests.forget_window(window);
-            for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
-                self.cancel_request(request);
-            }
             self.terminals.drop_viewer(window);
             self.unsubscribe_window_agents(window, project);
         }
@@ -1082,6 +1089,11 @@ impl Host {
         self.global_settings.effective().tool_downloads.configured_registries_only
     }
 
+    /// System Settings › Block background network requests.
+    pub fn background_requests_blocked(&self) -> bool {
+        self.global_settings.read_effective(|s| s.general.block_background_requests)
+    }
+
     /// Tools › Download sources.
     pub fn tool_downloads(&self) -> ide_core::settings::ToolDownloadSettings {
         self.global_settings.effective().tool_downloads.clone()
@@ -1097,6 +1109,11 @@ impl Host {
 
     /// Read-only work remains cancellable/disposed with its window in restricted projects.
     pub fn begin_project_read_request(&self, window: &str, id: RequestId) -> CancellationToken {
+        self.begin_window_request(window, id)
+    }
+
+    /// Tie a request to its window even when no project is open yet.
+    fn begin_window_request(&self, window: &str, id: RequestId) -> CancellationToken {
         let token = self.begin_request(id);
         self.project_requests.write().entry(self.owner_window(window).to_owned()).or_default().push(id);
         token
@@ -1343,6 +1360,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1381,6 +1399,7 @@ mod tests {
             cwd: Some(cwd.into()),
             env: Default::default(),
             extra_json: None,
+            elevated: false,
         };
 
         let other_id = ops::debug::debug_start(&host, "other", launch_cfg(&root_b)).await.unwrap();
@@ -1432,6 +1451,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1474,6 +1494,7 @@ mod tests {
             cwd: Some(root.clone().into()),
             env: Default::default(),
             extra_json: Some(serde_json::json!({ "cargo": { "args": ["build", "--bin", "slowbuild"] } }).to_string()),
+            elevated: false,
         };
         let start = tokio::spawn({
             let host = host.clone();
@@ -1528,6 +1549,7 @@ mod tests {
                         port: None,
                         stderr: Arc::default(),
                         program_output: None,
+                        elevated: None,
                     })
                 })
             }
@@ -1553,6 +1575,7 @@ mod tests {
             cwd: Some(root.clone().into()),
             env: Default::default(),
             extra_json: None,
+            elevated: false,
         };
         let id = ops::debug::debug_start(&host, "main", cfg).await.unwrap();
         assert_eq!(
@@ -1568,6 +1591,17 @@ mod tests {
         });
         tokio::time::timeout(std::time::Duration::from_secs(15), done).await.unwrap().unwrap();
         assert!(host.debugger.sessions(None).is_empty(), "exit must stop debug sessions of every window");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clients_left_cancels_only_the_departing_wizards_request_before_a_project_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(temp.path()));
+        let first = host.begin_window_request("first|main", RequestId(1));
+        let second = host.begin_window_request("second|main", RequestId(2));
+        host.clients_left(&|w| w.starts_with("first|"), &|w| w.starts_with("second|"), false);
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

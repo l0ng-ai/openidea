@@ -59,8 +59,11 @@ function apply(filter: string, value: string): string {
       return value.replace(/[^A-Za-z0-9.-]/g, "-");
     case "json":
       return JSON.stringify(value).slice(1, -1);
-    default:
-      return value;
+    default: {
+      // `part:N` — the Nth `:`-separated segment, 0-based: `g:a:v` with `part:1` → `a`.
+      const part = /^part:(\d+)$/.exec(filter);
+      return part ? (value.split(":")[Number(part[1])] ?? "") : value;
+    }
   }
 }
 

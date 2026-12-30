@@ -907,7 +907,7 @@ fn many_tips_preserve_followed_renames_and_recreation_exclusions() {
 }
 
 #[test]
-fn mainline_branches_keep_a_merged_side_branch_out_of_main() {
+fn a_merged_side_branch_keeps_its_own_colour_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     git(dir, &["init", "-q"]);
@@ -924,15 +924,11 @@ fn mainline_branches_keep_a_merged_side_branch_out_of_main() {
     // The side commit was merged into `main` and is reachable from `origin/main`, but it is not on
     // either branch's own line, so the graph keeps it on the branch that made it.
     let log = repo.log(&LogQuery::default()).unwrap();
-    let at = |id: &str| {
-        let mut branches = log.iter().find(|c| c.id == id).unwrap().containing_branches.clone();
-        branches.sort();
-        branches
-    };
+    let at = |id: &str| log.iter().find(|c| c.id == id).unwrap().containing_branches.clone();
     assert_eq!(at(&side), ["side"]);
-    assert_eq!(at(&main_work), ["main", "origin/main"]);
-    assert_eq!(at(&merge), ["main", "origin/main"]);
-    assert!(at(&base).contains(&"main".to_string()));
+    assert_eq!(at(&main_work), ["origin/main"]);
+    assert_eq!(at(&merge), ["origin/main"]);
+    assert_eq!(at(&base), ["origin/main"]);
 
     // The details panel keeps every branch that reaches the commit.
     let mut detail = repo.log_details(&side).unwrap().containing_branches;
@@ -941,7 +937,7 @@ fn mainline_branches_keep_a_merged_side_branch_out_of_main() {
 }
 
 #[test]
-fn a_single_commit_query_carries_the_branches_that_colour_it() {
+fn a_single_commit_query_carries_the_branch_that_colours_it() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     git(dir, &["init", "-q"]);
@@ -953,10 +949,38 @@ fn a_single_commit_query_carries_the_branches_that_colour_it() {
     // as a page of the log, or its graph row has no colour to show.
     let single = repo.log(&LogQuery { skip: 0, limit: 1, summary_only: false, ..Default::default() }).unwrap();
     assert_eq!(single.len(), 1);
-    let mut branches = single[0].containing_branches.clone();
-    branches.sort();
-    assert_eq!(branches, ["main", "origin/main"]);
+    assert_eq!(single[0].containing_branches, ["origin/main"]);
 
     let page = repo.log(&LogQuery::default()).unwrap();
     assert_eq!(page[0].containing_branches, single[0].containing_branches);
+}
+
+#[test]
+fn log_rows_carry_only_the_branch_that_colours_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let base = commit(dir, "a", "base");
+    // Every one of these is on `base`; a repository can have thousands.
+    for name in ["heads/aaa", "remotes/fork/aaa", "remotes/origin/zzz", "remotes/origin/main"] {
+        git(dir, &["update-ref", &format!("refs/{name}"), &base]);
+    }
+    let rows = |dir: &std::path::Path| {
+        let repo = Repo::discover(dir).unwrap().unwrap();
+        let log = repo.log(&LogQuery::default()).unwrap();
+        log.iter().find(|c| c.id == base).unwrap().containing_branches.clone()
+    };
+    // `origin/main`, then other remote branches, then `main`, then other local branches; by name.
+    assert_eq!(rows(dir), ["origin/main"]);
+    git(dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(rows(dir), ["fork/aaa"]);
+    git(dir, &["update-ref", "-d", "refs/remotes/fork/aaa"]);
+    git(dir, &["update-ref", "-d", "refs/remotes/origin/zzz"]);
+    assert_eq!(rows(dir), ["main"]);
+
+    // The details panel still lists all of them.
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    let mut details = repo.log_details(&base).unwrap().containing_branches;
+    details.sort();
+    assert_eq!(details, ["aaa", "main"]);
 }

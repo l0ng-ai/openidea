@@ -15,9 +15,11 @@ vi.mock("../logStore", async (importOriginal) => ({
 import type { FileStatus } from "@/bindings";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
+import { resolveMenuItems } from "@/ui/Menu";
 import { clearProjectViewLead, provideProjectViewSelection, setProjectViewLead } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
-import type { ChangeNode } from "../changes";
+import type { ChangeModule } from "../changeModules";
+import { buildChangeTree, type ChangeNode } from "../changes";
 import { closeLogTab, useGitLog } from "../logStore";
 import { useVcs } from "../store";
 
@@ -152,6 +154,46 @@ describe("Show History", () => {
     };
     expect(enabled([node("/repo/a.ts")])).toBe(true);
     expect(enabled([node("/repo/a.ts"), node("/repo/b.ts")])).toBe(false);
+  });
+
+  it("shows the only changed file of a folder or module from the Commit window's menu", () => {
+    const change = (relPath: string): FileStatus => ({
+      path: `/repo/${relPath}`,
+      relPath,
+      staged: null,
+      unstaged: relPath.startsWith("new/") ? "untracked" : "modified",
+      renamedFrom: null,
+    });
+    const status = ["one/a.ts", "src/a.ts", "src/b.ts", "docs/a.md", "docs/b.md", "new/a.ts"].map(change);
+    const modules = [
+      { path: "/repo/one", name: "one" },
+      { path: "/repo/src", name: "src" },
+    ] as ChangeModule[];
+    const flatten = (nodes: readonly ChangeNode[]): ChangeNode[] =>
+      nodes.flatMap((n) => [n, ...flatten(n.children ?? [])]);
+    const byDirectory = flatten(buildChangeTree(status, "/repo", true));
+    const byModule = flatten(
+      buildChangeTree(status, "/repo", false, undefined, undefined, false, undefined, false, false, [], modules, true),
+    );
+    const folder = (path: string) => byDirectory.find((n) => n.type === "dir" && n.path === path)!;
+    const module = (path: string) => byModule.find((n) => n.module === path)!;
+    const item = (...nodes: ChangeNode[]) =>
+      resolveMenuItems(nodeMenu(nodes, ["/repo"])).find((i) => i.kind === "item" && i.label === "Show History") as {
+        disabled?: boolean;
+        run: () => void;
+      };
+
+    for (const node of [folder("/repo/one"), module("/repo/one")]) {
+      openLog.mockClear();
+      expect(item(node).disabled).toBe(false);
+      item(node).run();
+      expect(openLog).toHaveBeenCalledExactlyOnceWith("history", "/repo/one/a.ts");
+    }
+    expect(item(folder("/repo/new")).disabled).toBe(true);
+    expect(item(folder("/repo/src")).disabled).toBe(true);
+    expect(item(module("/repo/src")).disabled).toBe(true);
+    expect(item(folder("/repo/src"), folder("/repo/docs")).disabled).toBe(true);
+    expect(item(folder("/repo/one"), folder("/repo/src")).disabled).toBe(true);
   });
 
   it("falls back to the active file without a Project view selection", async () => {

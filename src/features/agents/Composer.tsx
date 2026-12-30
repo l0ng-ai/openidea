@@ -21,7 +21,16 @@ import clsx from "clsx";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import type { VirtualElement } from "@floating-ui/react-dom";
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
-import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
+import {
+  Annotation,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Prec,
+  Transaction,
+  type SelectionRange,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCapabilities,
@@ -40,15 +49,18 @@ import { useComposerEditorPath, useEditorChip } from "./composerContext";
 import { useDocMeta } from "@/editor/core/model/document";
 import { openEditorPaths } from "@/editor/api";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
+import { copiedText, recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
 import { commandsRunElsewhere } from "@/platform/choosePath";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
+import { readDesktopFile } from "@/platform/desktopFiles";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { hasMachineRoute, invokeLocal } from "@/platform/tauriCore";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { isMacHost, registerKeyClaim } from "@/platform/keymap";
+import { bindingsFor, isMacHost, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { isWebMode } from "@/platform/webBridge";
@@ -96,6 +108,7 @@ import {
   fenceExitBeforeAt,
   fenceForwardDeleteAt,
   formatAttachmentSize,
+  hasLineReference,
   indentLineChange,
   insideFencedBlock,
   isPathQuery,
@@ -122,6 +135,7 @@ import {
   type FileRef,
 } from "./composerModel";
 import {
+  codeLanguageButton,
   composerImageExtensions,
   composerImages,
   lineDirectionExtensions,
@@ -129,6 +143,7 @@ import {
   setCommands,
   setComposerImages,
   setReferences,
+  touchSuggestion,
 } from "./composerEditor";
 import {
   composerImageFiles,
@@ -147,8 +162,10 @@ import {
   stashComposerDraft,
   updateComposer,
   useAgents,
+  type ReferenceTarget,
   type StashedPrompt,
 } from "./store";
+import { firstEntry } from "./historyPage";
 import { age, branchLabel } from "./model";
 import { withoutBrokenTail } from "./reveal";
 import { ImagePreview } from "./ImagePreview";
@@ -163,7 +180,8 @@ import {
   type OptimizationTarget,
 } from "./optimizePrompt";
 import styles from "./Composer.module.css";
-import { isImeKey } from "@/platform/ime";
+import { useFormFactor } from "@/platform/formFactor";
+import { isImeKey, proseEditorAttributes } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";
 
 const MAX_ITEMS = 12;
@@ -394,6 +412,10 @@ function FileChip({
 const usesUploadAttachments = () =>
   !isTauri() || isWebMode() || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere();
 
+/** Show Context Actions, which in a code block of the composer changes its language. */
+const isIntentionsStroke = (stroke: string | null) =>
+  bindingsFor("code.showIntentions").some((binding) => normalizeBinding(binding) === stroke);
+
 export function Composer(props: ComposerProps) {
   const { id, root, projectRoot } = props;
   const tx = useTx();
@@ -411,22 +433,23 @@ export function Composer(props: ComposerProps) {
   const taskCapabilities = useAgents((s) => s.tasks.get(id)?.capabilities);
   const capabilities = props.capabilities !== undefined ? props.capabilities : (taskCapabilities ?? null);
   const currentFile =
-    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath)?.rel : null;
+    settings.attachOpenFile && editorPath && !id.startsWith("edit:") && !automation ? refOf(editorPath) : null;
   const chip =
     currentFile &&
     !removed?.untilSend &&
     removed?.path !== editorPath &&
+    !(draft && hasLineReference(draft, currentFile)) &&
     !text.startsWith("!") &&
     !/^\s*\/[a-zA-Z][\w:.-]*(?:\s|$)/.test(text)
-      ? currentFile
+      ? currentFile.rel
       : null;
   const dirty = useDocMeta((s) => !!editorPath && !!s[editorPath]?.dirty);
   useEditorChip(id, chip ? editorPath : null, dirty);
   useEffect(() => {
-    if (removed && !removed.untilSend && currentFile && editorPath !== removed.path) {
+    if (removed && !removed.untilSend && currentFile?.rel && editorPath !== removed.path) {
       updateComposer(id, { removedEditor: undefined });
     }
-  }, [id, removed, currentFile, editorPath]);
+  }, [id, removed, currentFile?.rel, editorPath]);
   const draftImages = draft?.images ?? NO_IMAGES;
   const unplacedImages = useMemo(() => draftImages.filter((image) => image.inlineNumber == null), [draftImages]);
   const draftFiles = draft?.files;
@@ -435,11 +458,14 @@ export function Composer(props: ComposerProps) {
   const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const pendingPastes = useRef(new Map<Text, SelectionRange>());
   const pendingImages = useRef(new Map<symbol, number>());
   const boxRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const placeholderSlot = useRef(new Compartment());
   const readOnlySlot = useRef(new Compartment());
+  const contentAttrsSlot = useRef(new Compartment());
+  const touch = useFormFactor((s) => s.touch);
   const pasteRawUntilRef = useRef(0);
   /** The third backtick landed while an input method kept a composition open: transform at compositionend. */
   const pendingFence = useRef(false);
@@ -492,8 +518,25 @@ export function Composer(props: ComposerProps) {
     if (view) replace(0, view.state.doc.length, value, caret);
   };
 
+  /** Fills in the suggestion. Leaves the focus alone, so a tap doesn't raise the on-screen keyboard. */
+  const acceptSuggestion = () => {
+    const view = viewRef.current;
+    if (!view || !activeSuggestion || view.state.readOnly) return;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: activeSuggestion },
+      selection: { anchor: activeSuggestion.length },
+      userEvent: "input.complete",
+    });
+  };
+  const cycleSuggestion = (delta: 1 | -1) =>
+    setSuggestionCycle({
+      key: suggestionsKey,
+      index: (suggestionIndex + delta + suggestions.length) % suggestions.length,
+    });
+
   // Late-bound handlers: the editor is created once per draft, the props change every render.
   const onKeyDownRef = useRef<(e: KeyboardEvent, view: EditorView) => boolean>(() => false);
+  const pasteHistoryRef = useRef<(view: EditorView) => void>(() => {});
   const onPasteRef = useRef<(e: ClipboardEvent, view: EditorView) => boolean>(() => false);
   const onContextMenuRef = useRef<(e: MouseEvent, view: EditorView) => boolean>(() => false);
   const onUpdateRef = useRef<(u: ViewUpdate) => void>(() => {});
@@ -502,6 +545,7 @@ export function Composer(props: ComposerProps) {
     const host = hostRef.current;
     if (!host) return;
     const pending = pendingImages.current;
+    const pastes = pendingPastes.current;
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
@@ -513,16 +557,27 @@ export function Composer(props: ComposerProps) {
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),
-          EditorView.contentAttributes.of({
-            "aria-multiline": "true",
-            spellcheck: "false",
-            autocorrect: "off",
-            autocapitalize: "off",
-          }),
+          contentAttrsSlot.current.of([]),
           Prec.highest(
             EditorView.domEventHandlers({
               keydown: (e, v) => onKeyDownRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
+              copy: (_, v) => {
+                if (v.hasFocus)
+                  recordClipboard(
+                    copiedText(v.state),
+                    v.state.selection.ranges.every((r) => r.empty),
+                  );
+                return false;
+              },
+              cut: (_, v) => {
+                if (v.hasFocus)
+                  recordClipboard(
+                    copiedText(v.state),
+                    v.state.selection.ranges.every((r) => r.empty),
+                  );
+                return false;
+              },
               contextmenu: (e, v) => onContextMenuRef.current(e, v),
               // An input method that keeps a composition open reconciles any dispatch made
               // while it is open back to the DOM: transform the block once it ends.
@@ -553,9 +608,16 @@ export function Composer(props: ComposerProps) {
     recalled.current = { index: -1, stash: "" };
     setExpanded(false);
     const disposeHover = referenceHover(host);
+    const disposePasteHistory = registerToolPasteHistory(
+      view.dom,
+      () => pasteHistoryRef.current(view),
+      () => view.dom.isConnected && !view.state.readOnly,
+    );
     return () => {
       disposeHover();
+      disposePasteHistory();
       pending.clear();
+      pastes.clear();
       viewRef.current = null;
       view.destroy();
     };
@@ -563,6 +625,22 @@ export function Composer(props: ComposerProps) {
 
   useLayoutEffect(() => {
     let content: string | HTMLElement = tx(props.placeholder);
+    if (activeSuggestion && touch) {
+      viewRef.current?.dispatch({
+        effects: placeholderSlot.current.reconfigure(
+          touchSuggestion({
+            text: activeSuggestion,
+            useLabel: tx("Use"),
+            useHint: tx("Use suggestion"),
+            onUse: acceptSuggestion,
+            count: suggestions.length > 1 ? `${suggestionIndex + 1}/${suggestions.length}` : null,
+            nextHint: tx("Next suggestion"),
+            onNext: () => cycleSuggestion(1),
+          }),
+        ),
+      });
+      return;
+    }
     if (activeSuggestion) {
       const wrap = document.createElement("span");
       wrap.className = styles.ghostWrap ?? "";
@@ -583,13 +661,27 @@ export function Composer(props: ComposerProps) {
     viewRef.current?.dispatch({
       effects: placeholderSlot.current.reconfigure(placeholderText(content)),
     });
-  }, [props.placeholder, activeSuggestion, suggestions.length, suggestionIndex, tx, id]);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the callbacks only read what is listed
+  }, [props.placeholder, activeSuggestion, suggestionsKey, suggestionIndex, touch, tx, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.dispatch({
       effects: readOnlySlot.current.reconfigure(EditorState.readOnly.of(!!props.readOnly)),
     });
   }, [props.readOnly, id]);
+
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({
+      effects: contentAttrsSlot.current.reconfigure(
+        EditorView.contentAttributes.of({
+          "aria-multiline": "true",
+          ...proseEditorAttributes(touch, {
+            enterKeyHint: sendWith === "enter" ? "send" : "enter",
+          }),
+        }),
+      ),
+    });
+  }, [touch, sendWith, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.contentDOM.setAttribute("aria-label", tx("Message"));
@@ -622,6 +714,13 @@ export function Composer(props: ComposerProps) {
   const onUpdate = (u: ViewUpdate) => {
     if (u.docChanged) {
       for (const [read, at] of pendingImages.current) pendingImages.current.set(read, u.changes.mapPos(at, -1));
+      const pastes = pendingPastes.current;
+      for (const [doc, range] of pastes) {
+        u.changes.iterChangedRanges((from, to) => {
+          if (from < range.to && to > range.from) pastes.delete(doc);
+        });
+        if (pastes.has(doc)) pastes.set(doc, range.map(u.changes));
+      }
       // The third backtick auto-creates a code block once it is in the document, also when an
       // input method committed it: a keydown trigger would race the open composition.
       const change =
@@ -1026,7 +1125,9 @@ export function Composer(props: ComposerProps) {
       const expectedToken = view.state.doc.sliceString(at.from, at.to);
       const cached = useAgents.getState().entries.get(item.task.id);
       const loadEntries =
-        cached !== undefined ? Promise.resolve(cached) : readEntries(item.task.id, null).catch(() => []);
+        cached !== undefined && !firstEntry(cached)
+          ? Promise.resolve(cached)
+          : readEntries(item.task.id, null).catch(() => []);
       void loadEntries.then((entries) => {
         if (!view.dom.isConnected || view.state.readOnly) return;
         const doc = view.state.doc;
@@ -1045,9 +1146,13 @@ export function Composer(props: ComposerProps) {
       const view = viewRef.current;
       const at = completion;
       setCompletion(null);
-      if (!view) return;
+      if (!view || view.state.readOnly) return;
+      const expectedToken = view.state.doc.sliceString(at.from, at.to);
       void item.source.resolve().then(
         (context) => {
+          if (viewRef.current !== view || !view.dom.isConnected || view.state.readOnly) return;
+          const doc = view.state.doc;
+          if (at.from > doc.length || at.to > doc.length || doc.sliceString(at.from, at.to) !== expectedToken) return;
           if (!context) {
             replace(at.from, at.to, "");
             notifications().notify({
@@ -1067,8 +1172,10 @@ export function Composer(props: ComposerProps) {
             replace(at.from, at.to, refs.length ? `${refs.map((r) => mentionOf(r.rel)).join(" ")} ` : "");
           }
         },
-        (error: unknown) =>
-          notifications().notify({ level: "error", title: tx(item.source.title), body: String(error) }),
+        (error: unknown) => {
+          if (viewRef.current !== view || !view.dom.isConnected) return;
+          notifications().notify({ level: "error", title: tx(item.source.title), body: String(error) });
+        },
       );
       return;
     }
@@ -1162,7 +1269,7 @@ export function Composer(props: ComposerProps) {
   /**
    * Adds paths as `@` references (a file or a folder), each once. A path outside the workspace's
    * projects is attached when `attachOutside` (local clipboard or drop), else skipped with a
-   * notice.
+   * notice; so is a folder dragged from the Project view, which can't be attached.
    */
   const addPaths = useCallback(
     (paths: readonly string[], attachOutside = false) => {
@@ -1175,7 +1282,7 @@ export function Composer(props: ComposerProps) {
         if (!/^(\/|[A-Za-z]:[\\/])/.test(raw)) continue;
         const ref = refOf(raw);
         if (ref === null) {
-          if (!attachOutside || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere()) {
+          if (!attachOutside || /[\\/]$/.test(raw) || isRemoteWindow() || hasMachineRoute() || commandsRunElsewhere()) {
             skipped++;
             continue;
           }
@@ -1237,13 +1344,85 @@ export function Composer(props: ComposerProps) {
     };
   }, [id]);
 
+  const notifyFileTooLarge = useCallback(
+    (name: string) =>
+      notifications().notify({ level: "warning", title: "File too large", body: tx`${name} is over 25 MB.` }),
+    [tx],
+  );
+
+  /** Uploads files to the project host, which attaches its read-only copies. */
+  const stageFiles = useCallback(
+    (picked: readonly File[]) => {
+      const taskId = useAgents.getState().tasks.has(id) ? id : null;
+      for (const file of picked) {
+        const name = file.name || "attachment";
+        if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
+          notifyFileTooLarge(name);
+          continue;
+        }
+        const reader = new FileReader();
+        reader.onerror = () => notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
+        reader.onloadend = () => {
+          const raw = typeof reader.result === "string" ? reader.result : "";
+          const comma = raw.indexOf(",");
+          const dataBase64 = comma >= 0 ? raw.slice(comma + 1) : "";
+          if (!dataBase64) return;
+          void call(commands.agentStageAttachment(taskId, name, dataBase64)).then(
+            (staged) => {
+              const current = composerDraft(id);
+              if (current.files.some((f) => f.path === staged.path)) return;
+              updateComposer(id, {
+                files: [
+                  ...current.files,
+                  {
+                    path: staged.path,
+                    rel: staged.name,
+                    attached: true,
+                    size: staged.size,
+                    mimeType: staged.mimeType ?? undefined,
+                    staged: true,
+                  },
+                ],
+              });
+            },
+            (error: unknown) =>
+              notifications().notify({ level: "error", title: tx("Cannot attach file"), body: String(error) }),
+          );
+        };
+        reader.readAsDataURL(file);
+      }
+    },
+    [id, notifyFileTooLarge, tx],
+  );
+
+  /**
+   * Attaches files of this computer (clipboard, drop or dialog). The host of a remote window
+   * cannot read their paths, so their contents are uploaded to it.
+   */
+  const attachLocalPaths = useCallback(
+    async (paths: readonly string[]) => {
+      if (!isRemoteWindow()) return addPaths(paths, true);
+      for (const path of paths) {
+        const name = basename(path);
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- one file of up to 25 MB in memory at a time
+          const file = await readDesktopFile(path, MAX_UPLOAD_ATTACHMENT_BYTES);
+          if (file) stageFiles([file]);
+          else notifyFileTooLarge(name);
+        } catch {
+          notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
+        }
+      }
+    },
+    [addPaths, notifyFileTooLarge, stageFiles, tx],
+  );
+
   const addLocalFiles = useCallback(
     async (rawPaths: readonly string[], insert = rememberImageCaret()) => {
       const paths = rawPaths.map(ipcPath);
       if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
         insert([]);
-        addPaths(paths, true);
-        return;
+        return attachLocalPaths(paths);
       }
       const view = viewRef.current;
       const entries = await Promise.all(
@@ -1258,12 +1437,9 @@ export function Composer(props: ComposerProps) {
       );
       if (!view || viewRef.current !== view || view.state.readOnly) return insert([]);
       insert(entries.flatMap(([, image]) => (image ? [image] : [])));
-      addPaths(
-        entries.flatMap(([path, image]) => (image ? [] : [path])),
-        true,
-      );
+      await attachLocalPaths(entries.flatMap(([path, image]) => (image ? [] : [path])));
     },
-    [addPaths, rememberImageCaret],
+    [attachLocalPaths, rememberImageCaret],
   );
 
   const attachFiles = useCallback(() => {
@@ -1314,49 +1490,56 @@ export function Composer(props: ComposerProps) {
     const images = all.filter((file) => file.type.startsWith("image/") || IMAGE_EXTENSIONS.test(file.name));
     const others = all.filter((file) => !file.type.startsWith("image/") && !IMAGE_EXTENSIONS.test(file.name));
     if (images.length) void readImageFiles(images);
-    if (!others.length) return;
-    const taskId = useAgents.getState().tasks.has(id) ? id : null;
-    for (const file of others) {
-      const name = file.name || "attachment";
-      if (file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
-        notifications().notify({
-          level: "warning",
-          title: "File too large",
-          body: tx`${name} is over 25 MB.`,
-        });
-        continue;
-      }
-      const reader = new FileReader();
-      reader.onerror = () => notifications().notify({ level: "error", title: tx("Cannot attach file"), body: name });
-      reader.onloadend = () => {
-        const raw = typeof reader.result === "string" ? reader.result : "";
-        const comma = raw.indexOf(",");
-        const dataBase64 = comma >= 0 ? raw.slice(comma + 1) : "";
-        if (!dataBase64) return;
-        void call(commands.agentStageAttachment(taskId, name, dataBase64)).then(
-          (staged) => {
-            const current = composerDraft(id);
-            if (current.files.some((f) => f.path === staged.path)) return;
-            updateComposer(id, {
-              files: [
-                ...current.files,
-                {
-                  path: staged.path,
-                  rel: staged.name,
-                  attached: true,
-                  size: staged.size,
-                  mimeType: staged.mimeType ?? undefined,
-                  staged: true,
-                },
-              ],
-            });
-          },
-          (error: unknown) =>
-            notifications().notify({ level: "error", title: tx("Cannot attach file"), body: String(error) }),
-        );
-      };
-      reader.readAsDataURL(file);
-    }
+    stageFiles(others);
+  };
+
+  /** Paste immediately. Only an untouched range can turn into references when the lookup finishes. */
+  const pasteWithReferences = async (
+    view: EditorView,
+    from: number,
+    to: number,
+    text: string,
+    mode: "replace" | "append",
+    resolve: () => Promise<(FileRef & ReferenceTarget)[]>,
+  ) => {
+    if (viewRef.current !== view || view.state.readOnly) return;
+    const insert = view.state.toText(text);
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      annotations: isolateHistory.of("full"),
+      userEvent: "input.paste",
+      scrollIntoView: true,
+    });
+    const doc = view.state.doc;
+    const end = from + insert.length;
+    const pending = pendingPastes.current;
+    // References after a block only need its end to stay.
+    pending.set(doc, EditorSelection.range(mode === "append" ? end - 1 : from, end));
+    const refs = await resolve().catch(() => []);
+    const range = pending.get(doc);
+    pending.delete(doc);
+    if (!range || !refs.length || viewRef.current !== view || view.state.readOnly) return;
+
+    const files = new Map(composerDraft(id).files.map((file) => [file.path, file]));
+    for (const { path, rel } of refs) if (!files.has(path)) files.set(path, { path, rel });
+    updateComposer(id, { files: [...files.values()] });
+
+    const start = mode === "append" ? range.to : range.from;
+    const before = view.state.sliceDoc(Math.max(0, start - 1), start);
+    const after = view.state.sliceDoc(range.to, range.to + 1);
+    const { empty, head } = view.state.selection.main;
+    const moveCaret = empty && head > range.from && head <= range.to;
+    const glue = before && !/\s/.test(before) ? " " : "";
+    const space = !moveCaret && /\s/.test(after) ? "" : " ";
+    const mentions = glue + refs.map((r) => mentionOf(r.rel, r.lines)).join(" ") + space;
+    view.dispatch({
+      changes: { from: start, to: range.to, insert: mentions },
+      ...(moveCaret && { selection: { anchor: start + mentions.length } }),
+      // One undo removes the paste with its references. Time 0 joins them past the isolation above.
+      annotations:
+        view.state.doc === doc ? [Transaction.time.of(0), isolateHistory.of("after")] : isolateHistory.of("full"),
+    });
   };
 
   /**
@@ -1369,23 +1552,14 @@ export function Composer(props: ComposerProps) {
     // A mention ends at whitespace: a path with a space stays text.
     if (!found || found.some(({ ref }) => !ref || ref.rel === "." || /\s/.test(ref.rel))) return false;
     const { from, to } = view.state.selection.main;
-    void Promise.all(
-      found.map(async ({ lines, ref }) => {
-        const { path, rel } = ref!;
-        const kind = await call(commands.fsEntryKind(path));
-        const dir = kind === "dir";
-        return { path, rel: dir ? `${rel}/` : rel, lines: dir ? undefined : lines };
-      }),
-    ).then(
-      (refs) => {
-        const known = new Set(composerDraft(id).files.map((f) => f.path));
-        const added = refs.filter((r) => !known.has(r.path)).map(({ path, rel }) => ({ path, rel }) satisfies FileRef);
-        updateComposer(id, { files: [...composerDraft(id).files, ...added] });
-        const before = view.state.sliceDoc(Math.max(0, from - 1), from);
-        const glue = before && !/\s/.test(before) ? " " : "";
-        replace(from, to, `${glue}${refs.map((r) => mentionOf(r.rel, r.lines)).join(" ")} `);
-      },
-      () => replace(from, to, pasted),
+    void pasteWithReferences(view, from, to, pasted, "replace", () =>
+      Promise.all(
+        found.map(async ({ lines, ref }) => {
+          const { path, rel } = ref!;
+          const dir = (await call(commands.fsEntryKind(path))) === "dir";
+          return { path, rel: dir ? `${rel}/` : rel, lines: dir ? undefined : lines };
+        }),
+      ),
     );
     return true;
   };
@@ -1406,7 +1580,7 @@ export function Composer(props: ComposerProps) {
     }
     const link = blobLink(url);
     if (!link) return false;
-    void (async () => {
+    void pasteWithReferences(view, from, to, url, "replace", async () => {
       const remotes = await call(commands.vcsRemotes(root)).catch(() => []);
       if (
         !isRemoteOf(
@@ -1414,7 +1588,7 @@ export function Composer(props: ComposerProps) {
           link,
         )
       )
-        return null;
+        return [];
       // The ref may hold `/`: each split is tried, the shortest ref first.
       const found = await Promise.all(
         blobPathCandidates(link).map(async (rel) => {
@@ -1425,45 +1599,24 @@ export function Composer(props: ComposerProps) {
           return kind === "file" ? { ...ref, lines: link.lines } : null;
         }),
       );
-      return found.find((f) => f !== null) ?? null;
-    })().then(
-      (found) => {
-        if (!found) {
-          replace(from, to, url);
-          return;
-        }
-        const known = new Set(composerDraft(id).files.map((f) => f.path));
-        if (!known.has(found.path))
-          updateComposer(id, { files: [...composerDraft(id).files, { path: found.path, rel: found.rel }] });
-        const before = view.state.sliceDoc(Math.max(0, from - 1), from);
-        const glue = before && !/\s/.test(before) ? " " : "";
-        replace(from, to, `${glue}${mentionOf(found.rel, found.lines)} `);
-      },
-      () => replace(from, to, url),
-    );
+      const ref = found.find((f) => f !== null);
+      return ref ? [ref] : [];
+    });
     return true;
   };
 
-  /** The project files `text` names at a line, as `@rel:line` (existing files only). */
-  const projectPlaces = async (text: string): Promise<string[]> => {
+  /** The existing project files and line numbers mentioned in `text`. */
+  const projectPlaces = async (text: string) => {
     const found = await Promise.all(
       placesInText(text).map(async ({ path, line }) => {
         const absolute = /^(\/|[A-Za-z]:[\\/])/.test(path);
         const ref = refOf(absolute ? path : resolveTyped(root, path.replace(/^\.\//, "")));
         if (!ref || ref.rel === "." || /\s/.test(ref.rel)) return null;
         const kind = await call(commands.fsEntryKind(ref.path)).catch(() => null);
-        return kind === "file" ? { ...ref, line } : null;
+        return kind === "file" ? { ...ref, lines: { from: line, to: line } } : null;
       }),
     );
-    const refs = found.filter((r) => r !== null);
-    if (refs.length) {
-      const known = new Set(composerDraft(id).files.map((f) => f.rel));
-      const added = [...new Map(refs.map(({ path, rel }) => [rel, { path, rel }])).values()].filter(
-        (ref) => !known.has(ref.rel),
-      ) satisfies FileRef[];
-      updateComposer(id, { files: [...composerDraft(id).files, ...added] });
-    }
-    return refs.map((r) => mentionOf(r.rel, { from: r.line, to: r.line }));
+    return found.filter((r) => r !== null);
   };
 
   /**
@@ -1476,15 +1629,7 @@ export function Composer(props: ComposerProps) {
     const from = lineStart + view.state.sliceDoc(lineStart, start).replace(/[ \t]+$/, "").length;
     const before = view.state.sliceDoc(Math.max(0, from - 1), from);
     const insert = `${before && before !== "\n" ? "\n" : ""}${fenced(text, info)}\n`;
-    replace(from, to, insert);
-    const end = from + insert.length;
-    const doc = view.state.doc;
-    void projectPlaces(text).then((mentions) => {
-      if (!mentions.length) return;
-      // Right after the block, unless the text changed meanwhile: then at the end.
-      const at = view.state.doc === doc ? end : view.state.doc.length;
-      replace(at, at, `${mentions.join(" ")} `);
-    });
+    void pasteWithReferences(view, from, to, insert, "append", () => projectPlaces(text));
   };
 
   /** A stack trace, or text too long to read in the box, goes in as a block. */
@@ -1532,6 +1677,24 @@ export function Composer(props: ComposerProps) {
       !insideFencedBlock(view.state.doc.toString(), view.state.selection.main.head) && pasteSmartText(plain, view);
     if (!smart) view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
     view.focus();
+  };
+
+  const pasteFromHistory = (view: EditorView) => {
+    openToolPasteHistory(
+      {
+        element: view.contentDOM,
+        view,
+        canPaste: () => viewRef.current === view && view.dom.isConnected && !view.state.readOnly,
+        focus: () => view.focus(),
+      },
+      (text, mode) => {
+        if (mode === "normal") insertPastedText(text, view);
+        else {
+          view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+          view.focus();
+        }
+      },
+    );
   };
 
   // The webview hides absolute paths. Read the native file list before using its text or image flavor.
@@ -1645,6 +1808,11 @@ export function Composer(props: ComposerProps) {
                 })(),
             },
             {
+              label: "Paste from History…",
+              shortcut: shortcutLabel("tool.pasteFromHistory"),
+              run: () => pasteFromHistory(view),
+            },
+            {
               label: "Paste as Plain Text",
               icon: "paste",
               run: () =>
@@ -1721,7 +1889,7 @@ export function Composer(props: ComposerProps) {
   }, [addLocalFiles]);
 
   // Files and folders dragged from the Project view, changed files dragged from the Commit tool
-  // window, and file tabs dragged from the editor: the same `@` references.
+  // window, and file tabs dragged from the editor: the same `@` references; a library's file is attached.
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -1734,8 +1902,8 @@ export function Composer(props: ComposerProps) {
         setFileOver(false);
         if (data.type === EDITOR_TAB_MIME) {
           const path = tabFilePath(data.payload);
-          if (path) addPaths([path]);
-        } else addPaths(data.payload.split("\n").filter(Boolean));
+          if (path) addPaths([path], true);
+        } else addPaths(data.payload.split("\n").filter(Boolean), true);
       },
     });
   }, [addPaths]);
@@ -1755,6 +1923,7 @@ export function Composer(props: ComposerProps) {
         )
           return true;
         if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey) return true;
+        if (isIntentionsStroke(stroke) && codeLanguageButton(box)) return true;
         const key = e.key.toLowerCase();
         const historyKey = isMacHost() ? e.metaKey && key === "z" : e.ctrlKey && (key === "z" || key === "y");
         if (historyKey && !e.altKey) return true;
@@ -1908,7 +2077,7 @@ export function Composer(props: ComposerProps) {
       !e.ctrlKey &&
       !e.altKey
     ) {
-      setText(activeSuggestion, activeSuggestion.length);
+      acceptSuggestion();
       return handled();
     }
     const isNextSuggestion = e.key === "]" || e.code === "BracketRight";
@@ -1922,9 +2091,12 @@ export function Composer(props: ComposerProps) {
       !e.ctrlKey &&
       (isNextSuggestion || isPrevSuggestion)
     ) {
-      const delta = isNextSuggestion ? 1 : -1;
-      const nextIndex = (suggestionIndex + delta + suggestions.length) % suggestions.length;
-      setSuggestionCycle({ key: suggestionsKey, index: nextIndex });
+      cycleSuggestion(isNextSuggestion ? 1 : -1);
+      return handled();
+    }
+    const language = codeLanguageButton(view.dom);
+    if (language && isIntentionsStroke(strokeOf(e))) {
+      language.click();
       return handled();
     }
     // Inside a fenced code block or list item, Tab / Shift+Tab indents instead of cycling mode.
@@ -1979,6 +2151,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     onUpdateRef.current = onUpdate;
     onPasteRef.current = onPaste;
+    pasteHistoryRef.current = pasteFromHistory;
     onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;
     tryFenceTransformRef.current = tryFenceTransform;

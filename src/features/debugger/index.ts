@@ -16,6 +16,7 @@ import {
   registerMenuGroup,
   registerOverlay,
   registerRunConfigType,
+  registerTitleItem,
   registerToolWindow,
   useDebugRunSessions,
 } from "@/workbench/contributions";
@@ -33,9 +34,9 @@ import { installInlineWatchEvaluation, loadInlineWatches, moveInlineWatches } fr
 import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
-import { breakpointGutter } from "./editor/breakpointGutter";
+import { breakpointGutter, followClosedBreakpoints } from "./editor/breakpointGutter";
 import { executionPoint } from "./editor/execution";
-import { inlineWatches } from "./editor/inlineWatch";
+import { followClosedInlineWatches, inlineWatches } from "./editor/inlineWatch";
 import { runToCursorInlay } from "./editor/runToCursor";
 import { installSmartStepPicking, smartStepTargets } from "./editor/smartStep";
 import { exceptionBreakpointIntention } from "./editor/exceptionBreakpointIntention";
@@ -54,6 +55,7 @@ import {
 } from "./state";
 import { moveBreakpointPopover, useOverlays } from "./ui/popoverStore";
 import { REMOTE_TYPES } from "./remote";
+import { LISTEN_ACTION, LISTEN_WIDGET } from "./listen";
 import { jsBrowserType } from "./browser";
 import { forgetInstances } from "./memory/instancesState";
 import { forgetHeapCapture, forgetHeapOnProjectChange } from "./heap/heapState";
@@ -105,6 +107,8 @@ export function activate(): () => void {
   loadJsBreakpoints(useProject.getState().project?.root ?? null);
   loadResponseOverrides(useProject.getState().project?.root ?? null);
   const disposers = [
+    followClosedBreakpoints(),
+    followClosedInlineWatches(),
     () => useDebugRunSessions.setState({ sessions: [], serviceSessions: [], Console: null, View: null }),
     registerDebugActions(),
     registerDebugTabActions(),
@@ -114,6 +118,17 @@ export function activate(): () => void {
     // Remote JVM Debug, Go Remote, …: Run/Debug Configurations › Add New Configuration.
     ...REMOTE_TYPES.map(registerRunConfigType),
     registerRunConfigType(jsBrowserType),
+    // Not in the default toolbar: the Customize Main Toolbar dialog lists it to add.
+    registerTitleItem({
+      id: LISTEN_WIDGET,
+      title: "Listen for PHP Debug Connections",
+      icon: "debug-listen",
+      align: "right",
+      priority: -2,
+      defaultVisible: false,
+      action: LISTEN_ACTION,
+      component: lazyComponent(() => import("./ui/PhpListenButton").then((m) => m.PhpListenButton)),
+    }),
     registerToolWindow({
       id: "debug",
       title: "Debug",
@@ -210,7 +225,7 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
-        useOverlays.setState({ attach: null, markObject: null });
+        useOverlays.setState({ attach: null, evaluate: null, markObject: null });
         resetSessions();
         loadWatches(root);
         loadPinnedFields(root);

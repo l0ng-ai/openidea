@@ -23,8 +23,7 @@ import {
   registerToolWindow,
   searchCategories,
 } from "@/workbench/contributions";
-import { BookmarkPopupsOverlay } from "./bookmarks/BookmarkPopups";
-import { bookmarkGutter } from "./bookmarks/gutter";
+import { bookmarkGutter, followClosedBookmarks } from "./bookmarks/gutter";
 import {
   fileBookmarksInList,
   bookmarkByMnemonic,
@@ -65,6 +64,12 @@ import { cycleSwitcher, hideRecentPopup, showRecentPopup, useRecentPopup } from 
 import { useFileStructurePopup } from "./structure/popupStore";
 import { useOutline, useStructureHeaderMenu, useStructureOptions } from "./structure/store";
 import { tx } from "@/platform/i18n";
+
+const BookmarkPopupsOverlay = lazyWhen(
+  () => useBookmarkPopups((s) => !!(s.chooser || s.list || s.editing || s.naming)),
+  () => import("./bookmarks/BookmarkPopups").then((m) => m.BookmarkPopupsOverlay),
+  { prefetch: true },
+);
 
 const MAX_QUERY = 200;
 
@@ -210,6 +215,7 @@ export function activate(): void | (() => void) {
   registerCategoryActions();
 
   const disposers: Array<() => void> = [
+    followClosedBookmarks(),
     onSearchCategoriesChanged(registerCategoryActions),
     installTracking(),
     provideFindResults(openEditorResults),

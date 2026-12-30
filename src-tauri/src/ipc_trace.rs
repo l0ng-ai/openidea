@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
+use tauri::ipc::{InvokeResponseBody, IpcResponse};
 
 const KEPT: usize = 40;
 const MB: usize = 1024 * 1024;
@@ -75,6 +76,48 @@ pub fn note_channel(bytes: usize) {
     }
 }
 
+/// A command's result, noted under the command's name when it is serialized for the page.
+pub struct Noted<T> {
+    value: T,
+    command: &'static str,
+}
+
+impl<T: IpcResponse> IpcResponse for Noted<T> {
+    fn body(self) -> tauri::Result<InvokeResponseBody> {
+        let body = self.value.body()?;
+        let bytes = body_len(&body);
+        if bytes >= MB {
+            RECENT.lock().note(&format!("result:{}", self.command), bytes, Instant::now());
+        }
+        Ok(body)
+    }
+}
+
+impl<T: specta::Type> specta::Type for Noted<T> {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        T::definition(types)
+    }
+}
+
+pub trait NoteResult {
+    type Noted;
+    fn noted(self, command: &'static str) -> Self::Noted;
+}
+
+impl<T> NoteResult for ide_core::IdeResult<T> {
+    type Noted = ide_core::IdeResult<Noted<T>>;
+    fn noted(self, command: &'static str) -> Self::Noted {
+        self.map(|value| Noted { value, command })
+    }
+}
+
+pub fn body_len(body: &InvokeResponseBody) -> usize {
+    match body {
+        InvokeResponseBody::Json(json) => json.len(),
+        InvokeResponseBody::Raw(bytes) => bytes.len(),
+    }
+}
+
 /// Logs what the pages were doing when the app's memory (its own and the web engine's) grew a lot
 /// since the last sample.
 pub fn note_memory(bytes: u64) {
@@ -123,6 +166,18 @@ mod tests {
         }
         assert_eq!(trace.0.len(), KEPT);
         assert_eq!(trace.0.front().unwrap().name, "c5");
+    }
+
+    #[test]
+    fn a_large_result_is_noted_with_its_command() {
+        let send = |bytes: usize, command| {
+            let result: ide_core::IdeResult<String> = Ok("x".repeat(bytes));
+            result.noted(command).unwrap().body().unwrap()
+        };
+        assert_eq!(body_len(&send(3 * MB, "test_large_result")), 3 * MB + 2);
+        send(10, "test_small_result");
+        assert!(recent().contains("result:test_large_result 3 MB"));
+        assert!(!recent().contains("test_small_result"));
     }
 
     #[test]

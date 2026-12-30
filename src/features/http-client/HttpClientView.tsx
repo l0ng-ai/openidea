@@ -49,7 +49,7 @@ import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, short
 import { CookiesDialog } from "./CookiesDialog";
 import { COPY_RESPONSE_BODY } from "./copyResponse";
 import { dispositionFilename, SAVE_RESPONSE_BODY, saveResponseBody } from "./saveResponse";
-import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
+import { bodyKind, formatMs, formatResponseSize, prettyBody } from "./format";
 import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, selectRunning, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
@@ -60,6 +60,11 @@ function statusTone(status: number | null | undefined): string {
   if (status >= 500 || status >= 400) return styles.statusError ?? "";
   if (status >= 300) return styles.statusRedirect ?? "";
   return styles.statusOk ?? "";
+}
+
+/** A gRPC call's status name (`OK`, `NOT_FOUND`) decides its tone, not the HTTP status under it. */
+function grpcTone(name: string): string {
+  return (name === "OK" ? styles.statusOk : styles.statusError) ?? "";
 }
 
 function time(ms: number | null): string {
@@ -74,7 +79,14 @@ function EntryRow({ entry, selected }: { entry: HttpHistoryEntry; selected: bool
       onClick={() => void selectEntry(entry.id)}
       title={entry.error ?? entry.url}
     >
-      <span className={clsx(styles.status, statusTone(entry.status))}>{entry.status ?? "ERR"}</span>
+      <span
+        className={clsx(
+          styles.status,
+          entry.grpcStatus != null ? grpcTone(entry.grpcStatus) : statusTone(entry.status),
+        )}
+      >
+        {entry.grpcStatus ?? entry.status ?? "ERR"}
+      </span>
       <span className={styles.method}>{entry.method}</span>
       <span className={styles.url}>{entry.name ?? entry.url}</span>
       <span className={styles.when}>{time(entry.timeMs)}</span>
@@ -223,14 +235,21 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
         {r ? (
           <>
             {streaming && <Spinner size={12} />}
-            <span className={clsx(styles.status, statusTone(r.status))}>
-              {r.status} {r.statusText}
-            </span>
+            {r.grpc != null ? (
+              <span className={clsx(styles.status, grpcTone(r.grpc.name))}>
+                {r.grpc.name}
+                {r.grpc.message && `: ${r.grpc.message}`}
+              </span>
+            ) : (
+              <span className={clsx(styles.status, statusTone(r.status))}>
+                {r.status} {r.statusText}
+              </span>
+            )}
             <span className={styles.meta}>{r.version}</span>
             <span className={styles.meta} title={`Headers after ${formatMs(r.ttfbMs)}`}>
               {streaming ? tx("Streaming") : formatMs(r.totalMs)}
             </span>
-            <span className={styles.meta}>{formatSize(r.size)}</span>
+            <span className={styles.meta}>{formatResponseSize(r)}</span>
             {!streaming && r.stopped && <span className={styles.meta}>{tx("Stopped")}</span>}
             {!streaming && ex.entry.error && (
               <span className={styles.metaError} title={ex.entry.error}>
@@ -389,12 +408,14 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
               }
             >
               {binaryFilename ? `${binaryFilename} · ` : ""}
-              {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
+              {r.contentType ?? tx("unknown type")}, {formatResponseSize(r)}
             </EmptyState>
           ) : page != null ? (
             <div className={styles.preview}>
               <iframe sandbox="" referrerPolicy="no-referrer" srcDoc={page} title={tx("Response preview")} />
-              {r.truncated && <div className={styles.truncated}>{`… truncated (${formatSize(r.size)} received)`}</div>}
+              {r.truncated && (
+                <div className={styles.truncated}>{`… truncated (${formatResponseSize(r)} received)`}</div>
+              )}
             </div>
           ) : (
             <pre className={styles.pre} aria-label={tx("Response body")}>
@@ -404,10 +425,10 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
                   ? tokenSpans(body, 0, body.length, tokens)
                   : body}
               {r.truncated && (
-                <span className={styles.truncated}>{`\n… truncated (${formatSize(r.size)} received)`}</span>
+                <span className={styles.truncated}>{`\n… truncated (${formatResponseSize(r)} received)`}</span>
               )}
               {!streaming && r.stopped && (
-                <span className={styles.truncated}>{`\n… stopped (${formatSize(r.size)} received)`}</span>
+                <span className={styles.truncated}>{`\n… stopped (${formatResponseSize(r)} received)`}</span>
               )}
               {!streaming && ex.entry.error && (
                 <span className={clsx(styles.truncated, styles.statusError)}>{`\n… ${ex.entry.error}`}</span>
@@ -598,7 +619,7 @@ export function HttpClientView() {
                   </span>
                   <span className={styles.method}>{running.live.entry.method}</span>
                   <span className={styles.url}>{running.live.entry.name ?? running.live.entry.url}</span>
-                  <span className={styles.when}>{formatSize(running.live.response.size)}</span>
+                  <span className={styles.when}>{formatResponseSize(running.live.response)}</span>
                 </>
               ) : (
                 <span className={styles.url}>{tx`Sending request #${running.index + 1}…`}</span>

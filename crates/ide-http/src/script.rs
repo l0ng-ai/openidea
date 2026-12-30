@@ -439,12 +439,14 @@ mod tests {
             redirects: vec![],
             body: Some(body.into()),
             size: body.len() as f64,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: false,
             stopped: false,
             ttfb_ms: 1.0,
             total_ms: 2.0,
+            grpc: None,
         }
     }
 

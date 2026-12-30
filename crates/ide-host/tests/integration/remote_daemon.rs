@@ -1628,9 +1628,9 @@ async fn daemon_log_rotates_while_the_daemon_stays_up() {
     backup.push(".1");
     let backup = PathBuf::from(backup);
 
-    until("daemon log rotation", || backup.exists()).await;
-
-    assert!(std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64));
+    // The backup exists before its content is copied.
+    let rotated = || std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64);
+    until("daemon log rotation", rotated).await;
     invoke(&peer, "host_instance", json!({})).await.unwrap();
     shutdown(&peer).await;
 }

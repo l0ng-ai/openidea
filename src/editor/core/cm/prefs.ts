@@ -13,6 +13,7 @@ import {
   type Extension,
   type Line,
   type SelectionRange,
+  type Text,
   type Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
@@ -52,12 +53,20 @@ import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, wordMoveMode, type EditorExtras } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
+import { linesInRawStrings } from "./goIndent";
 import { reformatOnBrace } from "./reformatOnBrace";
 import { openideaHighlightStyle } from "./highlight";
 import { syntaxHighlightField } from "./syntaxHighlight";
 import { deleteHumpBackward, deleteHumpForward, deleteWordBackward, moveByWord } from "./editing";
 import { enterAfterDocLineComment, enterInLineComment, lineCommentStyle, type LineCommentStyle } from "./comments";
-import { closeJavadocTag, enterInBlockComment, enterInDocComment, enterInDocstring } from "./docComment";
+import {
+  closeJavadocTag,
+  enterInBlockComment,
+  enterInDocComment,
+  enterInDocstring,
+  spaceInPhpDocComment,
+} from "./docComment";
 import { renderDocComments } from "./renderedDocs";
 import {
   cursorLineEnd,
@@ -72,6 +81,7 @@ import {
   smartBackspace,
   smartBackspaceApplies,
   tabOut,
+  placeholderBrace,
   templateBrace,
 } from "./smartKeys";
 import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
@@ -82,6 +92,7 @@ import { splitTag } from "./splitTag";
 import { attributeTag } from "./attributeTag";
 import { cdata } from "./cdata";
 import { injectLanguage } from "./injectLanguage";
+import { imeBrackets } from "./imeBrackets";
 import { rubyInterpolation } from "./rubyInterpolation";
 import { attributeQuotes } from "./attributeQuotes";
 import { pythonSelf } from "./pythonSelf";
@@ -112,8 +123,7 @@ import {
   type LocalAppearanceOverride,
 } from "./localAppearance";
 import { shownLineNumbers } from "./lineNumberOptions";
-import { languageInfo } from "./languages";
-import { LONG_LINE_LIMIT } from "./longLineGuard";
+import { indentationBased, languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -150,6 +160,45 @@ function wrapIndentDeco(style: string) {
   return d;
 }
 
+/**
+ * CodeMirror draws a wrapped line whole, however long it is. WebKit needs half a second for this
+ * many characters, ten for a million, and its process dies at several million. A line that isn't
+ * wrapped is drawn only where it is visible.
+ */
+const MAX_WRAPPED_LINE = 200_000;
+
+function hasOverlongLine(doc: Text): boolean {
+  if (doc.length <= MAX_WRAPPED_LINE) return false;
+  const lines = doc.iterLines();
+  while (!lines.next().done) if (lines.value.length > MAX_WRAPPED_LINE) return true;
+  return false;
+}
+
+/** Whether a line is too long to wrap: then the document isn't wrapped. */
+const overlong = StateField.define<boolean>({
+  create: (state) => hasOverlongLine(state.doc),
+  update(was, tr) {
+    if (!tr.docChanged) return was;
+    if (was) return hasOverlongLine(tr.newDoc);
+    let found = false;
+    tr.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+      for (let pos = from; !found && pos <= to;) {
+        const line = tr.newDoc.lineAt(pos);
+        found = line.length > MAX_WRAPPED_LINE;
+        pos = line.to + 1;
+      }
+    });
+    return found;
+  },
+});
+
+const lineWraps: Extension = [
+  overlong,
+  EditorView.contentAttributes.compute([overlong], (state): Record<string, string> =>
+    state.field(overlong) ? {} : { class: "cm-lineWrapping" },
+  ),
+];
+
 /** "Use original line's indent for wrapped parts": a hanging indent per visible line. */
 const wrapIndent = ViewPlugin.fromClass(
   class {
@@ -161,13 +210,13 @@ const wrapIndent = ViewPlugin.fromClass(
       if (u.docChanged || u.viewportChanged) this.decorations = this.build(u.view);
     }
     build(view: EditorView): DecorationSet {
+      if (view.state.field(overlong)) return Decoration.none;
       const b = new RangeSetBuilder<Decoration>();
       const tab = view.state.tabSize;
       for (const { from, to } of view.visibleRanges) {
         for (let pos = from; pos <= to;) {
           const line = view.state.doc.lineAt(pos);
-          const prefix = line.length > LONG_LINE_LIMIT ? view.state.sliceDoc(line.from, line.from + 256) : line.text;
-          const style = hangingIndentStyle(prefix, tab);
+          const style = hangingIndentStyle(line.text, tab);
           if (style) b.add(line.from, line.from, wrapIndentDeco(style));
           pos = line.to + 1;
         }
@@ -180,7 +229,8 @@ const wrapIndent = ViewPlugin.fromClass(
 
 /**
  * Soft wraps of a code view (the editor, diff panes, notebook cells): the one place wrapping is
- * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`).
+ * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`) and
+ * no wraps in a document with an overlong line.
  * Plain-text views (logs, prompts, fields) use `EditorView.lineWrapping`; `softWrapGuard.test.ts`
  * keeps it out of code views.
  */
@@ -188,9 +238,9 @@ export function codeSoftWraps(on: boolean, indent: boolean): Extension {
   return on ? (indent ? WRAPS_INDENTED : WRAPS) : [];
 }
 // One value per state, so reconfiguring to the same wraps is a no-op.
-const WRAPS: Extension = [EditorView.lineWrapping];
+const WRAPS: Extension = [lineWraps];
 const WRAPS_INDENTED: Extension = [
-  EditorView.lineWrapping,
+  lineWraps,
   wrapIndent,
   hangsWrappedLines.of(true),
   // An inline-block inherits the line's negative `text-indent` and would draw its text left of
@@ -207,10 +257,8 @@ const tabMark = Decoration.mark({ class: "cm-highlightTab" });
 export function whitespaceMarks(o: { leading: boolean; inner: boolean; trailing: boolean }): Extension {
   const decorator = new MatchDecorator({
     regexp: /[ \t]/g,
-    maxLength: LONG_LINE_LIMIT,
     decorate: (add, from, to, match, view) => {
       const line = view.state.doc.lineAt(from);
-      if (line.length > LONG_LINE_LIMIT) return;
       const col = from - line.from;
       const lead = line.text.length - line.text.trimStart().length;
       const trail = line.text.trimEnd().length;
@@ -454,8 +502,12 @@ export function indentPastedText(
  * after nothing but whitespace starts at the line's proper indentation.
  * In YAML a paste inside an empty key stays inside it, one after a script
  * (`run: |`) stays out of it, and a pasted script keeps its own layout.
+ * In indentation-based languages (Python, GDScript) a block keeps the column
+ * it is pasted at and its own structure, in both modes; after a line that
+ * opens a block it becomes that block's body.
  */
-export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
+export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine", languageId?: string): Extension {
+  const blocksByIndent = indentationBased(languageId);
   return [
     explicitZeroIndentLine,
     EditorState.transactionFilter.of((tr: Transaction) => {
@@ -467,6 +519,9 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       let { from } = changes[0]!;
       const { to, text } = changes[0]!;
       if (!text.trim()) return tr;
+      // The indentation inside a Go raw string is part of its value.
+      const strings = languageId === "go" ? linesInRawStrings(start.sliceDoc(0, from), text) : [];
+      if (strings[0]) return tr;
       const line = start.doc.lineAt(from);
       const before = start.doc.sliceString(line.from, from);
       const atIndent = /^\s*$/.test(before);
@@ -476,12 +531,21 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       let above = line;
       while (above.number > 1 && !above.text.trim()) above = start.doc.line(above.number - 1);
       const isYaml = start.facet(language)?.name === "yaml";
+      // A language without a CodeMirror mode gets its indentation from
+      // `fallbackIndent`, which guesses from the previous line — for a pasted
+      // block that guess cannot know where the block's structure ends, so the
+      // paste column is kept and the block is not re-indented line by line.
+      const modelessIndent = start.languageDataAt<boolean>("indentFromFallback", from).some(Boolean);
+      // The body of a block that has none yet is certain: it goes one level in.
+      const emptyBlock = blocksByIndent && above !== line && /:\s*(?:#.*)?$/.test(above.text);
+      const keepColumn = (modelessIndent || blocksByIndent) && !emptyBlock;
       const scalar = isYaml ? yamlScalarAt(start, from, above) : null;
       const yaml = isYaml && scalar !== "in";
       let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
       let prefix = "";
-      if (atIndent) {
+      if (atIndent && !keepColumn) {
         let proper = getIndentation(start, line.from);
+        if (emptyBlock && !proper) proper = leadingColumns(above.text, tabSize) + unitCols;
         // With a comment after the key the language can't tell its children's column.
         const parent = yaml && above !== line && /:\s*$/.test(above.text) && YAML_KEY.exec(above.text.trimStart());
         const parentCol = parent ? leadingColumns(above.text, tabSize) + (parent.groups?.markers?.length ?? 0) : null;
@@ -500,7 +564,14 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
           from = line.from;
         }
       }
-      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const indented = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols, yaml);
+      const copied = strings.includes(true) ? text.split("\n") : null;
+      const block = copied
+        ? indented
+            .split("\n")
+            .map((l, i) => (strings[i] ? copied[i] : l))
+            .join("\n")
+        : indented;
       const out = prefix + (prefix ? block.trimStart() : block);
       const formatted = start.changes({ from, to, insert: out });
       const first: TransactionSpec = {
@@ -512,7 +583,8 @@ export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Ext
       };
       // The language would pull a script's lines out of it.
       const script = yaml && /\n/.test(text.trim()) && YAML_KEY.exec(text.split("\n", 1)[0]!)?.groups?.scalar;
-      if (mode !== "indentEachLine" || script) return out === text && from === changes[0]!.from ? tr : first;
+      if (mode !== "indentEachLine" || modelessIndent || blocksByIndent || script)
+        return out === text && from === changes[0]!.from ? tr : first;
       // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
       const pasted = start.update({ ...first, filter: false }).state;
       const end = from + out.length;
@@ -730,8 +802,15 @@ export const fontZoom = StateField.define<number>({
       EditorView.editorAttributes.compute([f], (s) => {
         const z = s.field(f);
         const attrs: Record<string, string> = {};
-        if (z)
-          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * 1.6)}px)`;
+        if (z) {
+          const prefs = editorPrefs();
+          const editor = useProject.getState().settings?.editor;
+          const baseSize = editor?.fontSize || 13;
+          const baseLine = editor?.lineHeight || 22;
+          // A line-height multiplier follows the font size; the pixel setting keeps IDEA's 1.6 step.
+          const lineStep = prefs.lineSpacing > 0 ? Math.round((baseLine / baseSize) * 100) / 100 : 1.6;
+          attrs.style = `--openidea-editor-font-size: calc(var(--openidea-presentation-size, var(--openidea-editor-base-size, var(--fs-code))) + ${z}px); --openidea-editor-line-height: calc(var(--openidea-presentation-line, var(--openidea-editor-base-line, var(--lh-code))) + ${Math.round(z * lineStep * 100) / 100}px)`;
+        }
         return attrs;
       }),
     ),
@@ -983,12 +1062,12 @@ const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
 
 /**
  * Use smooth caret movement. The cursor layer reuses its caret elements, so a
- * CSS transition on their position animates a move (VS Code's
- * `cursorSmoothCaretAnimation: "explicit"`). Only moves of the selection
- * alone glide; typing, edits, a changed number of carets, layout changes,
- * scrolling and pointer drags put the caret in place at once (a drag moves the
- * selection end on every mousemove, so a transition would leave it trailing).
- * Clicks, double-clicks and Shift+clicks still glide.
+ * CSS transition on their position animates a move (matching VS Code's
+ * `cursorSmoothCaretAnimation: "on"`). Navigation, clicks, typing and edits
+ * glide smoothly while the caret stays on screen; a changed number of carets,
+ * scrolling, off-screen jumps, layout-only shifts and pointer drags put the
+ * caret in place at once (a drag moves the selection end on every mousemove,
+ * so a transition would leave it trailing).
  */
 const caretGlide = ViewPlugin.fromClass(
   class {
@@ -1033,12 +1112,13 @@ const caretGlide = ViewPlugin.fromClass(
       this.win.removeEventListener("blur", this.onMouseUp);
     }
     update(u: ViewUpdate) {
-      if (u.docChanged || u.geometryChanged) {
-        this.measureId++;
-        this.set(false);
+      if (!u.selectionSet) {
+        if (u.docChanged || u.geometryChanged) {
+          this.measureId++;
+          this.set(false);
+        }
         return;
       }
-      if (!u.selectionSet) return;
       const from = u.startState.selection;
       const to = u.state.selection;
       const dragging =
@@ -1050,13 +1130,23 @@ const caretGlide = ViewPlugin.fromClass(
         this.set(false);
         return;
       }
+      // Enable glide synchronously before requestMeasure so drawSelection's LayerView.draw can
+      // never move the caret ahead of us if its measureReq was already queued earlier in the frame.
+      this.set(true);
       const measureId = ++this.measureId;
-      // Measured before the editor scrolls the new caret into view.
+      const fromPos = u.changes.mapPos(from.main.head, -1);
+      const scrollTop = u.view.scrollDOM.scrollTop;
+      const scrollLeft = u.view.scrollDOM.scrollLeft;
+      // Cancel the glide if the editor scrolled or either endpoint is off screen.
       u.view.requestMeasure({
         key: this,
-        read: (view) => caretOnScreen(view, from.main.head) && caretOnScreen(view, to.main.head),
+        read: (view) =>
+          view.scrollDOM.scrollTop === scrollTop &&
+          view.scrollDOM.scrollLeft === scrollLeft &&
+          caretOnScreen(view, fromPos) &&
+          caretOnScreen(view, to.main.head),
         write: (on) => {
-          if (measureId === this.measureId) this.set(on);
+          if (measureId === this.measureId && !on) this.set(false);
         },
       });
     }
@@ -1083,8 +1173,7 @@ const caretGlide = ViewPlugin.fromClass(
       layer.classList.toggle("cm-openidea-caretGlide", on);
       if (on) {
         // Commit the transition rule at each caret's current position before drawSelection writes
-        // the new coordinates in the same measure pass, so engines like WebKit animate the first
-        // click or jump after typing, scrolling, or dragging.
+        // the new coordinates, so engines like WebKit animate the first move after a drag or scroll.
         for (const caret of layer.querySelectorAll(".cm-cursor")) {
           const style = this.win.getComputedStyle(caret);
           void style.left;
@@ -1170,7 +1259,47 @@ function languageQuotes(language: string | undefined): { quotes: string[]; prefi
   return { quotes: [...quotes, ...extra], prefixes };
 }
 
-export function prefsExtension(o: PrefsOptions): Extension {
+/**
+ * The pairing of `prefsExtension` (Smart Keys brackets and quotes with their input handlers),
+ * shared with notebook code cells, which do not get the full prefs extension.
+ */
+export function pairingExtension(o: {
+  prefs: EditorExtras;
+  language: string | undefined;
+  readOnly: boolean;
+}): Extension[] {
+  const k = o.prefs.smartKeys;
+  const out: Extension[] = [];
+  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
+  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
+  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
+  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
+  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
+  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
+  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
+  // Before the pairing of `${`, which would keep the quotes.
+  if (k.templateStringOnBrace && !o.readOnly)
+    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(placeholderBrace(o.language ?? "")));
+  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
+  // Ahead of the handlers that wrap or replace the selection.
+  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
+    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
+  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
+  else if (!o.readOnly) out.push(surroundWithAngles);
+  // Before the closing quote handler, which would step over the pair's second quote.
+  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
+  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
+  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
+  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
+  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket), imeBrackets);
+  return out;
+}
+
+export function prefsExtension(o: PrefsOptions): Extension[] {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
@@ -1178,6 +1307,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   const out: Extension[] = [
     codeLensPositions.of({
       usages: prefs.inlay.codeVisionUsagesPosition,
+      inheritors: prefs.inlay.codeVisionInheritorsPosition,
       author: prefs.inlay.codeVisionAuthorPosition,
     }),
   ];
@@ -1219,33 +1349,10 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.yamlExpandKeysOnPaste && o.language === "yaml") out.push(yamlKeySequencePaste);
   if (!o.readOnly && o.language === "yaml") out.push(yamlListPaste(indentPastedText));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
-    out.push(pasteReindentFilter(k.reformatOnPaste));
+    out.push(pasteReindentFilter(k.reformatOnPaste, o.language));
 
-  // Pairing: closeBrackets() reads the brackets list from language data; ours comes first.
-  const quotes = k.pairQuotes ? languageQuotes(o.language) : null;
-  const brackets = [...(k.pairBrackets ? ["(", "[", "{"] : []), ...(quotes?.quotes ?? [])];
-  const pairing = { brackets, ...(quotes?.prefixes ? { stringPrefixes: quotes.prefixes } : {}) };
-  out.push(Prec.highest(EditorState.languageData.of(() => [{ closeBrackets: pairing }])));
-  // `<` pairs where the syntax says a generic type list starts, as in IDEA — no separate option.
-  if (k.pairBrackets && !o.readOnly) out.push(smartAngleBrackets(o.language));
-  // Before the pairing of `${`, which would keep the quotes.
-  if (k.templateStringOnBrace && !o.readOnly)
-    out.push(Prec.highest(templateStringOnBrace(o.language ?? "", k.pairBrackets)));
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
-  if (k.rubyInterpolationOnHash && !o.readOnly && o.language === "ruby") out.push(Prec.highest(rubyInterpolation));
-  // Ahead of the handlers that wrap or replace the selection.
-  if (!o.readOnly && (k.pairQuotes || k.surroundSelection))
-    out.push(Prec.highest(replaceQuotes({ quote: k.pairQuotes, text: k.surroundSelection })));
-  if (!k.surroundSelection) out.push(Prec.highest(noSurround));
-  else if (!o.readOnly) out.push(surroundWithAngles);
-  // Before the closing quote handler, which would step over the pair's second quote.
-  if (k.pairQuotes && !o.readOnly) out.push(attributeQuotes(o.language));
-  if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
-  if (k.pairQuotes && !o.readOnly && o.language)
-    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
-  if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
-  if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
-  if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
+  // Pairing and quote handling, also shared with notebook code cells.
+  out.push(...pairingExtension({ prefs, language: o.language, readOnly: o.readOnly }));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // After the input handlers that only watch typing: a macro being recorded must see the `>`.
@@ -1312,8 +1419,15 @@ export function prefsExtension(o: PrefsOptions): Extension {
       { mac: "Mod-ArrowRight", run: cursorLineEnd, shift: selectLineBoundaryForward, preventDefault: true },
     );
   if (!o.readOnly && k.insertDocStub) keys.push({ key: "Enter", run: enterInDocComment(o.language) });
+  if (!o.readOnly && k.insertDocStub && o.language === "php") keys.push({ key: "Space", run: spaceInPhpDocComment });
   if (!o.readOnly && k.insertDocStub && o.language === "python")
-    keys.push({ key: "Enter", run: enterInDocstring(() => editorPrefs().docstringFormat) });
+    keys.push({
+      key: "Enter",
+      run: enterInDocstring(
+        () => editorPrefs().docstringFormat,
+        () => editorPrefs().docstringTypePlaceholders,
+      ),
+    });
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },

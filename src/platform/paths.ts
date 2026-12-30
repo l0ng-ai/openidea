@@ -77,10 +77,17 @@ export function opensOtherShare(path: string, written: string, base: string): bo
 /** True when `path` equals `ancestor` or lies below it. */
 /** The files `ide-vfs` browses as archives (`is_archive_file`); keep both lists in step. */
 const ARCHIVE_FILE = /\.(jar|zip|war|ear|aar|srcjar|apk|egg|whl|nupkg|tar|tgz|tar\.gz)$/i;
+const ARCHIVE_ROOT = /\.(jar|zip|war|ear|aar|srcjar|apk|egg|whl|nupkg|tar|tgz|tar\.gz)!$/i;
 const ARCHIVE_ENTRY = /\.(jar|zip|war|ear|aar|srcjar|apk|egg|whl|nupkg|tar|tgz|tar\.gz)![/\\]/i;
+
+/** Whether `path` is an archive root listing path (`<archive>!`). */
+export const isArchiveRootPath = (path: string) => ARCHIVE_ROOT.test(path);
 
 /** Whether `path` lies inside an archive (`<archive>!/…`). */
 export const isArchiveEntryPath = (path: string) => ARCHIVE_ENTRY.test(path);
+
+/** Whether `path` is an archive root (`<archive>!`) or entry (`<archive>!/…`). */
+export const isArchivePath = (path: string) => isArchiveEntryPath(path) || isArchiveRootPath(path);
 
 /** Whether `path` is an archive file browsed like a folder: not one nested in another archive. */
 export const isArchiveFilePath = (path: string) => ARCHIVE_FILE.test(path) && !isArchiveEntryPath(path);

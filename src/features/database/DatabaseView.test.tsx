@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler } from "react";
 import { DatabaseView } from "./DatabaseView";
@@ -7,7 +7,7 @@ import { setContext } from "@/platform/context";
 import { setLocale } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { detailsKey, disconnect, schemasKey, tablesKey, useDatabase } from "./store";
+import { detailsKey, disconnect, revealInTree, schemasKey, tablesKey, useDatabase } from "./store";
 import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
@@ -258,7 +258,7 @@ describe("table comments", () => {
 });
 
 describe("column details", () => {
-  it("keeps defaults inline and shows column tooltips only when comments are enabled", async () => {
+  it("keeps defaults inline and shows column comments after the type only when comments are enabled", async () => {
     useDatabase.setState({
       tables: {
         [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
@@ -294,9 +294,8 @@ describe("column details", () => {
     });
     render(<DatabaseView />);
     const status = screen.getByText("status").closest('[role="treeitem"]')!;
-    expect(status).toHaveTextContent("varchar(16) = 'new'");
-    expect(status).toHaveAttribute("title", "Status code");
-    expect(status).not.toHaveTextContent("Status code");
+    expect(status).toHaveTextContent("varchar(16) = 'new' · Status code");
+    expect(status).toHaveAttribute("title", "varchar(16) = 'new' · Status code");
     const note = screen.getByText("note").closest('[role="treeitem"]')!;
     expect(note).toHaveTextContent("text");
     expect(note).not.toHaveTextContent("=");
@@ -305,7 +304,49 @@ describe("column details", () => {
     await act(() => executeAction("db.showTableComments"));
     const updated = screen.getByText("status").closest('[role="treeitem"]')!;
     expect(updated).not.toHaveAttribute("title");
-    expect(updated).toHaveTextContent("varchar(16) = 'new'");
+    expect(updated).toHaveTextContent(/^statusvarchar\(16\) = 'new'$/);
+    expect(updated).not.toHaveTextContent("Status code");
+  });
+
+  it("clips long column comments inline and puts the full text in the tooltip", () => {
+    const longComment = `${"Long comment ".repeat(8)}tail`;
+    useDatabase.setState({
+      tables: {
+        [tablesKey("pg", "public")]: { status: "ok", value: [{ name: "orders", kind: "table" }] },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: {
+            columns: [
+              {
+                name: "note",
+                dataType: "text",
+                nullable: true,
+                default: null,
+                comment: longComment,
+                primaryKey: false,
+              },
+            ],
+            indexes: [],
+            foreignKeys: [],
+            triggers: [],
+          },
+        },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/columns",
+      ]),
+    });
+    render(<DatabaseView />);
+    const note = screen.getByText("note").closest('[role="treeitem"]')!;
+    expect(note).toHaveTextContent(/text · Long comment .*…$/);
+    expect(note).not.toHaveTextContent("tail");
+    expect(note).toHaveAttribute("title", `text · ${longComment}`);
   });
 });
 
@@ -739,6 +780,232 @@ describe("multi-selection", () => {
   });
 });
 
+describe("foreign tables", () => {
+  it("are listed in their own folder after the tables, and a foreign partition only under its table", async () => {
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "customers", kind: "foreignTable" },
+            { name: "order_summary", kind: "view" },
+            { name: "orders", kind: "table" },
+            { name: "orders_2024", kind: "foreignTable", parent: "public.orders" },
+          ],
+        },
+      },
+      details: {
+        [detailsKey("pg", "public", "orders")]: {
+          status: "ok",
+          value: { columns: [], indexes: [], foreignKeys: [], triggers: [] },
+        },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/partitions",
+        "pg/public/foreignTables",
+      ]),
+    });
+    render(<DatabaseView />);
+    const rows = screen.getAllByRole("treeitem").map((row) => `${row.getAttribute("aria-level")} ${row.textContent}`);
+    expect(rows.slice(rows.indexOf("2 public"), rows.indexOf("3 views1"))).toEqual([
+      "2 public",
+      "3 tables1",
+      "4 orders",
+      "5 columns0",
+      "5 partitions1",
+      "6 orders_2024",
+      "3 foreign tables1",
+      "4 customers",
+    ]);
+
+    const selected = () => useDatabase.getState().selectedNode?.key;
+    await act(() => revealInTree("pg", "public", "orders_2024", "foreignTable"));
+    await waitFor(() => expect(selected()).toBe("pg/public/tables/orders/partitions/orders_2024"));
+    await act(() => revealInTree("pg", "public", "customers", "foreignTable"));
+    await waitFor(() => expect(selected()).toBe("pg/public/foreignTables/customers"));
+  });
+});
+
+describe("grouped partition navigation", () => {
+  const emptyDetails = {
+    columns: [{ name: "id", dataType: "integer", nullable: false, primaryKey: true, default: null }],
+    indexes: [],
+    foreignKeys: [],
+    triggers: [],
+  };
+  const partitionedTables = [
+    { name: "orders", kind: "table" as const },
+    { name: "orders_p0", kind: "table" as const, parent: "public.orders" },
+    { name: "orders_p1", kind: "table" as const, parent: "public.orders" },
+    { name: "orders_p1_a", kind: "table" as const, parent: "public.orders_p1" },
+  ];
+  const nextFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+
+  it("loads unexpanded parent details when revealing a grouped partition", async () => {
+    const detailsSpy = vi.spyOn(commands, "dbTableDetails").mockResolvedValue({ status: "ok", data: emptyDetails });
+    const show = vi.fn();
+    const active: EditorInput = tableInput("pg", "public", "orders_p1_a");
+    provideEditorService({ activeInput: () => active } as never);
+    provideToolWindowService({ show } as never);
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: partitionedTables } },
+      details: {},
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+    try {
+      render(<DatabaseView />);
+      await act(() => executeAction("db.selectOpened"));
+      await nextFrame();
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders");
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders_p1");
+      expect(useDatabase.getState().selectedNode?.key).toBe(
+        "pg/public/tables/orders/partitions/orders_p1/partitions/orders_p1_a",
+      );
+      expect(screen.queryByText("Loading…")).toBeNull();
+    } finally {
+      detailsSpy.mockRestore();
+    }
+  });
+
+  it("navigates to grouped partitions from breadcrumbs and respects the object filter", async () => {
+    const detailsSpy = vi.spyOn(commands, "dbTableDetails").mockResolvedValue({ status: "ok", data: emptyDetails });
+    const show = vi.fn();
+    const active: EditorInput = tableInput("pg", "public", "orders_p0");
+    let changed = () => {};
+    provideEditorService({
+      activeInput: () => active,
+      onActiveInputChange: (fn: () => void) => {
+        changed = fn;
+      },
+    } as never);
+    provideToolWindowService({ show } as never);
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: partitionedTables } },
+      details: {
+        [detailsKey("pg", "public", "orders")]: { status: "ok", value: emptyDetails },
+      },
+      treeExpanded: new Set([
+        "pg",
+        "pg/public",
+        "pg/public/tables",
+        "pg/public/tables/orders",
+        "pg/public/tables/orders/partitions",
+      ]),
+    });
+    const disposeNavigation = installTableNavigation();
+    const crumbs = () => useEditorNavigation.getState().trail?.segments;
+    try {
+      render(<DatabaseView />);
+      expect(crumbs()?.map((s) => s.label)).toEqual([
+        "Database",
+        "PostgreSQL",
+        "public",
+        "tables",
+        "orders",
+        "orders_p0",
+      ]);
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders/partitions/orders_p0");
+      expect(detailsSpy).not.toHaveBeenCalled();
+
+      // Clicking the parent segment selects the parent table directly.
+      await act(() => crumbs()!.at(-2)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders");
+
+      // When the object filter hides the parent table, the partition lives flat under tables.
+      useDatabase.setState({
+        sources: [
+          {
+            id: "pg",
+            name: "PostgreSQL",
+            driver: "postgres",
+            options: { singleDatabase: true },
+            introspection: { objectFilter: "orders_p*" },
+          },
+        ],
+      });
+      changed();
+      expect(crumbs()?.map((s) => s.label)).toEqual(["Database", "PostgreSQL", "public", "tables", "orders_p0"]);
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders_p0");
+
+      useDatabase.setState({ selectedNode: null, selectedNodes: [] });
+      await act(() => executeAction("db.selectOpened"));
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg/public/tables/orders_p0");
+    } finally {
+      disposeNavigation();
+      detailsSpy.mockRestore();
+    }
+  });
+
+  it("loads unexpanded parent details when clicking a partition breadcrumb while connected, and stays offline after disconnect", async () => {
+    const detailsSpy = vi.spyOn(commands, "dbTableDetails").mockResolvedValue({ status: "ok", data: emptyDetails });
+    const disconnectSpy = vi.spyOn(commands, "dbDisconnect").mockResolvedValue({ status: "ok", data: null });
+    const connectSpy = vi.spyOn(commands, "dbConnect").mockResolvedValue({ status: "ok", data: null });
+    const show = vi.fn();
+    const active: EditorInput = tableInput("pg", "public", "orders_p1_a");
+    provideEditorService({ activeInput: () => active } as never);
+    provideToolWindowService({ show } as never);
+    useDatabase.setState({
+      connected: new Set(["pg"]),
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: partitionedTables } },
+      details: {},
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+    const disposeNavigation = installTableNavigation();
+    const crumbs = () => useEditorNavigation.getState().trail?.segments;
+    try {
+      render(<DatabaseView />);
+      expect(crumbs()?.map((s) => s.label)).toEqual([
+        "Database",
+        "PostgreSQL",
+        "public",
+        "tables",
+        "orders",
+        "orders_p1",
+        "orders_p1_a",
+      ]);
+      await act(async () => {
+        crumbs()!.at(-1)!.run();
+      });
+      await nextFrame();
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders");
+      expect(detailsSpy).toHaveBeenCalledWith("pg", "public", "orders_p1");
+      expect(useDatabase.getState().selectedNode?.key).toBe(
+        "pg/public/tables/orders/partitions/orders_p1/partitions/orders_p1_a",
+      );
+
+      await act(async () => {
+        await disconnect("pg");
+      });
+      detailsSpy.mockClear();
+      connectSpy.mockClear();
+      useDatabase.setState({ selectedNode: null, selectedNodes: [] });
+      await act(() => crumbs()!.at(-1)!.run());
+      await nextFrame();
+      expect(useDatabase.getState().selectedNode?.key).toBe("pg");
+      expect(detailsSpy).not.toHaveBeenCalled();
+      expect(connectSpy).not.toHaveBeenCalled();
+    } finally {
+      disposeNavigation();
+      detailsSpy.mockRestore();
+      disconnectSpy.mockRestore();
+      connectSpy.mockRestore();
+    }
+  });
+});
+
 describe("rendering", () => {
   it("doesn't re-render the tree while a query streams output and results", () => {
     let commits = 0;
@@ -757,5 +1024,43 @@ describe("rendering", () => {
       }
     });
     expect(commits).toBe(0);
+  });
+});
+
+describe("double-clicking a data source whose connection failed", () => {
+  const source = () => within(screen.getByRole("tree", { name: "Data sources" })).getByText("PostgreSQL");
+  const spies = () => ({
+    connect: vi.spyOn(commands, "dbConnect"),
+    schemas: vi.spyOn(commands, "dbSchemas").mockResolvedValue({ status: "ok", data: ["public"] }),
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("connects again, once at a time, and folds as usual when connected", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } }, treeExpanded: new Set() });
+    const { connect } = spies();
+    let finish = () => {};
+    connect.mockReturnValue(new Promise((resolve) => (finish = () => resolve({ status: "ok", data: null }))));
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    fireEvent.doubleClick(source());
+    expect(connect).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await vi.waitFor(() => expect(useDatabase.getState().schemas.pg?.status).toBe("ok"));
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "true");
+    fireEvent.doubleClick(source());
+    expect(source().closest('[role="treeitem"]')).toHaveAttribute("aria-expanded", "false");
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be tried again after another failure", async () => {
+    useDatabase.setState({ schemas: { pg: { status: "error", message: "Cannot connect" } } });
+    const { connect } = spies();
+    connect.mockResolvedValue({ status: "error", error: { kind: "internal", message: "refused", data: null } });
+    render(<DatabaseView />);
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    fireEvent.doubleClick(source());
+    await act(async () => {});
+    expect(connect).toHaveBeenCalledTimes(2);
   });
 });

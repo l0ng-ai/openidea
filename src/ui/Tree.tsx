@@ -24,6 +24,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import type { IconName } from "./icons";
@@ -32,6 +33,7 @@ import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNo
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { smoothWheel } from "./smoothWheel";
 import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
@@ -333,6 +335,25 @@ function useContentWidth<T>(
   return width;
 }
 
+// Glass panels establish a containing block for fixed descendants and clip them at the panel edge.
+// The top layer keeps the same interactive row in viewport coordinates without moving it out of the tree.
+function showPoppedRow(el: HTMLDivElement | null) {
+  if (!el || !el.ownerDocument.documentElement.hasAttribute("data-glass")) return;
+  if (typeof el.showPopover === "function") {
+    el.popover = "manual";
+    el.showPopover();
+    return () => el.removeAttribute("popover");
+  }
+  // Older WebKit cannot escape the clip. Compensate for the panel origin so the row stays under the pointer.
+  const rect = el.getBoundingClientRect();
+  const dx = parseFloat(el.style.left) - rect.left;
+  const dy = parseFloat(el.style.top) - rect.top;
+  el.style.translate = `${dx}px ${dy}px`;
+  return () => {
+    el.style.removeProperty("translate");
+  };
+}
+
 interface Row<T> {
   node: T;
   key: string;
@@ -509,6 +530,7 @@ export function Tree<T>(props: TreeProps<T>) {
     if (!tree || !wrap) return;
 
     let recentWheel: { time: number; x: number; y: number }[] = [];
+    const smooth = smoothWheel(tree);
 
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
@@ -520,6 +542,14 @@ export function Tree<T>(props: TreeProps<T>) {
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      // macOS WebKit scrolls wheel input on a compositor thread. Mixing that with scripted offsets leaves paint and
+      // hit-testing on different scroll positions, so cancel handled wheels from the first event, even at the edges.
+      // A tree with nothing to scroll leaves the wheel to the page around it.
+      const scrolls =
+        (dy && tree.scrollHeight - tree.clientHeight > 1) ||
+        (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1);
+      if (scrolls && isMacHost()) event.preventDefault();
+      if (smooth.scroll(event, dy)) return event.preventDefault();
       const { scrollTop, scrollLeft } = tree;
       if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
         // Match the dominant axis over the recent gesture, including its momentum events.
@@ -535,7 +565,10 @@ export function Tree<T>(props: TreeProps<T>) {
       if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
-    return () => wrap.removeEventListener("wheel", onWheel);
+    return () => {
+      wrap.removeEventListener("wheel", onWheel);
+      smooth.stop();
+    };
   }, [emptyState, horizontalOverlay, rowHeight]);
 
   /**
@@ -965,6 +998,7 @@ export function Tree<T>(props: TreeProps<T>) {
 
   // A row cut off by the pane's right edge breaks out past its edge while hovered so its content reads.
   // Hovering its trailing action's place keeps the row in place instead, revealing the action.
+  // Pointer-event updates flush before paint: a deferred popout paints the :hover-revealed action for a frame.
   const popoutFor = (el: HTMLElement, row: Row<T>, e: React.PointerEvent) => {
     if (!props.expandOnHover || !props.horizontalScroll) return;
     const tree = scrollRef.current;
@@ -978,7 +1012,7 @@ export function Tree<T>(props: TreeProps<T>) {
         e.clientY >= action.top &&
         e.clientY <= action.bottom
       ) {
-        setPopout(null);
+        flushSync(() => setPopout(null));
       }
       return;
     }
@@ -996,7 +1030,7 @@ export function Tree<T>(props: TreeProps<T>) {
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
     if (overAction) {
-      if (popout) setPopout(null);
+      if (popout) flushSync(() => setPopout(null));
       return;
     }
     // A row narrower than the pane still spans to the border; only overflowing content counts.
@@ -1005,16 +1039,18 @@ export function Tree<T>(props: TreeProps<T>) {
     const paddingLeft = parseFloat(getComputedStyle(tree).paddingLeft) || 0;
     const left = Math.max(0, rect.left, box.left + paddingLeft);
     const view = el.ownerDocument.defaultView ?? window;
-    setPopout({
-      key: row.key,
-      left,
-      top: rect.top,
-      height: rect.height,
-      maxWidth: Math.max(0, view.innerWidth - left - 8),
-      action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
-    });
+    flushSync(() =>
+      setPopout({
+        key: row.key,
+        left,
+        top: rect.top,
+        height: rect.height,
+        maxWidth: Math.max(0, view.innerWidth - left - 8),
+        action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
+      }),
+    );
   };
-  const clearPopout = (key: string) => setPopout((current) => (current?.key === key ? null : current));
+  const clearPopout = (key: string) => flushSync(() => setPopout((current) => (current?.key === key ? null : current)));
   useEffect(() => {
     if (!popout) return;
     const clear = () => setPopout(null);
@@ -1213,6 +1249,7 @@ export function Tree<T>(props: TreeProps<T>) {
           onContextMenu
             ? (e) => {
                 e.preventDefault();
+                if (activePopout) setPopout(null);
                 const rowEl = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
                 const i = rowEl ? Number(rowEl.dataset.row) : -1;
                 const row = rows[i];
@@ -1296,6 +1333,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 id={`${baseId}-${v.index}`}
                 data-row={v.index}
                 data-tree-key={row.key}
+                ref={popped ? showPoppedRow : undefined}
                 data-tree-popout={popped ? "" : undefined}
                 role="treeitem"
                 aria-label={props.getAriaLabel?.(row.node)}

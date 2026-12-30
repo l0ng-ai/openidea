@@ -8,7 +8,6 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type ReactNode,
 } from "react";
-import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
@@ -17,7 +16,7 @@ import { previewColors } from "@/editor/lineTokens";
 import { executeAction } from "@/platform/actions";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import { EDIT_SCOPES_ACTION, useCustomScopeList } from "@/platform/search";
-import { editorService, toolWindowService, useLocalChanges, useOccurrenceNavigator } from "@/workbench/contributions";
+import { editorService, useLocalChanges, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   EmptyState,
   Icon,
@@ -41,16 +40,7 @@ import {
 } from "@/ui";
 import { previewText } from "./ipc";
 import { PreviewEditor } from "./PreviewEditor";
-import {
-  BUILTIN_TODO_SCOPES,
-  changedPaths,
-  countItems,
-  groupTodos,
-  mergeLive,
-  todoSearchScope,
-  type TodoGroup,
-  type TodoScope,
-} from "./model";
+import { BUILTIN_TODO_SCOPES, countItems, todoSearchScope, type TodoGroup, type TodoScope } from "./model";
 import {
   activePatterns,
   todoFilterKeywords,
@@ -60,205 +50,23 @@ import {
 } from "@/platform/todo";
 import { setTodoFilterSelection, useTodoFilterSelection } from "@/platform/todoFilterSelection";
 import { editTodoFiltersItem, todoFilterChoices } from "@/workbench/todoFilterMenu";
-import {
-  provideTodoReview,
-  type TodoReview,
-  type TodoReviewFile,
-  type TodoReviewSkippedFile,
-} from "@/workbench/todoReview";
+import { type TodoReview, type TodoReviewFile, type TodoReviewSkippedFile } from "@/workbench/todoReview";
 import { scanProject, scanScope, useTodos } from "./store";
 import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./TodoView.module.css";
 import { tx } from "@/platform/i18n";
-
-type ScopeTab = "project" | "file" | "scope" | "changes";
-type ReviewId = `review:${number}`;
-type Tab = ScopeTab | ReviewId;
-
-interface ReviewTab {
-  id: ReviewId;
-  review: TodoReview;
-  collapsed: Set<string>;
-}
-
-function isReviewId(tab: Tab): tab is ReviewId {
-  return tab.startsWith("review:");
-}
-
-const SCOPE_KEY = "openidea.todo.scope.v1";
-
-function loadScope(): TodoScope {
-  try {
-    const v = globalThis.localStorage?.getItem(SCOPE_KEY);
-    if (v && (BUILTIN_TODO_SCOPES.some((s) => s.value === v) || v.startsWith("custom:"))) return v as TodoScope;
-  } catch {
-    /* storage unavailable */
-  }
-  return "projectFiles";
-}
-
-interface ViewState {
-  tab: ScopeTab;
-  activeReview: ReviewId | null;
-  reviewTabs: ReviewTab[];
-  /** Hidden keywords (filter). */
-  hidden: string[];
-  collapsed: Set<string>;
-  /** The Scope Based tab's scope. */
-  scope: TodoScope;
-  /** The Changes tab's change list (null: the active one). */
-  changelist: string | null;
-  setTab(tab: ScopeTab): void;
-  setScope(scope: TodoScope): void;
-  toggleKeyword(k: string): void;
-  showAll(): void;
-}
-
-export const useTodoView = create<ViewState>((set) => ({
-  tab: "project",
-  activeReview: null,
-  reviewTabs: [],
-  hidden: [],
-  collapsed: new Set(),
-  scope: loadScope(),
-  changelist: null,
-  setTab: (tab) => {
-    useTodoLead.setState({ lead: null });
-    set({ tab, activeReview: null });
-  },
-  setScope: (scope) => {
-    set({ scope });
-    try {
-      globalThis.localStorage?.setItem(SCOPE_KEY, scope);
-    } catch {
-      /* storage unavailable */
-    }
-  },
-  toggleKeyword: (k) =>
-    set((s) => ({ hidden: s.hidden.includes(k) ? s.hidden.filter((h) => h !== k) : [...s.hidden, k] })),
-  showAll: () => set({ hidden: [] }),
-}));
-
-let reviewSequence = 0;
-
-/** The current collapsed nodes of review `id`, or of the scope tabs. */
-function currentCollapsed(id: ReviewId | null): Set<string> {
-  const state = useTodoView.getState();
-  return new Set(state.reviewTabs.find((tab) => tab.id === id)?.collapsed ?? state.collapsed);
-}
-
-/** Collapsed file groups of review `id`, or of the scope tabs. */
-function setCollapsed(id: ReviewId | null, collapsed: Set<string>) {
-  useTodoView.setState((state) =>
-    id ? { reviewTabs: state.reviewTabs.map((tab) => (tab.id === id ? { ...tab, collapsed } : tab)) } : { collapsed },
-  );
-}
-
-function closeReview(id: string) {
-  useTodoView.setState((state) => {
-    const at = state.reviewTabs.findIndex((tab) => tab.id === id);
-    if (at === -1) return state;
-    const reviewTabs = state.reviewTabs.filter((tab) => tab.id !== id);
-    if (state.activeReview === id) useTodoLead.setState({ lead: null });
-    return {
-      reviewTabs,
-      activeReview:
-        state.activeReview === id ? (reviewTabs[Math.min(at, reviewTabs.length - 1)]?.id ?? null) : state.activeReview,
-    };
-  });
-}
-
-export function installTodoReviews() {
-  const clear = () => {
-    useTodoLead.setState({ lead: null });
-    useTodoView.setState({ reviewTabs: [], activeReview: null });
-  };
-  const dispose = provideTodoReview((review) => {
-    useTodoView.setState((state) => {
-      const existing = state.reviewTabs.find((tab) => tab.review === review);
-      if (existing) return { activeReview: existing.id };
-      const id: ReviewId = `review:${++reviewSequence}`;
-      return { reviewTabs: [...state.reviewTabs, { id, review, collapsed: new Set() }], activeReview: id };
-    });
-    toolWindowService().show("todo", true);
-  });
-  const unsubscribe = useProject.subscribe((state, before) => {
-    if (state.project !== before.project) clear();
-  });
-  return () => {
-    dispose();
-    unsubscribe();
-    clear();
-  };
-}
-
-// View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// preview on, no autoscroll, files not grouped by directory.
-const OPTIONS_KEY = "openidea.todo.view.v1";
-
-interface TodoViewOptions {
-  preview: boolean;
-  autoscroll: boolean;
-  groupByDirectory: boolean;
-}
-
-function loadOptions(): Partial<TodoViewOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<TodoViewOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useTodoViewOptions = create<TodoViewOptions>(() => ({
-  preview: true,
-  autoscroll: false,
-  groupByDirectory: false,
-  ...loadOptions(),
-}));
-
-useTodoViewOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-/** The TODO tool window's ⋮ menu entries. */
-export function useTodoHeaderMenu(): MenuItem[] {
-  const o = useTodoViewOptions();
-  const review = useTodoView((state) => state.activeReview !== null);
-  const items: MenuItem[] = [
-    { kind: "header", label: "Group By" },
-    {
-      id: "groupByDirectory",
-      label: "Directory",
-      checked: o.groupByDirectory,
-      run: () => useTodoViewOptions.setState({ groupByDirectory: !o.groupByDirectory }),
-    },
-    { kind: "separator" },
-    {
-      id: "preview",
-      label: "Show Preview",
-      checked: o.preview,
-      run: () => useTodoViewOptions.setState({ preview: !o.preview }),
-    },
-  ];
-  if (!review)
-    items.push({
-      id: "autoscroll",
-      label: "Autoscroll to Source",
-      checked: o.autoscroll,
-      run: () => useTodoViewOptions.setState({ autoscroll: !o.autoscroll }),
-    });
-  return items;
-}
-
-type Node =
-  | { kind: "dir"; key: string; label: string; groups: TodoGroup[] }
-  | { kind: "file"; key: string; group: TodoGroup }
-  | { kind: "item"; key: string; item: TodoItem };
+import {
+  type Node,
+  type Tab,
+  useTodoLead,
+  isReviewId,
+  useTodoView,
+  currentCollapsed,
+  setCollapsed,
+  closeReview,
+  useTodoViewOptions,
+} from "./todoViewState";
+import { useTodoGroups } from "./todoGroups";
 
 /** File groups as roots, or under one node per project-relative directory (Group By › Directory). */
 function todoRoots(groups: readonly TodoGroup[], root: string, byDirectory: boolean): Node[] {
@@ -280,9 +88,6 @@ const expandableKeys = (roots: readonly Node[]) =>
   roots.flatMap((n) => (n.kind === "dir" ? [n.key, ...n.groups.map((g) => g.path)] : [n.key]));
 
 const itemCount = (n: number) => (n === 1 ? tx`${n} item` : tx`${n} items`);
-
-/** The selected TODO node, shared with the copy actions' selection fallback. */
-export const useTodoLead = create<{ lead: Node | null }>(() => ({ lead: null }));
 
 /** Copy action rows for a TODO item, bound to the item so resolution is deterministic. */
 function copyTodoActions(item: TodoItem): MenuItem[] {
@@ -316,47 +121,6 @@ function onTodoCopy(e: ReactClipboardEvent<HTMLElement>) {
   if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]")) return;
   e.preventDefault();
   void executeAction("todo.copyText");
-}
-
-function keywordFilter(hidden: readonly string[], all: readonly string[]): Set<string> | null {
-  return hidden.length ? new Set(all.filter((k) => !hidden.includes(k))) : null;
-}
-
-/** Files of the chosen change list (the VCS change lists; empty without VCS). */
-function useChangedPaths(): Set<string> {
-  const lists = useLocalChanges((s) => s.lists);
-  const listId = useTodoView((s) => s.changelist);
-  return useMemo(() => changedPaths(lists, listId), [lists, listId]);
-}
-
-/** Groups for a tab (exported for the badge and tests). */
-export function useTodoGroups(tab: ScopeTab, openPaths?: ReadonlySet<string>): TodoGroup[] {
-  const scanned = useTodos((s) => s.scanned);
-  const scoped = useTodos((s) => s.scoped);
-  const live = useTodos((s) => s.live);
-  const hidden = useTodoView((s) => s.hidden);
-  const settings = useTodoSettings();
-  const selectedFilter = useTodoFilterSelection("view");
-  const current = useEditorRegistry((s) => s.active?.ctx.path ?? null);
-  const changed = useChangedPaths();
-  return useMemo(() => {
-    const keywords =
-      todoFilterKeywords(settings, selectedFilter) ??
-      keywordFilter(
-        hidden,
-        activePatterns(settings).map((p) => p.keyword.trim()),
-      );
-    if (tab === "scope") {
-      // Open Files membership comes from the tabs, even when the last scan found no matches there.
-      if (openPaths) return groupTodos(mergeLive(scoped, live), { keywords, paths: openPaths });
-      // Open editors' unsaved text, for the files the scope scan found.
-      const inScope = new Map([...live].filter(([path]) => scoped.has(path)));
-      return groupTodos(mergeLive(scoped, inScope), { keywords });
-    }
-    const merged = mergeLive(scanned, live);
-    if (tab === "changes") return groupTodos(merged, { keywords, paths: changed });
-    return groupTodos(merged, tab === "file" ? { keywords, path: current } : { keywords });
-  }, [scanned, scoped, live, hidden, settings, selectedFilter, tab, current, changed, openPaths]);
 }
 
 /** The Scope Based tab's scope as the backend scope, with a key that changes when it does. */
@@ -450,11 +214,6 @@ function ScopeBar() {
       />
     </div>
   );
-}
-
-export function useTodoBadge(): number | null {
-  const n = countItems(useTodoGroups("project"));
-  return n || null;
 }
 
 function open(item: TodoItem, focus: boolean) {

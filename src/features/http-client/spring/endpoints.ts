@@ -22,6 +22,7 @@ export interface QueryParam {
 }
 
 export interface Endpoint {
+  framework: "Spring" | "JAX-RS" | "Micronaut";
   className: string;
   methodName: string;
   /** Offset of the method name (gutter line). */
@@ -166,10 +167,7 @@ export class Constants {
       if (v != null) return v;
     }
     const init = this.fields.get(last);
-    if (init && !seen.has(last)) {
-      seen.add(last);
-      return this.value(init, enums, seen);
-    }
+    if (init && !seen.has(last)) return this.value(init, enums, new Set([...seen, last]));
     if (!qualifier && !enums) {
       const v = this.external?.(undefined, last);
       if (v != null) return v;
@@ -245,6 +243,12 @@ export function joinPaths(base: string, path: string): string {
   return joined.length > 1 ? joined.replace(/\/$/, "") : "/";
 }
 
+// Spring 6 matches a trailing slash literally. An empty method mapping keeps the class path.
+function springPath(base: string, path: string): string {
+  const joined = joinPaths(base, path);
+  return joined !== "/" && (path || base).endsWith("/") ? `${joined}/` : joined;
+}
+
 function annotation(p: Param, name: string): Annotation | undefined {
   return p.annotations.find((a) => a.name === name);
 }
@@ -253,10 +257,15 @@ function annotation(p: Param, name: string): Annotation | undefined {
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
-/** `name=value` of a `params`/`headers` condition. Only the first "=" divides it: `Accept=text/plain;charset=UTF-8`. */
-function condition(cond: string): [name: string, value: string | undefined] {
+/** Only `!name` requires absence. Any "!" or "=" after the first "=" belongs to the value. */
+function condition(cond: string): { name?: string; value?: string; absent?: boolean } {
   const at = cond.indexOf("=");
-  return at < 0 ? [cond.trim(), undefined] : [cond.slice(0, at).trim(), cond.slice(at + 1).trim()];
+  if (at < 0) {
+    const name = cond.trim();
+    return name.startsWith("!") ? { name: name.slice(1), absent: true } : { name };
+  }
+  const name = cond.slice(0, at).trim();
+  return name.endsWith("!") ? {} : { name, value: cond.slice(at + 1).trim() };
 }
 
 function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
@@ -271,10 +280,10 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const bases = mappingPaths(classMapping, c);
   const own = mappingPaths(m.ann, c);
   const paths: string[] = [];
-  for (const b of bases.length ? bases : [""]) for (const p of own.length ? own : [""]) paths.push(joinPaths(b, p));
+  for (const b of bases.length ? bases : [""]) for (const p of own.length ? own : [""]) paths.push(springPath(b, p));
 
-  const query: QueryParam[] = [];
-  const headers: { name: string; value: string }[] = [];
+  let query: QueryParam[] = [];
+  let headers: { name: string; value: string }[] = [];
   let bodyType: string | null = null;
   for (const p of method.params) {
     const rp = annotation(p, "RequestParam");
@@ -289,18 +298,26 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   }
   // Spring checks mapping conditions before it binds arguments or applies their defaults.
   for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
-    const [name, value] = condition(cond);
-    if (!name || cond.includes("!")) continue;
+    const { name, value, absent } = condition(cond);
+    if (!name) continue;
+    if (absent) {
+      query = query.filter((q) => q.name !== name);
+      continue;
+    }
     const param = query.find((q) => q.name === name);
     if (!param) query.push({ name, value: value ?? null });
     else if (value !== undefined) param.value = value;
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
-    const [name, value] = condition(cond);
-    if (!name || cond.includes("!")) continue;
+    const { name, value, absent } = condition(cond);
+    if (!name) continue;
     const key = name.toLowerCase();
     // Spring handles media types separately and ignores their name-only conditions.
     if (value === undefined && (key === "accept" || key === "content-type")) continue;
+    if (absent) {
+      headers = headers.filter((h) => h.name.toLowerCase() !== key);
+      continue;
+    }
     const header = headers.find((h) => h.name.toLowerCase() === key);
     if (!header) headers.push({ name, value: value ?? `{{${name}}}` });
     else if (value !== undefined) header.value = value;
@@ -308,6 +325,7 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   const first = (key: string) =>
     c.string(m.ann.args.get(key)) ?? (classMapping && c.string(classMapping.args.get(key))) ?? null;
   return {
+    framework: "Spring",
     className: cls.name,
     methodName: method.name,
     offset: method.nameStart,
@@ -423,7 +441,7 @@ export function controllersOf(
       offset: cls.nameStart,
       range: { from: cls.start, to: cls.end },
       endpoints,
-      paths: mappingPaths(classMapping, constants).map((p) => joinPaths(p, "")),
+      paths: mappingPaths(classMapping, constants).map((p) => springPath(p, "")),
       urls: pathLiterals(classMapping),
     });
   }

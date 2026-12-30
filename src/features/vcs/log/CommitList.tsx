@@ -2,7 +2,6 @@ import type { Commit } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { registerKeyClaim } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { Scrollbar, Spinner, T, hideNativeScrollbar } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { useGitLogChecks } from "@/workbench/contributions";
@@ -37,8 +36,10 @@ import {
   goToRef,
   isMine,
   loadMore,
+  goToLogTop,
   loadNewer,
   selectCommit,
+  speedSearchLog,
   toggleCommitSelection,
   useGitLog,
 } from "../logStore";
@@ -417,30 +418,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
           virtualizer.scrollToIndex(found, { align: "auto" });
         } else if (query.length >= 2) {
           const generation = ++speedGeneration.current;
-          const roots = [...new Set(all.map(commitRepo))];
-          void Promise.all(
-            roots.map(async (repo) => {
-              const [hit] = await call(
-                commands.vcsLog(repo ?? currentRepo(), {
-                  skip: 0,
-                  limit: 1,
-                  summaryOnly: true,
-                  speedSearch: query,
-                  searchFields: [...(opts.showAuthor ? ["author"] : []), ...(opts.showHash ? ["hash"] : [])],
-                  branch: null,
-                  path: null,
-                  author: null,
-                  text: null,
-                }),
-              );
-              return hit ? { ...hit, repo } : null;
-            }),
-          )
-            .then((hits) => {
-              const hit = hits.find(Boolean);
-              if (hit && speedGeneration.current === generation) void goToRef(hit.id, commitRepo(hit));
-            })
-            .catch(() => undefined);
+          const searchFields = [...(opts.showAuthor ? ["author"] : []), ...(opts.showHash ? ["hash"] : [])];
+          void speedSearchLog(query, searchFields, scope ?? undefined, () => speedGeneration.current === generation);
         }
       }
       e.preventDefault();
@@ -457,6 +436,11 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
       e.preventDefault();
       if (e.key === "ArrowLeft") goToChild(lead);
       else void goToParent(lead);
+      return;
+    }
+    if (e.key === "Home" && earlier && !e.shiftKey) {
+      e.preventDefault();
+      void goToLogTop(scope ?? undefined);
       return;
     }
     let next: number;
@@ -613,9 +597,19 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   return (
     <div className={styles.listWrap}>
       {earlier && (
-        <button type="button" disabled={loading} onClick={() => void loadNewer(scope ?? undefined)}>
-          {tx("Load Newer Commits")}
-        </button>
+        <div className={styles.newer}>
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={loading}
+            onClick={() => void loadNewer(scope ?? undefined)}
+          >
+            {tx("Load Newer Commits")}
+          </button>
+          <button type="button" className={styles.linkButton} onClick={() => void goToLogTop(scope ?? undefined)}>
+            {tx("Go to Top")}
+          </button>
+        </div>
       )}
       {speedSearch && (
         <div role="status" className={styles.speedSearch}>

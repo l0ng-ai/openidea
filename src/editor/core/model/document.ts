@@ -41,6 +41,7 @@ import { isCustomFileType, onCustomFileTypesChange } from "@/platform/customFile
 import { inLinkedModule, useProjectRoots } from "@/platform/projectRoots";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { moveResults } from "@/editor/resultPositions";
+import { markedFileChanged, markedFileClosed, markedFileOpened } from "../markedFiles";
 import { DocSync, type Scheduler, frameScheduler } from "../sync/DocSync";
 import type { DocBackend, DocDirtyEvent, LanguageInfo } from "../backend";
 import {
@@ -80,6 +81,7 @@ import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
 import { WorkspaceHistory } from "./workspaceHistory";
+import { saveCleanupTransactionOptions } from "../cm/saveCleanupHistory";
 import { useDocMeta, useOutline, type Banner, type DocMeta } from "./docMeta";
 
 export type { DocMeta } from "./docMeta";
@@ -186,19 +188,6 @@ function stringExceedsByteLimit(text: string, limit: number): boolean {
   return countUtf8BytesUntil(text, 0, limit) < 0;
 }
 
-/** Avoids materializing a large CodeMirror `Text` tree into a JS string. */
-function exceedsByteLimit(doc: Text, limit: number): boolean {
-  if (doc.length > limit) return true;
-  if (doc.length * 3 <= limit) return false;
-  let bytes = 0;
-  const iter = doc.iter();
-  while (!iter.next().done) {
-    bytes = countUtf8BytesUntil(iter.value, bytes, limit);
-    if (bytes < 0) return true;
-  }
-  return false;
-}
-
 /** Ranges touched since the last save (in current-document coordinates). */
 export class ModifiedRanges {
   ranges: Array<[number, number]> = [];
@@ -261,15 +250,42 @@ export function restoresVcsText(tr: Transaction | string): boolean {
 
 /** 0-based start lines of functions / methods in an outline (method separators). */
 export function methodLines(items: readonly OutlineItem[]): number[] {
-  const out: number[] = [];
+  return methodRanges(items)
+    .map((range) => range.start.line)
+    .sort((a, b) => a - b);
+}
+
+function methodRanges(items: readonly OutlineItem[]): OutlineItem["range"][] {
+  const out: OutlineItem["range"][] = [];
   const walk = (list: readonly OutlineItem[]) => {
     for (const it of list) {
-      if (it.kind === "function" || it.kind === "method" || it.kind === "constructor") out.push(it.range.start.line);
+      if (it.kind === "function" || it.kind === "method" || it.kind === "constructor") out.push(it.range);
       walk(it.children);
     }
   };
   walk(items);
-  return out.sort((a, b) => a - b);
+  return out;
+}
+
+/** The folds that hold the body of one of `methods`: the first one in a method that ends where it ends. */
+function methodBodies(
+  state: EditorState,
+  folds: readonly BackendFold[],
+  methods: readonly OutlineItem["range"][],
+): Set<BackendFold> {
+  const out = new Set<BackendFold>();
+  const byEnd = new Map<number, BackendFold[]>();
+  for (const fold of methods.length ? folds : []) {
+    if (fold.kind !== "region" || fold.custom) continue;
+    const same = byEnd.get(fold.endLine);
+    if (same) same.push(fold);
+    else byEnd.set(fold.endLine, [fold]);
+  }
+  for (const { start, end } of methods) {
+    const inside = (byEnd.get(end.line + 1) ?? []).filter((f) => state.doc.lineAt(f.from).number > start.line);
+    if (inside.length) out.add(inside.reduce((a, b) => (b.from < a.from ? b : a)));
+  }
+  return out;
 }
 
 /**
@@ -473,6 +489,8 @@ export class DocModel {
   addPath(path: string) {
     if (this.paths.has(path)) return;
     this.paths.add(path);
+    // These have no text, or not the file's.
+    if (this.meta.banner !== "binary" && this.meta.banner !== "tooLarge") markedFileOpened(path, this.sync.localText);
     useDocMeta.setState({ [path]: this.meta });
     if (path === this.path) return;
     const outline = useOutline.getState()[this.path];
@@ -489,7 +507,7 @@ export class DocModel {
     const prevOverLimit = this.overInsightLimit;
     this.sync.resume(info);
     const limit = this.maxCodeInsightBytes();
-    const rebasedOverLimit = exceedsByteLimit(this.sync.localText, limit);
+    const rebasedOverLimit = this.sync.utf8Bytes > limit;
     if (info.large && !stringExceedsByteLimit(info.text, limit) && this.sync.localText.length === info.text.length) {
       this.overInsightLimit = rebasedOverLimit;
       this.openedLarge = true;
@@ -632,8 +650,11 @@ export class DocModel {
     return this.slots.values().next().value ?? null;
   }
 
-  /** `restored`: the changes put back text from the VCS version ([`restoresVcsText`]). */
-  onLocal(changes: ChangeSet, origin: EditorSlot | DocAttachmentTarget, restored = false) {
+  /**
+   * `restored`: the changes put back text from the VCS version ([`restoresVcsText`]). `ofReload`: they undo or redo a
+   * reload from disk.
+   */
+  onLocal(changes: ChangeSet, origin: EditorSlot | DocAttachmentTarget, restored = false, ofReload = false) {
     // Dirty first: whatever fails below (stale touched-range coordinates, a reused model whose
     // transport disagrees), the edit must still be saveable — a false `dirty` turns save(),
     // Save All, the autosave on close and the close prompt into silent no-ops.
@@ -651,6 +672,7 @@ export class DocModel {
     for (const a of this.attachments)
       if (a !== origin) a.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
     this.moveResults(changes);
+    markedFileChanged(this.paths, changes, this.resultsText, ofReload);
     this.syncSizeLimits(prevOverLimit);
     try {
       if (restored) this.modified.restore(changes);
@@ -664,10 +686,11 @@ export class DocModel {
     this.scheduleRefresh();
   }
 
-  private moveResults(changes: ChangeSet) {
+  private moveResults(changes: ChangeSet, reloaded = false) {
     const before = this.resultsText;
     this.resultsText = this.sync.localText;
-    moveResults(this.paths, before, changes.desc, this.resultsText, { id: this.doc, version: this.sync.changedFrom });
+    const read = { id: this.doc, version: this.sync.changedFrom };
+    moveResults(this.paths, before, changes, this.resultsText, read, reloaded);
   }
 
   private applyRemote(cs: ChangeSet, grouped = false) {
@@ -688,7 +711,8 @@ export class DocModel {
       a.applyExternal(cs, annotations(first));
       first = false;
     }
-    this.moveResults(cs);
+    this.moveResults(cs, true);
+    markedFileChanged(this.paths, cs, this.resultsText, true);
     this.syncSizeLimits(prevOverLimit);
     this.scheduleRefresh();
   }
@@ -814,7 +838,7 @@ export class DocModel {
   applySettings() {
     const editor = this.settings();
     const indent = this.effectiveIndent();
-    this.setMeta({ indent: { tabSize: indent.tabSize, insertSpaces: indent.insertSpaces } });
+    this.setMeta({ indent });
     const effects = [
       compartments.indent.reconfigure(indentExtension(indent, this.formatIndent())),
       compartments.wrap.reconfigure(wrapExtension(editor, this.path, this.softWrapOverride)),
@@ -889,7 +913,7 @@ export class DocModel {
       this.overHeavyLimit = overHeavy;
       this.setHeavy();
     }
-    const overLimit = exceedsByteLimit(doc, this.maxCodeInsightBytes());
+    const overLimit = this.sync.utf8Bytes > this.maxCodeInsightBytes();
     this.overInsightLimit = overLimit;
     if (!this.large && overLimit && (!this.openedOverLimit || !prevOverLimit)) {
       this.setLarge(true);
@@ -983,7 +1007,7 @@ export class DocModel {
       for (const s of this.slots) s.reconfigure([setBackendFolds.of(folds.value)]);
       if (!this.initialFolds && this.slots.size) {
         this.initialFolds = true;
-        this.foldByDefault();
+        this.foldByDefault(outline.status === "fulfilled" ? outline.value : []);
       }
     }
     if (highlights.status === "fulfilled" && highlights.value) {
@@ -1027,11 +1051,12 @@ export class DocModel {
   }
 
   /** Code Folding › "Fold by default". */
-  private foldByDefault() {
+  private foldByDefault(outline: readonly OutlineItem[]) {
     const settings = this.settings();
     const f = prefsOf(settings).folding;
-    if (!f.fileHeader && !f.imports && !f.docComments && !f.goShortBlocks) return;
+    if (!f.fileHeader && !f.imports && !f.docComments && !f.methodBodies && !f.goShortBlocks) return;
     const margin = hardWrapAt(settings, this.info);
+    const methods = f.methodBodies ? methodRanges(outline) : [];
     for (const s of this.slots) {
       const state = s.currentState();
       const folds = state.field(backendFolds, false) ?? [];
@@ -1039,6 +1064,7 @@ export class DocModel {
       const info = this.info;
       const head = state.selection.main.head;
       const firstCode = firstCodeLine(state);
+      const bodies = methodBodies(state, folds, methods);
       const chosen = folds.filter((r) => {
         if (r.kind === "imports") return f.imports;
         if (r.kind === "compact")
@@ -1047,6 +1073,8 @@ export class DocModel {
             !state.selection.ranges.some(({ from, to }) => r.from < to && from < r.to) &&
             compactFoldFits(state, r, margin)
           );
+        // The body the caret was opened in stays unfolded.
+        if (bodies.has(r)) return !state.selection.ranges.some(({ from, to }) => r.from < to && from <= r.to);
         if (r.kind !== "comment") return false;
         // A file header must sit at the top AND start with a comment token.
         // Keeping the position check keeps ordinary doc comments further down
@@ -1115,7 +1143,7 @@ export class DocModel {
           trailingBlankLines: g.removeTrailingBlankLines,
           keepEnd: this.endRestored,
         });
-        if (changes.length) slot.dispatchLocal({ changes, userEvent: "input.save" });
+        if (changes.length) slot.dispatchLocal({ changes, ...saveCleanupTransactionOptions(state) });
       }
       const draft = isUntitledUri(this.path);
       const synced = draft ? await this.sync.flushDraft() : await this.sync.whenIdle();
@@ -1164,6 +1192,8 @@ export class DocModel {
     this.path = info.path;
     this.paths.clear();
     this.paths.add(info.path);
+    for (const path of old) markedFileClosed(path);
+    markedFileOpened(info.path, this.sync.localText);
     this.info = languageInfo(info.language);
     this.editorconfig = info.editorconfig ?? null;
     this.meta = {
@@ -1583,7 +1613,11 @@ export class DocumentManager {
 
   /** Unregisters `paths` of `model`, with their per-path state. */
   private dropPaths(model: DocModel, paths: string[]) {
-    for (const path of paths) if (this.byPath.get(path) === model) this.byPath.delete(path);
+    for (const path of paths) {
+      if (this.byPath.get(path) !== model) continue;
+      this.byPath.delete(path);
+      markedFileClosed(path);
+    }
     const without = <T>(s: Record<string, T>) => {
       const next = { ...s };
       for (const path of paths) delete next[path];

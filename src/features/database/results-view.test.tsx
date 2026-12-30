@@ -907,7 +907,7 @@ describe("counting the rows of a result", () => {
     });
   });
 
-  // Each count query was run on SQL Server (Azure SQL Edge), which gave these errors for the plain wrapper.
+  // SQL Server (Azure SQL Edge) gave these errors for the plain wrapper.
   const orderBy =
     "[1033] The ORDER BY clause is invalid in views, inline functions, derived tables, subqueries, and common table expressions, unless TOP, OFFSET or FOR XML is also specified.";
   it.each([
@@ -926,6 +926,11 @@ describe("counting the rows of a result", () => {
       "SELECT a FROM t ORDER BY a OPTION (MAXDOP 1)",
       "select count(*) from (\nSELECT a FROM t\n) q OPTION (MAXDOP 1)",
       "[156] Incorrect syntax near the keyword 'OPTION'.",
+    ],
+    [
+      "  -- SELECT before the CTE\r\n/* outer /* inner */ comment */\nWITH x AS (SELECT a FROM t)\n-- main query\nSELECT a FROM x -- rows to count\nORDER BY a OPTION (MAXDOP 1) -- hint",
+      "-- SELECT before the CTE\r\n/* outer /* inner */ comment */\nWITH x AS (SELECT a FROM t)\n-- main query\nselect count(*) from (\nSELECT a FROM x -- rows to count\n) q OPTION (MAXDOP 1) -- hint",
+      null,
     ],
     // TOP and OFFSET … FETCH keep the ORDER BY that picks their rows; one in parentheses is a subquery's.
     [
@@ -962,6 +967,84 @@ describe("counting the rows of a result", () => {
       expect(backend.execute.mock.lastCall?.[2]?.[0]?.text).toBe(`select count(*) from (\n${text}\n) q`);
     },
   );
+
+  it.each([
+    ["sqlite", "-- export\r\nSELECT a FROM t -- final comment"],
+    ["mysql", "/* report */\n# export\nSELECT a FROM t -- final comment"],
+    ["postgres", "/* outer /* inner */ comment */\n-- export\nWITH x AS (SELECT a FROM t) SELECT a FROM x"],
+    ["postgres", "/* report */\n-- export\n(SELECT a FROM t)"],
+    ["postgres", "/* report */ VALUES (1), (2)"],
+    ["postgres", "/* report */ TABLE t"],
+  ] as const)("preserves comments when counting %s's %s", async (driver, text) => {
+    backend.driver = driver;
+    const tab = show(text, [{ name: "a" }], [["1"]]);
+    expect(await countResult(tab.id)).toBe(1600);
+    expect(backend.execute.mock.lastCall?.[2]?.[0]?.text).toBe(`select count(*) from (\n${text}\n) q`);
+  });
+
+  it.each([
+    ["sqlite", "INSERT INTO t VALUES (1)"],
+    ["sqlite", "UPDATE t SET a = 1"],
+    ["sqlite", "EXPLAIN SELECT a FROM t"],
+    ["mysql", "SHOW TABLES"],
+    ["sqlite", "PRAGMA table_info(t)"],
+    ["mysql", "--not a MySQL comment\nSELECT a FROM t"],
+    ["mysql", "/*! SELECT a FROM t */ SELECT a FROM t"],
+  ] as const)("does not count %s's %s", async (driver, text) => {
+    backend.driver = driver;
+    const columns = [{ name: "a" }];
+    expect(await countResult(show(text, columns, [["1"]]).id)).toBeNull();
+    expect(await countResult(show(`/* report */\n-- export\n${text}`, columns, [["1"]]).id)).toBeNull();
+    expect(backend.execute).not.toHaveBeenCalled();
+  });
+
+  it("enables Count rows and Last Page for a commented query and fetches the last page", async () => {
+    backend.driver = "sqlite";
+    const columns = [{ name: "n" }];
+    const text = "-- Recent rows for export\nSELECT n FROM audit_numbers ORDER BY n";
+    const tab = show(
+      text,
+      columns,
+      Array.from({ length: 10 }, (_, i) => [String(i + 1)]),
+    );
+    tab.pageSize = 10;
+    tab.outcome.result!.hasMore = true;
+    const countText = `select count(*) from (\n${text}\n) q`;
+    backend.execute
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: [
+          {
+            statement: { from: 0, to: countText.length, text: countText },
+            result: result([{ name: "" }], [["25"]]),
+            error: null,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: [
+          {
+            statement: tab.outcome.statement,
+            result: result(columns, [["21"], ["22"], ["23"], ["24"], ["25"]]),
+            error: null,
+          },
+        ],
+      });
+
+    await act(async () => render(<ResultsView />));
+    expect(screen.getByTitle("Count rows")).toBeEnabled();
+    const lastPage = screen.getByRole("button", { name: "Last Page" });
+    expect(lastPage).toBeEnabled();
+    await act(async () => fireEvent.click(lastPage));
+
+    expect(backend.execute.mock.calls.map((call) => call.slice(2, 5))).toEqual([
+      [[{ from: 0, to: countText.length, text: countText }], 0, 1],
+      [[tab.outcome.statement], 20, 10],
+    ]);
+    expect(useDatabase.getState().results[0]).toMatchObject({ page: 2, total: 25 });
+    expect(screen.getByRole("gridcell", { name: "25" })).toBeVisible();
+  });
 });
 
 describe("read-only results with a reason", () => {
@@ -1678,6 +1761,44 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     },
   );
 
+  it.each([
+    ["postgres", "manual", '[42P01] relation "t" does not exist', true],
+    ["postgres", "manual", "All manual transaction slots are in use", false],
+    ["postgres", "auto", '[42P01] relation "t" does not exist', false],
+    ["mysql", "manual", "[42S02] Table 't' doesn't exist", false],
+  ] as const)(
+    "a failed first statement on %s in Tx: %s (%s) enables Roll Back: %s",
+    async (driver, mode, error, open) => {
+      backend.driver = driver;
+      useDatabase.setState({
+        sources: [{ id: "pg", name: "Local", driver, options: { transaction: mode } }],
+        manualCommit: new Set(driver === "mysql" ? ["pg"] : []),
+      });
+      backend.execute.mockImplementationOnce((_r: unknown, _id: unknown, [statement]: SqlStatement[]) =>
+        Promise.resolve({ status: "ok", data: [{ statement, result: null, error }] }),
+      );
+      await runIn("a.sql", "SELECT * FROM t");
+      expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(open);
+      expect(consoleHasPending(useDatabase.getState(), "pg", "b.sql")).toBe(false);
+      if (!open) return;
+      await finishTransaction("pg", false, "a.sql");
+      expect(backend.finishConsoleTransaction).toHaveBeenLastCalledWith("pg", "a.sql", false);
+      expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(false);
+    },
+  );
+
+  it("enables Roll Back after an Explain Plan that failed in a manual PostgreSQL console", async () => {
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
+    });
+    backend.explain.mockResolvedValue({
+      status: "error",
+      error: { kind: "invalidInput", message: '[42P01] relation "t" does not exist', data: null },
+    });
+    await explainConsole("a.sql", "SELECT * FROM t", 0, 0);
+    expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(true);
+  });
+
   it("keeps PostgreSQL transaction modes and pending writes separate across consoles", async () => {
     useDatabase.setState({
       sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
@@ -1946,6 +2067,34 @@ describe("a console request in flight", () => {
     });
     expect(screen.queryByText(/Executing in/)).toBeNull();
     expect(useDatabase.getState().executions).toEqual({});
+  });
+
+  it("does not put the ticking elapsed time in the executing status live region", async () => {
+    show("SELECT 1", [{ name: "id" }], [["1"]]);
+    useDatabase.setState({ results: [], activeResult: null, consoles: { "console.sql": "pg" } });
+    const finish = hold();
+    await act(async () => render(<ResultsView />));
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = executeConsole("console.sql", "SELECT pg_sleep(5)", 0, 0);
+      await vi.waitFor(() => expect(backend.execute).toHaveBeenCalled());
+    });
+    const statuses = screen.getAllByRole("status");
+    const announced = statuses.map((el) => el.textContent);
+    expect(announced.some((text) => text?.includes("Executing in console.sql…"))).toBe(true);
+    for (const status of statuses) {
+      expect(status.textContent).not.toMatch(/\d+ ms|\d+\.\d+ s/);
+      expect(status.querySelector('[role="status"]')).toBeNull();
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual(announced);
+    expect(screen.getByText("Executing in console.sql…").parentElement).toHaveTextContent(/\d+ ms$/);
+    await act(async () => {
+      finish();
+      await pending;
+    });
   });
 
   it("keeps the previous result visible while the next run executes", async () => {

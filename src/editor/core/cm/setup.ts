@@ -19,7 +19,6 @@ import {
   bracketMatching,
   indentOnInput,
   indentUnit,
-  syntaxHighlighting,
   type LanguageSupport,
   type MatchResult,
 } from "@codemirror/language";
@@ -29,10 +28,10 @@ import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
 import { usePlatform } from "@/platform/platformInfo";
-import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
+import { editorContributions, HEAVY_LIMIT, type EditorContribution, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
-import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme, textCursorFor } from "./theme";
+import { boundedSyntaxHighlighting } from "./boundedHighlighting";
+import { bottomSpace, openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
 import { changeLane, overviewLane } from "./lanes";
@@ -67,6 +66,7 @@ import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
 import { joinBraceReformat } from "./reformatOnBrace";
+import { saveCleanupHistory } from "./saveCleanupHistory";
 import { editorBaseKeymap } from "./baseKeymap";
 import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
@@ -80,7 +80,6 @@ import { lineNumberMarkersOnly, relativeLineNumbers } from "./relativeLineNumber
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
 import { zeroWidthJoiners } from "./joiners";
-import { longLineGuard } from "./longLineGuard";
 import type { LanguageInfo } from "../backend";
 import { tx } from "@/platform/i18n";
 
@@ -115,9 +114,6 @@ export interface EffectiveIndent {
   indentSize?: number;
 }
 
-/** Max characters inspected per line during indent detection (avoids copying multi-MB lines). */
-const DETECT_INDENT_LINE_PREFIX = 256;
-
 /** Indentation found in a file's text (Detect and use existing file indents for editing). */
 export function detectIndent(text: string): { insertSpaces: boolean; size?: number } | null {
   let tabs = 0;
@@ -125,29 +121,16 @@ export function detectIndent(text: string): { insertSpaces: boolean; size?: numb
   const deltas = new Map<number, number>();
   let prev = 0;
   let n = 0;
-  let start = 0;
-  for (let scanned = 0; scanned < 4000 && start <= text.length; scanned++) {
-    const nl = text.indexOf("\n", start);
-    const end = nl === -1 ? text.length : nl;
-    const lineLen = end - start;
-    const sample = text.slice(start, start + Math.min(lineLen, DETECT_INDENT_LINE_PREFIX));
-    start = nl === -1 ? text.length + 1 : nl + 1;
-    if (lineLen <= DETECT_INDENT_LINE_PREFIX && !sample.trim()) continue;
-    let i = 0;
-    let hasTab = false;
-    while (i < sample.length) {
-      const ch = sample.charCodeAt(i);
-      if (ch === 9) hasTab = true;
-      else if (ch !== 32) break;
-      i++;
-    }
+  for (const line of text.split("\n", 4000)) {
+    if (!line.trim()) continue;
     n++;
-    if (i > 0 && sample.charCodeAt(0) === 9) tabs++;
-    else if (i >= 2) spaces++;
-    if (!hasTab) {
-      const d = i - prev;
+    const m = /^[ \t]*/.exec(line)![0];
+    if (m.startsWith("\t")) tabs++;
+    else if (m.length >= 2) spaces++;
+    if (!m.includes("\t")) {
+      const d = m.length - prev;
       if (d >= 2 && d <= 8) deltas.set(d, (deltas.get(d) ?? 0) + 1);
-      prev = i;
+      prev = m.length;
     }
   }
   if (n < 2 || (tabs === 0 && spaces === 0)) return null;
@@ -377,16 +360,27 @@ export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] 
   ];
 }
 
-export function contributionExtensions(ctx: EditorDocContext): Extension {
-  const out: Extension[] = [];
+/** What each contribution built for one editor. */
+export type BuiltContributions = Map<EditorContribution, Extension>;
+
+/**
+ * The extensions of every contribution for `ctx`. Those `built` has already are taken from it, so
+ * an editor keeps their state (an open popup, a hover being answered) when another one registers.
+ */
+export function contributionExtensions(ctx: EditorDocContext, built?: BuiltContributions): Extension {
+  const out: BuiltContributions = new Map();
   for (const c of editorContributions()) {
     try {
-      out.push(c.extensions(ctx));
+      out.set(c, built?.get(c) ?? c.extensions(ctx));
     } catch (e) {
       console.error(`editor contribution ${c.id} failed`, e);
     }
   }
-  return out;
+  if (built) {
+    built.clear();
+    for (const [c, extension] of out) built.set(c, extension);
+  }
+  return [...out.values()];
 }
 
 export interface SetupOptions {
@@ -444,18 +438,20 @@ export function baseExtensions(o: SetupOptions): Extension {
     tooltipSpace,
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
-    openideaTheme,
+    bottomSpace,
     // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
+    // Before the theme, whose `cursor` it replaces: of two themes the earlier extension wins.
     textCursorFor(usePlatform.getState().os),
+    openideaTheme,
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
     // New UI order: numbers | contributed icon gutters | VCS bar | fold chevrons.
     Prec.lowest(changeLane),
     compartments.folding.of(foldingFor(o.settings)),
     highlightActiveLineGutter(),
-    longLineGuard,
     highlightSpecialChars(),
     zeroWidthJoiners,
     history({ joinToEvent: joinBraceReformat }),
+    saveCleanupHistory,
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -476,7 +472,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     indentOnInput(),
     syntaxHighlightField,
     highlightingLevelField,
-    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
+    compartments.highlighting.of(boundedSyntaxHighlighting()),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

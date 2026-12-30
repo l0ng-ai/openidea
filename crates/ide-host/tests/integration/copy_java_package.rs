@@ -67,6 +67,7 @@ fn move_edit(root: &Path) -> Value {
 }
 
 /// The first line of each file gets `package` between two columns.
+#[cfg(unix)]
 fn packages(root: &Path, files: &[(&str, u32, u32)], package: &str) -> Value {
     let edit = |&(file, from, to): &(&str, u32, u32)| {
         let uri = url::Url::from_file_path(root.join(file)).unwrap().to_string();

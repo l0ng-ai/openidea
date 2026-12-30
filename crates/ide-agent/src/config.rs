@@ -12,6 +12,20 @@ pub(crate) const CLIENT_APPROVAL: &str = "openidea.approval";
 /// Cursor keeps the original setting id and global defaults for saved tasks.
 pub(crate) const CURSOR_APPROVAL: &str = "openidea.cursor.approval";
 
+/// Whether the agent's edits are reviewed with these settings: they approve everything, or the
+/// agent writes files without asking but asks before commands. Of the latter only those listed.
+pub(crate) fn reviewable(agent: &str, config: &[AgentConfigOption]) -> bool {
+    !config.iter().any(|o| o.id == "collaboration_mode" && o.current.as_deref() == Some("plan"))
+        && (bypass_approvals(config)
+            || config.iter().any(|o| {
+                o.category.as_deref() == Some("mode")
+                    && matches!(
+                        (agent, o.current.as_deref()),
+                        ("claude" | "claude-acp", Some("acceptEdits")) | ("gemini", Some("auto_edit" | "autoEdit"))
+                    )
+            }))
+}
+
 pub(crate) fn is_client_approval(id: &str) -> bool {
     matches!(id, CLIENT_APPROVAL | CURSOR_APPROVAL)
 }
@@ -518,6 +532,14 @@ pub(crate) fn options_of(result: &Value) -> Vec<AgentConfigOption> {
     out
 }
 
+/// Claude Code has no mode called read-only: `plan`, offered next to `acceptEdits`, is the one that
+/// edits nothing. Other agents' plan modes make no such promise.
+fn is_read_only_mode(option: &AgentConfigOption, value: &str) -> bool {
+    value.eq_ignore_ascii_case("read-only")
+        || value.eq_ignore_ascii_case("readonly")
+        || (value == "plan" && option.values.iter().any(|v| v.value == "acceptEdits"))
+}
+
 /// Only a live session's exact model and explicit read-only mode can receive a draft.
 /// In particular, "ask" may allow workspace writes without a permission request.
 pub(crate) fn verify_optimization(
@@ -532,9 +554,7 @@ pub(crate) fn verify_optimization(
             && !value.trim().is_empty()
             && option.values.iter().any(|v| v.value == value)
             && selection.iter().any(|c| c.id == option.id && c.value == value)
-            && (category == "model"
-                || value.eq_ignore_ascii_case("read-only")
-                || value.eq_ignore_ascii_case("readonly"))
+            && (category == "model" || is_read_only_mode(option, value))
         {
             continue;
         }

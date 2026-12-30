@@ -3,7 +3,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
 import { firstTypeSegment } from "@/editor/lsp/javaPackageNavigation";
-import { JAVA_NAME } from "@/editor/refactor/signature";
+import { JAVA_NAME } from "@/editor/refactor/identifiers";
 
 /** What a value names: a class, a package, or (a logger's name) either, told apart by a capitalised segment. */
 type Kind = "class" | "package" | "either";

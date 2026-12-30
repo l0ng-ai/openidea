@@ -84,6 +84,7 @@ export const intellijMacos: Record<string, string[]> = {
   "find.usagesInFile": ["Meta+F7"],
   "find.showUsages": ["Meta+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Meta+Alt+Shift+F7"],
   "find.highlightUsages": ["Meta+Shift+F7"],
 
   // Code
@@ -436,6 +437,12 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Meta+Alt+L"],
   "vcs.update": ["Meta+T"],
   "vcs.rollback": ["Meta+Alt+Z"],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": [],
+  "agents.review.keepFile": [],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Meta+Alt+A"],
   "vcs.showDiff": ["Meta+D"],
   "vcs.log.changes.showDiff": ["Meta+D"],
@@ -480,6 +487,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 / ⌘↓ there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Meta+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,
@@ -549,6 +557,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.revertChanges": ["Meta+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Meta+R"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Meta+Alt+Up"],
   "db.nextPage": ["Meta+Alt+Down"],
@@ -563,6 +572,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Meta+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Meta+Shift+I"],
   // Git Log / File History, outside popups.
@@ -636,6 +647,8 @@ export const intellijMacos: Record<string, string[]> = {
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Meta+Shift+Enter"],
   "find.field.recentSearches": ["Alt+Down"],
+  // Keep the tools' existing paste / raw paste shortcuts.
+  "tool.pasteFromHistory": ["Meta+Alt+Shift+V"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
 };

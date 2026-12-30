@@ -166,12 +166,12 @@ impl Timeline {
                         i
                     }
                 };
-                self.merge_tool(index, update);
+                Self::merge_tool(&mut self.entries[index], update);
                 out.changed.push(index);
             }
             "tool_call_update" => {
                 let Some(&index) = self.tools.get(&str_field(update, "toolCallId")) else { return out };
-                self.merge_tool(index, update);
+                Self::merge_tool(&mut self.entries[index], update);
                 out.changed.push(index);
             }
             "plan" => {
@@ -241,7 +241,7 @@ impl Timeline {
         self.entries.len() - 1
     }
 
-    fn merge_tool(&mut self, index: usize, update: &Value) {
+    pub(crate) fn merge_tool(entry: &mut AgentEntry, update: &Value) {
         let AgentEntry::Tool {
             title,
             kind,
@@ -258,7 +258,7 @@ impl Timeline {
             attribution,
             compaction,
             ..
-        } = &mut self.entries[index]
+        } = entry
         else {
             return;
         };
@@ -403,6 +403,8 @@ impl Timeline {
                     reply: None,
                     tools: 0,
                     activity: None,
+                    model: None,
+                    context: None,
                     started_ms: now,
                     ended_ms: None,
                     cancellable: false,
@@ -425,7 +427,7 @@ impl Timeline {
                 i
             }
         };
-        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, .. } =
+        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, model, context, .. } =
             &mut self.entries[index]
         else {
             return (index, false, false);
@@ -450,6 +452,23 @@ impl Timeline {
         }
         if let Some(v) = update.get("capabilities") {
             *cancellable = v.get("cancel").is_some_and(Value::is_object);
+        }
+        if let Some(v) = update.get("model") {
+            *model = v.as_str().map(str::to_owned);
+        }
+        if let Some(v) = update.get("context") {
+            *context = if v.is_null() {
+                None
+            } else {
+                match serde_json::from_value(v.clone()) {
+                    Ok(parsed) => Some(parsed),
+                    // 1.1 Keep the last known context when the agent sends a malformed one.
+                    Err(error) => {
+                        tracing::warn!("subagent {id}: ignoring malformed context {v}: {error}");
+                        *context
+                    }
+                }
+            };
         }
         let mut stopped = false;
         let mut resumed = false;
@@ -498,18 +517,23 @@ impl Timeline {
     pub fn card_activity(&mut self, id: &str, of: &Timeline) -> Option<usize> {
         let &index = self.cards.get(id)?;
         let AgentEntry::Subagent { tools, activity, .. } = &mut self.entries[index] else { return None };
-        let calls = of.entries.iter().filter_map(|e| match e {
-            AgentEntry::Tool { title, kind, .. } => Some(if title.is_empty() { kind } else { title }),
-            _ => None,
-        });
-        let count = calls.clone().count() as u32;
-        let latest = calls.clone().next_back().cloned();
+        let (count, latest) = of.tool_activity();
         if *tools == count && *activity == latest {
             return None;
         }
         *tools = count;
         *activity = latest;
         Some(index)
+    }
+
+    pub fn tool_activity(&self) -> (u32, Option<String>) {
+        let calls = self.entries.iter().filter_map(|e| match e {
+            AgentEntry::Tool { title, kind, .. } => Some(if title.is_empty() { kind } else { title }),
+            _ => None,
+        });
+        let count = calls.clone().count() as u32;
+        let latest = calls.clone().next_back().cloned();
+        (count, latest)
     }
 
     /// Marks the subagents still working as stopped (their agent is gone).
@@ -806,8 +830,41 @@ fn tail(mut text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AgentImage;
+    use crate::model::{AgentImage, AgentSubagentContext};
     use serde_json::json;
+
+    #[test]
+    fn subagent_updates_patch_model_and_context_and_keep_the_last_on_malformed_input() {
+        let mut t = Timeline::default();
+        let card = |t: &Timeline| match &t.entries[0] {
+            AgentEntry::Subagent { model, context, .. } => (model.clone(), *context),
+            _ => panic!(),
+        };
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+                "model": "claude-sonnet-5-5", "context": {"used": 100, "size": 200_000}}),
+            1.0,
+        );
+        assert_eq!(
+            card(&t),
+            (Some("claude-sonnet-5-5".into()), Some(AgentSubagentContext { used: 100, size: Some(200_000) }))
+        );
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": {"used": 150}}),
+            1.0,
+        );
+        assert_eq!(card(&t).1, Some(AgentSubagentContext { used: 150, size: None }));
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": {"used": "broken"}}),
+            1.0,
+        );
+        assert_eq!(card(&t).1, Some(AgentSubagentContext { used: 150, size: None }));
+        t.subagent("child", &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": null}), 1.0);
+        assert_eq!(card(&t).1, None);
+    }
 
     #[test]
     fn asynchronous_questions_survive_turn_end_restart_and_duplicate_notifications() {

@@ -303,7 +303,7 @@ const AUTO_IMPORT = editorPage({
   id: "editor.general.autoImport",
   title: "Auto Import",
   order: 0,
-  keywords: ["import", "organize imports", "unambiguous", "paste"],
+  keywords: ["import", "organize imports", "unambiguous", "paste", "python", "popup"],
   sections: [
     {
       items: [
@@ -328,6 +328,28 @@ const AUTO_IMPORT = editorPage({
           key: `${P}.autoImport.optimizeOnTheFly`,
           label: "Optimize imports on the fly",
           hint: "Runs Optimize Imports when the file has no errors, unless it would change the caret line.",
+        },
+      ],
+    },
+    {
+      title: "Python",
+      items: [
+        {
+          t: "check",
+          key: `${P}.autoImport.showImportPopup`,
+          label: "Show import popup",
+          hint: "Automatically display an import popup dialog when typing the name of a class that lacks an import statement",
+        },
+        {
+          t: "radio",
+          key: `${P}.autoImport.preferredImportStyle`,
+          label: "Preferred import style",
+          layout: "stacked",
+          options: [
+            { value: "from", label: "from <module> import <name>" },
+            { value: "import", label: "import <module>.<name>" },
+          ],
+          hint: "Applies when the language server offers both styles. basedpyright and pyright currently offer from <module> import <name> only.",
         },
       ],
     },
@@ -619,6 +641,7 @@ const FOLDING = editorPage({
         { t: "check", key: `${P}.folding.fileHeader`, label: "File header" },
         { t: "check", key: `${P}.folding.imports`, label: "Imports" },
         { t: "check", key: `${P}.folding.docComments`, label: "Documentation comments" },
+        { t: "check", key: `${P}.folding.methodBodies`, label: "Method bodies" },
         { t: "check", key: `${P}.folding.goShortBlocks`, label: "Short Go error guards and case clauses" },
       ],
     },
@@ -1274,6 +1297,14 @@ const INLAY_HINTS = editorPage({
               t: "check",
               key: `${P}.inlay.codeVisionInheritors`,
               label: "Inheritors",
+              children: [
+                {
+                  t: "select",
+                  key: `${P}.inlay.codeVisionInheritorsPosition`,
+                  label: "Position",
+                  options: CODE_VISION_POSITIONS,
+                },
+              ],
             },
             {
               t: "check",

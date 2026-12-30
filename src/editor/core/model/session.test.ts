@@ -10,11 +10,7 @@ import {
   type TabsState,
 } from "./tabs";
 import {
-  activeSessionFilePath,
-  beginSessionRestoreGuard,
-  clearSessionRestoreGuard,
   loadSession,
-  omitSessionPath,
   parseSession,
   restoreTabsState,
   serializeSession,
@@ -303,82 +299,5 @@ describe("splitAtEdge", () => {
     expect(r.state.panes[r.paneId]!.tabs).toEqual([]);
     expect(r.state.activePane).toBe(r.paneId);
     expect(paths(r.state, pane)).toEqual(["/a"]);
-  });
-});
-
-describe("session restore crash guard", () => {
-  const root = "/proj/crash-guard-test";
-  const makeSession = (): EditorSession => ({
-    version: 1,
-    layout: {
-      kind: "pane",
-      tabs: [{ path: "/proj/a.ts" }, { path: "/proj/huge.html" }, { path: "/proj/b.ts" }],
-      active: 1,
-    },
-    activePane: 0,
-    files: {
-      "/proj/a.ts": { anchor: 0, head: 0 },
-      "/proj/huge.html": { anchor: 10, head: 10 },
-    },
-  });
-
-  afterEach(() => {
-    clearSessionRestoreGuard(root);
-  });
-
-  it("extracts active file path and omits a problematic path without dropping other tabs", () => {
-    const session = makeSession();
-    expect(activeSessionFilePath(session)).toBe("/proj/huge.html");
-    const pruned = omitSessionPath(session, "/proj/huge.html")!;
-    expect(pruned.layout).toEqual({
-      kind: "pane",
-      tabs: [{ path: "/proj/a.ts" }, { path: "/proj/b.ts" }],
-      active: 1,
-    });
-    expect(Object.keys(pruned.files)).toEqual(["/proj/a.ts"]);
-
-    const single: EditorSession = {
-      version: 1,
-      layout: { kind: "pane", tabs: [{ path: "/proj/only.html" }], active: 0 },
-      activePane: 0,
-      files: {},
-    };
-    expect(omitSessionPath(single, "/proj/only.html")).toBeNull();
-  });
-
-  it("skips the active tab after repeated unsettled restore attempts within the window", () => {
-    const session = makeSession();
-    const t0 = 1_000_000;
-
-    // Attempt 1 & 2: allow restore, increment guard counter.
-    const r1 = beginSessionRestoreGuard(root, session, t0);
-    expect(r1.skippedPath).toBeNull();
-    expect(r1.guardedPath).toBe("/proj/huge.html");
-
-    const r2 = beginSessionRestoreGuard(root, session, t0 + 5_000);
-    expect(r2.skippedPath).toBeNull();
-    expect(r2.guardedPath).toBe("/proj/huge.html");
-
-    // Attempt 3 within 30s without settling: circuit breaker skips the crashing tab.
-    const r3 = beginSessionRestoreGuard(root, session, t0 + 10_000);
-    expect(r3.skippedPath).toBe("/proj/huge.html");
-    expect(r3.guardedPath).toBeNull();
-    expect(activeSessionFilePath(r3.session!)).toBe("/proj/b.ts");
-  });
-
-  it("resets the guard when cleared cleanly or when the crash window expires", () => {
-    const session = makeSession();
-    const t0 = 2_000_000;
-    beginSessionRestoreGuard(root, session, t0);
-    beginSessionRestoreGuard(root, session, t0 + 2_000);
-    clearSessionRestoreGuard(root);
-
-    const afterClear = beginSessionRestoreGuard(root, session, t0 + 4_000);
-    expect(afterClear.skippedPath).toBeNull();
-
-    // After > 30s, count resets instead of tripping.
-    beginSessionRestoreGuard(root, session, t0 + 6_000);
-    const afterExpiry = beginSessionRestoreGuard(root, session, t0 + 60_000);
-    expect(afterExpiry.skippedPath).toBeNull();
   });
 });

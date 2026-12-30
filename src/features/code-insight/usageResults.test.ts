@@ -99,7 +99,7 @@ describe("findUsages", () => {
         const done = findUsages();
         await vi.waitFor(() => expect(referenceResponse).toHaveBeenCalled());
         expect(lspReferences.mock.lastCall![5]).toBe(true);
-        channels[0]!.onmessage({ locations: [at], incomplete: null, librariesSearched: true });
+        channels.at(-1)!.onmessage({ locations: [at], incomplete: null, librariesSearched: true });
         await vi.waitFor(() =>
           expect(activeUsageSearch(useUsages.getState())).toMatchObject({
             loading: true,

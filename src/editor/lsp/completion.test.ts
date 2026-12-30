@@ -235,6 +235,15 @@ describe("completion label presentation", () => {
     ["println!", "function", "(…)", null, "std", "(…)", "std"],
     ["size", "property", "number", "(property) size: number", "number", null, "number"],
     ["value", "variable", "  ", "Order", " ", null, "Order"],
+    // rust-analyzer 1.98 names the import of an item that isn't in scope yet.
+    ["Block", "struct", "(use crate::a::Block)", null, "Block", null, "crate::a"],
+    ["HashMap<…>", "struct", "(use std::collections::HashMap)", null, "HashMap<K, V, S, A>", null, "std::collections"],
+    ["Blocky", "interface", "(use crate::b::Blocky)", null, null, null, "crate::b"],
+    ["Named", "struct", "(alias zork) (use crate::a::Named)", null, "Named", null, "crate::a"],
+    ["MAX", "constant", "(use crate::b::MAX)", null, "u8", null, "u8 (crate::b)"],
+    ["make(…)", "function", "(use crate::a::make)", null, "fn(u8) -> Block", null, "fn(u8) -> Block (crate::a)"],
+    ["shout()", "method", "(use crate::a::Shout)", null, "fn(&self)", null, "fn(&self) (crate::a::Shout)"],
+    ["count()", "method", "(as Iterator)", null, "fn(self) -> usize", "(as Iterator)", "fn(self) -> usize"],
   ] as const)(
     "renders %s (%s) as name, signature suffix and type",
     (label, kind, labelDetail, detail, labelDescription, suffix, type) => {
@@ -992,6 +1001,28 @@ describe("applying completions", () => {
       expect(view.state.doc.toString()).toBe(`import X;\n/* 😀 */ root.val${mode === "insert" ? "Suffix" : ""}`);
       expect(view.state.selection.main.head).toBe(pos + "import X;val".length);
     });
+
+    for (const typed of ["", "iter"]) {
+      it(`${mode} removes the expression a postfix item expands when "${typed}" was typed after the request`, () => {
+        const { view, req, pos } = setup("  list.|", typed);
+        const at = (from: number, to: number) => ({ start: { line: 0, col: from }, end: { line: 0, col: to } });
+        const c = makeCompletion(
+          item({
+            label: "iter",
+            kind: "snippet",
+            insertText: "for (String ${1:item} : list) {}",
+            isSnippet: true,
+            replaceRange: at(pos, pos),
+            additionalEdits: [{ range: at(2, pos), new_text: "" }],
+          }),
+          req,
+        );
+        applyLspCompletion(view, c, pos, pos + typed.length, mode);
+        expect(view.state.doc.toString()).toBe("  for (String item : list) {}");
+        const { from, to } = view.state.selection.main;
+        expect(view.state.sliceDoc(from, to)).toBe("item");
+      });
+    }
 
     for (const shape of ["textEdit", "insertReplace", "noEdit"] as const) {
       for (const isSnippet of [false, true]) {
@@ -2188,7 +2219,13 @@ describe("hyphenated completion tokens", () => {
         doc,
         selection: { anchor: caret },
         extensions: [
-          lspDoc.of({ doc: id, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
+          lspDoc.of({
+            doc: id,
+            path: language === "java" ? "/p/A.java" : "/p/a.tsx",
+            language,
+            uiMode: language === "java" ? "Java" : "TypeScript React",
+            readOnly: false,
+          }),
           completionExtension(),
         ],
       }),
@@ -2198,6 +2235,23 @@ describe("hyphenated completion tokens", () => {
   }
 
   const labels = () => currentCompletions(view!.state).map((c) => c.label);
+
+  it("offers Java method completions when Inheritors and both gutter groups are off", async () => {
+    const previous = useProject.getState().settings;
+    const editor = {
+      gutterIconsDisabled: ["inheritors", "supers"],
+      inlay: { codeVision: true, codeVisionInheritors: false },
+    };
+    try {
+      useProject.setState({ settings: { editor } as never });
+      const text = "result.setS";
+      mount(text, text.length, [ranged("setSuccess", text.length, 7)], "java");
+      startCompletion(view!);
+      await vi.waitFor(() => expect(labels()).toContain("setSuccess"));
+    } finally {
+      useProject.setState({ settings: previous });
+    }
+  });
 
   it("offers items-center when the caret sits after items-c", async () => {
     mount("items-c", 7, [ranged("items-baseline", 7), ranged("items-center", 7)]);

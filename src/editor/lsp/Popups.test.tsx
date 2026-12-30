@@ -32,7 +32,7 @@ const { useDocWindow, useDocWindowOptions, hoverDoc, pushHistory, stepHistory, h
   await import("./docs");
 const { mountHoverDoc } = await import("./DocView");
 const { hoverSource } = await import("./hover");
-import type { ListPopupItem, ListPreview, LspPopup } from "./popupStore";
+import type { DocEntry, ListPopupItem, ListPreview, LspPopup } from "./popupStore";
 import popupStyles from "@/ui/Popup.module.css";
 import { registerImportsOnPasteActions } from "./importsOnPaste";
 import { EditorState } from "@codemirror/state";
@@ -79,6 +79,23 @@ describe("imports on paste dialog", () => {
     fireEvent.click(boxes[0]!);
     expect(screen.getByRole("button", { name: "Add Imports" })).toBeDisabled();
     dispose();
+  });
+
+  it("shows names as written when the catalog has a translation for one", () => {
+    const { texts } = useI18n.getState();
+    useI18n.setState({ texts: { ...texts, Path: "路徑" } });
+    try {
+      openPopup({
+        kind: "importsOnPaste",
+        imports: [{ title: "Path", choice: null }],
+        onApply: vi.fn(),
+        onClose: vi.fn(),
+      });
+      render(<LspPopups />);
+      expect(screen.getByRole("checkbox", { name: "Path" })).toBeChecked();
+    } finally {
+      useI18n.setState({ texts });
+    }
   });
 
   it("leaves the candidates of an ambiguous name to the user, one at a time", () => {
@@ -788,6 +805,24 @@ describe("documentation", () => {
     expect(external()).not.toBeInTheDocument();
   });
 
+  it("reads a popup entry's external documentation URL only when More Actions opens", () => {
+    let reads = 0;
+    const entry: DocEntry = {
+      markup: { kind: "plaintext", value: "docs" },
+      language: null,
+      get externalUrl() {
+        reads++;
+        return "https://example.com/manual";
+      },
+    };
+    openPopup({ kind: "doc", anchor: { x: 0, y: 0 }, entries: [entry], index: 0, themeClasses: "" });
+    render(<LspPopups />);
+    expect(reads).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+    expect(screen.getByRole("menuitem", { name: "External Documentation" })).toBeInTheDocument();
+    expect(reads).toBeGreaterThan(0);
+  });
+
   it("replaces the displayed document when a second popup moves to the same history slot", () => {
     const text = (value: string) => ({ markup: { kind: "plaintext" as const, value }, language: null });
     useDocWindow.setState({ entries: [text("First document")], index: 0, themeClasses: "" });
@@ -1302,5 +1337,58 @@ describe("reformat dialog", () => {
       optimizeImports: false,
       rearrange: true,
     });
+  });
+});
+
+describe("plugin rename policy dialog", () => {
+  it("blocks invalid or unvalidated names and ignores an older answer", async () => {
+    vi.useFakeTimers();
+    const waiters = new Map<string, (reason: string | null) => void>();
+    const validate = vi.fn((name: string) => new Promise<string | null>((resolve) => waiters.set(name, resolve)));
+    const onSubmit = vi.fn();
+    try {
+      openPopup({ kind: "symbolRename", title: "Rename 'old'", initial: "old", themeClasses: "", validate, onSubmit });
+      render(<LspPopups />);
+      const field = screen.getByLabelText("New name");
+      const rename = screen.getByRole("button", { name: "Rename" });
+      expect(rename).toBeDisabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        waiters.get("old")?.(null);
+      });
+      expect(rename).toBeEnabled();
+
+      fireEvent.change(field, { target: { value: "bad name" } });
+      expect(rename).toBeDisabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        waiters.get("bad name")?.("No spaces in alias");
+      });
+      expect(screen.getByText("No spaces in alias")).toBeVisible();
+      expect(rename).toBeDisabled();
+
+      fireEvent.change(field, { target: { value: "stale" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      fireEvent.change(field, { target: { value: "new.alias" } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+        waiters.get("new.alias")?.(null);
+      });
+      expect(rename).toBeEnabled();
+      await act(async () => {
+        waiters.get("stale")?.("stale error");
+      });
+      expect(screen.queryByText("stale error")).not.toBeInTheDocument();
+      expect(rename).toBeEnabled();
+      // A change that trims to the same name must not clear the validated result forever.
+      fireEvent.change(field, { target: { value: "new.alias " } });
+      expect(rename).toBeEnabled();
+      fireEvent.click(rename);
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith("new.alias");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

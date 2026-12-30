@@ -48,6 +48,9 @@ export interface PythonTarget {
   pip: boolean;
 }
 
+/** Python type checkers; like the backend package commands, restart them after an install changes packages. */
+const PYTHON_CHECKERS = ["basedpyright", "pyright", "ty", "pyrefly"];
+
 /**
  * How the Python manifest at `path` installs: `files` are the names in its folder, `pyproject`
  * its `pyproject.toml` text. A lockfile picks the tool that wrote it; requirements files and
@@ -150,9 +153,10 @@ async function installPython(arg: unknown) {
   // Puts the configured interpreter's virtual environment in place.
   const [applied] = await call(commands.runApplySettings([config]));
   await startRun(applied ?? config, undefined, undefined, {
-    onExit: () => {
-      if (useProject.getState().project?.root === root && getAction("libraries.reload"))
-        void executeAction("libraries.reload");
+    onExit: (code, stopped) => {
+      if (code !== 0 || stopped || useProject.getState().project?.root !== root) return;
+      for (const name of PYTHON_CHECKERS) void call(commands.lspRestartNamed(name)).catch(() => {});
+      if (getAction("libraries.reload")) void executeAction("libraries.reload");
     },
   });
 }

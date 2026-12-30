@@ -9,7 +9,15 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { forEachDiagnostic } from "@codemirror/lint";
 import { indentUnit } from "@codemirror/language";
 import { diff } from "@codemirror/merge";
-import { commands, isCancelled, type CodeAction, type Diagnostic } from "@/platform/ipc";
+import {
+  commands,
+  IpcError,
+  isCancelled,
+  nextRequestId,
+  type CodeAction,
+  type Diagnostic,
+  type Range,
+} from "@/platform/ipc";
 import {
   asyncIntentionProviders,
   contributedIntentions,
@@ -56,18 +64,49 @@ const codeActionBackoff = featureBackoff();
 
 const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.kind.startsWith("quickfix."));
 
+/** The editor's diagnostics with a problem, collected once for judging several actions. */
+function shownProblems(view: EditorView): EditorDiagnostic[] {
+  const problems: EditorDiagnostic[] = [];
+  forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
+    if (d.problem) problems.push(d);
+  });
+  return problems;
+}
+
+/**
+ * Whether any quick-fix action fixes an error: a declared problem matching an error-severity
+ * diagnostic, or — for an action that declares none or matches none — an error on the caret line.
+ * `problems` holds the shown diagnostics, scanned once for all actions.
+ */
+function fixesAnyError(
+  actions: readonly CodeAction[],
+  problems: readonly EditorDiagnostic[],
+  onErrorLine: () => boolean,
+): boolean {
+  const fixes = actions.filter(isQuickFix);
+  if (!fixes.length) return false;
+  const declared = fixes.filter((a) => a.diagnostics?.length);
+  if (!declared.length) return onErrorLine();
+  const unmatched = new Set(declared);
+  for (const d of problems) {
+    const problem = d.problem;
+    if (!problem) continue;
+    const matching = actionsForDiagnostic(declared, problem);
+    if (!matching.length) continue;
+    if (d.severity === "error") return true;
+    for (const a of matching) unmatched.delete(a);
+  }
+  return (unmatched.size > 0 || fixes.length > declared.length) && onErrorLine();
+}
+
 /**
  * The red bulb is reserved for fixes of errors. An action is judged by the problems it says it
  * fixes, at the severity the editor shows them with; when there are none, by the caret line.
  */
 function fixesError(view: EditorView, a: CodeAction): boolean {
   if (!isQuickFix(a)) return false;
-  const fixed: string[] = [];
-  if (a.diagnostics?.length)
-    forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
-      if (d.problem && actionsForDiagnostic([a], d.problem).length) fixed.push(d.severity);
-    });
-  return fixed.length ? fixed.includes("error") : quickFixIcon(view) === "bulb-fix";
+  if (!a.diagnostics?.length) return quickFixIcon(view) === "bulb-fix";
+  return fixesAnyError([a], shownProblems(view), () => quickFixIcon(view) === "bulb-fix");
 }
 
 /** The red bulb when the caret line has an error, else the ordinary one. */
@@ -126,11 +165,39 @@ export function actionsForDiagnostic(actions: readonly CodeAction[], problem: Di
   );
 }
 
+function cancelled(): IpcError {
+  return new IpcError({ kind: "cancelled", message: "cancelled" });
+}
+
+/** Code actions through the cancellable host command; `signal` cancels the request there. */
+async function queryCodeActions(
+  doc: number,
+  range: Range,
+  only: string[],
+  signal?: AbortSignal,
+): Promise<CodeAction[]> {
+  if (signal?.aborted) throw cancelled();
+  const request = nextRequestId();
+  const cancel = () => void commands.cancelRequest(request).catch(() => {});
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const result = await lspRequest(
+      () => commands.lspCodeActionQuery(request, doc, range, only),
+      () => !signal?.aborted,
+    );
+    if (signal?.aborted) throw cancelled();
+    return result.actions;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 async function fetchActions(
   view: EditorView,
   only: string[],
   whole = false,
   rangeOf?: LanguageSemantics["generateRange"],
+  signal?: AbortSignal,
 ): Promise<CodeAction[]> {
   const doc = docOf(view);
   if (!doc) return [];
@@ -140,7 +207,8 @@ async function fetchActions(
   const range = whole
     ? offsetsToRange(view.state.doc, 0, view.state.doc.length)
     : offsetsToRange(view.state.doc, sel.from, sel.to);
-  const actions = await lspRequest(() => commands.lspCodeActions(doc.doc, range, only));
+  const actions = await queryCodeActions(doc.doc, range, only, signal);
+  if (signal?.aborted) throw cancelled();
   return target?.prepare ? target.prepare(view, actions) : actions;
 }
 
@@ -172,7 +240,7 @@ export function lineErrorsAwayFromCaret(
  * separate query the server answers independently, so waiting for the caret's
  * answer first would double the latency of every ⌥↵ on a broken line.
  */
-async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
+async function fetchIntentions(view: EditorView, signal?: AbortSignal): Promise<CodeAction[]> {
   const state = view.state;
   const doc = docOf(view);
   const sel = state.selection.main;
@@ -183,18 +251,25 @@ async function fetchIntentions(view: EditorView): Promise<CodeAction[]> {
 
   const lineFixes = async (): Promise<CodeAction[]> => {
     for (const p of errors) {
+      if (signal?.aborted) return [];
       // oxlint-disable-next-line no-await-in-loop -- returns the first line's fixes; a stale document stops the search entirely
-      const more = await lspRequest(() =>
-        commands.lspCodeActions(doc!.doc, offsetsToRange(state.doc, p.from, p.to), ["quickfix"]),
+      const more = await queryCodeActions(
+        doc!.doc,
+        offsetsToRange(state.doc, p.from, p.to),
+        ["quickfix"],
+        signal,
       ).catch(() => null);
-      if (more === null || view.state.doc !== state.doc) return [];
+      if (more === null || signal?.aborted || view.state.doc !== state.doc) return [];
       // Disabled ones and duplicates of the caret's actions are dropped below.
       if (more.some((a) => isQuickFix(a) && !a.disabledReason)) return more;
     }
     return [];
   };
 
-  const [main, more] = await Promise.all([fetchActions(view, []), errors.length ? lineFixes() : Promise.resolve([])]);
+  const [main, more] = await Promise.all([
+    fetchActions(view, [], false, undefined, signal),
+    errors.length ? lineFixes() : Promise.resolve([]),
+  ]);
   const actions = main.filter((a) => !a.disabledReason);
   if (view.state.doc !== state.doc) return actions;
   const titles = new Set(actions.map((a) => a.title));
@@ -392,14 +467,21 @@ export function changedLines(before: Text, after: Text): Array<{ from: number; t
  * asked again for the document as the previous one left it (VS Code's codeActionsOnSave):
  * vtsls and ESLint both answer `source.fixAll` for a TypeScript file.
  */
-export async function applyKindSilently(target: EditorView | DocumentAttachment, kind: string): Promise<boolean> {
+export async function applyKindSilently(
+  target: EditorView | DocumentAttachment,
+  kind: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
   const doc = "context" in target ? target.context() : docOf(target);
   if (!doc || doc.readOnly) return false;
   const text = () => ("context" in target ? target.contents() : target.state.doc);
   const fetch = async () => {
+    if (signal?.aborted) return [];
     if (!("context" in target)) return fetchActions(target, [kind], true);
     if (target.readOnly) return [];
     await target.synced();
+    if (signal?.aborted) return [];
     const content = target.contents();
     const range = offsetsToRange(content, 0, content.length);
     return lspRequest(() => commands.lspCodeActions(doc.doc, range, [kind]));
@@ -420,6 +502,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
     console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
     return false;
   }
+  if (signal?.aborted) return false;
   const first = pick(actions);
   if (!first) return false;
   const servers = kind.startsWith("source.fixAll")
@@ -427,6 +510,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
     : [first.server];
   let applied = false;
   for (const [i, server] of servers.entries()) {
+    if (signal?.aborted) break;
     let action: CodeAction | undefined = first;
     if (i > 0) {
       // The previous server's edit changed the document: this one's answer must be fresh.
@@ -437,8 +521,10 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
         console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
         continue;
       }
+      if (signal?.aborted) break;
       if (!action) continue;
     }
+    if (signal?.aborted) break;
     const before = text();
     // A resolved plugin action (server 0) can carry a file to show in its data.
     // Apply its edit in the background while leaving navigation where it is.
@@ -452,7 +538,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
       continue;
     }
     applied = true;
-    for (let i = 0; i < 25 && text() === before; i++) {
+    for (let j = 0; j < 25 && text() === before && !signal?.aborted; j++) {
       // oxlint-disable-next-line no-await-in-loop -- polls for this server's edit before moving to the next server
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -801,16 +887,22 @@ const bulbPlugin = ViewPlugin.fromClass(
         u.selectionSet ||
         (u.focusChanged && u.view.hasFocus) ||
         u.transactions.some((tr) => tr.effects.some((e) => e.is(intentionsChanged)))
-      )
+      ) {
+        this.abortLookup();
         this.lookup();
-      else if (u.focusChanged) {
+      } else if (u.focusChanged) {
         this.lookup.cancel();
+        this.abortLookup();
         // A blur dispatched from inside the update is not allowed.
         queueMicrotask(() => {
           if (!this.view.hasFocus && this.view.state.field(bulbField, false))
             this.view.dispatch({ effects: setBulb.of(null) });
         });
       }
+    }
+    private abortLookup() {
+      this.asked?.abort();
+      this.asked = null;
     }
     async run() {
       const doc = docOf(this.view);
@@ -827,31 +919,36 @@ const bulbPlugin = ViewPlugin.fromClass(
       let actions: CodeAction[] = [];
       if (!backoff) {
         try {
-          actions = await fetchIntentions(this.view);
+          actions = await fetchIntentions(this.view, asked.signal);
         } catch (e) {
-          if (isUnavailable(e)) codeActionBackoff.mark(doc.doc);
+          if (!asked.signal.aborted && isUnavailable(e)) codeActionBackoff.mark(doc.doc);
         }
       }
       const local = typoFix || ownFix || contributedIntentions(this.view).length > 0 || (await found).length > 0;
-      if (this.view.state.doc !== state.doc || !this.view.state.selection.eq(state.selection) || !this.view.hasFocus)
+      if (
+        asked.signal.aborted ||
+        this.view.state.doc !== state.doc ||
+        !this.view.state.selection.eq(state.selection) ||
+        !this.view.hasFocus
+      )
         return;
       const line = state.doc.lineAt(state.selection.main.head).number;
       const any = actions.some(lightsBulb) || local;
-      this.view.dispatch({
-        effects: setBulb.of(
-          any
-            ? {
-                line,
-                quickFix:
-                  (ownFix && quickFixIcon(this.view) === "bulb-fix") || actions.some((a) => fixesError(this.view, a)),
-              }
-            : null,
-        ),
-      });
+      let quickFix = false;
+      if (any) {
+        let lineError: boolean | null = null;
+        const onErrorLine = () => {
+          if (lineError === null) lineError = quickFixIcon(this.view) === "bulb-fix";
+          return lineError === true;
+        };
+        if (ownFix && onErrorLine()) quickFix = true;
+        else quickFix = fixesAnyError(actions, shownProblems(this.view), onErrorLine);
+      }
+      this.view.dispatch({ effects: setBulb.of(any ? { line, quickFix } : null) });
     }
     destroy() {
       this.lookup.cancel();
-      this.asked?.abort();
+      this.abortLookup();
     }
   },
 );

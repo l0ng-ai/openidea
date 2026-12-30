@@ -1,6 +1,6 @@
 ---
 title: "Troubleshooting"
-description: "Find the logs, and fix common problems: Restricted Mode, missing code insight, Java memory use, stale caches, shortcuts, startup and download issues."
+description: "Find the logs, and fix common problems: Restricted Mode, missing code insight, Java and Python memory use, stale caches, shortcuts, startup and download issues."
 ---
 
 ## Find the logs
@@ -23,13 +23,22 @@ See [Languages](/en/languages/index) for what each language needs.
 
 ## The Java language server uses a lot of memory
 
-The Java language server (jdtls) analyses every module it imports, so large Maven or Gradle builds need memory. It runs with `-Xmx2G` by default.
+The Java language server (jdtls) analyses every module it imports, so large Maven or Gradle builds need memory. It runs with `-Xmx2G` by default. When that isn't enough, it stops and starts again, and OpenIDEA shows **Java language server ran out of memory**.
 
 - **Give it more or less memory.** In **Settings › Languages & Frameworks › Java**, under **Language Server**, set **JVM options**, for example `-Xmx4g`. An option set here replaces the default for the same setting.
 - **Import less.** In the Maven tool window, right-click modules you don't work on and choose **Unlink Maven Projects**. The language server stops importing them; the files stay in the Project view, and adding the `pom.xml` again brings them back.
 - **Share one server.** **Share JDT LS across builds** on the same page uses one jdtls process for the linked builds of a project window.
 
 See [Java and Kotlin](/en/languages/java) for more.
+
+## The Python language server uses a lot of memory
+
+The Python language server (basedpyright, or pyright when basedpyright isn't installed) runs on Node.js and analyses the libraries the project imports, so large projects need memory. When it reaches Node.js's heap limit it stops and starts again, and OpenIDEA shows **Python language server ran out of memory**.
+
+- **Give it more memory.** In **Settings › Languages & Frameworks › Language Servers**, select basedpyright (or Pyright), open **Startup** and set **Environment variables** to `NODE_OPTIONS=--max-old-space-size=4096`. The value is stored under `languageServers.basedpyright` (or `languageServers.pyright`) in your settings, globally or per project.
+- **Analyse less.** In `pyrightconfig.json` or the `[tool.basedpyright]` section of `pyproject.toml`, lower `typeCheckingMode` (for example to `"basic"`) or list folders to skip in `exclude`.
+
+See [Python](/en/languages/python) for more.
 
 ## Results look stale or wrong
 
@@ -73,6 +82,7 @@ If a `settings.toml` you edited by hand can't be parsed or has a value of the wr
 
 - Check **Settings › Appearance & Behavior › System Settings › HTTP Proxy**. **Check connection…** tests a URL through the current proxy settings.
 - From mainland China, set **Update source** to **CNB (China mirror)** in **Settings › Appearance & Behavior › System Settings › Updates**. If a download fails or is cancelled, the notification offers to retry from the other source.
+- When GitHub is slow, add a mirror prefix in **Settings › Tools › Download Mirrors**: updates use it as well as tool downloads.
 
 ## Report a problem
 

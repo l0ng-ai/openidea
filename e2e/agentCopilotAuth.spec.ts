@@ -147,7 +147,11 @@ test("unifies Copilot sign-in, gates per-account models on auth, and supports in
 
   // Sign In runs in-IDE PTY and unlocks personal account models.
   await signIn.getByRole("button", { name: "Sign In…" }).click();
-  await expect(page.getByRole("dialog", { name: "Sign In to GitHub Copilot" })).toHaveCount(0);
+  const copilotSignIn = page.getByRole("dialog", { name: "Sign In to GitHub Copilot" });
+  // Empty is GitHub.com.
+  await expect(copilotSignIn.getByRole("textbox", { name: "GitHub Enterprise host" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(copilotSignIn).toHaveCount(0);
   await expect(accountSelect).toContainText("Copilot CLI default (alice)");
   await expect(newTasks.getByRole("button", { name: "Model" })).toContainText("Agent's default (Claude Sonnet 4.5)");
 

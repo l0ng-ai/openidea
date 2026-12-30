@@ -1,6 +1,8 @@
 import { conversationOf } from "@/test/conversation";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentConfigOption, AgentEntry, AgentProvider, AgentTask } from "@/bindings";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentConfigOption, AgentEntry, AgentProvider, AgentTask, Settings } from "@/bindings";
+import { useProject } from "@/platform/project";
+import { useTasks } from "@/workbench/tasks";
 import {
   askingChoices,
   commitMessageOf,
@@ -19,6 +21,7 @@ const backend = vi.hoisted(() => ({
   cancel: vi.fn(),
   remove: vi.fn(),
   log: vi.fn(),
+  complete: vi.fn(),
   notify: vi.fn(),
   changes: vi.fn(),
   setMessage: vi.fn(),
@@ -29,6 +32,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
     agentCreate: backend.create,
+    agentCompletePrompt: backend.complete,
     get agentConversation() {
       return conversationOf(this.agentEntries);
     },
@@ -103,6 +107,16 @@ describe("fitPatch", () => {
     expect(fitted).toContain("rest of this file's diff omitted");
     expect(fitted).toContain("Diff omitted for: last.ts");
     expect(fitted.length).toBeLessThan(3_200);
+  });
+
+  it("counts the files left out when there are too many to name", () => {
+    const patch = Array.from(
+      { length: 3_000 },
+      (_, i) => `diff --git a/src/File${i}.java b/src/File${i}.java\n${"+line\n".repeat(20)}`,
+    ).join("");
+    const fitted = fitPatch(patch);
+    expect(fitted).toMatch(/Diff omitted for: src\/File\d+\.java, .* and \d+ more files\n$/);
+    expect(fitted.length).toBeLessThan(53_000);
   });
 });
 
@@ -374,6 +388,7 @@ describe("generateCommitMessage", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useTasks.setState({ tasks: [] });
     backend.changes.mockResolvedValue(changes);
     backend.setMessage.mockReturnValue(true);
     backend.revision.mockReturnValue(changes.revision);
@@ -387,6 +402,19 @@ describe("generateCommitMessage", () => {
       unread: new Set(),
       draft: draft("claude"),
     });
+  });
+
+  it("shows one background task from reading the diff until the message is written", async () => {
+    createdTask("ready");
+    const pending = generateCommitMessage();
+    await generateCommitMessage();
+    const tasks = useTasks.getState().tasks;
+    await pending;
+    expect(tasks).toMatchObject([
+      { title: "Generating commit message", message: "Reading included changes", fraction: null, done: false },
+    ]);
+    expect(backend.setMessage).toHaveBeenCalledOnce();
+    expect(useTasks.getState().tasks).toEqual([]);
   });
 
   it("asks the agent of the latest task, fills the commit field and removes the task", async () => {
@@ -416,9 +444,53 @@ describe("generateCommitMessage", () => {
     expect(useAgents.getState().unread.has("new")).toBe(false);
   });
 
+  describe("with a provider chosen in the settings", () => {
+    const choose = (agent: string, agentModel: string) => {
+      useProject.setState({ settings: { vcs: { commit: { agent, agentModel } } } as unknown as Settings });
+    };
+    afterEach(() => choose("", ""));
+
+    it("asks its model once, without an agent or a task", async () => {
+      choose("service:s1", "chatCompletions:qwen3:8b");
+      useAgents.setState({ providers: [], tasks: new Map() });
+      backend.complete.mockImplementation(() => {
+        expect(useTasks.getState().tasks).toMatchObject([{ message: "Waiting for a reply" }]);
+        return ok("```\nFix the thing\n```");
+      });
+      await generateCommitMessage();
+      expect(backend.complete).toHaveBeenCalledExactlyOnceWith(
+        "s1",
+        "qwen3:8b",
+        "chatCompletions",
+        expect.stringContaining(PATCH.trimEnd()),
+      );
+      expect(backend.create).not.toHaveBeenCalled();
+      expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing");
+      expect(notified()).toEqual([]);
+    });
+
+    it("reports a failed request instead of falling back to an agent", async () => {
+      choose("service:gone", "anthropic:alpha");
+      backend.complete.mockImplementation(() =>
+        Promise.resolve({
+          status: "error",
+          error: { kind: "notFound", message: "This model is no longer available." },
+        }),
+      );
+      await generateCommitMessage();
+      expect(useTasks.getState().tasks).toEqual([]);
+      expect(backend.create).not.toHaveBeenCalled();
+      expect(backend.setMessage).not.toHaveBeenCalled();
+      expect(notified()).toEqual([
+        expect.objectContaining({ level: "error", body: expect.stringContaining("no longer available") }),
+      ]);
+    });
+  });
+
   it("does not bother the agent when nothing is included", async () => {
     backend.changes.mockResolvedValue({ ...changes, patch: " \n" });
     await generateCommitMessage();
+    expect(useTasks.getState().tasks).toEqual([]);
     expect(backend.create).not.toHaveBeenCalled();
     expect(notified()).toEqual([expect.objectContaining({ level: "info", title: "No changes to describe" })]);
   });
@@ -438,6 +510,7 @@ describe("generateCommitMessage", () => {
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(180_000);
       await pending;
+      expect(useTasks.getState().tasks).toEqual([]);
       expect(backend.setMessage).not.toHaveBeenCalled();
       expect(backend.cancel).toHaveBeenCalledWith("new", null);
       expect(backend.remove).toHaveBeenCalledWith("new", false, false);

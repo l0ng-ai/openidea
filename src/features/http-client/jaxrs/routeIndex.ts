@@ -17,6 +17,7 @@ import {
   onJavaRouteInvalidated,
   scanJavaRouteSources,
 } from "../spring/routeIndex";
+import { indexKey } from "../indexKey";
 import { parseSource, type SourceFile } from "../spring/source";
 import {
   customHttpMethodNames,
@@ -283,10 +284,6 @@ export function projectOf(root: string): ProjectInfo | null {
   return current?.root === root ? current : null;
 }
 
-export function indexKey(root: string, project: ProjectInfo | null): string {
-  return JSON.stringify([root, project?.workspace?.projects ?? null]);
-}
-
 function ensureIndex(root: string): Index {
   const project = projectOf(root);
   const key = indexKey(root, project);
@@ -489,9 +486,9 @@ async function settle(root: string): Promise<{ entry: Index; snapshot: Snapshot 
     const configCache = entry.quarkusPaths;
     const quarkusPaths = await ensureQuarkusPaths(sources.values(), configCache);
     const pool = constantPool();
-    await pool.load([...sources.values()].map((s) => s.file));
+    await pool.loadAll([...sources.values()].map((s) => s.file));
     const extras = await loadMissingSubresources(sources, root, project, quarkusPaths);
-    if (extras.size) await pool.load([...extras.values()].map((s) => s.file));
+    if (extras.size) await pool.loadAll([...extras.values()].map((s) => s.file));
     const folders = foldersOf([...sources.keys(), ...extras.keys()]);
     const dotted = new Set([...folders].filter((dir) => dir.lastIndexOf(".") > dir.lastIndexOf("/")));
     entry.folders = { plain: new Set([...folders].filter((dir) => !dotted.has(dir))), dotted };

@@ -2,9 +2,9 @@
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { EditorState } from "@codemirror/state";
 import { METHODS } from "./language";
-import { isDirectivePosition } from "./scriptScan";
+import { isDirectivePosition, REQUEST_KINDS } from "./scriptScan";
 
-const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${METHODS.join("|")})\\s+\\S|https?://|\\{\\{)`);
+const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${REQUEST_KINDS.join("|")})\\s+\\S|https?://|\\{\\{)`);
 const COMMENT = /^\s*(?:#|\/\/)/;
 
 const HEADERS = [

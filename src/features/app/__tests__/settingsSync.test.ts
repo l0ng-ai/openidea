@@ -202,6 +202,42 @@ describe("automatic Settings Sync", () => {
   });
 });
 
+describe("overwriting settings", () => {
+  const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
+  const synced = {
+    result: { needsChoice: false, overwritten: [], settingsChanged: false, storage: {}, pluginsElsewhere: {} },
+    settings: null,
+  };
+  const action = (id: string) => settingsSyncActions().find((a) => a.id === id)!;
+
+  beforeEach(() => {
+    localStorage.clear();
+    settingsSyncNow.mockReset().mockImplementation(() => ok(synced));
+    ask.mockReset();
+  });
+
+  it("asks what the overwrite drops, then syncs in that direction against the current repository", async () => {
+    ask.mockResolvedValueOnce({ button: "ok" });
+    await action("file.syncSettingsReplaceLocal").run({ ctx: {} } as never);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[0].focusCancel).toBe(true);
+    expect(settingsSyncNow).toHaveBeenCalledTimes(1);
+    expect(settingsSyncNow.mock.calls[0]?.[1]).toEqual({ mode: "replaceLocal", target: "" });
+    expect(settingsSyncNow.mock.calls[0]?.[2]).toBe(true);
+
+    ask.mockResolvedValueOnce({ button: "ok" });
+    await action("file.syncSettingsReplaceRemote").run({ ctx: {} } as never);
+    expect(settingsSyncNow.mock.calls[1]?.[1]).toEqual({ mode: "replaceRemote", target: "" });
+  });
+
+  it("syncs nothing when the confirmation is cancelled", async () => {
+    ask.mockResolvedValueOnce({ button: "cancel" });
+    await action("file.syncSettingsReplaceRemote").run({ ctx: {} } as never);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(settingsSyncNow).not.toHaveBeenCalled();
+  });
+});
+
 describe("plugins from other computers", () => {
   const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
   const entry = (id: string, name: string, over: object = {}) => ({

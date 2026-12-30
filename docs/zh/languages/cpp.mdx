@@ -5,12 +5,14 @@ description: "基于 clangd 的代码智能，CMake 与 Makefile 运行配置，
 
 OpenIDEA 通过 [clangd](https://clangd.llvm.org) 支持 C、C++、Objective-C 和 Objective-C++。语法高亮、折叠和结构视图无需任何配置即可使用；补全、导航、诊断和重构由 clangd 提供，效果取决于 clangd 能否拿到正确的编译参数。其他语言见[语言支持总览](/zh/languages/index)。
 
-| 语言          | 扩展名                                                                                                | 语言服务器 | 默认调试器 |
-| ------------- | ----------------------------------------------------------------------------------------------------- | ---------- | ---------- |
-| C             | `.c`、`.h`                                                                                            | clangd     | lldb-dap   |
-| C++           | `.cpp`、`.cc`、`.cxx`、`.c++`、`.hpp`、`.hh`、`.hxx`、`.h++`、`.ipp`、`.tpp`、`.inl`、`.ixx`、`.cppm` | clangd     | lldb-dap   |
-| Objective-C   | `.m`                                                                                                  | clangd     | lldb-dap   |
-| Objective-C++ | `.mm`                                                                                                 | clangd     | lldb-dap   |
+| 语言          | 扩展名                                                                                                               | 语言服务器 | 默认调试器 |
+| ------------- | -------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
+| C             | `.c`、`.h`                                                                                                           | clangd     | lldb-dap   |
+| C++           | `.cpp`、`.cc`、`.cxx`、`.c++`、`.hpp`、`.hh`、`.hxx`、`.h++`、`.ipp`、`.tpp`、`.inl`、`.ixx`、`.cppm`、`.cu`、`.cuh` | clangd     | lldb-dap   |
+| Objective-C   | `.m`                                                                                                                 | clangd     | lldb-dap   |
+| Objective-C++ | `.mm`                                                                                                                | clangd     | lldb-dap   |
+
+CUDA 源文件（`.cu`）和头文件（`.cuh`）按 C++ 打开，clangd 会把 `.cu` 当作 CUDA 处理：能识别 `__global__` 等限定符和 `kernel<<<…>>>(…)` 启动语法。clangd 需要找到 CUDA Toolkit 的头文件，并能读懂编译命令。只有 `nvcc` 认识的参数可以在 `.clangd` 文件中去掉，例如 `CompileFlags: { Remove: [--generate-code*, -forward-unknown-to-host-compiler] }`。调试只覆盖主机端代码。
 
 `.h` 文件默认按 C 打开。如果希望头文件按 C++ 处理，或把 Objective-C 头文件按 Objective-C 处理（这样结构视图能列出其中的 `@interface` 和 `@protocol`），在 **设置 › 编辑器 › 文件类型** 中修改关联。
 

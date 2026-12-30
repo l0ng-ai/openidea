@@ -3,6 +3,7 @@
  * the Commit dialog with the local changes in the Git tool window (modal one,
  * Settings › Version Control › Commit). Also the push that follows Commit and Push….
  */
+import { lazyFunction } from "@/platform/lazyFunction";
 import type { ActionContext } from "@/platform/actions";
 import { workflowSettings, type GitSettingsValid } from "@/platform/workflowSettings";
 import { call, commands } from "@/platform/ipc";
@@ -16,12 +17,15 @@ import { stashTabOf } from "./gitTabs";
 import { selectGitTab } from "./logStore";
 import { isProtectedBranch } from "./branches";
 import { stripSlash } from "./model";
-import { pushTargets, showPushDialog } from "./remoteUi";
 import { inspectPushTargets, selectedPushOperation } from "./pushInspection";
 import { runRemoteRound } from "./ops";
 import type { CommittedRepository } from "./changeOps";
 import { listOf, relOf, useChangelists } from "./changelists";
 import { repoName, useVcs, vcsKindOf } from "./store";
+
+const remoteUi = () => import("./remoteUi");
+const pushTargets = lazyFunction(remoteUi, "pushTargets");
+const showPushDialog = lazyFunction(remoteUi, "showPushDialog");
 
 export const isModalCommit = () => !workflowSettings().vcs.commit.nonModal;
 
@@ -139,6 +143,7 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
   const git = workflowSettings().vcs.git;
   const review = () => showPushDialog({ selected: committed.map(({ repo }) => repo) });
   if (git.showPushDialog && !git.pushDialogOnlyProtected) return review();
+  const session = projectSession();
 
   const planned = (
     await Promise.all(
@@ -148,10 +153,12 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
       }),
     )
   ).filter((target) => target !== null);
+  if (session !== projectSession()) return;
   if (planned.length !== committed.length || planned.some(({ selection }) => pushDialogNeeded(git, selection.target)))
     return review();
 
   let inspected = await inspectPushTargets(planned);
+  if (session !== projectSession()) return;
   if (!inspected || inspected.some((result, i) => !result.remoteChecked || result.localTip !== planned[i]!.id))
     return review();
   const missing = planned.filter((_, i) => inspected![i]!.state === "fetchRequired");
@@ -162,8 +169,10 @@ export async function pushAfterCommit(all: readonly CommittedRepository[]) {
         op: { op: "fetchPushTarget" as const, selection },
       })),
     );
+    if (session !== projectSession()) return;
     if (!failures || failures.length) return review();
     inspected = await inspectPushTargets(planned);
+    if (session !== projectSession()) return;
   }
   if (
     !inspected ||

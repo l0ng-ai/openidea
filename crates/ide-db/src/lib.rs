@@ -15,6 +15,7 @@ mod tunnel_approval;
 pub use jdbc::{DbJdbcDriver, jdbc_driver_classes};
 pub mod conn;
 pub mod history;
+mod mongo;
 mod oracle;
 pub mod plan;
 pub mod plugin;
@@ -36,7 +37,7 @@ pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
     DbProperty, DbSchemaSelection, DbSnowflake, DbSnowflakeAuth, DbSourceFolder, DbSsh, DbSshAuth, DbSslMode, DbTxMode,
-    DbVisibilityChange,
+    DbVirtualForeignKey, DbVisibilityChange,
 };
 pub use sql::{CellValue, DbRowEdit, SortKey};
 
@@ -56,6 +57,7 @@ use std::time::Duration;
 #[serde(rename_all = "camelCase")]
 pub enum DbTableKind {
     Table,
+    ForeignTable,
     View,
     MaterializedView,
 }
@@ -63,6 +65,7 @@ pub enum DbTableKind {
 impl DbTableKind {
     fn from_catalog(kind: Option<&str>) -> Self {
         match kind {
+            Some("foreign table") => Self::ForeignTable,
             Some("view") => Self::View,
             Some("materialized view") => Self::MaterializedView,
             _ => Self::Table,
@@ -164,6 +167,11 @@ pub struct TableInfo {
     #[serde(default)]
     #[specta(optional)]
     pub comment: Option<String>,
+    /// For a PostgreSQL declarative partition, its parent partitioned table as `schema.name`.
+    /// `None` for plain tables and views; the parent may live in another schema.
+    #[serde(default)]
+    #[specta(optional)]
+    pub parent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -260,6 +268,10 @@ impl DbKeyKind {
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbTableDetails")]
 pub struct TableDetails {
+    /// Whether it is a [`DbTableKind::ForeignTable`], for a caller that has no table list.
+    #[serde(default)]
+    #[specta(optional)]
+    pub foreign_table: bool,
     /// The table's comment; `None` when it has none, or the engine keeps no comments.
     #[serde(default)]
     #[specta(optional)]
@@ -630,6 +642,11 @@ fn read_table_properties(details: &mut TableDetails, row: Vec<Option<String>>) {
             details.comment = Some(comment);
         }
     }
+    // The rows of a foreign table are stored elsewhere, so PostgreSQL refuses to set these.
+    details.foreign_table = next().is_some();
+    if details.foreign_table {
+        (details.tablespace, details.storage_options, details.persistence) = (None, None, None);
+    }
 }
 
 fn flag(v: &Option<String>) -> bool {
@@ -700,7 +717,9 @@ fn tunnel_target(source: &DataSource) -> (&str, u16) {
     (if source.host.trim().is_empty() { "localhost" } else { source.host.trim() }, port)
 }
 
-fn is_duckdb(source: &DataSource) -> bool {
+/// Whether the source is a DuckDB database: a `DbDriver::Jdbc` source whose vendor is `duckdb`
+/// (or whose URL says so), since `DbDriver` has no variant of its own.
+pub fn is_duckdb(source: &DataSource) -> bool {
     const PREFIX: &str = "jdbc:duckdb:";
     source.driver == DbDriver::Jdbc
         && (source.vendor == "duckdb"
@@ -729,6 +748,7 @@ async fn duckdb_catalog(pool: &Pool, database: &str) -> IdeResult<Vec<CatalogSch
                 name,
                 kind: DbTableKind::from_catalog(values.next().flatten().as_deref()),
                 comment: values.next().flatten().filter(|comment| !comment.is_empty()),
+                parent: None,
             });
         }
     }
@@ -850,6 +870,25 @@ impl DbManager {
         Ok(all)
     }
 
+    /// The project's data source folders and the app-wide folders of global data sources.
+    pub fn source_folders(&self) -> IdeResult<Vec<source::DbSourceFolder>> {
+        source::load_all_folders(&self.root, self.global.as_ref().map(|(dir, _)| dir.as_path()))
+    }
+
+    /// Replaces the data source folders; folders grouping global data sources are shared by all projects.
+    pub fn save_source_folders(&self, folders: &[source::DbSourceFolder]) -> IdeResult<()> {
+        source::save_all_folders(&self.root, self.global.as_ref().map(|(dir, _)| dir.as_path()), folders)
+    }
+
+    /// The data sources [`sources`](Self::sources) leaves out: their driver is unknown here.
+    pub fn skipped_sources(&self) -> Vec<source::DbSkippedSource> {
+        let mut all = source::skipped(&self.root);
+        if let Some((dir, _)) = &self.global {
+            all.extend(source::skipped_global(dir));
+        }
+        all
+    }
+
     fn global_sources(&self) -> Vec<DataSource> {
         let Some((dir, _)) = &self.global else { return Vec::new() };
         source::load_global(dir).unwrap_or_else(|e| {
@@ -912,7 +951,7 @@ impl DbManager {
         Ok(source)
     }
 
-    /// Saves the data source list, preserving connections when only visibility rules change.
+    /// Saves the data source list, preserving connections when only visibility rules or virtual foreign keys change.
     /// Global ones (`global`) go to the app-wide list, the others to the project's.
     pub async fn save_sources(&self, mut sources: Vec<DataSource>) -> IdeResult<()> {
         for source in &sources {
@@ -944,8 +983,18 @@ impl DbManager {
                 None => {}
             }
             source::save(&self.root, &project)?;
+            let removed: std::collections::HashSet<String> = old
+                .iter()
+                .map(|source| source.id.clone())
+                .filter(|id| sources.iter().all(|source| &source.id != id))
+                .collect();
             if let Ok(mut folders) = source::load_folders(&self.root) {
-                let known: std::collections::HashSet<&str> = sources.iter().map(|source| source.id.as_str()).collect();
+                let skipped = self.skipped_sources();
+                let known: std::collections::HashSet<&str> = sources
+                    .iter()
+                    .map(|source| source.id.as_str())
+                    .chain(skipped.iter().map(|source| source.id.as_str()))
+                    .collect();
                 let mut changed = false;
                 for folder in &mut folders {
                     let before = folder.sources.len();
@@ -956,11 +1005,25 @@ impl DbManager {
                     source::save_folders(&self.root, &folders)?;
                 }
             }
+            if let Some((dir, _)) = &self.global
+                && let Ok(mut folders) = source::load_global_folders(dir)
+            {
+                let mut changed = false;
+                for folder in &mut folders {
+                    let before = folder.sources.len();
+                    // Only the deleted ones: a source that became this project's moves with the next save.
+                    folder.sources.retain(|id| !removed.contains(id.as_str()));
+                    changed |= folder.sources.len() != before;
+                }
+                if changed {
+                    source::save_global_folders(dir, &folders)?;
+                }
+            }
             old
         };
         for o in old {
             match sources.iter().find(|s| s.id == o.id) {
-                Some(n) if o.same_except_visibility(n) => {}
+                Some(n) if o.same_connection(n) => {}
                 gone_or_changed => {
                     let keys =
                         [o.id.clone(), secrets::jdbc_key(&o.id), secrets::ssh_key(&o.id), Self::sso_credential(&o.id)];
@@ -1044,7 +1107,7 @@ impl DbManager {
             return false;
         }
         for o in &before {
-            if now.iter().find(|s| s.id == o.id).is_none_or(|n| !o.same_except_visibility(n)) {
+            if now.iter().find(|s| s.id == o.id).is_none_or(|n| !o.same_connection(n)) {
                 self.disconnect_source(&o.id).await;
             }
         }
@@ -1174,6 +1237,7 @@ impl DbManager {
                 user: ssh.user.clone(),
                 auth: ssh.auth,
                 key_file: ssh.key_file.clone(),
+                proxy: None,
             };
             Arc::new(self.ssh.connect(&self.host_key(&source.id), &target, secret.as_deref()).await?)
         } else {
@@ -1246,8 +1310,14 @@ impl DbManager {
             pool.close().await;
             return Ok(version);
         }
+        if let Pool::Mongo(p) = &pool {
+            let version = Box::pin(p.version()).await;
+            pool.close().await;
+            return version;
+        }
         let version = match source.driver {
             DbDriver::Jdbc => unreachable!("JDBC uses driver metadata"),
+            DbDriver::Mongodb => unreachable!("MongoDB answers a command"),
             DbDriver::Sqlite => "SELECT 'SQLite ' || sqlite_version()",
             DbDriver::Postgres | DbDriver::Clickhouse => "SELECT version()",
             DbDriver::Mysql => "SELECT CONCAT(@@version_comment, ' ', VERSION())",
@@ -1537,6 +1607,9 @@ impl DbManager {
         if let Pool::Snowflake(p) = pool {
             return snowflake::meta::schemas(p, system).await;
         }
+        if let Pool::Mongo(p) = pool {
+            return Box::pin(mongo::meta::databases(p, system)).await;
+        }
         let rows = match pool {
             Pool::Jdbc(p) => p.metadata(&["schemas"]).await?,
             _ => pool.rows(sql::schemas(pool.driver(), system), MAX_META_ROWS).await?,
@@ -1572,6 +1645,9 @@ impl DbManager {
         if let Pool::Snowflake(p) = pool {
             return snowflake::meta::tables(p, schema).await;
         }
+        if let Pool::Mongo(p) = pool {
+            return Box::pin(mongo::meta::collections(p, schema)).await;
+        }
         let rows = match pool {
             Pool::Jdbc(p) => p.metadata(&["tables", schema]).await?,
             _ => pool.rows(&sql::tables(pool.driver(), schema), MAX_META_ROWS).await?,
@@ -1585,6 +1661,7 @@ impl DbManager {
                     name,
                     kind: DbTableKind::from_catalog(it.next().flatten().as_deref()),
                     comment: it.next().flatten().filter(|comment| !comment.is_empty()),
+                    parent: it.next().flatten().filter(|parent| !parent.is_empty()),
                 })
             })
             .collect())
@@ -1660,6 +1737,9 @@ impl DbManager {
     ) -> IdeResult<TableDetails> {
         if let Pool::Snowflake(p) = pool {
             return snowflake::meta::table_details(p, schema, table).await;
+        }
+        if let Pool::Mongo(p) = pool {
+            return Box::pin(mongo::meta::details(p, schema, table)).await;
         }
         let driver = pool.driver();
         let rows = match pool {
@@ -1878,6 +1958,9 @@ impl DbManager {
         if let Pool::Snowflake(p) = &*pool {
             return snowflake::meta::schema_objects(p, schema).await;
         }
+        if let Pool::Mongo(_) = &*pool {
+            return Ok(SchemaObjects::default());
+        }
         let driver = pool.driver();
         let mut out = SchemaObjects::default();
         if let Some(q) = sql::routines(driver, schema) {
@@ -1988,6 +2071,7 @@ impl DbManager {
         };
         match driver {
             DbDriver::Jdbc => unreachable!("JDBC uses driver metadata"),
+            DbDriver::Mongodb => Err(mongo::unsupported()),
             DbDriver::Sqlite => {
                 let stmts = cells(pool.rows(&sql::sqlite_ddl(schema, name), MAX_META_ROWS).await?, 0);
                 if stmts.is_empty() {
@@ -2065,8 +2149,8 @@ impl DbManager {
             }
             DbDriver::Postgres => {
                 // Everything the script needs depends on the relation oid, so read that first and
-                // then the rest at once — five queries in flight against a pool of four, so one
-                // waits, but that is still two round trips instead of six.
+                // then the rest at once — five queries in flight (a foreign table adds one) against a
+                // pool of four, so one waits, but that is still two round trips instead of six.
                 let rel = catalog_rows(&pool, &sql::postgres_relation(schema, name)).await?.into_iter().next();
                 let Some([Some(oid), Some(kind), owner, comment, persistence, partition_key, parent @ ..]) =
                     rel.as_deref()
@@ -2090,19 +2174,28 @@ impl DbManager {
                     _ => None,
                 };
                 let is_partition = partition.is_some();
-                let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
+                let foreign_q = (kind == "f").then(|| sql::postgres_foreign_options(oid));
+                let (cols_q, keys_q, grants_q, index_q, trigger_q, inherits_q) = (
                     sql::postgres_ddl_columns(oid, is_partition),
                     sql::postgres_ddl_constraints(oid, is_partition),
                     sql::postgres_ddl_grants(oid),
                     sql::postgres_ddl_indexes(oid, is_partition),
                     sql::postgres_ddl_triggers(oid, is_partition),
+                    sql::postgres_ddl_inherits(oid),
                 );
-                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows) = futures::join!(
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows, inherits_rows, foreign_rows) = futures::join!(
                     catalog_rows(&pool, &cols_q),
                     pool.rows(&keys_q, MAX_META_ROWS),
                     pool.rows(&grants_q, MAX_META_ROWS),
                     pool.rows(&index_q, MAX_META_ROWS),
                     catalog_rows(&pool, &trigger_q),
+                    catalog_rows(&pool, &inherits_q),
+                    async {
+                        match &foreign_q {
+                            Some(q) => pool.rows(q, MAX_META_ROWS).await,
+                            None => Ok(Vec::new()),
+                        }
+                    },
                 );
                 let columns = col_rows?
                     .into_iter()
@@ -2117,7 +2210,8 @@ impl DbManager {
                         let generated = it.next().flatten();
                         let value =
                             sql::DdlColumnValue::from_catalog(identity.as_deref(), generated.as_deref(), expression);
-                        Some(sql::DdlColumn { name, data_type, not_null, value, comment })
+                        let collation = it.next().flatten();
+                        Some(sql::DdlColumn { name, data_type, collation, not_null, value, comment })
                     })
                     .collect::<Vec<_>>();
                 let constraints = key_rows?
@@ -2133,15 +2227,42 @@ impl DbManager {
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
-                        Some((it.next().flatten()?, it.next().flatten()?, flag(&it.next().flatten())))
+                        Some(sql::DdlGrant {
+                            grantee: it.next().flatten()?,
+                            privileges: it.next().flatten()?,
+                            grantable: flag(&it.next().flatten()),
+                            column: it.next().flatten().filter(|c| !c.is_empty()),
+                        })
                     })
                     .collect::<Vec<_>>();
                 let triggers =
                     trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let inherits = inherits_rows?
+                    .into_iter()
+                    .filter_map(|r| {
+                        let mut it = r.into_iter();
+                        Some((it.next().flatten()?, it.next().flatten()?))
+                    })
+                    .collect::<Vec<_>>();
+                let foreign_rows = foreign_rows?;
+                let foreign = foreign_q.map(|_| {
+                    let mut foreign = sql::DdlForeign::default();
+                    for row in foreign_rows {
+                        let mut it = row.into_iter();
+                        match (it.next().flatten(), it.next().flatten(), it.next().flatten()) {
+                            (Some(column), _, Some(options)) => foreign.columns.push((column, options)),
+                            (None, Some(server), options) => (foreign.server, foreign.options) = (server, options),
+                            _ => {}
+                        }
+                    }
+                    foreign
+                });
                 let options = sql::DdlTableOptions {
                     unlogged: persistence.as_deref() == Some("u"),
+                    inherits,
                     partition_key: partition_key.clone(),
                     partition,
+                    foreign,
                 };
                 let extras = sql::DdlExtras { comment: comment.clone(), owner: owner.clone(), grants, triggers };
                 Ok(sql::postgres_table_ddl(schema, name, &columns, &constraints, &indexes, &options, &extras))
@@ -2155,6 +2276,9 @@ impl DbManager {
         let mut tables: Vec<CompletionTable> = Vec::new();
         if let Pool::Jdbc(p) = &*pool {
             return self.jdbc_completion(id, p).await;
+        }
+        if let Pool::Mongo(_) = &*pool {
+            return Err(mongo::unsupported());
         }
         let default_schema = match sql::current_schema(driver) {
             None => "main".to_owned(),
@@ -2644,6 +2768,9 @@ impl DbManager {
             if self.source(id)?.driver == DbDriver::Clickhouse {
                 return Err(IdeError::invalid("ClickHouse manual transactions are unsupported"));
             }
+            if self.source(id)?.driver == DbDriver::Mongodb {
+                return Err(mongo::unsupported());
+            }
             if self.source(id)?.driver != DbDriver::Postgres
                 && let Some(connection) = self.opened_connection(id)
             {
@@ -2809,6 +2936,9 @@ impl DbManager {
         limit: u64,
         cancel: &CancellationToken,
     ) -> IdeResult<TablePage> {
+        if let Pool::Mongo(_) = pool {
+            return Err(mongo::unsupported());
+        }
         let details = Self::table_details_on(pool, catalog, schema, table).await?;
         let mut result = if let Pool::Jdbc(p) = pool {
             let q = &p.identifier_quote;
@@ -2848,6 +2978,9 @@ impl DbManager {
         }
         if source.driver == DbDriver::Clickhouse {
             return Err(IdeError::invalid("ClickHouse table editing is unsupported"));
+        }
+        if source.driver == DbDriver::Mongodb {
+            return Err(mongo::unsupported());
         }
         let pool = self.pool(id).await?;
         let driver = pool.driver();
@@ -3181,6 +3314,45 @@ mod tests {
         a.save_sources(vec![source("local", false), source("shared", false)]).await.unwrap();
         assert!(b.sources().unwrap().is_empty());
         assert_eq!(a.password(&a.source("shared").unwrap()).await.as_deref(), Some("pw"));
+    }
+
+    #[tokio::test]
+    async fn folders_of_global_sources_are_shared_and_keep_each_projects_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, one, two) = (tmp.path().join("app"), tmp.path().join("one"), tmp.path().join("two"));
+        let manager = |root: &std::path::Path| {
+            let ssh = Arc::new(SshManager::new(app.join("ssh-passwords.json")));
+            DbManager::new(root.to_path_buf(), app.join("passwords.json"), app.join("history.json"), ssh)
+                .with_global_sources(app.clone())
+        };
+        let (a, b) = (manager(&one), manager(&two));
+        let source = |id: &str, global: bool| DataSource {
+            id: id.into(),
+            name: id.into(),
+            driver: DbDriver::Postgres,
+            global,
+            ..Default::default()
+        };
+        a.save_sources(vec![source("local", false), source("shared", true)]).await.unwrap();
+        let folders = vec![source::DbSourceFolder {
+            id: "f".into(),
+            name: "F".into(),
+            order: 0,
+            sources: vec!["shared".into(), "local".into()],
+            ..Default::default()
+        }];
+        a.save_source_folders(&folders).unwrap();
+        assert_eq!(a.source_folders().unwrap(), folders);
+        let members = |manager: &DbManager| manager.source_folders().unwrap()[0].sources.clone();
+        assert_eq!(members(&b), ["shared"]);
+        // Another project's save keeps this project's members.
+        b.save_sources(vec![source("shared", true), source("other", false)]).await.unwrap();
+        b.save_source_folders(&b.source_folders().unwrap()).unwrap();
+        assert_eq!(members(&a), ["shared", "local"]);
+        // Removing the global source removes it from the shared folder.
+        a.save_sources(vec![source("local", false)]).await.unwrap();
+        assert_eq!(members(&a), ["local"]);
+        assert!(members(&b).is_empty());
     }
 
     #[tokio::test]

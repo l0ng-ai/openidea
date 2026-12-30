@@ -22,6 +22,7 @@ ${body}
 `;
 
 let view: EditorView | null = null;
+const views: EditorView[] = [];
 
 const column = (name: string) => ({ name, dataType: "text", nullable: true, primaryKey: false, hasDefault: false });
 const table = (name: string, ...columns: string[]) => ({
@@ -49,7 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  view?.destroy();
+  views.splice(0).forEach((v) => v.destroy());
   view = null;
 });
 
@@ -64,6 +65,7 @@ function open(source: string) {
       extensions: [javaWithInjections(), javaSqlExtension({ path: PATH, language: "java" } as never)],
     }),
   });
+  views.push(view);
   return view;
 }
 

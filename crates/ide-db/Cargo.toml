@@ -25,6 +25,7 @@ futures.workspace = true
 sqlx.workspace = true
 tiberius.workspace = true
 oracledb.workspace = true
+mongodb.workspace = true
 bb8.workspace = true
 tokio-util = { workspace = true, features = ["compat"] }
 ide-ssh.workspace = true

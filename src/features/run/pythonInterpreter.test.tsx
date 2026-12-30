@@ -24,9 +24,11 @@ import { ConfigForm } from "./ConfigForm";
 import {
   chooseInterpreter,
   CUSTOM_INTERPRETER,
+  doctestType,
   interpreterChoice,
   interpreterOptions,
   pythonType,
+  unittestType,
 } from "./pythonTypes";
 import { formParams, newConfigOfType, withParams } from "./types";
 
@@ -36,7 +38,7 @@ const sdk = (path: string, name: string) => ({ path, name, version: null, source
 
 afterEach(() => {
   cleanup();
-  useProject.setState({ settings: null } as never);
+  useProject.setState({ project: null, settings: null } as never);
   ipc.detect.mockReset();
   ipc.probe.mockReset();
 });
@@ -162,5 +164,152 @@ describe("Python run configuration", () => {
       expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent("Python 3.12 (app)"),
     );
     expect(screen.queryByRole("textbox", { name: "Command" })).toBeNull();
+  });
+
+  it("loads the interpreter list once and only probes a chosen interpreter detection doesn't list", async () => {
+    ipc.detect.mockReturnValue([sdk(VENV, "Python 3.12 (app)")]);
+    ipc.probe.mockImplementation((path: string) => (path === PYPY ? sdk(PYPY, "PyPy 3.10") : null));
+    const type = pythonType;
+    const base = newConfigOfType(type, []);
+    let config = withParams(base, { ...base.params, script: "main.py" }, type);
+    const onChange = vi.fn((next: RunConfig) => {
+      config = next;
+    });
+    const form = (value: RunConfig) => (
+      <ConfigForm config={value} all={[value]} type={type} errors={{}} onChange={onChange} modifyRequest={0} />
+    );
+    const { rerender } = render(form(config));
+    await waitFor(() => expect(ipc.detect).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Interpreter" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Python 3\.12 \(app\)/ }));
+    rerender(form(config));
+    // Selecting a detected interpreter neither re-detects nor probes.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent("Python 3.12 (app)"),
+    );
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+    expect(ipc.probe).not.toHaveBeenCalled();
+
+    // A chosen interpreter the detection doesn't list is probed without detecting again.
+    config = withParams(config, { ...config.params, interpreter: PYPY, command: PYPY }, type);
+    rerender(form(config));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent("PyPy 3.10"));
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+    expect(ipc.probe).toHaveBeenCalledTimes(1);
+    expect(ipc.probe).toHaveBeenCalledWith(PYPY);
+
+    // A missing interpreter is marked as not found.
+    config = withParams(
+      config,
+      { ...config.params, interpreter: "/gone/bin/python", command: "/gone/bin/python" },
+      type,
+    );
+    rerender(form(config));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent("/gone/bin/python (not found)"),
+    );
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+    expect(ipc.probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes the interpreter list when the project settings change", async () => {
+    useProject.setState({ settings: { languages: { python: { hiddenInterpreters: ["/usr/bin/python3"] } } } } as never);
+    ipc.detect.mockReturnValue([sdk(VENV, "Python 3.12 (app)"), sdk("/usr/bin/python3", "Python 3.9")]);
+    const type = pythonType;
+    const config = newConfigOfType(type, []);
+    render(<ConfigForm config={config} all={[config]} type={type} errors={{}} onChange={vi.fn()} modifyRequest={0} />);
+    await waitFor(() => expect(ipc.detect).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Interpreter" }));
+    expect(await screen.findByRole("option", { name: /Python 3\.12 \(app\)/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Python 3\.9/ })).toBeNull();
+
+    useProject.setState({ settings: { languages: { python: { hiddenInterpreters: [] } } } } as never);
+    await waitFor(() => expect(ipc.detect).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("option", { name: /Python 3\.9/ })).toBeInTheDocument();
+  });
+
+  it("shares one detection across dialog mounts until the project or settings change", async () => {
+    ipc.detect.mockReturnValue([sdk(VENV, "Python 3.12 (app)")]);
+    const type = pythonType;
+    const config = newConfigOfType(type, []);
+    const form = () => (
+      <ConfigForm config={config} all={[config]} type={type} errors={{}} onChange={vi.fn()} modifyRequest={0} />
+    );
+    const first = render(form());
+    await waitFor(() => expect(ipc.detect).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    // A second dialog mount reuses the list instead of detecting again.
+    const second = render(form());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Interpreter" })).toBeInTheDocument());
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+    second.unmount();
+    // Direct calls share the same cached detection too.
+    expect(await interpreterOptions("")).toEqual([{ value: VENV, label: "Python 3.12 (app)", detail: VENV }]);
+    expect(await interpreterOptions("")).toEqual([{ value: VENV, label: "Python 3.12 (app)", detail: VENV }]);
+    expect(ipc.detect).toHaveBeenCalledTimes(1);
+
+    // Switching projects or editing settings drops the cached list.
+    useProject.setState({ project: { root: "/work/other" } as never });
+    expect(await interpreterOptions("")).toEqual([{ value: VENV, label: "Python 3.12 (app)", detail: VENV }]);
+    expect(ipc.detect).toHaveBeenCalledTimes(2);
+
+    useProject.setState({ settings: { languages: { python: { hiddenInterpreters: [VENV] } } } as never });
+    expect(await interpreterOptions("")).toEqual([]);
+    expect(ipc.detect).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["unittest", unittestType, "tests.test_a"],
+    ["doctest", doctestType, "calc.py"],
+  ] as const)("%s has the Interpreter dropdown and round-trips stored commands", async (_, type, target) => {
+    expect(type.fields.map((f) => f.key)).toEqual(["target", "options", "interpreter", "command", "runnerArgs"]);
+    const command = type.fields.find((f) => f.key === "command")!;
+    expect(command.visible?.({ command: "uv" })).toBe(true);
+    expect(command.visible?.({ command: "python3" })).toBe(false);
+
+    const base = newConfigOfType(type, []);
+    expect(interpreterChoice(base.params!)).toBe("");
+    const line = type.commandLine({ ...base.params, command: VENV, target })!;
+    const saved = { ...base, command: line.command, args: line.args, params: undefined };
+    const params = formParams(saved, type)!;
+    expect(params).toMatchObject({ command: VENV, target });
+    expect(interpreterChoice(params)).toBe(VENV);
+    expect(withParams(saved, params, type)).toMatchObject({ command: VENV, args: line.args });
+    expect(type.commandLine(params)).toEqual(line);
+
+    ipc.detect.mockReturnValue([sdk(VENV, "Python 3.12 (app)"), sdk(PYPY, "PyPy 3.10")]);
+    const changed = vi.fn();
+    const config = withParams(saved, params, type);
+    render(<ConfigForm config={config} all={[config]} type={type} errors={{}} onChange={changed} modifyRequest={0} />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Interpreter" })).toHaveTextContent("Python 3.12 (app)"),
+    );
+    expect(screen.queryByRole("textbox", { name: "Command" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Interpreter" }));
+    fireEvent.click(await screen.findByRole("option", { name: /PyPy 3\.10/ }));
+    const next = changed.mock.lastCall![0] as RunConfig;
+    expect(next).toMatchObject({ command: PYPY, args: line.args });
+    expect(next.params).toMatchObject({ command: PYPY, interpreter: PYPY, target });
+    cleanup();
+
+    // A stored plain `python3` opens as Project default and keeps its command unchanged.
+    const plainLine = type.commandLine({ ...base.params, target })!;
+    const plain = { ...base, command: plainLine.command, args: plainLine.args, params: undefined };
+    const plainParams = formParams(plain, type)!;
+    expect(interpreterChoice(plainParams)).toBe("");
+    expect(withParams(plain, plainParams, type)).toMatchObject({ command: plainLine.command, args: plainLine.args });
+    // Custom command shows the raw Command field.
+    const custom = withParams(
+      plain,
+      { ...plainParams, interpreter: CUSTOM_INTERPRETER, command: "uv", runnerArgs: "run python" },
+      type,
+    );
+    expect(interpreterChoice(custom.params!)).toBe(CUSTOM_INTERPRETER);
+    expect(type.commandLine(custom.params!)).toEqual({
+      command: "uv",
+      args: ["run", "python", "-m", type.id, target],
+    });
   });
 });

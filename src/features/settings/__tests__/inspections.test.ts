@@ -87,7 +87,32 @@ describe("PHPStan inspections", () => {
       [{ "builtin:phpstan:constant.notFound": { enabled: false }, "builtin:build:E1": { enabled: false } }],
     );
     const php = find(tree, "group:PHP")!;
-    expect(php.children.map((n) => n.id)).toEqual(["lsp:intelephense", "builtin:phpstan"]);
+    expect(php.children.map((n) => n.id)).toEqual([
+      "lsp:intelephense",
+      "builtin:phpstan",
+      "builtin:php-unnecessary-stop-statement",
+      "builtin:php-traditional-array-literal",
+      "builtin:php-unnecessary-double-quotes",
+      "builtin:php-isset-nested-access",
+      "builtin:php-void-return-value",
+      "builtin:php-array-push-single-element",
+      "builtin:php-str-functions",
+      "builtin:php-dirname-file",
+      "builtin:php-isset-coalesce",
+      "builtin:php-is-null",
+      "builtin:php-get-class",
+      "builtin:php-type-cast",
+      "builtin:php-combined-assignment",
+      "builtin:php-alias-function",
+      "builtin:php-short-ternary",
+      "builtin:php-redundant-cast",
+      "builtin:php-static-closure",
+      "builtin:php-nullsafe",
+      "builtin:php-first-class-callable",
+      "builtin:php-implode-order",
+      "builtin:php-unnecessary-else-branch",
+      "builtin:php-switch-match",
+    ]);
     const phpstan = find(tree, "PHP/builtin:phpstan")!;
     expect(phpstan.children.map((n) => [n.id, n.name])).toEqual([
       ["builtin:phpstan:constant.notFound", "constant.notFound"],
@@ -114,26 +139,31 @@ describe("inspections tree", () => {
     expect(tree.map((g) => g.name)).toEqual([
       "C/C++",
       "C#",
-      "Cargo",
+      "Dependencies",
       "Django",
       "EditorConfig",
       "General",
       "Gherkin",
       "GitHub Actions",
       "Gradle",
+      "HTML",
       "HTTP Client",
       "Java",
       "JavaScript",
+      "JavaScript and TypeScript",
       "Markdown",
       "Maven",
       "Other",
       "PHP",
       "Proofreading",
+      "Properties files",
       "Python",
       "SQL",
       "Thymeleaf",
       "TypeScript",
       "Version control",
+      "XML",
+      "YAML",
     ]);
     const python = find(tree, "group:Python")!;
     expect(python.children.map((n) => n.id)).toEqual([
@@ -146,11 +176,75 @@ describe("inspections tree", () => {
       "builtin:python-abstract-method",
       "builtin:python-redundant-override",
       "builtin:python-method-may-be-static",
+      "builtin:python-simplify-boolean-check",
+      "builtin:python-assignment-to-loop-or-with-parameter",
+      "builtin:python-single-quoted-docstring",
+      "builtin:python-shadowing-names",
+      "builtin:python-unnecessary-backslash",
+      "builtin:python-method-first-arg-assignment",
+      "builtin:python-chained-comparisons",
+      "builtin:python-redundant-parentheses",
+      "builtin:python-comparison-with-none",
+      "builtin:python-list-creation",
+      "builtin:python-incorrect-docstring",
+      "builtin:python-nested-decorators",
+      "builtin:python-dict-creation",
+      "builtin:python-shadowing-builtins",
+      "builtin:python-augment-assignment",
+      "builtin:python-decorator-outside-class",
+      "builtin:python-default-argument",
+      "builtin:python-division-by-zero",
+      "builtin:python-set-function-to-literal",
+      "builtin:python-broad-exception",
+      "builtin:python-property-definition",
+      "builtin:python-duplicate-dict-keys",
+    ]);
+    expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
+      "builtin:django-missing-template",
+      "builtin:django-unresolved-url",
+      "builtin:django-unresolved-partial",
+      "builtin:django-unloaded-tag",
+      "builtin:django-unloaded-filter",
+      "builtin:jinja-missing-template",
+      "builtin:django-url-arguments",
+      "builtin:django-close-tag",
+      "builtin:django-broken-line-comment",
+      "builtin:django-duplicated-block-names",
+      "builtin:django-end-block-names",
+      "builtin:django-unresolved-static-reference",
+      "builtin:django-extends-tag-position",
+      "builtin:django-comparison-whitespace",
     ]);
     expect(python.children[1]!.children.map((n) => n.id)).toEqual(["lsp:ruff:E501", "lsp:ruff:F401"]);
     expect(find(tree, "Python/lsp:ruff:F401")!.description).toContain("imported but unused");
     expect(find(tree, "group:Other")!.children.map((n) => n.id)).toEqual(["lsp:custom-ls"]);
+    expect(find(tree, "group:JavaScript and TypeScript")!.children.map((n) => n.id)).toEqual([
+      "builtin:js-shorthand-object-property",
+      "builtin:js-operator-assignment",
+      "builtin:js-arrow-function-braces",
+      "builtin:js-string-concatenation-template",
+    ]);
+    expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
+      "builtin:html-required-alt-attribute",
+      "builtin:html-extra-closing-tag",
+      "builtin:html-required-title-element",
+      "builtin:html-empty-self-closing-tag",
+    ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
+    expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
+      "builtin:yaml-recursive-alias",
+      "builtin:yaml-incompatible-types",
+    ]);
+    expect(find(tree, "group:Java")!.children.map((n) => n.id)).toEqual([
+      JAVA_SERIAL_VERSION_INSPECTION,
+      "builtin:java-unnecessary-label-on-break-statement",
+      "builtin:java-for-loop-replaceable-by-while",
+      "builtin:java-unnecessary-block-statement",
+      "builtin:java-multiple-variables-in-declaration",
+      "builtin:java-default-not-last-case-in-switch",
+      "builtin:java-missorted-modifiers",
+      "builtin:java-text-label-in-switch-statement",
+    ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
   });
@@ -166,15 +260,35 @@ describe("inspections tree", () => {
   it("derives tri-state checkboxes and toggles whole subtrees", () => {
     const python = find(tree, "group:Python")!;
     const ruff = find(tree, "Python/lsp:ruff")!;
-    let o = setEnabled({}, find(tree, "Python/lsp:ruff:F401")!, false);
+    const f401 = find(tree, "Python/lsp:ruff:F401")!;
+    const e501 = find(tree, "Python/lsp:ruff:E501")!;
+    let o = setEnabled({}, f401, false, tree);
     expect(o).toEqual({ "lsp:ruff:F401": { enabled: false } });
     expect(checkState(o, ruff)).toBe("mixed");
     expect(checkState(o, python)).toBe("mixed");
-    o = setEnabled(o, ruff, false);
+    o = setEnabled(o, ruff, false, tree);
     expect(checkState(o, ruff)).toBe("off");
-    o = setEnabled(o, python, true);
-    expect(o).toEqual({});
+    expect(checkState(o, f401)).toBe("off");
+    expect(checkState(o, e501)).toBe("off");
+    // A child without its own override is still off while its parent producer is disabled.
+    expect(checkState({ "lsp:ruff": { enabled: false } }, f401)).toBe("off");
+    // Re-enabling one child code under a disabled server re-enables the server while keeping siblings off.
+    o = setEnabled({ "lsp:ruff": { enabled: false } }, f401, true, tree);
+    expect(o).toEqual({ "lsp:ruff:E501": { enabled: false } });
+    expect(checkState(o, ruff)).toBe("mixed");
+    expect(checkState(o, f401)).toBe("on");
+    expect(checkState(o, e501)).toBe("off");
+    o = setEnabled(o, python, true, tree);
+    // The Python group has an inspection that is off by default, so turning it on records that one.
+    expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
     expect(checkState(o, python)).toBe("on");
+  });
+
+  it("drops a built-in inspection's severity override when set back to its default level", () => {
+    let o = setLevel({}, "builtin:spelling", "warning");
+    expect(o).toEqual({ "builtin:spelling": { severity: "warning" } });
+    o = setLevel(o, "builtin:spelling", "typo");
+    expect(o).toEqual({});
   });
 
   it("keeps an inspection that is off by default off until turned on", () => {

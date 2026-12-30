@@ -177,6 +177,8 @@ export type LspPopup =
       note?: string;
       /** Offers "Search in comments and strings" (Python). */
       commentsOption?: boolean;
+      /** Optional asynchronous validation, returning an inline refusal or null. */
+      validate?: (name: string) => Promise<string | null>;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }

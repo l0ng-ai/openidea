@@ -18,6 +18,7 @@ import { EditorSelection, EditorState, type ChangeSpec, type Extension } from "@
 import type { EditorView } from "@codemirror/view";
 import { whenSynced, type EditorDocContext } from "@/editor/api";
 import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
+import { backgroundRequestsBlocked } from "@/platform/backgroundRequests";
 import { call, commands, isTauri, nextRequestId, type PomCompletionOption } from "@/platform/ipc";
 
 interface DependencyTagSpec {
@@ -572,7 +573,7 @@ function completionExtension(ctx: EditorDocContext, isPom: boolean): Extension {
       const tag = pomTagCompletion(cm);
       if (tag) return tag;
     }
-    if (!isTauri()) return null;
+    if (!isTauri() || (!cm.explicit && backgroundRequestsBlocked())) return null;
     const view = cm.view;
     if (!view) return null;
     const id = nextRequestId();

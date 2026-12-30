@@ -182,6 +182,18 @@ describe("Find window", () => {
     expect(replaced).toEqual([]);
   });
 
+  it("replaces a match that was rewritten with all lines and typed again", async () => {
+    await find("foo();\nbar();");
+    select(1);
+    change(0, 13, "bar();\nbaz();");
+    // The rows show where it is now.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    change(0, 3, "foo");
+    button("Replace Selected");
+    await settle();
+    expect(replaced).toEqual(["1: foo();"]);
+  });
+
   it("does not replace a neighbour that reads the same as a deleted match", async () => {
     await find("foo\nfoo\nfoo");
     select(2);

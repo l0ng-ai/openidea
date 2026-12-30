@@ -1184,14 +1184,24 @@ describe("Built-in executable overrides", () => {
       // 1) Agent Sign In dialog (`copilot login`)
       fireEvent.click(await screen.findByRole("button", { name: "Sign In…" }));
       expect(await screen.findByRole("dialog", { name: "Sign In to GitHub Copilot" })).toBeInTheDocument();
+      expect(commands.loginSpawn).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("GitHub Enterprise host"), { target: { value: "example.ghe.com" } });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       await waitFor(() =>
         expect(commands.loginSpawn).toHaveBeenCalledWith(
           "copilot",
           expect.any(Number),
           expect.any(Number),
           expect.any(Function),
+          "example.ghe.com",
         ),
       );
+      // A failed sign-in asks for the host again, with the one typed.
+      act(() => onLoginEvent?.({ type: "exited", code: 1 }));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      expect(screen.getByLabelText("GitHub Enterprise host")).toHaveValue("example.ghe.com");
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      await waitFor(() => expect(commands.loginSpawn).toHaveBeenCalledTimes(2));
       act(() => {
         onLoginEvent?.({ type: "output", data: "Opening browser…\r\n" });
         onLoginEvent?.({ type: "exited", code: 0 });
@@ -1950,6 +1960,74 @@ describe("the agent list", () => {
     fireEvent.click(screen.getByRole("button", { name: "Model" }));
     fireEvent.click(await screen.findByRole("option", { name: "Grok 4.7" }));
     expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("Agent's default (256K)");
+  });
+
+  it("checks Qoder CN in a fresh project and follows model discovery through manual refresh", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("qoderclicn"),
+        id: "qodercn",
+        name: "Qoder CN",
+        canSignIn: true,
+        canCheckCliUpdate: false,
+        loginHint: "Run `qoderclicn login` in a terminal.",
+      },
+    ];
+    const cli = { installs: [], loginProgram: "qoderclicn", signedIn: true };
+    commands.executables = vi.fn(async () => cli);
+    const catalog = {
+      provider: "qodercn",
+      config: [model],
+      thoughtLevels: { sonnet: [], opus: [] },
+      refreshing: false,
+      refreshedAtMs: 1,
+      retryAtMs: null,
+      error: null,
+    };
+    const refreshModels = vi
+      .fn()
+      .mockResolvedValueOnce({ ...catalog, config: [], refreshing: true, refreshedAtMs: null })
+      .mockResolvedValueOnce(catalog)
+      .mockResolvedValue({ ...catalog, config: [{ ...model, current: "opus" }] });
+    commands.refreshModels = refreshModels;
+    await open(commands, new FakeBackend(), "Qoder CN");
+    expect(await screen.findByText("Signed in")).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: "Refresh sign-in status and models" });
+    expect(refresh).toBeDisabled();
+    const picker = await screen.findByRole("button", { name: "Model" }, { timeout: 3000 });
+    expect(picker).toHaveTextContent("Sonnet");
+    expect(refreshModels).not.toHaveBeenCalledWith("qodercn", null, true);
+    fireEvent.click(refresh);
+    expect(await screen.findByRole("button", { name: "Model" })).toHaveTextContent("Opus");
+    expect(refreshModels).toHaveBeenCalledWith("qodercn", null, true);
+    expect(commands.executables).toHaveBeenCalledTimes(2);
+    cli.signedIn = false;
+    fireEvent.click(refresh);
+    expect(await screen.findByText("Not signed in")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Model" })).toBeNull();
+    expect(refreshModels).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an unknown Qoder sign-in distinct from a model discovery failure", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("qoderclicn"),
+        id: "work",
+        base: "qodercn",
+        name: "Work",
+        canSignIn: true,
+        canCheckCliUpdate: false,
+      },
+    ];
+    commands.executables = vi.fn(async () => ({ installs: [], loginProgram: "qoderclicn" }));
+    commands.refreshModels = vi.fn().mockRejectedValue(new Error("Discovery timed out"));
+    await open(commands, new FakeBackend(), "Work");
+    expect(await screen.findByText("Sign-in status unknown")).toBeInTheDocument();
+    expect(await screen.findByText("Discovery timed out")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh sign-in status and models" })).toBeEnabled();
+    expect(screen.queryByText("Not signed in")).toBeNull();
   });
 
   it("says when an agent's settings aren't known yet", async () => {

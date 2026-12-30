@@ -74,6 +74,7 @@ import { warnPinnedFlutterDevice } from "@/workbench/flutterDevices";
 import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW } from "./flutter/devTools";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
 import { attachConfig } from "./attach";
+import { LISTEN_ACTION, listeningSession, togglePhpListening } from "./listen";
 import {
   isTargetAttach,
   isXdebugListen,
@@ -674,6 +675,18 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      id: LISTEN_ACTION,
+      title: "Listen for PHP Debug Connections",
+      category: "Debug",
+      icon: "debug-listen",
+      description:
+        "Starts or stops listening for Xdebug on port 9003 without a run configuration: each PHP request Xdebug starts is debugged",
+      keywords: ["xdebug", "php", "listen", "debug connections"],
+      toggled: () => listeningSession() !== null,
+      indicatesRunning: true,
+      run: () => report(tx("Cannot listen for PHP debug connections"), togglePhpListening()),
+    },
+    {
       id: "debug.startConfig",
       title: "Debug…",
       category: "Debug",
@@ -845,6 +858,7 @@ export function registerDebugActions(): () => void {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
+              ...(isJavaAttachTarget(arg) ? { attached: arg.attached } : {}),
               show: (arg as { show?: boolean }).show,
               ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
@@ -903,6 +917,7 @@ export function registerDebugActions(): () => void {
             "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
               ? (arg.onStructuralChange as () => Promise<void>)
               : undefined,
+          updated: "updated" in arg && (arg.updated === "notify" || arg.updated === "silent") ? arg.updated : undefined,
         });
       },
     },
@@ -1100,7 +1115,7 @@ export function registerDebugActions(): () => void {
       id: "debug.rerun",
       title: "Rerun",
       category: "Debug",
-      icon: "rerun",
+      icon: "restart-debug",
       when: "debugCanRerun",
       // ⌘R / Ctrl+F5 rerun only in the Debug tool window (⌘R is Replace in the editor).
       keyWhen: "activeToolWindow == 'debug'",

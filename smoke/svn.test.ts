@@ -7,6 +7,7 @@
  * through the server protocol:
  * crates/ide-host/tests/svn.rs `a_working_copy_through_the_server_protocol`.
  */
+import { Channel } from "@tauri-apps/api/core";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,6 +98,7 @@ test.skipIf(!svn)("commits and logs a Subversion working copy through the server
         stage: [join(root, "notes.txt")],
       },
       nextRequestId(),
+      new Channel<string>(),
     ),
   );
   expect(revision).toBe("2");

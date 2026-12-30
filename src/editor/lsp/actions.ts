@@ -32,6 +32,7 @@ import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
 import { findUsagesInFile, gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
+import { acceptImportHint } from "./importPopup";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
@@ -47,18 +48,12 @@ import {
   formatDocument,
   reformatCode,
   reformatDialog,
-  snapshotImportsCleanup,
+  snapshotImports,
   vcsChangedRanges,
   type FormatResult,
 } from "./format";
 import { showHint } from "./hint";
-import {
-  refactorThis,
-  runRefactoring,
-  safeDelete,
-  showNothingHere,
-  startHierarchyRefactoring,
-} from "@/editor/refactor";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { evaluateWhen } from "@/platform/context";
 import { isolateHistory } from "@codemirror/commands";
 import { textEditsToChanges } from "./positions";
@@ -166,10 +161,14 @@ const fixStylelintProblems = (v: EditorView) =>
 const REMOVE_UNUSED_IMPORTS_FIRST = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact"]);
 
 /** Removes unused imports where the server keeps that apart from organizing them; true when it did. */
-export async function removeUnusedImports(target: EditorView | DocumentAttachment): Promise<boolean> {
+export async function removeUnusedImports(
+  target: EditorView | DocumentAttachment,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
   const language = ("context" in target ? target.context() : docOf(target))?.language;
   if (!language || !REMOVE_UNUSED_IMPORTS_FIRST.has(language)) return false;
-  return applyKindSilently(target, "source.removeUnusedImports");
+  return applyKindSilently(target, "source.removeUnusedImports", signal);
 }
 
 const optimizeImports = async (v: EditorView) => {
@@ -190,6 +189,15 @@ const optimizeImports = async (v: EditorView) => {
  * as the file it will be written to (`formatAsFile`), like Reformat Code there.
  */
 export async function optimizeSnapshotImports(view: EditorView, path: string): Promise<void> {
+  const incomplete = view.state
+    .facet(snapshotImports)
+    .map((s) => s.incomplete?.(view.state))
+    .find(Boolean);
+  if (incomplete) {
+    runSnapshotImports(view, "organize");
+    showHint(view, incomplete);
+    return;
+  }
   const start = view.state.doc;
   let text = start;
   let changes = ChangeSet.empty(start.length);
@@ -206,20 +214,20 @@ export async function optimizeSnapshotImports(view: EditorView, path: string): P
       text = step.apply(text);
     }
   } catch (e) {
-    // Without the server, the local clean-ups still apply; report only when they changed nothing.
-    if (!cleanUpSnapshotImports(view)) reportLspError(view, e, true);
+    // Without the server, imports are still organized locally; report only when that changed nothing.
+    if (!runSnapshotImports(view, "organize")) reportLspError(view, e, true);
     return;
   }
   // Typed over while the server worked: the edits no longer fit.
   if (view.state.doc === start && !changes.empty) view.dispatch({ changes, userEvent: "input.format" });
-  cleanUpSnapshotImports(view);
+  runSnapshotImports(view, "cleanUp");
 }
 
-/** Runs the `snapshotImportsCleanup` steps on the current text; true when one changed it. */
-function cleanUpSnapshotImports(view: EditorView): boolean {
+/** Runs a local `snapshotImports` step on the current text; true when it changed it. */
+function runSnapshotImports(view: EditorView, step: "cleanUp" | "organize"): boolean {
   let changed = false;
-  for (const cleanUp of view.state.facet(snapshotImportsCleanup)) {
-    const spec = cleanUp(view.state);
+  for (const imports of view.state.facet(snapshotImports)) {
+    const spec = imports[step]?.(view.state);
     if (!spec) continue;
     view.dispatch({ ...spec, userEvent: "input.format" });
     changed = true;
@@ -277,27 +285,40 @@ export interface CleanupOptions {
 }
 
 /** Code Cleanup of one document: the server's fix-all, organize imports, then reformat (whose result it returns). */
-async function cleanup(target: EditorView | DocumentAttachment, o: CleanupOptions): Promise<FormatResult | null> {
-  if (o.fixAll !== false) await applyKindSilently(target, "source.fixAll");
+async function cleanup(
+  target: EditorView | DocumentAttachment,
+  o: CleanupOptions,
+  signal?: AbortSignal,
+): Promise<FormatResult | null> {
+  if (signal?.aborted) return null;
+  if (o.fixAll !== false) await applyKindSilently(target, "source.fixAll", signal);
+  if (signal?.aborted) return null;
   if (o.optimizeImports !== false) {
-    await removeUnusedImports(target);
-    await applyKindSilently(target, "source.organizeImports");
+    await removeUnusedImports(target, signal);
+    if (signal?.aborted) return null;
+    await applyKindSilently(target, "source.organizeImports", signal);
   }
-  if (o.reformat === false) return null;
+  if (signal?.aborted || o.reformat === false) return null;
   const ranges = o.changedTextOnly ? await vcsChangedRanges(target) : undefined;
+  if (signal?.aborted) return null;
   return "context" in target
-    ? formatAttachedDocument(target, ranges)
-    : formatDocument(target, { explicit: false, selectionOnly: false, ranges });
+    ? formatAttachedDocument(target, ranges, signal)
+    : formatDocument(target, { explicit: false, selectionOnly: false, ranges, signal });
 }
 
 /** Clean up and save one file of a background batch through its shared document. */
-export async function cleanupFile(path: string, o: CleanupOptions): Promise<FormatResult | null> {
+export async function cleanupFile(path: string, o: CleanupOptions, signal?: AbortSignal): Promise<FormatResult | null> {
+  if (signal?.aborted) return null;
   const doc = await attachDocument(path, { preserveTabHistory: true }).catch(() => null);
   if (!doc) return null;
   try {
-    const result = await cleanup(doc, o);
-    // Save actions could reformat the entire file after a changed-text-only reformat.
-    await doc.save({ exact: true });
+    if (signal?.aborted) return null;
+    const before = doc.contents();
+    const result = await cleanup(doc, o, signal);
+    // Save only when cleanup actually edited the document: avoids saving unrelated
+    // unsaved edits in untouched open tabs or writing a file cancelled before edits,
+    // while still flushing an earlier completed step so unopened models do not leak dirty.
+    if (!doc.contents().eq(before)) await doc.save({ exact: true });
     return result;
   } finally {
     doc.release();
@@ -316,6 +337,13 @@ const generateItem = (e: GenerateEntry) => ({
 export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
 export const OVERRIDE_TITLE = /\boverride\b/i;
+
+const refactorings = () => import("@/editor/refactor");
+const refactorThis = lazyFunction(refactorings, "refactorThis");
+const runRefactoring = lazyFunction(refactorings, "runRefactoring");
+const safeDelete = lazyFunction(refactorings, "safeDelete");
+const showNothingHere = lazyFunction(refactorings, "showNothingHere");
+const startHierarchyRefactoring = lazyFunction(refactorings, "startHierarchyRefactoring");
 
 function editorAction(
   id: string,
@@ -471,9 +499,15 @@ export function registerLspActions(): () => void {
         keywords: ["type declaration", "preview"],
       },
     ),
-    editorAction("code.showIntentions", "Show Context Actions", "Code", showIntentions, {
-      keywords: ["intention", "quick fix", "lightbulb"],
-    }),
+    editorAction(
+      "code.showIntentions",
+      "Show Context Actions",
+      "Code",
+      (v) => (acceptImportHint(v) ? undefined : showIntentions(v)),
+      {
+        keywords: ["intention", "quick fix", "lightbulb"],
+      },
+    ),
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
@@ -599,7 +633,7 @@ export function registerLspActions(): () => void {
         if (cell && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(cell, startRename);
         const ed = activeEditor();
         if (ed && evaluateWhen(EDITOR_WHEN, ctx)) return refactorThis(ed.view, startRename);
-        showNothingHere();
+        return showNothingHere();
       },
     },
     editorAction("refactor.rename", "Rename…", "Refactor", startRename),

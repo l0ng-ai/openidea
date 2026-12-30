@@ -85,6 +85,7 @@ export const intellijWindows: Record<string, string[]> = {
   "find.usagesInFile": ["Ctrl+F7"],
   "find.showUsages": ["Ctrl+Alt+F7"],
   "find.recentUsages": [],
+  "find.usagesSettings": ["Ctrl+Alt+Shift+F7"],
   "find.highlightUsages": ["Ctrl+Shift+F7"],
 
   // Code
@@ -430,6 +431,12 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "vcs.update": ["Ctrl+T"],
   "vcs.rollback": ["Ctrl+Alt+Z"],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": ["Alt+Shift+K"],
+  "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],
@@ -478,6 +485,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Ctrl+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,
@@ -547,6 +555,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertChanges": ["Ctrl+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Ctrl+F5"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Ctrl+Alt+Up"],
   "db.nextPage": ["Ctrl+Alt+Down"],
@@ -561,6 +570,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Ctrl+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
   // Git Log / File History (outside popups): before the Agents input, which yields to a panel claiming Ctrl+L.
@@ -634,6 +645,8 @@ export const intellijWindows: Record<string, string[]> = {
   "find.openInWindow": ["Alt+F7"],
   "find.field.newLine": ["Ctrl+Shift+Enter"],
   "find.field.recentSearches": ["Alt+Down"],
+  // Keep the tools' existing paste / raw paste shortcuts.
+  "tool.pasteFromHistory": ["Ctrl+Alt+Shift+V"],
   "editor.pasteHistory.paste": ["Enter"],
   "editor.pasteHistory.remove": ["Delete", "Backspace"],
 };

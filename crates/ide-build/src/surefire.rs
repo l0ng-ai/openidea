@@ -39,8 +39,9 @@ pub fn surefire_config(
     let project = model.projects.iter().find(|p| same(&root.join(&p.dir), module))?;
     let pom = root.join(&project.pom);
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let entries = std::fs::read_dir(cache_dir).into_iter().flatten().flatten();
     // A cache written before the POM last changed would apply an old configuration.
-    let effective = std::fs::read_dir(cache_dir).ok()?.flatten().map(|e| e.path()).find_map(|path| {
+    let effective = entries.map(|e| e.path()).find_map(|path| {
         let name = path.file_name()?.to_str()?;
         if !(name.starts_with("effective-pom-") && name.ends_with(".xml")) || modified(&path) < modified(&pom) {
             return None;
@@ -103,18 +104,21 @@ fn read(project: &Element, props: &HashMap<String, String>, own: bool) -> Surefi
     }
     let value = |text: &str| resolve(text.trim(), props);
     let mut config = SurefireConfig::default();
+    // Surefire applies systemPropertyVariables after all legacy systemProperties, even across
+    // the plugin and its default-test execution.
+    for c in &configurations {
+        for p in c.list("systemProperties", "property") {
+            if let Some(name) = p.text_of("name") {
+                config.system_properties.insert(name, value(&p.text_of("value").unwrap_or_default()));
+            }
+        }
+    }
     for c in configurations {
         if let Some(arg_line) = c.child("argLine") {
             config.arg_line = split_arg_line(&value(&arg_line.text));
         }
         for p in c.child("systemPropertyVariables").map_or(&[][..], |p| &p.children) {
             config.system_properties.insert(p.name.clone(), value(&p.text));
-        }
-        // `<systemProperties>`: `<property><name/><value/></property>` (deprecated, still honoured).
-        for p in c.list("systemProperties", "property") {
-            if let Some(name) = p.text_of("name") {
-                config.system_properties.insert(name, value(&p.text_of("value").unwrap_or_default()));
-            }
         }
         for e in c.child("environmentVariables").map_or(&[][..], |e| &e.children) {
             config.environment.insert(e.name.clone(), value(&e.text));
@@ -193,6 +197,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_surefire_from_the_module_before_the_cache_directory_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join("cache");
+        std::fs::write(root.join("pom.xml"), POM).unwrap();
+        let model = crate::load(root, &cache, None).maven.unwrap();
+        let config = surefire_config(root, &cache, &model, root, None).unwrap();
+        assert_eq!(config.system_properties["openidea.fail"], "true");
+        assert_eq!(config.environment["TZ"], "UTC");
+        assert!(!cache.exists());
+    }
+
+    #[test]
     fn reads_the_module_pom_and_the_effective_pom_the_sync_cached() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -219,6 +236,34 @@ mod tests {
         let config = surefire_config(root, &cache, &model(root), root, None).unwrap();
         assert_eq!(config.arg_line[0], "-Xmx1g");
         assert_eq!(config.environment["TZ"], "Asia/Tokyo");
+    }
+
+    #[test]
+    fn system_property_variables_win_over_legacy_properties_across_configurations() {
+        let pom = r#"<project><build><plugins><plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <same>modern</same>
+            <cross>plugin</cross>
+            <override>initial</override>
+          </systemPropertyVariables>
+          <systemProperties>
+            <property><name>same</name><value>legacy</value></property>
+            <property><name>other</name><value>kept</value></property>
+          </systemProperties>
+        </configuration>
+        <executions><execution><id>default-test</id><configuration>
+          <systemProperties combine.children="append"><property><name>cross</name><value>execution</value></property></systemProperties>
+          <systemPropertyVariables><override>final</override></systemPropertyVariables>
+        </configuration></execution></executions>
+        </plugin></plugins></build></project>"#;
+        let project = xml::parse(pom).unwrap();
+        let properties = read(&project, &HashMap::new(), true).system_properties;
+        assert_eq!(properties["same"], "modern");
+        assert_eq!(properties["cross"], "plugin");
+        assert_eq!(properties["other"], "kept");
+        assert_eq!(properties["override"], "final");
     }
 
     #[test]

@@ -26,7 +26,10 @@ import {
   type TestResults,
   type TestStatus,
 } from "./testing";
+import { openTestDiff } from "./testConsole";
 import { nodeComparison } from "./testing/comparison";
+import { sharedPackagePath } from "./testing/go";
+import { jvmFrameTarget, type FileTarget } from "./links";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { AUTO_TEST_DELAYS, autoTestDelay, setAutoTestDelay } from "./autoRerun";
 import { ExportTestResultsDialog } from "./ExportTestResultsDialog";
@@ -89,13 +92,22 @@ function saveTestFilters(f: TestFilters) {
 export function showTestDiff(node: TestNode): boolean {
   const c = nodeComparison(node);
   if (!c) return false;
-  void executeAction("diff.compareTexts", {
-    path: `${node.path.join("/")}.txt`,
-    title: tx`Comparison Failure: ${node.name}`,
-    left: { text: c.expected, label: c.labels?.expected ?? "Expected" },
-    right: { text: c.actual, label: c.labels?.actual ?? "Actual" },
-  });
+  openTestDiff({ path: node.path, name: node.name, comparison: c });
   return true;
+}
+
+/** The first segment of a JVM test node's path: a qualified class name (`com.acme.OrderTest`). */
+const JVM_CLASS_RE = /^(?:[\w$]+\.)+[A-Z][\w$]*$/;
+
+/**
+ * Where a JVM test leads when no stack frame located it: a passed test's reports name only its
+ * class and method, so find the file by the class and the line by the test chain in it.
+ */
+function jvmNodeTarget(n: TestNode): FileTarget | null {
+  const cls = n.path[0];
+  if (!cls || !JVM_CLASS_RE.test(cls)) return null;
+  const file = `${cls.slice(cls.lastIndexOf(".") + 1).split("$")[0]}.java`;
+  return { ...jvmFrameTarget(cls, file, undefined), test: n.path.slice(0, 2) };
 }
 
 export function StatusIcon({ status }: { status: TestStatus | null }) {
@@ -209,6 +221,8 @@ export interface TestTreeViewProps {
   module?: string | null;
   /** The Docker / Compose run target the run is in (`containerTarget`). */
   container?: string | null;
+  /** `go test` runs: the top-level rows are packages, named by their import path. */
+  goPackages?: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
   running: boolean;
@@ -236,6 +250,7 @@ export function TestTreeView({
   cwd,
   module,
   container,
+  goPackages = false,
   selected,
   onSelect,
   running,
@@ -281,7 +296,7 @@ export function TestTreeView({
   );
 
   const jumpToSource = (n: TestNode, focus = true) => {
-    const target = n.location ?? firstLocated(n)?.location;
+    const target = n.location ?? firstLocated(n)?.location ?? jvmNodeTarget(n);
     if (target) void openTarget(target, cwd, focus, module, container);
   };
   // Set while the view selects a test itself (tracking, first failure, next / previous failed),
@@ -298,7 +313,7 @@ export function TestTreeView({
 
   // The agents feature's action: the failure becomes a draft the user reviews and sends.
   const diagnose = async (n: TestNode, name: string) => {
-    const located = n.location ?? firstLocated(n)?.location;
+    const located = n.location ?? firstLocated(n)?.location ?? jvmNodeTarget(n);
     const path = located ? await resolveTarget(located, cwd, module, container).catch(() => null) : null;
     // Rust's `left` / `right` don't say which side is expected; the output excerpt shows them as written.
     const parsed = nodeComparison(n);
@@ -317,7 +332,7 @@ export function TestTreeView({
     if (!node) return;
     const ids = sel.has(node.id) ? [...sel] : [node.id];
     const name = ids.length === 1 ? (results.get(ids[0]!)?.name ?? node.name) : `${ids.length} tests`;
-    const located = node.location ?? firstLocated(node)?.location;
+    const located = node.location ?? firstLocated(node)?.location ?? jvmNodeTarget(node);
     e.preventDefault();
     const supported = onRunTests ? (canRunTests?.(ids) ?? true) : false;
     const itemsFor = (enabled: boolean) => {
@@ -381,6 +396,13 @@ export function TestTreeView({
     const shown = showPassed && showIgnored ? [...results.roots] : filterTree(results.roots, keep);
     return byDuration || sortAlphabetically ? sortTree(shown, byDuration) : shown;
   }, [results, version, showPassed, showIgnored, sortAlphabetically, byDuration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Of all the packages, not the shown ones: the filters don't rename rows.
+  const sharedPath = useMemo(
+    () => (goPackages ? sharedPackagePath(results.roots.map((n) => n.name)) : ""),
+    [goPackages, results, version], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const isPackage = (n: TestNode) => goPackages && n.path.length === 1 && n.name.includes("/");
 
   // Expand failed suites by default (IDEA reveals failures); the user's toggles win afterwards.
   const effectiveExpanded = useMemo(() => {
@@ -470,8 +492,17 @@ export function TestTreeView({
     if (n.location) void openTarget(n.location, cwd, focus, module, container);
     return step;
   });
-  const hasPrevFailed = findOccurrence(roots, selected, -1, treeModel) !== null;
-  const hasNextFailed = findOccurrence(roots, selected, 1, treeModel) !== null;
+  // The More Actions menu's Previous / Next Failed Test flags; skip the two full-tree walks while it is closed.
+  const failedNav = useMemo(
+    () =>
+      moreMenu
+        ? {
+            prev: findOccurrence(roots, selected, -1, treeModel) !== null,
+            next: findOccurrence(roots, selected, 1, treeModel) !== null,
+          }
+        : { prev: false, next: false },
+    [moreMenu, roots, selected],
+  );
 
   return (
     <div className={styles.testPane}>
@@ -561,13 +592,13 @@ export function TestTreeView({
               kind: "action",
               action: "navigate.prevOccurrence",
               label: "Previous Failed Test",
-              disabled: !hasPrevFailed,
+              disabled: !failedNav.prev,
             },
             {
               kind: "action",
               action: "navigate.nextOccurrence",
               label: "Next Failed Test",
-              disabled: !hasNextFailed,
+              disabled: !failedNav.next,
             },
             { kind: "separator" },
             {
@@ -637,8 +668,11 @@ export function TestTreeView({
           return (
             <span className={styles.testRow}>
               <StatusIcon status={s} />
-              <span className={clsx(styles.testName, s === "skipped" && styles.skipped)} title={n.name}>
-                {n.name}
+              <span
+                className={clsx(styles.testName, isPackage(n) && styles.testPackage, s === "skipped" && styles.skipped)}
+                title={n.name}
+              >
+                {isPackage(n) ? n.name.slice(sharedPath.length) : n.name}
               </span>
               {d !== undefined && <span className={styles.testDuration}>{formatDuration(d)}</span>}
             </span>

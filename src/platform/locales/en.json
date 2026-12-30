@@ -490,6 +490,7 @@
   "menu.build.rebuildProject": "Rebuild Project",
   "menu.build.buildArtifacts": "Build Artifacts",
   "menu.build.flutter": "Flutter",
+  "menu.build.android": "Android",
   "menu.build.xcode": "Xcode",
   "menu.build.cmake": "CMake",
   "menu.toolwindow.build": "Build",
@@ -622,5 +623,6 @@
   "search.bookmarks.count": "{count, plural, one {# bookmark} other {# bookmarks}}",
   "search.find.matches": "{matches, plural, one {# match} other {# matches}} in {files, plural, one {# file} other {# files}}",
   "search.find.matchesIncomplete": "{matches, plural, one {#+ match} other {#+ matches}} in {files, plural, one {#+ file} other {#+ files}}",
-  "settings.zoom.hint": "Change with {zoomIn} or {zoomOut}. Set to 100% with {reset}"
+  "settings.zoom.hint": "Change with {zoomIn} or {zoomOut}. Set to 100% with {reset}",
+  "menu.find.usagesSettings": "Find Usages Settings…"
 }

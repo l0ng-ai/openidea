@@ -17,7 +17,6 @@ import {
 } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import type { Variable } from "@/platform/ipc";
-import { showHint } from "@/editor/lsp/hint";
 import { executionLine } from "../inlineWatches";
 import { activeSession, rootOf, useDebug, useExecutionPoint } from "../state";
 import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
@@ -25,7 +24,7 @@ import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowS
 import { tx } from "@/platform/i18n";
 import { identifierOccurrences, identifiersIn, inlineValue, shownValue } from "../values";
 import { formatStringVariables } from "./rustFormat";
-import { valueHint } from "./valueTooltip";
+import { showQuickValue } from "./valueTooltip";
 import styles from "./editor.module.css";
 
 /** How far above the execution point inline values are shown. */
@@ -204,10 +203,7 @@ class InlineValues extends WidgetType {
         const session = activeSession();
         if (!session || session.status !== "paused") return;
         const pos = view.posAtDOM(piece);
-        showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
-          pos,
-          timeout: 60_000,
-        });
+        showQuickValue(view, pos, part.name, part.variable, session.id, null);
       });
       span.append(piece);
       if (part.truncated) {
@@ -221,10 +217,7 @@ class InlineValues extends WidgetType {
           const session = activeSession();
           if (!session || session.status !== "paused") return;
           const pos = view.posAtDOM(show);
-          showHint(view, () => valueHint(view, part.name, part.variable, session.id, null, { pos }), {
-            pos,
-            timeout: 60_000,
-          });
+          showQuickValue(view, pos, part.name, part.variable, session.id, null);
         });
         span.append(show);
       }
@@ -242,6 +235,8 @@ interface Exec {
 }
 
 const setExec = StateEffect.define<Exec | null>();
+/** Forces a rebuild of the inline values, which otherwise only follow document and debug-state changes. */
+const refreshInline = StateEffect.define<null>();
 
 function currentExec(path: string): Exec | null {
   const p = useExecutionPoint.getState();
@@ -374,7 +369,9 @@ export function executionPoint(ctx: EditorDocContext): Extension {
           const cur = this.view.state.field(execField);
           const moved = cur?.line !== next?.line || cur?.top !== next?.top || !!cur !== !!next;
           // Locals can change without moving the execution point.
-          this.view.dispatch(moved ? { effects: setExec.of(next) } : {});
+          this.view.dispatch({
+            effects: moved ? [setExec.of(next), refreshInline.of(null)] : refreshInline.of(null),
+          });
         });
       }
       destroy() {
@@ -394,21 +391,22 @@ export function executionPoint(ctx: EditorDocContext): Extension {
         this.decorations = this.build();
         this.unsubSettings = onWorkflowSettingsChange(
           (s) => s.debugger.inlineValues,
-          () => queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
+          () => queueMicrotask(() => !this.destroyed && this.view.dispatch({ effects: refreshInline.of(null) })),
         );
         this.unsubMarks = useObjectMarks.subscribe(() =>
-          queueMicrotask(() => !this.destroyed && this.view.dispatch({})),
+          queueMicrotask(() => !this.destroyed && this.view.dispatch({ effects: refreshInline.of(null) })),
         );
       }
 
       update(u: ViewUpdate) {
         const changedExec = u.startState.field(execField) !== u.state.field(execField);
+        const refreshed = u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshInline)));
         if (
           u.docChanged ||
           u.viewportChanged ||
           changedExec ||
           syntaxTree(u.startState) !== syntaxTree(u.state) ||
-          u.transactions.length
+          refreshed
         )
           this.decorations = this.build();
       }

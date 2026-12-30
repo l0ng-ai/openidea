@@ -23,7 +23,13 @@ import {
   type Action,
 } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
-import { dispatchOverrides, shortcutFamilies, shortcutOverride, shortcutParent } from "./keymaps/shortcutInheritance";
+import {
+  dispatchOverrides,
+  isShortcutGroup,
+  shortcutFamilies,
+  shortcutOverride,
+  shortcutParent,
+} from "./keymaps/shortcutInheritance";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
@@ -44,6 +50,7 @@ import { FIELD_EDIT_EVENT, fieldEditChange } from "./fieldEdit";
 import { insertPastCmdGuard } from "./webkitCmdInput";
 import { isPageSwipe, PAGE_SWIPE_EVENT } from "./pageSwipe";
 import { featuresReady, featuresReadyNow } from "./startupReadiness";
+import { restoreSimulatedAltGr } from "./simulatedAltGr";
 
 export type Keymap = Record<string, string[]>;
 
@@ -238,6 +245,12 @@ function isClaimed(e: KeyboardEvent, stroke: string): boolean {
   return false;
 }
 
+/** Whether the target of `e` keeps the keystroke (Vim's Ctrl+W): shortcuts handled outside the dispatcher leave it alone too. */
+export function keyClaimed(e: KeyboardEvent): boolean {
+  const stroke = strokeOf(e);
+  return !!stroke && isClaimed(e, stroke);
+}
+
 type MenuShortcutMatch = (() => void) | "disabled" | "prefix";
 
 interface MenuShortcutScope {
@@ -355,7 +368,7 @@ function cachedBindings() {
   // so user overrides win over preset bindings on the same keystroke.
   const dispatch = dispatchOverrides(overrides);
   const entries: Array<[string, string[]]> = [
-    ...Object.entries(base).filter(([id]) => !shortcutFamilies.has(id) && !Object.hasOwn(dispatch, id)),
+    ...Object.entries(base).filter(([id]) => !isShortcutGroup(id) && !Object.hasOwn(dispatch, id)),
     ...Object.entries(dispatch),
   ];
   const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
@@ -416,7 +429,7 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
   )
     return extensionCache.usable;
   const builtIn: Keymap = { ...platformPreset(preset), ...dispatchOverrides(overrides) };
-  for (const id of shortcutFamilies.keys()) delete builtIn[id];
+  for (const id of Object.keys(builtIn).filter(isShortcutGroup)) delete builtIn[id];
   const taken = new Set(Object.values(builtIn).flatMap((keys) => keys.map(normalizeBinding)));
   const usable: Keymap = {};
   for (const [id, keys] of Object.entries(extensions)) {
@@ -598,11 +611,15 @@ export function formatBinding(binding: string, mac = isMacHost()): string {
   if (isMouseBinding(binding)) {
     const parts = normalizeBinding(binding).split("+");
     const key = parts.pop();
-    let label = `${key} Click`;
+    let label: string;
     if (key === "WheelUp") label = tx("Wheel Up");
-    if (key === "WheelDown") label = tx("Wheel Down");
-    if (key === "Button1") label = "Left Click";
-    if (key === "Button2") label = tx("Middle Click");
+    else if (key === "WheelDown") label = tx("Wheel Down");
+    else if (key === "Button1") label = tx("Left Click");
+    else if (key === "Button2") label = tx("Middle Click");
+    else if (key === "Button3") label = tx("Button3 Click");
+    else if (key === "Button4") label = tx("Button4 Click");
+    else if (key === "Button5") label = tx("Button5 Click");
+    else label = `${key} Click`;
     return mac ? parts.map((p) => SYMBOLS[p] ?? p).join("") + label : [...parts, label].join("+");
   }
   if (!mac)
@@ -668,7 +685,7 @@ const DOUBLE_TAP_STEP_MS = 300;
 const DOUBLE_TAP_TYPING_GUARD_MS = 100;
 const WHEEL_GESTURE_GAP_MS = 150;
 
-function isDiscreteWheelEvent(e: WheelEvent): boolean {
+export function isDiscreteWheelEvent(e: WheelEvent): boolean {
   // WebViews also send mouse notches in pixel mode, with legacy ticks in units of 120.
   const ticks = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
   return e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || (!!ticks && ticks % 120 === 0);
@@ -871,15 +888,18 @@ function whenContextForKey(e: KeyboardEvent, ctx: ContextKeys): ContextKeys {
   // keep their shortcuts.
   const editor = el?.closest(".cm-editor");
   if (editor && !editor.hasAttribute("data-editor-text-field")) return ctx;
-  if (!isPlainTextField(node) && !ctx.popupOpen && !(editor && ctx.diffEditorFocus)) return ctx;
-  return {
-    ...ctx,
-    editorTextFocus: false,
-    diffEditorFocus: false,
-    embeddedEditorFocus: false,
-    suspendEditorKeys: true,
-  };
+  // A dialog beside the workbench (`Dialog`'s `modeless="window"`) opens no popup layer.
+  const ownWindow = el?.closest("[data-modeless-window]");
+  if (!isPlainTextField(node) && !ctx.popupOpen && !ownWindow && !(editor && ctx.diffEditorFocus)) return ctx;
+  return { ...ctx, ...NO_EDITOR_FOCUS };
 }
+
+const NO_EDITOR_FOCUS: ContextKeys = {
+  editorTextFocus: false,
+  diffEditorFocus: false,
+  embeddedEditorFocus: false,
+  suspendEditorKeys: true,
+};
 
 /** A previously assigned standalone key keeps its original scope. A copy of a shared key stays local. */
 export function shortcutKeyWhen(
@@ -889,9 +909,9 @@ export function shortcutKeyWhen(
 ): string | undefined {
   if (!action.sharedKeyWhen) return action.keyWhen;
   const parent = shortcutParent(action.id);
-  if (!binding || !parent) return action.sharedKeyWhen;
+  if (!binding || !(parent || shortcutFamilies.has(action.id))) return action.sharedKeyWhen;
   const preset = PRESETS[draft.preset];
-  const shared = [preset?.[action.id], preset?.[parent], draft.overrides[parent]];
+  const shared = [preset?.[action.id], ...(parent ? [preset?.[parent], draft.overrides[parent]] : [])];
   return shared.some((keys) => keys?.some((b) => normalizeBinding(b) === binding))
     ? action.sharedKeyWhen
     : action.keyWhen;
@@ -900,7 +920,21 @@ export function shortcutKeyWhen(
 export function actionForShortcut(id: string, binding?: string): Action | undefined {
   const action = getAction(id);
   if (!action?.sharedKeyWhen) return action;
-  return { ...action, keyWhen: shortcutKeyWhen(action, useKeymap.getState(), binding) };
+  const keyWhen =
+    binding && runsInFocusedEditor(binding)
+      ? action.sharedKeyWhen
+      : shortcutKeyWhen(action, useKeymap.getState(), binding);
+  return { ...action, keyWhen };
+}
+
+/** Whether `binding` now runs an action that needs the focused text editor, such as Delete Line. */
+function runsInFocusedEditor(binding: string): boolean {
+  const ctx = getContext();
+  const elsewhere: ContextKeys = { ...ctx, ...NO_EDITOR_FOCUS, editorFocus: false, textEditorActive: false };
+  return idsForBinding(binding).some((id) => {
+    const action = getAction(id);
+    return !!action && isActionKeyEnabled(action, ctx) && !isActionKeyEnabled(action, elsewhere);
+  });
 }
 
 function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, e: KeyboardEvent): boolean {
@@ -956,7 +990,7 @@ function typesCharacter(
 }
 
 /**
- * AltGr (reported as Ctrl+Alt on Windows) typing a character into a text field
+ * AltGr (not Ctrl+Alt, see `simulatedAltGr`) typing a character into a text field
  * or editor, e.g. `}` on a German or `ł` on a Polish layout: the character wins
  * over a Ctrl+Alt shortcut on the same key, as in IDEA.
  */
@@ -1198,6 +1232,7 @@ export function installKeyboardDispatcher(
   target: Window = window,
   now: () => number = () => performance.now(),
 ): () => void {
+  restoreSimulatedAltGr(target);
   dispatchers++;
   let pending: string[] = [];
   let pendingMenu: MenuShortcutScope | undefined;
@@ -1273,6 +1308,8 @@ export function installKeyboardDispatcher(
       reset();
       if (KEY_MODIFIER[e.key]) return;
     }
+    // While the phone app's on-screen keyboard is up, Shift only changes the letter case.
+    if (KEY_MODIFIER[e.key] && document.documentElement.hasAttribute("data-keyboard")) return;
     if (doubleModifier.keyDown(e, restricted ? undefined : heldAction)) return;
     if (isImeKey(e)) return;
     const stroke = strokeOf(e);
@@ -1459,8 +1496,8 @@ export function installKeyboardDispatcher(
     const stroke = mouseStrokeOf(e);
     if (!stroke) return;
     if (e.button === 0) {
-      // The editor sets the caret under the pointer before dispatching the action.
-      if (e.target instanceof Element && e.target.closest(".cm-content")) return;
+      // The editor sets the caret under the pointer before dispatching the action; rich text opens its own links.
+      if (e.target instanceof Element && e.target.closest(".cm-content, [contenteditable='true'] a[href]")) return;
       if (!dispatchMouseShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();

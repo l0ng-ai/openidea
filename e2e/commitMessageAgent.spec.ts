@@ -236,3 +236,72 @@ test("a model can be chosen without choosing an agent first, and writes the mess
     ],
   });
 });
+
+test("a provider's model writes the message without an agent", async ({ workbench: page }) => {
+  await stubRepositoryAndAgent(page, "unused");
+  await stubSettingsWrites(page);
+  await page.evaluate(async () => {
+    const h = window.__ipc.handlers;
+    h.agent_providers = () => [];
+    h.agent_model_services = () => ({
+      revision: "1",
+      bindings: {},
+      services: [
+        {
+          id: "s1",
+          name: "Local Gateway",
+          preset: "custom",
+          baseUrl: "http://localhost:11434",
+          protocol: "chatCompletions",
+          models: [
+            { id: "off", protocol: "chatCompletions", enabled: false },
+            { id: "qwen3:8b", protocol: "chatCompletions", enabled: true },
+            { id: "qwen3:8b", protocol: "responses", enabled: true },
+          ],
+          openaiPath: "v1",
+          anthropicPath: "",
+          geminiPath: "",
+          timeoutSeconds: 12,
+          apiKey: null,
+          hasKey: false,
+        },
+      ],
+    });
+    h.agent_complete_prompt = () => "```\nUpdate the Gradle build\n```";
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("file.settings", "vcs.commit");
+  });
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const agent = dialog.getByRole("button", { name: "Agent", exact: true });
+  const model = dialog.getByRole("button", { name: "Model", exact: true });
+
+  // From the Agent list: its first enabled model is chosen with it.
+  await agent.click();
+  await page.getByRole("option", { name: "Local Gateway" }).click();
+  await expect(agent).toHaveText("Local Gateway");
+  await expect(model).toHaveText(/^qwen3:8b/);
+  await expect(dialog.getByRole("button", { name: "Effort", exact: true })).toBeDisabled();
+  await expect(dialog.getByText("The changes are sent straight to the provider's model")).toBeVisible();
+
+  // From the Model list, which chooses the provider too.
+  await agent.click();
+  await page.getByRole("option", { name: "Automatic (the agent of the latest task)" }).click();
+  await model.click();
+  await page.keyboard.type("gateway");
+  await expect(page.getByRole("listbox", { name: "Model" }).getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("Enter");
+  await expect(agent).toHaveText("Local Gateway");
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.keyboard.press("Meta+k");
+  const panel = page.getByRole("region", { name: "Commit", exact: true });
+  await panel.getByRole("button", { name: "Generate Commit Message with Agent" }).click();
+  await expect
+    .poll(() => fieldText(panel.getByRole("textbox", { name: "Commit message" })))
+    .toBe("Update the Gradle build");
+  expect(await ipcCalls(page, "agent_create")).toEqual([]);
+  expect(await ipcCalls(page, "agent_complete_prompt")).toEqual([
+    expect.objectContaining({ service: "s1", model: "qwen3:8b", protocol: "chatCompletions" }),
+  ]);
+});

@@ -153,6 +153,8 @@ fn a_list_has_the_commits_of_the_log_in_a_shallow_clone() {
         git(&dir, &["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", &format!("local {i}")]);
     }
     assert_eq!(same_commits(&dir, &range("@{u}..HEAD")).len(), 3);
+    same_commits(&dir, &recent(1));
+    same_commits(&dir, &LogQuery { branch: Some("origin/main~2".into()), ..recent(1) });
     let all = same_commits(&dir, &recent(50));
     assert!(all.len() > 5 && all.len() < 60, "{}", all.len());
 }
@@ -173,5 +175,26 @@ fn a_list_has_the_commits_of_the_log_with_replaced_and_grafted_parents() {
         }
         assert_eq!(same_commits(&dir, &range("@{u}..HEAD")).len(), 7);
         same_commits(&dir, &recent(50));
+        same_commits(&dir, &LogQuery { branch: Some(child), ..recent(1) });
     }
+}
+
+#[test]
+fn one_commit_is_listed_without_reading_the_history_before_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("repo");
+    std::fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    let one = LogQuery { list_only: true, ..recent(1) };
+    let log = |query: &LogQuery| Repo::discover(&dir).unwrap().unwrap().log(query);
+    // Before the first commit both queries fail alike.
+    assert_eq!(log(&one).unwrap_err().message, log(&recent(1)).unwrap_err().message);
+    for i in 0..5 {
+        git(&dir, &["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", &format!("commit {i}")]);
+    }
+    same_commits(&dir, &recent(1));
+    let early = git(&dir, &["rev-parse", "HEAD~3"]);
+    std::fs::remove_file(dir.join(".git/objects").join(&early[..2]).join(&early[2..])).unwrap();
+    assert!(log(&recent(1)).is_err());
+    assert_eq!(log(&one).unwrap()[0].message, "commit 4");
 }

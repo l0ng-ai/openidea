@@ -13,7 +13,15 @@ import { fileSourceName, parseSourceUrl } from "./model";
 import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
 import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
 import { nodeTarget, objectOf, tableOf, type DbNode } from "./nodes";
-import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type DbObjectRef, type ScriptKind } from "./objects";
+import {
+  SCRIPT_LABELS,
+  canDrop,
+  canModifyTable,
+  canRename,
+  runsSql,
+  type DbObjectRef,
+  type ScriptKind,
+} from "./objects";
 import {
   connectedTargets,
   createsDatabases,
@@ -210,6 +218,8 @@ function batchTableDropLabel(objects: readonly DbObjectRef[]): string | undefine
   switch (objects[0]?.kind) {
     case "table":
       return tx`Drop ${count} Tables…`;
+    case "foreignTable":
+      return tx`Drop ${count} Foreign Tables…`;
     case "view":
       return tx`Drop ${count} Views…`;
     case "materializedView":
@@ -353,6 +363,23 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
     ];
   }
 
+  if (!runsSql(driver)) {
+    if (n.kind !== "source") return [refresh, ...(o ? [{ label: "Copy/Paste", submenu: [copyRef] }] : [])];
+    return [
+      act("db.properties", n, { label: "Properties" }),
+      sep,
+      { label: "New", icon: "plus", submenu: dataSourceItems() },
+      { label: "Copy/Paste", submenu: [copyRef, act("db.duplicateSource", n)] },
+      moveSourcesMenu([n]),
+      refresh,
+      act("db.disconnect", n, { disabled: !connectedTargets(n.source.id ?? "").length }),
+      sep,
+      rename,
+      sep,
+      act("db.drop", n, { label: "Remove Data Source…" }),
+    ];
+  }
+
   switch (n.kind) {
     case "sourceFolder":
       return [
@@ -426,7 +453,9 @@ function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): M
         sqlScripts(n, false),
         ...(n.kind === "schema" ? [act("db.compareSchemas", n)] : []),
         ...importExport(dumpItems(n, true)),
-        ...(n.kind === "schema" || ["tables", "views", "materializedViews"].includes(n.folder) ? [diagrams(n)] : []),
+        ...(n.kind === "schema" || ["tables", "foreignTables", "views", "materializedViews"].includes(n.folder)
+          ? [diagrams(n)]
+          : []),
         ...(n.kind === "schema" ? [sep, drop] : []),
       ];
     case "table":

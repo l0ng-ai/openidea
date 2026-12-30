@@ -195,14 +195,17 @@ test("Start SSH Session in Directory opens a shell in the folder, a file's folde
   });
   const remote = page.getByRole("tree", { name: "Remote files" });
   const item = page.getByRole("menuitem", { name: "Start SSH Session in Directory", exact: true });
+  const sessions = async () => (await ipcCalls(page, "ssh_open_terminal")).map(({ id, cwd }) => ({ id, cwd }));
+  // A hidden terminal tab connects only when it is shown, so wait for each session before opening the next.
   await remote.getByRole("treeitem", { name: "assets", exact: true }).click({ button: "right" });
   await item.click();
+  await expect.poll(async () => (await sessions()).length).toBe(1);
   await remote.getByRole("treeitem", { name: "index.html", exact: true }).click({ button: "right" });
   await item.click();
+  await expect.poll(async () => (await sessions()).length).toBe(2);
   const box = (await remote.boundingBox())!;
   await page.mouse.click(box.x + 70, box.y + box.height - 10, { button: "right" });
   await item.click();
-  const sessions = async () => (await ipcCalls(page, "ssh_open_terminal")).map(({ id, cwd }) => ({ id, cwd }));
   await expect.poll(async () => (await sessions()).length).toBe(3);
   expect(await sessions()).toEqual([
     { id: "demo", cwd: "/srv/demo/assets" },

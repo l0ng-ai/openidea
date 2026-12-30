@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installImeKeyGuard } from "./ime";
+import { installImeKeyGuard, proseEditorAttributes, proseInputProps } from "./ime";
 
 let uninstall: () => void;
 let seen: KeyboardEvent[];
@@ -91,5 +91,46 @@ describe("installImeKeyGuard", () => {
     press("field", { key: "Enter", keyCode: 229 });
     expect(handler).toHaveBeenCalledTimes(1);
     uninstall = installImeKeyGuard(window);
+  });
+});
+
+describe("mobile prose keyboard attributes", () => {
+  it("enables autocorrect, sentence capitalization, spell check, and writing suggestions on touch devices", () => {
+    expect(proseEditorAttributes(true, { enterKeyHint: "send" })).toEqual({
+      spellcheck: "true",
+      autocorrect: "on",
+      autocapitalize: "sentences",
+      writingsuggestions: "true",
+      enterkeyhint: "send",
+    });
+    expect(proseInputProps(true, { enterKeyHint: "enter" })).toEqual({
+      spellCheck: true,
+      autoComplete: "off",
+      autoCorrect: "on",
+      autoCapitalize: "sentences",
+      writingsuggestions: "true",
+      enterKeyHint: "enter",
+    });
+  });
+
+  it("keeps autocorrect, autocapitalize, and writing suggestions off on desktop (#9348)", () => {
+    expect(proseEditorAttributes(false, { enterKeyHint: "send" })).toEqual({
+      spellcheck: "false",
+      autocorrect: "off",
+      autocapitalize: "off",
+      writingsuggestions: "false",
+    });
+    expect(proseEditorAttributes(false, { desktopSpellCheck: true })).toEqual({
+      spellcheck: "true",
+      autocorrect: "off",
+      autocapitalize: "off",
+      writingsuggestions: "false",
+    });
+    expect(proseInputProps(false, { desktopSpellCheck: true, enterKeyHint: "send" })).toEqual({
+      spellCheck: true,
+      autoComplete: "off",
+      autoCorrect: "off",
+      autoCapitalize: "off",
+    });
   });
 });

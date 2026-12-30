@@ -19,7 +19,9 @@ import type {
 } from "@/bindings";
 import { useMarkupHtml } from "@/editor/lsp/markdown";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { useTx } from "@/platform/i18n";
+import { proseInputProps } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
 import {
@@ -228,6 +230,7 @@ function PromptPreview({ text }: { text: string }) {
 
 function PromptContent({ preview }: { preview: boolean }) {
   const tx = useTx();
+  const touch = useFormFactor((s) => s.touch);
   const text = useAutomations((s) => s.draftPrompt);
   return (
     <div className={styles.promptContent}>
@@ -235,6 +238,7 @@ function PromptContent({ preview }: { preview: boolean }) {
         id="automation-prompt-input"
         hidden={preview}
         className={styles.promptTextarea}
+        {...proseInputProps(touch, { desktopSpellCheck: true })}
         value={text}
         onChange={(e) => setAutomationPrompt(e.target.value)}
         placeholder={tx("Describe what the agent should inspect, verify, or report on each run…")}

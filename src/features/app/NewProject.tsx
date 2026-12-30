@@ -11,30 +11,33 @@
 import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { create } from "zustand";
 import {
   call,
   commands,
   isCancelled,
+  isErrorKind,
   isTauri,
   nextRequestId,
   type Field,
   type GeneratorInfo,
   type Requirement,
+  type RemoteTarget,
   type ScaffoldEvent,
   type Sdk,
   type SdkKind,
 } from "@/platform/ipc";
 import { choosePath } from "@/platform/choosePath";
 import { dirname, useProject } from "@/platform/project";
+import { defaultMavenParent, mavenParentDir, type MavenParentOption } from "@/platform/mavenParent";
 import { isModuleLocation } from "@/platform/projectModules";
 import { useTx, useTxTemplate } from "@/platform/i18n";
-import { logError } from "@/platform/errorLog";
 import { openRemoteProject } from "@/workbench/projectWindow";
-import { isRemoteWindow, remoteLocation, useRemote } from "@/platform/remote";
-import { windowBackgroundHex } from "@/workbench/theme";
+import { remoteLocation, routeNewProject, useRemote } from "@/platform/remote";
+import { sshSessionName, useLocalSshConfigs } from "@/platform/sshSessions";
+import { sshLabel } from "@/platform/remoteSettings";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import {
+  Button,
   Checkbox,
   DependencyPicker,
   Dialog,
@@ -60,46 +63,10 @@ import {
 } from "./newProjectTemplate";
 import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
 import styles from "./newProject.module.css";
-
-const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
-const showInPage = () => useNewProject.setState({ open: true });
-
-/** Sent by the New Project window to its project window with the created folder. */
-export const NEW_PROJECT_CREATED = "openidea://new-project/created";
-
-/** File › New Project…: its own window in the desktop app, else a dialog in this page. */
-export function showNewProject() {
-  if (!isTauri() || isRemoteWindow()) return showInPage();
-  void call(commands.windowOpenNewProject(windowBackgroundHex())).catch((e: unknown) => {
-    logError("cannot open the New Project window", e);
-    showInPage();
-  });
-}
-
-/** Opens a project the New Project window created, like the in-page dialog does. */
-export function openCreatedProject(dir: string) {
-  void getCurrentWebviewWindow()
-    .setFocus()
-    .catch(() => {});
-  return openProjectWithPolicy(dir);
-}
+import { useNewProject } from "./newProjectState";
 
 export function NewProjectOverlay() {
   const open = useNewProject((s) => s.open);
-  useEffect(() => {
-    if (!isTauri()) return;
-    let disposed = false;
-    let off: (() => void) | undefined;
-    void getCurrentWebviewWindow()
-      .listen<{ dir: string }>(NEW_PROJECT_CREATED, ({ payload }) => {
-        void openCreatedProject(payload.dir).catch((e: unknown) => logError("cannot open the new project", e));
-      })
-      .then((u) => (disposed ? u() : (off = u)));
-    return () => {
-      disposed = true;
-      off?.();
-    };
-  }, []);
   return open ? <NewProjectDialog onClose={() => useNewProject.setState({ open: false })} /> : null;
 }
 
@@ -117,8 +84,51 @@ export function joinPath(dir: string, name: string): string {
   return dir.endsWith("/") || dir.endsWith("\\") ? `${dir}${name.trim()}` : `${dir}${sep}${name.trim()}`;
 }
 
+/** A location on a machine: `distro` is its WSL distribution (`null`: this machine). */
+interface ProjectHost {
+  distro: string | null;
+  path: string;
+}
+
+/** Whether `location` is on a network share, which may be a WSL distribution's. */
+const isShare = (location: string) => /^[\\/]{2}/.test(location);
+
+/**
+ * The machine and folder of `location`, so that a project on a `\\wsl.localhost` share is created
+ * by its distribution. `null` until that is known; `distro` is the last known one meanwhile.
+ */
+function useProjectHost(location: string, enabled: boolean): { host: ProjectHost | null; distro: string | null } {
+  const [resolved, setResolved] = useState<(ProjectHost & { location: string }) | null>(null);
+  const share = enabled && isShare(location);
+  useEffect(() => {
+    if (!share) return;
+    let live = true;
+    // Debounced: each distribution named while typing would be connected to.
+    const timer = setTimeout(() => {
+      const found = (host: ProjectHost) => live && setResolved({ location, ...host });
+      commands
+        .wslResolve(location)
+        .then((wsl) =>
+          found(
+            wsl?.target.kind === "wsl"
+              ? { distro: wsl.target.distro, path: wsl.path }
+              : { distro: null, path: location },
+          ),
+        )
+        .catch(() => found({ distro: null, path: location }));
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [location, share]);
+  if (!share) return { host: { distro: null, path: location }, distro: null };
+  return { host: resolved?.location === location ? resolved : null, distro: resolved?.distro ?? null };
+}
+
 function errorText(e: unknown) {
-  return e instanceof Error ? e.message : String(e);
+  // A command without a result type rejects with the plain error object.
+  return typeof e === "object" && e !== null && "message" in e ? String(e.message) : String(e);
 }
 
 const LOCATION_KEY = "openidea.newProject.location";
@@ -140,8 +150,7 @@ function saveLocation(key: string, dir: string) {
   }
 }
 
-function locationKey(): string {
-  const target = useRemote.getState().session?.target;
+function locationKey(target = useRemote.getState().session?.target): string {
   return target ? `${LOCATION_KEY}.${remoteLocation(target, "/")}` : LOCATION_KEY;
 }
 
@@ -252,6 +261,7 @@ function namePatternError(pattern: string | null | undefined, name: string): str
 
 const NO_VALUES: Values = {};
 const NO_FIELDS: Field[] = [];
+const NO_MAVEN_PARENTS: readonly MavenParentOption[] = [];
 
 interface Job {
   steps: string[];
@@ -346,6 +356,7 @@ export function NewProjectDialog({
   moduleRoot,
   preset,
   location: presetLocation,
+  mavenParents = NO_MAVEN_PARENTS,
 }: {
   onClose: () => void;
   standalone?: boolean;
@@ -355,6 +366,8 @@ export function NewProjectDialog({
   moduleRoot?: string;
   preset?: GeneratorPreset;
   location?: string;
+  /** Maven POMs that can own a generated module. Only used by New Module. */
+  mavenParents?: readonly MavenParentOption[];
 }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -369,9 +382,16 @@ export function NewProjectDialog({
   const [name, setName] = useState(DEFAULT_NAME);
   /** Until the user types a name, it follows the first free `untitled…` in the location. */
   const [nameEdited, setNameEdited] = useState(false);
-  /** The project path last found taken (something other than an empty folder is there). */
-  const [takenPath, setTakenPath] = useState<string | null>(null);
-  const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
+  const configs = useLocalSshConfigs(standalone);
+  const [ssh, setSsh] = useState("");
+  const [locations, setLocations] = useState<Record<string, string>>(() => ({
+    "": presetLocation ?? initialLocation(),
+  }));
+  const location = locations[ssh] ?? (lastLocation(locationKey({ kind: "ssh", config: ssh })) || "~");
+  const setLocation = (dir: string) => setLocations((all) => ({ ...all, [ssh]: dir }));
+  const [checked, setChecked] = useState<{ path: string; error: string | null } | null>(null);
+  /** The chosen parent POM (`""` = none); `null` until one is chosen. */
+  const [chosenParent, setChosenParent] = useState<string | null>(null);
   /** The result joins the open project: no repository of its own, and its location isn't kept. */
   const joins = !!moduleRoot || !!preset;
   const title = preset?.title ?? (moduleRoot ? "New Module" : "New Project");
@@ -381,10 +401,12 @@ export function NewProjectDialog({
   const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
   // Tagged with their generator, so another generator's warnings don't linger until its own check returns.
-  const [requirements, setRequirements] = useState<{ generator: string; list: Requirement[] }>({
-    generator: "",
-    list: [],
-  });
+  const [requirements, setRequirements] = useState<{
+    generator: string;
+    valuesKey: string;
+    list: Requirement[];
+    error?: string;
+  } | null>(null);
   /** Installed SDKs by kind, once detected. */
   const [sdks, setSdks] = useState<Partial<Record<string, Sdk[]>>>({});
   const detecting = useRef(new Set<string>());
@@ -409,16 +431,48 @@ export function NewProjectDialog({
     // Otherwise the user's home.
     void import("@tauri-apps/api/path")
       .then((p) => p.homeDir())
-      .then(setLocation)
+      .then((dir) => setLocations((all) => (all[""] ? all : { ...all, "": dir })))
       .catch(() => {});
   }, [presetLocation]);
 
+  const { host, distro } = useProjectHost(location.trim(), standalone && !ssh);
+  const target = useMemo<RemoteTarget | null>(
+    () => (ssh ? { kind: "ssh", config: ssh } : distro !== null ? { kind: "wsl", distro } : null),
+    [ssh, distro],
+  );
+  const [retry, setRetry] = useState(0);
+  const hostLocation = host?.path ?? "";
+
+  // Before the effects that call the backend: they run where the project will be.
   useEffect(() => {
+    if (standalone) routeNewProject(target);
+  }, [standalone, target]);
+
+  useEffect(() => {
+    let live = true;
+    // What was detected or chosen on another machine doesn't apply to this one.
+    setCatalog(null);
+    setCatalogError(null);
+    setRequirements(null);
+    setChecked(null);
+    setDynamicError(null);
+    setSdks({});
+    setEdited({});
+    setDynamic(null);
+    detecting.current = new Set();
     commands
       .scaffoldCatalog()
-      .then(setCatalog)
-      .catch((e: unknown) => setCatalogError(errorText(e)));
-  }, []);
+      .then((list) => {
+        if (!live) return;
+        setCatalog(list);
+        if (!preset) setSelected((id) => (list.some((g) => g.id === id) ? id : "empty"));
+      })
+      .catch((e: unknown) => live && setCatalogError(errorText(e)));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reloaded per machine only
+  }, [target, retry]);
 
   const generator = catalog?.find((g) => g.id === selected) ?? null;
   const editedValues = edited[selected] ?? NO_VALUES;
@@ -445,6 +499,15 @@ export function NewProjectDialog({
     return out;
   }, [fields, name, ownValues, xcode, platform]);
   const valuesKey = JSON.stringify(values);
+  const mavenParentVisible =
+    !!moduleRoot &&
+    (generator?.id === "java" || generator?.id === "kotlin") &&
+    values.build === "maven" &&
+    mavenParents.length > 0;
+
+  const mavenParent = mavenParentVisible
+    ? (chosenParent ?? defaultMavenParent(mavenParents, presetLocation ?? moduleRoot))
+    : "";
 
   useEffect(() => {
     if (!generator?.dynamic) return;
@@ -466,13 +529,21 @@ export function NewProjectDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch per generator, server and SDK only
   }, [dynamicKey, generator?.dynamic]);
 
+  // Cancel the old host's options before clearing its route.
+  useEffect(() => {
+    if (standalone) return () => routeNewProject(null);
+  }, [standalone]);
+
   useEffect(() => {
     if (!generator) return;
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldRequirements(generator.id, JSON.parse(valuesKey) as Values))
-        .then((list) => live && setRequirements({ generator: generator.id, list }))
-        .catch(() => live && setRequirements({ generator: generator.id, list: [] }));
+        .then((list) => live && setRequirements({ generator: generator.id, valuesKey, list }))
+        .catch(
+          (e: unknown) =>
+            live && setRequirements({ generator: generator.id, valuesKey, list: [], error: errorText(e) }),
+        );
     }, 300);
     return () => {
       live = false;
@@ -485,7 +556,8 @@ export function NewProjectDialog({
     for (const kind of sdkKinds.split(",")) {
       if (!kind || sdks[kind] || detecting.current.has(kind)) continue;
       detecting.current.add(kind);
-      const found = (list: Sdk[]) => setSdks((all) => ({ ...all, [kind]: list }));
+      const machine = detecting.current;
+      const found = (list: Sdk[]) => machine === detecting.current && setSdks((all) => ({ ...all, [kind]: list }));
       call(commands.sdkDetect(kind as SdkKind))
         .then(found)
         .catch(() => found([]));
@@ -498,19 +570,22 @@ export function NewProjectDialog({
   const syntaxError = projectNameError(name);
   const folder = projectFolder(generator?.directory, fields, name, ownValues);
   const remote = useRemote((s) => s.session);
-  const invalidLocation = !!remote && remote.os !== "windows" && !location.trim().startsWith("/");
-  const path = location.trim() && !syntaxError && !invalidLocation ? joinPath(location.trim(), folder) : "";
+  const invalidLocation = ssh
+    ? !!hostLocation && !/^(?:~(?:\/|$)|\/|[a-zA-Z]:[\\/])/.test(hostLocation)
+    : !!remote && remote.os !== "windows" && !location.trim().startsWith("/");
+  const path = hostLocation && !syntaxError && !invalidLocation ? joinPath(hostLocation, folder) : "";
   const moduleLocationError = moduleRoot && path && !isModuleLocation(moduleRoot, path);
   const nameError =
     syntaxError ??
     (invalidLocation ? "Enter an absolute location" : null) ??
     (moduleLocationError ? "Create the module inside the opened project" : null) ??
     namePatternError(generator?.namePattern, name) ??
-    (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
+    (checked?.path === path ? checked.error : null);
 
+  const ready = !ssh || (!!catalog && configuring);
   useEffect(() => {
-    const dir = location.trim();
-    if (nameEdited || !dir || invalidLocation) return;
+    const dir = hostLocation;
+    if (!ready || nameEdited || !dir || invalidLocation) return;
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldFreeName(dir, DEFAULT_NAME))
@@ -521,16 +596,31 @@ export function NewProjectDialog({
       live = false;
       clearTimeout(timer);
     };
-  }, [location, nameEdited, invalidLocation]);
+  }, [hostLocation, target, ready, nameEdited, invalidLocation]);
 
   useEffect(() => {
-    if (!path) return;
+    if (!path || !ready) return;
     let live = true;
-    const dir = location.trim();
+    const dir = hostLocation;
     const timer = setTimeout(() => {
-      call(commands.scaffoldTargetTaken(dir, folder))
-        .then((taken) => live && setTakenPath(taken ? path : null))
-        .catch(() => {});
+      // SSH needs a new directory. The local and WSL wizards also accept an empty one.
+      const check = ssh
+        ? call(commands.scaffoldFreeName(dir, folder)).then((free) => free !== folder)
+        : call(commands.scaffoldTargetTaken(dir, folder));
+      check
+        .then(
+          (taken) =>
+            live &&
+            setChecked({
+              path,
+              error: !taken
+                ? null
+                : ssh
+                  ? "A file or folder with this name already exists"
+                  : "A folder with this name already exists and is not empty",
+            }),
+        )
+        .catch((e: unknown) => live && ssh && setChecked({ path, error: errorText(e) }));
     }, 150);
     return () => {
       live = false;
@@ -538,27 +628,37 @@ export function NewProjectDialog({
     };
     // `path` already reflects `location` and `name`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path]);
+  }, [path, target, ready]);
   const visibleFields = fields.filter((f) => isVisible(f, values) && !(preset && f.id in preset.values));
   const invalidField = visibleFields.find((f) => fieldError(f, values[f.id] ?? ""));
-  const missing = requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
+  const missing =
+    requirements && requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
   // A service with nothing to add (`dotnet` missing) leaves the fixed fields, which is a loaded answer.
   const loadingDynamic = !!generator?.dynamic && dynamic?.key !== dynamicKey && !dynamicError;
+  const sshError =
+    ssh && (!configs.some((c) => c.id === ssh) ? tx("SSH configuration not found") : requirements?.error);
+  const pending =
+    !!ssh &&
+    (checked?.path !== path ||
+      requirements?.generator !== generator?.id ||
+      requirements?.valuesKey !== valuesKey ||
+      !!sshError);
   const invalid =
-    !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;
+    pending || !generator || !!nameError || !hostLocation || !!invalidField || missing.length > 0 || loadingDynamic;
 
   const browse = async () => {
     const dir = await choosePath({
       directory: true,
       title: "Project Location",
       defaultPath: invalidLocation ? undefined : location || undefined,
+      ...(ssh ? { ssh } : {}),
     });
     if (dir) setLocation(dir);
   };
 
   const createProject = async () => {
     if (invalid || job || !generator) return;
-    const key = locationKey();
+    const key = locationKey(target?.kind === "ssh" ? target : undefined);
     const request = nextRequestId();
     const channel = new Channel<ScaffoldEvent>();
     const next: Job = {
@@ -567,6 +667,7 @@ export function NewProjectDialog({
       error: null,
       cancel: () => void commands.cancelRequest(request).catch(() => {}),
     };
+    if (ssh) setChecked(null);
     setJob(next);
     channel.onmessage = (e) =>
       setJob((j) =>
@@ -574,13 +675,14 @@ export function NewProjectDialog({
       );
     const submitted: Values = {};
     for (const f of fields) if (isVisible(f, values)) submitted[f.id] = values[f.id] ?? "";
+    if (mavenParentVisible && mavenParent) submitted.mavenParent = mavenParent;
     if (xcode) submitted.platform = platform;
     try {
-      const dir = await call(
+      const created = await call(
         commands.scaffoldCreate(
           {
             generator: generator.id,
-            location: location.trim(),
+            location: hostLocation,
             name: name.trim(),
             git: git && generator.git,
             values: submitted,
@@ -589,6 +691,12 @@ export function NewProjectDialog({
           channel,
         ),
       );
+      const dir =
+        target?.kind === "ssh"
+          ? remoteLocation(target, created)
+          : distro === null
+            ? created
+            : `//wsl.localhost/${distro}${created}`;
       if (!joins) saveLocation(key, location.trim());
       saveRemembered(fields, submitted);
       if (onCreated) {
@@ -601,7 +709,13 @@ export function NewProjectDialog({
       else await openProjectWithPolicy(dir);
     } catch (e) {
       if (isCancelled(e)) setJob(null);
-      else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
+      else {
+        const error =
+          ssh && isErrorKind(e, "unavailable")
+            ? `${txTemplate(errorText(e))}\n${tx`Check ${path} on the SSH host before trying again.`}`
+            : errorText(e);
+        setJob((j) => (j ? { ...j, error } : j));
+      }
     }
   };
 
@@ -637,6 +751,16 @@ export function NewProjectDialog({
       />
       <div className={styles.list} role="listbox" aria-label={tx("Generators")}>
         {catalogError && <div className={styles.error}>{txTemplate(catalogError)}</div>}
+        {target && catalogError && (
+          <Button onClick={() => setRetry((n) => n + 1)}>
+            <T>Retry</T>
+          </Button>
+        )}
+        {target && !catalog && !catalogError && (
+          <div className={styles.hint}>
+            <T>Connecting to the host…</T>
+          </div>
+        )}
         {groupedEntries(catalog ?? [], query).map(([group, entries]) => (
           <div key={group} role="group" aria-label={tx(group)}>
             <div className={styles.groupLabel}>{tx(group)}</div>
@@ -703,6 +827,30 @@ export function NewProjectDialog({
             setName(e.target.value);
           }}
         />
+        {standalone && (configs.length > 0 || ssh) && (
+          <>
+            <label className={styles.label} htmlFor="np-host">
+              <T>Create in:</T>
+            </label>
+            <Select
+              id="np-host"
+              className={styles.fieldSelect}
+              value={ssh}
+              options={[
+                { value: "", verbatim: true, label: distro ? tx`WSL: ${distro}` : tx("This computer") },
+                ...configs.map((c) => ({
+                  value: c.id,
+                  label: sshSessionName(c),
+                  detail: tx`SSH: ${sshLabel(c)}`,
+                  verbatim: true,
+                  verbatimDetail: true,
+                })),
+              ]}
+              onChange={setSsh}
+              aria-label={tx("Create in:")}
+            />
+          </>
+        )}
         <label className={styles.label} htmlFor="np-location">
           <T>Location:</T>
         </label>
@@ -730,6 +878,28 @@ export function NewProjectDialog({
             : path &&
               txTemplate(moduleRoot ? `Module will be created in: ${path}` : `Project will be created in: ${path}`)}
         </div>
+        {mavenParentVisible && (
+          <>
+            <label className={styles.label} htmlFor="np-maven-parent">
+              <T>Parent:</T>
+            </label>
+            <Select
+              id="np-maven-parent"
+              className={`${styles.fieldSelect} ${styles.parentSelect}`}
+              value={mavenParent}
+              options={[
+                { value: "", label: tx("None") },
+                ...mavenParents.map((parent) => ({ value: parent.value, label: parent.label })),
+              ]}
+              onChange={(value) => {
+                setChosenParent(value);
+                const parent = mavenParents.find((candidate) => candidate.value === value);
+                setLocation(parent ? mavenParentDir(parent) : (presetLocation ?? moduleRoot));
+              }}
+              aria-label={tx("Parent:")}
+            />
+          </>
+        )}
         {generator?.git && !joins && (
           <>
             <span />
@@ -760,6 +930,7 @@ export function NewProjectDialog({
           </>
         )}
       </div>
+      {sshError && <div className={styles.error}>{txTemplate(sshError)}</div>}
       {missing.map((r) => (
         <div key={r.program} className={styles.missing}>
           <Icon name="warning" />

@@ -153,15 +153,23 @@ export const useSkillsCatalog = create<SkillsCatalogState>(() => ({
 }));
 
 let listenerAttached = false;
+let catalogSeq = 0;
+
+export function resetSkillsCatalog(): void {
+  catalogSeq++;
+  useSkillsCatalog.setState({ skills: [], loaded: false });
+}
 
 export async function refreshSkillsCatalog(backend: SkillsBackend = defaultSkillsBackend): Promise<void> {
   if (!isTauri()) return;
+  const seq = ++catalogSeq;
   const skills = await backend.list().catch(() => null);
-  if (skills) useSkillsCatalog.setState({ skills, loaded: true });
+  if (skills && seq === catalogSeq) useSkillsCatalog.setState({ skills, loaded: true });
 }
 
 export function useSkillsCatalogSync(eager: boolean, backend: SkillsBackend = defaultSkillsBackend): void {
   const root = useProject((s) => s.project?.root);
+  const trusted = useProject((s) => s.project?.trusted);
   useEffect(() => {
     if (!isTauri()) return;
     const onFocus = () => void refreshSkillsCatalog(backend);
@@ -183,5 +191,5 @@ export function useSkillsCatalogSync(eager: boolean, backend: SkillsBackend = de
       });
     }
     return () => window.removeEventListener("focus", onFocus);
-  }, [eager, root, backend]);
+  }, [eager, root, trusted, backend]);
 }

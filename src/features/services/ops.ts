@@ -4,15 +4,14 @@ import { parseArgs } from "@/platform/commandLine";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { ComposeService, PruneTarget } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
-import { openCreateContainerDialog } from "./createContainer";
-import { promptExec, promptText } from "./dialogs";
 import { rememberExec } from "./execHistory";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
-import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
+import { devContainerConfigOf, devContainerFolderOf } from "./devContainerLabels";
 import {
   composeServiceOf,
   imageRemovalRef,
@@ -41,6 +40,15 @@ import {
   useServices,
   type DetailTab,
 } from "./store";
+
+const dialogs = () => import("./dialogs");
+const promptExec = lazyFunction(dialogs, "promptExec");
+const promptText = lazyFunction(dialogs, "promptText");
+const openServiceDevContainerLimitsDialog = lazyFunction(
+  () => import("./containerResources"),
+  "openServiceDevContainerLimitsDialog",
+);
+const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
 
 /**
  * The operation in progress on `t`: a start / stop / … of its containers, or for a

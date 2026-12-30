@@ -24,7 +24,7 @@ import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
 import { isDialogOpen, openDialog } from "./dialogs";
-import { useBranches } from "./gitMenuDialogs";
+import { useBranches } from "./branchQueries";
 import { saveVcsSetting } from "./settingsUi";
 import { formatTime } from "./model";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
@@ -59,6 +59,7 @@ import { formatPushOutcomes, partialPushReport, type RepoPushOutcome } from "./p
 import {
   currentRepo,
   currentRepoRoot,
+  logOf,
   notifySvnProjectUpdated,
   refreshNow,
   repoName,
@@ -241,9 +242,6 @@ function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
     </Dialog>
   );
 }
-
-const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
-  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit, listOnly: true }));
 
 type PushSource = Pick<BranchInfo, "head" | "headCommit" | "upstream" | "outgoing">;
 
@@ -659,7 +657,8 @@ function MultiPushDialog({
       if (!alive) return;
       const fulfilled = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
       const loaded = fulfilled.map((r) => r.repo);
-      setRemotesOf(Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes])));
+      const remotes = Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes]));
+      setRemotesOf(remotes);
       setLoadErrors(
         selectedBranch || review || !loaded.length
           ? results.flatMap((r, index) =>
@@ -671,20 +670,18 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      setChecked(
-        new Set(
-          list
-            .filter((r) => {
-              if (repositories) return true;
-              if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
-              if (only !== undefined) return !hasNothingToPush(r);
-              const destination = r.choices?.destination?.selection;
-              const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
-              return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
-            })
-            .map((r) => r.root),
-        ),
-      );
+      const initial = list.filter((r) => {
+        if (repositories) return true;
+        if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
+        if (only !== undefined) return !hasNothingToPush(r);
+        const destination = r.choices?.destination?.selection;
+        const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
+        return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
+      });
+      // Push all: a current repository without a remote would block pushing the others.
+      const withRemote = initial.filter((r) => remotes[r.root]?.length);
+      const pushAll = !repositories && !selected && only === undefined;
+      setChecked(new Set((pushAll && withRemote.length ? withRemote : initial).map((r) => r.root)));
     });
     return () => {
       alive = false;
@@ -1023,7 +1020,7 @@ function MultiPushDialog({
                 }
                 handleRef={tree}
                 rowHeight={rowHeight}
-                aria-label="Outgoing commits"
+                aria-label={tx("Outgoing commits")}
                 className={styles.boxList}
                 empty={
                   <span>
@@ -1453,7 +1450,7 @@ function PushDialog({
           activeIndex={shownCommit}
           onActiveChange={setShownCommit}
           rowHeight={rowHeight}
-          aria-label="Outgoing commits"
+          aria-label={tx("Outgoing commits")}
           className={styles.boxList}
           empty={<span>{upstream ? tx("Everything is up to date") : tx("No commits")}</span>}
           renderItem={(c) => <PushCommitSubject commit={c} />}

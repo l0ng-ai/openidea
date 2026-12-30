@@ -17,6 +17,7 @@ import { TreeFragment } from "@lezer/common";
 import { registerLanguageMode } from "@/editor/api";
 import { httpLanguage, httpLanguageDescription } from "@/features/http-client/language";
 import { completedSyntaxState } from "@/test/syntax";
+import { parsedState } from "@/test/parsedState";
 import { logWarning, openideaHighlightStyle, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
@@ -152,7 +153,7 @@ describe("language modes", () => {
       ")",
       ";",
     ].join("\n");
-    const state = EditorState.create({ doc, extensions: [support!.language] });
+    const state = parsedState({ doc, extensions: [support!.language] });
     ensureSyntaxTree(state, doc.length, 1000);
     // The `IN (...)` subquery folds from the line that opens the parentheses to the matching close.
     const inLine = state.doc.line(3);
@@ -165,7 +166,7 @@ describe("language modes", () => {
     expect(state.doc.lineAt(existsFold.from).text.trim()).toBe("AND EXISTS (");
     expect(state.doc.lineAt(existsFold.to).text.trim()).toBe(")");
     // A plain one-line value list (`VALUES (…)`) is not folded.
-    const valuesState = EditorState.create({
+    const valuesState = parsedState({
       doc: "INSERT INTO t VALUES (1, 2, 3);",
       extensions: [support!.language],
     });
@@ -177,7 +178,7 @@ describe("language modes", () => {
   it("folds the SELECT part of a statement", async () => {
     const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
     // A standalone multi-line SELECT folds as a whole from its first line.
-    const selectState = EditorState.create({
+    const selectState = parsedState({
       doc: "SELECT x, y\nFROM s\nWHERE z > 1;",
       extensions: [support!.language],
     });
@@ -187,7 +188,7 @@ describe("language modes", () => {
     expect(selectState.doc.lineAt(selectFold.to).text.trim()).toBe("WHERE z > 1;");
 
     // An `INSERT ... SELECT` folds only the SELECT part, keeping the INSERT header visible.
-    const insertState = EditorState.create({
+    const insertState = parsedState({
       doc: "INSERT INTO t (a, b)\nSELECT x, y\nFROM s\nWHERE z > 1;",
       extensions: [support!.language],
     });
@@ -198,7 +199,7 @@ describe("language modes", () => {
     expect(foldable(insertState, insertState.doc.line(1).from, insertState.doc.line(1).to)).toBeNull();
 
     // A SELECT inside a subquery is not the statement's own: only its parentheses fold.
-    const updateState = EditorState.create({
+    const updateState = parsedState({
       doc: "UPDATE t\nSET a = 1\nWHERE id IN (SELECT id\n  FROM s);",
       extensions: [support!.language],
     });
@@ -494,7 +495,7 @@ describe("language modes", () => {
   it("recognizes reStructuredText files and highlights their syntax", async () => {
     expect(findLanguageDescription("reStructuredText", "/docs/index.rst")?.name).toBe("reStructuredText");
     const support = await loadSupport(findLanguageDescription("reStructuredText", "/docs/index.rst")!);
-    const state = EditorState.create({ extensions: support!.language });
+    const state = parsedState({ extensions: support!.language });
     expect(state.languageDataAt("commentTokens", 0)).toEqual([{ line: ".." }]);
     const doc = [
       "=====",
@@ -783,7 +784,7 @@ describe("language modes", () => {
       "int h();",
       "}",
     ].join("\n");
-    const state = EditorState.create({ doc, extensions: [support!, EditorState.tabSize.of(2)] });
+    const state = parsedState({ doc, extensions: [support!, EditorState.tabSize.of(2)] });
     const indent = (line: number) => getIndentation(state, state.doc.line(line).from);
     expect([2, 3, 4, 5, 6, 7, 9, 10, 12, 13].map(indent)).toEqual([0, 2, 0, 0, 0, 2, 0, 0, 0, 0]);
   });
@@ -792,7 +793,7 @@ describe("language modes", () => {
     const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
     const enter = (doc: string, at = doc.length) => {
       const view = new EditorView({
-        state: EditorState.create({
+        state: parsedState({
           doc,
           selection: EditorSelection.cursor(at),
           extensions: [support!],
@@ -828,7 +829,7 @@ describe("language modes", () => {
   it("continues an unfinished field or constant declaration on an indented line after Enter", async () => {
     const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
     const enter = (doc: string) => {
-      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
       return getIndentation(new IndentContext(state, { simulateBreak: doc.length }), doc.length);
     };
     // A member's initializer continues one level deeper, as a local variable's does in a method body.
@@ -848,7 +849,7 @@ describe("language modes", () => {
     expect(enter("class A {\n    @Override\n")).toBe(4);
     // Mid-file, with members and the closing brace after the caret.
     const mid = "class A {\n    Map<String, Integer> m =\n    int y;\n}";
-    const midState = EditorState.create({ doc: mid, extensions: [support!, indentUnit.of("    ")] });
+    const midState = parsedState({ doc: mid, extensions: [support!, indentUnit.of("    ")] });
     const at = mid.indexOf("=") + 1;
     expect(getIndentation(new IndentContext(midState, { simulateBreak: at }), at)).toBe(8);
     // Two block comments do not hide the code between them.
@@ -859,11 +860,11 @@ describe("language modes", () => {
     expect(performance.now() - started).toBeLessThan(500);
     // A text block's content, closed or not, keeps the stock indentation.
     const reindent = (doc: string, line: number) => {
-      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
       return getIndentation(state, state.doc.line(line).from);
     };
     const breakAt = (doc: string, pos: number) => {
-      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
       return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
     };
     expect(enter('class A {\n    String s = """\n        abc')).toBe(4);
@@ -886,7 +887,7 @@ describe("language modes", () => {
     expect(enter('class A {\n    String s = """\n        a\n        """ +')).toBe(8);
     const block = 'class A {\n    String s = """\n    abcdef\n    """;\n}';
     const view = new EditorView({
-      state: EditorState.create({
+      state: parsedState({
         doc: block,
         selection: EditorSelection.cursor(block.indexOf("def")),
         extensions: [support!, indentUnit.of("    ")],
@@ -901,7 +902,7 @@ describe("language modes", () => {
   it("leaves the next member's line to the body when a declaration misses its semicolon", async () => {
     const support = await loadSupport(findLanguageDescription("Java", "/p/A.java")!);
     const lines = (doc: string, from: number, to: number) => {
-      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
       const out: (number | null)[] = [];
       for (let n = from; n <= to; n++) out.push(getIndentation(state, state.doc.line(n).from));
       return out;
@@ -925,7 +926,7 @@ describe("language modes", () => {
     // The declaration's own continuation lines still continue.
     expect(lines("class A {\n    String s = a\n            + b\n    int y;\n}", 3, 4)).toEqual([8, 4]);
     const breakAt = (doc: string, pos: number) => {
-      const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+      const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
       return getIndentation(new IndentContext(state, { simulateBreak: pos }), pos);
     };
     const one = "class A {\n    int x = 1\n    int y;\n}";
@@ -953,7 +954,7 @@ describe("language modes", () => {
       "    int X = 1;",
       "}",
     ].join("\n");
-    const state = EditorState.create({ doc, extensions: [support!, indentUnit.of("    ")] });
+    const state = parsedState({ doc, extensions: [support!, indentUnit.of("    ")] });
     const indent = (line: number) => getIndentation(state, state.doc.line(line).from);
     expect([3, 5, 7, 9, 10, 14].map(indent)).toEqual([4, 4, 4, 4, 4, 4]);
   });
@@ -1132,7 +1133,7 @@ describe("language modes", () => {
     const view = new EditorView({
       parent: document.body,
       state: completedSyntaxState(
-        EditorState.create({ doc, extensions: [support!, syntaxHighlighting(openideaHighlightStyle)] }),
+        parsedState({ doc, extensions: [support!, syntaxHighlighting(openideaHighlightStyle)] }),
       ),
     });
     try {
@@ -1386,7 +1387,7 @@ describe("JSON comment tokens", () => {
       "json",
       path,
     );
-    const state = EditorState.create({ doc: "{}", extensions: [support!, tokens] });
+    const state = parsedState({ doc: "{}", extensions: [support!, tokens] });
     expect(state.languageDataAt("commentTokens", 0)).toEqual(
       allowsComments ? [{ line: "//", block: { open: "/*", close: "*/" } }] : [],
     );
@@ -1407,7 +1408,7 @@ describe("Slint indentation", () => {
     });
     const enter = (doc: string, at = doc.length) => {
       const view = new EditorView({
-        state: EditorState.create({
+        state: parsedState({
           doc,
           selection: EditorSelection.cursor(at),
           extensions: [support!, slint, indentUnit.of("    ")],

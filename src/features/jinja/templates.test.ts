@@ -1,16 +1,31 @@
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flaskTemplateRoots } from "@/editor/templateResolution";
+import { useProject } from "@/platform/project";
 
 const findFiles = vi.hoisted(() => vi.fn());
+const fsReadTexts = vi.hoisted(() => vi.fn());
+const fsReadText = vi.hoisted(() => vi.fn());
+const search = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
   call: (value: unknown) => value,
-  commands: { findFiles },
+  commands: { findFiles, fsReadTexts, fsReadText },
 }));
+vi.mock("@/platform/textSearch", () => ({ streamSearch: search }));
 
 import { navigationEpoch } from "@/editor/navigationProviders";
-import { forgetTemplates, resolveTemplate, templateCompletion, templateNameAt, templateNavigation } from "./templates";
+import {
+  flaskTemplateFolders,
+  forgetTemplates,
+  resolveTemplate,
+  templateCompletion,
+  templateFiles,
+  templateName,
+  templateNameAt,
+  templateNavigation,
+} from "./templates";
 
 /** `|` marks the caret inside the string. */
 const at = (language: string, marked: string) =>
@@ -158,6 +173,9 @@ describe("template names", () => {
       findFiles.mockResolvedValue(
         [...files, "/p/.venv/lib/templates/pkg.html", "/p/templates.py"].map((path) => ({ path })),
       );
+      search.mockReset().mockResolvedValue(null);
+      fsReadTexts.mockReset().mockResolvedValue([]);
+      fsReadText.mockReset().mockResolvedValue("");
     });
 
     it("navigates from the name's own range", async () => {
@@ -215,5 +233,155 @@ describe("template names", () => {
       await templateNavigation("jinja-html", "/p/a.html", '{% extends "base.html" %}', 14);
       expect(findFiles).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe("Flask template folders", () => {
+  const summary = { files: 0, matches: 0, limitHit: false, cancelled: false, elapsedMs: 0 };
+
+  /** The project files and a content search over the Python ones. */
+  function project(files: Record<string, string>) {
+    findFiles.mockImplementation(async () => Object.keys(files).map((path) => ({ path })));
+    fsReadTexts.mockImplementation(async (paths: string[]) => paths.map((path) => files[path] ?? null));
+    fsReadText.mockImplementation(async (path: string) => files[path] ?? "");
+    search.mockImplementation(
+      async (_request: number, query: { pattern: string }, onFile: (file: { path: string }) => void) => {
+        for (const [path, text] of Object.entries(files)) {
+          if (path.endsWith(".py") && text.includes(query.pattern)) onFile({ path });
+        }
+        return summary;
+      },
+    );
+  }
+
+  beforeEach(() => {
+    forgetTemplates();
+    findFiles.mockReset();
+    fsReadTexts.mockReset();
+    fsReadText.mockReset();
+    search.mockReset();
+  });
+
+  it("reads Flask, Quart and Blueprint template_folder arguments", () => {
+    expect(flaskTemplateFolders("/p/app.py", 'app = Flask(__name__, template_folder="web/templates")')).toEqual([
+      "/p/web/templates",
+    ]);
+    expect(
+      flaskTemplateFolders(
+        "/p/src/myapp/__init__.py",
+        'bp = Blueprint("shop", __name__, template_folder="pages")\napp = Quart(__name__, template_folder="../web")',
+      ),
+    ).toEqual(["/p/src/myapp/pages", "/p/src/web"]);
+    expect(flaskTemplateFolders("/p/app.py", 'app = Flask(__name__, template_folder=r"web\\pages")')).toEqual([
+      "/p/web/pages",
+    ]);
+    expect(flaskTemplateFolders("/p/app.py", 'app = Flask(__name__, template_folder="C:/srv/templates")')).toEqual([
+      "C:/srv/templates",
+    ]);
+    expect(flaskTemplateFolders("/p/app.py", "app = Flask(__name__, template_folder=settings.FOLDER)")).toEqual([]);
+    expect(
+      flaskTemplateFolders(
+        "/p/app.py",
+        '# app = Flask(__name__, template_folder="comment")\ntext = "Flask(__name__, template_folder=\\"string\\")"',
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not list a folder outside the project", async () => {
+    project({
+      "/p/app.py":
+        'app = Flask(__name__, template_folder="/home/me")\napi = Blueprint("a", __name__, template_folder="web")\n',
+    });
+    const before = useProject.getState().project;
+    useProject.setState({ project: { root: "/p" } as never });
+    try {
+      expect(await flaskTemplateRoots()).toEqual(["/p/web"]);
+    } finally {
+      useProject.setState({ project: before });
+    }
+  });
+
+  it("completes and navigates templates of a custom template_folder", async () => {
+    const app = "/p/app.py";
+    const page = "/p/web/pages/page.html";
+    const layout = "/p/web/pages/layout.html";
+    const partial = "/p/web/pages/partial.html";
+    project({
+      [app]: 'from flask import Flask\napp = Flask(__name__, template_folder="web/pages")\n',
+      [page]: '{% extends "layout.html" %}\n{% include "partial.html" %}\n',
+      [layout]: "{% block content %}{% endblock %}",
+      [partial]: "<p>partial</p>",
+    });
+    const doc = 'render_template("pa';
+    const result = await templateCompletion(
+      "python",
+      app,
+    )(new CompletionContext(EditorState.create({ doc }), doc.length, true));
+    expect(result!.options.map((option) => option.label)).toEqual(["layout.html", "page.html", "partial.html"]);
+    const python = 'render_template("page.html")';
+    const target = await templateNavigation("python", app, python, python.indexOf("page.html") + 2);
+    expect(target!.targets.map((item) => item.path)).toEqual([page]);
+    const template = '{% extends "layout.html" %}\n{% include "partial.html" %}';
+    const layoutAt = template.indexOf("layout.html");
+    expect(
+      (await templateNavigation("jinja-html", page, template, layoutAt + 2))!.targets.map((item) => item.path),
+    ).toEqual([layout]);
+    const partialAt = template.indexOf("partial.html");
+    expect(
+      (await templateNavigation("jinja-html", page, template, partialAt + 2))!.targets.map((item) => item.path),
+    ).toEqual([partial]);
+  });
+
+  it("reads relative template_folder paths and src/ layouts", async () => {
+    const app = "/p/src/myapp/app.py";
+    const page = "/p/src/web/pages/page.html";
+    project({ [app]: 'app = Flask(__name__, template_folder="../web/pages")\n', [page]: "page" });
+    const python = 'render_template("page.html")';
+    const target = await templateNavigation("python", app, python, python.indexOf("page.html") + 2);
+    expect(target!.targets.map((item) => item.path)).toEqual([page]);
+  });
+
+  it("resolves templates declared by a Blueprint", async () => {
+    const app = "/p/app.py";
+    const views = "/p/shop/views.py";
+    const page = "/p/shop/pages/list.html";
+    const base = "/p/templates/base.html";
+    project({
+      [app]: "app = Flask(__name__)\n",
+      [views]: 'bp = Blueprint("shop", __name__, template_folder="pages")\n',
+      [page]: '{% extends "base.html" %}',
+      [base]: "{% block content %}{% endblock %}",
+    });
+    const python = 'render_template("list.html")';
+    const target = await templateNavigation("python", views, python, python.indexOf("list.html") + 2);
+    expect(target!.targets.map((item) => item.path)).toEqual([page]);
+    const template = '{% extends "base.html" %}';
+    const extendsAt = template.indexOf("base.html");
+    expect(
+      (await templateNavigation("jinja-html", page, template, extendsAt + 2))!.targets.map((item) => item.path),
+    ).toEqual([base]);
+  });
+
+  it("accepts additional template roots in templateFiles, templateName and resolveTemplate", async () => {
+    const root = "/p/custom/views";
+    const page = "/p/custom/views/page.html";
+    const child = "/p/custom/views/child.html";
+    findFiles.mockResolvedValue([page, child].map((path) => ({ path })));
+    search.mockResolvedValue(null);
+    const files = await templateFiles([root]);
+    expect(files).toEqual([page, child]);
+    expect(templateName(page, [root])).toBe("page.html");
+    expect(templateName(page)).toBe("page.html");
+    expect(resolveTemplate("page.html", child, files, [root])).toEqual([page]);
+    expect(resolveTemplate("page.html", "/p/elsewhere.py", files, [root])).toEqual([page]);
+  });
+
+  it("keeps the default templates folder working without a template_folder", async () => {
+    const app = "/p/app.py";
+    const page = "/p/templates/page.html";
+    project({ [app]: "app = Flask(__name__)\n", [page]: "page" });
+    const python = 'render_template("page.html")';
+    const target = await templateNavigation("python", app, python, python.indexOf("page.html") + 2);
+    expect(target!.targets.map((item) => item.path)).toEqual([page]);
   });
 });

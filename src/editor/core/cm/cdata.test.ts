@@ -5,6 +5,7 @@ import { EditorSelection, EditorState, type Extension } from "@codemirror/state"
 import { EditorView } from "@codemirror/view";
 import { contributedIntentions } from "@/editor/api";
 import { validateEditorExtras } from "@/platform/editorSettings";
+import { parsedState } from "@/test/parsedState";
 import { cdata } from "./cdata";
 import { prefsExtension } from "./prefs";
 
@@ -18,7 +19,7 @@ afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 /** An XML editor on `text`, the caret at `|`. */
 function editor(text: string, extensions: Extension = cdata): EditorView {
   const view = new EditorView({
-    state: EditorState.create({
+    state: parsedState({
       doc: text.replace("|", ""),
       selection: { anchor: text.indexOf("|") },
       extensions: [xml, history(), extensions],

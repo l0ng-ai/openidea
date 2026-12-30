@@ -58,11 +58,11 @@ import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from 
 import {
   ContainerOomBanner,
   ContainerResourcesSection,
-  devContainerFolderOf,
   isContainerOomKilled,
   openServiceDevContainerLimitsDialog,
   useDevContainerResourceStatus,
 } from "./containerResources";
+import { devContainerFolderOf } from "./devContainerLabels";
 import { ContainerStatsCharts } from "./ContainerStatsCharts";
 import {
   clearComposeStatsHistory,

@@ -17,6 +17,7 @@ import {
 import { BUILTIN_TEMPLATES } from "../live/builtins";
 import { duplicateTemplate, mergeImportedTemplates, mergeTemplates } from "../live/store";
 import { enclosingName, suggestVariableName, templateFunctions } from "../editorContext";
+import { pythonTemplateContexts } from "../live/python";
 
 /** Applies a snippet template to a state and returns the resulting text and selection. */
 function apply(doc: string, tpl: string, from: number, to = from) {
@@ -319,6 +320,48 @@ describe("expansion", () => {
     expect(inComment.map((t) => t.abbrev)).not.toContain("log");
   });
 
+  it("matches fine-grained contexts exactly while language-wide templates still apply", () => {
+    const templates: LiveTemplate[] = [
+      {
+        id: "ctx.statement",
+        group: "Python",
+        abbrev: "stmt",
+        description: "",
+        body: "$END$",
+        contexts: ["python-statement"],
+      },
+      {
+        id: "ctx.expression",
+        group: "Python",
+        abbrev: "expr",
+        description: "",
+        body: "$END$",
+        contexts: ["python-expression"],
+      },
+      { id: "ctx.python", group: "Python", abbrev: "py", description: "", body: "$END$", contexts: ["python"] },
+      { id: "ctx.everywhere", group: "User", abbrev: "all", description: "", body: "$END$", contexts: ["any"] },
+    ];
+    const abbrevs = (language: string, contexts?: string[]) =>
+      applicableTemplates(templates, language, { contexts }).map((t) => t.abbrev);
+    expect(abbrevs("python")).toEqual(["py", "all"]);
+    expect(abbrevs("python", ["python-statement"])).toEqual(["stmt", "py", "all"]);
+    expect(abbrevs("python", ["python-expression"])).toEqual(["expr", "py", "all"]);
+    expect(abbrevs("typescript")).toEqual(["all"]);
+    expect(
+      applicableTemplates(templates, "python", { contexts: ["python-statement"], inCommentOrString: true }),
+    ).toEqual([]);
+  });
+
+  it("keeps built-in Python templates language-wide for statement and expression positions", () => {
+    const python = BUILTIN_TEMPLATES.filter((t) => t.contexts.includes("python"));
+    expect(python.length).toBeGreaterThan(0);
+    expect(python.every((t) => t.contexts.length === 1 && t.contexts[0] === "python")).toBe(true);
+    for (const contexts of [["python-statement"], ["python-expression"]]) {
+      const abbrevs = applicableTemplates(BUILTIN_TEMPLATES, "python", { contexts }).map((t) => t.abbrev);
+      for (const abbrev of ["main", "def", "class", "ifmain", "with", "try"]) expect(abbrevs).toContain(abbrev);
+    }
+  });
+
   it("ships the requested built-ins", () => {
     const has = (lang: string, abbrev: string) =>
       applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.abbrev === abbrev);
@@ -515,6 +558,55 @@ describe("expansion", () => {
     const django = apply("block", block.snippet, 0, "block".length);
     expect(django.text).toBe("{% block content %}\n  \n{% endblock %}");
     expect(django.sel[0]).toEqual([9, 16]);
+  });
+
+  it("ships the Flask template group for Python", () => {
+    const templates = BUILTIN_TEMPLATES.filter((t) => t.group === "Flask");
+    expect(templates).toHaveLength(1);
+    expect(templates.map((t) => t.abbrev)).toEqual(["route"]);
+    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
+    expect(templates.every((t) => t.id.startsWith("flask."))).toBe(true);
+    expect(templates.every((t) => t.contexts.length === 1 && t.contexts[0] === "python")).toBe(true);
+    expect(
+      applicableTemplates(BUILTIN_TEMPLATES, "python")
+        .filter((t) => t.group === "Flask")
+        .map((t) => t.id),
+    ).toEqual(templates.map((t) => t.id));
+    for (const lang of ["django-html", "jinja-html", "typescript", "rust", "go"])
+      expect(applicableTemplates(BUILTIN_TEMPLATES, lang).some((t) => t.group === "Flask")).toBe(false);
+    for (const t of templates) {
+      expect(t.description).toBeTruthy();
+      expect(t.body).toContain("$END$");
+      for (const name of bodyVariables(t.body)) expect(t.variables?.some((v) => v.name === name)).toBe(true);
+    }
+    expect(templates[0]).toEqual({
+      id: "flask.route",
+      group: "Flask",
+      abbrev: "route",
+      description: "Flask route",
+      body: "@app.route('/$PATH$')\ndef $NAME$($ARGS$):\n\t$END$",
+      contexts: ["python"],
+      variables: [
+        { name: "PATH", expression: undefined, defaultValue: undefined, skipIfDefined: undefined },
+        { name: "NAME", expression: undefined, defaultValue: '"index"', skipIfDefined: undefined },
+        { name: "ARGS", expression: undefined, defaultValue: undefined, skipIfDefined: undefined },
+      ],
+    });
+  });
+
+  it("expands Flask route into a decorator and a stub view", () => {
+    const template = applicableTemplates(BUILTIN_TEMPLATES, "python").find(
+      (t) => t.group === "Flask" && t.abbrev === "route",
+    )!;
+    expect(template).toBeDefined();
+    const expanded = expandTemplate(template);
+    expect(expanded.preview).toBe("@app.route('/')\ndef index():\n\t");
+    expect(expanded.fields).toEqual(["PATH", "NAME", "ARGS"]);
+    expect(expanded.snippet).toBe("@app.route('/${1}')\ndef ${2:index}(${3}):\n\t${0}");
+    const result = apply("route", expanded.snippet, 0, "route".length);
+    expect(result.text).toBe("@app.route('/')\ndef index():\n  ");
+    const path = result.text.indexOf("/") + 1;
+    expect(result.sel[0]).toEqual([path, path]);
   });
 
   it("writes PHP variables with their $", () => {
@@ -905,5 +997,48 @@ describe("bodyFromText (Save as Live Template)", () => {
   it("strips the indentation the lines share when the first line's is unknown", () => {
     expect(bodyFromText("a\n\t\tb\n\t\t\tc")).toBe("a\nb\n\tc");
     expect(bodyFromText("single")).toBe("single");
+  });
+});
+
+describe("Python template contexts", () => {
+  async function contextAt(marked: string): Promise<string[]> {
+    const caret = marked.indexOf("|");
+    const doc = caret < 0 ? marked : marked.slice(0, caret) + marked.slice(caret + 1);
+    const pos = caret < 0 ? doc.length : caret;
+    return pythonTemplateContexts(await stateFor("Python", doc), pos);
+  }
+
+  const cases: [string, string[]][] = [
+    ["abbr|", ["python-statement"]],
+    ["def f():\n    abbr|", ["python-statement"]],
+    ["if x: abbr|", ["python-statement"]],
+    ["if x:\n    abbr|", ["python-statement"]],
+    ["x = 1; abbr|", ["python-statement"]],
+    ["x = (1)\nabbr|", ["python-statement"]],
+    ["x = (1)\n    |", ["python-statement"]],
+    ["x = (1)\n    # comment \\\nabbr|", ["python-statement"]],
+    ["x = (\n    1\n)\nabbr|", ["python-statement"]],
+    ["x = abbr|", ["python-expression"]],
+    ["return abbr|", ["python-expression"]],
+    ["if abbr|", ["python-expression"]],
+    ["for x in abbr|", ["python-expression"]],
+    ["f(abbr|", ["python-expression"]],
+    ["f(x, g(abbr|))", ["python-expression"]],
+    ["x.abbr|", ["python-expression"]],
+    ["x: abbr|", ["python-expression"]],
+    ["def f(x=abbr|", ["python-expression"]],
+    ["@deco|", ["python-expression"]],
+    ["@app.route(\n    abbr|", ["python-expression"]],
+    ["[x for x in abbr|]", ["python-expression"]],
+    ["items = [\n    abbr|", ["python-expression"]],
+    ["result = call(\n    [1, 2],\n    abbr|", ["python-expression"]],
+    ["x = 1 + \\\n    abbr|", ["python-expression"]],
+    ["d = {k: abbr|", ["python-expression"]],
+    ["# abbr|", []],
+    ['x = "abbr|"', []],
+    ["x = f'{abbr|}'", []],
+  ];
+  it.each(cases)("reports the context at %j", async (marked, expected) => {
+    expect(await contextAt(marked)).toEqual(expected);
   });
 });

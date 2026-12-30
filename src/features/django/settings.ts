@@ -4,7 +4,7 @@
  * files and `settings` packages complete, and Go to Declaration opens their assignment.
  */
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
 import { topLevelBindings } from "@/editor/lsp/semantic/python/imports";
 import { invalidateNavigationProviders, type NavigationMatch } from "@/editor/navigationProviders";
@@ -87,6 +87,14 @@ async function pythonFiles(dir: string): Promise<string[]> {
   return (await Promise.all(found)).flat();
 }
 
+/** The project's settings.py files and the files of its settings packages. */
+export async function settingsFiles(): Promise<string[]> {
+  const [single, inits] = await Promise.all([named("settings.py"), named("__init__.py")]);
+  const packages = inits.map(folder).filter((dir) => dir.endsWith("/settings"));
+  const packageFiles = (await Promise.all(packages.sort((a, b) => b.length - a.length).map(pythonFiles))).flat();
+  return [...new Set([...single, ...packageFiles])];
+}
+
 let cache: Promise<SettingDeclaration[]> | null = null;
 /** Whether declarations were read since they were last forgotten: navigation answered from them. */
 let used = false;
@@ -99,10 +107,7 @@ const byPath = (a: SettingDeclaration, b: SettingDeclaration) =>
 export function projectSettings(): Promise<SettingDeclaration[]> {
   used = true;
   const read = (cache ??= (async () => {
-    const [single, inits] = await Promise.all([named("settings.py"), named("__init__.py")]);
-    const packages = inits.map(folder).filter((dir) => dir.endsWith("/settings"));
-    const packageFiles = (await Promise.all(packages.sort((a, b) => b.length - a.length).map(pythonFiles))).flat();
-    const files = [...new Set([...single, ...packageFiles])];
+    const files = await settingsFiles();
     const parsed = await Promise.all(
       files.map(async (path) => parseSettings(path, await call(commands.fsReadText(path)).catch(() => ""))),
     );
@@ -126,6 +131,60 @@ export const isSettings = (path: string) =>
   /(?:^|\/)settings\.py$/.test(path) ||
   /(?:^|\/)settings(?:\/[^/.]+)*$/.test(path) ||
   /(?:^|\/)settings\/.+\.py$/.test(path);
+
+/**
+ * A top-level import that can bind `django.conf.settings`: `from django.conf …`,
+ * `from django import …` or an `import` of `django.conf`.
+ */
+const DJANGO_SETTINGS_IMPORT = /^(?:from\s+django\.conf\b|from\s+django\s+import\b|import\b.*\bdjango\.conf\b)/;
+
+/** The triple-quoted string open at the end of `line`, from `open` at its start. */
+function tripleQuoteAfter(line: string, open: string): string {
+  let quote = open;
+  for (let i = 0; i < line.length; i++) {
+    if (quote) {
+      if (line[i] === "\\") i++;
+      else if (line.startsWith(quote, i)) {
+        quote = "";
+        i += 2;
+      }
+    } else {
+      const c = line[i]!;
+      if (c === "#") break;
+      if (c === '"' || c === "'") {
+        if (line.startsWith(c.repeat(3), i)) {
+          quote = c.repeat(3);
+          i += 2;
+        } else {
+          for (i++; i < line.length && line[i] !== c; i++) if (line[i] === "\\") i++;
+        }
+      }
+    }
+  }
+  return quote;
+}
+
+/**
+ * Whether the file can import `django.conf.settings` at its top level: an unindented
+ * `from django.conf import …`, `from django import conf` or `import django.conf` line.
+ * Lines inside comments and triple-quoted strings do not count.
+ */
+export function mentionsDjangoSettings(doc: Text): boolean {
+  let quote = "";
+  for (const line of doc.iterLines()) {
+    if (quote) {
+      if (line.includes('"') || line.includes("'")) quote = tripleQuoteAfter(line, quote);
+      continue;
+    }
+    if (line && !/^[ \t#]/.test(line)) {
+      for (const part of line.includes(";") ? line.split(";") : [line]) {
+        if (DJANGO_SETTINGS_IMPORT.test(part.trimStart())) return true;
+      }
+    }
+    if (line.includes('"') || line.includes("'")) quote = tripleQuoteAfter(line, "");
+  }
+  return false;
+}
 
 /**
  * What the file imports `django.conf.settings` as: `settings`, an alias, `django.conf.settings`,
@@ -152,6 +211,8 @@ export function settingsQualifiers(lines: readonly string[]): Set<string> {
   return out;
 }
 
+const SETTING_ACCESS = /([A-Za-z_][\w.]*)\.(\w*)$/;
+
 /** `settings.DE` and its aliases before the caret, when it completes a settings attribute. */
 export function settingAccessAt(
   text: string,
@@ -159,7 +220,7 @@ export function settingAccessAt(
 ): { qualifier: string; word: string; from: number } | null {
   const start = Math.max(0, offset - 500);
   const before = text.slice(start, offset);
-  const m = /([A-Za-z_][\w.]*)\.(\w*)$/.exec(before);
+  const m = SETTING_ACCESS.exec(before);
   if (!m) return null;
   const at = start + m.index;
   if (at > 0) {
@@ -213,6 +274,9 @@ function where(path: string): string {
 }
 
 export async function settingsCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
+  const before = ctx.state.sliceDoc(Math.max(0, ctx.pos - 500), ctx.pos);
+  if (!SETTING_ACCESS.test(before)) return null;
+  if (!mentionsDjangoSettings(ctx.state.doc)) return null;
   const access = settingAccessAt(ctx.state.doc.toString(), ctx.pos);
   if (!access) return null;
   const declarations = await projectSettings();

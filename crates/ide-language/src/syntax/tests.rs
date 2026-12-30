@@ -416,6 +416,7 @@ def top(a, b=1):
         Class Foo
           Field attr
           Constructor __init__
+          Field a
           Method p
           Class Inner
         Function top
@@ -425,6 +426,78 @@ def top(a, b=1):
     let t = tags("python", src);
     assert!(has_tag(&t, "p", SymbolKind::Method, Some("Foo")));
     assert!(has_tag(&t, "Inner", SymbolKind::Class, Some("Foo")));
+}
+
+#[test]
+fn outline_python_type_aliases() {
+    let src = "type Point = tuple[float, float]\ntype Pair[T] = tuple[T, T]\ntype _Internal = int\n";
+    let items = syntax().outline(&lang("python"), src);
+    assert_eq!(
+        items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
+        [(SymbolKind::TypeAlias, "Point"), (SymbolKind::TypeAlias, "Pair"), (SymbolKind::TypeAlias, "_Internal"),]
+    );
+    assert_eq!(items[0].selection_range, ide_core::Range::new(Pos::new(0, 5), Pos::new(0, 10)));
+    assert_eq!(items[1].selection_range, ide_core::Range::new(Pos::new(1, 5), Pos::new(1, 9)));
+    assert_eq!(items[2].visibility, Some(Visibility::Private));
+    let t = tags("python", src);
+    assert!(has_tag(&t, "Point", SymbolKind::TypeAlias, None));
+    assert!(has_tag(&t, "Pair", SymbolKind::TypeAlias, None));
+}
+
+#[test]
+fn outline_python_decorated_definitions_include_their_decorators() {
+    let src = "@dataclass\nclass Task:\n    @property\n    def title(self):\n        return ''\n";
+    let items = syntax().outline(&lang("python"), src);
+    let task = &items[0];
+    assert_eq!((task.kind, task.name.as_str()), (SymbolKind::Class, "Task"));
+    assert_eq!(task.range.start, Pos::new(0, 0));
+    assert_eq!(task.selection_range, ide_core::Range::new(Pos::new(1, 6), Pos::new(1, 10)));
+    let title = &task.children[0];
+    assert_eq!((title.kind, title.name.as_str()), (SymbolKind::Method, "title"));
+    assert_eq!(title.range.start, Pos::new(2, 4));
+    assert_eq!(title.selection_range, ide_core::Range::new(Pos::new(3, 8), Pos::new(3, 13)));
+}
+
+#[test]
+fn outline_python_lists_attributes_assigned_on_self() {
+    let src = "class Model:\n    def __init__(self, value):\n        self.value = value\n        self._hidden = 0\n        self.value = value + 1\n        other.value = 1\n        self.ready: bool = False\n\n    def reset(self):\n        pass\n\n    class Nested:\n        def load(self):\n            self.nested = 1\n";
+    let items = syntax().outline(&lang("python"), src);
+    let model = &items[0];
+    let fields: Vec<(&str, u32)> = model
+        .children
+        .iter()
+        .filter(|item| item.kind == SymbolKind::Field)
+        .map(|item| (item.name.as_str(), item.selection_range.start.line))
+        .collect();
+    assert_eq!(fields, [("value", 2), ("_hidden", 3), ("ready", 6)]);
+    let value = &model.children[1];
+    assert_eq!(value.kind, SymbolKind::Field);
+    assert_eq!(value.range, ide_core::Range::new(Pos::new(2, 8), Pos::new(2, 26)));
+    assert_eq!(value.selection_range, ide_core::Range::new(Pos::new(2, 13), Pos::new(2, 18)));
+    assert_eq!(value.visibility, None);
+    assert_eq!(model.children[2].visibility, Some(Visibility::Private));
+
+    let nested = model.children.iter().find(|item| item.name == "Nested").unwrap();
+    let field = nested.children.iter().find(|item| item.name == "nested").unwrap();
+    assert_eq!(field.kind, SymbolKind::Field);
+    assert_eq!(field.selection_range.start.line, 13);
+}
+
+#[test]
+fn outline_python_without_classes_keeps_utf16_ranges() {
+    let src = "# 😀 é\ncafé = 1\n\ndef run(value):\n    total = value\n    return total\n";
+    let items = syntax().outline(&lang("python"), src);
+    assert_eq!(
+        items.iter().map(|item| (item.kind, item.name.as_str())).collect::<Vec<_>>(),
+        [(SymbolKind::Variable, "café"), (SymbolKind::Function, "run")]
+    );
+    let variable = &items[0];
+    assert_eq!(variable.range, ide_core::Range::new(Pos::new(1, 0), Pos::new(1, 8)));
+    assert_eq!(variable.selection_range, ide_core::Range::new(Pos::new(1, 0), Pos::new(1, 4)));
+    let run = &items[1];
+    assert_eq!(run.range.start, Pos::new(3, 0));
+    assert_eq!(run.selection_range, ide_core::Range::new(Pos::new(3, 4), Pos::new(3, 7)));
+    assert!(run.children.is_empty());
 }
 
 #[test]
@@ -1414,6 +1487,21 @@ fn folding_xml_custom_regions() {
 }
 
 #[test]
+fn folding_python_inline_region_marker_in_single_line_node() {
+    let src = "x = 1  # region R\ny = 2\n# endregion\n";
+    assert_eq!(folds("python", src), vec![(0, 2, FoldKind::Region)]);
+}
+
+#[test]
+fn folding_single_line_nodes_without_comments_are_unchanged() {
+    let src = "x = a.b.c(d, e, f)\ny = [1, 2, 3]\n";
+    let found = folds("python", src);
+    assert!(found.is_empty(), "no-comment single-line nodes must not fold: {found:?}");
+    let src = "x = 1  # one\n# two\n# three\ny = 2\n";
+    assert_eq!(folds("python", src), vec![(1, 2, FoldKind::Comment)]);
+}
+
+#[test]
 fn folding_custom_regions_use_configured_comment_tokens() {
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../../../fixtures/folding/regions.json")).unwrap();
@@ -1596,6 +1684,14 @@ fn folding_go_imports_and_ruby_ends() {
         folds("ruby", "class A\n  def f\n    1\n  end\nend\n"),
         vec![(0, 4, FoldKind::Region), (1, 3, FoldKind::Region)]
     );
+}
+
+#[test]
+fn fish_outline_and_keyword_block_folds() {
+    let src = "function a\n  if true\n    echo 1\n  else\n    echo 2\n  end\nend\n\nfunction b; end\n";
+    let names: Vec<_> = syntax().outline(&lang("fish"), src).into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(folds("fish", src), [(0, 6, FoldKind::Region), (1, 5, FoldKind::Region)]);
 }
 
 #[test]
@@ -2155,6 +2251,35 @@ fn spelling_keeps_prose_around_code_in_literals() {
 }
 
 #[test]
+fn spelling_excludes_string_prefix_and_quotes_from_python_prefixed_literals() {
+    for (src, forbidden, expected_start, expected_parts) in [
+        ("t = f'mesage {xyzzy.foo():>10} wrng'", "f'", Some("mesage"), &["mesage", "wrng"][..]),
+        ("s = r'pkgname wrng'", "r'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("s = b'pkgname wrng'", "b'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("s = fr'pkgname wrng'", "fr'", Some("pkgname"), &["pkgname", "wrng"][..]),
+        ("t = f'''mesage {xyzzy} wrng'''", "f'", Some("mesage"), &["mesage", "wrng"][..]),
+        ("s = 'mesage wrng'", "'", Some("mesage"), &["mesage", "wrng"][..]),
+        (r#"t = f"mesage {xyzzy.foo()} wrng""#, "f\"", Some("mesage"), &["mesage", "wrng"][..]),
+    ] {
+        let parts = syntax().spelling_regions(&lang("python"), src).unwrap();
+        let regions: Vec<&str> =
+            parts.iter().filter(|r| r.kind == SpellingKind::String).map(|r| &src[r.start..r.end]).collect();
+        let strings: String = regions.iter().copied().collect();
+        for part in expected_parts {
+            assert!(strings.contains(part), "{src}: missing {part:?} in {regions:?}");
+        }
+        assert!(!strings.contains(forbidden), "{src}: unexpectedly kept {forbidden:?} in {regions:?}");
+        assert!(!strings.contains("xyzzy"), "{src}: unexpectedly kept interpolation in {regions:?}");
+        if let Some(start) = expected_start {
+            assert!(
+                regions.first().is_some_and(|r| r.starts_with(start)),
+                "{src}: expected first string region to start with {start:?}, got {regions:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn spelling_skips_exact_code_references_only_in_comments() {
     let src = "// frobnitz, getWidget and missingSymbol; frobnitzes.\nfn getWidget() { frobnitz(); }\n// mesage mesage";
     let parts = syntax().spelling_regions(&lang("rust"), src).unwrap();
@@ -2181,6 +2306,8 @@ fn spelling_keeps_descriptions_outside_documentation_markup() {
 
 #[test]
 fn spelling_regions_mark_raw_strings() {
+    // Regions cover the string contents only: prefixes and quotes are carved out
+    // (see spelling_excludes_string_prefix_and_quotes_from_python_prefixed_literals).
     let py = r#"a = r"\user" + R'\mesage' + fr"\wrd" + rb"\foo" + "\user""#;
     let found: Vec<(&str, bool)> = syntax()
         .spelling_regions(&lang("python"), py)
@@ -2189,16 +2316,7 @@ fn spelling_regions_mark_raw_strings() {
         .filter(|r| r.kind == SpellingKind::String)
         .map(|r| (&py[r.start..r.end], r.raw))
         .collect();
-    assert_eq!(
-        found,
-        vec![
-            (r#"r"\user""#, true),
-            (r"R'\mesage'", true),
-            (r#"fr"\wrd""#, true),
-            (r#"rb"\foo""#, true),
-            (r#""\user""#, false),
-        ]
-    );
+    assert_eq!(found, vec![(r"\user", true), (r"\mesage", true), (r"\wrd", true), (r"\foo", true), (r"\user", false),]);
     // C# verbatim / Rust raw literals are named by the grammar itself.
     let cs = r#"var s = @"C:\mesage";"#;
     let raw = syntax().spelling_regions(&lang("csharp"), cs).unwrap().iter().any(|r| r.raw);

@@ -7,12 +7,21 @@ import { introspectSource } from "./introspection";
 import { writeClipboardText } from "@/platform/clipboard";
 import { call, commands, type DataSource, type DbDriver, type DbTableInfo } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
-import { registerActions, type Action } from "@/platform/actions";
+import { registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { editorService, notifications, toolWindowService } from "@/workbench/contributions";
 import { revealDatabaseResults } from "./outputDestination";
 import { splitTarget } from "./model";
-import { nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
-import { canDrop, canModifyTable, canRename, quoteIdent, reference, scriptSql, type ScriptKind } from "./objects";
+import { isTable, nodeSchema, nodeTarget, objectOf, schemaObjectOf, tableFolder, tableOf, type DbNode } from "./nodes";
+import {
+  canDrop,
+  canModifyTable,
+  canRename,
+  quoteIdent,
+  reference,
+  runsSql,
+  scriptSql,
+  type ScriptKind,
+} from "./objects";
 import {
   DB_TOOL_WINDOW,
   OUTPUT_TAB,
@@ -80,10 +89,10 @@ function nodeFrom(arg: unknown): DbNode | null {
   return isNode(arg) ? arg : useDatabase.getState().selectedNode;
 }
 
-/** The cell grid a Copy Reference runs on: the menu's target or the focused grid, not a tree node. */
-function cellGridOf(arg: unknown): CopyReferenceTarget | null {
+/** The cell grid a Copy Reference runs on: the menu's target or the grid focused in `ctx`, not a tree node. */
+function cellGridOf({ arg, ctx }: ActionContext): CopyReferenceTarget | null {
   if (arg && typeof arg === "object" && "canCopyReference" in arg) return arg as CopyReferenceTarget;
-  return activeCellGrid();
+  return activeCellGrid(ctx);
 }
 
 function driverOf(id: string): DbDriver {
@@ -229,11 +238,11 @@ async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
     if (n.kind === "table") add(n.id, n.schema, n.table.name);
     else if (
       n.kind === "schema" ||
-      (n.kind === "folder" && ["tables", "views", "materializedViews"].includes(n.folder))
+      (n.kind === "folder" && ["tables", "foreignTables", "views", "materializedViews"].includes(n.folder))
     )
       // oxlint-disable-next-line no-await-in-loop -- one schema at a time: its tables load over the same connection
       for (const t of await tablesIn(n.id, n.schema))
-        if (n.kind === "schema" ? t.kind === "table" : tableFolder(t.kind) === n.folder) add(n.id, n.schema, t.name);
+        if (n.kind === "schema" ? isTable(t.kind) : tableFolder(t.kind) === n.folder) add(n.id, n.schema, t.name);
   }
   const all = [...refs.values()];
   if (!all.length) return;
@@ -245,7 +254,8 @@ async function showDiagram(nodes: DbNode[], popup: boolean): Promise<void> {
   const { details } = useDatabase.getState();
   const tables = shown.flatMap((t): DiagramTable[] => {
     const d = details[detailsKey(t.id, t.schema, t.name)];
-    return d?.status === "ok" ? [{ ...t, details: d.value }] : [];
+    if (d?.status !== "ok") return [];
+    return [{ ...t, details: d.value }];
   });
   if (!tables.length) return;
   const [limit, total] = [tables.length, all.length];
@@ -308,8 +318,9 @@ async function ddlOf(n: DbNode): Promise<{ id: string; text: string } | null> {
         (t) => n.kind !== "folder" || tableFolder(t.kind) === n.folder,
       );
       if (!current()) return null;
-      // Tables before views: views select from them.
-      tables.sort((a, b) => Number(a.kind !== "table") - Number(b.kind !== "table"));
+      // Tables, then foreign tables (one may be a partition of a table), then the views that select from them.
+      const rank = (t: DbTableInfo) => (t.kind === "table" ? 0 : isTable(t.kind) ? 1 : 2);
+      tables.sort((a, b) => rank(a) - rank(b));
       for (const t of tables) {
         // oxlint-disable-next-line no-await-in-loop -- DDL text is appended in table order (tables before views) and stops when the request is superseded
         parts.push(await one(schema, t.name));
@@ -508,11 +519,30 @@ function refreshNode(n: DbNode | null) {
   } else void refresh(id);
 }
 
+/** Actions that need SQL: off while the node they act on belongs to a MongoDB data source. */
+const SQL_ACTIONS = new Set([
+  "db.goToDdl",
+  "db.quickDoc",
+  "db.truncate",
+  "db.newTable",
+  "db.compareSchemas",
+  "db.importData",
+  "db.ddlToClipboard",
+  "db.ddlToConsole",
+  "db.runSqlScript",
+  "db.sqlScript",
+  "db.showDiagram",
+  "db.showDiagramPopup",
+]);
+
+const onSqlSource = (n: DbNode | null) => runsSql(n ? sourceById(nodeTarget(n))?.driver : undefined);
+
 export function registerDatabaseTreeActions(): () => void {
   const tree = (a: Omit<Action, "category">): Action => ({
     category: "Database",
     when: OPEN,
     keyWhen: DB_VIEW_FOCUS,
+    ...(SQL_ACTIONS.has(a.id) ? { enabled: ({ arg }) => onSqlSource(nodeFrom(arg)) } : {}),
     ...a,
   });
   return registerActions([
@@ -585,14 +615,15 @@ export function registerDatabaseTreeActions(): () => void {
     tree({
       id: "db.editData",
       title: "Edit Data",
-      icon: "db-table",
+      icon: "db-table-outline",
       keywords: ["open table", "table editor"],
       keyWhen: `${DB_VIEW_FOCUS} || editorTextFocus`,
       enabled: ({ ctx, arg }) => {
         // An input or popup owns its keys even when the editor context behind it is stale.
-        if (isNode(arg)) return true;
+        if (isNode(arg)) return onSqlSource(arg);
         if (ctx.suspendEditorKeys || ctx.popupOpen) return false;
-        return !!ddlTableAt(ctx) || !!ctx.databaseViewFocus || !ctx.editorTextFocus;
+        if (ddlTableAt(ctx)) return true;
+        return (!!ctx.databaseViewFocus || !ctx.editorTextFocus) && onSqlSource(nodeFrom(null));
       },
       run: ({ ctx, arg }) => {
         if (!isNode(arg)) {
@@ -686,7 +717,7 @@ export function registerDatabaseTreeActions(): () => void {
       keywords: ["delete all rows", "empty table"],
       run: ({ arg }) => {
         const n = nodeFrom(arg);
-        if (n?.kind === "table" && n.table.kind === "table" && driverOf(n.id) !== "jdbc")
+        if (n?.kind === "table" && isTable(n.table.kind) && driverOf(n.id) !== "jdbc")
           openDialog({ kind: "truncate", id: n.id, schema: n.schema, table: n.table.name });
       },
     }),
@@ -782,7 +813,7 @@ export function registerDatabaseTreeActions(): () => void {
         const n = nodeFrom(arg);
         if (
           n?.kind === "table" &&
-          n.table.kind === "table" &&
+          isTable(n.table.kind) &&
           driverOf(n.id) !== "clickhouse" &&
           driverOf(n.id) !== "jdbc"
         )
@@ -847,14 +878,14 @@ export function registerDatabaseTreeActions(): () => void {
       icon: "copy",
       keywords: ["qualified name"],
       keyWhen: `${DB_VIEW_FOCUS} || dbCellGridFocus`,
-      enabled: ({ arg }) => {
+      enabled: ({ arg, ctx }) => {
         if (isNode(arg)) return true;
-        const grid = cellGridOf(arg);
+        const grid = cellGridOf({ arg, ctx });
         return !grid || grid.canCopyReference();
       },
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         if (!isNode(arg)) {
-          const grid = cellGridOf(arg);
+          const grid = cellGridOf({ arg, ctx });
           if (grid) {
             grid.copyReference();
             return;
@@ -1060,9 +1091,11 @@ export function registerDatabaseTreeActions(): () => void {
 
 /** One console opens directly; with several, DataGrip's list of them plus New Query Console. */
 async function jumpToConsole(id: string): Promise<void> {
-  const files = await consoleFiles(id).catch(() => []);
-  if (files.length <= 1) return openConsole(id);
-  const names = files.map((f) => (f.split(/[\\/]/).pop() ?? f).replace(/\.sql$/, ""));
+  const ddl = useDatabase.getState().ddlFiles;
+  const files = (await consoleFiles(id).catch(() => [])).filter((f) => !(f in ddl));
+  if (files.length === 0) return openConsole(id);
+  if (files.length === 1) return openConsoleFile(id, files[0]!);
+  const names = files.map((f) => (f.split(/[\\/]/).pop() ?? f).replace(/\.sql$/i, ""));
   const create = tx("New Query Console");
   const picked = await chooseItem({ title: "Query Consoles", items: [...names, create] });
   if (picked === create) await newConsole(id);

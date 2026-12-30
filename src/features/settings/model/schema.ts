@@ -5,6 +5,7 @@
  * back to the default (mirrors `ide-core::settings` defaults).
  */
 import { AGENT_IDLE_RELEASE_LIMITS, DEFAULT_AGENT_SETTINGS } from "@/platform/agentSettings";
+import { validateActionAbbreviations, type ActionAbbreviations } from "@/platform/actionAbbreviations";
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateQuickLists, type QuickListValid } from "../quickLists";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
@@ -172,6 +173,8 @@ export interface ValidSettings extends WorkflowSettings {
   };
   keymapOverrides: Record<string, string[]>;
   customKeymaps: Record<string, CustomKeymapSettings>;
+  /** Keymap › action abbreviations (global). */
+  actionAbbreviations: ActionAbbreviations;
   notifications: NotificationsValid;
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
@@ -191,6 +194,7 @@ export interface ValidSettings extends WorkflowSettings {
   toolDownloads: {
     githubMirror: string;
     configuredRegistriesOnly: boolean;
+    preferManagedNode: boolean;
     vueLanguageServerVersion: string;
     autoCheckUpdates: boolean;
     autoDownloadUpdates: boolean;
@@ -343,12 +347,14 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   },
   keymapOverrides: {},
   customKeymaps: {},
+  actionAbbreviations: {},
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
   toolDownloads: {
     githubMirror: "",
     configuredRegistriesOnly: false,
+    preferManagedNode: false,
     vueLanguageServerVersion: "",
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
@@ -667,6 +673,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     },
     keymapOverrides: overrides,
     customKeymaps,
+    actionAbbreviations: validateActionAbbreviations(root.actionAbbreviations),
     notifications: validateNotifications(root.notifications),
     proxy: validateProxy(root.proxy),
     remoteDevelopment: {
@@ -678,6 +685,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      preferManagedNode: obj(root.toolDownloads).preferManagedNode === true,
       vueLanguageServerVersion:
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
@@ -744,6 +752,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
       attachOpenFile: bool(agents.attachOpenFile, d.agents.attachOpenFile),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
+      reviewEdits: bool(agents.reviewEdits, d.agents.reviewEdits),
       networkRetryWindow: oneOf(
         agents.networkRetryWindow,
         ["off", "15m", "1h", "4h", "24h"] as const,

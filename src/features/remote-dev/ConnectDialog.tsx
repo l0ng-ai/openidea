@@ -6,18 +6,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { executeAction } from "@/platform/actions";
 import { open } from "@/platform/dialog";
 import { useTx } from "@/platform/i18n";
-import {
-  call,
-  commands,
-  isCancelled,
-  onIdeEvent,
-  type IrohHostInfo,
-  type RemoteEntry,
-  type RemoteTarget,
-} from "@/platform/ipc";
+import { call, commands, isCancelled, type IrohHostInfo, type RemoteEntry, type RemoteTarget } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
-import { isRemoteWindow, localGlobalSettings, useRemoteProgress } from "@/platform/remote";
-import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
+import { isRemoteWindow, useRemoteProgress } from "@/platform/remote";
+import { sshLabel } from "@/platform/remoteSettings";
+import { useLocalSshConfigs } from "@/platform/sshSessions";
 import { isWebMode } from "@/platform/webBridge";
 import { Button, Dialog, Icon, Input, ProgressBar, Select, Spinner, type DialogButton } from "@/ui";
 import { openRemoteProject } from "@/workbench/projectWindow";
@@ -31,6 +24,7 @@ import {
   remoteParent,
   stageLabel,
   useConnectDialog,
+  wslSharePath,
 } from "./model";
 import styles from "./RemoteDev.module.css";
 
@@ -41,29 +35,6 @@ export function ConnectHost() {
 
 const SSH_SETTINGS_PAGE = "tools.sshConfigurations";
 const absolutePath = (path: string) => path.startsWith("/") || /^[A-Za-z]:\//.test(path);
-
-/**
- * This machine's SSH configurations: the connection is made from here. A remote project's
- * window has the remote host's settings, which don't list them.
- */
-function useLocalSshConfigs(): SshConfigValid[] {
-  const [configs, setConfigs] = useState<SshConfigValid[]>([]);
-  useEffect(() => {
-    let live = true;
-    const load = () =>
-      void localGlobalSettings().then(
-        (s) => live && setConfigs(validateRemote(s).ssh.configs),
-        () => {},
-      );
-    load();
-    const off = onIdeEvent("settingsChanged", load);
-    return () => {
-      live = false;
-      off();
-    };
-  }, []);
-  return configs;
-}
 
 function Frame({
   standalone,
@@ -212,6 +183,24 @@ export function ConnectDialog({
     try {
       const picked = await open({ directory: true, defaultPath: absolutePath(folder) ? folder : undefined });
       if (picked) changeFolder(ipcPath(picked));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // The Windows folder dialog browses the distribution's share; the typed path stays when it can't open.
+  const browseWsl = async () => {
+    setError(null);
+    try {
+      const picked = await open({ directory: true, defaultPath: wslSharePath(distro) });
+      if (!picked) return;
+      const resolved = await commands.wslResolve(typeof picked === "string" ? picked : picked[0]!);
+      if (!resolved || resolved.target.kind !== "wsl") {
+        setError(tx("Choose a folder inside a WSL distribution."));
+        return;
+      }
+      setDistro(resolved.target.distro);
+      setPath(resolved.path);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -488,15 +477,13 @@ export function ConnectDialog({
             disabled={container && busy}
             onChange={(e) => (container ? changeFolder(e.target.value) : setPath(e.target.value))}
           />
-          {/* Browsing lists over SFTP or P2P RPC; a WSL distribution has no such session before connecting. */}
-          {!wsl && (
-            <Button
-              disabled={busy || (!container && !name)}
-              onClick={() => void (container ? browseLocal() : list(path.trim() || "~"))}
-            >
-              {tx("Browse")}
-            </Button>
-          )}
+          {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
+          <Button
+            disabled={busy || (!container && !name)}
+            onClick={() => void (container ? browseLocal() : wsl ? browseWsl() : list(path.trim() || "~"))}
+          >
+            {tx("Browse")}
+          </Button>
         </div>
         {container && containerConfigs.length > 1 && (
           <>

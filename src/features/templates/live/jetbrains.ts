@@ -41,6 +41,12 @@ const EVERYWHERE = "OTHER";
 /** Contexts inside comments and strings, where a `code`-scoped template would never expand. */
 const NON_CODE_CONTEXT = /(^|[_\s])(COMMENT|STRING)([_\s]|$)/i;
 
+/** Python sub-contexts IDEA writes as `Python_Statement` / `Python_Expression`. */
+const FINE_GRAINED_CONTEXTS: Record<string, { language: string; context: string }> = {
+  pythonstatement: { language: "python", context: "python-statement" },
+  pythonexpression: { language: "python", context: "python-expression" },
+};
+
 interface ContextIndex {
   byId: Map<string, TemplateLanguage>;
   languages: TemplateLanguage[];
@@ -53,6 +59,9 @@ interface ContextIndex {
  */
 function contextLanguages(context: string, index: ContextIndex): string[] {
   if (context === EVERYWHERE) return ["any"];
+  // Keep Python's statement / expression context before shortening it to the language.
+  const fine = FINE_GRAINED_CONTEXTS[normalize(context)];
+  if (fine) return index.byId.has(fine.language) ? [fine.context] : [];
   const parts = context.split(/[_\s]+/).filter(Boolean);
   for (let n = parts.length; n > 0; n--) {
     const ids = namedLanguages(parts.slice(0, n).join("_"), index);

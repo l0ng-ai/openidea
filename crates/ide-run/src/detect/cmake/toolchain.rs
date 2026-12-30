@@ -161,6 +161,42 @@ pub fn apply(profile: &mut CMakeProfile, toolchain: &Toolchain) {
     profile.debugger = if in_container { None } else { tools.debugger };
 }
 
+/// The Visual Studio generator of the release whose environment (`VisualStudioVersion`) is set up.
+/// Without `-G` or a preset's generator CMake takes the newest Visual Studio installed, whichever
+/// one the toolchain names; `CMAKE_GENERATOR` changes that default and nothing else.
+pub fn visual_studio_generator(version: &str) -> Option<&'static str> {
+    match version.split('.').next()? {
+        "15" => Some("Visual Studio 15 2017"),
+        "16" => Some("Visual Studio 16 2019"),
+        "17" => Some("Visual Studio 17 2022"),
+        "18" => Some("Visual Studio 18 2026"),
+        _ => None,
+    }
+}
+
+/// Whether a build directory was configured with another Visual Studio installation than
+/// `installation` (`VSINSTALLDIR`): CMake keeps the compiler and instance of its first
+/// configure, so a toolchain chosen later would change nothing.
+pub(super) fn another_visual_studio(cache: &str, installation: &str) -> bool {
+    let normalized = |path: &str| path.trim().replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let installation = normalized(installation);
+    !installation.is_empty()
+        && cache.lines().filter_map(|line| line.split_once('=')).any(|(name, value)| {
+            let value = normalized(value);
+            match name.split(':').next().unwrap_or_default() {
+                // `<path>[,version=<v>]`
+                "CMAKE_GENERATOR_INSTANCE" => {
+                    let instance = value.split(',').next().unwrap_or_default();
+                    !instance.is_empty() && instance.trim_end_matches('/') != installation
+                }
+                "CMAKE_C_COMPILER" | "CMAKE_CXX_COMPILER" => {
+                    value.contains("/vc/tools/msvc/") && !value.starts_with(&format!("{installation}/"))
+                }
+                _ => false,
+            }
+        })
+}
+
 /// The executables a toolchain check looks up on `PATH` for each field the toolchain leaves
 /// empty, in order: what CMake itself would most likely pick.
 pub const FALLBACKS: [(&str, &[&str]); 5] = [
@@ -231,6 +267,26 @@ pub fn container_ctest_next_to(cmake: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_of_another_visual_studio_is_recognized() {
+        let vs2022 = r"C:\Program Files\Microsoft Visual Studio\2022\Community\";
+        let compiler = |year: &str| {
+            format!(
+                "CMAKE_CXX_COMPILER:FILEPATH=C:/Program Files/Microsoft Visual Studio/{year}/Community/VC/Tools/MSVC/14/bin/Hostx64/x64/cl.exe"
+            )
+        };
+        assert!(another_visual_studio(&compiler("18"), vs2022));
+        assert!(!another_visual_studio(&compiler("2022"), vs2022));
+        assert!(!another_visual_studio(&compiler("18"), ""));
+        assert!(!another_visual_studio("CMAKE_CXX_COMPILER:FILEPATH=C:/LLVM/bin/clang-cl.exe", vs2022));
+        let instance = |dir: &str| format!("CMAKE_GENERATOR_INSTANCE:INTERNAL={dir}");
+        assert!(another_visual_studio(&instance("C:/Program Files/Microsoft Visual Studio/18/Community"), vs2022));
+        assert!(!another_visual_studio(&instance("C:/Program Files/Microsoft Visual Studio/2022/Community"), vs2022));
+        assert!(!another_visual_studio(&instance(""), vs2022));
+        assert_eq!(visual_studio_generator("17.0"), Some("Visual Studio 17 2022"));
+        assert_eq!(visual_studio_generator("99.0"), None);
+    }
 
     fn mingw() -> Toolchain {
         Toolchain { name: "MinGW".into(), kind: ToolchainKind::MinGw, path: "/opt/mingw".into(), ..Default::default() }

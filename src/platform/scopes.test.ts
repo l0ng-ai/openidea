@@ -44,6 +44,12 @@ describe("file patterns", () => {
     expect(m("*.md", "README.mdx")).toBe(false);
     // Folders end in `/`.
     expect(m("src//*", "src/a/")).toBe(true);
+    // A trailing `/` means everything below it, as in the backend scope
+    // pattern (`file:src/`), not a file or folder named `src` alone.
+    expect(m("src/", "src/deep/a.rs")).toBe(true);
+    expect(m("src/", "src/")).toBe(true);
+    expect(m("src/", "src")).toBe(false);
+    expect(m("src/", "srcx/a.rs")).toBe(false);
   });
 });
 

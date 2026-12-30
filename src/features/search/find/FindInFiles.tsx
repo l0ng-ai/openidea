@@ -73,7 +73,15 @@ import {
   type Usage,
 } from "./replaceFlow";
 import { SINGLE_FIRST, isRowSelected, selectRow, selectedRows, type RowSelection } from "./rowSelection";
-import { FindSession, IDLE, highlightsOf, matchRows, placeToOpen, type FindState, type MatchRow } from "./session";
+import {
+  FindSession,
+  IDLE,
+  MatchRowBuilder,
+  highlightsOf,
+  placeToOpen,
+  type FindState,
+  type MatchRow,
+} from "./session";
 import {
   FIND_POPUP_SPLIT_KEY,
   SEARCH_CONTEXTS,
@@ -288,7 +296,8 @@ function FindInFilesDialog() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, queryKey, rerun]);
 
-  const rows = useMemo(() => matchRows(state.files), [state.files]);
+  const rowBuilder = useMemo(() => new MatchRowBuilder(), []);
+  const rows = useMemo(() => rowBuilder.sync(state.files), [rowBuilder, state.files]);
   const resultsByPath = useMemo(() => new Map(state.files.map((f) => [f.path, f])), [state.files]);
   // A very long line has several results. Once one is replaced, the others go by position: the
   // text they show may include it.
@@ -435,7 +444,8 @@ function FindInFilesDialog() {
         summary.cancelled ||
         /\n|\\n/.test(s.replacement) ||
         mayMatchLineBreak(s.pattern, s.isRegex) ||
-        summary.replacements < usages.length
+        // Past the limit all is replaced, a file listed under two names once.
+        (allInScope ? summary.failed > 0 : summary.replacements < usages.length)
       ) {
         setRerun((r) => r + 1);
         return null;
@@ -1025,7 +1035,7 @@ function FindInFilesDialog() {
                         line: selected ? currentRange(selected.place).line : 0,
                         highlights: highlightsNow(),
                       })}
-                      findInFiles
+                      findInFiles="dialog"
                       version={previewVersion}
                       findScope={resultsRef}
                     />

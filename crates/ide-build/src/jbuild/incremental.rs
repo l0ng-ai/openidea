@@ -93,6 +93,14 @@ impl ClassRecord {
     }
 }
 
+/// A non-class, non-generated-source file an annotation processor wrote from exactly one source:
+/// the source it follows and the file as the processor wrote it.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct TrackedOutput {
+    pub source: PathBuf,
+    pub written: Written,
+}
+
 /// The classes whose API one compilation of a set changed.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub(super) struct ApiChange {
@@ -135,17 +143,28 @@ pub(super) struct SetStamp {
     pub class_path: String,
     /// Classpath entries outside the reactor's outputs, with their stamps (folders have none).
     pub libraries: Vec<(PathBuf, Option<FileStamp>)>,
+    /// Content fingerprints of the `libraries` files: a jar re-resolved with the same bytes
+    /// keeps its previous stamp, so the set does not compile again.
+    #[serde(default)]
+    pub library_contents: BTreeMap<PathBuf, u64>,
     /// The reactor outputs on the classpath, in order.
     pub reactor: Vec<PathBuf>,
     pub processor_path: Vec<(PathBuf, Option<FileStamp>)>,
+    /// Content fingerprints of the `processor_path` files, like `library_contents`.
+    #[serde(default)]
+    pub processor_contents: BTreeMap<PathBuf, u64>,
     pub java_home: PathBuf,
 }
 
 impl SetStamp {
     /// Whether only the libraries differ from `other`'s.
     pub fn same_but_libraries(&self, other: &SetStamp) -> bool {
-        let with_libraries =
-            SetStamp { class_path: other.class_path.clone(), libraries: other.libraries.clone(), ..self.clone() };
+        let with_libraries = SetStamp {
+            class_path: other.class_path.clone(),
+            libraries: other.libraries.clone(),
+            library_contents: other.library_contents.clone(),
+            ..self.clone()
+        };
         with_libraries == *other
     }
 }
@@ -201,6 +220,10 @@ pub(super) struct SetState {
     /// The files of `unowned` as the processors wrote them.
     #[serde(default)]
     pub unowned_written: BTreeMap<PathBuf, Written>,
+    /// Files processors wrote from exactly one originating source (`META-INF/services` entries,
+    /// configuration metadata…): they follow that source instead of making the set aggregate.
+    #[serde(default)]
+    pub tracked_outputs: BTreeMap<PathBuf, TrackedOutput>,
     /// Package → fingerprint of its classes in the libraries, for every package javac listed on
     /// the class path while compiling `classes`. `None` when that isn't all it depends on there.
     #[serde(default)]
@@ -208,7 +231,19 @@ pub(super) struct SetState {
     pub success: bool,
 }
 
-impl SetState {
+/// The part of an upstream set's [`SetState`] that the sets compiled against it read. Its classes
+/// are the bulk of the file, and in a large build every set reads the states of dozens of others.
+#[derive(Debug, Deserialize)]
+pub(super) struct ApiLog {
+    pub generation: u64,
+    changes: Vec<ApiChange>,
+}
+
+impl ApiLog {
+    pub fn load(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
     /// The API and constant changes since generation `since`; `None` when unknown (the log
     /// doesn't reach back that far) or when everything counts as changed.
     pub fn changes_since(&self, since: u64) -> Option<Changes> {
@@ -225,7 +260,9 @@ impl SetState {
         }
         Some(changed)
     }
+}
 
+impl SetState {
     pub fn log(&mut self, generation: u64, changed: Changes, all: bool) {
         self.changes.push(ApiChange {
             since: self.generation,

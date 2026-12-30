@@ -55,12 +55,14 @@ import { useLineNumberOptions } from "./cm/lineNumberOptions";
 import { restoreMaximizedToolWindow } from "@/workbench/toolwindows/store";
 import { ask, confirm } from "@/workbench/messages";
 import { t, tx } from "@/platform/i18n";
-import { call, commands, isErrorKind, isTauri } from "@/platform/ipc";
+import { call, commands, isErrorKind, isTauri, type Range } from "@/platform/ipc";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { handOff } from "./embeddedDocuments";
 import { openLightweightEditor } from "./openLightweightEditor";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
-import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
+import { effectivePomOf, isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation, takeTransportSwitchSource } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, type MenuItem } from "@/ui";
@@ -125,8 +127,6 @@ import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
 import {
-  beginSessionRestoreGuard,
-  clearSessionRestoreGuard,
   loadSession,
   restoreTabsState,
   serializeSession,
@@ -134,12 +134,11 @@ import {
   storeSession,
   type FileViewState,
 } from "./model/session";
-import { confirmOpenLongLineFile } from "./longLinePrompt";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile, isLibraryJavaSource } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
-import type { Scheduler } from "./sync/DocSync";
+import { frameScheduler, type Scheduler } from "./sync/DocSync";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
 import {
   equalizeSplits,
@@ -233,6 +232,7 @@ async function languageFilters(): Promise<SaveDialogFilter[]> {
     .then((languages) => [
       TXT_FILTER,
       ...languages
+        .filter((l) => l.extensions.length > 0)
         .map((l) => ({ name: `${l.name} (${l.extensions.map((e) => `*.${e}`).join(", ")})`, extensions: l.extensions }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       { name: "All files (*.*)", extensions: ["*"] },
@@ -326,7 +326,12 @@ export function tabTitle(input: EditorInput, kinds: EditorKinds): string {
 export function tabIcon(input: EditorInput, kinds: EditorKinds): string {
   if (input.kind === "file") return fileIconName(basename(input.path ?? ""), input.path ?? null);
   if (input.kind === "untitled") return fileIconName(untitledTitle(input.path ?? ""));
-  if (input.kind === "virtual") return fileIconName(tabTitle(input, kinds));
+  if (input.kind === "virtual") {
+    const uri = input.path ?? input.key;
+    // Effective POM's title is "Effective POM (<module>)", so name-based lookup would fall back to file-text.
+    if (effectivePomOf(uri)) return "file-maven";
+    return fileIconName(tabTitle(input, kinds));
+  }
   const kind = kinds.get(input.kind);
   try {
     return kind?.icon?.(input) ?? "file";
@@ -381,7 +386,7 @@ export class EditorController implements SlotHost {
   activeSlot: EditorSlot | null = null;
   private lastTextTabId: string | null = null;
   private previousPane: string | null = null;
-  private statusScheduled = false;
+  private pendingStatus: { cancel?: () => void } | null = null;
   private disposers: Array<() => void> = [];
   /** Project root (or {@link LIGHT_EDIT_SESSION}) whose editor session is being tracked (null while switching). */
   private sessionRoot: string | null = null;
@@ -423,10 +428,6 @@ export class EditorController implements SlotHost {
   private restoring = false;
   private closeRequests = 0;
   private projectTransition: Promise<void> = Promise.resolve();
-  /** Pending crash-loop guard for the active file restored on startup, cleared once mounted stably. */
-  private restoreGuard: { root: string; path: string; timer?: ReturnType<typeof setTimeout> } | null = null;
-  /** Files with extremely long lines the user already approved opening in this session. */
-  private longLineApproved = new Set<string>();
 
   constructor(backend: DocBackend = docBackend(), scheduler?: Scheduler) {
     this.manager = new DocumentManager(
@@ -670,15 +671,12 @@ export class EditorController implements SlotHost {
   }
 
   stop() {
+    this.pendingStatus?.cancel?.();
+    this.pendingStatus = null;
     this.saveSession();
     this.sessionRoot = null;
     ++this.projectGeneration;
     clearTimeout(this.sessionTimer);
-    if (this.restoreGuard) {
-      clearTimeout(this.restoreGuard.timer);
-      clearSessionRestoreGuard(this.restoreGuard.root);
-      this.restoreGuard = null;
-    }
     const documents = customDocuments(useTabs.getState(), useContributions.getState().editorKinds);
     this.disposers.splice(0).forEach((d) => d());
     this.closeSession = null;
@@ -691,7 +689,6 @@ export class EditorController implements SlotHost {
     clearBreadcrumbOverrides();
     clearTextEditorWrapperOverrides();
     this.selectionRequests.clear();
-    this.longLineApproved.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
     useStandaloneEditor.setState({ title: null });
@@ -831,22 +828,12 @@ export class EditorController implements SlotHost {
   private scheduleSessionSave() {
     if (!this.sessionRoot) return;
     clearTimeout(this.sessionTimer);
-    if (this.restoreGuard) {
-      clearTimeout(this.restoreGuard.timer);
-      clearSessionRestoreGuard(this.restoreGuard.root);
-      this.restoreGuard = null;
-    }
     this.sessionTimer = setTimeout(() => this.saveSession(), 400);
   }
 
   /** Writes the editor session of the tracked project now. */
   saveSession() {
     clearTimeout(this.sessionTimer);
-    if (this.restoreGuard) {
-      clearTimeout(this.restoreGuard.timer);
-      clearSessionRestoreGuard(this.restoreGuard.root);
-      this.restoreGuard = null;
-    }
     const root = this.sessionRoot;
     if (!root) return;
     // Editor kinds register with their features; a save before they are all in would drop their tabs.
@@ -918,23 +905,8 @@ export class EditorController implements SlotHost {
     this.sessionRoot = root;
     // A window close dropped this session: the next open starts from the tabs opened now.
     if (this.forgottenSessions.delete(root)) return;
-    const loaded = loadSession(root);
-    if (!loaded) return;
-    const guarded = beginSessionRestoreGuard(root, loaded);
-    if (guarded.skippedPath) {
-      const skippedPath = guarded.skippedPath;
-      storeSession(root, guarded.session);
-      notifications().notify({
-        level: "warning",
-        title: "Skipped tab after repeated crashes",
-        body: tx`Closed ${skippedPath} while restoring the session so the editor could recover.`,
-        group: "system",
-      });
-    }
-    const session = guarded.session;
+    const session = loadSession(root);
     if (!session) return;
-    if (this.restoreGuard) clearTimeout(this.restoreGuard.timer);
-    this.restoreGuard = guarded.guardedPath ? { root, path: guarded.guardedPath } : null;
     // Before the documents open: a library source opens read-only.
     for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
@@ -1058,13 +1030,10 @@ export class EditorController implements SlotHost {
       this.restoredViews.delete(model.path);
       slot.restoreView(restored);
     } else if (!from) {
-      // A file that lost its tab comes back where it was; the entry is spent,
-      // so a second reopen starts at the top.
+      // A file that lost its tab comes back where it was, every time it reopens
+      // (like IDEA's per-file editor history); closing refreshes the record.
       const closed = this.closedViews.get(model.path);
-      if (closed) {
-        this.closedViews.delete(model.path);
-        slot.restoreView(closed);
-      }
+      if (closed) slot.restoreView(closed);
     }
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();
@@ -1077,23 +1046,15 @@ export class EditorController implements SlotHost {
   onMounted(slot: EditorSlot) {
     const active = this.activeTabOf();
     if (active?.id === slot.tabId) this.setActiveSlot(slot);
-    if (this.restoreGuard && this.restoreGuard.path === slot.model.path && !this.restoreGuard.timer) {
-      const guard = this.restoreGuard;
-      // Wait for an animation frame plus a short settle window before disarming so a WebView
-      // OOM during initial layout still trips the circuit breaker on reload.
-      requestAnimationFrame(() => {
-        if (this.restoreGuard !== guard) return;
-        guard.timer = setTimeout(() => {
-          if (this.restoreGuard !== guard) return;
-          clearSessionRestoreGuard(guard.root);
-          this.restoreGuard = null;
-        }, 1500);
-      });
-    }
     if (slot.wantsFocus) {
-      slot.wantsFocus = false;
-      requestAnimationFrame(() => {
-        if (!slot.disposed && this.activeTabOf()?.id === slot.tabId) slot.focus();
+      // Don't take focus back from a field the user entered while the frame was pending.
+      const origin = document.activeElement && new WeakRef(document.activeElement);
+      slot.focusAfterMount(() => {
+        const current = document.activeElement;
+        return (
+          this.activeTabOf()?.id === slot.tabId &&
+          (!current || current === document.body || current === origin?.deref())
+        );
       });
     }
   }
@@ -1198,19 +1159,13 @@ export class EditorController implements SlotHost {
   // --- status / context ------------------------------------------------------------
 
   private scheduleStatus() {
-    if (this.statusScheduled) return;
-    this.statusScheduled = true;
-    let done = false;
-    const run = () => {
-      if (done) return;
-      done = true;
-      this.statusScheduled = false;
+    if (this.pendingStatus) return;
+    const pending: { cancel?: () => void } = {};
+    this.pendingStatus = pending;
+    pending.cancel = frameScheduler(() => {
+      this.pendingStatus = null;
       this.updateStatus();
-    };
-    // Animation frames pause while the window is hidden; the timeout keeps
-    // the status and caret events from going stale then.
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-    setTimeout(run, typeof requestAnimationFrame === "function" ? 100 : 0);
+    }, 100);
   }
 
   private updateStatus() {
@@ -1417,22 +1372,26 @@ export class EditorController implements SlotHost {
     return this.walkNavigation(this.vimNav, direction, steps);
   }
 
+  private caretPlace() {
+    const slot = this.activeSlot;
+    return slot && !slot.disposed ? { path: slot.model.path, ...slot.caret() } : null;
+  }
+
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
   lastEditLocation() {
-    const slot = this.activeSlot;
-    const caret = slot && !slot.disposed ? { path: slot.model.path, ...slot.caret() } : null;
-    return this.goToEdit(this.edits.back(caret));
+    return this.goToEdit(this.edits.back(this.caretPlace()));
   }
 
   /** Navigate › Next Edit Location: back towards the newest edit. */
   nextEditLocation() {
-    return this.goToEdit(this.edits.forward());
+    return this.goToEdit(this.edits.forward(this.caretPlace()));
   }
 
   private async goToEdit(loc: { path: string; line: number; col: number } | null) {
     if (!loc) return false;
     if (this.activeSlot) this.recordNav(this.activeSlot);
     await this.openFile(loc.path, { selection: { line: loc.line, col: loc.col }, focus: true });
+    this.edits.arrived(this.caretPlace());
     return true;
   }
 
@@ -1479,8 +1438,9 @@ export class EditorController implements SlotHost {
   /**
    * Takes a reference to a document a comparison window hands over with unsaved changes, as a
    * closed tab with unsaved changes keeps one, then shows it in a text tab without waiting for it.
+   * An editor window's tab that moves back here comes with its `selection`.
    */
-  async adoptDocument(path: string, doc: number): Promise<number> {
+  async adoptDocument(path: string, doc: number, selection?: Range): Promise<number> {
     const generation = this.projectGeneration;
     // Already held here, perhaps under another spelling of its path (a symlink).
     const held = this.manager.byId.get(doc) ?? this.manager.get(path);
@@ -1493,8 +1453,21 @@ export class EditorController implements SlotHost {
       }
       throw new Error("The project changed while opening the editor");
     }
-    if (![...model.paths].some((p) => findTab(useTabs.getState(), fileKey(p))))
-      void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
+    if (selection || ![...model.paths].some((p) => findTab(useTabs.getState(), fileKey(p))))
+      void this.openFile(model.path, {
+        preview: false,
+        external: false,
+        asText: true,
+        ...(selection && {
+          focus: true,
+          selection: {
+            line: selection.start.line,
+            col: selection.start.col,
+            endLine: selection.end.line,
+            endCol: selection.end.col,
+          },
+        }),
+      }).catch(() => {});
     return model.doc;
   }
 
@@ -1552,14 +1525,6 @@ export class EditorController implements SlotHost {
       } catch (e) {
         if (loading) this.settleLoadingTab(path, null);
         throw e;
-      }
-      if (!viewer && !kept && !this.manager.get(path)) {
-        const choice = await confirmOpenLongLineFile(path, this.longLineApproved);
-        this.checkOpening(generation);
-        if (choice !== "open") {
-          if (loading) this.settleLoadingTab(path, null);
-          return;
-        }
       }
       if (loading) {
         // Superseded by another open: a text tab still takes the loading tab's place; a viewer,
@@ -2759,6 +2724,52 @@ export class EditorController implements SlotHost {
       },
     });
   }
+  /** Whether a tab of this lightweight editor window can move back to its project window. */
+  canReturnTab(tab: Tab): boolean {
+    if (auxiliaryWindow()?.kind !== "editor") return false;
+    return isTextTab(tab) || !!useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow;
+  }
+
+  /** The way back from `detachTab`: the project window shows the tab, unsaved changes included. */
+  async returnTab(paneId: string, tabId: string): Promise<boolean> {
+    const parent = auxiliaryWindow()?.parent;
+    const tab = useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId);
+    if (!parent || !tab || !this.canReturnTab(tab)) return false;
+    // A kind that moves its own tabs takes one back when it closes here.
+    if (!isTextTab(tab)) return this.closeTab(paneId, tabId);
+    const moved = await this.removeGuarded((s) => (s.panes[paneId] ? closeTab(s, paneId, tabId) : s), {
+      beforeRemove: async () => {
+        const slot = await this.ensureSlot(tabId);
+        if (!slot) return false;
+        const { model } = slot;
+        try {
+          await model.sync.whenIdle();
+          const { doc, selection } = slot.currentState();
+          const pos = (offset: number) => {
+            const line = doc.lineAt(offset);
+            return { line: line.number - 1, col: offset - line.from };
+          };
+          await handOff(parent, [model], [{ start: pos(selection.main.from), end: pos(selection.main.to) }]);
+          // Typed while the project window was opening it.
+          await model.sync.whenIdle();
+          model.handoffRelease = true;
+          return true;
+        } catch (e) {
+          notifications().notify({
+            level: "error",
+            title: tx`Could not move ${basename(model.path)} to the main window`,
+            body: e instanceof Error ? e.message : String(e),
+            key: `app.open:${model.path}`,
+          });
+          return false;
+        }
+      },
+    });
+    if (!moved) return false;
+    if (!this.openTabs().length) await getCurrentWindow().close();
+    return true;
+  }
+
   /** Shows `input` in a lightweight window of this project; resolves to the window's label once it is shown. */
   openInWindow(input: EditorInput): Promise<string> {
     if (!isTauri() || isRemoteWindow()) return Promise.reject(new Error(t("app.window.desktopOnly")));
@@ -3152,6 +3163,8 @@ export class EditorController implements SlotHost {
         togglePin: (p, t) => this.togglePin(p, t),
         keepTab: (p, t) => this.keepTab(p, t),
         detachTab: (p, t) => this.detachTab(p, t),
+        canReturnTab: (t) => this.canReturnTab(t),
+        returnTab: (p, t) => this.returnTab(p, t),
         tabText: (tabId) => this.slots.get(tabId)?.view?.state.doc.toString(),
       },
       paneId,

@@ -276,7 +276,7 @@ impl Default for GitSettings {
             auto_update_on_push_rejected: false,
             warn_crlf: true,
             warn_detached_head: true,
-            incoming_check: "auto".into(),
+            incoming_check: "check".into(),
             incoming_check_interval: 15,
             fetch_tags_mode: FetchTagsMode::Auto,
             protected_branches: "master; main".into(),
@@ -336,8 +336,10 @@ pub struct CommitSettings {
     /// Team conventions for Generate Commit Message with Agent, added to its prompt.
     pub agent_instructions: String,
     /// The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+    /// `service:<id>` asks a model of that provider directly, without an agent.
     pub agent: String,
     /// That agent's model for commit messages; empty keeps the model the agent would use.
+    /// `<protocol>:<model>` for a provider.
     pub agent_model: String,
     /// That model's thinking level for commit messages; empty keeps the agent's.
     pub agent_effort: String,
@@ -384,6 +386,8 @@ impl Default for CommitSettings {
 pub struct VcsConfirmationSettings {
     /// `ask` | `silently` | `never`.
     pub on_create: String,
+    /// Add files created outside OpenIDEA when `on_create` is `silently`.
+    pub apply_to_external_files: bool,
     pub on_delete: String,
     /// Update Project opens its options dialog first.
     pub show_update_options: bool,
@@ -396,6 +400,7 @@ impl Default for VcsConfirmationSettings {
     fn default() -> Self {
         Self {
             on_create: "ask".into(),
+            apply_to_external_files: false,
             on_delete: "ask".into(),
             show_update_options: true,
             confirm_drop_commits: true,
@@ -727,11 +732,12 @@ impl Default for DebuggerSettings {
 pub struct PythonDebuggerSettings {
     pub attach_subprocess: bool,
     pub gevent: bool,
+    pub show_return_values: bool,
 }
 
 impl Default for PythonDebuggerSettings {
     fn default() -> Self {
-        Self { attach_subprocess: true, gevent: false }
+        Self { attach_subprocess: true, gevent: false, show_return_values: false }
     }
 }
 
@@ -802,6 +808,8 @@ pub struct TerminalSettings {
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
+    /// When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`.
+    pub completion_popup: String,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -842,6 +850,7 @@ impl Default for TerminalSettings {
             use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
+            completion_popup: "parameters".into(),
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -932,6 +941,19 @@ impl Default for AgentSecuritySettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn python_show_return_values_defaults_off_and_round_trips() {
+        let old: PythonDebuggerSettings = serde_json::from_str(r#"{"attachSubprocess":false}"#).unwrap();
+        assert!(!old.attach_subprocess);
+        assert!(!old.gevent);
+        assert!(!old.show_return_values);
+        assert_eq!(serde_json::to_value(&old).unwrap()["showReturnValues"], false);
+        let on: PythonDebuggerSettings = serde_json::from_str(r#"{"showReturnValues":true}"#).unwrap();
+        assert!(on.show_return_values);
+        assert!(on.attach_subprocess);
+        assert_eq!(serde_json::to_value(&on).unwrap()["showReturnValues"], true);
+    }
 
     #[test]
     fn javac_heap_is_opt_in_and_can_be_cleared() {

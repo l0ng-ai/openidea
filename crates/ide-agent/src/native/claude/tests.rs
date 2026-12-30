@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::conversation::Conversation;
-use crate::model::AgentSubagentStatus;
+use crate::model::{AgentSubagentContext, AgentSubagentStatus};
 use crate::{AgentEntry, AgentTokens, AgentToolStatus, timeline::Timeline};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -664,7 +664,11 @@ async fn a_compaction_without_its_token_count_reads_the_context_usage() {
     let mut usage = Vec::new();
     for _ in 0..100 {
         usage = h.updates(&session, "usage_update");
-        if usage.last().is_some_and(|u| u["used"] == 4200) {
+        // The row's update is a second notification, sent after the usage.
+        let row = h.updates(&session, "tool_call_update").pop();
+        if usage.last().is_some_and(|u| u["used"] == 4200)
+            && row.is_some_and(|r| r["_meta"]["openidea"]["compaction"]["postTokens"] == 4200)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2144,7 +2148,9 @@ fn background_tasks_are_announced_wholesale() {
     let out = t.on_message(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks}));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].session, "s");
-    assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": tasks}));
+    let mut reported = tasks;
+    reported[0][crate::OUTPUT_PATH] = Value::Null;
+    assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": reported}));
     // The list is replaced with every report: an empty one says every task is done.
     let out = t.on_message(&json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
     assert_eq!(out[0].update, json!({"sessionUpdate": crate::BACKGROUND_TASKS_UPDATE, "tasks": []}));
@@ -2531,6 +2537,34 @@ fn a_resumed_subagent_waits_for_permission() {
     }
 }
 
+/// Claude Code lists a background command before the tool result that names its output file.
+#[test]
+fn a_background_command_gets_its_output_file_from_the_tool_result() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let listed = |updates: Vec<Update>| {
+        let update = updates.into_iter().find(|u| u.update["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE);
+        update.map(|u| {
+            u.update["tasks"].as_array().unwrap().iter().map(|t| t[crate::OUTPUT_PATH].clone()).collect::<Vec<_>>()
+        })
+    };
+    let list = json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [
+        {"task_id": "b1", "task_type": "local_bash", "description": "sleep 900"},
+        {"task_id": "a1", "task_type": "local_agent", "description": "Look around"},
+    ]});
+    let result = |structured: Value| {
+        json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "Running in the background"}
+        ]}, "tool_use_result": structured})
+    };
+    assert_eq!(listed(t.on_message(&list)), Some(vec![Value::Null, Value::Null]));
+    assert_eq!(listed(t.on_message(&result(json!({"backgroundTaskId": "b1"})))), None, "an older Claude Code");
+    let relative = json!({"backgroundTaskId": "b1", "backgroundOutputPath": "b1.output"});
+    assert_eq!(listed(t.on_message(&result(relative))), None);
+    let named = json!({"backgroundTaskId": "b1", "backgroundOutputPath": "/tmp/b1.output"});
+    assert_eq!(listed(t.on_message(&result(named))), Some(vec![json!("/tmp/b1.output"), Value::Null]));
+    assert_eq!(listed(t.on_message(&list)), Some(vec![json!("/tmp/b1.output"), Value::Null]));
+}
+
 #[test]
 fn an_agent_result_reports_only_new_links() {
     for status in ["completed", "async_launched"] {
@@ -2622,6 +2656,35 @@ fn tool_calls_plans_and_subagents() {
     assert_eq!(finished[0].update["state"], json!({"state": "idle", "stopReason": "end_turn"}));
     assert_eq!(finished[1].update["content"][0]["text"], "It is x");
     assert_eq!(finished[1].update["senderSessionId"], "ag");
+}
+
+fn subagent_context(c: &Conversation) -> Option<AgentSubagentContext> {
+    c.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { context, .. } => *context,
+        _ => None,
+    })
+}
+
+#[test]
+fn a_claude_subagent_reports_its_model_and_context_use_without_the_main_window() {
+    let mut t = Translator::new("root", PathBuf::from("/w"), true);
+    let mut c = Conversation::default();
+    apply_updates(&mut c, t.on_message(&agent_launch()));
+    let child = json!({"type": "assistant", "parent_tool_use_id": "child",
+        "message": {"id": "m1", "model": "claude-haiku-5-5", "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5}}});
+    apply_updates(&mut c, t.on_message(&child));
+    let AgentEntry::Subagent { model, .. } = &c.main.entries[0] else { panic!("{:?}", c.main.entries[0]) };
+    assert_eq!(model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // A result that reports only the main session's model learns no window for the subagent's model.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-sonnet-5-5": {"contextWindow": 1_000_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: None }));
+
+    // Its own model's window is reported once a result names it.
+    apply_updates(&mut c, t.on_result(&json!({"modelUsage": {"claude-haiku-5-5": {"contextWindow": 200_000}}})));
+    assert_eq!(subagent_context(&c), Some(AgentSubagentContext { used: 105, size: Some(200_000) }));
 }
 
 #[tokio::test]

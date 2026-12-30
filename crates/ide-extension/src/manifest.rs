@@ -35,7 +35,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.26.0";
+pub const ENGINE_VERSION: &str = "1.28.0";
 /// The most `[[screenshots]]` a plugin may have.
 pub const MAX_SCREENSHOTS: usize = 5;
 /// The longest `alt` of a screenshot, in characters.
@@ -202,6 +202,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "files-changed",
     "editor-focused",
     "caret-moved",
+    "editor-context-changed",
     "action-performed",
     "vcs-changed",
     "problems-changed",
@@ -428,10 +429,11 @@ impl Manifest {
             self.needs_api("`capabilities.reasons`", 19)?;
         }
         let derived = self.derived_capabilities();
+        let called = self.called_apis();
         for (key, text) in &self.capabilities.reasons {
-            if !self.capabilities.all().chain(&derived).any(|c| c.to_string() == *key) {
+            if !self.capabilities.all().chain(&derived).chain(&called).any(|c| c.to_string() == *key) {
                 return Err(format!(
-                    "capabilities.reasons: {key:?} is not under `required` or `optional`, nor comes from a contribution"
+                    "capabilities.reasons: {key:?} is not under `required` or `optional`, nor comes from a contribution or `apis`"
                 ));
             }
             if text.trim().is_empty() || text.chars().count() > MAX_CAPABILITY_REASON {
@@ -486,10 +488,16 @@ impl Manifest {
             if matches!(cap, Capability::NetSetting { .. }) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
+            if matches!(cap, Capability::FsReadSetting(_)) {
+                self.needs_api(&format!("capability `{cap}`"), 27)?;
+            }
             if matches!(cap, Capability::JavaAgent) {
                 return Err(
                     "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()
                 );
+            }
+            if matches!(cap, Capability::PluginApi(_)) {
+                return Err("`plugin:<api>` comes from `apis` in `[[depends]]`: remove it from [capabilities]".into());
             }
             if matches!(cap, Capability::UrlHandle(_)) {
                 return Err(
@@ -553,6 +561,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "editor-context-changed") {
+                self.needs_api(&format!("`{event}`"), 27)?;
             }
             if matches!(event, ActivationEvent::Event(kind) if kind == "problems-changed-paths" || kind == "window-focused")
             {
@@ -633,7 +644,8 @@ impl Manifest {
                 return Err("`[[exports]]` needs `wasm`: there is no code to answer calls".into());
             }
         }
-        let derived = self.derived_capabilities();
+        let mut derived = self.derived_capabilities();
+        derived.extend(self.called_apis());
         let mut exported = BTreeSet::new();
         for export in &self.exports {
             export.validate(&self.id)?;
@@ -648,6 +660,11 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+
+    /// `plugin:<api>` for every API listed under `apis` in `[[depends]]`.
+    pub fn called_apis(&self) -> Vec<Capability> {
+        self.depends.iter().flat_map(|dep| dep.apis.keys()).cloned().map(Capability::PluginApi).collect()
     }
 
     /// Capabilities the plugin's contributions bring without being listed under `[capabilities]`:
@@ -1331,6 +1348,24 @@ mod exports_tests {
     }
 
     #[test]
+    fn a_called_api_is_a_permission_that_only_apis_declares() {
+        let api = "plugin:acme.base.things";
+        let reasons =
+            HEAD.replace("wasm =", &format!("capabilities.reasons = {{ \"{api}\" = \"To list things\" }}\nwasm ="));
+        let m = Manifest::parse(&format!("{reasons}{CALL}")).unwrap();
+        assert_eq!(m.called_apis(), [Capability::PluginApi("acme.base.things".into())]);
+        assert!(Manifest::parse(&reasons).unwrap_err().contains("capabilities.reasons"));
+
+        // An API may be answered with the help of another one, which makes it high-risk.
+        let export = EXPORT.replace("project.read", api);
+        assert_eq!(parse(&format!("{export}{CALL}")).unwrap().exports[0].risk(), Risk::High);
+        assert!(parse(&export).unwrap_err().contains(api));
+
+        let declared = HEAD.replace("[\"project.read\"]", &format!("[\"{api}\"]"));
+        assert!(Manifest::parse(&format!("{declared}{CALL}")).unwrap_err().contains("`apis` in `[[depends]]`"));
+    }
+
+    #[test]
     fn refuses_calls_to_apis_the_dependency_cannot_expose() {
         let err = parse(&CALL.replace("acme.base.things", "acme.other.things")).unwrap_err();
         assert!(err.contains("acme.base.<name>"), "{err}");
@@ -1448,6 +1483,14 @@ mod net_ask_api_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn editor_context_requires_api_1_27() {
+        let manifest = "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nactivation = ['on-event:editor-context-changed']";
+        let parse = |engine| Manifest::parse(&format!("{manifest}\nengines.openidea = '{engine}'"));
+        assert!(parse("^1.26").unwrap_err().contains("new in plugin API 1.27"));
+        parse("^1.27").unwrap();
     }
 
     #[test]

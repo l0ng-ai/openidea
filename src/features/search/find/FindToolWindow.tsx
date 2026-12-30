@@ -428,6 +428,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
                   line={preview?.line ?? 0}
                   highlights={highlights}
                   locate={() => ({ line: preview ? currentRange(preview.place).line : 0, highlights: highlightsNow() })}
+                  findInFiles="toolWindow"
                   findScope={resultsRef}
                 />
               </SplitPanel>

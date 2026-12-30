@@ -295,9 +295,13 @@ impl Cx<'_> {
             args.extend(["-m".to_owned(), module]);
         } else if let Some(program) = self.string(obj, "program")? {
             let mut program = self.path_from(program, &dir);
-            // Only `manage.py` in the working directory (`./manage.py` too): the Django tests form writes `manage.py`.
-            if normalize(Path::new(&program)) == Path::new("manage.py") && rest.first().is_some_and(|a| a == "test") {
+            // Only `manage.py` in the working directory (`./manage.py` too): the Django forms write `manage.py`.
+            let manage = normalize(Path::new(&program)) == Path::new("manage.py");
+            if manage && rest.first().is_some_and(|a| a == "test") {
                 kind = "django-test";
+                program = "manage.py".into();
+            } else if manage && rest.first().is_some_and(|a| a == "runserver") {
+                kind = "django";
                 program = "manage.py".into();
             }
             args.push(program);
@@ -306,7 +310,7 @@ impl Cx<'_> {
         }
         args.extend(rest.into_iter().map(|a| self.path_from(a, &dir)));
         let mut c = config(name, kind, command, args, Some("debugpy"));
-        c.is_test = kind != "python";
+        c.is_test = kind != "python" && kind != "django";
         Ok(c)
     }
 

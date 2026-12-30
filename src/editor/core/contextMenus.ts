@@ -49,6 +49,8 @@ export interface TabMenuHost {
   togglePin(paneId: string, tabId: string): void;
   keepTab(paneId: string, tabId: string): void;
   detachTab(paneId: string, tabId: string): Promise<boolean>;
+  canReturnTab(tab: Tab): boolean;
+  returnTab(paneId: string, tabId: string): Promise<boolean>;
   tabText(tabId: string): string | undefined;
 }
 
@@ -367,6 +369,9 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
         (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds))))
       ? ([{ label: "Open in New Window", run: () => void host.detachTab(paneId, tab.id) }] as MenuItem[])
       : []),
+    ...(host.canReturnTab(tab)
+      ? ([{ label: "Move Tab to Main Window", run: () => void host.returnTab(paneId, tab.id) }] as MenuItem[])
+      : []),
     { kind: "action", action: "bookmarks.bookmarkOpenTabs" },
     { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
     { kind: "separator" },
@@ -403,12 +408,13 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
  */
 /**
  * Copy Path/Reference… on a tab. The active text editor's chooser also offers the line-number
- * rows and the reference at the caret; any other tab gets the file's rows.
+ * rows and the reference at the caret; any other tab gets the file's rows. Both open at the same
+ * place, wherever the caret is.
  */
 function openTabCopyPathChooser(path: string, inProject: boolean, current: boolean) {
   const editorChooser = getAction("editor.copyPathReference");
   if (current && editorChooser && isActionEnabled(editorChooser)) {
-    void executeAction("editor.copyPathReference");
+    void executeAction("editor.copyPathReference", "center");
     return;
   }
   const row = (id: string, label: string, preview: string | null) => ({

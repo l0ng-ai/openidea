@@ -623,12 +623,9 @@ describe("variables the adapter computes after the stop", () => {
       await screen.findByText("'hi'");
       expect(evaluateFrom("label")).toBe("label");
       expect(evaluateFrom("count + 1")).toBe("count + 1");
-      // The Evaluate dialog's own result tree: the dialog is already open.
-      useOverlays.setState({ evaluate: { expression: "label" } });
-      fireEvent.contextMenu(screen.getByText("label").closest("[role=treeitem]")!);
-      const labels = (useContextMenuStore.getState().menu?.items ?? []).map((i) => ("label" in i ? i.label : "|"));
-      act(() => hideContextMenu());
-      expect(labels).not.toContain("Evaluate Expression…");
+      // The dialog leaves the Variables view usable: its rows go to the open dialog.
+      act(() => useOverlays.setState({ evaluate: { expression: "label" } }));
+      expect(evaluateFrom("count + 1")).toBe("count + 1");
     } finally {
       useDebug.setState({ watches: [] });
       useOverlays.setState({ evaluate: null });

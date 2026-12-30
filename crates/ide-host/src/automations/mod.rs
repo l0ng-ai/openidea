@@ -9,8 +9,8 @@ pub mod peer;
 use crate::Host;
 use boot::BootServiceManager;
 use ide_agent::{
-    AgentAutomation, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus, AgentTask,
-    AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
+    AgentAutomation, AgentBackgroundOutput, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus,
+    AgentTask, AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
     AutomationRunStatus, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace,
     CreateSessionScheduleInput, Isolation, NewAgentTask, SaveAutomationInput, ScheduledTurnMeta, SchedulerHostStatus,
     SessionSchedule, SessionScheduleKind, canonical_repo_root, export_markdown, parse_markdown, preview_trigger_runs,
@@ -2511,6 +2511,12 @@ impl AutomationService {
         }
         {
             let cfg_dir = host.config_dir.clone();
+            mgr.set_review_setting_hook(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.review_edits
+            });
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
             let proj_root = canon.clone();
             mgr.set_security_hook(Arc::new(move || {
                 ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agent_security
@@ -2966,6 +2972,29 @@ impl AutomationService {
             return mgr.stop_background(&task, &background).await;
         }
         host.project(window)?.agents.stop_background(&task, &background).await
+    }
+
+    pub async fn route_background_output(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        background: String,
+        from: Option<u64>,
+    ) -> IdeResult<AgentBackgroundOutput> {
+        let local = self.authorized_local_manager(host, window, &task, false)?;
+        if let Some(mgr) = &local
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.background_output(&task, &background, from).await;
+        }
+        if let Some(ep) = self.authorized_peer_endpoint(host, window, &task, false)? {
+            return peer::peer_background_output(&ep, task, background, from).await;
+        }
+        if let Some(mgr) = local {
+            return mgr.background_output(&task, &background, from).await;
+        }
+        host.project(window)?.agents.background_output(&task, &background, from).await
     }
 
     pub async fn route_prompt(

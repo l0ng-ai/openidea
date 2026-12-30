@@ -89,6 +89,16 @@ describe("language server updates (System Settings › Updates)", () => {
     expect(notes).toEqual([]);
   });
 
+  it("does not look while background network requests are blocked, whatever the options say", async () => {
+    const lookups = vi.spyOn(backend, "updates");
+    useProject.setState({
+      settings: { general: { blockBackgroundRequests: true }, toolDownloads: { autoDownloadUpdates: true } } as never,
+    });
+    await lookForToolUpdates(1_000);
+    expect(lookups).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+  });
+
   it("downloads the update when asked to, and says it is installed at the next start", async () => {
     settings({ autoDownloadUpdates: true });
     const install = vi.spyOn(backend, "install");

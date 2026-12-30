@@ -63,11 +63,11 @@ export interface GraphCommit {
   refs?: readonly string[];
   remoteNames?: readonly string[];
   /**
-   * Branches whose own first-parent line reaches this commit, computed without the visible
-   * filters (`Commit.containingBranches`). A commit two branches share takes the colour of the
-   * branch that outranks the other, which is how the stretch a local branch has already pushed
-   * shows as the remote branch's colour. This is narrower than the details panel's list, which
-   * counts every branch that reaches the commit through any parent.
+   * The branch that colours this commit, computed without the visible filters
+   * (`Commit.containingBranches`; an older remote backend sends every candidate): of the branches
+   * whose own first-parent line reaches it, the one that outranks the others, which is how the
+   * stretch a local branch has already pushed shows as the remote branch's colour. The details
+   * panel lists every branch that reaches the commit through any parent.
    */
   containingBranches?: readonly string[];
   edgeTypes?: readonly ("normal" | "filtered" | "collapsed" | "shallow" | "unloaded")[];

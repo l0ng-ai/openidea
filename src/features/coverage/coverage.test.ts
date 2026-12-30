@@ -99,6 +99,7 @@ describe("coverageSupports", () => {
     expect(coverageSupports(cfg("deno", []))).toBe(false);
     expect(coverageSupports(cfg("/v/bin/python3", ["-m", "pytest"]))).toBe(true);
     expect(coverageSupports(cfg("uv", ["run", "pytest"]))).toBe(true);
+    expect(coverageSupports(cfg("/opt/tools/runner", ["manage.py", "runserver"], { kind: "django" }))).toBe(true);
     expect(coverageSupports(cfg("/v/bin/ruby", ["-Ilib", "test/a_test.rb"]))).toBe(true);
     expect(coverageSupports(cfg("bundle", ["exec", "rspec"], { isTest: true }))).toBe(true);
     expect(coverageSupports(cfg("bundle", ["exec", "rake", "db:migrate"]))).toBe(false);
@@ -106,7 +107,7 @@ describe("coverageSupports", () => {
     expect(coverageSupports(cfg("java", ["-cp", "${classpath}", "a.Main"], { kind: "application" }))).toBe(true);
     expect(coverageSupports(cfg("/jdk/bin/java", ["a.Main"], { kind: "spring-boot" }))).toBe(true);
     expect(coverageSupports(cfg("java", ["a.Main"], { kind: "application", isTest: true }))).toBe(false);
-    expect(coverageSupports(cfg("java", ["-jar", "app.jar"], { kind: "jar-application" }))).toBe(false);
+    expect(coverageSupports(cfg("java", ["-jar", "app.jar"], { kind: "jar-application" }))).toBe(true);
     expect(coverageSupports(cfg("xcodebuild", ["test", "-scheme", "App"], { kind: "xcode-test" }))).toBe(true);
     expect(coverageSupports(cfg("xcodebuild", ["build", "-scheme", "App"], { kind: "xcode" }))).toBe(false);
   });

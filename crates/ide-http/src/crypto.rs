@@ -327,12 +327,14 @@ Content-Type: application/json
             redirects: vec![],
             body: Some("{}".into()),
             size: 2.0,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: false,
             stopped: false,
             ttfb_ms: 1.0,
             total_ms: 1.0,
+            grpc: None,
         };
         let mut globals = HashMap::new();
         let result =

@@ -106,6 +106,7 @@ export const draftWorkspace = () => workspace;
 
 export function setDraftWorkspace(key: string | null) {
   flushComposerDrafts();
+  pendingComposerDrafts.clear();
   workspace = key;
 }
 
@@ -122,11 +123,13 @@ export function load<T>(key: string, fallback: T): T {
   }
 }
 
-export function save(key: string, value: unknown) {
+export function save(key: string, value: unknown): boolean {
   try {
     globalThis.localStorage?.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
     /* storage unavailable */
+    return false;
   }
 }
 
@@ -169,10 +172,10 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
 }
 
 const COMPOSER_SAVE_DEBOUNCE_MS = 350;
-let pendingComposerDrafts: Map<string, ComposerDraft> | null = null;
+const pendingComposerDrafts = new Map<string, ComposerDraft | undefined>();
 let composerSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
+function writeComposerDrafts(composers: Map<string, SavedComposerDraft>) {
   const entries: [string, SavedComposerDraft][] = [];
   for (const [key, draft] of composers) {
     if (
@@ -195,7 +198,7 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
-  save(draftStorageKey(COMPOSER_DRAFTS_KEY), Object.fromEntries(trimmed));
+  return save(draftStorageKey(COMPOSER_DRAFTS_KEY), Object.fromEntries(trimmed));
 }
 
 /** Immediately writes any debounced composer draft changes to localStorage. */
@@ -204,30 +207,30 @@ export function flushComposerDrafts() {
     clearTimeout(composerSaveTimer);
     composerSaveTimer = null;
   }
-  if (!pendingComposerDrafts) return;
-  const toSave = pendingComposerDrafts;
-  pendingComposerDrafts = null;
-  writeComposerDrafts(toSave);
-}
-
-export function scheduleSaveComposerDrafts(composers: Map<string, ComposerDraft>) {
-  pendingComposerDrafts = composers;
-  if (composerSaveTimer !== null) clearTimeout(composerSaveTimer);
-  composerSaveTimer = setTimeout(() => {
-    composerSaveTimer = null;
-    const toSave = pendingComposerDrafts;
-    pendingComposerDrafts = null;
-    if (toSave) writeComposerDrafts(toSave);
-  }, COMPOSER_SAVE_DEBOUNCE_MS);
-}
-
-export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>) {
-  if (composerSaveTimer !== null) {
-    clearTimeout(composerSaveTimer);
-    composerSaveTimer = null;
+  if (!pendingComposerDrafts.size) return;
+  // Another window may have saved or cleared other tasks while this one was open.
+  const composers = new Map<string, SavedComposerDraft>(loadSavedComposerDrafts());
+  for (const [key, draft] of pendingComposerDrafts) {
+    if (draft) composers.set(key, draft);
+    else composers.delete(key);
   }
-  pendingComposerDrafts = null;
-  writeComposerDrafts(composers);
+  // Storage can be full: what didn't save is tried again with the next draft.
+  if (writeComposerDrafts(composers)) pendingComposerDrafts.clear();
+}
+
+export function scheduleSaveComposerDraft(key: string, draft: ComposerDraft) {
+  pendingComposerDrafts.set(key, draft);
+  if (composerSaveTimer !== null) clearTimeout(composerSaveTimer);
+  composerSaveTimer = setTimeout(flushComposerDrafts, COMPOSER_SAVE_DEBOUNCE_MS);
+}
+
+export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>, keys: string[]) {
+  for (const key of keys) pendingComposerDrafts.set(key, composers.get(key));
+  flushComposerDrafts();
+}
+
+export function cancelPendingComposerDrafts(keys: string[]) {
+  for (const key of keys) pendingComposerDrafts.delete(key);
 }
 
 if (typeof window !== "undefined") {

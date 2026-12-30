@@ -11,8 +11,12 @@ export interface ChoosePathOptions {
 }
 
 interface SinglePathOptions extends ChoosePathOptions {
+  /** Browse this SSH configuration before a project is open. */
+  ssh?: string;
   /** The native dialog can select files or directories, but not both at once. */
   allowDirectory?: boolean;
+  /** Answer with a chosen symbolic link itself, not its target: a virtual environment's `python` is one. */
+  keepLinks?: boolean;
 }
 
 export interface HostPathOptions extends SinglePathOptions {
@@ -52,7 +56,8 @@ export const commandsRunElsewhere = () => otherMachine;
  */
 export async function choosePath(opts: SinglePathOptions, signal?: AbortSignal): Promise<string | null> {
   if (!isTauri() || signal?.aborted) return null;
-  if (opts.allowDirectory || shouldUseHostChooser()) return (await hostChooser?.({ ...opts, signal }))?.[0] ?? null;
+  if (opts.ssh || opts.allowDirectory || shouldUseHostChooser())
+    return (await hostChooser?.({ ...opts, signal }))?.[0] ?? null;
   // Lazy on purpose: loading platform/dialog starts its GTK capability probe at module load.
   const { open } = await import("@/platform/dialog");
   if (signal?.aborted) return null;

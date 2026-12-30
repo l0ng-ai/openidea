@@ -1,6 +1,8 @@
 use super::{DependencyUpdate, ManifestDependency};
+use ide_core::{Pos, Range};
 use semver::{Op, Version, VersionReq};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use toml_edit::{Document, Item, TableLike};
 
 /// Cargo's sparse-index path, including the special cases for short names.
@@ -99,6 +101,147 @@ fn collect(table: &dyn TableLike, text: &str, out: &mut Vec<ManifestDependency>)
             to: text[..span.end - delimiter].encode_utf16().count() as u32,
         });
     }
+}
+
+/// Where a dependency of a manifest comes from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DependencySource {
+    pub package: String,
+    /// Its folder, relative to the manifest that declares it.
+    pub path: Option<String>,
+    pub requirement: Option<String>,
+    /// `workspace = true`: declared under this name in the workspace's root manifest.
+    pub inherited: bool,
+}
+
+/// A string in the `features = […]` of a dependency.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeatureReference {
+    /// The dependency's key in the manifest.
+    pub key: String,
+    pub source: DependencySource,
+    /// UTF-16 offsets of the string's contents (quotes excluded).
+    pub from: u32,
+    pub to: u32,
+    /// The other features the array lists.
+    pub listed: Vec<String>,
+}
+
+/// The feature string of a dependency at UTF-16 `offset`, its ends included.
+pub fn feature_at(text: &str, offset: u32) -> Option<FeatureReference> {
+    let doc = text.parse::<Document<String>>().ok()?;
+    dependency_tables(doc.as_table()).into_iter().flat_map(|table| table.iter()).find_map(|(key, item)| {
+        let array = item.as_table_like()?.get("features")?.as_array()?;
+        array.iter().enumerate().find_map(|(index, value)| {
+            let (from, to) = string_contents(text, value.as_str().and(value.span())?)?;
+            (from..=to).contains(&offset).then(|| FeatureReference {
+                key: key.to_owned(),
+                source: dependency_source(key, item),
+                from,
+                to,
+                listed: array
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, other)| other.as_str().filter(|_| at != index).map(str::to_owned))
+                    .collect(),
+            })
+        })
+    })
+}
+
+/// The `[workspace.dependencies]` entry `key` of a root manifest; `None` without the table or entry.
+pub fn workspace_dependency(text: &str, key: &str) -> Option<DependencySource> {
+    let doc = text.parse::<Document<String>>().ok()?;
+    let entry = doc.get("workspace")?.as_table_like()?.get("dependencies")?.as_table_like()?.get(key)?;
+    Some(dependency_source(key, entry))
+}
+
+fn dependency_source(key: &str, item: &Item) -> DependencySource {
+    let Some(table) = item.as_table_like() else {
+        return DependencySource {
+            package: key.to_owned(),
+            requirement: item.as_str().map(str::to_owned),
+            ..Default::default()
+        };
+    };
+    let text = |name: &str| table.get(name).and_then(Item::as_str).map(str::to_owned);
+    DependencySource {
+        package: text("package").unwrap_or_else(|| key.to_owned()),
+        path: text("path"),
+        requirement: text("version"),
+        inherited: table.get("workspace").and_then(Item::as_bool) == Some(true),
+    }
+}
+
+/// The dependency tables of a manifest: its own, per target and the workspace's.
+fn dependency_tables(doc: &toml_edit::Table) -> Vec<&dyn TableLike> {
+    let mut owners: Vec<&dyn TableLike> = vec![doc];
+    if let Some(targets) = doc.get("target").and_then(Item::as_table_like) {
+        owners.extend(targets.iter().filter_map(|(_, target)| target.as_table_like()));
+    }
+    let own = owners.into_iter().flat_map(|owner| {
+        ["dependencies", "dev-dependencies", "build-dependencies"]
+            .into_iter()
+            .filter_map(move |section| owner.get(section).and_then(Item::as_table_like))
+    });
+    let workspace = doc.get("workspace").and_then(Item::as_table_like);
+    own.chain(workspace.and_then(|w| w.get("dependencies")).and_then(Item::as_table_like)).collect()
+}
+
+/// UTF-16 offsets of the contents of the TOML string at `span`.
+fn string_contents(text: &str, span: std::ops::Range<usize>) -> Option<(u32, u32)> {
+    let raw = text.get(span.clone())?;
+    let delimiter = if raw.starts_with("\"\"\"") || raw.starts_with("'''") { 3 } else { 1 };
+    let utf16 = |at: usize| Some(text.get(..at)?.encode_utf16().count() as u32);
+    Some((utf16(span.start + delimiter)?, utf16(span.end - delimiter)?))
+}
+
+/// A feature a package offers its dependents.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CargoPackageFeature {
+    pub name: String,
+    /// The features and dependencies it turns on.
+    pub enables: Vec<String>,
+    /// Its key in the package's manifest; the dependency's, for an optional dependency's feature.
+    pub range: Range,
+}
+
+/// The features of a package's manifest, those of its optional dependencies last. An optional
+/// dependency that a feature names as `dep:…` has no feature of its own.
+pub fn features(text: &str) -> Vec<CargoPackageFeature> {
+    let Ok(doc) = text.parse::<Document<String>>() else { return Vec::new() };
+    let range = |table: &dyn TableLike, name: &str| {
+        let span = table.get_key_value(name)?.0.span()?;
+        Some(Range { start: position(text, span.start)?, end: position(text, span.end)? })
+    };
+    let mut out: Vec<CargoPackageFeature> = Vec::new();
+    if let Some(table) = doc.get("features").and_then(Item::as_table_like) {
+        for (name, item) in table.iter() {
+            let Some(range) = range(table, name) else { continue };
+            let enables = item.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            out.push(CargoPackageFeature { name: name.to_owned(), enables, range });
+        }
+    }
+    let hidden: Vec<String> =
+        out.iter().flat_map(|f| &f.enables).filter_map(|e| e.strip_prefix("dep:").map(str::to_owned)).collect();
+    for table in dependency_tables(doc.as_table()) {
+        for (name, item) in table.iter() {
+            let optional = item.as_table_like().and_then(|t| t.get("optional")).and_then(Item::as_bool) == Some(true);
+            if !optional || hidden.iter().any(|h| h == name) || out.iter().any(|f| f.name == name) {
+                continue;
+            }
+            let Some(range) = range(table, name) else { continue };
+            out.push(CargoPackageFeature { name: name.to_owned(), enables: vec![format!("dep:{name}")], range });
+        }
+    }
+    out
+}
+
+fn position(text: &str, at: usize) -> Option<Pos> {
+    let before = text.get(..at)?;
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    Some(Pos::new(before.matches('\n').count() as u32, before[line_start..].encode_utf16().count() as u32))
 }
 
 pub fn update(requirement: &str, versions: &[String]) -> Option<DependencyUpdate> {

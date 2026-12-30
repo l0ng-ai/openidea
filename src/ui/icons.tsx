@@ -5,7 +5,8 @@
  * holds the Flutter plugin's tool window icons (BSD-3-Clause). Additional and customized file types
  * use OpenIDEA's own icons drawn in the same
  * style, under `./openidea/<group>/<name>.svg` (paths prefixed `openidea/`). Project type
- * logos under `./brands/` come from Simple Icons (CC0-1.0; see THIRD_PARTY_LICENSES.md). Names are the
+ * logos under `./brands/` and the PostgreSQL, MySQL, MariaDB and ClickHouse logos under
+ * `./openidea/database/` come from Simple Icons (CC0-1.0; see THIRD_PARTY_LICENSES.md). Names are the
  * contract used by actions (`Action.icon`) and contributions (`ToolWindowContribution.icon`).
  *
  * Rendering: the SVG markup is bundled as raw strings and inlined, so there are no
@@ -25,41 +26,47 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties }
 import clsx from "clsx";
 import { create } from "zustand";
 import coreRaw from "virtual:icons-core";
+import iconFolders from "virtual:icons-rest";
 import { useCustomAppIcon } from "@/platform/appIcon";
+import { workbenchDocuments } from "./popupDocument";
 import styles from "./icons.module.css";
 
 const RAW: Record<string, string> = { ...coreRaw };
-let restLoading: Promise<void> | null = null;
+
+/** Folders of the icon set being loaded, and those loaded already. */
+const loadingFolders = new Set<string>();
+const settledFolders = new Set<string>();
+let repaintQueued = false;
+/** Bumped only for theme/provider changes; folder loads only fill pending empty SVGs. */
+let themeRevision = 0;
+let lastThemeRevision = 0;
 
 /**
- * Loads the icon set's non-core SVGs (agent logos, toolbars, file types…) after start-up.
- * The core set is synchronous so the first frame has its folder, tool window and file icons.
+ * Whether `file` is in a folder of the icon set still to load; asking starts loading it. The core
+ * set (folders, tool windows, common toolbar icons) is synchronous so the first frame has it; the
+ * other folders (file types, databases, agent logos…) load when one of their icons is first
+ * drawn, which stays empty until then.
  */
-export function loadAllIcons(): Promise<void> {
-  if (restLoading) return restLoading;
-  restLoading = import("virtual:icons-rest")
-    .then(({ default: rest }) => {
-      Object.assign(RAW, rest);
-      prepared.clear();
-      useFileIconRevision.setState((n) => n + 1, true);
+function iconFolderPending(file: string): boolean {
+  const folder = file.slice(0, file.lastIndexOf("/"));
+  if (settledFolders.has(folder) || !Object.hasOwn(iconFolders, folder)) return false;
+  if (loadingFolders.has(folder)) return true;
+  loadingFolders.add(folder);
+  iconFolders[folder]!()
+    .then(({ default: icons }) => {
+      Object.assign(RAW, icons);
+      settledFolders.add(folder);
+      // Folders asked for together arrive together: redraw once.
+      if (repaintQueued) return;
+      repaintQueued = true;
+      queueMicrotask(() => {
+        repaintQueued = false;
+        useFileIconRevision.setState((n) => n + 1, true);
+      });
     })
-    .catch((error: unknown) => {
-      restLoading = null;
-      console.error("could not load icons", error);
-    });
-  return restLoading;
-}
-
-// Let every window (including auxiliary windows that never activate the feature list)
-// fetch the remaining icons after its first paint. Development and tests include the
-// whole set in the core module already.
-if (
-  typeof window !== "undefined" &&
-  typeof window.setTimeout === "function" &&
-  import.meta.env.MODE !== "development" &&
-  import.meta.env.MODE !== "test"
-) {
-  window.setTimeout(() => void loadAllIcons(), 150);
+    .catch((error: unknown) => console.error("could not load icons", error))
+    .finally(() => loadingFolders.delete(folder));
+  return true;
 }
 
 const ICONS = {
@@ -151,6 +158,7 @@ const ICONS = {
   tomcat: "openidea/runConfigurations/tomcat",
   server: "openidea/runConfigurations/tomcat",
   visualgc: "openidea/runConfigurations/visualgc",
+  "go-test": "openidea/runConfigurations/goTest",
   file: "fileTypes/text",
   "file-unknown": "fileTypes/unknown",
   "file-code": "fileTypes/anyType",
@@ -346,6 +354,7 @@ const ICONS = {
   "agent-qoder": "openidea/agents/qoder",
   "agent-qodercn": "openidea/agents/qoder",
   "agent-kimi": "openidea/agents/kimi",
+  "agent-trae": "openidea/agents/trae",
   "agent-goose": "openidea/agents/goose",
   "agent-auggie": "openidea/agents/auggie",
   "agent-kiro": "openidea/agents/kiro",
@@ -524,7 +533,9 @@ const ICONS = {
   clock: "general/history",
   bell: "toolwindows/notifications",
   database: "nodes/dataTables",
-  "db-table": "openidea/database/table",
+  "db-table": "nodes/dataTables",
+  "db-foreign-table": "openidea/database/foreignTable",
+  "db-table-outline": "openidea/database/tableOutline",
   "db-view": "openidea/database/view",
   "db-column": "openidea/database/column",
   "db-columns": "openidea/database/columns",
@@ -547,6 +558,8 @@ const ICONS = {
   "db-in-editor-results": "openidea/database/inEditorResults",
   "db-table-coloring": "grid/tableHeatmap",
   "db-sort": "openidea/database/sort",
+  "db-sort-dropdown": "openidea/database/sortDropdown",
+  "db-filter-dropdown": "openidea/database/filterDropdown",
   "db-folder": "openidea/database/folder",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",
@@ -559,6 +572,7 @@ const ICONS = {
   "db-sqlserver": "openidea/database/sqlserver",
   "db-oracle": "openidea/database/oracle",
   "db-snowflake": "openidea/database/snowflake",
+  "db-mongodb": "openidea/database/mongodb",
   "db-mariadb": "openidea/database/mariadb",
   "db-aurora": "openidea/database/aurora",
   "db-redshift": "openidea/database/redshift",
@@ -660,6 +674,8 @@ const ICONS = {
   "thread-running": "openidea/debugger/threadRunning",
   "thread-suspended": "openidea/debugger/threadSuspended",
   "thread-breakpoint": "openidea/debugger/threadBreakpoint",
+  "debug-listen": "openidea/debugger/listen",
+  "debug-listening": "openidea/debugger/listening",
   "thread-dump": "openidea/debugger/threadDump",
   "step-over": "run/stepOver",
   "step-into": "run/stepInto",
@@ -997,7 +1013,7 @@ export const useFileIconRevision = create<number>(() => 0);
 export function setFileIconTheme(theme: FileIconTheme | null) {
   if (fileIconTheme === theme) return;
   fileIconTheme = theme;
-  useFileIconRevision.setState((n) => n + 1, true);
+  bumpFileIconRevision();
 }
 
 /**
@@ -1042,9 +1058,13 @@ interface Prepared {
   mono: boolean;
 }
 
+/** A path of the icon set as a file below `src/ui`, without the extension. */
+const iconFile = (path: string) =>
+  path.startsWith("openidea/") || path.startsWith("brands/") ? path : `expui/${path}`;
+
 function raw(path: string): string | undefined {
   if (path.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.get(path);
-  return RAW[path.startsWith("openidea/") || path.startsWith("brands/") ? `./${path}.svg` : `./expui/${path}.svg`];
+  return RAW[`./${iconFile(path)}.svg`];
 }
 
 function parse(svg: string): Variant {
@@ -1105,20 +1125,22 @@ function prepareFor(name: string, path: string, large: boolean): Prepared | null
   return out;
 }
 
+const QUOTE_PREPARED: Prepared = {
+  viewBox: "0 0 16 16",
+  html: '<path d="M3 3v10M6.5 4.5H13M6.5 8H13M6.5 11.5H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>',
+  hasIds: false,
+  mono: true,
+};
+
 function prepare(path: string, large: boolean): Prepared | null {
-  if (path === ICONS.quote) {
-    return {
-      viewBox: "0 0 16 16",
-      html: '<path d="M3 3v10M6.5 4.5H13M6.5 8H13M6.5 11.5H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>',
-      hasIds: false,
-      mono: true,
-    };
-  }
+  if (path === ICONS.quote) return QUOTE_PREPARED;
   const key = `${path}|${large ? 20 : 16}`;
   let out = prepared.get(key);
   if (out !== undefined) return out;
   const base = large && raw(`${path}@20x20`) ? `${path}@20x20` : path;
   const lightSrc = raw(base);
+  // Drawn empty, and again once its folder is loaded.
+  if (!lightSrc && !path.startsWith(EXTERNAL_PREFIX) && iconFolderPending(iconFile(path))) return EMPTY;
   out = null;
   if (lightSrc) {
     const b = build(lightSrc, raw(`${base}_dark`), path.startsWith("breakpoints/"));
@@ -1143,7 +1165,12 @@ function fillIcon(svg: SVGSVGElement, html: string, shared: boolean) {
     source.innerHTML = html;
     if (shared) parsed.set(html, source);
   }
-  svg.replaceChildren(...Array.from(source.childNodes, (n) => n.cloneNode(true)));
+  const doc = svg.ownerDocument;
+  svg.replaceChildren(
+    ...Array.from(source.childNodes, (n) =>
+      doc === source.ownerDocument ? n.cloneNode(true) : doc.importNode(n, true),
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,13 +1348,44 @@ function markupData(name: string, size: number, className?: string) {
   return `data-icon="${attr(name)}" data-icon-size="${size}"${cls}`;
 }
 
+const renderedMarkup = new WeakMap<Element, { p: Prepared; className: string | undefined }>();
+
+function resolveMarkupPrepared(name: string, size: number): Prepared | null {
+  const path = iconPath(name);
+  const direct = path && prepareFor(name, path, size >= 18);
+  if (direct) return direct;
+  if (name.startsWith("symbol-")) return null;
+  return prepareFor("file", ICONS.file, size >= 18);
+}
+
 function repaintMarkup() {
   if (typeof document === "undefined") return;
-  for (const el of document.querySelectorAll<HTMLElement | SVGElement>("[data-icon][data-icon-size]")) {
-    const name = el.getAttribute("data-icon") ?? "";
-    const size = Number(el.getAttribute("data-icon-size")) || 16;
-    const className = el.getAttribute("data-icon-class") ?? undefined;
-    el.outerHTML = iconMarkupOrFallback(name, size, className);
+  const themeChanged = themeRevision !== lastThemeRevision;
+  lastThemeRevision = themeRevision;
+  const selector = themeChanged ? "[data-icon][data-icon-size]" : "svg[data-icon][data-icon-size]:empty";
+  for (const doc of workbenchDocuments()) {
+    for (const el of doc.querySelectorAll<HTMLElement | SVGElement>(selector)) {
+      const name = el.getAttribute("data-icon") ?? "";
+      const size = Number(el.getAttribute("data-icon-size")) || 16;
+      const className = el.getAttribute("data-icon-class") ?? undefined;
+      const p = resolveMarkupPrepared(name, size);
+      const isSvg = el.localName === "svg";
+      if (p) {
+        if (isSvg) {
+          const prev = renderedMarkup.get(el);
+          if ((prev && prev.p === p && prev.className === className) || (!p.html && !el.firstChild)) continue;
+          const cls = clsx(styles.icon, p.mono && styles.mono, className);
+          if (el.getAttribute("class") !== cls) el.setAttribute("class", cls);
+          if (el.getAttribute("viewBox") !== p.viewBox) el.setAttribute("viewBox", p.viewBox);
+          fillIcon(el as SVGSVGElement, withIds(p, `m${++markupSeq}-`), !p.hasIds);
+          renderedMarkup.set(el, { p, className });
+          continue;
+        }
+      } else if (!isSvg) {
+        continue;
+      }
+      el.outerHTML = iconMarkupOrFallback(name, size, className);
+    }
   }
 }
 
@@ -1560,10 +1618,10 @@ const EXT_ICONS = table({
   "file-gradle-kts": "gradle.kts",
   "file-scala": "scala sc sbt mill",
   "file-php": "php phtml php3 php4 php5 phps phpt",
-  "file-perl": "pl pm pod psgi cgi",
+  "file-perl": "pl pm pod psgi cgi t",
   "file-c": "c",
-  "file-h": "h hpp hh hxx h++",
-  "file-cpp": "cpp cc cxx c++ ipp tpp inl ixx cppm ino",
+  "file-h": "h hpp hh hxx h++ cuh",
+  "file-cpp": "cpp cc cxx c++ ipp tpp inl ixx cppm cu ino",
   "file-objc": "m",
   "file-objcpp": "mm",
   "file-csharp": "cs csx",
@@ -1630,6 +1688,7 @@ let fileIconProviders: ReadonlyArray<(fileName: string, path: string | null) => 
 
 /** Bumps the file-icon revision so mounted trees and editor tabs re-resolve icons. */
 export function bumpFileIconRevision() {
+  themeRevision++;
   useFileIconRevision.setState((n) => n + 1, true);
 }
 

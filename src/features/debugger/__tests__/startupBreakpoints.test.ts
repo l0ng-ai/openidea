@@ -6,6 +6,7 @@ import {
   removeAllBreakpoints,
   useBreakpoints,
 } from "../breakpoints/store";
+import { addMethodBreakpoint, loadSpecialBreakpoints } from "../breakpoints/special";
 import {
   handleDebugEvent,
   pinSession,
@@ -26,6 +27,8 @@ import {
 const ipc = vi.hoisted(() => ({
   debugSetBreakpoints: vi.fn(),
   debugReplaceBreakpoints: vi.fn(async () => ({ status: "ok", data: null })),
+  debugSetFunctionBreakpoints: vi.fn(async () => ({ status: "ok", data: [] })),
+  debugSetDataBreakpoints: vi.fn(async () => ({ status: "ok", data: [] })),
   debugStart: vi.fn(async () => ({ status: "ok", data: 42 })),
   debugStop: vi.fn(async () => ({ status: "ok", data: null })),
   debugCapabilities: vi.fn(async () => ({ status: "ok", data: {} })),
@@ -186,6 +189,17 @@ it("hands the window's whole list to the backend before startup, even after a fa
   expect(ipc.debugReplaceBreakpoints.mock.invocationCallOrder[0]).toBeLessThan(
     ipc.debugStart.mock.invocationCallOrder[0]!,
   );
+});
+
+it("sends a method breakpoint set just before startup", async () => {
+  loadSpecialBreakpoints("/p");
+  addMethodBreakpoint("a.A#run");
+  await startSession(config("attach"));
+  expect(ipc.debugSetFunctionBreakpoints).toHaveBeenCalledWith([expect.objectContaining({ name: "a.A#run" })]);
+  expect(ipc.debugSetFunctionBreakpoints.mock.invocationCallOrder[0]).toBeLessThan(
+    ipc.debugStart.mock.invocationCallOrder[0]!,
+  );
+  loadSpecialBreakpoints(null);
 });
 
 it("leaves the backend alone while no project is open", async () => {

@@ -75,6 +75,23 @@ export const subagentWorking = (s: AgentSubagentStatus) => s === "running" || s 
 /** "Explore", else what it was started for. */
 export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "Subagent";
 
+const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
+
+/** Display name of a Claude model: `claude-sonnet-5-5` → `Sonnet 5.5`; other ids stay as they are. */
+export function modelShortName(model: string): string {
+  const parts = model.split("-");
+  if (parts[0] !== "claude" || parts.length < 3) return model;
+  const rest = parts.slice(1).filter((part) => !/^\d{8}$/.test(part));
+  const familyIndex = rest.findIndex((part) => (CLAUDE_FAMILIES as readonly string[]).includes(part));
+  if (familyIndex < 0) return model;
+  const family = rest[familyIndex]!;
+  const versions = [...rest.slice(0, familyIndex), ...rest.slice(familyIndex + 1)].filter((part) =>
+    /^\d+(\.\d+)?$/.test(part),
+  );
+  const name = family.charAt(0).toUpperCase() + family.slice(1);
+  return versions.length ? `${name} ${versions.join(".")}` : name;
+}
+
 export function subagentStatusLabel(s: AgentSubagentStatus): string {
   switch (s) {
     case "running":
@@ -161,6 +178,10 @@ export function backgroundTaskIcon(task: Pick<AgentTask, "background">): IconNam
 
 export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
   t?.status === "ready" && !!t.interrupted;
+
+/** The tasks that wait for the user, as counted on the Agents icon and the app's icon. */
+export const waitingTasks = (tasks: Iterable<AgentTask>, unread: ReadonlySet<string>) =>
+  [...tasks].filter((t) => t.status === "needsInput" || isInterrupted(t) || unread.has(t.id));
 
 export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;

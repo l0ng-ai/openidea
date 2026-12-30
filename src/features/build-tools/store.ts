@@ -27,11 +27,13 @@ import {
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { useBuildModel } from "@/platform/buildModel";
 import { useProject } from "@/platform/project";
+import { canHoldJvmBuild } from "@/platform/projectFiles";
+import { invalidateEffectivePomDocuments } from "@/platform/virtualDocs";
 import { hostOs } from "@/platform/remote";
 import { editorService, maybeEditorService, notifications, notifyBuildSynced } from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { appendSyncLog, endSyncLog, resetSyncLogs, startSyncLog } from "./syncLog";
-import { applySyncProgress, finishSyncRun, startSyncRun } from "@/platform/buildSync";
+import { applySyncProgress, finishSyncRun, retainSyncBuilds, startSyncRun } from "@/platform/buildSync";
 import {
   gradleRoots,
   mavenGoalConfig,
@@ -48,6 +50,8 @@ export interface BuildSettings {
   gradle: GradleRunOptions;
   /** Unlinked `pom.xml` files (project-relative) whose "not loaded" banner was skipped, with their subfolders. */
   skippedPoms: string[];
+  /** The same for Gradle and sbt: skipped folders, project-relative. */
+  skippedBuilds: string[];
   /** Maven tool window › Show Basic Phases Only (IDEA: on): Lifecycle lists 9 phases instead of all of them. */
   basicPhasesOnly: boolean;
 }
@@ -56,6 +60,7 @@ export const DEFAULT_SETTINGS: BuildSettings = {
   maven: { offline: false, skipTests: false, profiles: {} },
   gradle: { offline: false, skipTests: false },
   skippedPoms: [],
+  skippedBuilds: [],
   basicPhasesOnly: true,
 };
 
@@ -104,7 +109,15 @@ export const useBuild = create<BuildState>(() => ({
 }));
 
 // Shared with the features that follow the build (run, Project view).
-useBuild.subscribe((s) => {
+useBuild.subscribe((s, prev) => {
+  if (s.root !== prev.root || s.model !== prev.model) {
+    const dirs = new Set(s.model?.gradle?.map((g) => g.dir));
+    retainSyncBuilds(s.root === prev.root ? dirs : null);
+    const queued = queuedSyncs.get("gradle");
+    if (queued) {
+      for (const dir of queued.keys()) if (dir === null ? !dirs.size : !dirs.has(dir)) queued.delete(dir);
+    }
+  }
   const shared = useBuildModel.getState();
   const gradleOffline = s.settings.gradle.offline;
   const { offline: mavenOffline, skipTests: mavenSkipTests } = s.settings.maven;
@@ -131,6 +144,7 @@ export function readSettings(root: string): BuildSettings {
       maven: { ...DEFAULT_SETTINGS.maven, ...raw?.maven, profiles: { ...raw?.maven?.profiles } },
       gradle: { ...DEFAULT_SETTINGS.gradle, ...raw?.gradle },
       skippedPoms: Array.isArray(raw?.skippedPoms) ? raw.skippedPoms.filter((p) => typeof p === "string") : [],
+      skippedBuilds: Array.isArray(raw?.skippedBuilds) ? raw.skippedBuilds.filter((p) => typeof p === "string") : [],
       basicPhasesOnly: raw?.basicPhasesOnly !== false,
     };
   } catch {
@@ -380,6 +394,10 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
           (running.request === during && reloads && roots))
       )
         [scopedSync, scopedMissed, handedRoots] = [running.request, true, external ? null : (roots ?? null)];
+      if (external)
+        for (const build of model.gradle ?? [])
+          // Queued behind a Gradle reload already running, which may have read the files before the change.
+          if (build.stale && build.syncedAt !== null) requestSync("gradle", build.dir, true);
       if (external && model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt(true);
     }
   } catch (e) {
@@ -464,9 +482,6 @@ function setPomsSkipped(poms: readonly string[], skipped: boolean) {
   if (after.length !== before.length) updateSettings((s) => ({ ...s, skippedPoms: after }));
 }
 
-/** Folders whose `pom.xml` files are build output, dependencies or test data, not projects to load. */
-const NOT_PROJECT_DIRS = new Set(["target", "build", "out", "node_modules", ".git", ".mvn", "src"]);
-
 /**
  * The project-relative (or, outside the opened project, absolute) `pom.xml` at `path`
  * when Maven doesn't load it: neither a linked project nor a module of one.
@@ -479,11 +494,10 @@ export function unlinkedPom(path: string): string | null {
   return classifyPickedPoms(root, [path]).link[0] ?? null;
 }
 
-/** Whether to offer loading the unlinked `pom` above its editor: inside the project, not under build output or sources, not skipped. */
+/** Whether to offer loading the unlinked `pom` above its editor: inside the project, not under build output or source sets, not skipped. */
 export function suggestsLoadingPom(pom: string, skipped: readonly string[]): boolean {
   if (pom.startsWith("/") || /^[A-Za-z]:\//.test(pom)) return false;
-  const dirs = pom.split("/").slice(0, -1);
-  if (dirs.some((d) => NOT_PROJECT_DIRS.has(d))) return false;
+  if (!canHoldJvmBuild(pom.split("/").slice(0, -1).join("/"))) return false;
   return !skipped.some((s) => {
     const dir = s.split("/").slice(0, -1).join("/");
     return s === pom || dir === "" || pom.startsWith(`${dir}/`);
@@ -782,13 +796,15 @@ export async function linkGradleProjects() {
 }
 
 /** Links the Gradle builds of `paths` (settings or build scripts) into the project at `root`. */
-async function linkGradleBuildFiles(root: string, paths: string[]) {
+export async function linkGradleBuildFiles(root: string, paths: string[]) {
   const gen = generation;
   if (useProject.getState().project?.trusted === false) return;
   const before = new Set(useBuild.getState().model?.gradle?.map((g) => g.dir));
   const model = await call(commands.gradleLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
-  for (const build of model.gradle ?? []) if (!before.has(build.dir)) linkedByUser.add(`gradle:${build.dir}`);
+  const added = (model.gradle ?? []).map((b) => b.dir).filter((dir) => !before.has(dir));
+  updateSettings((s) => ({ ...s, skippedBuilds: s.skippedBuilds.filter((dir) => !added.includes(dir)) }));
+  for (const dir of added) linkedByUser.add(`gradle:${dir}`);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
@@ -799,6 +815,11 @@ async function linkGradleBuildFiles(root: string, paths: string[]) {
         gradle: new Set([...s.expanded.gradle, ...initialExpanded("gradle", model)]),
       },
     }));
+}
+
+/** Skip on the "not loaded" banner: stop offering this build and the ones under it. */
+export function setBuildSkipped(dir: string) {
+  updateSettings((s) => ({ ...s, skippedBuilds: [...new Set([...s.skippedBuilds, dir])] }));
 }
 
 export async function unlinkGradleProjects(buildDir: string | null) {
@@ -833,6 +854,7 @@ export async function unlinkGradleProjects(buildDir: string | null) {
     throw e;
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  setBuildSkipped(build.dir);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   useBuild.setState((s) => ({
@@ -866,6 +888,13 @@ export async function linkSbtProjects() {
     filters: [{ name: tx`sbt build files`, extensions: ["sbt"] }],
   });
   if (!paths.length || useProject.getState().project?.root !== root || gen !== generation) return;
+  await linkSbtBuildFiles(root, paths);
+}
+
+/** Links the sbt builds of `paths` (`build.sbt` files) into the project at `root`. */
+export async function linkSbtBuildFiles(root: string, paths: string[]) {
+  const gen = generation;
+  if (useProject.getState().project?.trusted === false) return;
   const model = await call(commands.sbtLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
@@ -908,6 +937,7 @@ export async function unlinkSbtProjects(buildDir: string | null) {
     throw e;
   }
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  setBuildSkipped(build.dir);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation) {
     useBuild.setState((s) => ({
@@ -993,8 +1023,8 @@ async function runSyncTool(
   const syncRun = tool === "gradle" ? startSyncRun(useProject.getState().project?.name ?? TITLES[tool]) : null;
   let syncError: string | null = null;
   upsertTask({ id: taskId, title: TITLES[tool], message: null, fraction: null, done: false, cancel });
-  const channel = new Channel<SyncProgress>();
-  channel.onmessage = (p) => {
+  let syncing: Channel<SyncProgress> | undefined;
+  const onProgress = (p: SyncProgress, channel: Channel<SyncProgress>) => {
     if (useBuild.getState().syncing[tool]?.request !== request) return;
     if (syncRun !== null) applySyncProgress(syncRun, p);
     // A build's start or end alone: nothing for the progress line.
@@ -1003,6 +1033,8 @@ async function runSyncTool(
       appendSyncLog(tool, p.line);
       return;
     }
+    // A large message can arrive after the next member's sync started.
+    if (channel !== syncing) return;
     setSync({ request, message: p.message, fraction: p.fraction });
     upsertTask({ id: taskId, title: TITLES[tool], message: p.message, fraction: p.fraction, done: false, cancel });
   };
@@ -1052,6 +1084,10 @@ async function runSyncTool(
           : [];
       // Only the last model is kept: the members before it skip building theirs.
       const skipModel = replies >= 0 && i < replies;
+      // A channel ends with the command it was given to: each member's sync needs its own.
+      const channel = new Channel<SyncProgress>();
+      syncing = channel;
+      channel.onmessage = (p) => onProgress(p, channel);
       // oxlint-disable-next-line no-await-in-loop -- roots sync in order; cancellation is checked between them and the last model wins
       const reply = await call(
         commands.buildSync(tool, request, offline, profiles, dir, channel, skipModel, changedOnly),
@@ -1077,24 +1113,20 @@ async function runSyncTool(
     }));
     // A build file saved while this sync was in flight may have been missed by `next`.
     if (buildSaveSeq > syncedSaveSeq) void readModel(true);
-    const error =
-      tool === "maven"
-        ? next.maven?.syncError
-        : (next.gradle ?? [])
-            .map((g) => g.syncError)
-            .filter(Boolean)
-            .join("\n");
+    const failures = tool === "gradle" ? next.gradle?.filter((g) => g.syncError) : undefined;
+    const error = tool === "maven" ? next.maven?.syncError : failures?.map((g) => g.syncError).join("\n");
     failed = !!error;
     if (error)
       notifications().notify({
         group: "run",
         level: "warning",
         title: tool === "maven" ? "Maven sync finished with errors" : "Gradle sync failed",
-        ...withShowInBuild(tool, buildToolRecovery(error)),
+        ...withShowInBuild(tool, buildToolRecovery(error), failures?.[0]?.dir),
         key: `build-sync-${tool}`,
       });
     // A clean reload takes down the previous failure's balloon; the log keeps it.
     else notifications().expire?.(`build-sync-${tool}`);
+    if (tool === "maven" && !error) invalidateEffectivePomDocuments();
     notifyBuildSynced(tool, !error);
   } catch (e) {
     ended = true;
@@ -1139,9 +1171,13 @@ async function runSyncTool(
 }
 
 /** A failed Gradle sync also offers its Sync tab in the Build tool window. */
-function withShowInBuild<R extends { actions: { label: string; run: () => void }[] }>(tool: BuildTool, recovery: R): R {
+function withShowInBuild<R extends { actions: { label: string; run: () => void }[] }>(
+  tool: BuildTool,
+  recovery: R,
+  dir?: string,
+): R {
   if (tool !== "gradle") return recovery;
-  const show = { label: tx("Show in Build"), run: () => void executeAction("build.showSync") };
+  const show = { label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) };
   return { ...recovery, actions: [...recovery.actions, show] };
 }
 

@@ -51,6 +51,15 @@ describe("validateWorkflow", () => {
     expect(enabled("off")).toBe(true);
   });
 
+  it("defaults applying creation confirmation to external files off", () => {
+    const external = (value: unknown) =>
+      validateVcs({ confirmation: { applyToExternalFiles: value } }).confirmation.applyToExternalFiles;
+    expect(DEFAULT_WORKFLOW.vcs.confirmation.applyToExternalFiles).toBe(false);
+    expect(external(undefined)).toBe(false);
+    expect(external(true)).toBe(true);
+    expect(external("yes")).toBe(false);
+  });
+
   it("recurses into submodules when cloning unless switched off", () => {
     const recurse = (cloneSubmodules: unknown) =>
       validateWorkflow({ vcs: { git: { cloneSubmodules } } }).vcs.git.cloneSubmodules;
@@ -224,6 +233,20 @@ describe("validateWorkflow", () => {
     );
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "never" } }).debugger.hotSwapAfterCompile).toBe("never");
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
+  });
+
+  it("defaults Python showReturnValues to off and accepts only booleans", () => {
+    expect(DEFAULT_WORKFLOW.debugger.python.showReturnValues).toBe(false);
+    expect(validateWorkflow({}).debugger.python).toEqual({
+      attachSubprocess: true,
+      gevent: false,
+      showReturnValues: false,
+    });
+    const show = (showReturnValues: unknown) =>
+      validateWorkflow({ debugger: { python: { showReturnValues } } }).debugger.python.showReturnValues;
+    expect(show(true)).toBe(true);
+    expect(show(false)).toBe(false);
+    for (const value of [undefined, null, "true", 1]) expect(show(value)).toBe(false);
   });
 
   it("defaults debugger builtInServerPort to 63342 and clamps to valid unprivileged ports", () => {

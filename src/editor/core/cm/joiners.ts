@@ -17,7 +17,6 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { LONG_LINE_LIMIT } from "./longLineGuard";
 
 const JOINER = /[‌‍]/g;
 
@@ -88,10 +87,8 @@ const shown = new Map([0x200c, 0x200d].map((c) => [c, Decoration.replace({ widge
 
 const decorator = new MatchDecorator({
   regexp: JOINER,
-  maxLength: LONG_LINE_LIMIT,
   decoration: (match, view, pos) => {
     const line = view.state.doc.lineAt(pos);
-    if (line.length > LONG_LINE_LIMIT) return null;
     const at = pos - line.from;
     const before = at > 0 ? line.text.charCodeAt(at - 1) : undefined;
     const after = at + 1 < line.length ? line.text.charCodeAt(at + 1) : undefined;

@@ -100,6 +100,21 @@ export function variableDeclaration(language: string, name: string, expr: string
   }
 }
 
+/**
+ * Python constructor mode: `receiver.name = expr`. The name is the attribute
+ * after `receiver.`, and occurrences refer to `receiver.name`.
+ */
+export function fieldDeclaration(receiver: string, name: string, expr: string): Declaration {
+  const prefix = `${receiver}.`;
+  return {
+    text: `${prefix}${name} = ${expr}`,
+    nameOffset: prefix.length,
+    reference: `${prefix}${name}`,
+    referenceNameOffset: prefix.length,
+    terminated: false,
+  };
+}
+
 export function constantDeclaration(language: string, name: string, expr: string, cx: DeclContext = {}): DeclResult {
   const ok = (prefix: string, suffix = ""): DeclResult => ({
     ok: true,

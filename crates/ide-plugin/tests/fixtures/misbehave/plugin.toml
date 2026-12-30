@@ -39,6 +39,10 @@ id = "read"
 title = "read"
 
 [[contributes.commands]]
+id = "read-files"
+title = "read-files"
+
+[[contributes.commands]]
 id = "root"
 title = "root"
 
