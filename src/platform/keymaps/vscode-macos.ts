@@ -254,6 +254,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "file.openProject": ["Meta+O"],
   "file.newScratchFile": [],
   "file.newScratchBuffer": [],
+  "file.showScratchFiles": [],
   "editor.closeTab": ["Meta+W"],
   "toolwindow.closeContent": ["Meta+W"],
   "editor.reopenClosedTab": ["Meta+Shift+T"],
