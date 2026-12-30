@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { completedSyntaxState } from "@/test/syntax";
 import { languages } from "@codemirror/language-data";
 import type { FileMatches } from "@/platform/ipc";
@@ -16,6 +16,11 @@ import {
 } from "@/platform/todo";
 import { changedPaths, todoSearchScope, countItems, groupTodos, mergeLive } from "./model";
 import { todoDecorations } from "./highlight";
+
+vi.mock("@/platform/todo", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/platform/todo")>();
+  return { ...original, todoMatcher: vi.fn(original.todoMatcher) };
+});
 
 const S = DEFAULT_TODO_SETTINGS;
 const withKeywords = (...keywords: string[]): TodoSettings => ({
@@ -315,6 +320,26 @@ describe("grouping and filters", () => {
 });
 
 describe("editor highlighting", () => {
+  const matcher = vi.mocked(todoMatcher);
+  // Block body: Vitest runs a hook's returned function as cleanup, and mockClear() returns the mock.
+  beforeEach(() => {
+    matcher.mockClear();
+  });
+
+  const jsView = async (doc: string) => {
+    const desc = languages.find((l) => l.name === "JavaScript")!;
+    const state = completedSyntaxState(EditorState.create({ doc, extensions: [await desc.load()] }));
+    return new EditorView({ state, parent: document.body });
+  };
+
+  const marksOf = (set: DecorationSet, doc: string) => {
+    const out: Array<[number, number, string, string]> = [];
+    set.between(0, doc.length, (from, to, d) => {
+      out.push([from, to, String(d.spec.class), String(d.spec.attributes?.style ?? "")]);
+    });
+    return out.sort((a, b) => a[0] - b[0] || a[2].localeCompare(b[2]));
+  };
+
   it("decorates TODO comments only", async () => {
     const desc = languages.find((l) => l.name === "JavaScript")!;
     const doc = 'const TODO = "TODO";\n// TODO: refactor\n/* FIXME now */';
@@ -346,6 +371,67 @@ describe("editor highlighting", () => {
       if (d.spec.class === "cm-openidea-todo-keyword") coloured.push(doc.slice(from, to));
     });
     expect(coloured).toEqual(["@todo", "СДЕЛАТЬ"]);
+    view.destroy();
+  });
+
+  it("reuses the compiled matcher and colours for the same settings object", async () => {
+    const doc = "// TODO: one\n// FIXME: two\n";
+    const view = await jsView(doc);
+    const settings: TodoSettings = {
+      ...S,
+      patterns: [
+        { id: "todo", keyword: "TODO", color: "var(--info)", enabled: true },
+        { id: "fixme", keyword: "FIXME", color: "var(--danger)", enabled: true },
+      ],
+    };
+    const first = todoDecorations(view, settings);
+    const second = todoDecorations(view, settings);
+    expect(matcher).toHaveBeenCalledTimes(1);
+    expect(matcher.mock.calls[0]![0]).toBe(settings);
+    const todo = doc.indexOf("TODO");
+    const fixme = doc.indexOf("FIXME");
+    const expected: Array<[number, number, string, string]> = [
+      [todo, doc.indexOf("\n"), "cm-openidea-todo", "--todo-color: var(--info)"],
+      [todo, todo + 4, "cm-openidea-todo-keyword", ""],
+      [fixme, doc.indexOf("\n", fixme), "cm-openidea-todo", "--todo-color: var(--danger)"],
+      [fixme, fixme + 5, "cm-openidea-todo-keyword", ""],
+    ];
+    expect(marksOf(first, doc)).toEqual(expected);
+    expect(marksOf(second, doc)).toEqual(expected);
+    view.destroy();
+  });
+
+  it("rebuilds decorations when the settings object changes", async () => {
+    const doc = "// TODO: one\n// FIXME: two\n// todo: lower\n";
+    const view = await jsView(doc);
+    const keywordsOf = (set: DecorationSet) => {
+      const out: string[] = [];
+      set.between(0, doc.length, (from, to, d) => {
+        if (d.spec.class === "cm-openidea-todo-keyword") out.push(doc.slice(from, to));
+      });
+      return out;
+    };
+    const todoOnly = withKeywords("TODO");
+    const fixmeOnly = withKeywords("FIXME");
+    const insensitive: TodoSettings = { ...withKeywords("TODO"), caseSensitive: false };
+    expect(keywordsOf(todoDecorations(view, todoOnly))).toEqual(["TODO"]);
+    expect(keywordsOf(todoDecorations(view, fixmeOnly))).toEqual(["FIXME"]);
+    expect(keywordsOf(todoDecorations(view, insensitive))).toEqual(["TODO", "todo"]);
+    expect(matcher.mock.calls).toHaveLength(3);
+    expect(matcher.mock.calls[0]![0]).toBe(todoOnly);
+    expect(matcher.mock.calls[1]![0]).toBe(fixmeOnly);
+    expect(matcher.mock.calls[2]![0]).toBe(insensitive);
+    view.destroy();
+  });
+
+  it("caches a settings object with no active patterns", async () => {
+    const doc = "// TODO: one\n";
+    const view = await jsView(doc);
+    const none: TodoSettings = { ...S, patterns: S.patterns.map((p) => ({ ...p, enabled: false })) };
+    expect(todoDecorations(view, none)).toBe(Decoration.none);
+    expect(todoDecorations(view, none)).toBe(Decoration.none);
+    expect(matcher).toHaveBeenCalledTimes(1);
+    expect(matcher.mock.calls[0]![0]).toBe(none);
     view.destroy();
   });
 });
