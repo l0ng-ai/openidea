@@ -16,12 +16,13 @@
  * - uses the clipboard, when the plugin was granted `clipboard`;
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { tx } from "@/platform/i18n";
 import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { EmptyState, Spinner } from "@/ui";
+import { PopupDocument } from "@/ui/popupDocument";
 import {
   editorService,
   registerFontZoomSurface,
@@ -34,7 +35,7 @@ import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/too
 import { pluginsBackend, type FileFilter } from "../backend";
 import { errorText, usePlugins } from "../store";
 import { FRAME_TAG, HEADERLESS_CORNER_INSET, frameTheme, frameThemeMessage, useFrameThemeUpdates } from "./frame";
-import { syncContentTabSession } from "./contentEditor";
+import { syncContentTabSession } from "./contentSession";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
   contentTabData,
@@ -43,7 +44,7 @@ import {
   openPluginDiffRequest,
   registerContentTabSender,
 } from "./contentTab";
-import { PLUGIN_LOG_EDITOR_KIND } from "./logEditor";
+import { PLUGIN_LOG_EDITOR_KIND } from "./logEditorKind";
 import { logTabData } from "./logTab";
 import { webPtyBackend } from "./ptyBackend";
 import { onViewMessage } from "./viewStore";
@@ -187,9 +188,10 @@ export const RUN_CONFIG_QUERY = "openidea=run-config";
 /** The query that gives a keyed web tab's page `openidea.tab` (frame-bridge.js). */
 export const WEB_TAB_QUERY = "openidea=web-tab";
 
-/** A plugin dialog's frame: its page can close the dialog (`openidea.dialog.close()`). */
+/** A plugin dialog's frame: its page can close or resize the dialog (`openidea.dialog`). */
 export interface FrameDialog {
   close(): void;
+  resize?(args: Record<string, unknown>): { width: number; height: number };
   takesFocus?: boolean;
 }
 
@@ -231,17 +233,27 @@ export interface FrameRunConfig {
   subscribe(listener: (state: unknown) => void): () => void;
 }
 
-/** Where an overlay floats: one of nine anchors of the window, and its size in pixels. */
+/** The plugin view's rectangle in the IDE window content area and the IDE window's screen rectangle, in CSS pixels. */
+export interface ViewGeometry {
+  view: { x: number; y: number; width: number; height: number };
+  window: { x: number; y: number; width: number; height: number };
+  devicePixelRatio: number;
+}
+
+/** Where an overlay floats: one of nine anchors of the window, or custom window coordinates, and its size in pixels. */
 export interface OverlayPlacement {
   anchor: string;
   width: number;
   height: number;
+  /** Top-left window coordinates when `anchor` is `custom`. */
+  x?: number;
+  y?: number;
 }
 
 /** An overlay frame's placement, which its page reads and changes (`openidea.overlay`). */
 export interface FrameOverlay {
   get(): OverlayPlacement;
-  /** Applies what `args` names (anchor, width, height) and returns the placement; throws on invalid values. */
+  /** Applies what `args` names (anchor, x, y, width, height) and returns the placement; throws on invalid values. */
   place(args: Record<string, unknown>): OverlayPlacement;
 }
 
@@ -322,24 +334,33 @@ function validFilters(value: unknown): FileFilter[] | undefined {
 
 type PageState = { url: string } | { error: string };
 
+let detachedFrames = 0;
+
 /**
  * The `openidea-plugin` URL of the page, or why there is none. Asked again
  * whenever the plugin changes (`plugin`: its info, a new object then): the URL
  * names the installed package's revision, so an update, a reinstall or
  * disabling it reach the frame, and the frame only reloads when the URL is new.
  */
-function usePageUrl(pluginId: string, view: string, plugin: unknown) {
+function usePageUrl(pluginId: string, view: string, plugin: unknown, detached: boolean) {
   const page = `${pluginId}/${view}`;
-  const [state, setState] = useState<{ page: string; value: PageState } | null>(null);
+  const detachedFrame = useMemo(() => (detached ? String(++detachedFrames) : undefined), [detached]);
+  const [state, setState] = useState<{ page: string; detachedFrame?: string; value: PageState } | null>(null);
   useEffect(() => {
     let live = true;
     const set = (value: PageState) =>
       live &&
       setState((s) =>
-        s?.page === page && "url" in s.value && "url" in value && s.value.url === value.url ? s : { page, value },
+        s?.page === page &&
+        s.detachedFrame === detachedFrame &&
+        "url" in s.value &&
+        "url" in value &&
+        s.value.url === value.url
+          ? s
+          : { page, detachedFrame, value },
       );
     pluginsBackend()
-      .webPageUrl(pluginId, view)
+      .webPageUrl(pluginId, view, detachedFrame)
       .then(
         (url) => set({ url }),
         (e: unknown) => set({ error: errorText(e) }),
@@ -347,8 +368,17 @@ function usePageUrl(pluginId: string, view: string, plugin: unknown) {
     return () => {
       live = false;
     };
-  }, [pluginId, view, page, plugin]);
-  return state?.page === page ? state.value : null;
+  }, [pluginId, view, page, plugin, detachedFrame]);
+  // Only when the frame is docked or closed: a changed plugin list must not reload its page.
+  useEffect(() => {
+    if (!detachedFrame) return;
+    return () =>
+      void pluginsBackend()
+        .releaseWebPage(detachedFrame)
+        .catch(() => {});
+  }, [detachedFrame]);
+  // A detached frame's URL is of no use to the docked one, and the other way round.
+  return state?.page === page && state.detachedFrame === detachedFrame ? state.value : null;
 }
 
 export interface WebViewProps {
@@ -397,7 +427,9 @@ export function WebView({
   onText,
 }: WebViewProps) {
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
-  const page = usePageUrl(pluginId, view, plugin);
+  const popupDocument = useContext(PopupDocument);
+  const detached = popupDocument !== null && popupDocument !== globalThis.document;
+  const page = usePageUrl(pluginId, view, plugin, detached);
   const shown = usePaneShown();
   const [loadedPage, setLoadedPage] = useState<PageState | null>(null);
   const [fileDropPage, setFileDropPage] = useState<PageState | null>(null);
@@ -431,6 +463,17 @@ export function WebView({
   const post = useCallback((message: object, transfer: Transferable[] = []) => {
     postToFrame(frame.current, { tag: FRAME_TAG, ...message }, transfer);
   }, []);
+  const geometry = useCallback((): ViewGeometry | null => {
+    const iframe = frame.current;
+    if (!iframe) return null;
+    const rect = iframe.getBoundingClientRect();
+    const host = iframe.ownerDocument.defaultView ?? window;
+    return {
+      view: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      window: { x: host.screenX, y: host.screenY, width: host.outerWidth, height: host.outerHeight },
+      devicePixelRatio: host.devicePixelRatio,
+    };
+  }, []);
   useEffect(() => {
     const host = frame.current;
     if (host) return registerFontZoomSurface(host, (delta) => post({ fontZoomDelta: delta }));
@@ -450,6 +493,34 @@ export function WebView({
   useEffect(() => editor?.subscribe((event) => post(event)), [editor, post]);
   useEffect(() => runConfig?.subscribe((state) => post({ runConfig: state })), [runConfig, post]);
   useEffect(() => webTab?.subscribe((state) => post({ webTab: state })), [webTab, post]);
+
+  // The frame moves when docks, tabs, splits or the window change: tell listeners its new rectangle.
+  useEffect(() => {
+    const iframe = frame.current;
+    if (!iframe) return;
+    const ownerDoc = iframe.ownerDocument;
+    const ownerWindow = ownerDoc.defaultView ?? window;
+    let request = 0;
+    const send = () => {
+      request = 0;
+      const value = geometry();
+      if (value) post({ viewGeometry: value });
+    };
+    const schedule = () => {
+      if (!request) request = ownerWindow.requestAnimationFrame(send);
+    };
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    for (let node: HTMLElement | null = wrap.current; node; node = node.parentElement) resize?.observe(node);
+    ownerWindow.addEventListener("resize", schedule);
+    ownerDoc.addEventListener("scroll", schedule, true);
+    schedule();
+    return () => {
+      ownerWindow.cancelAnimationFrame(request);
+      resize?.disconnect();
+      ownerWindow.removeEventListener("resize", schedule);
+      ownerDoc.removeEventListener("scroll", schedule, true);
+    };
+  }, [geometry, post, page]);
 
   useEffect(() => {
     let dialog = false;
@@ -677,6 +748,10 @@ export function WebView({
           pluginDialog.close();
           return [null];
         }
+        case "dialog.resize": {
+          if (!pluginDialog?.resize) throw new Error("this view is not a dialog");
+          return [pluginDialog.resize(args)];
+        }
         case "overlay.get":
         case "overlay.place": {
           if (!overlay) throw new Error("this view is not an overlay");
@@ -708,6 +783,11 @@ export function WebView({
           if (!webTab) throw new Error("this view is not a web tab");
           webTab.close();
           return [null];
+        }
+        case "view.geometry": {
+          const value = geometry();
+          if (!value) throw new Error("this view is not ready");
+          return [value];
         }
         case "saveFile":
         case "openFile": {
@@ -831,6 +911,7 @@ export function WebView({
     hasCode,
     post,
     page,
+    geometry,
   ]);
 
   useEffect(() => {
@@ -842,14 +923,21 @@ export function WebView({
   }, [fileDropEnabled, shown, overlay, page, post]);
 
   // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
-  // the page loaded, so typing reaches the page (and the field it focuses) without a click.
+  // the page loaded, so typing reaches the page (and the field it focuses) without a click. It
+  // takes it again once the page is loaded: WebView2 can drop a focus given before the navigation
+  // finished, leaving the keyboard on the workbench body until the user clicks.
   const framed = page !== null && "url" in page;
+  const focusDialogFrame = useCallback(
+    (f: HTMLIFrameElement | null) => {
+      if (!pluginDialog || pluginDialog.takesFocus === false || !f) return;
+      const body = f.closest<HTMLElement>("[data-dialog-body]");
+      if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
+    },
+    [pluginDialog],
+  );
   useEffect(() => {
-    const f = frame.current;
-    if (!pluginDialog || pluginDialog.takesFocus === false || !framed || !f) return;
-    const body = f.closest<HTMLElement>("[data-dialog-body]");
-    if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
-  }, [pluginDialog, framed]);
+    if (framed) focusDialogFrame(frame.current);
+  }, [focusDialogFrame, framed]);
 
   // An overlay floats over the workbench: no spinner or error card in its place.
   if (overlay && (!page || "error" in page)) return null;
@@ -881,6 +969,9 @@ export function WebView({
   // No `allow-same-origin`: an opaque origin without access to the IDE. `onLoad` sends the theme.
   const iframe = (
     <iframe
+      // A fresh element after a move: WebView2 keeps the old popup routing on an iframe
+      // adopted back into the main document, so the docked scheme would lose its files.
+      key={detached ? "detached" : "docked"}
       ref={frame}
       className={styles.frame}
       data-plugin-webview={pluginId}
@@ -894,7 +985,10 @@ export function WebView({
       onLoad={() => {
         loadedPageRef.current = page;
         postTheme();
+        const value = geometry();
+        if (value) post({ viewGeometry: value });
         setLoadedPage(page);
+        focusDialogFrame(frame.current);
       }}
     />
   );

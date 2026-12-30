@@ -206,63 +206,15 @@ impl LogIndex {
         shallow: &HashSet<ObjectId>,
         cancel: &ide_core::CancellationToken,
     ) -> IdeResult<Vec<Vec<String>>> {
-        self.branches_reaching_batch(repo, commits, shallow, cancel, false)
-    }
-
-    /// The branch that colours each commit in the graph: among those whose own first-parent line
-    /// reaches it, the one the branch order ranks first (see [`colour_rank`]). The first-parent
-    /// line is the spine a branch stands for, without the side branches merged into it, so a small
-    /// branch that was merged into `main` keeps its own colour instead of taking `main`'s.
-    ///
-    /// Only that one is returned: old commits are on every branch, and a repository can have
-    /// thousands, which multiplied by the rows of a page is gigabytes in the Git Log.
-    pub fn colour_branches_batch(
-        &mut self,
-        repo: &gix::Repository,
-        commits: &[ObjectId],
-        shallow: &HashSet<ObjectId>,
-        cancel: &ide_core::CancellationToken,
-    ) -> IdeResult<Vec<Vec<String>>> {
-        // A remote's symbolic `HEAD` names the branch it points at and is what the graph colours
-        // that stretch by, so it is kept here; the details panel lists branches only.
-        self.branches_reaching_batch(repo, commits, shallow, cancel, true)
-    }
-
-    fn branches_reaching_batch(
-        &mut self,
-        repo: &gix::Repository,
-        commits: &[ObjectId],
-        shallow: &HashSet<ObjectId>,
-        cancel: &ide_core::CancellationToken,
-        colour: bool,
-    ) -> IdeResult<Vec<Vec<String>>> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut branch_tips: Vec<(u8, String, ObjectId)> = Vec::new();
+        let branch_tips = self.branch_tips(repo, false)?;
         let mut unique_tips: Vec<ObjectId> = Vec::new();
-        let platform = repo.references().map_err(gx)?;
-        for reference in platform.all().map_err(gx)? {
-            let Ok(mut reference) = reference else { continue };
-            if !colour && reference.target().try_name().is_some() {
-                continue;
+        for (_, _, id) in &branch_tips {
+            if !unique_tips.contains(id) {
+                unique_tips.push(*id);
             }
-            let full = reference.name().as_bstr().to_owned();
-            let Some(short) = full.strip_prefix(b"refs/heads/").or_else(|| full.strip_prefix(b"refs/remotes/")) else {
-                continue;
-            };
-            let label = to_string(short.as_bstr());
-            let Ok(id) = reference.peel_to_id().map(|id| id.detach()) else { continue };
-            if !self.nodes.contains_key(&id) && repo.find_commit(id).is_err() {
-                continue;
-            }
-            if !unique_tips.contains(&id) {
-                unique_tips.push(id);
-            }
-            branch_tips.push((colour_rank(&label, full.starts_with(b"refs/remotes/")), label, id));
-        }
-        if colour {
-            branch_tips.sort_unstable();
         }
         self.ensure_nodes(repo, &unique_tips, shallow, cancel)?;
         let mut out = Vec::with_capacity(commits.len());
@@ -284,8 +236,7 @@ impl LogIndex {
                     if !expanded {
                         stack.push((node, true));
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
-                            for &p in walked.iter().rev() {
+                            for &p in parents.iter().rev() {
                                 if !reaches.contains_key(&p) {
                                     stack.push((p, false));
                                 }
@@ -299,8 +250,7 @@ impl LogIndex {
                             }
                         }
                         if let Some((parents, _)) = self.nodes.get(&node) {
-                            let walked = if colour { &parents[..parents.len().min(1)] } else { &parents[..] };
-                            for &p in walked {
+                            for &p in parents {
                                 mask |= reaches.get(&p).copied().unwrap_or(0);
                             }
                         }
@@ -314,21 +264,85 @@ impl LogIndex {
                     continue;
                 }
                 let flag = 1u64 << bit;
-                let mut reaching = branch_tips
+                let mut names: Vec<String> = branch_tips
                     .iter()
                     .filter(|(_, _, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
-                    .map(|(_, name, _)| name.clone());
-                if colour {
-                    out.push(reaching.next().into_iter().collect());
-                    continue;
-                }
-                let mut names: Vec<String> = reaching.collect();
+                    .map(|(_, name, _)| name.clone())
+                    .collect();
                 names.sort();
                 names.dedup();
                 out.push(names);
             }
         }
         Ok(out)
+    }
+
+    /// The branch that colours each commit in the graph: among those whose own first-parent line
+    /// reaches it, the one the branch order ranks first (see [`colour_rank`]). The first-parent
+    /// line is the spine a branch stands for, without the side branches merged into it, so a small
+    /// branch that was merged into `main` keeps its own colour instead of taking `main`'s.
+    ///
+    /// Only that one is returned: old commits are on every branch, and a repository can have
+    /// thousands, which multiplied by the rows of a page is gigabytes in the Git Log.
+    pub fn colour_branches_batch(
+        &mut self,
+        repo: &gix::Repository,
+        commits: &[ObjectId],
+        shallow: &HashSet<ObjectId>,
+        cancel: &ide_core::CancellationToken,
+    ) -> IdeResult<Vec<Vec<String>>> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A remote's symbolic `HEAD` names the branch it points at and is what the graph colours
+        // that stretch by, so it is kept here; the details panel lists branches only.
+        let mut branch_tips = self.branch_tips(repo, true)?;
+        branch_tips.sort_unstable();
+        let tips: Vec<ObjectId> = branch_tips.iter().map(|(_, _, id)| *id).collect();
+        self.ensure_nodes(repo, &tips, shallow, cancel)?;
+        // Branches in order: where one meets a commit already taken, the rest of its line is taken
+        // too, so each commit is walked once however many branches and rows there are.
+        let mut colours: HashMap<ObjectId, usize> = HashMap::new();
+        for (branch, &tip) in tips.iter().enumerate() {
+            let mut next = Some(tip);
+            while let Some(id) = next.filter(|id| !colours.contains_key(id)) {
+                if cancel.is_cancelled() {
+                    return Err(ide_core::IdeError::cancelled());
+                }
+                let Some((parents, _)) = self.nodes.get(&id) else { break };
+                #[cfg(test)]
+                COLOUR_STEPS.set(COLOUR_STEPS.get() + 1);
+                colours.insert(id, branch);
+                next = parents.first().copied();
+            }
+        }
+        Ok(commits
+            .iter()
+            .map(|id| colours.get(id).map(|&branch| branch_tips[branch].1.clone()).into_iter().collect())
+            .collect())
+    }
+
+    /// Rank, name and tip commit of the local and remote branches.
+    fn branch_tips(&self, repo: &gix::Repository, symbolic: bool) -> IdeResult<Vec<(u8, String, ObjectId)>> {
+        let mut branch_tips = Vec::new();
+        let platform = repo.references().map_err(gx)?;
+        for reference in platform.all().map_err(gx)? {
+            let Ok(mut reference) = reference else { continue };
+            if !symbolic && reference.target().try_name().is_some() {
+                continue;
+            }
+            let full = reference.name().as_bstr().to_owned();
+            let Some(short) = full.strip_prefix(b"refs/heads/").or_else(|| full.strip_prefix(b"refs/remotes/")) else {
+                continue;
+            };
+            let label = to_string(short.as_bstr());
+            let Ok(id) = reference.peel_to_id().map(|id| id.detach()) else { continue };
+            if !self.nodes.contains_key(&id) && repo.find_commit(id).is_err() {
+                continue;
+            }
+            branch_tips.push((colour_rank(&label, full.starts_with(b"refs/remotes/")), label, id));
+        }
+        Ok(branch_tips)
     }
 
     pub fn open(&mut self, dir: &Path) {
@@ -587,6 +601,10 @@ fn drop_stale_tables(db: &Database) {
         let _ = txn.commit();
     }
 }
+
+// Commits `colour_branches_batch` walked on this thread.
+#[cfg(test)]
+thread_local!(static COLOUR_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 #[cfg(test)]
 mod tests {
@@ -861,5 +879,148 @@ mod tests {
         assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
         let commits = repo.log(&canonical).unwrap();
         assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
+    }
+
+    /// A repeatable history: merges, several roots, branches and remote branches that share
+    /// commits, and names of equal rank. `next(n)` picks below `n`.
+    fn random_history(dir: &Path, commits: usize, branches: usize, next: &mut impl FnMut(usize) -> usize) {
+        use std::io::Write;
+        git(dir, &["init", "-q"]);
+        let mut stream = String::new();
+        for i in 1..=commits {
+            let author = next(3);
+            let message = format!("commit {i} topic{}", next(4));
+            // Equal and reversed commit times too.
+            let time = 1_700_000_000 + (i / 3) * 60 - next(120);
+            stream += &format!("commit refs/heads/tmp\nmark :{i}\n");
+            stream += &format!("author A{author} <a{author}@example.com> {time} +0000\n");
+            stream += &format!("committer T <t@example.com> {time} +0000\ndata {}\n{message}\n", message.len());
+            if i == 1 || next(40) == 0 {
+                stream += "\n";
+            } else {
+                let near = |n: usize| i - 1 - n.min(i - 2);
+                let first = near(next(6));
+                stream += &format!("from :{first}\n");
+                let mut merged = vec![first];
+                while next(4) == 0 && merged.len() < 4 {
+                    let other = near(next(30));
+                    if !merged.contains(&other) {
+                        stream += &format!("merge :{other}\n");
+                        merged.push(other);
+                    }
+                }
+                stream += "\n";
+            }
+            // Without this, fast-import would continue `tmp` where no parent is named.
+            stream += "reset refs/heads/tmp\n\n";
+        }
+        for b in 0..branches {
+            let name = match b {
+                0 => "refs/heads/main".to_owned(),
+                1 => "refs/remotes/origin/main".to_owned(),
+                2 => "refs/heads/master".to_owned(),
+                3 => "refs/remotes/origin/develop".to_owned(),
+                _ if b % 2 == 0 => format!("refs/heads/b{}", next(1000)),
+                _ => format!("refs/remotes/r{}/b{}", next(3), next(1000)),
+            };
+            stream += &format!("reset {name}\nfrom :{}\n\n", 1 + next(commits));
+        }
+        let mut import = Command::new("git")
+            .current_dir(dir)
+            .args(["fast-import", "--quiet", "--force"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        import.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
+        assert!(import.wait().unwrap().success());
+        git(dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+    }
+
+    /// The colour of every commit as git tells it: the first branch in order whose
+    /// `git rev-list --first-parent` lists the commit.
+    fn colours_by_git(dir: &Path) -> HashMap<String, String> {
+        let refs = git(dir, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+        let mut branches: Vec<_> = refs
+            .lines()
+            .map(|full| {
+                let remote = full.starts_with("refs/remotes/");
+                let name = full.splitn(3, '/').nth(2).unwrap();
+                (colour_rank(name, remote), name, full)
+            })
+            .collect();
+        branches.sort_unstable();
+        let mut colours = HashMap::new();
+        for (_, name, full) in branches {
+            for id in git(dir, &["rev-list", "--first-parent", full, "--"]).lines() {
+                colours.entry(id.to_owned()).or_insert_with(|| name.to_owned());
+            }
+        }
+        colours
+    }
+
+    #[test]
+    fn graph_colours_match_git_on_random_histories() {
+        let mut seed = 1u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        for (commits, branches) in [(12, 4), (150, 8), (200, 40), (400, 300)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let full = tmp.path().join("full");
+            std::fs::create_dir(&full).unwrap();
+            random_history(&full, commits, branches, &mut next);
+            git(
+                tmp.path(),
+                &["clone", "-q", "--no-single-branch", "--depth=5", "--no-local", full.to_str().unwrap(), "shallow"],
+            );
+            for dir in [full, tmp.path().join("shallow")] {
+                let expected = colours_by_git(&dir);
+                let repo = crate::Repo::discover(&dir).unwrap().unwrap();
+                let check = |query: crate::LogQuery| {
+                    let rows = repo.log(&query).unwrap();
+                    for row in &rows {
+                        let colour: Vec<_> = expected.get(&row.id).cloned().into_iter().collect();
+                        assert_eq!(row.containing_branches, colour, "{} in {} {query:?}", row.id, dir.display());
+                    }
+                    rows.len()
+                };
+                let log = crate::LogQuery { summary_only: true, ..Default::default() };
+                let all = check(log.clone());
+                assert!(all >= commits.min(20) / 4, "{all} rows");
+                check(crate::LogQuery { order: crate::LogOrder::Date, ..Default::default() });
+                // Paging: pages that start and end inside and across 64 rows.
+                let paged: usize = (0..all)
+                    .step_by(70)
+                    .map(|skip| check(crate::LogQuery { skip: skip as u32, limit: 70, ..log.clone() }))
+                    .sum();
+                assert_eq!(paged, all);
+                check(crate::LogQuery { text: Some("topic1".into()), ..log.clone() });
+                check(crate::LogQuery { authors: vec!["A1".into()], ..log.clone() });
+                check(crate::LogQuery { branches: vec!["main".into()], first_parent: true, ..log.clone() });
+                check(crate::LogQuery { no_merges: true, ..log });
+            }
+        }
+    }
+
+    /// The cost must not grow with the rows shown: a page of a long history once walked all of it
+    /// for every 64 rows.
+    #[test]
+    fn graph_colours_walk_each_commit_once() {
+        let mut seed = 7u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        random_history(tmp.path(), 1000, 100, &mut next);
+        let on_a_first_parent_line = colours_by_git(tmp.path()).len();
+        let repo = crate::Repo::discover(tmp.path()).unwrap().unwrap();
+        for limit in [1, 64, 65, 1000] {
+            let query = crate::LogQuery { summary_only: true, limit, ..Default::default() };
+            COLOUR_STEPS.set(0);
+            repo.log(&query).unwrap();
+            assert_eq!(COLOUR_STEPS.get(), on_a_first_parent_line, "{limit} rows");
+        }
     }
 }

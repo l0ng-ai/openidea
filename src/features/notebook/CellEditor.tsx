@@ -21,7 +21,7 @@ import {
   focusedCellEditor,
   mirroredChange,
 } from "@/editor/api";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { selectionMarks } from "@/editor/core/cm/selectionMarks";
 import { seamlessSelection } from "@/editor/core/cm/selectionLayer";
@@ -30,7 +30,9 @@ import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/cor
 import { effectiveIndent, indentExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { lineCommentStyle } from "@/editor/core/cm/comments";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { cellPairing } from "./cellPairing";
 import { editorPrefs, lineCommentStyleFor } from "@/platform/editorSettings";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import type { EditorSettings } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
@@ -94,6 +96,7 @@ export function CellEditor({
   const indent = useRef(new Compartment());
   const readonly = useRef(new Compartment());
   const services = useRef(new Compartment());
+  const pairing = useRef(new Compartment());
   const initialSource = useRef(source);
   const initialDoc = useRef(doc);
   useLayoutEffect(() => {
@@ -102,6 +105,8 @@ export function CellEditor({
     const configuration = [
       // Completion and hover popups leave the cell, whose border clips its content.
       tooltips({ parent: document.body, tooltipSpace: tooltipBounds }),
+      // Before `openideaTheme`, so the drawn I-beam wins over the theme's `cursor: text` (#14300).
+      textCursorFor(usePlatform.getState().os),
       openideaTheme,
       syntaxHighlighting(openideaHighlightStyle),
       lineNumbers(),
@@ -158,6 +163,7 @@ export function CellEditor({
       readonly.current.of(EditorState.readOnly.of(session.getState().frozen)),
       // Cells always wrap, hanging wrapped parts at the line's indent as the editor does.
       codeSoftWraps(true, editorPrefs({ editor: useProject.getState().settings?.editor }).general.softWrapIndent),
+      pairing.current.of(cellPairing(useProject.getState().settings?.editor, type)),
       CELL_EDITOR_THEME,
       adjacentEditor.of((direction, col) => session.revealAdjacent(id, direction, col)),
       EditorView.contentAttributes.of({
@@ -212,7 +218,12 @@ export function CellEditor({
     };
   }, [session, id, type]);
   useLayoutEffect(() => {
-    view.current?.dispatch({ effects: indent.current.reconfigure(cellIndent(editorSettings, type)) });
+    view.current?.dispatch({
+      effects: [
+        indent.current.reconfigure(cellIndent(editorSettings, type)),
+        pairing.current.reconfigure(cellPairing(editorSettings, type)),
+      ],
+    });
   }, [editorSettings, type]);
   useLayoutEffect(() => {
     const editor = view.current;

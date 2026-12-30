@@ -672,6 +672,8 @@ pub struct DebuggerSettings {
     pub show_on_breakpoint: bool,
     pub focus_app_on_breakpoint: bool,
     pub hide_on_termination: bool,
+    /// Mute Breakpoints goes off once the last debug session ends.
+    pub unmute_on_finish: bool,
     /// A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front.
     pub variables_on_breakpoint: bool,
     pub breakpoints_any_file: bool,
@@ -706,6 +708,7 @@ impl Default for DebuggerSettings {
             show_on_breakpoint: true,
             focus_app_on_breakpoint: false,
             hide_on_termination: false,
+            unmute_on_finish: false,
             variables_on_breakpoint: true,
             breakpoints_any_file: false,
             run_to_cursor_inlay: true,
@@ -732,11 +735,12 @@ impl Default for DebuggerSettings {
 pub struct PythonDebuggerSettings {
     pub attach_subprocess: bool,
     pub gevent: bool,
+    pub show_return_values: bool,
 }
 
 impl Default for PythonDebuggerSettings {
     fn default() -> Self {
-        Self { attach_subprocess: true, gevent: false }
+        Self { attach_subprocess: true, gevent: false, show_return_values: false }
     }
 }
 
@@ -754,6 +758,10 @@ pub struct CppDebuggerSettings {
 pub struct RunSettings {
     /// Target for configurations without an explicit target. Empty = local.
     pub default_target: String,
+    /// Whether to populate the run configuration list from project files.
+    pub auto_detect_configurations: bool,
+    /// Stable configuration kind ids. Saved configurations are never filtered.
+    pub excluded_configuration_types: Vec<String>,
     pub confirm_rerun: bool,
     /// Ask before closing a Run tab whose process is still running.
     pub confirm_terminate: bool,
@@ -764,10 +772,18 @@ pub struct RunSettings {
     pub termination_timeout_ms: u32,
 }
 
+impl RunSettings {
+    pub fn detects(&self, kind: &str) -> bool {
+        self.auto_detect_configurations && !self.excluded_configuration_types.iter().any(|excluded| excluded == kind)
+    }
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             default_target: String::new(),
+            auto_detect_configurations: true,
+            excluded_configuration_types: Vec::new(),
             confirm_rerun: true,
             confirm_terminate: true,
             show_on_start: true,
@@ -807,6 +823,8 @@ pub struct TerminalSettings {
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
+    /// When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`.
+    pub completion_popup: String,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -847,6 +865,7 @@ impl Default for TerminalSettings {
             use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
+            completion_popup: "parameters".into(),
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -937,6 +956,19 @@ impl Default for AgentSecuritySettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn python_show_return_values_defaults_off_and_round_trips() {
+        let old: PythonDebuggerSettings = serde_json::from_str(r#"{"attachSubprocess":false}"#).unwrap();
+        assert!(!old.attach_subprocess);
+        assert!(!old.gevent);
+        assert!(!old.show_return_values);
+        assert_eq!(serde_json::to_value(&old).unwrap()["showReturnValues"], false);
+        let on: PythonDebuggerSettings = serde_json::from_str(r#"{"showReturnValues":true}"#).unwrap();
+        assert!(on.show_return_values);
+        assert!(on.attach_subprocess);
+        assert_eq!(serde_json::to_value(&on).unwrap()["showReturnValues"], true);
+    }
 
     #[test]
     fn javac_heap_is_opt_in_and_can_be_cleared() {

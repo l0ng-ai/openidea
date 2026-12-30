@@ -3,6 +3,7 @@ import { EditorSelection } from "@codemirror/state";
 import { indentUnit } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
 import { editorsFor, useEditorRegistry, type EditorDocContext, type TextEditorHandle } from "@/editor/api";
+import { readFileLines } from "@/editor/lsp/files";
 import { showHint } from "@/editor/lsp/hint";
 import { chooseMembers, type ChooserMember } from "@/editor/lsp/memberChooser";
 import { offsetToPos } from "@/editor/lsp/positions";
@@ -10,6 +11,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { basename, samePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
+import { pythonTestRunner } from "@/platform/pythonTestRunner";
 import { editorService, useContributions } from "@/workbench/contributions";
 import { choosePythonTest, PYTHON_CREATE_TEST_DIALOG_ID, type PythonTestDialogResult } from "./pythonTestDialogStore";
 import {
@@ -61,12 +63,16 @@ export async function createPythonTest(
     groupIcon: s.cls ? "class" : "file",
     checked: preselected.has(s.id),
   }));
-  const defaults = pythonTestDefaults(ctx.path, existing, path);
+  let existingText: string | null = null;
+  if (existing && pythonTestRunner() === "auto") {
+    existingText = (await readFileLines(existing).catch(() => null))?.join("\n") ?? null;
+  }
+  const defaults = pythonTestDefaults(ctx.path, existing, path, existingText);
   let choice: PythonTestDialogResult | null = null;
   if (useContributions.getState().overlays.has(PYTHON_CREATE_TEST_DIALOG_ID)) {
     choice = await choosePythonTest(view, { title, defaults, members });
   } else {
-    // A host without the dialog overlay keeps the member chooser and pytest stubs.
+    // A host without the dialog overlay keeps the member chooser and the default framework's stubs.
     const ids = await chooseMembers(view, { title, members });
     choice = ids?.length ? { ...defaults, selected: ids } : null;
   }

@@ -80,6 +80,13 @@ describe("theme plugin template", () => {
 });
 
 describe("IntelliJ theme import", () => {
+  it("maps YAML scalar values from an imported scheme", () => {
+    const scheme = convertIcls(`<scheme><attributes>
+      <option name="YAML_SCALAR_VALUE"><value><option name="FOREGROUND" value="abcdef"/></value></option>
+      </attributes></scheme>`);
+    expect(scheme.tokens["--syn-yaml-value"]).toBe("#abcdef");
+  });
+
   it("imports Python docstring tags and the OpenIDEA keyword extension", () => {
     const scheme = convertIcls(`<scheme><attributes>
       <option name="PY.DOC_COMMENT_TAG"><value><option name="FOREGROUND" value="123456"/></value></option>

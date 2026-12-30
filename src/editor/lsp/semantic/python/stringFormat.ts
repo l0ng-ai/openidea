@@ -1,9 +1,12 @@
 /**
  * PyCharm's "Convert to f-string literal" and "Replace with str.format() call"
- * on `%`-formatting and `str.format()` calls. A conversion that could change
- * what the code does, or produce code an older Python rejects, is not offered.
- * As in PyCharm, a single `%` operand that is not a tuple literal is taken as one
- * value: a variable holding a tuple would format differently after conversion.
+ * on `%`-formatting and `str.format()` calls, and "Convert to f-string literal"
+ * on a left-associative `+` chain rooted at a plain string literal whose other
+ * operands are string literals, f-strings or `str(...)` calls. A conversion that
+ * could change what the code does, or produce code an older Python rejects, is
+ * not offered. As in PyCharm, a single `%` operand that is not a tuple literal is
+ * taken as one value: a variable holding a tuple would format differently after
+ * conversion.
  */
 import { syntaxTree } from "@codemirror/language";
 import type { Text } from "@codemirror/state";
@@ -68,6 +71,9 @@ function groups(node: SyntaxNode): SyntaxNode[][] {
   }
   return out.filter((g) => g.length);
 }
+
+/** Whether a comment sits between `node`'s children, where a conversion would drop it or cut the code after it. */
+const hasComment = (node: SyntaxNode) => node.getChild("Comment") !== null;
 
 const argOf = (doc: Text, g: SyntaxNode[]): Arg => ({
   text: doc.sliceString(g[0]!.from, g[g.length - 1]!.to),
@@ -208,6 +214,12 @@ const KEYWORDS = new Set(
 
 const ATOMIC = new Set(["VariableName", "MemberExpression", "CallExpression", "SubscriptExpression"]);
 
+/** Whether `node` ends in a lambda no bracket closes: in a field, its `:` would start the format spec. */
+function endsInLambda(node: SyntaxNode): boolean {
+  for (let n: SyntaxNode | null = node; n; n = n.lastChild) if (n.name === "LambdaExpression") return true;
+  return false;
+}
+
 /** `parts` with each field's argument inlined, or null if that is not safe. */
 function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quote: string): string | null {
   const used = new Map<Arg, number>();
@@ -236,7 +248,7 @@ function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quo
     // Before Python 3.12 an f-string field cannot hold its quote, a backslash or a comment.
     if (text.includes("\\") || text.includes("#") || text.includes(quote[0]!)) return null;
     if (text.includes("\n") && quote.length === 1) return null;
-    const bare = value !== arg || (arg.node && arg.node.name !== "LambdaExpression" && !text.includes(":="));
+    const bare = value !== arg || (arg.node && !endsInLambda(arg.node) && !text.includes(":="));
     let expr = bare ? text : `(${text})`;
     if (part.tail) {
       if ([...part.tail.matchAll(/\.(\w+)/g)].some(([, attr]) => KEYWORDS.has(attr!))) return null;
@@ -261,6 +273,8 @@ function inline(parts: Part[], positional: Arg[], keyword: Map<string, Arg>, quo
 /** The `%` operands: positional arguments, or the entries of a dict literal. */
 function percentArgs(doc: Text, rhs: SyntaxNode): { positional: Arg[]; keyword: Map<string, Arg> } | null {
   const keyword = new Map<string, Arg>();
+  // One value in parentheses keeps them, and the comment inside.
+  if (rhs.name !== "ParenthesizedExpression" && hasComment(rhs)) return null;
   if (rhs.name === "TupleExpression") {
     const items = groups(rhs);
     if (items.some((g) => g[0]!.name === "*")) return null;
@@ -282,6 +296,7 @@ function percentArgs(doc: Text, rhs: SyntaxNode): { positional: Arg[]; keyword: 
 function percentConversions(doc: Text, node: SyntaxNode): StringConversion[] {
   const [str, op, rhs] = [node.firstChild, node.firstChild?.nextSibling, node.lastChild];
   if (str?.name !== "String" || op?.name !== "ArithOp" || doc.sliceString(op.from, op.to) !== "%" || !rhs) return [];
+  if (hasComment(node)) return [];
   const lit = literal(doc.sliceString(str.from, str.to));
   const parts = lit && percentParts(lit.body, lit.raw);
   const args = rhs && percentArgs(doc, rhs);
@@ -327,6 +342,7 @@ function formatConversion(doc: Text, call: SyntaxNode): StringConversion[] {
   if (member?.name !== "MemberExpression" || str?.name !== "String" || name?.name !== "PropertyName" || !argList)
     return [];
   if (doc.sliceString(name.from, name.to) !== "format") return [];
+  if (hasComment(call) || hasComment(member) || hasComment(argList)) return [];
   const lit = literal(doc.sliceString(str.from, str.to));
   const parts = lit && formatParts(lit.body, lit.raw);
   if (!lit || !parts) return [];
@@ -346,18 +362,255 @@ function formatConversion(doc: Text, call: SyntaxNode): StringConversion[] {
     : [{ kind: "fString", from: call.from, to: call.to, text: `${lit.prefix}f${lit.quote}${inlined}${lit.quote}` }];
 }
 
-/** Conversions of the `%` expression or `.format()` call around `pos`, innermost first. */
-export function stringConversions(tree: Tree, doc: Text, pos: number): StringConversion[] {
+const MAX_CONCAT_OPERANDS = 50;
+
+/** The parts of a complete quoted literal, before checking its prefix. */
+function quoted(text: string): { prefix: string; quote: string; body: string } | null {
+  const prefix = /^[A-Za-z]*/.exec(text)![0];
+  const rest = text.slice(prefix.length);
+  const quote = rest.startsWith('"""') || rest.startsWith("'''") ? rest.slice(0, 3) : rest[0]!;
+  if ((quote !== '"' && quote !== "'") || rest.length < quote.length * 2 || !rest.endsWith(quote)) return null;
+  return { prefix, quote, body: rest.slice(quote.length, rest.length - quote.length) };
+}
+
+function plainLiteral(text: string): Literal | null {
+  const q = quoted(text);
+  const lit = q ? literal(text) : null;
+  if (!q || !lit || lit.prefix.length > 1 || /[^rR]/.test(lit.prefix)) return null;
+  return lit;
+}
+
+function formatLiteral(text: string): Literal | null {
+  const q = quoted(text);
+  if (!q || !/^(?:f|fr|rf)$/i.test(q.prefix)) return null;
+  return { prefix: q.prefix, raw: /[rR]/.test(q.prefix), quote: q.quote, body: q.body };
+}
+
+/** Literal text with braces doubled for an f-string, keeping `\\` and `\N{...}` as written. */
+function escapedLiteral(body: string, raw: boolean): string {
+  let out = "";
+  for (let i = 0; i < body.length;) {
+    const escape = raw ? 0 : escapeLength(body, i);
+    if (escape) {
+      out += body.slice(i, i + escape);
+      i += escape;
+      continue;
+    }
+    out += escapeBraces(body[i++]!);
+  }
+  return out;
+}
+
+/** `text` rewritten for a string quoted with `quote`; null when that would change its value or split a line. */
+function requote(text: string, from: string, quote: string, raw: boolean): string | null {
+  if (from === quote) return text;
+  if (raw) {
+    // In a raw string the backslash that would escape `quote` is part of the value.
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === "\\") {
+        i++;
+        continue;
+      }
+      if (text.startsWith(quote, i)) return null;
+    }
+    return text;
+  }
+  let out = "";
+  for (let i = 0; i < text.length;) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      const next = text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+      out += text.slice(i, i + next);
+      i += next;
+      continue;
+    }
+    if (quote.length === 1 ? ch === quote : text.startsWith(quote, i)) {
+      out += quote.length === 1 ? "\\" + ch : [...quote].map((c) => "\\" + c).join("");
+      i += quote.length;
+      continue;
+    }
+    if (quote.length === 1 && (ch === "\n" || ch === "\r")) return null;
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function binaryParts(node: SyntaxNode): { left: SyntaxNode; op: SyntaxNode; right: SyntaxNode } | null {
+  const parts: SyntaxNode[] = [];
+  for (let child = node.firstChild; child; child = child.nextSibling) if (child.name !== "Comment") parts.push(child);
+  if (parts.length !== 3 || parts[1]!.name !== "ArithOp") return null;
+  return { left: parts[0]!, op: parts[1]!, right: parts[2]! };
+}
+
+function plusParts(doc: Text, node: SyntaxNode): { left: SyntaxNode; op: SyntaxNode; right: SyntaxNode } | null {
+  if (node.name !== "BinaryExpression") return null;
+  const parts = binaryParts(node);
+  if (!parts || doc.sliceString(parts.op.from, parts.op.to) !== "+") return null;
+  return parts;
+}
+
+/** The outermost `+` expression of the left-nested chain around `node`. */
+function topPlus(doc: Text, node: SyntaxNode): SyntaxNode {
+  let chain = node;
+  for (;;) {
+    const parent = chain.parent;
+    if (!parent) return chain;
+    const parts = plusParts(doc, parent);
+    if (!parts || parts.left.from !== chain.from || parts.left.to !== chain.to) return chain;
+    chain = parent;
+  }
+}
+
+/** The operands of a left-nested `+` chain, left to right; null when the chain is too large. */
+function plusOperands(doc: Text, chain: SyntaxNode): SyntaxNode[] | null {
+  const operands: SyntaxNode[] = [];
+  let node = chain;
+  for (;;) {
+    const parts = plusParts(doc, node);
+    if (!parts) break;
+    if (operands.length >= MAX_CONCAT_OPERANDS) return null;
+    operands.push(parts.right);
+    node = parts.left;
+  }
+  operands.push(node);
+  return operands.length > MAX_CONCAT_OPERANDS ? null : operands.reverse();
+}
+
+/** The argument of a plain `str(x)` call, or null for other calls and argument forms. */
+function strArgument(doc: Text, node: SyntaxNode): { text: string; node: SyntaxNode } | null {
+  if (node.name !== "CallExpression") return null;
+  const callee = node.firstChild;
+  const argList = node.getChild("ArgList");
+  if (callee?.name !== "VariableName" || !argList || doc.sliceString(callee.from, callee.to) !== "str") return null;
+  let children = 0;
+  for (let child = node.firstChild; child; child = child.nextSibling) if (child.name !== "Comment") children++;
+  if (children !== 2) return null;
+  const items = groups(argList);
+  if (items.length !== 1 || items[0]!.length !== 1) return null;
+  const arg = items[0]![0]!;
+  if (arg.type.isError || arg.name === "Comment") return null;
+  const text = doc.sliceString(arg.from, arg.to);
+  const around = doc.sliceString(node.from, arg.from) + doc.sliceString(arg.to, node.to);
+  return around.includes("#") ? null : { text, node: arg };
+}
+
+function strField(doc: Text, node: SyntaxNode, quote: string): string | null {
+  const arg = strArgument(doc, node);
+  if (!arg) return null;
+  const text = arg.text;
+  // Before Python 3.12 a replacement field cannot hold its quote, a backslash or a comment.
+  if (text.includes("\\") || text.includes("#") || text.includes(quote[0]!)) return null;
+  if (quote.length === 1 && (text.includes("\n") || text.includes("\r"))) return null;
+  const bare = !endsInLambda(arg.node) && !text.includes(":=");
+  let expr = bare ? text : `(${text})`;
+  if (expr.startsWith("{")) expr = ` ${expr}`;
+  return `{${expr}}`;
+}
+
+function mergeFormatString(node: SyntaxNode, lit: Literal, quote: string, raw: boolean): string | null {
+  const start = node.from + lit.prefix.length + lit.quote.length;
+  const fields: [number, number][] = [];
+  for (const field of node.getChildren("FormatReplacement")) {
+    const from = field.from - start;
+    const to = field.to - start;
+    if (from < 0 || to > lit.body.length || from >= to) return null;
+    fields.push([from, to]);
+  }
+  let out = "";
+  let at = 0;
+  for (const [from, to] of fields) {
+    if (from < at) return null;
+    const chunk = requote(lit.body.slice(at, from), lit.quote, quote, raw);
+    if (chunk === null) return null;
+    const field = lit.body.slice(from, to);
+    if (field.includes("\\") || field.includes("#") || field.includes(quote[0]!)) return null;
+    if (quote.length === 1 && (field.includes("\n") || field.includes("\r"))) return null;
+    out += chunk + field;
+    at = to;
+  }
+  const tail = requote(lit.body.slice(at), lit.quote, quote, raw);
+  return tail === null ? null : out + tail;
+}
+
+/** `body` followed by `part`; null when an octal escape would take in `part`'s first digit. */
+function join(body: string, part: string, raw: boolean): string | null {
+  return !raw && /^[0-7]/.test(part) && /(?:^|[^\\])(?:\\\\)*\\[0-7]{1,2}$/.test(body) ? null : body + part;
+}
+
+function concatOperand(doc: Text, node: SyntaxNode, quote: string, raw: boolean): string | null {
+  if (node.name === "String") {
+    const lit = plainLiteral(doc.sliceString(node.from, node.to));
+    if (!lit || lit.raw !== raw) return null;
+    return requote(escapedLiteral(lit.body, raw), lit.quote, quote, raw);
+  }
+  if (node.name === "FormatString") {
+    const lit = formatLiteral(doc.sliceString(node.from, node.to));
+    if (!lit || lit.raw !== raw) return null;
+    return mergeFormatString(node, lit, quote, raw);
+  }
+  if (node.name === "CallExpression") return strField(doc, node, quote);
+  return null;
+}
+
+function concatConversions(doc: Text, node: SyntaxNode): StringConversion[] {
+  if (!plusParts(doc, node)) return [];
+  const chain = topPlus(doc, node);
+  let blocked = false;
+  chain.cursor().iterate((n) => {
+    if (n.type.isError || n.name === "Comment") blocked = true;
+  });
+  if (blocked) return [];
+  const operands = plusOperands(doc, chain);
+  if (!operands || operands.length < 2) return [];
+  // A comment between operands would be removed with the chain.
+  for (let i = 1; i < operands.length; i++)
+    if (doc.sliceString(operands[i - 1]!.to, operands[i]!.from).includes("#")) return [];
+  const root = operands[0]!;
+  if (root.name !== "String") return [];
+  const rootLit = plainLiteral(doc.sliceString(root.from, root.to));
+  if (!rootLit) return [];
+  const prefix = fStringPrefix(rootLit.prefix);
+  if (!prefix) return [];
+  let body = escapedLiteral(rootLit.body, rootLit.raw);
+  for (const operand of operands.slice(1)) {
+    const part = concatOperand(doc, operand, rootLit.quote, rootLit.raw);
+    const joined = part === null ? null : join(body, part, rootLit.raw);
+    if (joined === null) return [];
+    body = joined;
+  }
+  return [
+    {
+      kind: "fString",
+      from: chain.from,
+      to: chain.to,
+      text: `${prefix}${rootLit.quote}${body}${rootLit.quote}`,
+    },
+  ];
+}
+
+function conversionsAround(tree: Tree, doc: Text, pos: number): StringConversion[] {
   for (let n: SyntaxNode | null = tree.resolveInner(pos, 1); n; n = n.parent) {
     if (n.name === "BinaryExpression") {
       const found = percentConversions(doc, n);
       if (found.length) return found;
+      const concat = concatConversions(doc, n);
+      if (concat.length) return concat;
     } else if (n.name === "CallExpression") {
       const found = formatConversion(doc, n);
       if (found.length) return found;
     } else if (/Statement$|^Body$|^Script$/.test(n.name)) break;
   }
   return [];
+}
+
+/** Conversions of the `%` expression, `.format()` call or string `+` chain around `pos`, innermost first. */
+export function stringConversions(tree: Tree, doc: Text, pos: number): StringConversion[] {
+  return conversionsAround(tree, doc, pos).map((c) => {
+    // In `return"…"` a new prefix would run into the keyword.
+    const glued = /^\w/.test(c.text) && /\w/.test(doc.sliceString(Math.max(0, c.from - 1), c.from));
+    return glued ? { ...c, text: ` ${c.text}` } : c;
+  });
 }
 
 export function pythonStringIntentions(view: EditorView): ContributedIntention[] {

@@ -20,6 +20,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+/// How the JVM exits with `-XX:+ExitOnOutOfMemoryError`, one of our defaults for jdtls.
+pub(crate) const OUT_OF_MEMORY_EXIT: i32 = 3;
+/// Shown once per session; the UI adds a button that opens the Java settings.
+pub(crate) const OUT_OF_MEMORY: &str = "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.";
 pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
 
 // Avoid an extra server round trip for ordinary expressions and qualified names.
@@ -49,6 +53,7 @@ pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
 pub use formatter::configure_formatter;
+pub(crate) use formatter::keep_first_column_comments;
 /// First start imports the Maven / Gradle model, which can take minutes.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
 
@@ -1430,6 +1435,26 @@ impl LspManager {
         result
     }
 
+    /// Drops the sources jdtls decompiled: it keeps them by path, also when the class file is built
+    /// again.
+    pub(crate) async fn clear_decompiled(&self, target: &Target) {
+        // Any archive makes the command drop them.
+        let params = json!({ "command": "openidea.java.refreshArchives", "arguments": ["recompiled.class"] });
+        let cancel = CancellationToken::new();
+        let request = Self::jdtls_instance_request(
+            &target.server,
+            &target.run,
+            "workspace/executeCommand",
+            params,
+            COMMAND_TIMEOUT,
+            &cancel,
+            0,
+        );
+        if let Err(e) = request.await {
+            tracing::debug!("openidea.java.refreshArchives: {e}");
+        }
+    }
+
     /// Pause autobuild before resolving the launch classpath. That query takes the
     /// Java project's workspace scheduling rule, draining the interrupted autobuild.
     /// Keep this guard until Maven outputs have been copied out of JDT's reach.
@@ -1778,6 +1803,16 @@ impl LspManager {
     /// The module path whose jdtls started the debug server on `port`.
     pub fn java_debug_server_module(&self, port: u16) -> Option<PathBuf> {
         self.debug_servers.lock().get(&port).map(|(module, _)| module.clone())
+    }
+
+    /// The Auto mode's proxy for a program that the debug server on `port` launches with the
+    /// variables `own` names: java-debug adds them to the environment of its jdtls, which runs
+    /// without that proxy but may have the user's.
+    pub fn java_debug_auto_proxy(&self, port: u16, own: &[String]) -> Vec<(String, String)> {
+        let Some(module) = self.java_debug_server_module(port) else { return Vec::new() };
+        let Some(server) = self.jdtls_server(&module) else { return Vec::new() };
+        let names = server.instance_config().env.into_keys().chain(own.iter().cloned());
+        ide_core::process::auto_proxy_vars_in(&server.root, names)
     }
 
     /// The token a connection to the debug server on `port` presents first (java-debug 0.60.1+).

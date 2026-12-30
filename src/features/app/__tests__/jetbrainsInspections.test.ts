@@ -18,8 +18,11 @@ const strict =
   '<inspection_tool class="MavenDuplicateDependenciesInspection" enabled="true" level="ERROR" enabled_by_default="true" />' +
   '<inspection_tool class="MarkdownOutdatedTableOfContents" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownMissingHeaderSpace" enabled="true" level="ERROR" enabled_by_default="true" />' +
+  '<inspection_tool class="MarkdownTablePipeInCodeSpan" enabled="false" level="WARNING" enabled_by_default="false" />' +
+  '<inspection_tool class="MarkdownLinkDestinationWithSpaces" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownUnusedLinkDefinition" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownDuplicateLinkDefinition" enabled="true" level="ERROR" enabled_by_default="true" />' +
+  '<inspection_tool class="MarkdownUnresolvedLinkLabel" enabled="false" level="WARNING" enabled_by_default="false" />' +
   "</profile>";
 
 it("turns a named profile into an IDE-level copy, and lists what has no counterpart", () => {
@@ -45,14 +48,17 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
             "builtin:maven-duplicate-dependencies": { enabled: true, severity: "error" },
             "builtin:markdown-outdated-toc": { enabled: false, severity: "warning" },
             "builtin:markdown-header-space": { enabled: true, severity: "error" },
+            "builtin:markdown-pipe-in-code-span": { enabled: false, severity: "warning" },
+            "builtin:markdown-link-spaces": { enabled: false, severity: "warning" },
             "builtin:markdown-unused-link-definition": { enabled: false, severity: "warning" },
             "builtin:markdown-duplicate-link-definition": { enabled: true, severity: "error" },
+            "builtin:markdown-unresolved-link-label": { enabled: false, severity: "warning" },
           },
         },
       },
     ],
   ]);
-  expect(result.profiles).toEqual([{ name: "Strict", count: 10, id: "ide:strict", replaces: false }]);
+  expect(result.profiles).toEqual([{ name: "Strict", count: 13, id: "ide:strict", replaces: false }]);
   expect(result.unmapped).toEqual([
     "PyPep8Inspection: W5",
     "SpellCheckingInspection (Tests)",
@@ -248,6 +254,39 @@ it("carries the arrow function braces inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:js-arrow-function-braces": { enabled: true, severity: "none" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the duplicate alternation branch inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpDuplicateAlternationBranch" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-duplicate-alternation-branch": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the duplicate character in class inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpDuplicateCharacterInClass" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-duplicate-character-in-class": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the suspicious back reference inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpSuspiciousBackref" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-suspicious-back-reference": { enabled: false, severity: "warning" },
   });
   expect(result.unmapped).toEqual([]);
 });
@@ -448,6 +487,17 @@ it("carries the unnecessary stop statement inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the duplicate id inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="XmlDuplicatedId" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:html-duplicate-id": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the required alt attribute inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
@@ -455,6 +505,17 @@ it("carries the required alt attribute inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:html-required-alt-attribute": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the multiple variables in one declaration inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="MultipleVariablesInDeclarationInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-multiple-variables-in-declaration": { enabled: true, severity: "warning" },
   });
   expect(result.unmapped).toEqual([]);
 });
@@ -526,6 +587,23 @@ it("carries the unnecessary code block inspection and its option over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the multiple variables in one declaration options over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="MultipleVariablesInDeclarationInspection" enabled="true" level="INFORMATION" enabled_by_default="true">' +
+    '<option name="ignoreForLoopDeclarations" value="false" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-multiple-variables-in-declaration": {
+      enabled: true,
+      severity: "none",
+      options: { ignoreForLoopDeclarations: false },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the extra closing tag inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
@@ -566,6 +644,101 @@ it("carries the empty element content inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:xml-empty-tag-body": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the isset nested access inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PhpIssetCanCheckNestedAccessDirectlyInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:php-isset-nested-access": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the default not last case in switch inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="DefaultNotLastCaseInSwitchInspection" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-default-not-last-case-in-switch": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the array push with one element inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PhpArrayPushWithOneElementInspection" enabled="true" level="WEAK WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:php-array-push-single-element": { enabled: true, severity: "weakWarning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the YAML incompatible types inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="YAMLIncompatibleTypes" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:yaml-incompatible-types": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the missorted modifiers inspection and its options over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="MissortedModifiers" enabled="true" level="INFORMATION" enabled_by_default="true">' +
+    '<option name="m_requireAnnotationsFirst" value="false" />' +
+    '<option name="typeUseWithType" value="true" />' +
+    "</inspection_tool></profile>";
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-missorted-modifiers": {
+      enabled: true,
+      severity: "none",
+      options: { m_requireAnnotationsFirst: false },
+    },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the text label in switch statement inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="TextLabelInSwitchStatement" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:java-text-label-in-switch-statement": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the empty tag inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="CheckEmptyScriptTag" enabled="true" level="WARNING" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:html-empty-self-closing-tag": { enabled: true, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the unnecessary else branch inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="PhpUnnecessaryElseBranchInspection" enabled="true" level="INFORMATION" enabled_by_default="true" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:php-unnecessary-else-branch": { enabled: true, severity: "none" },
   });
   expect(result.unmapped).toEqual([]);
 });

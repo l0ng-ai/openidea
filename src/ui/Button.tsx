@@ -45,6 +45,8 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   shortcut?: string;
   /** Toggle state (renders `aria-pressed`). */
   pressed?: boolean;
+  /** Shows a spinner and ignores clicks, as while its `action` runs. */
+  busy?: boolean;
   /** Button dimensions; icons keep their 16px size unless iconSize is set. */
   size?: "small" | "normal" | "large";
   iconSize?: number;
@@ -59,6 +61,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
     actionArg,
     shortcut,
     pressed,
+    busy: working,
     size = "normal",
     iconSize,
     tone = "default",
@@ -75,7 +78,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
   const a = action ? getAction(action) : undefined;
   const label = tx(title) ?? a?.title ?? action ?? icon;
   const keys = shortcut ?? (action ? shortcutLabel(action) : undefined);
-  const busy = useRunningActions((s) => (action ? s.running.has(action) : false));
+  const running = useRunningActions((s) => (action ? s.running.has(action) : false));
+  const busy = running || working;
   const glyphSize = iconSize ?? 16;
   const close = icon === "close";
   return (

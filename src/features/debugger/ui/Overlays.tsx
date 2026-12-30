@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useCallback,
+  useEffectEvent,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -39,8 +40,11 @@ import {
   Toggle,
   T,
   showContextMenu,
+  type MenuItem,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { Transaction } from "@codemirror/state";
+import { useFormFactor } from "@/platform/formFactor";
 import { isConditional, sortByLine, suspends, type BreakpointEntry } from "../breakpoints/model";
 import { suspendsThreadAlone } from "../java";
 import {
@@ -533,6 +537,7 @@ interface BpRow {
 
 type DialogRow =
   | { type: "section"; key: string; label: string }
+  | { type: "group"; key: string; name: string; members: DescribedRow[] }
   | ({ type: "line"; key: string } & BpRow)
   | { type: "special"; key: string; bp: SpecialBreakpoint }
   | { type: "anyException"; key: string }
@@ -555,10 +560,35 @@ async function editDescription(r: DescribedRow) {
     validate: () => null,
   });
   if (text === null) return;
-  const description = text || undefined;
-  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, { description });
-  else if (r.type === "special") updateSpecial(r.bp.id, { description });
-  else updateExceptionClass(r.bp.id, { description });
+  updateRow(r, { description: text || undefined });
+}
+
+function updateRow(r: DescribedRow, patch: Partial<Pick<BreakpointEntry, "enabled" | "description" | "group">>) {
+  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, patch);
+  else if (r.type === "special") updateSpecial(r.bp.id, patch);
+  else updateExceptionClass(r.bp.id, patch);
+}
+
+const groupKey = (name: string) => `group:${name}`;
+
+/** Move to Group: the other groups, out of the current one, or a new one. */
+function moveToGroupMenu(
+  current: string | undefined,
+  names: readonly string[],
+  move: (group: string | undefined) => void,
+): MenuItem {
+  const others = names.filter((name) => name !== current);
+  const submenu: MenuItem[] = others.map((name) => ({ label: name, verbatim: true, run: () => move(name) }));
+  if (current !== undefined) submenu.push({ label: "No Group", run: () => move(undefined) });
+  if (submenu.length) submenu.push({ kind: "separator" });
+  submenu.push({
+    label: "New Group…",
+    run: () =>
+      void promptInput({ title: tx("New Group"), label: tx("Group name:") }).then((name) => {
+        if (name) move(name);
+      }),
+  });
+  return { label: "Move to Group", submenu };
 }
 
 /** The end of a row: the breakpoint's description, or where it is when it has none. */
@@ -601,7 +631,7 @@ function BreakpointsDialog() {
   const any = anyException(knownFilters, filterChoices);
   const root = useProject((s) => s.project?.root ?? "");
   const rows = useMemo<DialogRow[]>(() => {
-    const lines: DialogRow[] = Object.keys({ ...byFile, ...lost })
+    const lines: DescribedRow[] = Object.keys({ ...byFile, ...lost })
       .sort()
       .flatMap((path) =>
         sortByLine([...(byFile[path] ?? []), ...(lost[path] ?? [])]).map((bp) => ({
@@ -612,22 +642,22 @@ function BreakpointsDialog() {
         })),
       );
     const out: DialogRow[] = [];
-    const section = (label: string, list: DialogRow[]) => {
+    const special = (bp: SpecialBreakpoint) => ({ type: "special" as const, key: bp.id, bp });
+    const classes = exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp }));
+    const groups = new Map<string, DescribedRow[]>();
+    for (const r of [...lines, ...methods.map(special), ...fields.map(special), ...classes]) {
+      if (r.bp.group) groups.set(r.bp.group, [...(groups.get(r.bp.group) ?? []), r]);
+    }
+    for (const [name, members] of [...groups].sort(([a], [b]) => a.localeCompare(b)))
+      out.push({ type: "group", key: groupKey(name), name, members }, ...members);
+    const section = (label: string, all: DialogRow[]) => {
+      const list = all.filter((r) => !hasDescription(r) || !r.bp.group);
       if (list.length) out.push({ type: "section", key: `section:${label}`, label }, ...list);
     };
     section("Line Breakpoints", lines);
-    section(
-      "Method Breakpoints",
-      methods.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section(
-      "Field Watchpoints",
-      fields.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section("Java Exception Breakpoints", [
-      { type: "anyException", key: ANY_EXCEPTION_KEY },
-      ...exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp })),
-    ]);
+    section("Method Breakpoints", methods.map(special));
+    section("Field Watchpoints", fields.map(special));
+    section("Java Exception Breakpoints", [{ type: "anyException", key: ANY_EXCEPTION_KEY }, ...classes]);
     return out;
   }, [byFile, lost, methods, fields, exceptionClasses]);
   const items = rows.filter((r) => r.type !== "section");
@@ -648,7 +678,8 @@ function BreakpointsDialog() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [open]);
-  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items[0];
+  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items.find((r) => r.type !== "group");
+  const groupNames = rows.flatMap((r) => (r.type === "group" ? [r.name] : []));
   const select = (key: string | null) => {
     commitRef.current?.();
     setSelected(key);
@@ -738,10 +769,20 @@ function BreakpointsDialog() {
             activeIndex={current ? rows.indexOf(current) : -1}
             onActiveChange={(i) => select(rows[i]?.key ?? null)}
             onContextMenu={(r, _i, e) => {
+              if (r.type === "group") {
+                select(r.key);
+                const move = (group: string | undefined) => {
+                  for (const member of r.members) updateRow(member, { group });
+                  setSelected(group ? groupKey(group) : r.members[0]!.key);
+                };
+                showContextMenu(e, [moveToGroupMenu(r.name, groupNames, move)]);
+                return;
+              }
               if (!hasDescription(r)) return;
               select(r.key);
               showContextMenu(e, [
                 { label: "Edit Description…", icon: "edit", shortcut: "F2", run: () => void editDescription(r) },
+                moveToGroupMenu(r.bp.group, groupNames, (group) => updateRow(r, { group })),
               ]);
             }}
             // A click selects; double-click or Enter goes to the source.
@@ -757,6 +798,26 @@ function BreakpointsDialog() {
             }
             renderItem={(r) => {
               if (r.type === "section") return null;
+              if (r.type === "group") {
+                const on = r.members.filter((member) => member.bp.enabled).length;
+                return (
+                  <div className={styles.bpRow}>
+                    <Checkbox
+                      checked={on === r.members.length}
+                      indeterminate={on > 0 && on < r.members.length}
+                      onChange={(enabled) => {
+                        // Sent again, one that is already so could restart its hit count.
+                        for (const member of r.members)
+                          if (member.bp.enabled !== enabled) updateRow(member, { enabled });
+                      }}
+                      aria-label={tx`Enable group ${r.name}`}
+                    />
+                    <span className={styles.bpName} title={r.name}>
+                      {r.name}
+                    </span>
+                  </div>
+                );
+              }
               if (r.type === "anyException") {
                 return (
                   <div className={styles.bpRow}>
@@ -778,7 +839,7 @@ function BreakpointsDialog() {
               if (r.type === "exceptionClass") {
                 const name = r.bp.className || tx("No class chosen");
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateExceptionClass(r.bp.id, { enabled })}
@@ -795,7 +856,7 @@ function BreakpointsDialog() {
               if (r.type === "special") {
                 const st = specialStatus[r.bp.id];
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateSpecial(r.bp.id, { enabled })}
@@ -821,7 +882,7 @@ function BreakpointsDialog() {
               }
               const st = r.bp.lost ? undefined : status[r.bp.id];
               return (
-                <div className={clsx(styles.bpRow, r.bp.lost && styles.bpMissing)}>
+                <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped, r.bp.lost && styles.bpMissing)}>
                   <Checkbox
                     checked={r.bp.enabled}
                     onChange={(enabled) => updateBreakpoint(r.path, r.bp.id, { enabled })}
@@ -1116,7 +1177,7 @@ function SpecialDetail({
 function EvaluateDialog() {
   const state = useOverlays((s) => s.evaluate);
   if (!state) return null;
-  return <EvaluateDialogInner initial={state.expression} />;
+  return <EvaluateDialogInner request={state} />;
 }
 
 function MarkObjectDialog() {
@@ -1179,14 +1240,29 @@ function MarkObjectDialogInner({ target }: { target: { session: number; objectId
   );
 }
 
+/** Tab or ⇧Tab changed the text: whole lines, or whitespace put in at the caret (`insertTab`). */
+function isIndent(tr: Transaction): boolean {
+  if (tr.isUserEvent("input.indent") || tr.isUserEvent("delete.dedent")) return true;
+  if (tr.annotation(Transaction.userEvent) !== "input") return false;
+  let blank = true;
+  tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+    blank &&= /^[ \t]+$/.test(inserted.toString());
+  });
+  return blank;
+}
+
 /**
  * IDEA's Evaluate dialog: Enter evaluates, ⇧Enter adds a line (the field grows),
  * ⇧⌘Enter / Ctrl+Shift+Enter adds a watch; ↑ on the first line / ↓ on the last walk
- * the per-project history, which the history button also lists.
+ * the per-project history, which the history button also lists. It leaves the IDE usable,
+ * evaluates in the session and frame selected at that moment and closes with the last session. IDEA
+ * opens one more dialog each time; here the open one takes the new expression.
  */
-function EvaluateDialogInner({ initial }: { initial: string }) {
-  const [expression, setExpression] = useState(initial);
-  const [result, setResult] = useState<VarRoot | null>(null);
+function EvaluateDialogInner({ request }: { request: { expression: string } }) {
+  const [expression, setExpression] = useState(request.expression);
+  const [result, setResult] = useState<{ root: VarRoot & { kind: "eval" }; at: string } | null>(null);
+  /** The latest evaluation: an earlier one that answers after it is dropped. */
+  const evaluation = useRef(0);
   const [ambiguous, setAmbiguous] = useState<AmbiguousClassError | null>(null);
   const [history, setHistory] = useState(() => readHistory("evaluate"));
   const [historyMenu, setHistoryMenu] = useState(false);
@@ -1203,29 +1279,80 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     "--evaluate-line-height": editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
   } as CSSProperties;
   const session = useDebug((s) => (s.active != null ? s.sessions[s.active] : undefined));
-  const paused = session?.status === "paused";
+  // Right after a stop the frame is unknown until the stack trace arrives, or fails to.
+  const paused = session?.status === "paused" && (session.selectedFrame != null || !!session.framesError);
   // A step leaves the session without frames until it stops: the last frame's language stays meanwhile.
   const live = session && isLive(session) ? session : null;
   const frame = live && selectedFrame(live);
   const [last, setLast] = useState<{ session?: number; path?: string | null }>({});
   const languagePath = frame || last.session !== live?.id ? frame?.path : last.path;
   if (last.session !== live?.id || last.path !== languagePath) setLast({ session: live?.id, path: languagePath });
+  // A phone shows the dialog as a full page: there is nothing beside it to use.
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const close = () => useOverlays.setState({ evaluate: null });
   const completion = useExpressionCompletion(field, expression, setExpression, session);
+  const ended = useDebug((s) => !Object.values(s.sessions).some(isLive));
+  const onEnded = useEffectEvent(() => {
+    pushHistory("evaluate", expression);
+    close();
+  });
+  useEffect(() => {
+    if (ended) onEnded();
+  }, [ended]);
+  const shownRequest = useRef(request);
+  const onRequest = useEffectEvent(() => {
+    // Pressed in the field itself, the shortcut brings the editor's expression: the typed one stays.
+    const next = field.current?.view()?.hasFocus ? "" : request.expression;
+    if (next) {
+      evaluation.current++;
+      setResult(null);
+      setAmbiguous(null);
+      setExpression(next);
+      historyPos.current = -1;
+    }
+    // After the menu the action was chosen from has given the focus back.
+    requestAnimationFrame(() => field.current?.focus());
+  });
+  useEffect(() => {
+    if (request === shownRequest.current) return;
+    shownRequest.current = request;
+    onRequest();
+  }, [request]);
+  /** Where an expression is evaluated now (see `outdated`). */
+  const place = `${session?.id}:${session?.stops}:${session?.selectedFrame}`;
   const run = async () => {
     const e = expression.trim();
     if (!e) return;
+    const mine = ++evaluation.current;
+    const at = place;
     pushHistory("evaluate", e);
     setHistory(readHistory("evaluate"));
     historyPos.current = -1;
     setAmbiguous(null);
     try {
       const v: Variable = await evaluate(e, session?.adapter === "gdb" ? "watch" : "repl", session ?? null);
-      setResult({ key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: v, error: null });
+      if (mine !== evaluation.current) return;
+      setResult({ at, root: { key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: v, error: null } });
     } catch (err) {
-      setResult({ key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: null, error: errorText(err) });
+      if (mine !== evaluation.current) return;
+      const error = errorText(err);
+      setResult({ at, root: { key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: null, error } });
       if (err instanceof AmbiguousClassError) setAmbiguous(err);
     }
+  };
+  // From an earlier stop, or another frame or session: what was loaded stays readable, and nothing
+  // more is read. The adapter forgets a stop's objects and may give their ids to others.
+  const outdated = !!result && (session?.status !== "paused" || result.at !== place);
+  const shown = useMemo<VarRoot[]>(() => (result ? [result.root] : []), [result]);
+  // A value set at the same stop, here or in the Variables view, reads the opened objects again.
+  const changes = useDebug((s) => s.stopSeq + s.variablesEpoch);
+  const [generation, setGeneration] = useState(changes);
+  if (!outdated && generation !== changes) setGeneration(changes);
+  /** The Variables view's own field adds to the same history while the dialog is open. */
+  const refreshHistory = () => {
+    const next = readHistory("evaluate");
+    if (next[0] !== history[0]) historyPos.current = -1;
+    setHistory(next);
   };
   const className = ambiguous?.className ?? "";
   const recall = (text: string) => {
@@ -1270,6 +1397,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
       open
       onClose={close}
       title="Evaluate"
+      modeless={phone ? false : "window"}
       width={620}
       minWidth={340}
       minHeight={240}
@@ -1306,13 +1434,17 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               // The selected frame evaluates the expression, so its language colours it.
               languagePath={languagePath}
               textKeys
+              // One line is a plain field: Tab moves the focus and Escape closes the dialog.
+              indents={expression.includes("\n")}
               className={styles.evalInput}
               value={expression}
-              onChange={(text) => {
+              onChange={(text, _view, update) => {
                 setExpression(text);
                 setAmbiguous(null);
                 historyPos.current = -1;
-                completion.onInput();
+                // An indent isn't typed text: a list opened by it would take the next Tab.
+                if (update.transactions.some(isIndent)) completion.close();
+                else completion.onInput();
               }}
               onKeyDownFirst={(e, view) => completion.onKeyDown(e) || evaluateKeys(e, view)}
               onSelectionChange={completion.close}
@@ -1324,6 +1456,7 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               }}
               onFocus={() => {
                 setHistoryMenu(false);
+                refreshHistory();
                 // Selects all on focus, as the textarea did; not when it returns from the field's own Vim panel,
                 // nor in Vim's Normal mode, where a selection would switch to Visual and `i` wouldn't type.
                 const view = field.current?.view();
@@ -1347,8 +1480,10 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               size="small"
               aria-haspopup="menu"
               aria-expanded={historyMenu}
-              disabled={!history.length}
-              onClick={() => setHistoryMenu((open) => !open)}
+              onClick={() => {
+                refreshHistory();
+                setHistoryMenu((open) => !open);
+              }}
             />
           </div>
           <Popup
@@ -1366,9 +1501,13 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               aria-label={tx("Expression history")}
               iconColumn={false}
               onDone={() => setHistoryMenu(false)}
-              items={history
-                .slice(0, 20)
-                .map((h) => ({ label: h.replace(/\s+/g, " "), verbatim: true, run: () => recall(h) }))}
+              items={
+                history.length
+                  ? history
+                      .slice(0, 20)
+                      .map((h) => ({ label: h.replace(/\s+/g, " "), verbatim: true, run: () => recall(h) }))
+                  : [{ label: "No history", disabled: true }]
+              }
             />
           </Popup>
         </div>
@@ -1377,7 +1516,13 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
             <T>Result</T>
           </span>
           <div className={styles.evalResultContent}>
-            {ambiguous && (
+            {outdated && (
+              <div className={styles.evalHint} role="status">
+                <T>This result is from an earlier stop, another frame or another session.</T>{" "}
+                {paused ? tx("Press Enter to evaluate") : tx("Evaluation is available while the program is suspended")}
+              </div>
+            )}
+            {ambiguous && !outdated && (
               <div className={styles.evalImport} role="group" aria-label={tx("Class to import")}>
                 <span className={styles.label}>{tx`Choose the class to import for ${className}:`}</span>
                 {ambiguous.candidates.map((c) => (
@@ -1396,7 +1541,12 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               </div>
             )}
             {result ? (
-              <VariablesView roots={[result]} session={session?.id ?? null} aria-label="Evaluation result" />
+              <VariablesView
+                roots={shown}
+                generation={generation}
+                session={outdated ? null : (session?.id ?? null)}
+                aria-label="Evaluation result"
+              />
             ) : (
               <div className={styles.evalHint}>
                 {paused ? tx("Press Enter to evaluate") : tx("Evaluation is available while the program is suspended")}

@@ -136,6 +136,58 @@ test("⌘, opens Settings with the page tree; Escape closes", async ({ workbench
   await expect(dialog).toBeHidden();
 });
 
+for (const [pageName, pageId, add, path] of [
+  ["SQL Dialects", "languages.sqlDialects", "Add Dialect Rule", "Path or Pattern"],
+  ["SQL Resolution Scopes", "languages.sqlResolutionScopes", "Add Folder or File", "Path"],
+] as const) {
+  test(`${pageName} searches paths from rows and keeps text fields editable`, async ({ workbench: page }) => {
+    await stubDesktop(page);
+    await page.evaluate(async (id) => {
+      const pages = "/src/features/database/settingsPages.ts";
+      const actions = "/src/platform/actions.ts";
+      (await import(/* @vite-ignore */ pages)).activateSettingsPages();
+      await (await import(/* @vite-ignore */ actions)).executeAction("file.settings", id);
+    }, pageId);
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    if (pageId === "languages.sqlDialects") {
+      const dialect = settings.getByRole("button", { name: "Project SQL Dialect" });
+      await dialect.focus();
+      await page.keyboard.type("post");
+      await expect(page.getByRole("option", { name: "PostgreSQL" })).toBeVisible();
+      await expect(page.getByRole("option", { name: "Generic SQL" })).toHaveCount(0);
+      await page.keyboard.press("Enter");
+      await expect(dialect).toHaveText("PostgreSQL");
+    }
+    const fields = settings.getByRole("textbox", { name: path, exact: true });
+    for (const [index, value] of ["db/accounts.sql", "db/payroll.sql", "db/payments.sql"].entries()) {
+      await settings.getByRole("button", { name: add, exact: true }).click();
+      await fields.nth(index).fill(value);
+    }
+    const row = (index: number) => fields.nth(index).locator("xpath=ancestor::*[@role='row']");
+    await settings.getByRole("columnheader", { name: path, exact: true }).click();
+    await page.keyboard.type("pay");
+    await expect(row(1)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(row(2)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(row(1)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeVisible();
+    await fields.nth(1).focus();
+    await page.keyboard.press("End");
+    await page.keyboard.type("x");
+    await expect(fields.nth(1)).toHaveValue("db/payroll.sqlx");
+    if (pageId === "languages.sqlDialects") {
+      const dialect = row(1).getByRole("button", { name: "SQL Dialect" });
+      await dialect.click();
+      await page.keyboard.type("ora");
+      await expect(page.getByRole("option", { name: "PostgreSQL" })).toHaveCount(0);
+      await page.keyboard.press("Enter");
+      await expect(dialect).toHaveText("Oracle PL/SQL");
+    }
+  });
+}
+
 test("Directory Mappings keeps the controls and headers visible while scrolling repositories", async ({
   workbench: page,
 }) => {
@@ -177,6 +229,12 @@ test("Directory Mappings keeps the controls and headers visible while scrolling 
     exact: true,
   });
   await name.click();
+  const toolbarHeight = (await toolbar.boundingBox())!.height;
+  await page.keyboard.type("adapter-32");
+  await expect(toolbar).toContainText("adapter-32");
+  expect((await toolbar.boundingBox())!.height).toBe(toolbarHeight);
+  await page.keyboard.press("Escape");
+  await expect(toolbar).not.toContainText("adapter-32");
   const remove = toolbar.getByRole("button", { name: "Remove", exact: true });
   await expect(remove).toBeEnabled();
   await remove.click();
@@ -206,6 +264,23 @@ test("Directory Mappings keeps the controls and headers visible while scrolling 
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
   await remove.click();
   await expect(unregistered.getByRole("row")).toHaveCount(4);
+  await expect(unregistered.locator("tr[aria-selected=true]")).toHaveCount(3);
+  await ledger(32).click();
+  await page.keyboard.type("adapter-3");
+  await expect(toolbar.getByRole("status")).toHaveText("adapter-3");
+  await expect(table.locator("tr[aria-selected=true]")).toContainText("ledger-adapter-32");
+  await page.keyboard.press("ArrowDown");
+  await expect(unregistered.locator("tr[aria-selected=true]")).toContainText("ledger-adapter-30");
+  await expect(unregistered.locator("mark").first()).toHaveText("adapter-3");
+  await page.keyboard.press("ArrowUp");
+  await expect(table.locator("tr[aria-selected=true]")).toContainText("ledger-adapter-32");
+  await page.keyboard.press("Backspace");
+  await expect(toolbar.getByRole("status")).toHaveText("adapter-");
+  await page.keyboard.press("Escape");
+  await expect(toolbar.getByRole("status")).toHaveCount(0);
+  await expect(table.getByRole("row")).toHaveCount(34);
+  await ledger(29).click();
+  await ledger(31).click({ modifiers: ["Shift"] });
   await expect(unregistered.locator("tr[aria-selected=true]")).toHaveCount(3);
   await expect(unregistered.getByText("ledger-adapter-29", { exact: true })).toBeVisible();
   await expect(unregistered.getByText("ledger-adapter-30", { exact: true })).toBeVisible();

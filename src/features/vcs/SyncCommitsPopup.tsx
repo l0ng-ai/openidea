@@ -4,8 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import type { BranchInfo, Commit } from "@/bindings";
+import type { Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
@@ -13,22 +12,15 @@ import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { Button, Icon, List, Popup, Spinner, T, firstSelectable } from "@/ui";
 import type { PopupAnchor } from "@/ui/Popup";
-import { activeRepository } from "./activeRepository";
 import { branchWidgetAnchor, useBranchesPopup } from "./branchesPopupState";
 import { showChangesDiff, toLogChanges } from "./logChanges";
 import { formatTime } from "./model";
-import { currentRepoRoot, unfetchedBranch, useVcs } from "./store";
-import {
-  outgoingDestination,
-  syncRow,
-  syncSections,
-  type SyncBranch,
-  type SyncDirection,
-  type SyncSection,
-} from "./syncCommits";
+import { useVcs } from "./store";
+import { outgoingDestination, syncRow, syncSections, type SyncSection } from "./syncCommits";
 import styles from "./SyncCommitsPopup.module.css";
 import common from "./common.module.css";
 import { useRowHeight } from "@/ui/density";
+import { SyncCommitsSource, useSyncCommits, showSyncCommits, syncSource } from "./syncCommitsState";
 
 /** A commit range can be long; the popup shows what git lists, bounded like Compare Branches. */
 const LIMIT = 2000;
@@ -52,57 +44,6 @@ function savePopupSize(size: { w: number; h: number }) {
   } catch {
     /* storage unavailable */
   }
-}
-
-export interface SyncCommitsSource {
-  repo: string | null;
-  branch: SyncBranch;
-  /** Only the side whose marker was clicked; `undefined` lists both. */
-  direction?: SyncDirection;
-  unfetchedRemote?: string;
-}
-
-export const useSyncCommits = create<{ source: SyncCommitsSource | null }>(() => ({ source: null }));
-let openGeneration = 0;
-
-/** Opens the commit list of `source` (a marker click, or the branches popup entry). */
-export function showSyncCommits(source: SyncCommitsSource) {
-  openGeneration++;
-  useSyncCommits.setState({ source });
-}
-
-export function showBranchSync(repo: string | null, info: BranchInfo, direction?: SyncDirection) {
-  showSyncCommits(syncSource(repo, info, direction));
-}
-
-/** The active file's repository also scopes the Branches popup entry and Find Action. */
-export async function showSyncCommitsForCurrent(direction?: SyncDirection) {
-  const request = ++openGeneration;
-  const { branch, branchRoot, roots } = useVcs.getState();
-  const project = useProject.getState().project;
-  const repo = activeRepository();
-  const info =
-    repo && roots.length > 1 && repo !== branchRoot
-      ? await call(commands.vcsBranchInfo(repo)).catch(() => null)
-      : branch;
-  if (info && request === openGeneration && project === useProject.getState().project)
-    showBranchSync(repo, info, direction);
-}
-
-function syncSource(repo: string | null, info: BranchInfo, direction?: SyncDirection): SyncCommitsSource {
-  const pending = unfetchedBranch(useVcs.getState().unfetched, repo ?? currentRepoRoot(), info.head, info.trackedTip);
-  return {
-    repo,
-    branch: {
-      branch: info.head,
-      upstream: info.upstream,
-      ahead: info.ahead,
-      behind: info.behind,
-      outgoing: info.outgoing,
-    },
-    direction,
-    unfetchedRemote: pending?.trackedTip.tracking.remote,
-  };
 }
 
 /** The popup host; the branches widget anchors it, and it falls back to the window centre. */

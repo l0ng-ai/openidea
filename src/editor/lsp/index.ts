@@ -38,17 +38,6 @@ import { inlineCompletionExtension, registerInlineCompletionActions } from "./in
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
-import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
-import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
-import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
-import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
-import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
-import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
-import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
-import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
-import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
-import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
-import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
 import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
@@ -65,9 +54,8 @@ import { inspectionWidgetExtension } from "./inspectionWidget";
 import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
-import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
-import { lazyWhen } from "@/ui";
-import { MemberChooserDialog } from "./MemberChooserDialog";
+import { UsagesStatus } from "./UsagesStatus";
+import { lazyComponent, lazyWhen } from "@/ui";
 import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
@@ -82,22 +70,67 @@ import {
   lambdaGutter,
   phpInheritDoc,
   springBeanGutter,
-  PythonCreateTestDialog,
   PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
-  ChangeSignatureDialog,
-  ExtractInterfaceDialog,
-  HierarchyDialog,
-  PythonMoveDialog,
-  JAVA_REFACTORING_COMMAND,
-  runJavaRefactoringCommand,
-} from "@/editor/refactor";
+  useExtractInterfaceDialog,
+  useHierarchyDialog,
+  usePythonMoveDialog,
+  useSignatureDialog,
+} from "@/editor/refactor/dialogStores";
+import { usePythonCreateTestDialog } from "@/editor/navigation/pythonTestDialogStore";
+import { lazyFunction } from "@/platform/lazyFunction";
+import { lazyExtension } from "./lazyExtension";
+import { useMemberChooser } from "./memberChooser";
+import { useLspPopup } from "./popupStore";
+
+const LspPopups = lazyWhen(
+  () => useLspPopup((s) => s.popup !== null),
+  () => import("./Popups").then((m) => m.LspPopups),
+  { prefetch: true },
+);
+const DocumentationWindow = lazyComponent(() => import("./Popups").then((m) => m.DocumentationWindow));
+
+const cppInspections = lazyExtension(() => import("./semantic/cpp/inspections").then((m) => m.cppInspections));
+const javaInspections = lazyExtension(() => import("./semantic/java/inspections").then((m) => m.javaInspections));
+const javascriptInspections = lazyExtension(() =>
+  import("./semantic/javascript/inspections").then((m) => m.javascriptInspections),
+);
+const phpInspections = lazyExtension(() => import("./semantic/php/inspections").then((m) => m.phpInspections));
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 /** Languages the JavaScript grammar reads: their built-in JavaScript inspections run. */
 const JS_FAMILY = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"]);
+
+/** `java.action.applyRefactoringCommand`: the refactorings JDT LS offers as code actions. */
+const JAVA_REFACTORING_COMMAND = "java.action.applyRefactoringCommand";
+const runJavaRefactoringCommand = lazyFunction(() => import("@/editor/refactor"), "runJavaRefactoringCommand");
+
+const HierarchyDialog = lazyWhen(
+  () => useHierarchyDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.HierarchyDialog),
+);
+const ChangeSignatureDialog = lazyWhen(
+  () => useSignatureDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.ChangeSignatureDialog),
+);
+const ExtractInterfaceDialog = lazyWhen(
+  () => useExtractInterfaceDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.ExtractInterfaceDialog),
+);
+const PythonMoveDialog = lazyWhen(
+  () => usePythonMoveDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.PythonMoveDialog),
+);
+const MemberChooserDialog = lazyWhen(
+  () => useMemberChooser((s) => s.request !== null),
+  () => import("./MemberChooserDialog").then((m) => m.MemberChooserDialog),
+);
+const PythonCreateTestDialog = lazyWhen(
+  () => usePythonCreateTestDialog((s) => s.request !== null),
+  () => import("@/editor/navigation/PythonCreateTestDialog").then((m) => m.PythonCreateTestDialog),
+);
 
 const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
@@ -121,24 +154,12 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     semanticExtension(ctx),
     usagesLensExtension(),
     implementationsLens(),
-    ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
-    ...(JS_FAMILY.has(ctx.language ?? "")
-      ? [
-          shorthandPropertyExtension(),
-          operatorAssignmentExtension(),
-          arrowFunctionBracesExtension(),
-          stringConcatenationExtension(),
-        ]
-      : []),
-    ...(ctx.language === "java"
-      ? [unnecessaryLabelOnBreakStatementExtension(), unnecessaryBlockStatementExtension()]
-      : []),
-    ...(ctx.language === "php" ? [phpUnnecessaryStopStatementExtension()] : []),
-    ...(ctx.language === "php" ? [traditionalArrayLiteralExtension()] : []),
-    ...(ctx.language === "php" ? [phpUnnecessaryDoubleQuotesExtension()] : []),
+    ...(C_FAMILY.has(ctx.language ?? "") ? [cppInspections()] : []),
+    ...(JS_FAMILY.has(ctx.language ?? "") ? [javascriptInspections()] : []),
+    ...(ctx.language === "java" ? [javaInspections()] : []),
+    ...(ctx.language === "php" ? [phpInspections()] : []),
     autoImportExtension(),
     ...(ctx.language === "python" ? [importPopupExtension()] : []),
-    ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),

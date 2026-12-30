@@ -1,6 +1,8 @@
 import type { Branch, BranchInfo, LogQuery } from "@/bindings";
+import { getContext } from "@/platform/context";
 import { isMacHost } from "@/platform/keymap";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsLog = vi.hoisted(() =>
@@ -125,6 +127,14 @@ describe("Git Log branches pane", () => {
     fireEvent.contextMenu(await screen.findByText("origin"));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Manage Remotes…" }));
     await waitFor(() => expect(execute).toHaveBeenCalledWith("vcs.manageRemotes"));
+  });
+
+  it("limits branch shortcuts to tree focus after a single click", async () => {
+    render(<BranchesPanel />);
+    await userEvent.click(screen.getByText("feature"));
+    expect(getContext().vcsLogBranchesFocus).toBe(true);
+    screen.getByLabelText("Filter branches and tags").focus();
+    expect(getContext().vcsLogBranchesFocus).toBe(false);
   });
 
   it("one click only selects the branch", () => {

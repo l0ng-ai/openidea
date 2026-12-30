@@ -140,12 +140,30 @@ describe("copyMenuFor", () => {
     expect(writeText).toHaveBeenCalledWith("Hello");
   });
 
-  it("falls back to execCommand when the clipboard API is missing", async () => {
+  it("falls back to execCommand for a live selection when the clipboard API is missing", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    mount(`<div class="${selectableText}"><p id="p">hello</p></div>`);
+    select(document.getElementById("p")!);
+    const exec = vi.fn().mockReturnValue(true);
+    document.execCommand = exec;
+    try {
+      await copyText("x");
+      expect(exec).toHaveBeenCalledWith("copy");
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("does not call execCommand without a live selection", async () => {
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     const exec = vi.fn().mockReturnValue(true);
     document.execCommand = exec;
-    await copyText("x");
-    expect(exec).toHaveBeenCalledWith("copy");
+    try {
+      await expect(copyText("x")).rejects.toThrow("Clipboard is unavailable");
+      expect(exec).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
   });
 });
 
@@ -241,5 +259,27 @@ describe("textFieldMenuFor shortcuts", () => {
   it("labels them with ⌘ on macOS", () => {
     usePlatform.setState({ os: "macos" });
     expect(shortcuts()).toEqual(["⌘X", "⌘C", "⌘V", "⌘A"]);
+  });
+});
+
+describe("textFieldMenuFor on a link in editable text", () => {
+  const labels = (html: string, target: string) =>
+    (textFieldMenuFor(mount(html).querySelector(target)) ?? []).flatMap((i) => ("label" in i ? [i.label] : []));
+  const text = (href: string) => `<div contenteditable="true"><a href="${href}"><code>x</code></a></div>`;
+  const edit = ["Cut", "Copy", "Paste"];
+
+  it("offers the link's items next to the edit items", () => {
+    expect(labels(text("https://example.org/"), "code")).toEqual([
+      ...edit,
+      "Copy Link Address",
+      "Open in Browser",
+      "Select All",
+    ]);
+    expect(labels(text("docs/setup.md"), "code")).toEqual([...edit, "Copy Link Address", "Select All"]);
+    expect(labels(text("#top"), "code")).toEqual([...edit, "Select All"]);
+  });
+
+  it("leaves a text field inside a link to its own text", () => {
+    expect(labels(`<a href="https://example.org/"><input></a>`, "input")).toEqual([...edit, "Select All"]);
   });
 });

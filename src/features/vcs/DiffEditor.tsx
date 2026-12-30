@@ -38,14 +38,14 @@ import {
   diffEditSideExtensions,
   diffSideExtensions,
   embeddedEditorExtensions,
+  revealDiffPosition,
   revisionSideExtensions,
   type DocumentAttachment,
   type WorkingCopyTarget,
 } from "@/editor/api";
 import { findChangedRanges } from "@/editor/core/cm/find";
 import { openExternalUrl } from "@/platform/openUrl";
-import { codeSoftWraps, whitespaceMarks } from "@/editor/core/cm/prefs";
-import { indentGuides } from "@/editor/core/cm/indentGuides";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 import { useDocMeta } from "@/editor/core/model/document";
 import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
@@ -79,6 +79,7 @@ import {
   changedLineGutters,
   chunkKind,
   diffOverview,
+  diffAppearance,
   diffBreadcrumbs,
   diffWords,
   documentTooltips,
@@ -89,6 +90,7 @@ import {
 } from "./cm";
 import { collapsedDiffLines } from "./collapsedDiffLines";
 import {
+  appendChunk,
   applyChunk,
   arrowControls,
   chunkAt,
@@ -109,6 +111,7 @@ import {
   loadDiffOptions,
   saveDiffOptions,
   getDiffInsights,
+  isAppendable,
   transferChunk,
   type DiffMode,
   type DiffViewOptions,
@@ -171,7 +174,7 @@ import {
   type FileInclusion,
 } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
-import { unifiedLineNumbers } from "./unifiedLineNumbers";
+import { boundaryLine, unifiedLineNumbers } from "./unifiedLineNumbers";
 import { hunksOverlapping } from "./hunks";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -235,7 +238,7 @@ interface StaticSides {
 /** The 0-based line of `to` matching `line` of `from`, given the chunks between them. */
 export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: Text): number {
   const span = (start: number, end: number, doc: Text) => {
-    const first = doc.lineAt(Math.min(start, doc.length)).number - 1;
+    const first = boundaryLine(doc, start) - 1;
     return [first, end > start ? doc.lineAt(Math.min(end - 1, doc.length)).number : first] as const;
   };
   let shift = 0;
@@ -243,7 +246,7 @@ export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: 
     const [fromA, toA] = span(c.fromA, c.toA, from);
     if (line < fromA) break;
     const [fromB, toB] = span(c.fromB, c.toB, to);
-    if (line < toA) return Math.min(fromB + (line - fromA), Math.max(fromB, toB - 1));
+    if (line < toA) return Math.min(fromB + (line - fromA), Math.max(fromB, toB - 1), to.lines - 1);
     shift = toB - toA;
   }
   return Math.max(0, Math.min(line + shift, to.lines - 1));
@@ -481,6 +484,8 @@ export interface DiffBlockHandle {
   hasFocus(): boolean;
   isReady(): boolean;
   chunkCount(): number;
+  /** The text on the right as shown now: `null` when there is none to show, `undefined` while it loads. */
+  text(): string | null | undefined;
 }
 
 export interface DiffEditorProps {
@@ -1068,11 +1073,7 @@ function TwoPaneDiff({
   const breadcrumbsSlot = useMemo(() => new Compartment(), []);
   const breadcrumbsRef = useRef(opts.breadcrumbs);
   breadcrumbsRef.current = opts.breadcrumbs;
-  const appearance = [
-    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
-    opts.showIndentGuides ? indentGuides : [],
-    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
-  ];
+  const appearance = diffAppearance(opts);
   const appearanceRef = useRef<Extension>(appearance);
   appearanceRef.current = appearance;
 
@@ -1175,7 +1176,7 @@ function TwoPaneDiff({
           return false;
         },
       });
-    const collapseUnchanged = opts.collapse ? { margin: 3, minSize: 6 } : undefined;
+    const collapseUnchanged = opts.collapse ? { margin: 4, minSize: 6 } : undefined;
     const diffConfig = ideaDiffConfig(opts.ignore, opts.highlight);
     // One side alone has no words to compare: IDEA tints its lines, without fragments.
     const highlightChanges = opts.highlight !== "lines" && opts.highlight !== "none" && !single;
@@ -1198,6 +1199,7 @@ function TwoPaneDiff({
         path: att?.path ?? path,
         fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
+      revealDiffPosition.of(revealPos),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
       wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
@@ -1283,11 +1285,11 @@ function TwoPaneDiff({
         : [];
     if (viewMode === "split") {
       let merge: MergeView | null = null;
-      const apply = (i: number, source: Side) => {
+      const apply = (i: number, source: Side, append = false) => {
         const chunk = merge?.chunks[i];
         if (!merge || !chunk) return;
         if (indexSide) applyIndexChange(chunk, source);
-        else applyChunk(merge, i, source);
+        else if (!append || !appendChunk(merge, i, source)) applyChunk(merge, i, source);
       };
       // Every split diff but a fitted block scrolls its panes themselves: a content-tall
       // pane would render its horizontal scrollbar at the content's end, out of reach
@@ -1304,10 +1306,16 @@ function TwoPaneDiff({
           ? hunkButtons(source, (chunk) => ({
               label: source === "b" ? APPLY_LEFT : canReplaceA ? APPLY_RIGHT : "Revert Change",
               icon: source === "a" ? "diff-arrow-right" : "diff-arrow-left",
-              run: () => {
+              run: (append) => {
                 const index = merge?.chunks.indexOf(chunk) ?? -1;
-                if (index >= 0) apply(index, source);
+                if (index >= 0) apply(index, source, append);
               },
+              appendIcon:
+                indexSide || !isAppendable(chunk)
+                  ? undefined
+                  : source === "a"
+                    ? "diff-arrow-right-down"
+                    : "diff-arrow-left-down",
             }))
           : [];
       // IDEA's colouring: lines by chunk type, carried into the gutters, and typed word highlights.
@@ -1361,7 +1369,7 @@ function TwoPaneDiff({
         revertControls: panes ? undefined : canRevert ? "a-to-b" : canReplaceA ? "b-to-a" : undefined,
         renderRevertControl:
           !panes && (canReplaceA || canRevert)
-            ? arrowControls(() => merge, { toA: canReplaceA, toB: canRevert }, apply)
+            ? arrowControls(() => merge, { toA: canReplaceA, toB: canRevert, appends: !indexSide }, apply)
             : undefined,
         // Words are highlighted by type (`diffWords`), and gutters tinted instead of a change bar.
         highlightChanges: false,
@@ -1712,6 +1720,8 @@ function TwoPaneDiff({
   const stopJump = useRef(() => {});
   const readyRef = useRef(false);
   readyRef.current = (ready && !binary && !error && !!viewsRef.current) || !!binary || !!error;
+  const shownTextRef = useRef<DiffBlockHandle["text"]>(() => undefined);
+  shownTextRef.current = () => (binary || error ? null : ready ? viewsRef.current?.b.state.doc.toString() : undefined);
 
   useEffect(() => {
     if (binary || error) onChunksChangeRef.current?.([], true, true);
@@ -1887,6 +1897,7 @@ function TwoPaneDiff({
     hasFocus: () => !!viewsRef.current && (viewsRef.current.b.hasFocus || !!viewsRef.current.a?.hasFocus),
     isReady: () => readyRef.current,
     chunkCount: () => (viewsRef.current ? (getChunks(viewsRef.current.b.state)?.chunks.length ?? 0) : 0),
+    text: () => shownTextRef.current(),
   });
   blockHandleRef.current.step = stepBlock;
   blockHandleRef.current.jumpToChunk = jumpToChunk;
@@ -2054,7 +2065,7 @@ function TwoPaneDiff({
     void (known ? Promise.resolve(known.toString()) : readWorkingText(file)).then((text) => {
       if (text === null) return open(at.number - 1, head - at.from);
       const to = Text.of(text.split(/\r?\n/));
-      const line = mapLine(Chunk.build(from, to), at.number - 1, from, to);
+      const line = mapLine(Chunk.build(from, to, LINES), at.number - 1, from, to);
       open(line, to.line(line + 1).text === at.text ? head - at.from : 0);
     });
   }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading, isDir]);
@@ -2319,7 +2330,7 @@ function TwoPaneDiff({
             {
               id: "openDiffWindow",
               label: "Show Diff in Separate Window",
-              icon: "external-link",
+              icon: "move-to-window",
               run: () => {
                 void Promise.resolve(indexDoc?.save())
                   .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))

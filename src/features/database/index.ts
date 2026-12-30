@@ -6,9 +6,10 @@
  */
 import { fileIconName, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import { activeEditor, lazyEditorExtension, registerEditorContribution } from "@/editor/api";
+import { useTabs } from "@/editor/core/controller";
 import { onFileOperation } from "@/platform/fileOps";
 import { tx } from "@/platform/i18n";
-import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent } from "@/platform/ipc";
+import { call, commands, emitLocalIdeEvent, isErrorKind, onIdeEvent, type DataSource } from "@/platform/ipc";
 import { registerActions, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { databaseSearchIndex } from "./search";
@@ -24,6 +25,7 @@ import { basename, useProject } from "@/platform/project";
 import { projectLocation, useRemote } from "@/platform/remote";
 import {
   editorService,
+  maybeEditorService,
   registerEditorDropHandler,
   registerEditorKind,
   registerFileEditorProvider,
@@ -47,10 +49,12 @@ import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
 import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { offerProjectDataSources } from "./projectDataSources";
+import { watchQueryFiles } from "./queryFiles";
 import { DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
-import { TABLE_KIND, tableTitle, type TableRef } from "./tableInput";
+import { TABLE_KIND, tableLoadCancel, tableTitle, type TableRef } from "./tableInput";
 import { installTableNavigation } from "./tableNavigation";
 import { DIAGRAM_KIND, diagramTitle } from "./erDiagram";
+import { setAutoRefresh } from "./autoRefresh";
 import { isCsvPath } from "./csv";
 import { CSV_PREVIEW_KIND, csvPreviewInput } from "./csvPreview";
 import { registerCsvLiveSource, useCsvSourceHidden } from "./csvModes";
@@ -59,6 +63,7 @@ import { nodeSchema, nodeTarget, type DbNode } from "./nodes";
 import { openTableData, registerDatabaseTreeActions } from "./treeActions";
 import {
   DB_TOOL_WINDOW,
+  cancelConsole,
   consoleSource,
   consoleDecorations,
   alternateRowColors,
@@ -97,7 +102,7 @@ function registerResultsDestination() {
     registerToolWindow({
       id: DB_OUTPUT_WINDOW,
       title: "Database Output",
-      icon: "db-table",
+      icon: "db-table-outline",
       anchor: "bottom",
       stripe: "onUse",
       sessionContent: true,
@@ -164,6 +169,7 @@ const useDialogOpen = () => useDatabase((s) => !!s.dialog);
 /** Table editor / result grid commands as actions (IDEA's data editor actions). */
 const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["reload", "db.reloadPage", "Reload Page", ["refresh", "rerun"]],
+  ["autoRefresh", "db.autoRefresh", "Auto-Refresh", ["reload page", "update interval", "timer"]],
   ["firstPage", "db.firstPage", "First Page", ["pagination"]],
   ["previousPage", "db.previousPage", "Previous Page", ["pagination"]],
   ["nextPage", "db.nextPage", "Next Page", ["pagination"]],
@@ -177,14 +183,22 @@ const TABLE_COMMANDS: Array<[TableCommand, string, string, string[]]> = [
   ["relatedRows", "db.goToRelatedRows", "Go to Related Rows", ["foreign key", "referenced", "referencing"]],
 ];
 
-/** The editor and rows a menu passed (focus has moved to the menu), else the focused grid's. */
-function tableTarget(arg: unknown): TableCommandTarget {
+/** The editor and rows a menu passed (focus has moved to the menu), else those of the grid focused in `ctx`. */
+function tableTarget({ arg, ctx }: ActionContext): TableCommandTarget {
   if (arg && typeof arg === "object" && "rows" in arg) return arg as TableCommandTarget;
-  return { rows: activeCellGrid()?.selectedRows() ?? [], editor: null };
+  return { rows: activeCellGrid(ctx)?.selectedRows() ?? [], editor: null };
+}
+
+/** Cancels what the console `arg` (its toolbar passes the path) or the active editor tab runs; null when nothing does. */
+function runningStatements(arg: unknown): (() => void) | null {
+  const path = typeof arg === "string" ? arg : maybeEditorService()?.activeInput?.()?.path;
+  if (path !== undefined && path in useDatabase.getState().running) return () => cancelConsole(path);
+  const { panes, activePane } = useTabs.getState();
+  return tableLoadCancel(panes[activePane]?.active ?? "");
 }
 
 /** The Database window, on the stripe by default only while the project has data sources. */
-function registerDatabaseWindow(): () => void {
+function registerDatabaseWindow(onProbedSources: (sources: DataSource[]) => void): () => void {
   let withSources: boolean | null = null;
   let dispose = () => {};
   const sync = (next: boolean) => {
@@ -208,11 +222,16 @@ function registerDatabaseWindow(): () => void {
   const check = () => {
     const seq = ++probe;
     sync(false);
+    onProbedSources([]);
     if (!useProject.getState().project) return;
     Promise.resolve()
       .then(() => call(commands.dbSources()))
       .then(
-        (sources) => seq === probe && !useDatabase.getState().loaded && sync(sources.length > 0),
+        (sources) => {
+          if (seq !== probe || useDatabase.getState().loaded) return;
+          onProbedSources(sources);
+          sync(sources.length > 0);
+        },
         () => {},
       );
   };
@@ -236,23 +255,47 @@ export function activate(): () => void {
   let unregisterConsolesRoot = () => {};
   let consolesDir: string | null = null;
   let consolesRootGeneration = 0;
+  let consolesRootKey: string | null = null;
+  let probedSources: DataSource[] = [];
+  const activeSources = () => {
+    const db = useDatabase.getState();
+    return db.loaded || db.sources.length > 0 ? db.sources : probedSources;
+  };
+  const syncConsolesDecorations = () => {
+    const db = useDatabase.getState();
+    setFileDecorations("database", consoleDecorations({ ...db, sources: activeSources() }, consolesDir));
+  };
+  const syncConsolesRoot = () => {
+    if (disposed || !consolesDir) return;
+    const ids = activeSources()
+      .map((s) => s.id)
+      .filter((id): id is string => !!id);
+    const key = `${consolesDir}\0${ids.join("\0")}`;
+    if (key === consolesRootKey) return;
+    consolesRootKey = key;
+    unregisterConsolesRoot = registerProjectViewRoot({
+      id: DB_CONSOLES_ROOT,
+      label: tx("Database Consoles"),
+      icon: "db-consoles",
+      path: consolesDir,
+      order: 20,
+      scope: "scratches",
+      includeNames: ids,
+      includePrefixes: ids.map((id) => `${id}.`),
+    });
+  };
   const registerConsolesRoot = () => {
     const current = ++consolesRootGeneration;
     unregisterConsolesRoot();
     unregisterConsolesRoot = () => {};
     consolesDir = null;
+    consolesRootKey = null;
     void call(commands.dbConsolesDir())
       .then((path) => {
         if (disposed || current !== consolesRootGeneration) return;
         consolesDir = path;
-        unregisterConsolesRoot = registerProjectViewRoot({
-          id: DB_CONSOLES_ROOT,
-          label: tx("Database Consoles"),
-          icon: "db-consoles",
-          path,
-          order: 20,
-          scope: "scratches",
-        });
+        syncConsolesRoot();
+        syncConsolesDecorations();
       })
       .catch((e: unknown) => console.warn("database consoles: no consoles folder", e));
   };
@@ -272,7 +315,11 @@ export function activate(): () => void {
       void loadSources();
       void loadSourceFolders();
     }),
-    registerDatabaseWindow(),
+    registerDatabaseWindow((sources) => {
+      probedSources = sources;
+      syncConsolesRoot();
+      syncConsolesDecorations();
+    }),
     registerResultsDestination(),
     offerProjectDataSources(),
     // Dropping column rows on an editor inserts their names at the drop position, one per caret.
@@ -299,6 +346,7 @@ export function activate(): () => void {
       tabTint: (input) => colorVar(sourceById((input.data as TableRef).id)?.color),
       // Switching tabs keeps the rows, filters, page and unsubmitted edits without querying again.
       keepAlive: true,
+      onTabClose: (tabId) => setAutoRefresh(tabId, 0),
     }),
     registerTextEditorWrapper({
       id: "database.csv",
@@ -371,6 +419,14 @@ export function activate(): () => void {
         () => import("./csharpSql").then((m) => m.csharpSqlExtension),
       ),
     }),
+    registerEditorContribution({
+      id: "database.go",
+      order: 59,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "go" && !ctx.virtual,
+        () => import("./goSql").then((m) => m.goSqlExtension),
+      ),
+    }),
     // A reopened project starts with a fresh backend: forget the old one's state.
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;
@@ -386,6 +442,8 @@ export function activate(): () => void {
         tables: {},
         ddlFiles: {},
         tableSizes: {},
+        elements: {},
+        serverObjects: {},
         details: {},
         objects: {},
         completion: {},
@@ -407,12 +465,19 @@ export function activate(): () => void {
         executions: {},
         dialog: null,
         newMenuOpen: false,
+        viewMenuOpen: false,
         workspaceSettingsRequest: null,
       });
     }),
     useDatabase.subscribe((s, prev) => {
-      if (s.consoles !== prev.consoles || s.sources !== prev.sources) {
-        setFileDecorations("database", consoleDecorations(s));
+      if (
+        s.consoles !== prev.consoles ||
+        s.sources !== prev.sources ||
+        s.databases !== prev.databases ||
+        s.loaded !== prev.loaded
+      ) {
+        if (s.sources !== prev.sources || s.loaded !== prev.loaded) syncConsolesRoot();
+        syncConsolesDecorations();
         // A table's tab tint is read from its data source, so editing that colour has to
         // reach the tab row even though no tab state changed.
         if (s.sources !== prev.sources) notifyTabTintsChanged();
@@ -432,6 +497,7 @@ export function activate(): () => void {
     ),
     watchConsoleSessions(),
     watchIdleConnections(),
+    watchQueryFiles(),
     installTableEditorFocus(),
     installTableNavigation(),
     installValueEditorActions(),
@@ -653,7 +719,7 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "where", "filter", "data editor"],
         when: "dbTableEditorFocus",
-        enabled: () => !!focusedTableEditor()?.editFilter,
+        enabled: ({ ctx }) => !!focusedTableEditor(ctx)?.editFilter,
         run: () => activeTableEditor()?.editFilter?.("where"),
       },
       {
@@ -662,7 +728,7 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "order by", "sort", "data editor"],
         when: "dbTableEditorFocus",
-        enabled: () => !!focusedTableEditor()?.editFilter,
+        enabled: ({ ctx }) => !!focusedTableEditor(ctx)?.editFilter,
         run: () => activeTableEditor()?.editFilter?.("order"),
       },
       {
@@ -687,17 +753,28 @@ export function activate(): () => void {
         category: "Tools",
         keywords: ["table editor", "data editor", ...keywords],
         keyWhen: "dbTableEditorFocus",
-        enabled: ({ arg }: ActionContext) => {
-          const { rows, editor } = tableTarget(arg);
-          const handler = (editor ?? focusedTableEditor())?.commands?.[command];
+        enabled: (c: ActionContext) => {
+          const { rows, editor } = tableTarget(c);
+          const handler = (editor ?? focusedTableEditor(c.ctx))?.commands?.[command];
           return !!handler && handler.enabled(rows);
         },
-        run: ({ arg }: ActionContext) => {
-          const { rows, editor } = tableTarget(arg);
+        run: (c: ActionContext) => {
+          const { rows, editor } = tableTarget(c);
           const handler = (editor ?? activeTableEditor())?.commands?.[command];
           if (handler?.enabled(rows)) handler.run(rows);
         },
       })),
+      {
+        id: "db.cancelRunningStatements",
+        title: "Cancel Running Statements",
+        category: "Tools",
+        icon: "stop",
+        keywords: ["query console", "table editor", "stop", "abort", "query"],
+        // Shares its shortcut with Stop, which keeps it everywhere else and while nothing runs here.
+        keyWhen: "editorAreaFocus",
+        enabled: ({ arg }) => !!runningStatements(arg),
+        run: ({ arg }) => runningStatements(arg)?.(),
+      },
       {
         id: "db.explainPlan",
         title: "Explain Plan",

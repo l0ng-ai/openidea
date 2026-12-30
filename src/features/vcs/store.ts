@@ -12,13 +12,22 @@ import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowS
 import { create } from "zustand";
 import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch, VcsKind } from "@/bindings";
 import { onEditorEvent } from "@/editor/api";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { call, commands, isErrorKind, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
 import { renamedFromPath } from "./changes";
-import { baseName, effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
+import {
+  baseName,
+  effectiveKind,
+  KIND_COLOR,
+  repoLabel,
+  rootOf,
+  setIndexless,
+  statusDecorations,
+  stripSlash,
+} from "./model";
 
 /** Keep consumers of the ref list idle while fresh IPC results describe the same branches. */
 export function sameBranches(previous: Branch[] | undefined, branches: Branch[]): boolean {
@@ -47,6 +56,8 @@ export interface VcsState {
   roots: string[];
   /** Repository roots whose worktree or git directory is currently missing / unmounted. */
   unavailableRoots: string[];
+  /** Those of `unavailableRoots` that are worktrees someone deleted: no warning is shown for them. */
+  deletedRoots: string[];
   /** Whether any repository has a configured remote, or null until known. */
   hasRemotes: boolean | null;
   unfetched: ReadonlyMap<string, ReadonlyMap<string, UnfetchedBranch>>;
@@ -99,6 +110,7 @@ const initial: VcsState = {
   root: null,
   roots: [],
   unavailableRoots: [],
+  deletedRoots: [],
   hasRemotes: null,
   unfetched: new Map(),
   branchRoots: {},
@@ -204,6 +216,11 @@ export function trackOtherVcsRoots(): () => void {
     off();
     setOtherVcsRoots(false);
   };
+}
+
+/** The unavailable repositories to warn about. */
+export function lostRoots(s: Pick<VcsState, "unavailableRoots" | "deletedRoots">): string[] {
+  return s.unavailableRoots.filter((r) => !s.deletedRoots.includes(r));
 }
 
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
@@ -400,7 +417,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
   }
   const norm = stripSlash(root);
   const matched = s.roots.find((r) => stripSlash(r) === norm);
-  if (matched && s.statusLoaded && s.roots.length > 1 && s.unavailableRoots.length === 0) {
+  if (matched && s.statusLoaded && s.roots.length > 1 && !lostRoots(s).length) {
     pendingRepoRoots.add(matched);
     pendingRefs = true;
     if (pendingRepoRoots.size >= s.roots.length) {
@@ -516,7 +533,7 @@ async function runScheduled(): Promise<void> {
       const owner = repoOf(root, s.roots);
       return !owner || (owner !== root && (s.kinds[root] !== "git" || s.kinds[owner] !== "git"));
     });
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || needsFull) {
+    if (!s.statusLoaded || lostRoots(s).length > 0 || repos.length >= s.roots.length || needsFull) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -602,11 +619,14 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const sameRoots = roots.join("\n") === s.roots.join("\n");
       const sameUnavailable = unavailableRoots.join("\n") === s.unavailableRoots.join("\n");
       const nextUnavailable = sameUnavailable ? s.unavailableRoots : unavailableRoots;
+      const deleted = vcsRoots.filter((r) => r.deleted).map((r) => r.root);
+      const deletedRoots = deleted.join("\n") === s.deletedRoots.join("\n") ? s.deletedRoots : deleted;
       if (!roots.length) {
         useVcs.setState({
           roots: s.roots.length ? [] : s.roots,
           rootsSettled: false,
           unavailableRoots: nextUnavailable,
+          deletedRoots,
           repo: null,
           hasRemotes: null,
           operations: Object.keys(s.operations).length ? {} : s.operations,
@@ -634,6 +654,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         useVcs.setState({
           roots: sameRoots ? s.roots : roots,
           unavailableRoots: nextUnavailable,
+          deletedRoots,
           repo: roots[0]!,
           branchRoot: null,
           branch: null,
@@ -698,6 +719,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const ownership = {
         rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
         unavailableRoots: nextUnavailable,
+        deletedRoots,
         kinds:
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
             ? s.kinds
@@ -821,7 +843,9 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
     !state.statusLoaded ||
     paths.length === 0 ||
     paths.length > PATH_BATCH_LIMIT ||
-    state.unavailableRoots.length > 0
+    lostRoots(state).length > 0 ||
+    // It may be back.
+    paths.some((path) => repoOf(path, state.deletedRoots))
   ) {
     return refreshStatus(false);
   }
@@ -957,6 +981,83 @@ function outsideUnlessRenamed(
     list.some((f) => f.staged === kind || f.unstaged === kind);
   const pairs = (has(fresh, "added") && has(outside, "deleted")) || (has(fresh, "deleted") && has(outside, "added"));
   return pairs ? null : outside;
+}
+
+// Only remember links confirmed by the editor in this project. They are decorations,
+// never Commit entries. While a document is open its buffer owns the result.
+const linkedFiles = new Map<string, { changed: boolean; closed: boolean }>();
+const pendingLinks = new Set<string>();
+let refreshingLinks = false;
+
+function decorateLinks() {
+  const propagate = workflowSettings().vcs.showDirtyDirectories;
+  const decoration = { color: KIND_COLOR.modified, propagate };
+  const entries = new Map<string, typeof decoration>();
+  for (const [path, link] of linkedFiles) if (link.changed) entries.set(path, decoration);
+  setFileDecorations("vcs-linked", entries);
+}
+
+export function setLinkedFileChanged(path: string, changed: boolean | null) {
+  const previous = linkedFiles.get(path);
+  if (changed === null) linkedFiles.delete(path);
+  else linkedFiles.set(path, { changed, closed: false });
+  if (!!previous?.changed !== !!changed) decorateLinks();
+}
+
+// A close can beat the editor's debounced diff. Read the file on disk, then recheck
+// on focus because a commit in the external repository need not send a VCS event.
+async function refreshClosedLinks(paths: Iterable<string>) {
+  for (const path of paths) if (linkedFiles.get(path)?.closed) pendingLinks.add(path);
+  if (refreshingLinks) return;
+  refreshingLinks = true;
+  try {
+    for (const path of pendingLinks) {
+      pendingLinks.delete(path);
+      // oxlint-disable-next-line no-await-in-loop -- bound external Git work across all closed tabs.
+      await refreshClosedLink(path);
+    }
+  } finally {
+    refreshingLinks = false;
+  }
+}
+
+export async function linkedFileHasHistory(path: string) {
+  const linked = await call(commands.vcsLinkedFileHasHistory(path));
+  if (!linked && linkedFiles.get(path)?.changed) {
+    // The history probe also returns false when it cannot resolve the target.
+    // A missing file is definitive; a temporary access failure is not.
+    try {
+      await call(commands.fsEntryKind(path));
+    } catch (error) {
+      if (!isErrorKind(error, "notFound") && !isErrorKind(error, "invalidInput")) throw error;
+    }
+  }
+  return linked;
+}
+
+async function refreshClosedLink(path: string) {
+  const link = linkedFiles.get(path);
+  if (!link?.closed) return;
+  const current = () => linkedFiles.get(path) === link && link.closed && !pendingLinks.has(path);
+  let changed: boolean;
+  try {
+    const linked = await linkedFileHasHistory(path);
+    if (!current()) return;
+    changed = linked && (await call(commands.vcsLineHunks(path))).length > 0;
+  } catch {
+    // A failed read says nothing about whether the last known change was reverted.
+    return;
+  }
+  if (!current() || link.changed === changed) return;
+  link.changed = changed;
+  decorateLinks();
+}
+
+function clearChangedLinks() {
+  pendingLinks.clear();
+  if (!linkedFiles.size) return;
+  linkedFiles.clear();
+  decorateLinks();
 }
 
 export function applyStatus(
@@ -1227,6 +1328,7 @@ export function installVcsStore(): () => void {
     const root = project?.root ?? null;
     if (useVcs.getState().root === root && useVcs.getState().available === available) return;
     projectGeneration++;
+    clearChangedLinks();
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);
@@ -1254,20 +1356,30 @@ export function installVcsStore(): () => void {
     if (useVcs.getState().available) scheduleRepoRefresh(e.root, 200);
     else void discoverRoots();
   });
-  const offFs = onIdeEvent("fsChanged", (e) =>
-    scheduleFilesRefresh([...e.created, ...e.modified, ...e.removed], !!e.ignoreRules?.length, 250),
-  );
-  const saves = new AbortController();
-  const offSaved = onEditorEvent((e) => {
-    if (e.type === "docSaved") void refreshSaved(e.path, saves.signal);
+  const offFs = onIdeEvent("fsChanged", (e) => {
+    const paths = [...e.created, ...e.modified, ...e.removed];
+    if (linkedFiles.size && paths.length) void refreshClosedLinks([...linkedFiles.keys()].filter(coveredBy(paths)));
+    scheduleFilesRefresh(paths, !!e.ignoreRules?.length, 250);
   });
+  const saves = new AbortController();
+  const offEditor = onEditorEvent((e) => {
+    if (e.type === "docSaved") void refreshSaved(e.path, saves.signal);
+    if (e.type !== "docOpened" && e.type !== "docClosed") return;
+    const link = linkedFiles.get(e.path);
+    if (!link) return;
+    link.closed = e.type === "docClosed";
+    if (link.closed) void refreshClosedLinks([e.path]);
+  });
+  const offLinks = onWorkflowSettingsChange((s) => [s.vcs.git.enabled, s.vcs.mappings], clearChangedLinks);
   const offSettings = onWorkflowSettingsChange(
     (s) => s.vcs.showDirtyDirectories,
     (show) => {
+      if (linkedFiles.size) decorateLinks();
       if (useVcs.getState().available) setFileDecorations("vcs", statusDecorations(useVcs.getState().status, show));
     },
   );
   const onWindowFocus = () => {
+    void refreshClosedLinks(linkedFiles.keys());
     const s = useVcs.getState();
     if (s.available && s.unavailableRoots.length > 0) scheduleRefresh(200);
   };
@@ -1281,7 +1393,9 @@ export function installVcsStore(): () => void {
     unsubProject();
     offVcs();
     offFs();
-    offSaved();
+    offEditor();
+    offLinks();
+    clearChangedLinks();
     saves.abort();
     setContext("vcsAvailable", false);
     setContext("vcsFetchDisabled", false);

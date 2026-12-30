@@ -306,15 +306,11 @@ export function queueTask<T>(
 const pending = new Map<BackgroundTask["id"], ReturnType<typeof setTimeout>>();
 const latest = new Map<BackgroundTask["id"], TaskUpdate>();
 
-/** `upsertTask`, except that a task ending within `SHOW_DELAY_MS` of its start is never shown. */
-export function upsertTaskSoon(t: TaskUpdate) {
-  if (useTasks.getState().tasks.some((x) => x.id === t.id)) return upsertTask(t);
-  if (t.done) {
-    clearTimeout(pending.get(t.id));
-    pending.delete(t.id);
-    latest.delete(t.id);
-    return;
-  }
+/** A language server reports up to a hundred steps a second while indexing; each redraws the status bar. */
+const PROGRESS_INTERVAL_MS = 150;
+
+/** Applies the last of the updates that arrive within `delay`. */
+function applyLatest(t: TaskUpdate, delay: number) {
   latest.set(t.id, t);
   if (pending.has(t.id)) return;
   pending.set(
@@ -324,8 +320,21 @@ export function upsertTaskSoon(t: TaskUpdate) {
       const last = latest.get(t.id);
       latest.delete(t.id);
       if (last) upsertTask(last);
-    }, SHOW_DELAY_MS),
+    }, delay),
   );
+}
+
+/**
+ * `upsertTask`, except that a task ending within `SHOW_DELAY_MS` of its start is never shown, and
+ * that the progress of a shown one is drawn at most every `PROGRESS_INTERVAL_MS`. Its end shows at once.
+ */
+export function upsertTaskSoon(t: TaskUpdate) {
+  const shown = useTasks.getState().tasks.some((x) => x.id === t.id);
+  if (!t.done) return applyLatest(t, shown ? PROGRESS_INTERVAL_MS : SHOW_DELAY_MS);
+  clearTimeout(pending.get(t.id));
+  pending.delete(t.id);
+  latest.delete(t.id);
+  if (shown) upsertTask(t);
 }
 
 export function installTaskEvents(): () => void {

@@ -7,16 +7,23 @@
 import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { registerKeyClaim } from "@/platform/keymap";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { registerEditorContribution } from "@/editor/api";
+import { lazyWhen } from "@/ui";
 import { registerOverlay, registerStatusItem, showStatusInfo } from "@/workbench/contributions";
-import { showVimActionList, VimActionListOverlay } from "./ActionList";
+import { showVimActionList, useVimActionList } from "./actionListState";
 import { vimKeyClaim } from "./conflicts";
-import { loadRcFile } from "./rcFile";
 import { setVimEnabled, syncVimSettingsFromStorage, useVimSettings } from "./settings";
 import { VIM_SETTINGS_PAGE } from "./settingsPages";
 import { VimStatus } from "./VimStatus";
 
 type Engine = typeof import("./engine");
+
+const loadRcFile = lazyFunction(() => import("./rcFile"), "loadRcFile");
+const VimActionListOverlay = lazyWhen(
+  () => useVimActionList((s) => s.open),
+  () => import("./ActionList").then((m) => m.VimActionListOverlay),
+);
 
 export function activate(): () => void {
   let engine: Promise<Engine> | null = null;

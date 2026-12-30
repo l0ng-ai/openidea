@@ -10,6 +10,8 @@ import {
   cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineStart,
+  cursorPageDown,
+  cursorPageUp,
   indentSelection,
   moveLineDown,
   moveLineUp,
@@ -20,14 +22,21 @@ import {
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
+  selectPageDown,
+  selectPageUp,
 } from "@codemirror/commands";
 import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { getContext, type ContextKeys } from "@/platform/context";
-import { activeEditor, focusedCellEditor, focusedDiffPane } from "@/editor/api";
+import { activeEditor, focusedCellEditor, focusedDiffPane, revealDiffPosition } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
-import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
+import {
+  resetSurfaceFontZoom,
+  stepFocusedSurfaceFontZoom,
+  stepSurfaceFontZoomIn,
+  notifications,
+} from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
 import {
   addCaretsToLineEnds,
@@ -96,8 +105,8 @@ import {
   unfoldAtCaret,
 } from "./cm/folding";
 import { fillParagraph } from "./cm/fillParagraph";
-import { markdownLinkChange, toggleMarkdownLink } from "./cm/markdownLink";
-import { markdownStyleChange, toggleMarkdownStyle, type MarkdownStyle } from "./cm/markdownStyle";
+import { markdownEditing } from "./cm/markdownEditing";
+import type { MarkdownStyle } from "./cm/markdownStyle";
 import { cursorLineEnd } from "./cm/smartKeys";
 import { convertIndentsToSpaces, convertIndentsToTabs, reverseLines, sortLines, uniqueLines } from "./cm/lines";
 import { canEscapeEntities, escapeEntities } from "./cm/escapeEntities";
@@ -177,7 +186,6 @@ import {
 import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { editorPrefs, wordMoveMode } from "@/platform/editorSettings";
-import { notifications } from "@/workbench/contributions";
 import {
   canSelectAdjacentContent,
   selectAdjacentContent,
@@ -190,7 +198,7 @@ import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
 import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
 import { showContextMenu } from "@/ui";
-import { openNavBarPopup } from "./view/NavBarPopup";
+import { openNavBarPopup } from "./view/navBarState";
 import {
   cachedStructureQueries,
   completeStatementStructural,
@@ -815,7 +823,8 @@ function pathWithLines(state: EditorState, path: string, kind: "relative" | "abs
   return `${pathToCopy(kind, path)}:${first}${last > first ? `-${last}` : ""}`;
 }
 
-function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
+/** Opens at the caret, or at the top centre when a tab's menu asks for "center". */
+function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null, anchor?: unknown) {
   const path = slot?.model.path ?? editorController().activeInput()?.path;
   if (!path) return;
   const row = (id: string, label: string, preview: string | null, arg: string | null = path) => ({
@@ -831,7 +840,7 @@ function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
   const relativeLine = slot ? pathWithLines(view.state, path) : null;
   const pointer = slot ? jsonPointerAtCaret(view.state, slot) : null;
   const popup = copyPathPopup(
-    caretAnchor(view, view.state.selection.main.head),
+    anchor === "center" ? "center" : caretAnchor(view, view.state.selection.main.head),
     [
       row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
       row("editor.copyAbsolutePathWithLineNumber", "Absolute Path with line number", absoluteLine, absoluteLine),
@@ -1095,8 +1104,8 @@ export function registerEditorActions(): () => void {
     markdownAction(
       id,
       title,
-      (view) => toggleMarkdownStyle(view, style),
-      (state) => markdownStyleChange(state, style) !== null,
+      (view) => markdownEditing()?.toggleMarkdownStyle(view, style),
+      (state) => !!markdownEditing()?.markdownStyleChange(state, style),
       keywords,
     );
   const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
@@ -1594,6 +1603,35 @@ export function registerEditorActions(): () => void {
     ),
     caret("editor.scrollToTop", "Scroll to Top", (v) => scrollToTop(v), { category: "Editor Actions" }),
     caret("editor.scrollToBottom", "Scroll to Bottom", (v) => scrollToBottom(v), { category: "Editor Actions" }),
+    // As Page Up / Down do: by a page of the completion popup when it is open.
+    caret(
+      "editor.pageUp",
+      "Page Up",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(false, "page")
+          : isStickySelection(v.state)
+            ? selectPageUp
+            : cursorPageUp)(v),
+      { category: "Editor Actions" },
+    ),
+    caret(
+      "editor.pageDown",
+      "Page Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true, "page")
+          : isStickySelection(v.state)
+            ? selectPageDown
+            : cursorPageDown)(v),
+      { category: "Editor Actions" },
+    ),
+    caret("editor.pageUpWithSelection", "Page Up with Selection", (v) => selectPageUp(v), {
+      category: "Editor Actions",
+    }),
+    caret("editor.pageDownWithSelection", "Page Down with Selection", (v) => selectPageDown(v), {
+      category: "Editor Actions",
+    }),
     caret("editor.moveToPageTop", "Move Caret to Page Top", (v) => cursorPageTop(v), { category: "Editor Actions" }),
     caret("editor.moveToPageBottom", "Move Caret to Page Bottom", (v) => cursorPageBottom(v), {
       category: "Editor Actions",
@@ -1778,8 +1816,8 @@ export function registerEditorActions(): () => void {
     markdownAction(
       "markdown.createLink",
       "Create Link",
-      toggleMarkdownLink,
-      (state) => markdownLinkChange(state) !== null,
+      (view) => markdownEditing()?.toggleMarkdownLink(view),
+      (state) => !!markdownEditing()?.markdownLinkChange(state),
       ["remove link", "insert link", "url"],
     ),
     edit("code.convertIndentsToSpaces", "Convert Indents to Spaces", (v) => convertIndentsToSpaces(v), {
@@ -2008,8 +2046,13 @@ export function registerEditorActions(): () => void {
       id: "navigate.gotoLine",
       title: "Go to Line:Column…",
       category: "Navigate",
-      when: EDITOR_WHEN,
-      run: () => useGotoLine.setState({ open: true }),
+      when: `${EDITOR_WHEN} || diffEditorFocus`,
+      enabled: ({ ctx }) => !ctx.diffEditorFocus || !!focusedDiffPane(false)?.state.facet(revealDiffPosition),
+      run: ({ ctx }) => {
+        // Capture the pane before the dialog takes focus.
+        const pane = ctx.diffEditorFocus ? focusedDiffPane(false) : undefined;
+        if (pane !== null) useGotoLine.setState({ open: true, pane });
+      },
     },
     {
       id: "navigate.back",
@@ -2460,10 +2503,9 @@ export function registerEditorActions(): () => void {
       id: "editor.copyPathReference",
       title: "Copy Path/Reference…",
       category: "Edit",
-      icon: "copy",
       when: "textEditorActive",
       keyWhen: "(editorFocus || !toolWindowFocus) && !embeddedEditorFocus",
-      run: withView(copyPathReferencePopup),
+      run: ({ arg }) => withView((view, slot) => copyPathReferencePopup(view, slot, arg))(),
     },
     {
       id: "editor.copyPathWithLineNumber",
@@ -2497,6 +2539,7 @@ export function registerEditorActions(): () => void {
     {
       id: "file.save",
       title: "Save All",
+      icon: "save",
       category: "File",
       keywords: ["save"],
       // `{ skipUntitled: true }`: an automatic save, which leaves untitled buffers and files changed on disk alone.

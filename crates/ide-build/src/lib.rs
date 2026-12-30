@@ -31,8 +31,9 @@ pub use gradle_deps::{GradleDependency, GradleReport, gradle_dependencies, gradl
 pub use maven::{MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenProject, Omission};
 pub use sbt::{SbtBuild, SbtProject};
 pub use sync::{
-    BuildSyncEvent, BuildSyncFailure, BuildSyncOutcome, SyncOptions, SyncProgress, maven_offline, maven_profiles,
-    save_maven_offline, save_maven_profiles, sync_gradle, sync_gradle_model, sync_maven, sync_maven_skipping, sync_sbt,
+    BuildSyncEvent, BuildSyncFailure, BuildSyncOutcome, MissingPom, SyncOptions, SyncProgress, drop_own_missing_poms,
+    maven_offline, maven_profiles, save_maven_offline, save_maven_profiles, sync_gradle, sync_gradle_model, sync_maven,
+    sync_maven_skipping, sync_sbt,
 };
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,7 @@ pub fn load_linked(
         sbt_settings,
         None,
         &Default::default(),
+        &Default::default(),
         |_| false,
     )
 }
@@ -116,10 +118,11 @@ pub fn load_linked_with_jdk(
     sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
     android_variants: &std::collections::BTreeMap<String, String>,
+    others: &maven::OpenParents,
     skip_build_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
-    let maven =
-        load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, &skip_build_dir).map(|mut m| {
+    let maven = load_declared_maven(root, cache_dir, maven_repo, settings, maven_jdk_version, others, &skip_build_dir)
+        .map(|mut m| {
             // The user settings' profiles can be chosen too (`-P` applies to them as well).
             if let Some(settings_file) = maven::user_settings_file(root, settings) {
                 for p in maven::settings_profiles(&settings_file) {
@@ -161,6 +164,7 @@ pub fn load_declared_maven(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     maven_jdk_version: Option<u32>,
+    others: &maven::OpenParents,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> Option<MavenModel> {
     let poms = maven::project_poms(root, &settings.linked_projects, settings.auto_discover, skip_maven_dir);
@@ -168,7 +172,7 @@ pub fn load_declared_maven(
         let activation =
             maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
         let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_from_poms(root, repo, &activation, &settings.linked_projects, poms);
+        let mut m = maven::load_from_poms(root, repo, &activation, settings, poms, others);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         m
     })
@@ -225,14 +229,26 @@ pub fn maven_external_roots(
         return Vec::new();
     }
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
-    if settings.auto_discover
-        || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml")
-    {
-        let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
-        dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
-    }
+    dirs.extend(maven_modules_outside(root, cache_dir, settings, trusted));
     let owned: Vec<String> = dirs.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
     gradle::external_roots(root, owned.iter().map(String::as_str))
+}
+
+/// The part of [`maven_external_roots`] that the project's own POM lists as modules, so whoever
+/// imports `root` reads them already.
+pub fn maven_modules_outside(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    trusted: bool,
+) -> Vec<PathBuf> {
+    let reads_root = settings.auto_discover
+        || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml");
+    if !trusted || !reads_root {
+        return Vec::new();
+    }
+    let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
+    maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects)
 }
 
 /// Linked sbt build folders outside `root` (builds linked from outside the project):
@@ -618,6 +634,7 @@ mod tests {
                 &Default::default(),
                 &Default::default(),
                 None,
+                &Default::default(),
                 &Default::default(),
                 |_| panic!("automatic discovery is off"),
             )

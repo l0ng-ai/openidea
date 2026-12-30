@@ -28,8 +28,8 @@ pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
     ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
     SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
-    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_flavors, merge_impl_traits,
-    merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, maven_placeholders, merge_flavors,
+    merge_impl_traits, merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
     MethodBody, PhpAlignment, PropertyKey, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind,
@@ -333,7 +333,14 @@ pub struct LanguageServerConfig {
     pub display_name: Option<String>,
     /// Set on plugin languages: start exactly this approved program.
     #[serde(skip)]
-    pub pinned: Option<ProgramPin>,
+    pub pinned: Option<ServerPin>,
+}
+
+/// A declaration belongs to its plugin even when two servers use the same tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerPin {
+    pub plugin: String,
+    pub binary: ProgramPin,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

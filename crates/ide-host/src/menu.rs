@@ -174,6 +174,11 @@ pub const DYNAMIC_PLUGIN_TOOLS: &str = "pluginTools";
 pub const DYNAMIC_FLUTTER_BUILD: &str = "flutterBuild";
 /// Id (and `menu.` label key) of the Build › Flutter submenu.
 pub const FLUTTER_BUILD_MENU: &str = "build.flutter";
+/// Build › Android: Build APK, Build App Bundle and Clean Project, filled only when the project has
+/// Android modules with build variants. A submenu after Build › Flutter when it has items.
+pub const DYNAMIC_ANDROID_BUILD: &str = "androidBuild";
+/// Id (and `menu.` label key) of the Build › Android submenu.
+pub const ANDROID_BUILD_MENU: &str = "build.android";
 /// Build › Xcode: Clean Build Folder and Delete DerivedData, filled only when the project has
 /// Xcode schemes. A submenu after Build › Flutter when it has items, like it.
 pub const DYNAMIC_XCODE_BUILD: &str = "xcodeBuild";
@@ -190,6 +195,7 @@ pub const CMAKE_BUILD_MENU: &str = "build.cmake";
 pub fn dynamic_submenu(slot: &str) -> Option<(&'static str, &'static str)> {
     match slot {
         DYNAMIC_FLUTTER_BUILD => Some((FLUTTER_BUILD_MENU, "Flutter")),
+        DYNAMIC_ANDROID_BUILD => Some((ANDROID_BUILD_MENU, "Android")),
         DYNAMIC_XCODE_BUILD => Some((XCODE_BUILD_MENU, "Xcode")),
         DYNAMIC_CMAKE_BUILD => Some((CMAKE_BUILD_MENU, "CMake")),
         _ => None,
@@ -669,6 +675,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         "Build",
         vec![
             Entry::Dynamic(DYNAMIC_FLUTTER_BUILD),
+            Entry::Dynamic(DYNAMIC_ANDROID_BUILD),
             Entry::Dynamic(DYNAMIC_XCODE_BUILD),
             Entry::Dynamic(DYNAMIC_CMAKE_BUILD),
             act("build.buildProject", "Build Project"),

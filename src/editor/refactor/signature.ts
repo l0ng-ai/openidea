@@ -4,9 +4,10 @@
  * jdtls checks the new signature and computes the edit for the method, its overrides and
  * every call. Problems are confirmed like IDEA's "Problems Detected".
  */
-import type { Text } from "@codemirror/state";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { create } from "zustand";
+import type { SyntaxNode } from "@lezer/common";
 import type {
   Location,
   MethodSignature,
@@ -19,6 +20,8 @@ import type {
 import { activeEditor, editorsFor, whenAllSynced, whenSynced, type EditorDocContext } from "@/editor/api";
 import { docOf, isUnavailable, lspRequest, reportLspError } from "@/editor/lsp/lsp";
 import { offsetToPos, rangeToOffsets } from "@/editor/lsp/positions";
+import { KEYWORD_MODIFIERS } from "@/editor/lsp/semantic/java/missortedModifiers";
+import { CLASS_BODIES } from "@/editor/lsp/semantic/java/reassigned";
 import { showHint } from "@/editor/lsp/hint";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { summarizeWorkspaceEdit } from "@/editor/lsp/workspaceEdit";
@@ -35,6 +38,8 @@ import {
   parseGoDeclarationHeader,
   type GoDeclarationHeader,
 } from "./goSignature";
+import { JAVA_NAME, PYTHON_KEYWORDS, PYTHON_NAME } from "./identifiers";
+import { useSignatureDialog } from "./dialogStores";
 
 /** Languages that change signatures through the dialog: Java through jdtls, Python through rope, Go through gopls. */
 export const SIGNATURE_LANGUAGES = new Set(["go", "java", "python"]);
@@ -101,16 +106,41 @@ function javaSignatureText(sig: {
   return head + throws;
 }
 
-/** A Java identifier: letters of any script, `$` and `_`, then digits and combining marks too. */
-export const JAVA_NAME = /^[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}]*$/u;
+const JAVA_METHODS = new Set(["MethodDeclaration", "ConstructorDeclaration"]);
 
-/** A Python name: letters, digits and `_`, not starting with a digit, and not a keyword. */
-const PYTHON_NAME = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}]*$/u;
-export const PYTHON_KEYWORDS = new Set(
-  "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(
-    " ",
-  ),
-);
+/**
+ * The modifier keywords, in source order, of the Java method or constructor containing `pos`; null when
+ * there is none or it isn't the one the language server described in `info`.
+ */
+export function javaModifiers(
+  state: EditorState,
+  pos: number,
+  info: Pick<MethodSignature, "methodName" | "modifier">,
+): string[] | null {
+  const tree = ensureSyntaxTree(state, Math.min(state.doc.length, pos + 4000), 50) ?? syntaxTree(state);
+  let node: SyntaxNode | null = tree.resolveInner(pos, 1);
+  // Between two members the caret is in neither, nor in a method around their class.
+  while (node && !JAVA_METHODS.has(node.name)) node = CLASS_BODIES.has(node.name) ? null : node.parent;
+  const name = node?.getChild("Definition");
+  if (!node || !name || state.sliceDoc(name.from, name.to) !== info.methodName) return null;
+  const keywords: string[] = [];
+  for (let child = node.getChild("Modifiers")?.firstChild; child; child = child.nextSibling)
+    if (KEYWORD_MODIFIERS.has(child.name)) keywords.push(child.name);
+  const visibility = VISIBILITIES.find((v) => v && keywords.includes(v)) ?? "";
+  const implicit = !visibility && info.modifier === "public" && node.parent?.name === "InterfaceBody";
+  return visibility === info.modifier || implicit ? keywords : null;
+}
+
+/**
+ * `keywords` with the visibility `from` changed to `to`. IDEA's preview leaves the new visibility out
+ * when an interface method is public without the keyword; this shows it, as the edit writes it.
+ */
+export function modifiersText(keywords: readonly string[], from: string, to: string): string {
+  if (from === to) return keywords.join(" ");
+  const changed = keywords.includes(from) ? keywords.map((k) => (k === from ? to : k)) : [to, ...keywords];
+  return changed.filter(Boolean).join(" ");
+}
+
 const pythonName = (name: string) => PYTHON_NAME.test(name) && !PYTHON_KEYWORDS.has(name);
 
 /** Python's own checks; rope refuses the rest (a parameter order Python rejects, for one). */
@@ -183,9 +213,10 @@ export interface SignatureRequest {
   /** The document `pos` refers to. */
   text: Text;
   info: MethodSignature;
+  /** The declaration's modifier keywords; the language server reports only its visibility. */
+  modifiers: readonly string[];
 }
 
-export const useSignatureDialog = create<{ request: SignatureRequest | null }>(() => ({ request: null }));
 let seq = 0;
 let running: AbortController | null = null;
 
@@ -337,6 +368,7 @@ async function startGoChangeSignature(view: EditorView, run: AbortController): P
           isConstructor: false,
           delegateSupported: false,
         },
+        modifiers: [],
       },
     });
   } catch (e) {
@@ -381,6 +413,9 @@ export async function startChangeSignature(view: EditorView): Promise<void> {
         pos,
         text: state.doc,
         info,
+        modifiers:
+          (ctx.language === "java" ? javaModifiers(state, state.selection.main.head, info) : null) ??
+          [info.modifier].filter(Boolean),
       },
     });
   } catch (e) {

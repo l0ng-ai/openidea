@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { _provideCodePreview, _provideDocumentAttacher } from "@/editor/api";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { tx } from "@/platform/i18n";
-import { isTauri } from "@/platform/ipc";
+import { isTauri, type Range } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { ipcBackend } from "./backend";
@@ -27,6 +27,8 @@ interface AdoptRequest {
   label: string;
   paths: string[];
   docs: number[];
+  /** Selections to show, when the documents' tabs move there rather than only their changes. */
+  selections?: Range[];
 }
 interface AdoptResult {
   id: string;
@@ -36,10 +38,12 @@ interface AdoptResult {
 }
 
 /**
- * Takes a reference to each document a comparison window of this project window hands over
- * before it closes; `adopt` resolves with the document it now holds.
+ * Takes a reference to each document a comparison or editor window of this project window hands
+ * over before it closes; `adopt` resolves with the document it now holds.
  */
-export function installEmbeddedDocumentHost(adopt: (path: string, doc: number) => Promise<number>): () => void {
+export function installEmbeddedDocumentHost(
+  adopt: (path: string, doc: number, selection?: Range) => Promise<number>,
+): () => void {
   if (!isTauri()) return () => {};
   const native = getCurrentWindow();
   let disposed = false;
@@ -49,11 +53,20 @@ export function installEmbeddedDocumentHost(adopt: (path: string, doc: number) =
       if (auxiliaryWindow(payload.label)?.parent !== native.label) return;
       const result: AdoptResult = { id: payload.id };
       try {
-        result.docs = await Promise.all(payload.paths.map((path, i) => adopt(path, payload.docs[i]!)));
+        result.docs = await Promise.all(
+          payload.paths.map((path, i) => {
+            const selection = payload.selections?.[i];
+            return selection ? adopt(path, payload.docs[i]!, selection) : adopt(path, payload.docs[i]!);
+          }),
+        );
       } catch (error) {
         result.error = error instanceof Error ? error.message : String(error);
       }
       await emitTo(payload.label, ADOPTED, result);
+      if (!payload.selections || result.error) return;
+      await native.unminimize();
+      await native.show();
+      await native.setFocus();
     })
     .then((off) => {
       if (disposed) off();
@@ -65,7 +78,8 @@ export function installEmbeddedDocumentHost(adopt: (path: string, doc: number) =
   };
 }
 
-async function handOff(parent: string, models: DocModel[]) {
+/** Has project window `parent` hold `models` too; with `selections`, it also shows them in tabs. */
+export async function handOff(parent: string, models: DocModel[], selections?: Range[]) {
   const native = getCurrentWindow();
   const id = crypto.randomUUID();
   const paths = models.map((model) => model.path);
@@ -76,7 +90,13 @@ async function handOff(parent: string, models: DocModel[]) {
   });
   const timer = setTimeout(() => finish({ id }), 15000);
   try {
-    const request: AdoptRequest = { id, label: native.label, paths, docs: models.map((model) => model.doc) };
+    const request: AdoptRequest = {
+      id,
+      label: native.label,
+      paths,
+      docs: models.map((model) => model.doc),
+      selections,
+    };
     await emitTo(parent, ADOPT, request);
     const { docs, error } = await result;
     if (error) throw new Error(error);

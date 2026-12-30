@@ -3,7 +3,15 @@
  * rendered-doc toggle share one column, as wide as the most icons on any line, instead of a
  * column per kind that stays empty on the lines where another kind has its icon.
  */
-import { Facet, type EditorState, type Extension, type RangeSet, type Transaction } from "@codemirror/state";
+import { syntaxTree } from "@codemirror/language";
+import {
+  Facet,
+  StateEffect,
+  type EditorState,
+  type Extension,
+  type RangeSet,
+  type Transaction,
+} from "@codemirror/state";
 import {
   EditorView,
   GutterMarker,
@@ -65,7 +73,7 @@ const noSpacer = new (class extends GutterMarker {})();
 function mostIcons(view: EditorView): number {
   const sources = view.state.facet(iconAreaSource);
   const lines = new Map<number, number>();
-  let most = sources.some((s) => s.reserve?.(view.state)) ? 1 : 0;
+  let most = 0;
   for (const s of sources)
     for (const it = s.markers(view).iter(); it.value; it.next()) {
       const line = view.state.doc.lineAt(it.from).from;
@@ -73,11 +81,31 @@ function mostIcons(view: EditorView): number {
       lines.set(line, n);
       most = Math.max(most, n);
     }
+  // A source's reservation only raises the count to one, which an icon already placed covers.
+  if (most === 0 && sources.some((s) => s.reserve?.(view.state))) most = 1;
   return most;
+}
+
+/**
+ * Whether `update` can change the icons the area holds room for: a caret move or a focus
+ * change cannot, so asking the sources then would scan the document for nothing.
+ */
+function iconsMayChange(update: ViewUpdate): boolean {
+  return (
+    update.docChanged ||
+    update.viewportChanged ||
+    update.geometryChanged ||
+    update.startState.facet(iconAreaSource) !== update.state.facet(iconAreaSource) ||
+    update.transactions.some((tr) => tr.effects.length > 0) ||
+    syntaxTree(update.startState) !== syntaxTree(update.state)
+  );
 }
 
 /** How long the text and its icons stay unchanged before the area may narrow. */
 export const SETTLE_MS = 2000;
+
+/** Asks the area to compute its spacer again once it settled, so a held width can narrow. */
+const settleArea = StateEffect.define<null>();
 
 /**
  * After an edit each source places its icons again on its own schedule (a run icon before the
@@ -91,16 +119,33 @@ const areaWidth = ViewPlugin.fromClass(
     private icons = 0;
     private kept = 0;
     private timer: ReturnType<typeof setTimeout> | undefined;
+    /** The sources' marker sets as last read, kept while updates cannot change them. */
+    private sourceMarkers: readonly RangeSet<GutterMarker>[] | null = null;
+    private markersStale = true;
     constructor(readonly view: EditorView) {}
 
+    update(update: ViewUpdate) {
+      if (iconsMayChange(update)) this.markersStale = true;
+    }
+
+    markers(view: EditorView): readonly RangeSet<GutterMarker>[] {
+      if (!this.markersStale && this.sourceMarkers) return this.sourceMarkers;
+      this.markersStale = false;
+      return (this.sourceMarkers = view.state.facet(iconAreaSource).map((s) => s.markers(view)));
+    }
+
     spacer(prev: GutterMarker | null, update: ViewUpdate | null): GutterMarker {
+      if (update && !iconsMayChange(update)) return prev ?? noSpacer;
       const icons = mostIcons(this.view);
       const now = Date.now();
       if (update && (update.docChanged || icons !== this.icons)) {
         this.holdUntil = now + SETTLE_MS;
         clearTimeout(this.timer);
         // Once settled, any update asks for the spacer again.
-        this.timer = setTimeout(() => this.kept > this.icons && this.view.dispatch({}), SETTLE_MS);
+        this.timer = setTimeout(
+          () => this.kept > this.icons && this.view.dispatch({ effects: settleArea.of(null) }),
+          SETTLE_MS,
+        );
       }
       this.icons = icons;
       if (prev && now < this.holdUntil && icons < this.kept) return prev;
@@ -117,9 +162,12 @@ const areaWidth = ViewPlugin.fromClass(
 const spacer = (view: EditorView, prev: GutterMarker | null, update: ViewUpdate | null) =>
   view.plugin(areaWidth)?.spacer(prev, update) ?? noSpacer;
 
+const areaMarkers = (view: EditorView): readonly RangeSet<GutterMarker>[] =>
+  view.plugin(areaWidth)?.markers(view) ?? view.state.facet(iconAreaSource).map((s) => s.markers(view));
+
 const areaGutter = gutter({
   class: "cm-openidea-iconArea",
-  markers: (view) => view.state.facet(iconAreaSource).map((s) => s.markers(view)),
+  markers: areaMarkers,
   widgetMarker: (view, widget, block) => {
     for (const s of view.state.facet(iconAreaSource)) {
       const marker = s.widgetMarker?.(view, widget, block);

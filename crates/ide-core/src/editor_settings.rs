@@ -176,6 +176,8 @@ pub struct CompletionSettings {
     pub documentation_delay: u32,
     pub parameter_info: bool,
     pub parameter_info_delay: u32,
+    /// Parameter Info › Show full method signatures: the method name and return type along with the parameters.
+    pub show_full_method_signatures: bool,
 }
 
 impl Default for CompletionSettings {
@@ -192,6 +194,7 @@ impl Default for CompletionSettings {
             documentation_delay: 500,
             parameter_info: true,
             parameter_info_delay: 1000,
+            show_full_method_signatures: false,
         }
     }
 }
@@ -237,6 +240,7 @@ pub struct FoldingSettings {
     pub file_header: bool,
     pub imports: bool,
     pub doc_comments: bool,
+    pub method_bodies: bool,
     pub go_short_blocks: bool,
 }
 
@@ -249,6 +253,7 @@ impl Default for FoldingSettings {
             file_header: true,
             imports: true,
             doc_comments: false,
+            method_bodies: false,
             go_short_blocks: true,
         }
     }
@@ -491,6 +496,8 @@ pub struct InlayHintsSettings {
     pub code_vision_no_usages: bool,
     /// Code vision: where the usages go, above the declaration or at the end of its line.
     pub code_vision_usages_position: CodeVisionPosition,
+    /// Code vision: where the inheritors count goes, above the declaration or at the end of its line.
+    pub code_vision_inheritors_position: CodeVisionPosition,
     /// Code vision: where the author goes, above the declaration or at the end of its line.
     pub code_vision_author_position: CodeVisionPosition,
 }
@@ -521,6 +528,7 @@ impl Default for InlayHintsSettings {
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
+            code_vision_inheritors_position: CodeVisionPosition::Top,
             code_vision_author_position: CodeVisionPosition::Top,
         }
     }
@@ -744,6 +752,22 @@ impl Default for EncodingSettings {
             utf8_bom: "never".into(),
             mappings: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod completion_settings_tests {
+    use super::CompletionSettings;
+
+    #[test]
+    fn show_full_method_signatures_is_kept_from_settings() {
+        let settings: CompletionSettings =
+            serde_json::from_str(r#"{"parameterInfo":true,"showFullMethodSignatures":true}"#).unwrap();
+        assert!(settings.parameter_info);
+        assert!(settings.show_full_method_signatures);
+
+        let without: CompletionSettings = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!without.show_full_method_signatures);
     }
 }
 

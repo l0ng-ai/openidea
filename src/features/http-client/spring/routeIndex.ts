@@ -24,6 +24,7 @@ import {
   type MappingInterface,
 } from "./feign";
 import { parseSource, type SourceFile } from "./source";
+import { readRouteSources } from "../routeSources";
 
 interface ControllerTarget extends HttpShape {
   path: string;
@@ -326,7 +327,7 @@ export function scanJavaRouteSources(key: string): Promise<RouteSource[]> {
   if (inflightJavaScan && inflightJavaScan.key === key && inflightJavaScan.epoch === epoch) {
     return inflightJavaScan.promise;
   }
-  const promise = call(commands.springRouteSources()).finally(() => {
+  const promise = readRouteSources("springRouteSources").finally(() => {
     if (inflightJavaScan?.promise === promise) inflightJavaScan = null;
   });
   inflightJavaScan = { key, epoch, promise };
@@ -446,7 +447,8 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
   // Mapping paths built from other classes' constants need those classes first.
   const pool = constantPool();
   await pool.loadAll(files);
-  const interfaces = mappedInterfaces(files, (file) => pool.resolverFor(file));
+  const interfaces = mappedInterfaces(files, (file) => pool.resolverFor(file), pool.metaResolver());
+  const meta = pool.metaResolver();
   const routes: EndpointEntry[] = [];
   const controllers: ControllerTarget[] = [];
   const clients: ClientSource[] = [];
@@ -455,7 +457,7 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
     clients.push(...source.clients);
     if (!file || !text.includes("Controller")) continue;
     controllers.push(...controllerMethods(text, file).map((method) => ({ ...method, path })));
-    for (const controller of controllersOf(file, pool.resolverFor(file), interfaces)) {
+    for (const controller of controllersOf(file, pool.resolverFor(file), interfaces, meta)) {
       for (const endpoint of controller.endpoints) {
         const at = lineCol((source.lines ??= lineStarts(text)), endpoint.offset);
         // A mapping without a path answers nothing to look up by URL; the method

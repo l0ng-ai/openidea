@@ -1,5 +1,6 @@
 use super::{Channel, blocking};
 mod nearest;
+mod shorthands;
 
 use crate::Host;
 use crate::plugins::{ProviderKind, editor_providers_for as editor_providers};
@@ -65,6 +66,13 @@ async fn prepare_actions(
 
 /// How long the language server may take before the plugins' items are shown without its own.
 const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Trigger characters the language servers for `doc` support, so the completion popup follows
+/// what a server declares (for example Lua's `:`), not only the editor's fixed set.
+#[command(trust = trusted_file)]
+pub async fn lsp_completion_triggers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.completion_triggers(doc).await
+}
 
 /// `on_early` receives the plugins' items when the language server is slower than they are; the
 /// answer that follows holds them again, merged with the server's.
@@ -254,8 +262,13 @@ pub(crate) fn plugin_providers(
     doc: DocId,
     kind: ProviderKind,
 ) -> Option<(std::sync::Arc<crate::plugins::PluginHost>, ProviderDocument)> {
-    let plugins = editor_providers(kind)?;
-    let snap = host.project(window).ok()?.documents.snapshot(doc).ok()?;
+    let plugins = crate::plugins::editor_plugin_host()?;
+    let project = host.project(window).ok()?;
+    let language = project.documents.language(doc).ok()?;
+    if !plugins.provides_for(kind, &language.0) {
+        return None;
+    }
+    let snap = project.documents.snapshot(doc).ok()?;
     let d = ProviderDocument {
         path: snap.path.0,
         language: snap.language.0,
@@ -1751,6 +1764,10 @@ pub(super) async fn virtual_document_content(
         let document = crate::ops::vcs::revision_virtual_document(host, window, uri, None).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
     }
+    if uri.starts_with("effective-pom:") {
+        let document = crate::ops::build::effective_pom_virtual_document(host, window, uri).await?;
+        return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
+    }
     if crate::ops::java::bytecode::is_bytecode_uri(uri) {
         let document = crate::ops::java::bytecode::bytecode_virtual_document(host, window, uri).await?;
         return Ok(ide_lsp::VirtualDocumentContent { document, provider: None });
@@ -1794,7 +1811,7 @@ async fn download_maven_sources(
             .ok_or_else(|| IdeError::unavailable("Maven local repository is unavailable"))?;
         let artifact = ide_build::maven::sources::artifact(&jar, &repository)
             .ok_or_else(|| IdeError::invalid("not an artifact in the Maven local repository"))?;
-        let model = super::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = super::build::load(&super::build::workspace::window_scope(&project));
         let maven = model.maven.ok_or_else(|| IdeError::unavailable("no Maven project"))?;
         let owns = |p: &&ide_build::maven::MavenProject| {
             p.dependencies.iter().any(|d| d.group_id == artifact.group && d.artifact_id == artifact.name)
@@ -1910,7 +1927,10 @@ pub async fn lsp_library_sources(
 #[command(trust = trusted)]
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
-    host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+    let project = host.project(window)?;
+    // Its tab may show the class as it was before a build outside the IDE.
+    super::build::refresh_changed_classes(&project.lsp, &project.documents, Default::default()).await;
+    project.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
 }
 
 /// The Java server's document for a `.java` entry of a library archive (`src.zip`, a sources jar).
@@ -2195,6 +2215,21 @@ pub async fn lsp_code_actions(
     let range = project.lsp.injected_request_range(target, range);
     let result = project.lsp.code_actions(target, range, only.clone()).await;
     let result = with_ruff_organize_imports(host, window, doc, &only, result, CancellationToken::new()).await;
+    let actions = with_plugin_code_actions(host, window, &project, doc, range, &only, result).await?;
+    prepare_actions(project, doc, version, actions).await
+}
+
+/// The plugin code actions for `range`, merged with the servers' answer; `only` filters the
+/// plugin actions too. Plugin actions still answer when no server offers any.
+async fn with_plugin_code_actions(
+    host: &Host,
+    window: &str,
+    project: &crate::Project,
+    doc: DocId,
+    range: Range,
+    only: &[String],
+    result: IdeResult<Vec<CodeAction>>,
+) -> IdeResult<Vec<CodeAction>> {
     let plugin_actions = match plugin_providers(host, window, doc, ProviderKind::CodeActions) {
         Some((plugins, d)) => plugin_call(move || plugins.provide_code_actions(&d, range)).await.unwrap_or_default(),
         None => Vec::new(),
@@ -2202,20 +2237,19 @@ pub async fn lsp_code_actions(
     let path = project.documents.identity(doc)?.0;
     let plugin_actions: Vec<CodeAction> = plugin_actions
         .into_iter()
-        .map(|(plugin, a)| plugin_code_action_in(&plugin, &plugin_edit_roots(&project, &path), a))
+        .map(|(plugin, a)| plugin_code_action_in(&plugin, &plugin_edit_roots(project, &path), a))
         .filter(|a| {
             only.is_empty()
                 || a.kind.as_ref().is_some_and(|k| only.iter().any(|o| k == o || k.starts_with(&format!("{o}."))))
         })
         .collect();
-    let actions = if plugin_actions.is_empty() {
-        result?
+    if plugin_actions.is_empty() {
+        result
     } else {
         let mut out = provider_server(result)?;
         out.extend(plugin_actions);
-        out
-    };
-    prepare_actions(project, doc, version, actions).await
+        Ok(out)
+    }
 }
 
 const ORGANIZE_IMPORTS: &str = "source.organizeImports";
@@ -2431,8 +2465,15 @@ pub async fn lsp_code_action_query(
             Ok(query) => (Ok(query.actions), query.advertised_kinds),
             Err(e) => (Err(e), None),
         };
-        let actions = with_ruff_organize_imports(host, window, doc, &only, actions, cancel).await?;
-        let actions = prepare_actions(project, doc, version, actions).await?;
+        let actions = with_ruff_organize_imports(host, window, doc, &only, actions, cancel.clone()).await;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let actions = with_plugin_code_actions(host, window, &project, doc, range, &only, actions).await;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let actions = prepare_actions(project, doc, version, actions?).await?;
         Ok(CodeActionQuery { actions, advertised_kinds })
     }
     .await;
@@ -3092,6 +3133,9 @@ pub async fn lsp_rename(
             let path = project.documents.identity(doc)?.0;
             merge_plugin_rename(&project, &path, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
+            if !shorthands::split(&project, (&path, pos), &new_name, &mut renamed.edit, &cancel)? {
+                renamed.preview = true;
+            }
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
             }
@@ -3344,7 +3388,17 @@ pub async fn lsp_snapshot_diagnostics(
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
     let cancel = host.begin_project_read_request(window, request);
-    let result = project.lsp.snapshot_diagnostics(&path, &language, &text, &cancel).await;
+    let on_disk = if project.documents.by_path(&path).is_none() {
+        let (documents, path) = (project.documents.clone(), path.clone());
+        let max = documents.max_code_insight_bytes() as usize;
+        let loaded = blocking(move || documents.load_file_bounded(&path, max)).await;
+        loaded.is_ok_and(|disk| {
+            !disk.binary && ide_text::normalize_line_endings(&disk.text) == ide_text::normalize_line_endings(&text)
+        })
+    } else {
+        false
+    };
+    let result = project.lsp.snapshot_diagnostics(&path, &language, &text, on_disk, &cancel).await;
     host.end_request(request);
     result
 }
@@ -3898,35 +3952,45 @@ pub struct PluginLanguageVisuals {
 #[command(trust = trusted_file)]
 pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginLanguageVisuals> {
     let project = host.project(window)?;
-    let snap = project.documents.snapshot(doc)?;
+    let language = project.documents.language(doc)?;
+    let plugins = crate::plugins::editor_plugin_host().filter(|plugins| {
+        [ProviderKind::Injections, ProviderKind::Colors, ProviderKind::GutterActions, ProviderKind::HoverActions]
+            .into_iter()
+            .any(|kind| plugins.provides_for(kind, &language.0))
+    });
+    let snap = if plugins.is_some() { Some(project.documents.snapshot(doc)?) } else { None };
+    let root = snap.as_ref().map(|snap| project.tool_root(&snap.path));
+    let version = match &snap {
+        Some(snap) => snap.version,
+        None => project.documents.version(doc)?,
+    };
     let generation = project.lsp.injection_generation();
-    let root = project.tool_root(&snap.path);
     blocking(move || {
-        let d = ProviderDocument {
-            path: snap.path.0,
-            language: snap.language.0,
-            version: u64::from(snap.version),
-            text: snap.text,
-        };
         let mut out = PluginLanguageVisuals {
-            version: d.version,
+            version: u64::from(version),
             injections: vec![],
             colors: vec![],
             gutter_actions: vec![],
             hover_actions: vec![],
             late_gutter_actions: vec![],
         };
-        if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES
-            && let Some(plugins) = crate::plugins::editor_plugin_host()
-        {
-            out.injections = plugins.provide_injections(&d);
-            out.colors = plugins.language_colors(&d);
-            (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
-            out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
+        if let (Some(snap), Some(plugins), Some(root)) = (snap, plugins, root) {
+            let d = ProviderDocument {
+                path: snap.path.0,
+                language: snap.language.0,
+                version: u64::from(snap.version),
+                text: snap.text,
+            };
+            if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+                out.injections = plugins.provide_injections(&d);
+                out.colors = plugins.language_colors(&d);
+                (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
+                out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
+            }
         }
         project.lsp.set_injections_at(
             doc,
-            d.version as u32,
+            version,
             out.injections
                 .iter()
                 .map(|i| ide_lsp::InjectedRange {
@@ -3952,6 +4016,12 @@ pub struct PluginGutterActions {
 #[command(trust = trusted_file)]
 pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
     let project = host.project(window)?;
+    let language = project.documents.language(doc)?;
+    let plugins = crate::plugins::editor_plugin_host()
+        .filter(|plugins| plugins.provides_for(ProviderKind::GutterActions, &language.0));
+    let Some(plugins) = plugins else {
+        return Ok(PluginGutterActions { actions: vec![], late: vec![] });
+    };
     let snap = project.documents.snapshot(doc)?;
     let root = project.tool_root(&snap.path);
     blocking(move || {
@@ -3961,11 +4031,10 @@ pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> Ide
             version: u64::from(snap.version),
             text: snap.text,
         };
-        let (actions, late) = match crate::plugins::editor_plugin_host() {
-            Some(plugins) if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES => {
-                plugins.language_gutter_actions(&d, Some(&root))
-            }
-            _ => Default::default(),
+        let (actions, late) = if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+            plugins.language_gutter_actions(&d, Some(&root))
+        } else {
+            Default::default()
         };
         Ok(PluginGutterActions { actions, late })
     })
@@ -5147,6 +5216,7 @@ ide_command::domain!(
     lsp_code_lens,
     lsp_color_presentations,
     lsp_completion,
+    lsp_completion_triggers,
     lsp_document_colors,
     lsp_document_highlights,
     lsp_edit_argument,

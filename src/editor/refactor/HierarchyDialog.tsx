@@ -8,10 +8,10 @@ import {
   initialRows,
   refactorHierarchy,
   titleOf,
-  useHierarchyDialog,
   type HierarchyRequest,
   type MemberRow,
 } from "./hierarchy";
+import { useHierarchyDialog } from "./dialogStores";
 import styles from "./HierarchyDialog.module.css";
 
 export function HierarchyDialog() {

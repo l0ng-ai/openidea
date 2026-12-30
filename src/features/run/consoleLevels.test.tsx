@@ -132,6 +132,44 @@ describe("console level filters", () => {
     expect(screen.getByRole("log").textContent!.trim()).toBe("from stderr\ndone");
   });
 
+  it("re-filters the open line as it grows or is overwritten in place", () => {
+    const m = new ConsoleModel();
+    const view = (version: number) => (
+      <ConsoleView
+        model={m}
+        version={version}
+        softWrap={false}
+        follow={false}
+        onFollowChange={() => {}}
+        cwd="/"
+        levels={new Set<LogLevel>(["error"])}
+      />
+    );
+    const { rerender } = render(view(1));
+    const log = () => screen.getByRole("log");
+    // A line that becomes an error as it grows.
+    m.append({ kind: "stdout", text: "ERROR: bo" });
+    rerender(view(2));
+    expect(log().textContent).toContain("ERROR: bo");
+    // Overwritten in place by a line of another level: hidden again.
+    m.append({ kind: "stdout", text: "\r[INFO] ok" });
+    rerender(view(3));
+    expect(log().textContent).not.toContain("[INFO] ok");
+    expect(log().textContent).not.toContain("ERROR: bo");
+    // A .NET header streamed in pieces keeps its indented message with it.
+    m.append({ kind: "stdout", text: "\ninfo: Shop.Api[0]" });
+    rerender(view(4));
+    m.append({ kind: "stdout", text: "\n      message ERROR\n      next\n" });
+    rerender(view(5));
+    expect(log().textContent).not.toContain("message ERROR");
+    expect(log().textContent).not.toContain("next");
+    // A following non-indented error is shown.
+    m.append({ kind: "stdout", text: "ERROR: later\n" });
+    rerender(view(6));
+    expect(log().textContent).toContain("ERROR: later");
+    expect(log().textContent).not.toContain("info: Shop.Api[0]");
+  });
+
   it("colours Unity warning and error lines by their level", () => {
     renderWith(new Set<LogLevel>(["warn", "error", "info"]));
     const row = (text: string) =>

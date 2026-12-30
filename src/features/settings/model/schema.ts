@@ -194,6 +194,7 @@ export interface ValidSettings extends WorkflowSettings {
   toolDownloads: {
     githubMirror: string;
     configuredRegistriesOnly: boolean;
+    preferManagedNode: boolean;
     vueLanguageServerVersion: string;
     autoCheckUpdates: boolean;
     autoDownloadUpdates: boolean;
@@ -336,7 +337,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     exclude: ["**/.git", "**/node_modules", "**/target"],
     ignoredNames: [...DEFAULT_IGNORED_NAMES],
     trimTrailingWhitespace: true,
-    ensureFinalNewline: true,
+    ensureFinalNewline: false,
     localHistoryDays: 5,
     localHistoryMaxMb: 512,
     fileTypes: {},
@@ -353,6 +354,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   toolDownloads: {
     githubMirror: "",
     configuredRegistriesOnly: false,
+    preferManagedNode: false,
     vueLanguageServerVersion: "",
     autoCheckUpdates: true,
     autoDownloadUpdates: false,
@@ -683,6 +685,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      preferManagedNode: obj(root.toolDownloads).preferManagedNode === true,
       vueLanguageServerVersion:
         typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
           ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
@@ -749,6 +752,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
       attachOpenFile: bool(agents.attachOpenFile, d.agents.attachOpenFile),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
+      reviewEdits: bool(agents.reviewEdits, d.agents.reviewEdits),
       networkRetryWindow: oneOf(
         agents.networkRetryWindow,
         ["off", "15m", "1h", "4h", "24h"] as const,

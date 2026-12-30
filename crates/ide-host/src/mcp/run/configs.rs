@@ -730,6 +730,7 @@ pub(crate) async fn resolve_jvm_application(
         test == Some(true),
         policy,
         config.kind == "spring-boot" && test == Some(false),
+        false,
         &cancel,
         None,
     )

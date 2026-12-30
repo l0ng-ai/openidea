@@ -41,7 +41,7 @@ pub(crate) async fn collections(pool: &MongoPool, database: &str) -> IdeResult<V
             continue;
         }
         let kind = if c.get_str("type").is_ok_and(|t| t == "view") { DbTableKind::View } else { DbTableKind::Table };
-        out.push(TableInfo { name: name.to_owned(), kind, comment: None });
+        out.push(TableInfo { name: name.to_owned(), kind, comment: None, parent: None });
         if out.len() >= MAX_META_ROWS {
             break;
         }

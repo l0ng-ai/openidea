@@ -303,6 +303,10 @@ mod imp {
         wit::ui::input_multiline(prompt, value).map_err(error)
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        wit::ui::read_key().map_err(error)
+    }
+
     pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
         wit::ui::confirm(title, body).map_err(error)
     }
@@ -318,6 +322,10 @@ mod imp {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        wit::views::reveal_at(view, path, range_out(range)).map_err(error)
     }
 
     pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
@@ -377,6 +385,11 @@ mod imp {
 
     pub fn project_read(p: &ProjectRes, path: &str) -> Result<String, Error> {
         p.read_file(path).map_err(error)
+    }
+
+    pub fn project_read_files(p: &ProjectRes, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+        p.read_files(&paths).map_err(error)
     }
 
     pub fn project_read_bytes(p: &ProjectRes, path: &str) -> Result<Vec<u8>, Error> {
@@ -969,6 +982,29 @@ mod imp {
         Ok(super::fs::ByteRange { offset: range.offset, data: range.data, size: range.size })
     }
 
+    pub fn fs_source_version_of(path: &str) -> Result<super::fs::SourceVersion, Error> {
+        let v = wit::fs::source_version_of(path).map_err(error)?;
+        Ok(super::fs::SourceVersion { size: v.size, revision: v.revision })
+    }
+
+    pub type WriteSessionRes = wit::fs::WriteSession;
+
+    pub fn fs_begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSessionRes, Error> {
+        wit::fs::begin_write(source, expected_revision, target).map_err(error)
+    }
+
+    pub fn fs_copy_range(session: &WriteSessionRes, offset: u64, length: u64) -> Result<(), Error> {
+        session.copy_range(offset, length).map_err(error)
+    }
+
+    pub fn fs_append(session: &WriteSessionRes, data: &[u8]) -> Result<(), Error> {
+        session.append(data).map_err(error)
+    }
+
+    pub fn fs_commit(session: WriteSessionRes) -> Result<(), Error> {
+        wit::fs::commit(session).map_err(error)
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         wit::fs::stat(path).map(file_stat).map_err(error)
     }
@@ -1366,6 +1402,14 @@ mod imp {
     ) -> Result<String, Error> {
         wit::language_servers::request(project, server, method, params).map_err(error)
     }
+    pub fn plugin_api_call(
+        project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        wit::plugin_apis::call(project, api, method, params).map_err(error)
+    }
     pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         wit::language_servers::notify(project, server, method, params).map_err(error)
     }
@@ -1622,6 +1666,10 @@ mod imp {
         })
         .map_err(error)
     }
+    pub fn mcp_tools_changed() {
+        wit::mcp::tools_changed()
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -2124,6 +2172,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// The project of a call that only lends its handle: the export's glue releases it.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn __borrowed(project: &imp::ProjectRes) -> std::mem::ManuallyDrop<Self> {
+        // SAFETY: the handle outlives the call, and this copy never drops it.
+        std::mem::ManuallyDrop::new(Self { inner: unsafe { imp::ProjectRes::from_handle(project.handle()) } })
+    }
+
     /// Creates/replaces only this plugin's source. Requires database.sources and trust.
     pub fn upsert_data_source(&self, source: &PluginDataSource) -> Result<(), Error> {
         imp::database_upsert(&self.inner, source)
@@ -2227,6 +2283,17 @@ impl Project {
     /// The same for a notification: no answer is awaited.
     pub fn language_server_notify(&self, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         imp::lsp_notify(&self.inner, server, method, params)
+    }
+
+    /// Calls `method` of `api`, exposed by another plugin (API 1.27), and returns its answer as
+    /// JSON. `params` is JSON. The API must be listed under `apis` in `[[depends]]` and granted
+    /// by the user, else [`Error::Denied`]; the project must be trusted.
+    ///
+    /// [`Error::NotFound`] when the plugin is missing, switched off or cannot run, or has no such
+    /// API, version or method: what a plugin with an optional dependency handles. The other
+    /// plugin's own error is passed on.
+    pub fn call_plugin_api(&self, api: &str, method: &str, params: Option<&str>) -> Result<String, Error> {
+        imp::plugin_api_call(&self.inner, api, method, params)
     }
 
     /// The Maven / Gradle dependency graph of `module` (a Maven `groupId:artifactId` or a
@@ -2333,6 +2400,15 @@ impl Project {
     /// Needs `project.read`.
     pub fn read_file(&self, path: &str) -> Result<String, Error> {
         imp::project_read(&self.inner, path)
+    }
+
+    /// Reads several UTF-8 files inside the project (API 1.27), in order, each
+    /// as [`Self::read_file`] reads it: unsaved editor contents win and a
+    /// missing, unreadable, refused or over-16-MiB path is `None`. At most 512
+    /// paths and 16 MiB of text per call; a larger batch is `Error::Invalid`.
+    /// Needs `project.read`.
+    pub fn read_files(&self, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        imp::project_read_files(&self.inner, paths)
     }
 
     /// Reads the bytes of a file inside the project (absolute or
@@ -3126,6 +3202,16 @@ pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<Strin
     imp::input_multiline(prompt, value)
 }
 
+/// Reads the next key pressed in the calling window's focused editor (API 1.28)
+/// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
+/// or `None` when the editor loses focus, the prompt closes or the call is
+/// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
+/// the editor does not handle the returned key. Requires `events.input`. Same
+/// window rules as [`pick`], and waiting doesn't count against the call's budget.
+pub fn read_key() -> Result<Option<String>, Error> {
+    imp::read_key()
+}
+
 /// Asks for confirmation: `true` on OK, `false` on Cancel or Escape.
 /// Same rules as [`pick`].
 pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
@@ -3143,6 +3229,14 @@ pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), E
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
+}
+
+/// Opens a declared `popup = true` dialog anchored to `range` in `path` when
+/// that file's editor is visible in the invoking window, or moves it there if
+/// already open (API 1.28). Falls back to the default centred popup when no
+/// visible editor shows `path` or `range` is out of bounds.
+pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+    imp::reveal_view_at(view, path, range)
 }
 
 /// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
@@ -3313,6 +3407,53 @@ pub mod fs {
     /// At or beyond EOF, returns no bytes and clamps the offset to the size.
     pub fn read_range(path: &str, offset: u64, max: u32) -> Result<ByteRange, Error> {
         imp::fs_read_range(path, offset, max)
+    }
+
+    /// A file's size in bytes and opaque revision on disk (API 1.28).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SourceVersion {
+        pub size: u64,
+        pub revision: String,
+    }
+
+    /// Capture before scanning with [`read_range`] and recheck before showing a preview.
+    /// The revision detects replacement, truncation and appends, but not an in-place
+    /// edit that preserves both the size and the modification time.
+    pub fn source_version_of(path: &str) -> Result<SourceVersion, Error> {
+        imp::fs_source_version_of(path)
+    }
+
+    /// Starts an atomic rewrite (API 1.28). Pass the same path twice for an in-place
+    /// save. Needs read access to `source` and write access to `target`. Returns
+    /// [`Error::Stale`] if `source` no longer matches the revision from [`source_version_of`].
+    pub fn begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSession, Error> {
+        imp::fs_begin_write(source, expected_revision, target).map(|inner| WriteSession { inner })
+    }
+
+    /// Builds the target in call order. A failed operation invalidates the session;
+    /// dropping it without [`commit`] discards all output.
+    pub struct WriteSession {
+        inner: imp::WriteSessionRes,
+    }
+
+    impl WriteSession {
+        /// Appends exactly `length` bytes from absolute byte `offset` in the original
+        /// source, without transferring them to the plugin. The range must fit in the file.
+        pub fn copy_range(&self, offset: u64, length: u64) -> Result<(), Error> {
+            imp::fs_copy_range(&self.inner, offset, length)
+        }
+
+        /// Appends new bytes, at most 16 MiB per call.
+        pub fn append(&self, data: &[u8]) -> Result<(), Error> {
+            imp::fs_append(&self.inner, data)
+        }
+    }
+
+    /// Publishes exactly the assembled bytes, with no implicit suffix. Returns
+    /// [`Error::Stale`] if the source or target changed, or [`Error::Invalid`]
+    /// if the target has unsaved editor changes.
+    pub fn commit(session: WriteSession) -> Result<(), Error> {
+        imp::fs_commit(session.inner)
     }
 
     /// Metadata of an existing path; a missing path is [`Error::NotFound`].
@@ -3767,6 +3908,11 @@ pub fn register_run_target_with_overrides(
 /// Withdraws a target owned by this plugin.
 pub fn unregister_run_target(project: &Project, id: &str) {
     imp::unregister_run_target(&project.inner, id);
+}
+
+/// Notify MCP clients after a runtime change to tool visibility. Settings invalidate automatically.
+pub fn mcp_tools_changed() {
+    imp::mcp_tools_changed()
 }
 
 /// Stdio bridge argv for the invoking project, none while the built-in MCP server is off.

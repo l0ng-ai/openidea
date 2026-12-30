@@ -266,6 +266,15 @@ pub fn window_request_attention(app: AppHandle, window: WebviewWindow) -> IdeRes
     Ok(())
 }
 
+/// The agent tasks of this window's project that wait for the user, for the number on the app's icon.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_set_waiting_agent_tasks(app: AppHandle, window: WebviewWindow, tasks: Vec<String>) -> IdeResult<()> {
+    crate::app_badge::set(&app, window.label(), tasks);
+    Ok(())
+}
+
 /// Appearance › Smooth scrolling for this window's web view (Linux only)
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -904,7 +913,7 @@ pub fn app_update_announcement(
     Ok(state.updates.claim_announcement(window.label(), &version, automatic))
 }
 
-/// Progress of [`app_install_update`], streamed to the UI's background task.
+/// Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UpdateProgress {
@@ -1362,6 +1371,7 @@ ide_command::desktop_domain!(
     window_request_attention,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_set_waiting_agent_tasks,
     window_start_dictation,
     window_take_launch,
     window_take_settings_init,

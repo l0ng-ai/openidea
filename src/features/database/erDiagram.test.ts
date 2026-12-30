@@ -46,6 +46,15 @@ describe("diagramModel", () => {
     expect(edges).toEqual([{ from: 1, fromColumns: ["user_id"], to: 0, toColumns: ["id"], optional: false }]);
   });
 
+  it("links tables by virtual foreign keys and tells them apart", () => {
+    const audit = { ...table("audit", [col("id"), col("actor")]), virtualKeys: [fk("audit", ["actor"], "users")] };
+    const { nodes, edges } = diagramModel([users, audit]);
+    expect(nodes[1]!.columns.map((c) => c.foreignKey)).toEqual([false, true]);
+    expect(edges).toEqual([
+      { from: 1, fromColumns: ["actor"], to: 0, toColumns: ["id"], optional: false, virtual: true },
+    ]);
+  });
+
   it("draws no link to a table that is not shown", () => {
     expect(diagramModel([orders]).edges).toEqual([]);
   });

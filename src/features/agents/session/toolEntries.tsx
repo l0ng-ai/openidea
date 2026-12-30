@@ -153,7 +153,7 @@ export function pathInTitle(title: string, path: string): { from: number; to: nu
   return { from, to: at + needle.length + (end < 0 ? rest.length : end) };
 }
 
-function ToolOutput({ text }: { text: string }) {
+export function ToolOutput({ text }: { text: string }) {
   if (!text.includes("\x1b")) return text;
   return new AnsiStream().parse(text).map((span, index) => (
     // oxlint-disable-next-line react/no-array-index-key -- ANSI spans follow their order in the output.
@@ -377,7 +377,7 @@ export function EditCards({
             )}
             <IconButton
               size="small"
-              icon="external-link"
+              icon="diff"
               title="Open Diff"
               onClick={(e) => {
                 e.preventDefault();

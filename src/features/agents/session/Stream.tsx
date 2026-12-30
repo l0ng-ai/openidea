@@ -1,5 +1,6 @@
 import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
@@ -354,6 +355,7 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+const PHONE_INITIAL_ENTRIES = 12;
 /**
  * Ceiling on background history preloading while following the end. Larger multi-thousand-entry
  * conversations stop once this tail budget is mounted (provided the viewport is already filled)
@@ -425,7 +427,8 @@ function historyStart(entries: readonly AgentEntry[], shown: number): number {
  */
 function nextShownBatch(entries: readonly AgentEntry[] | null, shown: number): number {
   if (!entries) return shown + ENTRY_BATCH;
-  return Math.max(shown, entries.length - historyStart(entries, shown)) + ENTRY_BATCH;
+  const painted = Math.max(shown, entries.length - historyStart(entries, shown));
+  return painted < ENTRY_BATCH ? ENTRY_BATCH : painted + ENTRY_BATCH;
 }
 
 export function Stream({
@@ -447,6 +450,8 @@ export function Stream({
   const ref = useRef<HTMLDivElement>(null);
   // Hidden behind another tab, it has no layout to scroll; shown again, it follows the end again.
   const visible = usePaneShown();
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const initialBatch = phone ? PHONE_INITIAL_ENTRIES : ENTRY_BATCH;
   const finding = findOpen && visible;
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
@@ -476,10 +481,10 @@ export function Stream({
   // that was painted before unmount (bounded by the background cap when no slice was recorded),
   // avoiding a full-history mount and keeping `scrollTop` relative to the same starting row.
   const [shown, setShown] = useState(() => {
-    if (positions.get(key)?.stick !== false) return ENTRY_BATCH;
+    if (positions.get(key)?.stick !== false) return initialBatch;
     const saved = savedWindow.get(positions)?.get(key);
     if (!saved) return BACKGROUND_LOAD_MAX_ENTRIES;
-    return entries ? Math.max(ENTRY_BATCH, offset + entries.length - saved.from) : saved.tail;
+    return entries ? Math.max(initialBatch, offset + entries.length - saved.from) : saved.tail;
   });
   const start = finding || !entries ? 0 : historyStart(entries, shown);
   const latest = useRef({ entries, start, visible, finding });
@@ -494,12 +499,14 @@ export function Stream({
     const { entries: list, start: currentStart } = latest.current;
     if (!list || currentStart <= 0) return false;
     if (el && el.clientHeight > 0 && el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) return true;
+    // Paint the latest replies first on a phone, then fill one batch. Older rows wait for scroll, jump or find.
+    if (phone) return list.length - currentStart < ENTRY_BATCH;
     return (
       currentStart > preloadStart.current &&
       list.length - currentStart < BACKGROUND_LOAD_MAX_ENTRIES &&
       paintedRowCount.current < BACKGROUND_LOAD_MAX_ROWS
     );
-  }, []);
+  }, [phone]);
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
   const scrollbarDragging = useRef(false);
@@ -961,12 +968,12 @@ export function Stream({
           }
           byKey.set(key, {
             from: firstEntry(latest.current.entries) + latest.current.start,
-            tail: Math.max(ENTRY_BATCH, latest.current.entries.length - latest.current.start),
+            tail: Math.max(initialBatch, latest.current.entries.length - latest.current.start),
           });
         }
       }
     };
-  }, [follow, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility]);
+  }, [follow, initialBatch, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -1378,6 +1385,7 @@ export function Stream({
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
             className={clsx(styles.stream, selectableText)}
+            data-native-selection=""
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();

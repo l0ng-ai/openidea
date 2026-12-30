@@ -42,6 +42,8 @@ The tree shows **Profiles**, then each project with **Lifecycle**, **Plugins** (
 
 **Lifecycle** lists the nine basic phases (`clean` … `deploy`). Turn off **Show Basic Phases Only** in the tool window's **⋮** menu to list every phase, such as `generate-sources` or `integration-test`.
 
+To run a goal with the project's build, right-click it and choose **Execute Before Build**, **Execute After Build**, **Execute Before Rebuild** or **Execute After Rebuild**. The tree shows the choice next to the goal; choose the item again to remove it. Goals run one after another, each in its own **Run** tab, and a goal that fails or is stopped ends the build. The Build choices also apply to **Build Module** and **Build Artifacts**, and the After ones run only when the build succeeded. When Run or Debug compiles a Java program itself, these goals don't run: add **Run Maven Goal** to the configuration's **Before launch** list instead.
+
 Toolbar:
 
 - **Reload All Maven Projects** re-reads the POMs and dependency trees.
@@ -54,6 +56,8 @@ Toolbar:
 
 Profile checkboxes in the tree apply to every Maven run as well.
 
+Right-click a Maven project (or its `pom.xml`) and choose **Show Effective POM** to open the resolved POM from the last sync as a read-only XML editor tab (also available via Find Action).
+
 Right-click a dependency for **Jump to Source** (`F4`), which opens the module's `pom.xml` at its `<dependency>` (for a transitive dependency, the direct dependency that brings it in), or **Copy Coordinates**.
 
 ### Reloading after changes
@@ -64,6 +68,8 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 
 `⌘`-click / `Ctrl`-click (or **Navigate › Declaration or Usages**, `⌘B` / `Ctrl+B`) on a `${property}` opens the property that defines it, in this POM or a parent POM. On a dependency or plugin without a version, it opens the `<dependencyManagement>` or `<pluginManagement>` entry that supplies it. On a `<module>` (or Maven 4 `<subproject>`), it opens that module's `pom.xml`.
 
+Built-in Maven inspections cover **Duplicate dependencies**, **Undefined Maven property**, **Missing Maven coordinate**, **Missing dependency version**, **Invalid Maven model value** (`<scope>`, `<packaging>`, `<optional>`, `<modelVersion>`), **Duplicate Maven definition** (`<property>`, `<plugin>`, `<profile>`, `<repository>`), **Unknown Maven element** (a tag the Maven model schema does not allow in its context, usually a typo; the message suggests the closest known element). `Alt+Enter` / `⌥↵` adds a missing child element or property, or removes a duplicate that repeats the first declaration exactly. Each inspection can be configured under **Settings › Editor › Inspections**.
+
 ### Maven settings
 
 **Settings › Build, Execution, Deployment › Maven**:
@@ -73,6 +79,7 @@ When you edit a POM in the editor, the tool window shows **Build files changed s
 | **Delegate IDE build/run actions to Maven** | Run and Debug build Maven modules with Maven instead of the IDE's Java build                                                                                             |
 | **Run tests using**                         | **OpenIDEA** (default): a JUnit 5 test run from the gutter starts on jdtls' test classpath, without Maven, with the module's Surefire configuration. **Maven**: Surefire |
 | **JRE**                                     | JDK for Maven sync, builds, goals and tests                                                                                                                              |
+| **VM Options**                              | JVM options for Maven itself, passed as `MAVEN_OPTS` (as `MVND_OPTS` when the Maven Daemon runs builds): `-Xmx2g`, `-D…`                                                 |
 | **Maven home path**                         | A Maven installation to use instead of the project's `mvnw`                                                                                                              |
 | **User settings file**                      | Passed as `-s`                                                                                                                                                           |
 | **Toolchains file**                         | Passed as `-t`                                                                                                                                                           |
@@ -118,7 +125,7 @@ OpenIDEA reads unsaved catalog edits without running Gradle. Gradle automaticall
 - version conflicts (**Show conflicts only**), as a tree or a list;
 - every path that brings a library in, with **Jump to Source** to the declaration.
 
-For Maven, **Exclude** adds an `<exclusion>` to the POM and reloads.
+For Maven, **Exclude** adds an `<exclusion>` to the POM and reloads. Right-click any dependency row and choose **Update to Latest Version** to check Maven Central and update the version in the POM that declares it (or add/update `<dependencyManagement>` for a transitive dependency), then reload the project.
 
 ## .NET
 

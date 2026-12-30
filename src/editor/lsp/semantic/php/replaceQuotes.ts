@@ -10,7 +10,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 
 /** One character of a literal's value and the source text that spells it. */
-interface Char {
+export interface Char {
   value: string;
   from: number;
   to: number;
@@ -25,7 +25,7 @@ export function quotedString(text: string): { prefix: number; quote: "'" | '"'; 
 }
 
 /** The value of a single-quoted body: only `\\` and `\'` are escapes. */
-function singleQuotedChars(body: string): Char[] | null {
+export function singleQuotedChars(body: string): Char[] | null {
   const out: Char[] = [];
   for (let i = 0; i < body.length; i++) {
     const c = body[i]!;
@@ -59,17 +59,18 @@ export function doubleQuotedChars(body: string): Char[] | null {
 }
 
 /** Whether `$` followed by `next` is interpolated: `$name` or `${name}` (PHP names may start with any non-ASCII letter). */
-const startsVariable = (next: string | undefined) => !!next && (/[A-Za-z_{]/.test(next) || next.charCodeAt(0) >= 0x80);
+export const startsVariable = (next: string | undefined) =>
+  !!next && (/[A-Za-z_{]/.test(next) || next.charCodeAt(0) >= 0x80);
 
 /** Whether a backslash followed by `next` and `after` is a double-quoted escape other than `\\`, `\"` or `\$`. */
-function startsEscape(next: string | undefined, after: string | undefined): boolean {
+export function startsEscape(next: string | undefined, after: string | undefined): boolean {
   if (next && "nrtvef01234567".includes(next)) return true;
   if (next === "x") return /[0-9A-Fa-f]/.test(after ?? "");
   return next === "u" && after === "{";
 }
 
 /** How `chars[k]` is spelled in a literal quoted with `quote`. */
-function spelled(chars: readonly Char[], k: number, quote: "'" | '"'): string {
+export function spelled(chars: readonly Char[], k: number, quote: "'" | '"'): string {
   const c = chars[k]!.value;
   const next = chars[k + 1]?.value;
   if (quote === "'") {

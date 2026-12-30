@@ -54,11 +54,11 @@ import { useVcs } from "../store";
 
 const TAB = "history:/repo/main.go";
 
-async function openHistory(target: string, selection = ["/repo\0tip"]) {
+async function openHistory(target: string, selection = ["/repo\0tip"], revision?: string) {
   useGitLog.setState({
     shownLog: TAB,
     tab: TAB,
-    logTabs: [{ id: TAB, kind: "history", target, repo: "/repo" }],
+    logTabs: [{ id: TAB, kind: "history", target, revision, repo: "/repo" }],
     commits: [
       { ...api.commit("tip"), repo: "/repo" },
       { ...api.commit("base"), repo: "/repo" },
@@ -131,6 +131,13 @@ describe("file history layout", () => {
     expect(panel("history")!.contains(panel("details"))).toBe(true);
     // No second preview inside the details.
     expect(panel("preview")).toBeNull();
+  });
+
+  it("shows a file's history up to a commit as such although a folder has its path now", async () => {
+    api.kind = "dir";
+    withPreview("right");
+    await openHistory("/repo/main.go", undefined, "tip");
+    expect(await within(panel("diff")!).findByTestId("file-diff")).toHaveTextContent("main.go");
   });
 
   it("puts the diff below the history with the Bottom location", async () => {

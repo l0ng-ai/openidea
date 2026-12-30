@@ -7,7 +7,7 @@ use crate::ops::blocking;
 use ide_command::command;
 use ide_core::error::PushDivergence;
 use ide_core::ipc_path::IpcPath;
-use ide_core::workflow_settings::EmptyCherryPickAction;
+use ide_core::workflow_settings::{EmptyCherryPickAction, VcsMappings};
 use ide_core::{IdeResult, RequestId};
 use ide_vcs::*;
 use serde::{Deserialize, Serialize};
@@ -249,6 +249,10 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub unavailable: bool,
+    /// With `unavailable`: a linked worktree that was deleted, which is nothing to warn about.
+    #[serde(default)]
+    #[specta(optional)]
+    pub deleted: bool,
     /// Monotonic token advancing when this repository's refs, HEAD, or branch config change.
     #[serde(default)]
     #[specta(optional)]
@@ -691,6 +695,7 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         has_remotes: None,
         resolved_conflicts: Vec::new(),
         unavailable: true,
+        deleted: false,
         refs_version: None,
         has_tags: None,
         searching: false,
@@ -787,12 +792,29 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     has_remotes,
                     resolved_conflicts,
                     unavailable: false,
+                    deleted: false,
                     refs_version,
                     has_tags,
                     searching,
                 }
             })
             .collect();
+        // Deleted worktrees need no warning, unless the open project went with them or nothing else is
+        // left. They stay in the set, like any unavailable one, and can come back.
+        if roots.iter().any(|r| r.unavailable)
+            && project.root.is_dir()
+            && (!backends.is_empty() || roots.iter().any(|r| !r.unavailable))
+        {
+            let settings = project.settings.effective();
+            let added = settings.vcs.mappings.added.iter();
+            let added: Vec<_> =
+                added.filter_map(|p| canonical_path(&VcsMappings::resolve(&project.root, p)).ok()).collect();
+            for root in roots.iter_mut().filter(|r| r.unavailable) {
+                // A mapping whose folder was moved without Git needs a look.
+                let mapped = canonical_path(&root.root.0).is_ok_and(|path| added.contains(&path));
+                root.deleted = repos.at_root(&root.root.0).is_some_and(|repo| repo.is_deleted_worktree(!mapped));
+            }
+        }
         // A non-Git working copy shows its own head (a stream, `trunk`) where Git shows the branch.
         roots.extend(backends.iter().map(|b| VcsRoot {
             root: b.root().into(),
@@ -1596,6 +1618,7 @@ pub async fn vcs_rollback_submodules(
 }
 
 /// Commit hooks may run for a long time. Cancel with `cancel_request(request)`.
+/// `on_output` gets what the hooks of a successful Git commit printed.
 #[command(trust = trusted)]
 pub async fn vcs_commit(
     host: &Host,
@@ -1604,17 +1627,24 @@ pub async fn vcs_commit(
     message: String,
     options: CommitOptions,
     request: RequestId,
+    on_output: Channel<String>,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
+        let output = |text: String| {
+            let _ = on_output.send(text);
+        };
         // Finishing a merge brings back the changes it put aside.
         let _held = project.lsp.hold_watched_files();
         project.with_backend_recorded(repo.as_deref(), None, |r| {
             let encoding = |path: &Path| project.vcs_encoding(path, None);
             match r.as_git() {
-                Some(git) => git.commit_with_cancel(&message, &options, &encoding, &cancel),
+                Some(git) => {
+                    let commit = || git.commit_with_cancel(&message, &options, &encoding, &cancel, &output);
+                    project.agents.review_commit(git, commit)
+                }
                 None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
                 None => r.commit(&message, &options, &encoding),
             }
@@ -1630,7 +1660,11 @@ pub async fn vcs_commit(
 pub async fn vcs_keep_amend_commit(host: &Host, window: &str, repo: PathBuf, commit: String) -> IdeResult<String> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || project.with_repo_recorded(Some(&repo), None, |r| r.keep_amend_commit(&commit))).await
+    blocking(move || {
+        project
+            .with_repo_recorded(Some(&repo), None, |r| project.agents.review_commit(r, || r.keep_amend_commit(&commit)))
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -2783,16 +2817,22 @@ pub async fn vcs_operation(
                 let result = match op {
                     GitOperation::Continue | GitOperation::StageAndContinue => {
                         let stage = matches!(op, GitOperation::StageAndContinue);
-                        return r.continue_operation_with(stage, empty_action, &cancel, &out).map(empty_result);
-                    }
-                    GitOperation::ContinueReviewedApply { checkpoint, message, options } => {
-                        return r
-                            .continue_reviewed_apply(&checkpoint, &message, &options, empty_action, &cancel, &out)
+                        return project
+                            .agents
+                            .review_commit(r, || r.continue_operation_with(stage, empty_action, &cancel, &out))
                             .map(empty_result);
                     }
-                    GitOperation::FinishMerge { branch, head, target } => {
-                        r.finish_merge(branch.as_deref(), &head, &target, &cancel, &out)
+                    GitOperation::ContinueReviewedApply { checkpoint, message, options } => {
+                        return project
+                            .agents
+                            .review_commit(r, || {
+                                r.continue_reviewed_apply(&checkpoint, &message, &options, empty_action, &cancel, &out)
+                            })
+                            .map(empty_result);
                     }
+                    GitOperation::FinishMerge { branch, head, target } => project
+                        .agents
+                        .review_commit(r, || r.finish_merge(branch.as_deref(), &head, &target, &cancel, &out)),
                     GitOperation::Abort { expected, expected_rebase } => {
                         check_rebase_state(r, expected_rebase.as_ref())?;
                         r.abort_expected_operation(expected.as_deref(), &cancel, &out)
@@ -3457,6 +3497,7 @@ pub async fn vcs_apply_patch(
     repo: Option<PathBuf>,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ApplyOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
@@ -3464,6 +3505,7 @@ pub async fn vcs_apply_patch(
         // `git apply --check` and the apply itself read the same files.
         let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), None, |r| match paths {
+            _ if overwrite => r.apply_patch_overwriting(&patch, paths.as_deref()),
             Some(paths) => r.apply_selected_patch(&patch, &paths),
             None => r.apply_patch(&patch),
         })
@@ -3521,17 +3563,19 @@ pub async fn vcs_apply_project_patch(
     base: PathBuf,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = ProjectPatch::at_base(&project.repos(), &project.root, &base, &patch, paths.as_deref())?;
-        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }
 
 #[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
 pub async fn vcs_apply_mapped_patch(
     host: &Host,
     window: &str,
@@ -3540,13 +3584,14 @@ pub async fn vcs_apply_mapped_patch(
     patch: String,
     paths: Option<Vec<String>>,
     mappings: Vec<PatchPathMapping>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = mapped_patch(&project, repo.as_deref(), base.as_deref(), &patch, paths.as_deref(), &mappings)?;
         plan.require_destinations()?;
-        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }
@@ -3664,18 +3709,18 @@ pub async fn vcs_unshelve(
         }
         let mut result = ApplyOutcome { applied: Vec::new(), conflicts: Vec::new() };
         for (selection, wc) in selections.iter().zip(&working_copies) {
-            let outcome = match wc {
+            let (root, outcome) = match wc {
                 Some(backend) => project.backend_recorded(backend.as_ref(), Some("Unshelve"), |b| {
                     let wc = crate::ops::svn::as_svn(b)
                         .ok_or_else(|| ide_core::IdeError::invalid("not a Subversion working copy"))?;
-                    wc.unshelve(selection.patch())
+                    Ok((wc.root().to_path_buf(), wc.unshelve(selection.patch())?))
                 })?,
-                None => {
-                    project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?
-                }
+                None => project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| {
+                    Ok((r.root().to_path_buf(), selection.apply(r)?))
+                })?,
             };
             if remove && outcome.conflicts.is_empty() {
-                ide_vcs::shelf::delete_paths(&shelf, &id, &outcome.applied)?;
+                selection.delete_applied(&shelf, &id, &root, &outcome.applied)?;
             }
             result.applied.extend(outcome.applied);
             result.conflicts.extend(outcome.conflicts);

@@ -40,6 +40,27 @@ const ok = (data: string) => ({ status: "ok" as const, data });
 const missing = { status: "error" as const, error: { kind: "notFound", message: "no such file" } as never };
 
 describe("the Node.js endpoint provider", () => {
+  it("reads the project for a file only when it may declare a route", async () => {
+    dispose = registerNodeEndpointProvider();
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          path: ipcPath("/p/src/app.ts"),
+          text: 'import express from "express";\nimport { addUsers } from "./users";\nconst app = express();\naddUsers(app);\n',
+        },
+      ],
+    });
+    readTexts.mockResolvedValue({ status: "ok", data: [] });
+    expect(await nodeEndpointsOf("/p", ipcPath("/p/src/view.ts"), "export const a = [1].map(String);")).toEqual([]);
+    expect(scanSources).not.toHaveBeenCalled();
+    // On an app it is given, without naming the framework.
+    const text = 'export function addUsers(app) {\n  app.get("/users", list);\n}\n';
+    expect(await nodeEndpointsOf("/p", ipcPath("/p/src/users.ts"), text)).toMatchObject([
+      { method: "GET", url: "/users" },
+    ]);
+  });
+
   it("scans once, then re-reads only changed JS/TS files and ignores node_modules, dist and build", async () => {
     dispose = registerNodeEndpointProvider();
     scanSources.mockResolvedValue({

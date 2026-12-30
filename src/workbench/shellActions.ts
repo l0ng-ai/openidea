@@ -9,7 +9,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, dirname, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
-import { showCustomizeToolbar } from "./MainToolbarDialog";
+import { showCustomizeToolbar } from "./customizeToolbar";
 import { showQuickSwitch } from "./quickSwitch";
 import { notify } from "./notificationStore";
 import { NOTIFICATIONS_TOOL_WINDOW } from "./Notifications";
@@ -89,7 +89,7 @@ export function registerShellActions(): () => void {
       id: "file.openProject",
       title: "Open…",
       category: "File",
-      icon: "folder-open",
+      icon: "open",
       keywords: ["folder", "project"],
       run: openProjectDialog,
     },
@@ -130,15 +130,18 @@ export function registerShellActions(): () => void {
           maybeEditorService()?.cancelClose?.();
           return;
         }
+        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
+        // close button); otherwise the now empty window closes.
+        const closes = isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1;
         try {
+          if (closes) await commands.windowGroupKeepUntilClose();
           await closeProject();
         } catch (e) {
+          if (closes) await commands.windowGroupCancelClose();
           maybeEditorService()?.cancelClose?.();
           throw e;
         }
-        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
-        // close button); otherwise the now empty window closes.
-        if (isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1) {
+        if (closes) {
           const { getCurrentWindow } = await import("@tauri-apps/api/window");
           await getCurrentWindow().close();
         }

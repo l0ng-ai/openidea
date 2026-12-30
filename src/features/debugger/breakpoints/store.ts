@@ -12,6 +12,7 @@ import { sameLineMark, sanitizeLineMark } from "@/platform/lineMark";
 import {
   changesDebugger,
   makeBreakpoint,
+  newBreakpointId,
   sameEntries,
   sortByLine,
   toBackend,
@@ -81,6 +82,7 @@ function sanitize(raw: unknown): BreakpointEntry[] {
         ...(b.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
         ...(b.logHit === true ? { logHit: true } : {}),
         ...(typeof b.description === "string" && b.description ? { description: b.description } : {}),
+        ...(typeof b.group === "string" && b.group ? { group: b.group } : {}),
         ...sanitizeLineMark(b),
       })),
   );
@@ -281,6 +283,17 @@ export function updateBreakpoint(path: string, id: string, patch: Partial<Omit<B
     allBreakpointsOf(path).map((b) => (b.id === id ? { ...b, ...patch } : b)),
     changesDebugger(patch),
   );
+}
+
+/** Moves a breakpoint, or a `copy` of it, to a line of the file that has none. */
+export function moveBreakpoint(path: string, id: string, line: number, copy = false) {
+  const list = breakpointsOf(path);
+  const bp = list.find((b) => b.id === id);
+  if (!bp || list.some((b) => b.line === line)) return;
+  // The places it had in earlier texts are not those of its new line.
+  const { was: _was, adrift: _adrift, ...own } = bp;
+  const placed = { ...own, line, id: copy ? newBreakpointId() : id };
+  setFile(path, sortByLine([...list.filter((b) => copy || b.id !== id), placed]));
 }
 
 export function removeBreakpoint(path: string, id: string) {

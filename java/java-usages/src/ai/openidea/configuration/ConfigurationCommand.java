@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 import com.google.gson.*;
 import org.eclipse.core.resources.ResourcesPlugin;
@@ -30,7 +31,19 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
     private static final String PROPERTIES = "org.springframework.boot.context.properties.ConfigurationProperties";
     private static final String VALUE = "org.springframework.beans.factory.annotation.Value";
     private static final String RESOLVER = "org.springframework.core.env.PropertyResolver";
+    /** An annotation whose simple name is Value, whatever makes the name visible: an import, the
+     * same package or a qualified name. The word alone is in every getValue(). */
+    private static final Pattern VALUE_ANNOTATION = Pattern.compile("@\\s*(?:\\w+\\s*\\.\\s*)*Value\\b");
     private static final int MAX_UNITS = 20_000, MAX_ENTRIES = 100_000, MAX_BYTES = 2 * 1024 * 1024;
+    /** Type expansions per `@ConfigurationProperties` class. Nested fields and accessors
+     * are walked breadth-first so the short keys people write are indexed first. The
+     * visited set used to be path-local, so types that refer to each other were expanded
+     * again on every path and the walk did not finish (#14825). Measured on this machine:
+     * Spring Boot Admin's largest class took 9 expansions; Dubbo 3.3.0
+     * `DubboConfigurationProperties` reached 100,000 entries at 2,393 expansions and
+     * already exposed `dubbo.registry.address` at 256. 1,024 leaves room above the
+     * ordinary project and stops Dubbo at about 50,000 entries. */
+    private static final int MAX_BIND_EXPANSIONS = 1_024;
     private static final AtomicLong REVISION = new AtomicLong(), GENERATION = new AtomicLong();
     private static final Map<String, Index> CACHE = new LinkedHashMap<>();
     /** One build per project at a time; waiting lookups stay cancellable. */
@@ -92,7 +105,7 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
         catch (java.io.IOException e) { return new FileStamp(null, -1); }
     }
     private record Index(long revision, String workingCopies, List<Entry> entries, List<String> roots,
-            Map<Path, FileStamp> files, boolean incomplete, int parsed, long generation) {}
+            Map<Path, FileStamp> files, boolean incomplete, int parsed, long generation, List<String> capped) {}
 
     @Override
     public Object executeCommand(String command, List<Object> args, IProgressMonitor monitor) throws Exception {
@@ -163,7 +176,7 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
             }
         }
         return Map.of("locations", locations, "keys", keys, "roots", index.roots,
-                "incomplete", index.incomplete || locations.size() >= 2000,
+                "incomplete", index.incomplete || locations.size() >= 2000 || capped(index, key, keys),
                 "parsedUnits", index.parsed, "revision", index.revision, "generation", index.generation);
     }
 
@@ -283,7 +296,8 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
                         if (source.length() > MAX_BYTES) { builder.incomplete = true; continue; }
                         // Cheap lexical filter only chooses candidates; all accepted symbols
                         // below are verified by JDT bindings, including constants and imports.
-                        if (source.contains("ConfigurationProperties") || source.contains("Value") || source.contains("getProperty") || source.contains("getRequiredProperty"))
+                        if (source.contains("ConfigurationProperties") || source.contains("getProperty") || source.contains("getRequiredProperty")
+                                || VALUE_ANNOTATION.matcher(source).find())
                             builder.parse(unit);
                     }
                 }
@@ -295,7 +309,7 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
         // Return project locations as well; the client excludes nested independent modules.
         roots.add(project.getProject().getLocationURI().toString());
         builder.metadataDirectory(project.getProject().getLocation().toFile().toPath().resolve("src/main/resources"), project);
-        Index result = new Index(revision, workingCopies, List.copyOf(builder.entries), List.copyOf(roots), Map.copyOf(builder.files), builder.incomplete, builder.parsed, GENERATION.incrementAndGet());
+        Index result = new Index(revision, workingCopies, List.copyOf(builder.entries), List.copyOf(roots), Map.copyOf(builder.files), builder.incomplete, builder.parsed, GENERATION.incrementAndGet(), List.copyOf(builder.capped));
         check(monitor);
         // A warmed index that the model has already outdated is dropped, not published.
         if (background && revision != REVISION.get()) throw new OperationCanceledException();
@@ -342,6 +356,26 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
     private static String canonical(String key) {
         return key.replace("-", "").replace("_", "").toLowerCase(Locale.ROOT);
     }
+    /** A capped class leaves only the keys under its prefix incomplete, so Find Usages
+     * elsewhere in the project is not marked incomplete. An empty prefix cannot be
+     * scoped that way; that class is logged and the flag is left alone. */
+    private static boolean capped(Index index, String key, Set<Map<String, Object>> keys) {
+        if (index.capped.isEmpty()) return false;
+        if (key != null) return underAny(key, index.capped);
+        for (Map<String, Object> pattern : keys)
+            if (underAny((String) pattern.get("name"), index.capped)) return true;
+        return false;
+    }
+    private static boolean underAny(String key, List<String> prefixes) {
+        for (String prefix : prefixes) if (underPrefix(key, prefix)) return true;
+        return false;
+    }
+    private static boolean underPrefix(String key, String prefix) {
+        List<String> nested = parts(key), root = parts(prefix);
+        if (root.isEmpty() || nested.size() < root.size()) return false;
+        for (int i = 0; i < root.size(); i++) if (!root.get(i).equals(nested.get(i))) return false;
+        return true;
+    }
 
     private static final class Builder {
         final IProgressMonitor monitor;
@@ -349,6 +383,7 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
         final Map<Path, FileStamp> files = new LinkedHashMap<>();
         boolean incomplete;
         int parsed;
+        final List<String> capped = new ArrayList<>();
         Builder(IProgressMonitor monitor) { this.monitor = monitor; }
         void add(String key, IJavaElement element) {
             if (key.length() > 1024 || entries.size() >= MAX_ENTRIES) { incomplete = true; return; }
@@ -384,10 +419,10 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
                         if (prefix == null) prefix = "";
                         ASTNode owner = node.getParent();
                         if (owner instanceof AbstractTypeDeclaration type) {
-                            bind(prefix, type.resolveBinding(), new HashSet<>(), 0);
+                            bind(prefix, type.resolveBinding());
                         } else if (owner instanceof MethodDeclaration method && method.resolveBinding() != null) {
                             add(prefix, method.resolveBinding().getJavaElement());
-                            bind(prefix, method.resolveBinding().getReturnType(), new HashSet<>(), 0);
+                            bind(prefix, method.resolveBinding().getReturnType());
                         }
                     } else if (name.equals(VALUE)) {
                         String value = annotationValue(binding, "value");
@@ -419,81 +454,106 @@ public final class ConfigurationCommand implements IDelegateCommandHandler {
                 if (end < text.length()) use(text.substring(at + 2, end), unit, node);
             }
         }
-        void bind(String prefix, ITypeBinding type, Set<String> visiting, int depth) {
-            check(monitor);
-            if (type == null || type.isRecovered() || type.isPrimitive() || type.isEnum()) return;
-            String qualified = type.getErasure().getQualifiedName();
-            if (qualified.startsWith("java.") || qualified.startsWith("javax.")) return;
-            if (depth > 12 || !visiting.add(type.getKey())) return;
-            try {
-                if (!prefix.isEmpty()) add(prefix, type.getJavaElement());
-                List<IMethodBinding> constructors = Arrays.stream(type.getDeclaredMethods())
-                    .filter(m -> m.isConstructor() && !Modifier.isPrivate(m.getModifiers())).toList();
-                for (IMethodBinding constructor : constructors) {
-                    boolean explicit = Arrays.stream(constructor.getAnnotations()).anyMatch(a ->
-                        a.getAnnotationType().getQualifiedName().equals("org.springframework.boot.context.properties.bind.ConstructorBinding") ||
-                        a.getAnnotationType().getQualifiedName().equals("org.springframework.boot.context.properties.ConstructorBinding"));
-                    if (!explicit && constructors.size() != 1) continue;
-                    String[] parameters = constructor.getParameterNames();
-                    for (int i = 0; i < parameters.length; i++) {
-                        String name = parameters[i];
-                        for (IAnnotationBinding annotation : constructor.getParameterAnnotations(i)) {
-                            if (annotation.getAnnotationType().getQualifiedName().equals("org.springframework.boot.context.properties.bind.Name")) {
-                                String alias = annotationValue(annotation, "value");
-                                if (alias != null) name = alias;
-                            }
-                        }
-                        // Prefer fields/accessors for ordinary parameters; aliases and
-                        // constructor-only properties still have a navigable declaration.
-                        final String parameterName = name;
-                        if (Arrays.stream(type.getDeclaredFields()).noneMatch(f -> f.getName().equals(parameterName))) {
-                            add(join(prefix, name), constructor.getJavaElement());
-                            nested(join(prefix, name), constructor.getParameterTypes()[i], constructor.getJavaElement(), visiting, depth + 1);
-                        }
-                    }
+        private record Pending(String prefix, ITypeBinding type, Set<String> path, int depth) {}
+        void bind(String prefix, ITypeBinding type) {
+            ArrayDeque<Pending> queue = new ArrayDeque<>();
+            queue.add(new Pending(prefix, type, Set.of(), 0));
+            int expansions = 0;
+            String root = type == null ? "" : type.getErasure().getQualifiedName();
+            while (!queue.isEmpty()) {
+                check(monitor);
+                if (entries.size() >= MAX_ENTRIES) { incomplete = true; return; }
+                if (expansions >= MAX_BIND_EXPANSIONS) {
+                    cap(prefix, root);
+                    return;
                 }
-                Set<String> names = new HashSet<>();
-                for (ITypeBinding current = type; current != null && !current.getQualifiedName().equals("java.lang.Object"); current = current.getSuperclass()) {
-                    for (IVariableBinding field : current.getDeclaredFields()) {
-                        if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic() || !names.add(field.getName())) continue;
-                        String key = join(prefix, field.getName());
-                        add(key, field.getJavaElement());
-                        nested(key, field.getType(), field.getJavaElement(), visiting, depth + 1);
-                    }
-                    for (IMethodBinding method : current.getDeclaredMethods()) {
-                        if (Modifier.isStatic(method.getModifiers()) || method.isConstructor()) continue;
-                        String name = method.getName();
-                        String property = null;
-                        ITypeBinding propertyType = null;
-                        if (name.startsWith("set") && name.length() > 3 && method.getParameterTypes().length == 1) {
-                            property = name.substring(3); propertyType = method.getParameterTypes()[0];
-                        } else if (name.startsWith("get") && name.length() > 3 && method.getParameterTypes().length == 0) {
-                            property = name.substring(3); propertyType = method.getReturnType();
-                        }
-                        if (property != null) {
-                            property = Character.toLowerCase(property.charAt(0)) + property.substring(1);
-                            String key = join(prefix, property);
-                            add(key, method.getJavaElement());
-                            if (names.add(property)) nested(key, propertyType, method.getJavaElement(), visiting, depth + 1);
-                        }
-                    }
-                }
-            } finally { visiting.remove(type.getKey()); }
+                if (expand(queue.removeFirst(), queue)) expansions++;
+            }
         }
-        void nested(String key, ITypeBinding type, IJavaElement owner, Set<String> visiting, int depth) {
+        void cap(String prefix, String root) {
+            JavaLanguageServerPlugin.logInfo("Configuration index stopped expanding " + root
+                    + " at prefix '" + prefix + "' after " + MAX_BIND_EXPANSIONS + " types");
+            if (!prefix.isEmpty() && !capped.contains(prefix)) capped.add(prefix);
+        }
+        boolean expand(Pending item, ArrayDeque<Pending> queue) {
+            check(monitor);
+            ITypeBinding type = item.type;
+            if (type == null || type.isRecovered() || type.isPrimitive() || type.isEnum()) return false;
+            String qualified = type.getErasure().getQualifiedName();
+            if (qualified.startsWith("java.") || qualified.startsWith("javax.")) return false;
+            if (item.depth > 12 || item.path.contains(type.getKey())) return false;
+            Set<String> path = new HashSet<>(item.path);
+            path.add(type.getKey());
+            String prefix = item.prefix;
+            int depth = item.depth;
+            if (!prefix.isEmpty()) add(prefix, type.getJavaElement());
+            List<IMethodBinding> constructors = Arrays.stream(type.getDeclaredMethods())
+                .filter(m -> m.isConstructor() && !Modifier.isPrivate(m.getModifiers())).toList();
+            for (IMethodBinding constructor : constructors) {
+                boolean explicit = Arrays.stream(constructor.getAnnotations()).anyMatch(a ->
+                    a.getAnnotationType().getQualifiedName().equals("org.springframework.boot.context.properties.bind.ConstructorBinding") ||
+                    a.getAnnotationType().getQualifiedName().equals("org.springframework.boot.context.properties.ConstructorBinding"));
+                if (!explicit && constructors.size() != 1) continue;
+                String[] parameters = constructor.getParameterNames();
+                for (int i = 0; i < parameters.length; i++) {
+                    String name = parameters[i];
+                    for (IAnnotationBinding annotation : constructor.getParameterAnnotations(i)) {
+                        if (annotation.getAnnotationType().getQualifiedName().equals("org.springframework.boot.context.properties.bind.Name")) {
+                            String alias = annotationValue(annotation, "value");
+                            if (alias != null) name = alias;
+                        }
+                    }
+                    // Prefer fields/accessors for ordinary parameters; aliases and
+                    // constructor-only properties still have a navigable declaration.
+                    final String parameterName = name;
+                    if (Arrays.stream(type.getDeclaredFields()).noneMatch(f -> f.getName().equals(parameterName))) {
+                        add(join(prefix, name), constructor.getJavaElement());
+                        nested(join(prefix, name), constructor.getParameterTypes()[i], constructor.getJavaElement(), path, depth + 1, queue);
+                    }
+                }
+            }
+            Set<String> names = new HashSet<>();
+            for (ITypeBinding current = type; current != null && !current.getQualifiedName().equals("java.lang.Object"); current = current.getSuperclass()) {
+                for (IVariableBinding field : current.getDeclaredFields()) {
+                    if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic() || !names.add(field.getName())) continue;
+                    String key = join(prefix, field.getName());
+                    add(key, field.getJavaElement());
+                    nested(key, field.getType(), field.getJavaElement(), path, depth + 1, queue);
+                }
+                for (IMethodBinding method : current.getDeclaredMethods()) {
+                    if (Modifier.isStatic(method.getModifiers()) || method.isConstructor()) continue;
+                    String name = method.getName();
+                    String property = null;
+                    ITypeBinding propertyType = null;
+                    if (name.startsWith("set") && name.length() > 3 && method.getParameterTypes().length == 1) {
+                        property = name.substring(3); propertyType = method.getParameterTypes()[0];
+                    } else if (name.startsWith("get") && name.length() > 3 && method.getParameterTypes().length == 0) {
+                        property = name.substring(3); propertyType = method.getReturnType();
+                    }
+                    if (property != null) {
+                        property = Character.toLowerCase(property.charAt(0)) + property.substring(1);
+                        String key = join(prefix, property);
+                        add(key, method.getJavaElement());
+                        if (names.add(property)) nested(key, propertyType, method.getJavaElement(), path, depth + 1, queue);
+                    }
+                }
+            }
+            return true;
+        }
+        void nested(String key, ITypeBinding type, IJavaElement owner, Set<String> path, int depth, ArrayDeque<Pending> queue) {
             if (type == null) return;
-            if (type.isArray()) { add(key + "[*]", owner); bind(key + "[*]", type.getElementType(), visiting, depth); return; }
+            if (type.isArray()) { add(key + "[*]", owner); queue.add(new Pending(key + "[*]", type.getElementType(), path, depth)); return; }
             String raw = type.getErasure().getQualifiedName();
             if (subtype(type, "java.util.Map", new HashSet<>())) {
                 add(key + ".*", owner);
                 var args = type.getTypeArguments();
-                if (args.length == 2) bind(key + ".*", args[1], visiting, depth);
+                if (args.length == 2) queue.add(new Pending(key + ".*", args[1], path, depth));
             } else if (subtype(type, "java.util.Collection", new HashSet<>())) {
                 add(key + "[*]", owner);
                 var args = type.getTypeArguments();
-                if (args.length == 1) bind(key + "[*]", args[0], visiting, depth);
+                if (args.length == 1) queue.add(new Pending(key + "[*]", args[0], path, depth));
             } else if (!type.isPrimitive() && !type.isEnum() && !raw.startsWith("java.") && !raw.startsWith("javax.")) {
-                bind(key, type, visiting, depth);
+                queue.add(new Pending(key, type, path, depth));
             }
         }
         void metadata(IPackageFragmentRoot root, IJavaProject project) {

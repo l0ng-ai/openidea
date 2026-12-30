@@ -2,7 +2,7 @@
 //! types and the implementation of every import. Capabilities are checked
 //! here; a missing one returns `error::denied` (the plugin can degrade).
 
-use crate::runtime::{CallerDeadline, MAX_TITLE, SettingsTarget, StoreData, clip};
+use crate::runtime::{CallerDeadline, HostApi, MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, MAX_PICK_ITEMS, NotificationLevel, PickItem, ProcessChunk,
@@ -11,6 +11,7 @@ use crate::types::{
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 
@@ -21,6 +22,7 @@ pub(crate) mod bindings {
         imports: { default: trappable },
         with: {
             "openidea:plugin/workspace.project": super::ProjectRes,
+            "openidea:plugin/fs.write-session": super::WriteSessionRes,
             "openidea:plugin/editor.text-editor": super::EditorRes,
             "openidea:plugin/invocation.invocation": super::InvocationRes,
             "openidea:plugin/tasks.task": super::TaskRes,
@@ -70,6 +72,7 @@ pub(crate) mod syntax_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -110,6 +113,7 @@ pub(crate) mod hover_actions_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -150,6 +154,7 @@ pub(crate) mod completion_list_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -190,6 +195,7 @@ pub(crate) mod inline_suggestions_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -254,6 +260,7 @@ pub(crate) mod completion_resolve_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -294,6 +301,7 @@ pub(crate) mod rename_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -334,6 +342,7 @@ pub(crate) mod rename_policy_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -374,6 +383,7 @@ pub(crate) mod providers_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -414,6 +424,7 @@ pub(crate) mod views_bindings {
             "openidea:plugin/database": super::bindings::openidea::plugin::database,
             "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
             "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
         },
     });
 }
@@ -433,6 +444,7 @@ pub struct ProjectRes {
 /// handle ends it if it still runs.
 pub struct ChildRes {
     id: u64,
+    cap: Capability,
     host: std::sync::Arc<dyn crate::HostApi>,
 }
 
@@ -440,6 +452,7 @@ pub struct ChildRes {
 /// Releasing the component resource closes the underlying transport.
 pub struct WebSocketRes {
     id: u64,
+    cap: Capability,
     host: std::sync::Arc<dyn crate::HostApi>,
 }
 
@@ -453,6 +466,7 @@ impl Drop for WebSocketRes {
 /// the component resource closes the connection.
 pub struct ResponseStreamRes {
     id: u64,
+    cap: Capability,
     status: u16,
     headers: Vec<(String, String)>,
     host: std::sync::Arc<dyn crate::HostApi>,
@@ -468,6 +482,7 @@ impl Drop for ResponseStreamRes {
 /// Releasing the component resource cancels it while it is in flight.
 pub struct PendingResponseRes {
     id: u64,
+    cap: Capability,
     state: PendingState,
     host: std::sync::Arc<dyn crate::HostApi>,
 }
@@ -590,6 +605,22 @@ impl StoreData {
         if self.granted.iter().any(|g| g.covers(&cap)) { Ok(()) } else { Err(wit::Error::Denied(cap.to_string())) }
     }
 
+    /// A handle keeps working for as long as its owner holds it, except while the plugin
+    /// answers another one: `cap`, which opened it, must then be one the API uses.
+    fn require_handle(&self, cap: &Capability) -> Result<(), wit::Error> {
+        let asked = matches!(cap, Capability::Net(_)) && self.granted.contains(&Capability::NetAsk);
+        if self.answering && !asked { self.require(cap.clone()) } else { Ok(()) }
+    }
+
+    pub(crate) fn new_project(&mut self, root: PathBuf) -> wasmtime::Result<Resource<ProjectRes>> {
+        let generation = self.host.project_generation(&root).unwrap_or(0);
+        self.push(ProjectRes { root, generation })
+    }
+
+    pub(crate) fn drop_project(&mut self, res: Resource<ProjectRes>) {
+        let _ = self.table.delete(res);
+    }
+
     /// `path` as the real path an `fs.read:…` grant covers, or what the plugin
     /// should be told instead (`denied` naming the capability to declare).
     /// The private plugin-dir and the install directory are readable without a
@@ -707,7 +738,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1195,7 +1227,17 @@ impl ui::Host for StoreData {
             .and_then(|n| n.rsplit(['/', '\\']).next().map(str::to_owned))
             .filter(|n| !n.is_empty() && n != "." && n != "..")
             .map(|n| clip(n, MAX_TITLE));
-        self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })
+        let result =
+            self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })?;
+        if dialog.save && self.host.require_api("fs.begin-write", 28).is_ok() {
+            self.save_choice = result.as_ref().ok().and_then(|choice| {
+                let requested = choice.as_ref()?;
+                let path = self.writable_file(requested).ok()?;
+                self.host.check_file_write(&path).ok()?;
+                Some(crate::write_session::SaveChoice::capture(requested.clone(), path))
+            });
+        }
+        Ok(result)
     }
 
     fn pick_search(&mut self, title: String, initial: Vec<ui::PickItem>, multiple: bool) -> Fallible<ui::PickStep> {
@@ -1247,6 +1289,15 @@ impl ui::Host for StoreData {
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
     }
 
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("ui.read-key", 28).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
+    }
+
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
         let prompt = Prompt::Confirm { title: clip(title, MAX_TITLE), message: clip(body, 16 << 10) };
         Ok(self.ask(prompt).map(|answer| answer.is_some()))
@@ -1291,7 +1342,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.get", |this| this.host.storage_get(&key)).map_err(to_wit))
     }
 
     fn set(&mut self, key: String, value: String) -> Fallible<()> {
@@ -1312,7 +1363,7 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.keys", |this| this.host.storage_keys(&prefix)).map_err(to_wit))
     }
 }
 
@@ -1328,7 +1379,7 @@ impl workspace::Host for StoreData {
     }
 
     fn project_of(&mut self, path: String) -> wasmtime::Result<Option<Resource<ProjectRes>>> {
-        self.trace_host("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
+        self.trace_lookup("workspace.project-of", |this| this.host.project_of(Path::new(&path)))
             .map(|root| {
                 let generation = self.host.project_generation(&root).unwrap_or(0);
                 self.push(ProjectRes { root, generation })
@@ -1351,12 +1402,85 @@ impl workspace::Host for StoreData {
             return Ok(Err(e));
         }
         let mut out = Vec::new();
-        for root in self.trace_host("workspace.projects", |this| this.host.projects()) {
+        for root in self.trace_lookup("workspace.projects", |this| this.host.projects()) {
             let generation = self.host.project_generation(&root).unwrap_or(0);
             out.push(self.push(ProjectRes { root, generation })?);
         }
         Ok(Ok(out))
     }
+}
+
+/// Most paths one `workspace.read-files` call accepts.
+const MAX_BATCH_READ_FILES: usize = 512;
+/// Most total text one `workspace.read-files` call returns.
+const MAX_BATCH_READ_BYTES: usize = sandbox::MAX_READ_BYTES as usize;
+
+/// `resolve_in_project` for a host reference usable from worker threads.
+fn resolve_in_project_roots(host: &dyn HostApi, root: &Path, path: &str) -> Result<PathBuf, String> {
+    sandbox::resolve_in_root(root, path)
+        .or_else(|root_error| sandbox::resolve_in_roots(&host.member_roots(root), path).map_err(|_| root_error))
+}
+
+/// Reads one project file as `read-file` does: sandbox resolution, then the
+/// unsaved editor text, then the disk. Any refusal or failure is `None`.
+fn read_project_file(host: &dyn HostApi, root: &Path, path: &str) -> Option<String> {
+    let real = resolve_in_project_roots(host, root, path).ok()?;
+    if let Some(text) = host.buffer_text(&real) {
+        return Some(text);
+    }
+    sandbox::read_text(&real).ok()
+}
+
+/// `read` for each of `items` on a few threads, preserving order. `Err` when
+/// the texts read exceed `budget`; `None` for a file that could not be read or
+/// a panicking worker.
+fn read_each_within<T: Sync>(
+    items: &[T],
+    budget: usize,
+    read: impl Fn(&T) -> Option<String> + Sync,
+) -> Result<Vec<Option<String>>, ()> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let used = AtomicUsize::new(0);
+    let over = AtomicBool::new(false);
+    let read = &read;
+    let chunks: Vec<Vec<Option<String>>> = std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| {
+                let used = &used;
+                let over = &over;
+                (
+                    part.len(),
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|item| {
+                                if over.load(Ordering::Relaxed) {
+                                    return None;
+                                }
+                                let text = read(item)?;
+                                let total = used.fetch_add(text.len(), Ordering::Relaxed) + text.len();
+                                if total > budget {
+                                    over.store(true, Ordering::Relaxed);
+                                    None
+                                } else {
+                                    Some(text)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+            })
+            .collect();
+        parts
+            .into_iter()
+            .map(|(len, handle)| handle.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    });
+    if over.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    Ok(chunks.into_iter().flatten().collect())
 }
 
 impl workspace::HostProject for StoreData {
@@ -1413,7 +1537,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-file", |this| {
+        Ok(self.trace_lookup("workspace.read-file", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1428,12 +1552,33 @@ impl workspace::HostProject for StoreData {
         }))
     }
 
+    fn read_files(&mut self, this: Resource<ProjectRes>, paths: Vec<String>) -> Fallible<Vec<Option<String>>> {
+        if let Err(e) = self.require(Capability::ProjectRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&this)?.root.clone();
+        if paths.len() > MAX_BATCH_READ_FILES {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "read-files accepts at most {MAX_BATCH_READ_FILES} paths per call; split into smaller batches"
+            ))));
+        }
+        Ok(self.trace_lookup("workspace.read-files", |this| {
+            let host = this.host.as_ref();
+            read_each_within(&paths, MAX_BATCH_READ_BYTES, |path| read_project_file(host, &root, path)).map_err(|()| {
+                wit::Error::Invalid(format!(
+                    "read-files returns at most {} MiB of text per call; split into smaller batches",
+                    MAX_BATCH_READ_BYTES >> 20
+                ))
+            })
+        }))
+    }
+
     fn read_bytes(&mut self, this: Resource<ProjectRes>, path: String) -> Fallible<Vec<u8>> {
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.read-bytes", |this| {
+        Ok(self.trace_lookup("workspace.read-bytes", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1451,7 +1596,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.exists", |this| match this.inside_project(&root, &path) {
+        Ok(self.trace_lookup("workspace.exists", |this| match this.inside_project(&root, &path) {
             Err(e) => Err(wit::Error::Invalid(e)),
             Ok(false) => Err(wit::Error::Invalid(format!("{path}: access outside the project root is not allowed"))),
             Ok(true) => {
@@ -1472,7 +1617,7 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.trace_host("workspace.stat", |this| {
+        Ok(self.trace_lookup("workspace.stat", |this| {
             let real = match this.resolve_in_project(&root, &path) {
                 Ok(real) => real,
                 Err(e) => {
@@ -1735,9 +1880,7 @@ impl StoreData {
     /// LSP resolve them). When no root accepts the path, the resource root's own
     /// refusal is the error, as if there were no members.
     fn resolve_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
-        sandbox::resolve_in_root(root, path).or_else(|root_error| {
-            sandbox::resolve_in_roots(&self.host.member_roots(root), path).map_err(|_| root_error)
-        })
+        resolve_in_project_roots(self.host.as_ref(), root, path)
     }
     /// [`Self::resolve_in_project`] for a content write's destination.
     fn resolve_writable_in_project(&self, root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -2449,6 +2592,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::EditorContextChanged
+            && let Err(e) = self.host.require_api(kind.name(), 27)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if matches!(kind, EventKind::ProblemsChangedPaths | EventKind::WindowFocused)
             && let Err(e) = self.host.require_api(kind.name(), 26)
         {
@@ -2864,11 +3012,13 @@ impl net::Host for StoreData {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
+        let cap = net_capability(&request.url).expect("net_request checked it");
         let token = self.io_cancel();
         match self.trace_host("net.fetch-stream", |this| this.host.fetch_stream(request, &token)) {
             Ok(head) => self
                 .push(ResponseStreamRes {
                     id: head.id,
+                    cap,
                     status: head.status,
                     headers: head.headers,
                     host: self.host.clone(),
@@ -2892,10 +3042,11 @@ impl net::Host for StoreData {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
+        let cap = net_capability(&request.url).expect("net_request checked it");
         let client = self.client().map(str::to_owned);
         match self.host.fetch_start(request, client.as_deref(), timer) {
             Ok(id) => {
-                self.push(PendingResponseRes { id, state: PendingState::Running, host: self.host.clone() }).map(Ok)
+                self.push(PendingResponseRes { id, cap, state: PendingState::Running, host: self.host.clone() }).map(Ok)
             }
             Err(e) => Ok(Err(to_wit(e))),
         }
@@ -2910,7 +3061,7 @@ impl net::Host for StoreData {
             Ok(capability) => capability,
             Err(error) => return Ok(Err(wit::Error::Invalid(error))),
         };
-        if let Err(error) = self.require(capability) {
+        if let Err(error) = self.require(capability.clone()) {
             return Ok(Err(error));
         }
         if req.headers.iter().any(|header| header.value.contains("{{secret:"))
@@ -2926,7 +3077,7 @@ impl net::Host for StoreData {
         let root = self.table.get(&project)?.root.clone();
         let timeout = WEBSOCKET_HANDSHAKE_TIMEOUT.min(self.io_timeout());
         match self.trace_host("net.websocket-connect", |this| this.host.websocket_connect(&root, request, timeout)) {
-            Ok(id) => self.push(WebSocketRes { id, host: self.host.clone() }).map(Ok),
+            Ok(id) => self.push(WebSocketRes { id, cap: capability, host: self.host.clone() }).map(Ok),
             Err(error) => {
                 self.grant_io_error_grace();
                 Ok(Err(to_wit(error)))
@@ -2941,12 +3092,20 @@ impl net::HostWebsocket for StoreData {
     }
 
     fn send(&mut self, this: Resource<WebSocketRes>, bytes: Vec<u8>) -> Fallible<()> {
-        let id = self.table.get(&this)?.id;
+        let WebSocketRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         Ok(self.trace_host("net.websocket-send", |this| this.host.websocket_send(id, bytes)).map_err(to_wit))
     }
 
     fn send_text(&mut self, this: Resource<WebSocketRes>, text: String) -> Fallible<()> {
-        let id = self.table.get(&this)?.id;
+        let WebSocketRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         Ok(self
             .trace_host("net.websocket-send-text", |this| {
                 this.host
@@ -2957,7 +3116,11 @@ impl net::HostWebsocket for StoreData {
     }
 
     fn drain(&mut self, this: Resource<WebSocketRes>, limit: u32) -> Fallible<net::WebsocketBatch> {
-        let id = self.table.get(&this)?.id;
+        let WebSocketRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         Ok(self
             .trace_host("net.websocket-drain", |this| this.host.websocket_drain(id, limit as usize))
             .map(|batch| net::WebsocketBatch { messages: batch.messages, closed: batch.closed })
@@ -2991,7 +3154,11 @@ impl net::HostResponseStream for StoreData {
     }
 
     fn read(&mut self, this: Resource<ResponseStreamRes>, max_bytes: u32, timeout_ms: u32) -> Fallible<net::BodyChunk> {
-        let id = self.table.get(&this)?.id;
+        let ResponseStreamRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.io_timeout());
         let max = (max_bytes as usize).min(1 << 20);
         let cancel = self.io_cancel();
@@ -3024,6 +3191,9 @@ impl net::HostPendingResponse for StoreData {
         &mut self,
         this: Resource<PendingResponseRes>,
     ) -> wasmtime::Result<Option<Result<net::Response, wit::Error>>> {
+        if let Err(e) = self.require_handle(&self.table.get(&this)?.cap) {
+            return Ok(Some(Err(e)));
+        }
         let pending = self.table.get_mut(&this)?;
         match pending.state {
             PendingState::Taken => {
@@ -3084,6 +3254,23 @@ impl secrets::Host for StoreData {
 }
 
 impl StoreData {
+    fn with_process_review<T>(&mut self, call: impl FnOnce(&Self, Option<&crate::ProcessReview<'_>>) -> T) -> T {
+        let Some(client) = self.invocation.client.as_deref().filter(|_| self.user_invoked && self.interactive) else {
+            return call(self, None);
+        };
+        let review = crate::ProcessReview {
+            subject: &self.subject,
+            client,
+            cancel: &self.cancel.token(),
+            waited: Default::default(),
+        };
+        let result = call(self, Some(&review));
+        // User decision time is outside the command budget, just like approve-program.
+        self.deadline += review.waited.get();
+        self.call_started += review.waited.get();
+        result
+    }
+
     /// The `command` of `process.run-command` / `process.start`, checked: the
     /// program is the one the user approved, the sizes stay in the limits.
     fn command(&self, cmd: process::Command) -> Result<ProcessCommand, wit::Error> {
@@ -3187,8 +3374,11 @@ impl process::Host for StoreData {
         let cwd = self.cwd_of(cwd)?;
         let token = self.cancel.token();
         let timeout = self.io_timeout();
-        let outcome =
-            self.trace_host("process.run", |this| this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout));
+        let outcome = self.trace_host("process.run", |this| {
+            this.with_process_review(|s, review| {
+                s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, None, review)
+            })
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -3209,7 +3399,9 @@ impl process::Host for StoreData {
         let token = self.cancel.token();
         let timeout = self.io_timeout();
         let outcome = self.trace_host("process.run-command", |this| {
-            this.host.run_process(cmd, cwd.as_deref(), stdin, &token, timeout)
+            this.with_process_review(|s, review| {
+                s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, None, review)
+            })
         });
         if outcome.is_err() {
             self.grant_io_error_grace();
@@ -3218,18 +3410,21 @@ impl process::Host for StoreData {
     }
 
     fn start(&mut self, cmd: process::Command, cwd: Option<Resource<ProjectRes>>) -> Fallible<Resource<ChildRes>> {
+        let cap = Capability::Process(cmd.program.clone());
         let cmd = match self.command(cmd) {
             Ok(cmd) => cmd,
             Err(e) => return Ok(Err(e)),
         };
         let cwd = self.cwd_of(cwd)?;
         let id = match self.trace_host("process.start", |this| {
-            this.host.start_process(cmd, cwd.as_deref(), this.invocation.client.as_deref())
+            this.with_process_review(|s, review| {
+                s.host.start_process_stream(cmd, cwd.as_deref(), s.invocation.client.as_deref(), None, review)
+            })
         }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
         };
-        self.push(ChildRes { id, host: self.host.clone() }).map(Ok)
+        self.push(ChildRes { id, cap, host: self.host.clone() }).map(Ok)
     }
 
     fn run_captured(
@@ -3247,7 +3442,9 @@ impl process::Host for StoreData {
         let token = self.cancel.token();
         let timeout = self.io_timeout();
         let opts = options.map(to_process_options);
-        let outcome = self.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, opts);
+        let outcome = self.with_process_review(|s, review| {
+            s.host.run_process_with_options(cmd, cwd.as_deref(), stdin, &token, timeout, opts, review)
+        });
         if outcome.is_err() {
             self.grant_io_error_grace();
         }
@@ -3260,29 +3457,40 @@ impl process::Host for StoreData {
         cwd: Option<Resource<ProjectRes>>,
         options: Option<process::ProcessOptions>,
     ) -> Fallible<Resource<ChildRes>> {
+        let cap = Capability::Process(cmd.program.clone());
         let cmd = match self.command(cmd) {
             Ok(cmd) => cmd,
             Err(e) => return Ok(Err(e)),
         };
         let cwd = self.cwd_of(cwd)?;
         let opts = options.map(to_process_options);
-        let id = match self.host.start_process_stream(cmd, cwd.as_deref(), self.invocation.client.as_deref(), opts) {
+        let id = match self.with_process_review(|s, review| {
+            s.host.start_process_stream(cmd, cwd.as_deref(), s.invocation.client.as_deref(), opts, review)
+        }) {
             Ok(id) => id,
             Err(e) => return Ok(Err(to_wit(e))),
         };
-        self.push(ChildRes { id, host: self.host.clone() }).map(Ok)
+        self.push(ChildRes { id, cap, host: self.host.clone() }).map(Ok)
     }
 }
 
 impl process::HostChild for StoreData {
     fn poll(&mut self, this: Resource<ChildRes>, max_bytes: u32) -> Fallible<process::Chunk> {
-        let id = self.table.get(&this)?.id;
+        let ChildRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         let max = (max_bytes as usize).min(MAX_CHUNK);
         Ok(self.trace_host("process.poll", |this| this.host.poll_process(id, max)).map(to_chunk).map_err(to_wit))
     }
 
     fn wait(&mut self, this: Resource<ChildRes>, timeout_ms: u32) -> Fallible<process::Chunk> {
-        let id = self.table.get(&this)?.id;
+        let ChildRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.remaining());
         let token = self.cancel.token();
         Ok(self
@@ -3295,7 +3503,11 @@ impl process::HostChild for StoreData {
         if text.len() > MAX_STDIN_BYTES {
             return Ok(Err(wit::Error::Invalid(format!("at most {MAX_STDIN_BYTES} bytes at a time"))));
         }
-        let id = self.table.get(&this)?.id;
+        let ChildRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         let remaining = self.remaining();
         Ok(self
             .trace_host("process.write", |this| this.host.write_process(id, &text, &this.cancel.token(), remaining))
@@ -3303,12 +3515,20 @@ impl process::HostChild for StoreData {
     }
 
     fn close_stdin(&mut self, this: Resource<ChildRes>) -> Fallible<()> {
-        let id = self.table.get(&this)?.id;
+        let ChildRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         Ok(self.host.close_process_stdin(id).map_err(to_wit))
     }
 
     fn kill(&mut self, this: Resource<ChildRes>) -> Fallible<()> {
-        let id = self.table.get(&this)?.id;
+        let ChildRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         Ok(self.host.kill_process(id).map_err(to_wit))
     }
 
@@ -3358,16 +3578,18 @@ impl StoreData {
             Err(e) => return Ok(Err(e)),
         };
         Ok(self
-            .host
-            .open_terminal_session(
-                self.invocation.client.as_deref().unwrap(),
-                key,
-                title,
-                cmd,
-                cwd,
-                &self.cancel.token(),
-                self.remaining(),
-            )
+            .with_process_review(|s, review| {
+                s.host.open_terminal_session(
+                    s.invocation.client.as_deref().unwrap(),
+                    key,
+                    title,
+                    cmd,
+                    cwd,
+                    &s.cancel.token(),
+                    s.remaining(),
+                    review,
+                )
+            })
             .map_err(to_wit))
     }
 }
@@ -3779,7 +4001,22 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, None).map_err(to_wit))
+    }
+
+    fn reveal_at(&mut self, view: String, path: String, range: wit::Range) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.reveal-at", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(e) = validate_ui_path(&path) {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        let anchor = crate::RevealAnchor { path, range: core_range(range) };
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, Some(anchor)).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -3824,7 +4061,11 @@ impl views::Host for StoreData {
         let cwd = self.invocation.workspace_root.clone();
         let client = self.invocation.client.clone();
         let title = clip(title, crate::runtime::MAX_TITLE);
-        Ok(self.host.open_terminal(client.as_deref(), title, &program, args, cwd.as_deref()).map_err(to_wit))
+        Ok(self
+            .with_process_review(|s, review| {
+                s.host.open_terminal(client.as_deref(), title, &program, args, cwd.as_deref(), review)
+            })
+            .map_err(to_wit))
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
@@ -3848,7 +4089,7 @@ impl views::Host for StoreData {
                 .map(|t| crate::ServiceLogToggle { id: t.id, label: t.label, args: t.args })
                 .collect(),
         };
-        Ok(self.host.open_log_tab(&client, key, title, log).map_err(to_wit))
+        Ok(self.with_process_review(|s, review| s.host.open_log_tab(&client, key, title, log, review)).map_err(to_wit))
     }
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
@@ -4027,7 +4268,7 @@ impl views::Host for StoreData {
 impl settings::Host for StoreData {
     fn get(&mut self, key: String) -> wasmtime::Result<Option<String>> {
         let root = if self.invocation.global_settings { None } else { self.invocation.workspace_root.clone() };
-        Ok(self.trace_host("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
+        Ok(self.trace_lookup("settings.get", |this| this.host.setting(root.as_deref(), &clip(key, 128))))
     }
 
     fn open(&mut self, page: Option<String>) -> Fallible<()> {
@@ -4085,15 +4326,145 @@ impl From<sandbox::Refusal> for wit::Error {
     }
 }
 
-/// Files outside the open projects, gated by `fs.read:<path>` and
-/// `fs.write:<path>` grants.
+/// Retain the guest paths to recheck their grants and detect symlink changes at commit.
+pub struct WriteSessionRes {
+    source: String,
+    target: String,
+    session: Option<crate::write_session::Session>,
+}
+
+impl StoreData {
+    pub(crate) fn discard_write_sessions(&mut self) {
+        for (_, value) in self.table.iter_mut() {
+            if let Some(resource) = value.downcast_mut::<WriteSessionRes>() {
+                resource.session = None;
+            }
+        }
+    }
+
+    fn write_check(&self) -> impl Fn() -> Result<(), HostError> + use<> {
+        let cancel = self.io_cancel();
+        let lifecycle = self.cancel.clone();
+        let mut deadline = self.deadline;
+        if let CallerDeadline::Bounded(at) = self.caller_deadline {
+            deadline = deadline.min(at);
+        }
+        move || {
+            if lifecycle.writes_stopped() || cancel.is_cancelled() || Instant::now() >= deadline {
+                Err(HostError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn write_step(
+        &mut self,
+        handle: Resource<WriteSessionRes>,
+        op: impl FnOnce(&mut crate::write_session::Session) -> Result<(), HostError>,
+    ) -> Fallible<()> {
+        let slot = &mut self.table.get_mut(&handle)?.session;
+        let Some(session) = slot else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        let result = op(session);
+        if result.is_err() {
+            *slot = None;
+        }
+        Ok(result.map_err(to_wit))
+    }
+}
+
+impl fs::HostWriteSession for StoreData {
+    fn copy_range(&mut self, handle: Resource<WriteSessionRes>, offset: u64, length: u64) -> Fallible<()> {
+        self.trace_host("fs.copy-range", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| s.copy_range(offset, length, check))
+        })
+    }
+
+    fn append(&mut self, handle: Resource<WriteSessionRes>, data: Vec<u8>) -> Fallible<()> {
+        self.trace_host("fs.append", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| {
+                check()?;
+                s.append(&data)
+            })
+        })
+    }
+
+    fn drop(&mut self, handle: Resource<WriteSessionRes>) -> wasmtime::Result<()> {
+        self.table.delete(handle)?;
+        Ok(())
+    }
+}
+
 impl fs::Host for StoreData {
+    fn source_version_of(&mut self, path: String) -> Fallible<fs::SourceVersion> {
+        Ok(self.trace_host("fs.source-version-of", |this| {
+            this.host.require_api("fs.source-version-of", 28).map_err(to_wit)?;
+            let version = crate::write_session::source_version(&this.granted_file(&path)?).map_err(to_wit)?;
+            Ok(fs::SourceVersion { size: version.size, revision: version.revision })
+        }))
+    }
+
+    fn begin_write(&mut self, source: String, expected: String, target: String) -> Fallible<Resource<WriteSessionRes>> {
+        let result = self.trace_host("fs.begin-write", |this| {
+            this.host.require_api("fs.begin-write", 28).map_err(to_wit)?;
+            let check = this.write_check();
+            check().map_err(to_wit)?;
+            if this.table.iter_mut().filter(|(_, v)| v.is::<WriteSessionRes>()).count() >= 8 {
+                return Err(wit::Error::Invalid("at most eight write sessions per plugin".into()));
+            }
+            let input = this.granted_file(&source)?;
+            let output = this.writable_file(&target)?;
+            this.host.check_file_write(&output).map_err(to_wit)?;
+            let session = crate::write_session::Session::begin(&input, &expected, &output).map_err(to_wit)?;
+            if let Some(choice) = this.save_choice.take_if(|c| c.applies(&target, &output)) {
+                choice.validate(&session).map_err(to_wit)?;
+            }
+            check().map_err(to_wit)?;
+            Ok(WriteSessionRes { source, target, session: Some(session) })
+        });
+        match result {
+            Ok(resource) => Ok(Ok(self.table.push(resource)?)),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    fn commit(&mut self, handle: Resource<WriteSessionRes>) -> Fallible<()> {
+        let WriteSessionRes { source, target, session } = self.table.delete(handle)?;
+        let Some(session) = session else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        Ok(self.trace_host("fs.commit", |this| {
+            let result = session.commit(this.write_check(), |input, output| {
+                if this.granted_file(&source).map_err(|_| HostError::Stale)? != input
+                    || this.writable_file(&target).map_err(|_| HostError::Stale)? != output
+                {
+                    return Err(HostError::Stale);
+                }
+                this.host.check_file_write(output)
+            });
+            // The guest may exit or ignore the error. Recovery locations must still reach the user.
+            let notice = match &result {
+                Ok(Some(message)) => Some((NotificationLevel::Warning, message)),
+                Err(HostError::Failed(message)) => Some((NotificationLevel::Error, message)),
+                _ => None,
+            };
+            if let Some((level, message)) = notice {
+                let _ = this.host.notify(this.client(), level, "File save".into(), message.clone(), Vec::new());
+            }
+            result.map(drop).map_err(to_wit)
+        }))
+    }
+
     fn plugin_dir(&mut self) -> Fallible<String> {
-        Ok(self.trace_host("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
+        Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
 
     fn read_file(&mut self, path: String) -> Fallible<String> {
-        Ok(self.trace_host("fs.read-file", |this| {
+        Ok(self.trace_lookup("fs.read-file", |this| {
             let real = this.granted_file(&path)?;
             this.host.read_text_file(&real, sandbox::MAX_READ_BYTES as usize).map_err(to_wit)
         }))
@@ -4101,7 +4472,7 @@ impl fs::Host for StoreData {
 
     fn read_bytes(&mut self, path: String) -> Fallible<Vec<u8>> {
         use std::io::Read;
-        Ok(self.trace_host("fs.read-bytes", |this| {
+        Ok(self.trace_lookup("fs.read-bytes", |this| {
             let real = this.granted_file(&path)?;
             let max = sandbox::MAX_READ_BYTES;
             let read = std::fs::File::open(&real).and_then(|file| {
@@ -4123,13 +4494,13 @@ impl fs::Host for StoreData {
     }
 
     fn stat(&mut self, path: String) -> Fallible<workspace::FileStat> {
-        Ok(self.trace_host("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
+        Ok(self.trace_lookup("fs.stat", |this| this.granted_file(&path).and_then(|real| file_stat(&real, &path))))
     }
 
     fn read_range(&mut self, path: String, offset: u64, max: u32) -> Fallible<fs::ByteRange> {
         use std::io::{Error, ErrorKind, Read, Seek, SeekFrom};
 
-        Ok(self.trace_host("fs.read-range", |this| {
+        Ok(self.trace_lookup("fs.read-range", |this| {
             let real = this.granted_file(&path)?;
             let read = std::fs::metadata(&real).and_then(|meta| {
                 if !meta.is_file() {
@@ -4747,6 +5118,7 @@ pub(crate) fn diagnostics_from_wit(items: Vec<diagnostics::Diagnostic>, source: 
 /// An IPC connection owned by this plugin instance.
 pub struct ConnectionRes {
     id: u64,
+    cap: Capability,
     host: std::sync::Arc<dyn crate::HostApi>,
 }
 impl Drop for ConnectionRes {
@@ -4759,7 +5131,8 @@ impl ipc::Host for StoreData {
         if let Err(e) = ide_extension::validate_ipc_name(&name, false) {
             return Ok(Err(wit::Error::Invalid(e)));
         }
-        if let Err(e) = self.require(Capability::Ipc(name.clone())) {
+        let cap = Capability::Ipc(name.clone());
+        if let Err(e) = self.require(cap.clone()) {
             return Ok(Err(e));
         }
         let name = match ide_extension::expand_ipc_name(&name) {
@@ -4769,7 +5142,7 @@ impl ipc::Host for StoreData {
         // Like `process.run` and `net.fetch`, an IPC operation stops before the call's deadline so
         // a stalled peer comes back to the guest as an error instead of trapping the instance.
         match self.host.ipc_connect(&name, &self.cancel.token(), self.io_timeout()) {
-            Ok(id) => self.push(ConnectionRes { id, host: self.host.clone() }).map(Ok),
+            Ok(id) => self.push(ConnectionRes { id, cap, host: self.host.clone() }).map(Ok),
             Err(e) => {
                 self.grant_io_error_grace();
                 Ok(Err(to_wit(e)))
@@ -4782,7 +5155,11 @@ impl ipc::HostConnection for StoreData {
         if bytes.len() > 1 << 20 {
             return Ok(Err(wit::Error::Invalid("at most 1 MiB per write".into())));
         }
-        let id = self.table.get(&this)?.id;
+        let ConnectionRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         let result = self.host.ipc_write(id, bytes, &self.cancel.token(), self.io_timeout());
         if result.is_err() {
             self.grant_io_error_grace();
@@ -4790,7 +5167,11 @@ impl ipc::HostConnection for StoreData {
         Ok(result.map_err(to_wit))
     }
     fn read(&mut self, this: Resource<ConnectionRes>, max_bytes: u32, timeout_ms: u32) -> Fallible<Vec<u8>> {
-        let id = self.table.get(&this)?.id;
+        let ConnectionRes { id, cap, .. } = self.table.get(&this)?;
+        let id = *id;
+        if let Err(e) = self.require_handle(cap) {
+            return Ok(Err(e));
+        }
         let budget = self.io_timeout();
         let wanted = Duration::from_millis(u64::from(timeout_ms));
         let result =
@@ -5595,6 +5976,34 @@ impl StoreData {
     }
 }
 
+impl bindings::openidea::plugin::plugin_apis::Host for StoreData {
+    fn call(
+        &mut self,
+        project: Resource<ProjectRes>,
+        api: String,
+        method: String,
+        params: Option<String>,
+    ) -> Fallible<String> {
+        // While it answers a call itself, only the APIs that one lists. Otherwise the host
+        // decides: it also knows whether the other plugin is there.
+        if self.answering
+            && let Err(e) = self.require(Capability::PluginApi(api.clone()))
+        {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let token = self.cancel.token();
+        let timeout = self.io_timeout();
+        let outcome = self.trace_host("plugin-apis.call", |this| {
+            this.host.plugin_api_call(&this.invocation, &root, &api, &method, params, &token, timeout)
+        });
+        if outcome.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(outcome.map_err(to_wit))
+    }
+}
+
 impl bindings::openidea::plugin::language_servers::Host for StoreData {
     fn request(
         &mut self,
@@ -5854,6 +6263,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -5911,11 +6327,30 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
     }
 }
 
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+
 pub(crate) mod mcp_bindings {
     wasmtime::component::bindgen!({ world: "mcp-tools", path: "../../wit",
         with: {
             "openidea:plugin/types": super::bindings::openidea::plugin::types,
             "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
+}
+
+/// The optional `api-provider` export (API 1.27).
+pub(crate) mod api_provider_bindings {
+    wasmtime::component::bindgen!({ world: "api-provider-exports", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
         },
     });
 }

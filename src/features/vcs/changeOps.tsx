@@ -1,6 +1,7 @@
 /** Local change operations: commit, rollback, add, stash. */
+import { Channel } from "@tauri-apps/api/core";
 import { Fragment, useEffect, useId, useState } from "react";
-import type { CommitApplyKind, CommitOptions, CommitSelection, FileStatus, Stash } from "@/bindings";
+import type { CommitOptions, CommitSelection, FileStatus, Stash } from "@/bindings";
 import { attachDocument, onEditorEvent } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
@@ -10,7 +11,7 @@ import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
 import { upsertTaskSoon } from "@/workbench/tasks";
 import { deleteNotice, deleteToTrash } from "@/workbench/trashDelete";
-import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
+import { remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
 import {
   commitTargetsGit,
@@ -21,6 +22,8 @@ import {
 } from "./commitSelection";
 import {
   captureCommitDraft,
+  holdCommitDraft,
+  keepAmendFor,
   keepMessageAfterCommit,
   otherAmendTargets,
   rememberMessage,
@@ -38,9 +41,9 @@ import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
-import { useBranches, useBranchInfo } from "./gitMenuDialogs";
+import { useBranches, useBranchInfo } from "./branchQueries";
 import { RepoPicker } from "./RepoPicker";
-import { addFilesTitle, baseName, committedRevisions, effectiveKind, stripSlash, vcsNameOf } from "./model";
+import { addFilesTitle, baseName, committedRevisions, effectiveKind, rootOf, stripSlash, vcsNameOf } from "./model";
 import { completedText, errorMessage, logConsole, notify, runOp, saveAll, stoppedText } from "./ops";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
@@ -70,15 +73,13 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import type { EarlierAmend } from "./amendTargets";
 import { inspectSubmoduleRollback } from "./submoduleRollback";
 import { bulkStagePaths, hasIndex, isIntentToAdd, stashableRoots, stagingAreaOn } from "./staging";
-
-export function firstLine(message: string): string {
-  return (
-    message
-      .split("\n")
-      .find((l) => l.trim())
-      ?.trim() ?? ""
-  );
-}
+import {
+  firstLine,
+  KEEP_AMEND_COMMIT,
+  selectedApplyOperations,
+  hasSelectedApplyOperation,
+  addToVcsTargets,
+} from "./changeTargets";
 
 export interface CommittedRepository {
   repo: string | null;
@@ -86,7 +87,6 @@ export interface CommittedRepository {
   continuedApply?: true;
 }
 
-export const KEEP_AMEND_COMMIT = "vcs.keepAmendCommit";
 const AMEND_CONFLICT_NOTICE = "vcs.amendConflict";
 const KEEP_AMEND_LABEL = "Create Amend Commit Anyway";
 
@@ -190,8 +190,10 @@ export async function commitWithRequest(root: string | null, message: string, op
   if (activeCommit?.cancelled) throw new IpcError({ kind: "cancelled", message: "Cancelled" });
   const request = nextRequestId();
   if (activeCommit) activeCommit.request = request;
+  // What the hooks printed, unless the commit fails: the error has it then.
+  const output = new Channel<string>((text) => logConsole("out", text));
   try {
-    return await call(commands.vcsCommit(root, message.trim(), options, request));
+    return await call(commands.vcsCommit(root, message.trim(), options, request, output));
   } finally {
     if (activeCommit?.request === request) activeCommit.request = null;
   }
@@ -239,19 +241,6 @@ export async function withCommitOperation<T>(
     activeCommit = null;
     useCommit.setState({ operation: null, committingHunk: false });
   }
-}
-
-function selectedApplyOperations(repositories: readonly (string | null)[]) {
-  const { root, roots, operations } = useVcs.getState();
-  return repositories.flatMap<{ repo: string; op: CommitApplyKind }>((target) => {
-    const repo = target ?? roots[0] ?? root;
-    const op = repo ? operations[repo] : null;
-    return repo && (op === "cherry-pick" || op === "revert") ? [{ repo, op }] : [];
-  });
-}
-
-export function hasSelectedApplyOperation(): boolean {
-  return selectedApplyOperations(currentPlan().repositories).length > 0;
 }
 
 function warnAmendTargetChanged() {
@@ -392,7 +381,7 @@ async function prepareAndCommit(
     const head = heads[repo]?.headCommit;
     if (!head || head === before || operations[repo]) return undefined;
     if (finished.draftMessage !== undefined)
-      finishCommitDraft(messageDraft, plan.included, clearMessage, finished.draftMessage);
+      finishCommitDraft(messageDraft, plan.included, clearMessage, new Set(), finished.draftMessage);
     return [{ repo, id: head, continuedApply: true }];
   }
   if (!message.trim() && !amend) {
@@ -527,7 +516,15 @@ async function prepareAndCommit(
   const title = amend ? "Amend commit" : "Commit";
   const commits: CommittedRepository[] = [];
   let committing = false;
+  const partial = new Set(selection.repositories.flatMap((r) => (r.options.partial ?? []).map((file) => file.path)));
   const session = projectSession();
+  // Repositories still to commit, and the files that go to them.
+  const remaining = selection.repositories.map((repo) => repo.root);
+  const { roots } = useVcs.getState();
+  const filesOf = (repos: readonly string[]) =>
+    plan.included.filter((file) => repos.includes(rootOf(stripSlash(file.path), roots) ?? ""));
+  const hold = () => holdCommitDraft(new Set(filesOf(remaining).map((file) => file.path)));
+  const held = remaining.length > 1 ? hold() : null;
   const committed = await runOp(
     title,
     async () => {
@@ -541,6 +538,8 @@ async function prepareAndCommit(
         const id = await commitWithRequest(root, message, repo.options);
         committing = false;
         commits.push({ repo: root, id });
+        remaining.shift();
+        if (remaining.length) hold();
         if (postpone && checkRoot && projectIsOpen()) {
           if (staticChecks)
             void startPostCommitChecks(
@@ -576,7 +575,7 @@ async function prepareAndCommit(
         const data = error instanceof IpcError ? error.data : null;
         if (draft.amendTarget && data?.type === "amendConflict" && projectIsOpen()) {
           offerAmendRecovery(data.commit, draft.amendTarget, projectIsOpen, () => {
-            if (current()) finishCommitDraft(messageDraft, plan.included, clearMessage);
+            if (current()) finishCommitDraft(messageDraft, plan.included, clearMessage, partial);
             else if (projectIsOpen() && useCommit.getState().amendTarget === draft.amendTarget) void setAmend(false);
           });
           return true;
@@ -634,8 +633,17 @@ async function prepareAndCommit(
   );
   if (testSelection?.enabled && testTargets.length && projectIsOpen()) startPostCommitTests(testTargets, testSelection);
   if (committed !== undefined) {
-    finishCommitDraft(messageDraft, plan.included, clearMessage);
+    holdCommitDraft(null);
+    finishCommitDraft(messageDraft, plan.included, clearMessage, partial);
     void closeCommittedDiffs(plan.included.map((file) => file.path));
+  } else if (selection.repositories.length > 1) {
+    if (!commits.length) holdCommitDraft(held);
+    else if (projectIsOpen() && useVcs.getState().root === messageDraft.root) {
+      // The next Commit takes only what the remaining repositories still have to commit.
+      const done = selection.repositories.slice(0, commits.length).map((repo) => repo.root);
+      keepAmendFor(remaining);
+      leaveOutOfNextCommit(messageDraft, filesOf(done), partial);
+    }
   }
   // A Git commit moves HEAD, which reloads the Log; another system's working copy has no HEAD to watch.
   if (committed?.some(({ repo }) => vcsKindOf(repo ?? useVcs.getState().root) !== "git"))
@@ -647,29 +655,40 @@ function finishCommitDraft(
   draft: ReturnType<typeof captureCommitDraft>,
   included: readonly FileStatus[],
   clear: boolean,
+  /** The included files committed without some of their blocks or lines. */
+  partial: ReadonlySet<string>,
   message = draft.message,
 ) {
   rememberMessage(message, draft.root);
   keepMessageAfterCommit(message, clear, draft);
   if (useVcs.getState().root !== draft.root) return;
-  // What the user left out of this commit stays left out; only the committed changes start over.
+  leaveOutOfNextCommit(draft, included, partial);
+  useCommit.setState({ checkResult: null });
+}
+
+/** What the user left out of a commit stays left out; only the committed changes start over. */
+function leaveOutOfNextCommit(
+  draft: ReturnType<typeof captureCommitDraft>,
+  included: readonly FileStatus[],
+  partial: ReadonlySet<string>,
+) {
   const { dialogList, checks: userChecks, excludedHunks, excludedHunkLines } = useCommit.getState();
   const checks = remainingOverrides(userChecks, included);
-  if (dialogList)
-    for (const { path } of included) {
-      const check = userChecks.get(path);
-      const newBlocks =
-        excludedHunks.get(path) !== draft.excludedHunks.get(path) ||
-        excludedHunkLines.get(path) !== draft.excludedHunkLines.get(path);
-      // Left out since the commit started, by a dialog reopened meanwhile. Blocks left out of a file
-      // may not match its new HEAD, so all of the file stays out.
-      if (check === "none" || (check === "hunks" && newBlocks)) checks.set(path, "none");
-    }
+  for (const { path } of included) {
+    const committedInPart = partial.has(stripSlash(path));
+    if (!committedInPart && !dialogList) continue;
+    const check = userChecks.get(path);
+    const newBlocks =
+      excludedHunks.get(path) !== draft.excludedHunks.get(path) ||
+      excludedHunkLines.get(path) !== draft.excludedHunkLines.get(path);
+    // Left out of this commit, or since it started by a dialog reopened meanwhile. Blocks left out of
+    // a file may not match its new HEAD, so all of the file stays out.
+    if (check === "none" || (check === "hunks" && (committedInPart || newBlocks))) checks.set(path, "none");
+  }
   useCommit.setState({
     checks,
     excludedHunks: remainingOverrides(excludedHunks, included),
     excludedHunkLines: remainingOverrides(excludedHunkLines, included),
-    checkResult: null,
   });
 }
 
@@ -752,26 +771,6 @@ export async function deleteFiles(paths: readonly string[]) {
     },
     { refresh: false },
   );
-}
-
-/** Files the Rollback action applies to by default. */
-export function rollbackCandidates(
-  paths?: readonly string[],
-  status: readonly FileStatus[] = useVcs.getState().status,
-): FileStatus[] {
-  const changed = status.filter((f) => {
-    const g = groupOf(f);
-    return g === "changes" || g === "conflicts";
-  });
-  if (!paths?.length) return changed;
-  const set = new Set(paths.map(stripSlash));
-  // A selected change is just that change; other paths are folders and take the changes below them.
-  const entries = new Set(status.map((f) => stripSlash(f.path)));
-  const folders = [...set].filter((s) => !entries.has(s));
-  return changed.filter((f) => {
-    const p = stripSlash(f.path);
-    return set.has(p) || folders.some((s) => p.startsWith(s + "/"));
-  });
 }
 
 // Git stores an empty placeholder for intent-to-add. Restoring it would overwrite the working file.
@@ -988,20 +987,6 @@ function RollbackDialog({
       </div>
     </Dialog>
   );
-}
-
-/**
- * Add to VCS targets: the unversioned files among `paths` or below a selected
- * directory. Tracked changes inside a directory are not staged (unlike `git add -A dir`).
- */
-export function addToVcsTargets(paths: readonly string[], status: readonly FileStatus[]): string[] {
-  const untracked = status.filter((f) => effectiveKind(f) === "untracked").map((f) => stripSlash(f.path));
-  const out = new Set<string>();
-  for (const raw of paths) {
-    const p = stripSlash(raw);
-    for (const u of untracked) if (u === p || u.startsWith(`${p}/`)) out.add(u);
-  }
-  return [...out];
 }
 
 /** Puts unversioned files under version control (`git add`, `svn add`). */

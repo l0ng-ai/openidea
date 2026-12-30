@@ -11,6 +11,16 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Identifies the exact version the user can choose to overwrite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentConflict {
+    pub server: String,
+    pub path: crate::IpcPath,
+    pub remote_path: String,
+    pub version: String,
+}
+
 /// The file-parsing pass that the user can pause or resume.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 pub struct IndexScan {
@@ -349,6 +359,11 @@ pub enum IdeEvent {
         status: ServerStatus,
         message: Option<String>,
     },
+    /// The desktop can inspect the current grant and offer a review if the file changed.
+    PluginServerLaunchFailed {
+        plugin_id: String,
+        program: String,
+    },
     /// A running server lacks a capability; the UI offers the managed tool as a replacement.
     LanguageServerWarning {
         name: String,
@@ -404,6 +419,9 @@ pub enum IdeEvent {
     Debug {
         session: DebugSessionId,
         event: DebugEvent,
+    },
+    DeploymentConflicts {
+        conflicts: Vec<DeploymentConflict>,
     },
     Notify {
         level: NotifyLevel,
@@ -805,6 +823,21 @@ pub enum DebugEvent {
     ProgramInput,
     BreakpointsChanged {
         path: crate::IpcPath,
+    },
+    /// The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+    /// `index` is its place in the list last sent.
+    FunctionBreakpointChanged {
+        index: u32,
+        name: String,
+        verified: bool,
+        message: Option<String>,
+    },
+    /// The same for a field watchpoint.
+    DataBreakpointChanged {
+        index: u32,
+        data_id: String,
+        verified: bool,
+        message: Option<String>,
     },
     Terminated,
     Exited {

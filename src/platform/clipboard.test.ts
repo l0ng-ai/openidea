@@ -11,10 +11,25 @@ import {
   writeClipboardText,
 } from "./clipboard";
 
-beforeEach(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
+const { pluginWriteText, pluginReadText } = vi.hoisted(() => ({
+  pluginWriteText: vi.fn(async (_text: string) => {}),
+  pluginReadText: vi.fn(async () => "phone clipboard"),
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: pluginWriteText,
+  readText: pluginReadText,
+}));
+
+beforeEach(() => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  pluginWriteText.mockClear();
+  pluginReadText.mockClear();
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function transfer(text: string, files = true): DataTransfer {
@@ -35,19 +50,32 @@ const cases = [
 ];
 
 describe("clipboard text", () => {
-  it("reads and writes on the phone without sending clipboard commands to the paired computer", async () => {
+  it("reads and writes through the phone clipboard plugin instead of the paired computer", async () => {
     const route = vi.fn(() => null);
     const writeText = vi.fn();
-    vi.stubGlobal("navigator", { clipboard: { writeText, readText: async () => "local" } });
+    const readText = vi.fn(async () => "webview");
+    vi.stubGlobal("navigator", { clipboard: { writeText, readText } });
     setMachineRoute(route);
     try {
       await writeClipboardText("copy");
-      expect(writeText).toHaveBeenCalledWith("copy");
-      expect(await readClipboardText()).toBe("local");
+      expect(pluginWriteText).toHaveBeenCalledExactlyOnceWith("copy");
+      expect(writeText).not.toHaveBeenCalled();
+      expect(await readClipboardPlainText()).toBe("phone clipboard");
+      expect(pluginReadText).toHaveBeenCalledOnce();
+      expect(readText).not.toHaveBeenCalled();
       expect(route).not.toHaveBeenCalled();
     } finally {
       setMachineRoute(null);
     }
+  });
+
+  it("uses the phone clipboard plugin in a phone build before pairing", async () => {
+    vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await writeClipboardText("before pairing");
+    expect(pluginWriteText).toHaveBeenCalledExactlyOnceWith("before pairing");
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it.each(cases)("$name", async ({ text, paths, expected, calls }) => {

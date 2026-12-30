@@ -16,8 +16,9 @@ import { commands, nextRequestId, type InlayHint, type TextEdit } from "@/platfo
 import { tx } from "@/platform/i18n";
 import { docOf, lspRequest } from "../../lsp";
 import { offsetToPos, offsetsToRange, posToOffset, textEditsToChanges } from "../../positions";
-import { readFileLines } from "../../files";
-import { useProject } from "@/platform/project";
+import { requiresPythonMinor } from "./pyproject";
+
+export { requiredMinor } from "./pyproject";
 
 /** A name to annotate: the end of the name is where its annotation goes. */
 interface Slot {
@@ -92,10 +93,15 @@ export function declaredGlobal(scope: SyntaxNode, doc: Text, name: string): bool
     .getChild("Body")
     ?.cursor()
     .iterate((n) => {
+      if (n.name === "ScopeStatement") {
+        if (n.node.getChildren("VariableName").some((v) => doc.sliceString(v.from, v.to) === name)) found = true;
+        return false;
+      }
+      // A nested scope's global/nonlocal does not apply to `scope`.
       if (/^(?:FunctionDefinition|ClassDefinition|LambdaExpression)$/.test(n.name)) return false;
-      if (n.name !== "ScopeStatement") return;
-      if (n.node.getChildren("VariableName").some((v) => doc.sliceString(v.from, v.to) === name)) found = true;
-      return false;
+      // Only blocks/compound statements can hold a ScopeStatement; pruning expressions
+      // makes this O(statements) instead of O(function AST). Error nodes still descend.
+      return n.type.isError || /(?:Statement|Body|Clause|Group)$/.test(n.name);
     });
   return found;
 }
@@ -106,15 +112,8 @@ export function minorNeeded(type: string): number {
   return /\b(?:list|dict|set|frozenset|tuple|type)\[/.test(type) ? 9 : 0;
 }
 
-/** The lowest Python 3 minor version `requires-python` allows, or 0 when unknown. */
-export function requiredMinor(pyproject: readonly string[]): number {
-  const spec = pyproject.map((l) => /^\s*requires-python\s*=\s*["']([^"']*)["']/.exec(l)?.[1]).find(Boolean);
-  const m = spec && /(?:>=|~=|==)\s*3\.(\d+)/.exec(spec);
-  return m ? Number(m[1]) : 0;
-}
-
 /** The newest syntax the file's evaluated annotations may use (99: anything, under the future import). */
-export async function annotationMinor(tree: Tree, text: Text): Promise<number> {
+export async function annotationMinor(tree: Tree, text: Text, path: string): Promise<number> {
   const top = tree.topNode;
   const imports = [top, ...top.getChildren("StatementGroup")].flatMap((node) => node.getChildren("ImportStatement"));
   for (const statement of imports) {
@@ -133,9 +132,7 @@ export async function annotationMinor(tree: Tree, text: Text): Promise<number> {
     );
     if (annotations) return 99;
   }
-  const root = useProject.getState().project?.root;
-  const lines = root ? await readFileLines(`${root}/pyproject.toml`).catch(() => null) : null;
-  return lines ? requiredMinor(lines) : 0;
+  return requiresPythonMinor(path);
 }
 
 export const BUILTINS = new Set([
@@ -177,15 +174,30 @@ interface Annotation {
   edits: TextEdit[];
 }
 
-async function hoverAnnotation(view: EditorView, { end, value }: Slot): Promise<Annotation | null> {
-  const doc = docOf(view)!;
-  const hover = await lspRequest(() =>
-    commands.lspHover(nextRequestId(), doc.doc, offsetToPos(view.state.doc, end - 1)),
-  );
+/** How long an answer is reused: it can depend on other files, whose edits don't change this text. */
+const HOVER_REUSE_MS = 5_000;
+const hoverAnnotations = new WeakMap<Text, Map<number, { at: number; annotation: Annotation }>>();
+
+async function hoverAnnotation(
+  docId: number,
+  doc: Text,
+  { end, value }: Slot,
+  live: () => boolean,
+): Promise<Annotation | null> {
+  const cached = hoverAnnotations.get(doc)?.get(end);
+  if (cached && Date.now() - cached.at < HOVER_REUSE_MS) return cached.annotation;
+  const hover = await lspRequest(() => commands.lspHover(nextRequestId(), docId, offsetToPos(doc, end - 1)), live);
   const type = hover && builtinHoverType(hover.contents.value);
   if (!type) return null;
-  const at = offsetsToRange(view.state.doc, end, value ?? end);
-  return { label: `: ${type}`, edits: [{ range: at, new_text: value === undefined ? `: ${type}` : `: ${type} = ` }] };
+  const at = offsetsToRange(doc, end, value ?? end);
+  const annotation: Annotation = {
+    label: `: ${type}`,
+    edits: [{ range: at, new_text: value === undefined ? `: ${type}` : `: ${type} = ` }],
+  };
+  const byOffset = hoverAnnotations.get(doc) ?? new Map<number, { at: number; annotation: Annotation }>();
+  byOffset.set(end, { at: Date.now(), annotation });
+  hoverAnnotations.set(doc, byOffset);
+  return annotation;
 }
 
 function apply(view: EditorView, edits: readonly TextEdit[]): void {
@@ -202,15 +214,20 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
   const tree = syntaxTree(state);
   const target = annotationTarget(tree, state.doc, selection.head);
   if (!target) return [];
+  // Fully annotated signature: there is no return slot and no defaulted parameter to annotate.
+  if (target.kind === "function" && target.returns === null && target.params.length === 0) return [];
   await whenSynced(view);
+  const live = () => !signal.aborted && view.state.doc === state.doc;
+  if (!live()) return [];
   const line = state.doc.lineAt(selection.head);
   const span = target.kind === "function" ? target.header : { from: line.from, to: line.to };
-  const hints = await lspRequest(() =>
-    commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, span.from, span.to)),
+  const hints = await lspRequest(
+    () => commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, span.from, span.to)),
+    live,
   ).catch(() => [] as InlayHint[]);
   const evaluated = target.kind === "function" || target.evaluated;
-  const minor = evaluated ? await annotationMinor(tree, state.doc) : 99;
-  if (signal.aborted || view.state.doc !== state.doc) return [];
+  const minor = evaluated ? await annotationMinor(tree, state.doc, doc.path) : 99;
+  if (!live()) return [];
   const usable = (a: Annotation | null): Annotation | null => (a && minorNeeded(a.label) <= minor ? a : null);
   const fromHint = (h: InlayHint | undefined): Annotation | null =>
     h ? { label: h.label.trim(), edits: h.textEdits } : null;
@@ -218,9 +235,9 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
   if (target.kind === "variable") {
     const found = usable(
       fromHint(hintAt(state.doc, hints, target.slot.end, ":")) ??
-        (await hoverAnnotation(view, target.slot).catch(() => null)),
+        (await hoverAnnotation(doc.doc, state.doc, target.slot, live).catch(() => null)),
     );
-    if (!found || signal.aborted || view.state.doc !== state.doc) return [];
+    if (!found || !live()) return [];
     const annotation = found.label;
     return [
       {
@@ -234,9 +251,13 @@ export async function pythonTypeHintIntentions(view: EditorView, signal: AbortSi
 
   const returns = target.returns && usable(fromHint(hintAt(state.doc, hints, target.returns.end, "->")));
   const params = (
-    await Promise.all(target.params.map((p) => hoverAnnotation(view, p).then(usable, () => null)))
+    await Promise.all(
+      target.params.map((p) =>
+        live() ? hoverAnnotation(doc.doc, state.doc, p, live).then(usable, () => null) : Promise.resolve(null),
+      ),
+    )
   ).filter((a): a is Annotation => !!a);
-  if (signal.aborted || view.state.doc !== state.doc) return [];
+  if (!live()) return [];
   const out: ContributedIntention[] = [];
   if (returns) {
     const annotation = returns.label;

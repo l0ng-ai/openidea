@@ -727,6 +727,9 @@ pub struct PatchFile {
     pub applies: bool,
     #[serde(default)]
     pub missing_base: bool,
+    /// The patch creates the file, but a file is already at its path.
+    #[serde(default)]
+    pub exists: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -1050,6 +1053,7 @@ mod blame;
 mod block_history;
 mod case_rename;
 pub mod changelists;
+mod checked_out;
 mod cherry_pick_plan;
 mod cli;
 mod commit_message;
@@ -1082,6 +1086,7 @@ mod incoming;
 mod refs;
 mod remotes;
 mod repo;
+pub use checked_out::{Checkout, CheckoutRecord};
 pub use repo::DiffEntry;
 mod roots;
 pub mod settings_repo;
@@ -1360,11 +1365,16 @@ pub struct Repo {
     execution_allowed: std::sync::atomic::AtomicBool,
     git_executable: std::sync::RwLock<Option<std::sync::Arc<Path>>>,
     root: PathBuf,
+    /// The file system `root` was on when it was opened.
+    #[cfg(unix)]
+    device: Option<u64>,
     git_dir: PathBuf,
     inner: std::sync::Mutex<repo::Cache>,
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Untracked folders the last full status named as a whole.
+    untracked_folders: std::sync::RwLock<Vec<String>>,
     /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
     stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,
@@ -1449,6 +1459,53 @@ impl Repo {
         let _scope = self.execution_scope();
         Ok([self.git_dir.clone(), repo::absolute(self.gix()?.common_dir())?])
     }
+    pub fn review_ignored(&self, path: &Path) -> IdeResult<bool> {
+        let _scope = self.execution_scope();
+        let rel = self.rel_path(path)?;
+        if self.ignored.read().unwrap_or_else(|p| p.into_inner()).is_ignored_path(&rel) {
+            return Ok(true);
+        }
+        let result = cli::run_raw(self.root(), &["check-ignore", "--no-index", "-q", "--", &format!("./{rel}")], None)?;
+        Ok(result.code != Some(1))
+    }
+
+    /// The files outside the working tree that say what Git ignores here: `info/exclude` and
+    /// the user's `core.excludesFile` (or its default place).
+    pub fn ignore_rule_files(&self) -> IdeResult<Vec<PathBuf>> {
+        let _scope = self.execution_scope();
+        let ask = |args: &[&str]| -> IdeResult<Option<PathBuf>> {
+            let result = cli::run_raw(self.root(), args, None)?;
+            let text = String::from_utf8_lossy(&result.stdout);
+            let line = text.trim_end_matches(['\r', '\n']);
+            Ok((result.code == Some(0) && !line.is_empty()).then(|| self.root().join(line)))
+        };
+        let mut files: Vec<_> = ask(&["rev-parse", "--git-path", "info/exclude"])?.into_iter().collect();
+        match ask(&["config", "--path", "core.excludesFile"])? {
+            Some(file) => files.push(file),
+            None => files.extend(
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .filter(|dir| !dir.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+                    .map(|dir| dir.join("git/ignore")),
+            ),
+        }
+        Ok(files)
+    }
+
+    pub fn head_operation(&self, before: Option<&str>, after: Option<&str>) -> Option<String> {
+        let _scope = self.execution_scope();
+        let repo = self.gix().ok()?;
+        let reference = repo.try_find_reference("HEAD").ok()??;
+        let mut platform = reference.log_iter();
+        let mut lines = platform.rev().ok()??;
+        let line = lines.next()?.ok()?;
+        if line.new_oid != after? || before.is_some_and(|id| line.previous_oid != id) {
+            return None;
+        }
+        Some(line.message.to_string())
+    }
+
     /// Untracked files with one of these names (or under such a folder) are not reported.
     pub fn set_ignored_names(&self, names: IgnoredNames) {
         let _scope = self.execution_scope();
@@ -2106,7 +2163,7 @@ impl Repo {
     pub fn commit(&self, message: &str, amend: bool, sign_off: bool) -> IdeResult<String> {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
-        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
+        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new(), &|_| {})
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -2115,18 +2172,20 @@ impl Repo {
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<String> {
-        self.commit_with_cancel(message, options, encoding, &CancellationToken::new())
+        self.commit_with_cancel(message, options, encoding, &CancellationToken::new(), &|_| {})
     }
-    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires.
+    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires
+    /// and passes what the hooks of a successful commit printed to `output`.
     pub fn commit_with_cancel<E: Into<TextEncoding>>(
         &self,
         message: &str,
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
         cancel: &CancellationToken,
+        output: &dyn Fn(String),
     ) -> IdeResult<String> {
         let _scope = self.execution_scope();
-        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
+        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel, output)
     }
     /// Appends the commit prepared during a failed earlier Amend.
     pub fn keep_amend_commit(&self, commit: &str) -> IdeResult<String> {
@@ -2950,7 +3009,16 @@ impl Repo {
     /// Applies the file sections with the selected destination paths.
     pub fn apply_selected_patch(&self, patch: &str, paths: &[String]) -> IdeResult<ApplyOutcome> {
         let _scope = self.execution_scope();
-        patch::apply_selected(self, patch, paths)
+        patch::apply_selected(self, patch, paths, false)
+    }
+    /// Applies the patch, or the file sections of `paths`, replacing the files it creates that
+    /// are already on disk.
+    pub fn apply_patch_overwriting(&self, patch: &str, paths: Option<&[String]>) -> IdeResult<ApplyOutcome> {
+        let _scope = self.execution_scope();
+        match paths {
+            Some(paths) => patch::apply_selected(self, patch, paths, true),
+            None => patch::apply_overwriting(self, patch, ""),
+        }
     }
     /// Saves the changes of `paths` under `shelf_dir` and reverts them.
     pub fn shelve(&self, shelf_dir: &Path, name: &str, paths: &[PathBuf]) -> IdeResult<ShelvedChangeList> {

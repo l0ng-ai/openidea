@@ -1,4 +1,11 @@
 //! Metadata fingerprints for successful Maven launch builds.
+mod linked;
+mod linked_cache;
+pub(super) use linked::{linked_hash, linked_inputs};
+#[cfg(test)]
+pub(super) use linked_cache::REHASHES;
+pub use linked_cache::invalidate_linked_inputs;
+
 use super::*;
 use ide_core::maven_config::MavenConfig;
 use std::ffi::OsString;
@@ -26,11 +33,15 @@ pub struct LaunchFingerprint {
 /// unreadable file records a sentinel so one permission problem does not drop the whole
 /// fingerprint (that would just force a normal rebuild).
 fn content_hash(path: &Path) -> IdeResult<String> {
-    let mut file = match fs::File::open(path) {
+    let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("missing".into()),
         Err(e) => return Err(e.into()),
     };
+    hash_file(&file)
+}
+
+fn hash_file(mut file: &fs::File) -> IdeResult<String> {
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0; 64 * 1024];
     loop {
@@ -64,6 +75,7 @@ fn copied_as_is(root: &Path, path: &Path, hash: &str, class_dirs: &[PathBuf]) ->
 
 fn scan(
     root: &Path,
+    cache_sources: bool,
     path: &Path,
     files: &mut BTreeMap<PathBuf, Option<Stamp>>,
     ancestors: &mut HashSet<PathBuf>,
@@ -88,7 +100,19 @@ fn scan(
         // Directory mtimes change on irrelevant JDT writes. File paths detect additions/deletions.
         files.insert(path.to_path_buf(), None);
         for entry in fs::read_dir(path)? {
-            scan(root, &entry?.path(), files, ancestors, cancel)?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let entry = entry?;
+            let path = entry.path();
+            if cache_sources
+                && entry.file_type()?.is_file()
+                && let Some(stamp) = linked_cache::stamp(&path)?
+            {
+                files.insert(path, Some(stamp));
+            } else {
+                scan(root, cache_sources, &path, files, ancestors, cancel)?;
+            }
         }
         ancestors.remove(&canonical);
     } else if meta.is_file() {
@@ -120,6 +144,9 @@ fn collect(
     local_repo: Option<PathBuf>,
 ) -> IdeResult<Option<Collected>> {
     let local_repo = plan.steps.first().and_then(named_repository).or(local_repo);
+    if plan.steps.iter().any(super::used_open_parent) {
+        return Ok(None);
+    }
     let Some(mut inputs) = maven::launch_inputs(root, projects, local_repo) else { return Ok(None) };
     let mut environment: BTreeMap<String, String> = std::env::vars()
         .map(|(key, value)| (key.to_ascii_uppercase(), value))
@@ -210,9 +237,18 @@ pub(crate) fn scan_all(
     inputs: Vec<PathBuf>,
     cancel: &CancellationToken,
 ) -> IdeResult<BTreeMap<PathBuf, Option<Stamp>>> {
+    scan_with(root, inputs, cancel, |_| false)
+}
+
+fn scan_with(
+    root: &Path,
+    inputs: Vec<PathBuf>,
+    cancel: &CancellationToken,
+    cache_sources: impl Fn(&Path) -> bool,
+) -> IdeResult<BTreeMap<PathBuf, Option<Stamp>>> {
     let mut files = BTreeMap::new();
     for path in inputs {
-        scan(root, &path, &mut files, &mut HashSet::new(), cancel)?;
+        scan(root, cache_sources(&path), &path, &mut files, &mut HashSet::new(), cancel)?;
     }
     // Store project inputs relative to the project, including each file's relative path.
     Ok(files.into_iter().map(|(p, stamp)| (p.strip_prefix(root).unwrap_or(&p).to_path_buf(), stamp)).collect())
@@ -294,38 +330,58 @@ pub fn menu_fingerprint(
     cancel: &CancellationToken,
 ) -> IdeResult<Option<LaunchFingerprint>> {
     let plan = plan(root, model, BuildKind::Build, file, None, None, cancel)?;
+    menu_fingerprint_for_plan(root, model, file, &plan, cancel)
+}
+
+/// [`menu_fingerprint`] for a menu build whose [`BuildPlan`] is already known: `None` when it
+/// is not a Maven build (other build systems use their own up-to-date checks).
+pub(crate) fn menu_fingerprint_for_plan(
+    root: &Path,
+    model: &BuildModel,
+    file: Option<&Path>,
+    plan: &BuildPlan,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<LaunchFingerprint>> {
     if plan.system != BuildSystem::Maven {
         return Ok(None);
     }
     let Some(m) = &model.maven else { return Ok(None) };
-    let projects: Vec<&maven::MavenProject> = match file {
-        Some(file) => {
-            // The innermost linked project owning the file, as in single-file compilation.
-            let rel = rel_str(root, file);
-            let module = m
-                .projects
-                .iter()
-                .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
-                .max_by_key(|p| p.dir.len());
-            match module {
-                Some(project) if project.packaging != "pom" => {
-                    maven_launch_projects(root, m, &subdir(root, &project.dir), true)
-                }
-                _ => return Ok(None),
-            }
-        }
-        // A project build walks every linked project.
-        None => m.projects.iter().collect(),
-    };
+    let projects = menu_projects(root, m, file);
     if projects.is_empty() {
         return Ok(None);
     }
-    let Some(collected) = collect(root, &projects, &plan, None)? else { return Ok(None) };
+    let Some(collected) = collect(root, &projects, plan, None)? else { return Ok(None) };
     let Collected { inputs, environment, steps, inherited_hash } = collected;
     let scope = file.map(|f| rel_str(root, f));
     let parameters = serde_json::to_string(&("menu-build", scope, steps, environment, inherited_hash))
         .map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(Some(LaunchFingerprint { version: 2, parameters, files: scan_all(root, inputs, cancel)? }))
+}
+
+/// The Maven projects a menu build of `file` covers.
+fn menu_projects<'a>(root: &Path, m: &'a maven::MavenModel, file: Option<&Path>) -> Vec<&'a maven::MavenProject> {
+    // A project build walks every linked project.
+    let Some(file) = file else { return m.projects.iter().collect() };
+    // The innermost linked project owning the file, as in single-file compilation.
+    let rel = rel_str(root, file);
+    let module = m
+        .projects
+        .iter()
+        .filter(|p| rel == p.dir || rel.starts_with(&format!("{}/", p.dir)) || p.dir.is_empty())
+        .max_by_key(|p| p.dir.len());
+    match module {
+        Some(project) if project.packaging != "pom" => {
+            maven_launch_projects(root, m, &subdir(root, &project.dir), true)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a menu build of `file` covers a Maven project outside the root. Maven decides about
+/// these: their files aren't hashed and their class files aren't compared.
+pub fn builds_outside(root: &Path, model: &BuildModel, file: Option<&Path>) -> bool {
+    let projects = model.maven.as_ref().map(|m| menu_projects(root, m, file));
+    projects.unwrap_or_default().iter().any(|p| Path::new(&p.dir).is_absolute())
 }
 
 /// Input fingerprint of one Maven module's menu build (#4078): its POM chain,
@@ -346,6 +402,21 @@ pub(super) fn module_fingerprint(
 }
 
 impl LaunchFingerprint {
+    /// Whether an input inside the project was written after `since`: a build that started then may
+    /// have read it before. What the build itself writes, below `target`, doesn't count.
+    pub(crate) fn edited_since(&self, since: SystemTime) -> bool {
+        self.files.iter().any(|(path, stamp)| {
+            matches!(stamp, Some((_, modified, Some(_))) if *modified > since)
+                && !path.components().any(|c| c.as_os_str() == "target")
+        })
+    }
+
+    /// Whether any input was written after `since`, wherever it lives: unlike [`Self::edited_since`],
+    /// no folder is assumed to hold only build outputs.
+    pub(crate) fn any_edited_since(&self, since: SystemTime) -> bool {
+        self.files.values().any(|stamp| matches!(stamp, Some((_, modified, _)) if *modified > since))
+    }
+
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).
     pub(crate) fn new(parameters: String, files: BTreeMap<PathBuf, Option<Stamp>>) -> Self {
         LaunchFingerprint { version: 2, parameters, files }
@@ -354,6 +425,11 @@ impl LaunchFingerprint {
     /// Whether an input path present in the previous fingerprint disappeared from the current one.
     pub fn has_removed_input(&self, current: &Self) -> bool {
         self.files.keys().any(|path| !current.files.contains_key(path))
+    }
+
+    /// The input files that exist; those inside the project are relative to it.
+    pub(super) fn input_files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().filter(|(_, stamp)| stamp.is_some()).map(|(path, _)| path.as_path())
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.

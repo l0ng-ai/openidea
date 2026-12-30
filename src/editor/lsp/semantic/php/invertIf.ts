@@ -10,6 +10,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { content } from "../javascript/flipIf";
+import { endsInOpenIf } from "./danglingElse";
 
 type Source = (node: SyntaxNode) => string;
 
@@ -135,13 +136,6 @@ function form(state: EditorState, branch: SyntaxNode | null): string | null {
   if (branch?.name === "Block") return branch.lastChild!.name === "}" ? "Block" : null;
   if (branch?.name === "ColonBlock") return "ColonBlock";
   return branch && SIMPLE.has(branch.name) && state.sliceDoc(branch.to - 1, branch.to) === ";" ? "statement" : null;
-}
-
-/** Whether `branch` ends in an `if` that would take an `else` behind it. */
-function endsInOpenIf(branch: SyntaxNode): boolean {
-  for (let node = branch.lastChild; node && node.name !== "Block"; node = node.lastChild)
-    if (node.name === "IfStatement" && !node.getChild("else") && !node.getChild("endif")) return true;
-  return false;
 }
 
 /** The condition of the `if` or `elseif` whose keyword or condition is at `pos`. */

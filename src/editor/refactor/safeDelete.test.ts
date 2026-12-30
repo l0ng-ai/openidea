@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
+import { javascript } from "@codemirror/lang-javascript";
 import { render } from "@testing-library/react";
 import type { ConfirmOptions, MessageRequest } from "@/workbench/messages";
 import type { LocalSymbol, Location, Locals, OutlineItem, Pos, Range, StructuralRanges, SyntaxNode } from "@/bindings";
@@ -18,10 +19,16 @@ let goto: Answer<Location[]> = ok([]);
 let outline: Answer<OutlineItem[]> = ok([]);
 /** Outlines of the documents opened for a search, by document id (others answer `outline`). */
 let outlinesByDoc: Record<number, OutlineItem[]> = {};
+/** Python outlines read by path for the inheritance lookups. */
+let pythonOutlines: Record<string, OutlineItem[]> = {};
 /** Called with the position searched from. */
 let references: (pos: Pos) => ReturnType<Answer<Location[]>> = ok([]);
 const lspGoto = vi.fn(async () => goto());
 const docOutline = vi.fn(async (doc: number) => (outlinesByDoc[doc] ? ok(outlinesByDoc[doc])() : outline()));
+const docPythonOutlineAt = vi.fn(async (path: string) => ({
+  status: "ok" as const,
+  data: pythonOutlines[path] ?? [],
+}));
 const lspReferences = vi.fn(async (_request: number, _doc: number, pos: Pos) => {
   const r = references(pos);
   return r.status === "ok" ? { status: "ok" as const, data: { locations: r.data, incomplete: null } } : r;
@@ -54,6 +61,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       ...actual.commands,
       lspGoto,
       docOutline,
+      docPythonOutlineAt,
       lspReferences,
       lspFileReferences,
       lspCodeActions,
@@ -124,7 +132,11 @@ function editor(text: string, caretNeedle: string, language = "rust", path = "/p
     state: EditorState.create({
       doc: text,
       selection: { anchor: text.indexOf(caretNeedle) + 1 },
-      extensions: [history(), lspDoc.of({ doc: 1, path, language, uiMode: null, readOnly: false })],
+      extensions: [
+        history(),
+        language === "typescript" ? javascript({ typescript: true }) : [],
+        lspDoc.of({ doc: 1, path, language, uiMode: null, readOnly: false }),
+      ],
     }),
   });
   views.push(view);
@@ -148,6 +160,7 @@ beforeEach(() => {
   goto = ok([]);
   outline = ok([]);
   outlinesByDoc = {};
+  pythonOutlines = {};
   python.hierarchy = null;
   references = ok([]);
   locals = { status: "noIdentifier" };
@@ -347,7 +360,7 @@ describe("safeDelete in the editor", () => {
     const base = "class Repository(ABC):\n    @abstractmethod\n    def save(self): ...\n";
     const abstract = item(base, "save", "def save(self): ...", "method");
     docIds["/p/base.py"] = 7;
-    outlinesByDoc[7] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
+    pythonOutlines["/p/base.py"] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
     // `self._repo.save()` with `_repo: Repository` is a reference of the base's method only.
     const call: Location = { path: "/p/service.py", range: { start: { line: 9, col: 19 }, end: { line: 9, col: 23 } } };
     references = (pos) => ok(pos.line === abstract.selection_range.start.line ? [call] : [])();
@@ -357,6 +370,7 @@ describe("safeDelete in the editor", () => {
     expect(ask.mock.calls[0]![0].title).toBe("Usages Detected");
     expect(executeAction).toHaveBeenCalledWith("find.showUsageResults", { symbol: "save", locations: [call] });
     expect(v.state.doc.toString()).toBe(impl);
+    expect(docPythonOutlineAt).toHaveBeenCalledWith("/p/base.py");
     // The base's method is searched in its own document, under the same request.
     const calls = lspReferences.mock.calls.map(([request, doc, pos]) => ({ request, doc, pos }));
     expect(calls.map((c) => [c.doc, c.pos])).toEqual([
@@ -381,7 +395,7 @@ describe("safeDelete in the editor", () => {
     const base = "class Repository(ABC):\n    @abstractmethod\n    def save(self): ...\n";
     const abstract = item(base, "save", "def save(self): ...", "method");
     docIds["/p/base.py"] = 7;
-    outlinesByDoc[7] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
+    pythonOutlines["/p/base.py"] = [{ ...item(base, "Repository", base.trimEnd(), "class"), children: [abstract] }];
     references = (pos) =>
       pos.line === abstract.selection_range.start.line
         ? { status: "error", error: { kind: "protocol", message: "boom" } }
@@ -567,6 +581,168 @@ describe("file references", () => {
     abort.abort();
     await expect(search).rejects.toMatchObject({ kind: "cancelled" });
     expect(cancelRequest).toHaveBeenCalledWith(lspFileReferences.mock.calls.at(-1)![0]);
+  });
+});
+
+describe("safeDelete of a declaration the server reports only a part of", () => {
+  /** The text after Safe Delete on `name`, reported with the extent `reported`; null when refused. */
+  async function deleted(
+    language: string,
+    text: string,
+    reported: string,
+    name: string,
+    kind: OutlineItem["kind"] = "function",
+  ) {
+    const from = text.indexOf(reported);
+    const at = from + reported.search(new RegExp(`\\b${name}\\b(?!.*\\b${name}\\b)`, "s"));
+    outline = ok([
+      {
+        ...item(text, name, reported, kind),
+        selection_range: rangeOf(text, at, at + name.length),
+      },
+    ]);
+    const v = editor(text, "", language);
+    v.dispatch({ selection: { anchor: at } });
+    await safeDelete(v);
+    if (showHint.mock.calls.length) {
+      expect(v.state.doc.toString()).toBe(text);
+      expect(confirmChecked).not.toHaveBeenCalled();
+      return null;
+    }
+    return v.state.doc.toString();
+  }
+
+  // Extents as tsserver 6.0 reports them: a variable's starts at its name.
+  describe("TypeScript", () => {
+    const ts = (text: string, reported: string, name: string) =>
+      deleted("typescript", text, reported, name, "variable");
+
+    it.each([
+      ["const", "const a = 1;\nlet b = 2;\n", "a = 1", "let b = 2;\n"],
+      [
+        "an exported arrow function",
+        "/** Doc. */\nexport const a = () => {\n  f();\n};\n\ng();\n",
+        "a = () => {\n  f();\n}",
+        "g();\n",
+      ],
+      ["export on its own line", "export\nconst a = 1;\ng();\n", "a = 1", "g();\n"],
+      ["declare", "export declare const a: number;\ng();\n", "a: number", "g();\n"],
+      ["in a namespace", "namespace N {\n  export const a = 1;\n  f();\n}\n", "a = 1", "namespace N {\n  f();\n}\n"],
+      [
+        "in a function",
+        "function f() {\n  const a = () => 1;\n  g();\n}\n",
+        "a = () => 1",
+        "function f() {\n  g();\n}\n",
+      ],
+      [
+        "in a case",
+        "switch (x) {\n  case 1:\n    const a = 1;\n    g();\n}\n",
+        "a = 1",
+        "switch (x) {\n  case 1:\n    g();\n}\n",
+      ],
+      ["one of several names", "const\n  a = 1,\n  b = 2;\n", "a = 1", "const\n  b = 2;\n"],
+      ["one name of an object pattern", "const {\n  a,\n  b,\n} = x;\n", "a", "const {\n  b,\n} = x;\n"],
+    ])("%s", async (_, text, reported, left) => {
+      expect(await ts(text, reported, "a")).toBe(left);
+    });
+
+    it.each([
+      ["the last of several names", "const b = 2,\n  a = 1;\ng();\n", "a = 1"],
+      ["the only statement of an if", "if (x)\n  var a = 1;\ng();\n", "a = 1"],
+      ["a name whose comma is on the next line", "const\n  a = 1\n  , b = 2;\n", "a = 1"],
+      ["a loop variable", "for (\n  var a = 1;\n  a < 2;\n) {}\n", "a = 1"],
+      ["an element of an array pattern", "const [\n  a,\n  b,\n] = x;\n", "a"],
+      ["code before it on the line", "f(); const a = 1;\n", "a = 1"],
+    ])("refuses %s", async (_, text, reported) => {
+      expect(await ts(text, reported, "a")).toBeNull();
+    });
+
+    it("counts usages outside the whole statement", async () => {
+      const text = "export const a = () => a();\ng();\n";
+      references = ok([{ path: "/p/a.rs", range: rangeOf(text, text.indexOf("a()"), text.indexOf("a()") + 1) }]);
+      expect(await ts(text, "a = () => a()", "a")).toBe("g();\n");
+      expect(ask).not.toHaveBeenCalled();
+    });
+  });
+
+  // Extents as clangd reports them: without a template header; every declarator from the shared type.
+  describe("C++", () => {
+    const rest = "int keep(int x) { return x; }\n";
+    it.each([
+      ["template header", "template <typename T>\n"],
+      ["header on the same line", "template <typename T> "],
+      ["header over several lines", "template <\n  typename A,\n  typename B\n>\n"],
+      ["member template of a class template", "template <typename T>\ntemplate <typename U>\n"],
+      ["requires clause", "template <typename T> requires (sizeof(T) > 1)\n"],
+      ["requires expression", "template <typename T> requires requires(T t) { t.x; }\n"],
+      ["requires expressions", "template <class T>\n  requires C<T> && requires { typename T::x; } && D<T>\n"],
+      ["braces in a default argument", "template <class T, T N = T{}>\n"],
+      ["attribute", "[[noreturn]]\n"],
+      ["header, comment and attribute", "template <typename T>\n// {comment};\n[[nodiscard]]\n"],
+      ["linkage", 'extern "C"\n'],
+      ["alignment", "alignas(16)\n"],
+    ])("takes the %s", async (_, header) => {
+      const decl = "void gone(int a, int b) {}";
+      for (const before of ["", "#include <vector>\n", "int f() { return 1; }\n", "struct S;\n", "namespace n {\n"])
+        // oxlint-disable-next-line no-await-in-loop -- each run uses the shared outline fake
+        expect(await deleted("cpp", `${before}${header}${decl}\n${rest}`, decl, "gone")).toBe(before + rest);
+    });
+
+    it("leaves the attribute of an earlier enum constant", async () => {
+      const text = 'enum class E {\n  Ok\n  [[deprecated("x")]],\n  B,\n  gone,\n};\n';
+      expect(await deleted("cpp", text, "gone", "gone", "enum")).toBe(text.replace("  gone,\n", ""));
+    });
+
+    it("takes the header of a constructor", async () => {
+      const text = "struct S {\n  template <class T, class U>\n  gone(T t, U u);\n  int x;\n};\n";
+      expect(await deleted("cpp", text, "gone(T t, U u)", "gone", "constructor")).toBe("struct S {\n  int x;\n};\n");
+      expect(confirmChecked.mock.calls[0]![0].message).toBe("Delete Constructor 'gone'?");
+    });
+
+    it("leaves what precedes the header", async () => {
+      const text = "class Q {\n  Q_OBJECT\npublic:\n  template <class T>\n  void gone();\n  int x;\n};\n";
+      expect(await deleted("cpp", text, "void gone()", "gone", "method")).toBe(
+        "class Q {\n  Q_OBJECT\npublic:\n  int x;\n};\n",
+      );
+      const body = "template <class T> T f() requires(C<T>) {\n}\nint gone;\nint x;\n";
+      expect(await deleted("cpp", body, "int gone", "gone", "variable")).toBe(
+        "template <class T> T f() requires(C<T>) {\n}\nint x;\n",
+      );
+    });
+
+    it.each([
+      ["the second of two names", "int a, gone;\n", "int a, gone"],
+      ["a name after an initializer", "int a = f(1, 2), gone;\n", "int a = f(1, 2), gone"],
+      ["the first name, the next one on its own line", "int gone,\n  b;\n", "int gone"],
+      ["a variable of a named type's declaration", "struct P { int a; } gone;\n", "struct P { int a; } gone"],
+      [
+        "a typedef of a struct whose name it starts with",
+        "typedef struct go { int a; } gone;\n",
+        "typedef struct go { int a; } gone",
+      ],
+      ["a typedef of a named struct", "typedef struct P { int a; } gone;\n", "typedef struct P { int a; } gone"],
+    ])("refuses %s", async (_, text, reported) => {
+      expect(await deleted("cpp", text + rest, reported, "gone", "variable")).toBeNull();
+      expect(showHint.mock.calls.at(-1)![1]).toContain("The declaration declares other names too");
+    });
+
+    it.each([
+      ["commas in template arguments", "std::map<int, std::pair<int, int>> gone;\n", "variable"],
+      ["commas in attribute arguments", "__attribute__((format(printf, 1, 2))) void gone(char *, ...);\n", "function"],
+      ["a shift in template arguments", "std::array<int, 1 << 4> gone;\n", "variable"],
+      ["commas in a macro", "DEFINE_VAR(int, gone);\n", "variable"],
+      ["a typedef of a struct with the same name", "typedef struct gone { struct gone *next; } gone;\n", "struct"],
+      ["a named type inside an unnamed one", "typedef struct { union V { int i; } v; } gone;\n", "struct"],
+      ["a typedef of an unnamed struct", "typedef struct { int a, b; } gone;\n", "struct"],
+      ["the same with an attribute", "typedef struct __attribute__((packed)) { int a; } gone;\n", "struct"],
+      // clangd's kind for enum constants is that of the enum.
+      ["an enum constant", "enum E {\ngone,\nB };\n", "enum"],
+    ] as const)("deletes with %s", async (_, text, kind) => {
+      const reported = kind === "enum" ? "gone" : text.slice(0, -2);
+      expect(await deleted("cpp", text + rest, reported, "gone", kind)).toBe(
+        kind === "enum" ? `enum E {\nB };\n${rest}` : rest,
+      );
+    });
   });
 });
 

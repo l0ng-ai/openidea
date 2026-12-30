@@ -38,11 +38,28 @@ export const useTodos = create<TodoState>(() => ({
   scopedScanning: false,
 }));
 
+/** Content equality for live lists; a new TodoItem field must be compared here too. */
+function sameTodoItems(a: readonly TodoItem[], b: readonly TodoItem[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i]!;
+      return x.path === y.path && x.line === y.line && x.col === y.col && x.keyword === y.keyword && x.text === y.text;
+    })
+  );
+}
+
 export function setLiveTodos(path: string, items: TodoItem[] | null) {
   useTodos.setState((s) => {
+    if (items) {
+      // `has` matters: the first [] for an opened file must still mask the backend scan.
+      if (s.live.has(path) && sameTodoItems(s.live.get(path)!, items)) return s;
+      const live = new Map(s.live);
+      live.set(path, items);
+      return { live };
+    }
     const live = new Map(s.live);
-    if (items) live.set(path, items);
-    else if (!live.delete(path)) return s;
+    if (!live.delete(path)) return s;
     return { live };
   });
 }

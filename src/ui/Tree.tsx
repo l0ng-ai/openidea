@@ -3,7 +3,9 @@
  * (↑↓←→, Enter / F4 / ⌘↓, Home/End, PageUp/PageDown, Shift-extend) and speed
  * search: typing while the tree is focused highlights matches and jumps to them
  * (↑/↓ cycle matches, Home/End first / last match, Esc clears; ←/→, Enter and
- * PageUp/PageDown close it and act as usual); `speedSearchMode="filter"` hides
+ * PageUp/PageDown close it and act as usual, except while the field's Show Only
+ * Matches filter is on: that filter stays until Escape or the query is cleared);
+ * `speedSearchMode="filter"` hides
  * rows that neither match nor contain a match.
  */
 import { useFormFactor } from "@/platform/formFactor";
@@ -24,6 +26,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import type { IconName } from "./icons";
@@ -32,6 +35,7 @@ import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNo
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { smoothWheel } from "./smoothWheel";
 import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
@@ -222,6 +226,9 @@ export interface TreeProps<T> {
   stickyScroll?: boolean;
 }
 
+/** How long a pane keeps its size before its rows are measured again. */
+const PANE_SETTLE_MS = 100;
+
 /** Remember intrinsic widths by identity, including rows outside the virtual window. */
 function useContentWidth<T>(
   scroller: RefObject<HTMLDivElement | null>,
@@ -245,6 +252,10 @@ function useContentWidth<T>(
     let remeasure = true;
     let maximum = 0;
     let frame = 0;
+    /** Whether the pane had a layout when its size was last reported. */
+    let shown = false;
+    /** Running while the pane is being resized. */
+    let settled: ReturnType<typeof setTimeout> | undefined;
     const measure = () => {
       frame = 0;
       // Hidden tool windows have no layout. Keep their estimates until shown;
@@ -304,6 +315,18 @@ function useContentWidth<T>(
       frame ||= requestAnimationFrame(measure);
     };
     const observer = new ResizeObserver((entries) => {
+      // The rows fill the pane, so all of them follow a divider being dragged while their contents
+      // keep their width: measuring them on each frame of the drag would lay the tree out twice more.
+      const wasShown = shown;
+      shown = element.clientWidth > 0;
+      if (measuredRows && wasShown && shown && entries.some(({ target }) => target === element)) {
+        clearTimeout(settled);
+        settled = setTimeout(() => {
+          settled = undefined;
+          request(true);
+        }, PANE_SETTLE_MS);
+      }
+      if (settled !== undefined) return;
       for (const { target } of entries) {
         if (target === element) remeasure = true;
         else resized.add(target);
@@ -315,6 +338,7 @@ function useContentWidth<T>(
     request();
     return () => {
       schedule.current = null;
+      clearTimeout(settled);
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
@@ -423,6 +447,7 @@ export function Tree<T>(props: TreeProps<T>) {
     top: number;
     height: number;
     maxWidth: number;
+    clipLeft: number;
     /** Where the row's trailing action stays while the row is in place, in viewport coordinates. */
     action: { left: number; right: number; top: number; bottom: number } | null;
   } | null>(null);
@@ -528,6 +553,7 @@ export function Tree<T>(props: TreeProps<T>) {
     if (!tree || !wrap) return;
 
     let recentWheel: { time: number; x: number; y: number }[] = [];
+    const smooth = smoothWheel(tree);
 
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
@@ -539,6 +565,14 @@ export function Tree<T>(props: TreeProps<T>) {
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      // macOS WebKit scrolls wheel input on a compositor thread. Mixing that with scripted offsets leaves paint and
+      // hit-testing on different scroll positions, so cancel handled wheels from the first event, even at the edges.
+      // A tree with nothing to scroll leaves the wheel to the page around it.
+      const scrolls =
+        (dy && tree.scrollHeight - tree.clientHeight > 1) ||
+        (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1);
+      if (scrolls && isMacHost()) event.preventDefault();
+      if (smooth.scroll(event, dy)) return event.preventDefault();
       const { scrollTop, scrollLeft } = tree;
       if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
         // Match the dominant axis over the recent gesture, including its momentum events.
@@ -554,7 +588,10 @@ export function Tree<T>(props: TreeProps<T>) {
       if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
-    return () => wrap.removeEventListener("wheel", onWheel);
+    return () => {
+      wrap.removeEventListener("wheel", onWheel);
+      smooth.stop();
+    };
   }, [emptyState, horizontalOverlay, rowHeight]);
 
   /**
@@ -867,10 +904,12 @@ export function Tree<T>(props: TreeProps<T>) {
       return;
     }
     const range = e.shiftKey && multiSelect;
+    // With Show Only Matches on, the filter stays while the tree is navigated or expanded (as for a click).
+    const keepFilter = speedSearchField && onlyMatches;
     // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
       if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
-      endSearch();
+      if (!keepFilter) endSearch();
       if (!onJumpToSource || (!row.loading && onJumpToSource(row.node, selected) === false)) activate(row, e);
       e.preventDefault();
       e.stopPropagation();
@@ -900,14 +939,14 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "ArrowRight":
-        endSearch();
+        if (!keepFilter) endSearch();
         if (!row) return;
         if (row.expandable && !row.expanded) setExpanded(row, true);
         else if (row.expanded && rows[leadIndex + 1]?.parentKey === row.key && !rows[leadIndex + 1]!.loading)
           selectIndex(leadIndex + 1);
         break;
       case "ArrowLeft":
-        endSearch();
+        if (!keepFilter) endSearch();
         if (!row) return;
         if (row.expanded) setExpanded(row, false);
         else if (row.parentKey != null) {
@@ -925,16 +964,16 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "PageDown":
-        endSearch();
+        if (!keepFilter) endSearch();
         selectIndex(Math.min(rows.length - 1, Math.max(0, leadIndex) + pageSize), range ? "range" : "single");
         break;
       case "PageUp":
-        endSearch();
+        if (!keepFilter) endSearch();
         selectIndex(Math.max(0, leadIndex - pageSize), range ? "range" : "single");
         break;
       case "Enter":
         if (!row) return;
-        endSearch();
+        if (!keepFilter) endSearch();
         activate(row, e);
         break;
       case "a":
@@ -984,6 +1023,7 @@ export function Tree<T>(props: TreeProps<T>) {
 
   // A row cut off by the pane's right edge breaks out past its edge while hovered so its content reads.
   // Hovering its trailing action's place keeps the row in place instead, revealing the action.
+  // Pointer-event updates flush before paint: a deferred popout paints the :hover-revealed action for a frame.
   const popoutFor = (el: HTMLElement, row: Row<T>, e: React.PointerEvent) => {
     if (!props.expandOnHover || !props.horizontalScroll) return;
     const tree = scrollRef.current;
@@ -997,7 +1037,7 @@ export function Tree<T>(props: TreeProps<T>) {
         e.clientY >= action.top &&
         e.clientY <= action.bottom
       ) {
-        setPopout(null);
+        flushSync(() => setPopout(null));
       }
       return;
     }
@@ -1006,34 +1046,42 @@ export function Tree<T>(props: TreeProps<T>) {
     const visibleRight = box.right - (tree.hasAttribute("data-scrollbar-shown") ? 8 : 2);
     const actionEl = props.rowActionSelector ? el.querySelector<HTMLElement>(props.rowActionSelector) : null;
     const actionRect = actionEl?.getBoundingClientRect();
+    const actionLeft = actionRect ? Math.max(box.left, actionRect.left) : null;
     // The action keeps its place at the pane's right edge: hovering that band shows the action
     // instead of breaking the row out, so the action never jumps with the row.
     const overAction =
-      !!actionRect &&
-      e.clientX >= actionRect.left &&
+      actionLeft !== null &&
+      e.clientX >= actionLeft &&
       e.clientX <= visibleRight &&
       e.clientY >= rect.top &&
       e.clientY <= rect.bottom;
     if (overAction) {
-      if (popout) setPopout(null);
+      if (popout) flushSync(() => setPopout(null));
       return;
     }
     // A row narrower than the pane still spans to the border; only overflowing content counts.
     const paddingRight = parseFloat(getComputedStyle(el).paddingRight) || 0;
     if (rect.right - paddingRight <= visibleRight + 0.5) return;
     const paddingLeft = parseFloat(getComputedStyle(tree).paddingLeft) || 0;
-    const left = Math.max(0, rect.left, box.left + paddingLeft);
+    // Keep the popout anchored to the row's scrolled viewport position and clip only the
+    // portion already scrolled past the tree's left edge.
+    const left = Math.max(rect.left, box.left + paddingLeft - tree.scrollLeft);
+    const clipLeft = Math.max(0, box.left - left);
     const view = el.ownerDocument.defaultView ?? window;
-    setPopout({
-      key: row.key,
-      left,
-      top: rect.top,
-      height: rect.height,
-      maxWidth: Math.max(0, view.innerWidth - left - 8),
-      action: actionRect ? { left: actionRect.left, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
-    });
+    flushSync(() =>
+      setPopout({
+        key: row.key,
+        left,
+        top: rect.top,
+        height: rect.height,
+        maxWidth: Math.max(0, view.innerWidth - left - 8),
+        clipLeft,
+        action:
+          actionLeft !== null ? { left: actionLeft, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
+      }),
+    );
   };
-  const clearPopout = (key: string) => setPopout((current) => (current?.key === key ? null : current));
+  const clearPopout = (key: string) => flushSync(() => setPopout((current) => (current?.key === key ? null : current)));
   useEffect(() => {
     if (!popout) return;
     const clear = () => setPopout(null);
@@ -1308,6 +1356,8 @@ export function Tree<T>(props: TreeProps<T>) {
                   left: activePopout.left,
                   height: activePopout.height,
                   maxWidth: activePopout.maxWidth,
+                  clipPath:
+                    activePopout.clipLeft > 0 ? `inset(-16px -16px -16px ${activePopout.clipLeft}px)` : undefined,
                 }
               : style;
             return (

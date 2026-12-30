@@ -124,6 +124,38 @@ fn interrupted_download_resumes_with_range() {
     assert!(!dir.path().join("archive.tar.gz.url").exists());
 }
 
+/// curl throws the received bytes away before its own `--retry`, so `download` retries instead.
+#[cfg(unix)]
+#[test]
+fn a_stalled_download_continues_within_the_same_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (curl, dest) = (dir.path().join("curl"), dir.path().join("archive"));
+    // Stalls after the first half, unless told to retry by itself.
+    let script = "#!/bin/sh\nretry=''; prev=''; for a in \"$@\"; do case \"$prev\" in -o) out=$a;; --retry) retry=$a;; esac; prev=$a; done\n\
+                  [ \"$retry\" = 0 ] || { : > \"$out\"; exit 28; }\n\
+                  if [ -s \"$out\" ]; then printf half2 >> \"$out\"; else printf half1 > \"$out\"; exit 28; fi\n";
+    fs::write(&curl, script).unwrap();
+    crate::archive::make_executable(&curl).unwrap();
+    let http = Http::new(dir.path().as_os_str()).unwrap();
+    http.download("https://example.test/archive", &dest, None, &CancellationToken::new(), &|_| {}).unwrap();
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "half1half2");
+}
+
+/// Keeping a partial file must not keep the disk full.
+#[cfg(unix)]
+#[test]
+fn a_download_that_filled_the_disk_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (curl, dest) = (dir.path().join("curl"), dir.path().join("archive"));
+    let script = "#!/bin/sh\nprev=''; for a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\n\
+                  printf half > \"$out\"; exit 23\n";
+    fs::write(&curl, script).unwrap();
+    crate::archive::make_executable(&curl).unwrap();
+    let http = Http::new(dir.path().as_os_str()).unwrap();
+    assert!(http.download("https://example.test/archive", &dest, None, &CancellationToken::new(), &|_| {}).is_err());
+    assert!(!dest.exists());
+}
+
 #[test]
 fn interrupted_download_restarts_without_range_support() {
     let Some(http) = http() else { return };

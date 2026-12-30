@@ -10,7 +10,7 @@ const captureDir = process.env.OPENIDEA_ACCEPTANCE_DIR;
 /** Opens the dialog as the action does after the server answered, for the editor's view. */
 async function openDialog(page: Page, kind: "pullUp" | "pushDown") {
   await page.evaluate(async (kind) => {
-    const module = "/src/editor/refactor/hierarchy.ts";
+    const module = "/src/editor/refactor/dialogStores.ts";
     const { useHierarchyDialog } = await import(/* @vite-ignore */ module);
     const view = (document.querySelector(".cm-content") as unknown as { cmTile: { view: { state: { doc: unknown } } } })
       .cmTile.view;

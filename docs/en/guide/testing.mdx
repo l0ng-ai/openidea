@@ -60,7 +60,7 @@ A test run opens a tab in the **Run** tool window with the test tree next to the
 - **⋯ › Test Runner Options › Track Running Test** selects each test, with its output, as it starts while the run is in progress. It is on by default.
 - **⋯ › Test Runner Options › Navigate with Single Click** opens the source of the test you select with a click or the arrow keys, and leaves the focus in the tree. It is off by default.
 - Right-click a test or a selection for **Run '…'**, **Debug '…'** and **Jump to Source**.
-- For an assertion failure with expected and actual values, **Show Diff** opens them side by side. It reads them from the output of JUnit, TestNG, Jest, Vitest, Playwright, pytest, PHPUnit, Rust, xUnit, NUnit, MSTest, Minitest, Zig and others.
+- For an assertion failure with expected and actual values, **Show Diff** opens them side by side. It reads them from the output of JUnit, TestNG, Jest, Vitest, Playwright, pytest, PHPUnit, Rust, xUnit, NUnit, MSTest, Minitest, Go testify, Zig and others. Use `<Click to see difference>` in the test output, with one link per failed testify comparison.
 - For a Jest or Vitest snapshot mismatch, **Update Snapshot** (on the test or its file or suite, above the failure output, and in the gutter run menu) reruns just those tests with `-u`, so only their snapshots are rewritten.
 
 Detected test configurations show results in the tree automatically. For your own configuration, turn on **Modify options › Show results in the test runner**.
@@ -75,10 +75,13 @@ Detected test configurations show results in the tree automatically. For your ow
 | ---------------------------------- | ----- | --------------- |
 | **Rerun** (in the Run tool window) | `⌘R`  | `Ctrl+F5`       |
 | **Rerun Failed Tests**             | —     | —               |
+| **Recent Tests**                   | `⇧⌘;` | `Ctrl+Shift+;`  |
 
 **Rerun Failed Tests** (in the Run tool window toolbar and Find Action) runs only the tests that failed in the last run, using each tool's filter syntax. It works for Cargo, Jest / Vitest, Playwright, Cypress (with `@cypress/grep`), `node --test`, Mocha, pytest, Django, PHPUnit, Go, Maven / Gradle and .NET runs, and for plugin test frameworks.
 
 Jasmine runs get it too, selecting the failed specs with `--filter=`.
+
+**Recent Tests** lists the tests that failed in their last run, one by one, and the runs whose tests all pass by now, newest first. Type to filter; `Enter` runs a failed test alone, or a passed run again. `⇧Enter` debugs it, and `F4` jumps to a failed test's source. The list also has runs whose tabs are closed. It covers the last 24 hours and is not kept after you close the project. If a tool can't run a single test, its whole configuration runs.
 
 ### Watch mode (Jest, Vitest)
 

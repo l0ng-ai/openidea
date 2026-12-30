@@ -37,6 +37,66 @@ const changed = (kind: "created" | "modified" | "removed", path: string) =>
   emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: [], [kind]: [ipcPath(path)] });
 
 describe("the Flask / FastAPI / Django endpoint provider", () => {
+  it("reads the project for a file only when it may declare a route", async () => {
+    dispose = registerPythonEndpointProvider();
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [{ path: ipcPath("/p/app/main.py"), text: "from fastapi import FastAPI\napp = FastAPI()\n" }],
+    });
+    expect(await pythonEndpointsOf("/p", "/p/app/util.py", "import os\nprint(os.getcwd())\n")).toEqual([]);
+    expect(scanSources).not.toHaveBeenCalled();
+    // On an app of another module, without naming the framework.
+    const text = 'from app.main import app\n\n@app.get("/ping")\ndef ping(): ...\n';
+    expect(await pythonEndpointsOf("/p", "/p/app/ping.py", text)).toMatchObject([{ method: "GET", url: "/ping" }]);
+  });
+
+  it("reads nothing for a draft that names a framework but can't own a route", async () => {
+    dispose = registerPythonEndpointProvider();
+    scanSources.mockResolvedValue({ status: "ok", data: [] });
+    expect(await pythonEndpointsOf("/p", "/p/app/main.py", "import fastapi\n")).toEqual([]);
+    expect(await pythonEndpointsOf("/p", "/p/app/settings.py", 'ROOT_URLCONF = "config.urls"\n')).toEqual([]);
+    expect(scanSources).not.toHaveBeenCalled();
+  });
+
+  it("still reads the project for drafts with viewset methods, router registrations or urlpatterns", async () => {
+    dispose = registerPythonEndpointProvider();
+    const urls = `from rest_framework.routers import DefaultRouter
+from app.views import UserViewSet
+router = DefaultRouter()
+router.register(r"users", UserViewSet)
+urlpatterns = router.urls
+`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/app/urls.py"), text: urls },
+        {
+          path: ipcPath("/p/app/views.py"),
+          text: "from rest_framework import viewsets\nclass UserViewSet(viewsets.ModelViewSet):\n    pass\n",
+        },
+      ],
+    });
+    // A class with methods (DRF viewset actions) runs routesOf.
+    const views = `from rest_framework import viewsets
+class UserViewSet(viewsets.ModelViewSet):
+    def list(self, request): ...
+`;
+    expect(await pythonEndpointsOf("/p", ipcPath("/p/app/views.py"), views)).toMatchObject([
+      { method: "GET", url: "/users/" },
+    ]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+    // A router registration and urlpatterns run routesOf.
+    const routes = await pythonEndpointsOf("/p", ipcPath("/p/app/urls.py"), urls);
+    expect(routes.map((e) => `${e.method} ${e.url}`)).toContain("GET /users/");
+    expect(scanSources).toHaveBeenCalledTimes(1);
+    // Django path() entries run routesOf too.
+    const path = `from django.urls import path\nurlpatterns = [path("items/<int:pk>/", item)]\n`;
+    expect(await pythonEndpointsOf("/p", ipcPath("/p/app/urls.py"), path)).toMatchObject([
+      { method: "*", url: "/items/{pk}/" },
+    ]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
   it("scans once, then reads only the changed files again", async () => {
     dispose = registerPythonEndpointProvider();
     scanSources.mockResolvedValue({

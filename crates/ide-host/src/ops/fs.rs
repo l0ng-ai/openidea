@@ -272,8 +272,11 @@ impl DirFilter {
 
     /// True when [`fs_read_dir`] would mark `path` as `ignored` or `excluded`.
     pub(crate) fn is_ignored_or_excluded(&self, path: &Path, is_dir: bool) -> bool {
-        let rel = path.strip_prefix(&self.exclude_base).unwrap_or(path);
-        self.excludes.is_excluded(rel) || self.gitignore.is_ignored(path, is_dir)
+        self.is_excluded(path) || self.gitignore.is_ignored(path, is_dir)
+    }
+
+    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
+        self.excludes.is_excluded(path.strip_prefix(&self.exclude_base).unwrap_or(path))
     }
 }
 
@@ -346,6 +349,7 @@ pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResu
             if empty && !bom.is_empty() {
                 std::fs::write(&path, bom)?;
             }
+            p.agents.review_ide_created(&path);
             notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
@@ -360,6 +364,7 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
     host.blocking(move || {
         ide_vfs::create_file_bytes(&path, &data)?;
         if let Some(p) = project {
+            p.agents.review_ide_created(&path);
             notify_vcs_of_created_file(&p, &path);
         }
         Ok(())
@@ -485,7 +490,11 @@ pub async fn fs_delete_many(
                 results.push(None);
                 let Some((repos, backends)) = &roots else { continue };
                 if let Some(backend) = crate::project::backend_for(backends, repos, &path) {
-                    let _ = backend.files_deleted(&deleted);
+                    // Subversion schedules the deletion in the frontend confirmation (`vcs_stage`),
+                    // like its additions; only the other systems record it here.
+                    if super::svn::as_svn(backend.as_ref()).is_none() {
+                        let _ = backend.files_deleted(&deleted);
+                    }
                 } else if let Some(repo) = repos.for_path(&path) {
                     by_repo.entry(repo.root().to_owned()).or_default().extend(deleted);
                 }
@@ -540,7 +549,15 @@ fn delete_recorded(
 ) -> IdeResult<DeletionUndo> {
     let (undo, paths) = delete_item(project, path, undoable, permanently)?;
     if let Some(p) = project {
-        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+        let result = p.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+            // New SVN paths and deletions go through the same frontend confirmation as Git's;
+            // scheduling the deletion here made Cancel keep it scheduled.
+            Some(_) => Ok(()),
+            None => backend.files_deleted(&paths),
+        });
+        if let Err(e) = result {
+            tracing::debug!("vcs files_deleted for {}: {e}", path.display());
+        }
     }
     Ok(undo)
 }
@@ -622,6 +639,7 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     host.blocking(move || {
         ide_workspace::file_ops::copy(&from, &to)?;
         if let Some(p) = project {
+            p.agents.review_ide_created(&to);
             notify_vcs_of_created_file(&p, &to);
         }
         Ok(())
@@ -685,10 +703,13 @@ pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) ->
             from: from.clone().into(),
             to: to.clone().into(),
         }]);
-        ide_workspace::file_ops::rename(&from, &to)?;
-        if let Some(p) = project {
-            super::refactor::record_moves(&p, &[(from, to)], &companions, None);
-        }
+        let Some(p) = project else { return ide_workspace::file_ops::rename(&from, &to) };
+        p.documents.while_moving(|| {
+            ide_workspace::file_ops::rename(&from, &to)?;
+            p.agents.review_move(&from, &to);
+            IdeResult::Ok(())
+        })?;
+        super::refactor::record_moves(&p, &[(from, to)], &companions, None);
         Ok(())
     })
     .await
@@ -901,8 +922,8 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines,
-        fs_replace_file_bytes, inside_any_root, window_project,
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, fs_read_text,
+        fs_read_texts, fs_replace_file_bytes, inside_any_root, window_project,
     };
     use crate::ops::Channel;
     use crate::{Host, HostConfig};
@@ -1183,6 +1204,88 @@ mod tests {
         let files = vec![FileLinesQuery { path: file, lines: vec![0] }];
         let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
         assert!(matches!(error.kind, ErrorKind::Cancelled));
+    }
+
+    /// Rewrites `path` with same-length `text` and restores its old mtime, so a stat-stamped cache
+    /// still sees the old stamp and only an invalidation makes the new text visible.
+    fn rewrite_keeping_stamp(path: &Path, text: &str) {
+        let old = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_and_read_texts_use_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // Outside the project folder, so the project watcher does not invalidate it meanwhile.
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("aaaa".to_owned())]);
+
+        // A change reported by the watcher (as fs_replace_file_bytes does) invalidates the cache.
+        host.project("main").unwrap().documents.on_disk_changed(std::slice::from_ref(&file));
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("bbbb".to_owned())]);
+
+        // A changed length or mtime reloads the file.
+        std::fs::write(&file, "changed text\n").unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "changed text\n");
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_prefers_an_open_buffer_over_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("open.py");
+        std::fs::write(&path, "disk\n").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "disk\n");
+
+        let info = crate::ops::doc::doc_open(&host, "main", path.clone()).await.unwrap();
+        project
+            .documents
+            .apply_edits(
+                info.id,
+                &[TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 4)), new_text: "unsaved".into() }],
+            )
+            .unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "unsaved\n");
+        assert_eq!(fs_read_texts(&host, "main", vec![path.clone()]).await.unwrap(), vec![Some("unsaved\n".to_owned())]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "disk\n");
+    }
+
+    #[tokio::test]
+    async fn switching_projects_starts_with_a_fresh_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &first).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+
+        host.open_project("main", &second).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "bbbb");
     }
 }
 

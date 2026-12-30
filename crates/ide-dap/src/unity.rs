@@ -107,6 +107,11 @@ pub fn coreclr_editor(cwd: &std::path::Path) -> IdeResult<Vec<AttachableProcess>
     coreclr_editor_if(cwd, is_unity_editor)
 }
 
+/// The editor executables: Unity and Tuanjie Engine (a Unity 2022 LTS derivative).
+fn is_editor_executable(name: &str) -> bool {
+    ["Unity.exe", "Tuanjie.exe", "Unity", "Tuanjie"].iter().any(|known| name.eq_ignore_ascii_case(known))
+}
+
 /// A crashed Editor leaves `EditorInstance.json` behind, and its process id can be reused.
 #[cfg(windows)]
 fn is_unity_editor(pid: u32) -> bool {
@@ -126,7 +131,7 @@ fn is_unity_editor(pid: u32) -> bool {
     let exe = crate::attach::exe_path(pid).map(PathBuf::from);
     #[cfg(not(target_os = "macos"))]
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
-    exe.is_some_and(|path| path.file_name().is_some_and(|name| name == "Unity"))
+    exe.is_some_and(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(is_editor_executable))
 }
 
 fn coreclr_editor_if(cwd: &std::path::Path, is_editor: impl Fn(u32) -> bool) -> IdeResult<Vec<AttachableProcess>> {
@@ -175,7 +180,7 @@ fn editor_process_ids() -> IdeResult<std::collections::HashSet<u32>> {
         while found != 0 {
             let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
-            if name.eq_ignore_ascii_case("Unity.exe") {
+            if is_editor_executable(&name) {
                 unity.insert(entry.th32ProcessID, entry.th32ParentProcessID);
             }
             found = Process32NextW(snapshot, &mut entry);
@@ -189,7 +194,8 @@ pub fn parse_editors(output: &str) -> Vec<AttachableProcess> {
     let mut editors = Vec::new();
     for line in output.lines() {
         let line = line.trim().trim_start_matches('\u{feff}');
-        if !line.starts_with("Unity Editor (") {
+        let tuanjie = line.starts_with("Tuanjie Editor (");
+        if !tuanjie && !line.starts_with("Unity Editor (") {
             continue;
         }
         // 3.0.1 prints `Unity Editor (Unity) (123)`; later versions append the project name.
@@ -205,7 +211,7 @@ pub fn parse_editors(output: &str) -> Vec<AttachableProcess> {
         }
         editors.push(AttachableProcess {
             pid,
-            name: "Unity Editor".into(),
+            name: if tuanjie { "Tuanjie Editor".into() } else { "Unity Editor".into() },
             command_line: if project.trim().is_empty() { name.into() } else { project.trim().into() },
             kind: AttachKind::Unity,
             adapter: "unity".into(),
@@ -223,12 +229,16 @@ mod tests {
     #[test]
     fn parses_editor_ids_and_projects_without_mistaking_players_or_logs_for_editors() {
         let rows = parse_editors(
-            "\u{feff}Unity Editor (Unity) (42) Game (Test)\r\nUnity Editor (7) My Game\nUnity Editor (42) duplicate\nWindowsPlayer (123) Player\nUnity Hub (44)\nUnity Editor (invalid)\nUnity Editor (0)\nlog text",
+            "\u{feff}Unity Editor (Unity) (42) Game (Test)\r\nUnity Editor (7) My Game\nUnity Editor (42) duplicate\nTuanjie Editor (77) My Tuanjie Game\nWindowsPlayer (123) Player\nUnity Hub (44)\nUnity Editor (invalid)\nUnity Editor (0)\nlog text",
         );
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!((rows[0].pid, rows[0].command_line.as_str()), (42, "Game (Test)"));
         assert_eq!(rows[1].pid, 7);
+        assert_eq!((rows[2].pid, rows[2].name.as_str()), (77, "Tuanjie Editor"));
         assert!(rows.iter().all(|p| p.kind == AttachKind::Unity && p.adapter == "unity"));
+        assert!(is_editor_executable("Tuanjie.exe"));
+        assert!(is_editor_executable("unity"));
+        assert!(!is_editor_executable("Unity Hub.exe"));
     }
 
     #[test]

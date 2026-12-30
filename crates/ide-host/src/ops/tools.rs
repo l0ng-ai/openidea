@@ -162,7 +162,7 @@ pub async fn tools_install(
     request: RequestId,
     on_event: Channel<InstallEvent>,
 ) -> IdeResult<ToolInfo> {
-    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+    install_restarting_servers(host, window, Some(request), move |tools, langs, cancel| {
         tools.install(&name, langs, cancel, &|e| {
             let _ = on_event.send(e);
         })
@@ -175,7 +175,7 @@ pub async fn tools_install(
 async fn install_restarting_servers<T: Send + 'static>(
     host: &Host,
     window: &str,
-    request: RequestId,
+    request: Option<RequestId>,
     install: impl FnOnce(&Tools, &[ide_language::LanguageConfig], &ide_core::CancellationToken) -> IdeResult<T>
     + Send
     + 'static,
@@ -197,9 +197,11 @@ async fn install_restarting_servers<T: Send + 'static>(
         }
     });
     let langs = languages(host, window);
-    let cancel = host.begin_request(request);
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let result = blocking(move || install(&tools, &langs, &cancel)).await;
-    host.end_request(request);
+    if let Some(id) = request {
+        host.end_request(id);
+    }
     // Language servers whose launch depends on installed tools (jdtls loads the
     // java-debug bundle) pick the change up.
     reconfigure_servers(host);
@@ -268,7 +270,7 @@ pub async fn tools_install_downloaded_updates(
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+    install_restarting_servers(host, window, Some(request), move |tools, langs, cancel| {
         let emit = |e| {
             let _ = on_event.send(e);
         };
@@ -290,11 +292,7 @@ pub async fn tools_install_downloaded_updates(
 /// Removes a tool the IDE installed.
 #[command(trust = outside_restricted)]
 pub async fn tools_uninstall(host: &Host, window: &str, name: String) -> IdeResult<ToolInfo> {
-    let tools = tools(host, window)?;
-    let langs = languages(host, window);
-    let info = blocking(move || tools.uninstall(&name, &langs)).await?;
-    reconfigure_servers(host);
-    Ok(info)
+    install_restarting_servers(host, window, None, move |tools, langs, _| tools.uninstall(&name, langs)).await
 }
 
 /// JDK distributions Download JDK offers.
@@ -458,5 +456,38 @@ mod tests {
         host.open_project("main", &vue3).unwrap();
         let info = tools(&host, "main").unwrap().info(ide_tools::vue::SERVER, &host.languages.all()).unwrap();
         assert_eq!(info.status, ToolStatus::Missing, "Vue 3 root still needs latest even when 3.0.x is installed");
+    }
+
+    #[tokio::test]
+    async fn tool_status_follows_the_ruff_formatter_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(base) });
+        let ruff = base.join("custom-ruff");
+        std::fs::write(&ruff, "").unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "languages.ruff.path",
+                serde_json::json!(ruff.to_string_lossy()),
+            )
+            .unwrap();
+        let info = tools(&host, "main").unwrap().info("ruff", &host.languages.all()).unwrap();
+        assert_eq!(info.status, ToolStatus::Custom);
+        assert_eq!(info.path.as_deref(), Some(ruff.as_path()));
+
+        // Tools › Tools path wins when both are set.
+        let general = base.join("general-ruff");
+        std::fs::write(&general, "").unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "tools.ruff.path",
+                serde_json::json!(general.to_string_lossy()),
+            )
+            .unwrap();
+        let info = tools(&host, "main").unwrap().info("ruff", &host.languages.all()).unwrap();
+        assert_eq!(info.status, ToolStatus::Custom);
+        assert_eq!(info.path.as_deref(), Some(general.as_path()));
     }
 }

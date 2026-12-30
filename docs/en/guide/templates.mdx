@@ -37,6 +37,8 @@ Select code and press `⌥⌘T` / `Ctrl+Alt+T`. The list starts with the languag
 
 In HTML, XML and JSX, **T** wraps the selection in a tag. Type the tag's name, which the closing tag repeats, and its attributes, then press `⇥` / `Tab` to go past the closing tag.
 
+In JSON, **Object Literal**, **Array Literal** and **Quotes** wrap the selected values or properties, or those on the caret's line. The comma after them stays outside.
+
 ## Postfix completion
 
 Postfix templates rewrite the expression before a dot. Type an expression, a dot and the template key, then press `⇥` / `Tab`:
@@ -115,6 +117,8 @@ Select a template and click **Duplicate Template** to create an editable user co
 Live templates, postfix settings and macros are stored per user on this machine, not in the project.
 
 For new-file templates (what **File › New › File…** creates), see **Settings › Editor › File and Code Templates**.
+
+The comment that `/**` + Enter creates in Java follows the **JavaDoc** templates on the **Code** tab of the same page: Class, Constructor, Field, Method and Overriding Method. To add your own tags, add lines such as `$COMMENT_PREFIX @author $USER`.
 
 ## File templates
 

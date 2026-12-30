@@ -84,7 +84,7 @@ impl Pint {
     }
 }
 
-fn package_bin(package: &Path, tool: &str) -> IdeResult<PathBuf> {
+pub(crate) fn package_bin(package: &Path, tool: &str) -> IdeResult<PathBuf> {
     let name = display_name(tool);
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(package.join("package.json"))?)
         .map_err(|e| IdeError::invalid(format!("{name}: {e}")))?;
@@ -152,8 +152,12 @@ impl Tools {
         };
         if node {
             let name = display_name(tool);
-            let node =
-                self.which("node").ok_or_else(|| IdeError::unavailable(format!("{name}: Node.js is required")))?;
+            let node = if path.starts_with(self.root.join("node_modules")) {
+                self.node_for_package(&self.root.join(package))
+                    .ok_or_else(|| IdeError::missing_tool(crate::node::NAME))?
+            } else {
+                self.which("node").ok_or_else(|| IdeError::unavailable(format!("{name}: Node.js is required")))?
+            };
             let mut cmd = self.command(node);
             cmd.arg(path);
             Ok(cmd)
@@ -242,6 +246,12 @@ pub fn arguments(
             ]
             .map(OsString::from),
         );
+        // Prettier's default `trailingComma: "all"` applies to the `jsonc` parser: without
+        // this, a `.jsonc` file or a `tsconfig.json` is formatted with a trailing comma the
+        // `json` parser never adds. A project's own configuration still wins over it.
+        if config.parser == "jsonc" {
+            args.extend(["--trailing-comma", "none"].map(OsString::from));
+        }
     }
     args.extend(["--stdin-filepath".into(), file.as_os_str().to_owned()]);
     if supports_range(tool, config)
@@ -692,6 +702,18 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
             assert!(args.windows(2).any(|a| a == ["--parser", "html"]), "{file}: {args:?}");
+        }
+    }
+
+    #[test]
+    fn prettier_leaves_trailing_commas_out_of_json_with_comments() {
+        for (parser, none) in [("jsonc", true), ("json", false)] {
+            let config = FormatterConfig { tool: "prettier".into(), parser: parser.into(), range: true };
+            let args: Vec<_> = arguments("prettier", &config, Path::new("/project/tsconfig.json"), 2, true, None, None)
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args.windows(2).any(|a| a == ["--trailing-comma", "none"]), none, "{parser}: {args:?}");
         }
     }
 

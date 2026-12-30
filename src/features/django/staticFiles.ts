@@ -5,7 +5,7 @@
  */
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorState, type Extension } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import type { EditorDocContext } from "@/editor/api";
 import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { invalidateNavigationProviders, type NavigationMatch } from "@/editor/navigationProviders";
@@ -14,6 +14,7 @@ import { ipcPath, isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { callArgs, masks } from "./pyscan";
 import { isSettings, parseSettings } from "./settings";
+import { templateText, templateTree } from "./templateSnapshot";
 
 /** More files than this under `static` folders are not read. */
 const LIMIT = 5000;
@@ -40,9 +41,9 @@ function walk(node: SyntaxNode, visit: (node: SyntaxNode) => void) {
 }
 
 /** Quoted first arguments of `{% static … %}` tags, outside comments and verbatim blocks. */
-export function staticRefs(text: string): StaticReference[] {
+export function staticRefs(text: string, tree: Tree = djangoTemplateParser.parse(text)): StaticReference[] {
   const out: StaticReference[] = [];
-  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+  walk(tree.topNode, (node) => {
     if (node.name !== "Tag") return;
     const tagName = node.getChild("TagName");
     if (!tagName || text.slice(tagName.from, tagName.to) !== "static") return;
@@ -62,9 +63,9 @@ export function staticRefs(text: string): StaticReference[] {
 }
 
 /** Whether `offset` is inside a `{# … #}` comment or the raw content of `{% comment %}` / `{% verbatim %}`. */
-function rawTemplateRegion(text: string, offset: number): boolean {
+function rawTemplateRegion(text: string, offset: number, tree: Tree = djangoTemplateParser.parse(text)): boolean {
   let inside = false;
-  walk(djangoTemplateParser.parse(text).topNode, (node) => {
+  walk(tree.topNode, (node) => {
     if (
       (node.name === "Comment" || node.name === "CommentBody" || node.name === "VerbatimBody") &&
       node.from <= offset &&
@@ -75,29 +76,32 @@ function rawTemplateRegion(text: string, offset: number): boolean {
   return inside;
 }
 
+const STATIC_TAG_HEAD = /^\{%-?\s*static(?![\w])/;
+
 /** A quoted `{% static %}` path still being typed, before the tag or its quote closes. */
-function inProgressStaticRef(text: string, offset: number): StaticReference | null {
+function inProgressStaticRef(text: string, offset: number, tree?: Tree): StaticReference | null {
   const start = text.lastIndexOf("{%", offset - 1);
   if (start < 0) return null;
   const head = text.slice(start, offset);
   if (head.includes("%}")) return null;
   const match = /^\{%\s*static(?![\w])\s*(['"])([^'"\\\r\n]*)$/.exec(head);
   if (!match) return null;
-  if (rawTemplateRegion(text, offset)) return null;
+  if (rawTemplateRegion(text, offset, tree)) return null;
   const quote = match[1] as "'" | '"';
   const name = match[2]!;
   const from = offset - name.length;
   return { name, from, to: offset, quote };
 }
 
-function staticRefAt(text: string, offset: number): StaticReference | null {
+function staticRefAt(text: string, offset: number, tree?: Tree): StaticReference | null {
   if (offset < 0 || offset > text.length) return null;
-  for (const ref of staticRefs(text)) {
+  const parsed = tree ?? djangoTemplateParser.parse(text);
+  for (const ref of staticRefs(text, parsed)) {
     if (offset < ref.from || offset > ref.to) continue;
     if (ref.name.includes("%}") || /[\r\n]/.test(ref.name)) continue;
     return ref;
   }
-  return inProgressStaticRef(text, offset);
+  return inProgressStaticRef(text, offset, parsed);
 }
 
 /** Project files of this name, installed packages left out. */
@@ -473,8 +477,18 @@ async function listStaticOptions(roots: readonly string[], prefix: string): Prom
 
 /** Static file paths completing the quoted path of a `{% static %}` tag. */
 export async function djangoStaticCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
-  const text = ctx.state.doc.toString();
-  const ref = staticRefAt(text, ctx.pos);
+  if (ctx.aborted) return null;
+  // Cheap gate before copying and parsing the document. Django's own template lexer matches tags
+  // with a single-line regex (no DOTALL), so a `{%` on an earlier line cannot open the static tag
+  // under the caret; the grammar's `\s` only matched such invalid multi-line tags by accident.
+  const line = ctx.state.doc.lineAt(ctx.pos);
+  const before = ctx.state.sliceDoc(line.from, ctx.pos);
+  const start = before.lastIndexOf("{%");
+  if (start < 0 || before.includes("%}", start) || !STATIC_TAG_HEAD.test(before.slice(start))) return null;
+  const doc = ctx.state.doc;
+  const text = templateText(doc);
+  const tree = templateTree(doc);
+  const ref = staticRefAt(text, ctx.pos, tree);
   if (!ref) return null;
   const prefix = text.slice(ref.from, ctx.pos);
   if (prefix.includes("%}") || /[\r\n]/.test(prefix)) return null;

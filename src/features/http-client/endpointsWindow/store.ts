@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onEndpointsChanged, searchEndpoints } from "@/workbench/contributions";
-import { indexKey } from "../jaxrs/routeIndex";
+import { indexKey } from "../indexKey";
 import { endpointRow, type EndpointRow } from "./model";
 
 interface EndpointsState {
@@ -27,8 +27,18 @@ let refresh: { key: string; root: string; again: boolean; done: Promise<void> } 
 /** Give startup work a head start even when a small project's index is ready immediately. */
 const PRELOAD_DELAY = 1_000;
 
+let warmUp = () => {};
+
+/**
+ * Reads the endpoints ahead of the window's first use, called when the pointer reaches its button
+ * or it opens; projects opened later in this window are then read once indexed. Not before: the
+ * route files of a large project are tens of MB that a session without the window never needs.
+ */
+export const preloadEndpoints = () => warmUp();
+
 /** Warm the built-in providers' own caches once per project. Plugin endpoints stay on demand. */
 function installEndpointPreload(): () => void {
+  let wanted = false;
   let warmed = false;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,9 +54,9 @@ function installEndpointPreload(): () => void {
     idle = undefined;
   }
 
-  function schedule() {
+  function schedule(delay = PRELOAD_DELAY) {
     const { project, opening } = useProject.getState();
-    if (warmed || timer !== undefined || idle !== undefined || opening || !project?.trusted) return;
+    if (!wanted || warmed || timer !== undefined || idle !== undefined || opening || !project?.trusted) return;
     const current = generation;
     const warm = () => {
       if (current !== generation) return;
@@ -71,8 +81,14 @@ function installEndpointPreload(): () => void {
       timer = undefined;
       if (typeof requestIdleCallback === "function") idle = requestIdleCallback(warm);
       else warm();
-    }, PRELOAD_DELAY);
+    }, delay);
   }
+
+  warmUp = () => {
+    if (wanted) return;
+    wanted = true;
+    if (isTauri()) schedule(0);
+  };
 
   const offIndex = onIdeEvent("indexState", (event) => {
     if (warmed) return;
@@ -90,8 +106,8 @@ function installEndpointPreload(): () => void {
     if (changed) warmed = false;
     if (isTauri()) schedule();
   });
-  if (isTauri()) schedule();
   return () => {
+    warmUp = () => {};
     cancel();
     offProject();
     offIndex();

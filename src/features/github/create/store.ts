@@ -425,6 +425,8 @@ export async function createFromForm(draft: boolean): Promise<void> {
   useCreatePr.setState({ creation: { kind: "collecting" } });
   try {
     const remoteName = headBranch.kind === "remote" ? headBranch.name : await pushHead(headBranch, headRepo);
+    // Closed meanwhile, perhaps to change the repository: the request would go to the new one.
+    if (e !== generation) return;
     if (remoteName === null) {
       useCreatePr.setState({ creation: null });
       return;
@@ -440,10 +442,13 @@ export async function createFromForm(draft: boolean): Promise<void> {
       reviewers: s.reviewers,
       assignees: s.assignees.map((u) => u.login),
       labels: s.labels.map((l) => l.name),
-      onSettingMetadata: () => useCreatePr.setState({ creation: { kind: "metadata" } }),
+      onSettingMetadata: () => {
+        if (e === generation) useCreatePr.setState({ creation: { kind: "metadata" } });
+      },
     });
-    useCreatePr.setState({ creation: { kind: "created" } });
     void refreshCurrentBranchPullRequest();
+    if (e !== generation) return;
+    useCreatePr.setState({ creation: { kind: "created" } });
     await openPullRequest(pr.number);
     closeTab("create");
   } catch (err) {

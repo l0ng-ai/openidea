@@ -5,7 +5,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { call, commands, IpcError, isTauri } from "@/platform/ipc";
-import { useTx, tx } from "@/platform/i18n";
+import { useTx } from "@/platform/i18n";
 import {
   DEFAULT_SSH_CONFIG,
   newRemoteId,
@@ -17,13 +17,21 @@ import {
   type SshProxyValid,
 } from "@/platform/remoteSettings";
 import { PROXY_DEFAULT_PORT } from "@/platform/proxySettings";
-import { Button, Checkbox, IconButton, Input, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, Dialog, IconButton, Input, type SelectOption, T } from "@/ui";
 import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
 import { useSavedPassword } from "../components/savedPassword";
 import { SshFolderDialog } from "../components/SshFolderDialog";
 import { stageSshSecret, useSettingsDialog } from "../model/staging";
 import { parseSshPort, sshTestRemedy, type SshTestRemedy } from "./sshConnection";
+import {
+  existingSshConfig,
+  loadSshConfigHosts,
+  sshConfigFromHost,
+  sshConfigHostDetail,
+  updatedSshConfig,
+  type SshConfigHost,
+} from "@/platform/sshConfigHosts";
 import styles from "./Workflow.module.css";
 
 const AUTH: Array<SelectOption<SshAuthValid>> = [
@@ -463,9 +471,15 @@ function SshConfigForm({
 }
 
 export function SshConfigsEditor() {
+  const tx = useTx();
   const [stored, setConfigs] = useSetting<SshConfigValid[] | undefined>("ssh.configs", "global");
   const configs = stored ?? [];
   const [selected, setSelected] = useState<string | null>(configs[0]?.id ?? null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importHosts, setImportHosts] = useState<SshConfigHost[]>([]);
+  const [importSelected, setImportSelected] = useState<Set<string>>(new Set());
   const current = configs.find((c) => c.id === selected) ?? null;
   const index = current ? configs.indexOf(current) : -1;
 
@@ -488,6 +502,50 @@ export function SshConfigsEditor() {
     setConfigs(rest);
     setSelected(rest[Math.min(index, rest.length - 1)]?.id ?? null);
   };
+  const startImport = async () => {
+    setImportOpen(true);
+    setImportLoading(true);
+    setImportError(null);
+    setImportHosts([]);
+    setImportSelected(new Set());
+    try {
+      const hosts = await loadSshConfigHosts();
+      setImportHosts(hosts);
+      setImportSelected(
+        new Set(hosts.filter((host) => !existingSshConfig(configs, host.alias)).map((host) => host.alias)),
+      );
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setImportLoading(false);
+    }
+  };
+  const toggleImport = (alias: string) => {
+    const next = new Set(importSelected);
+    if (next.has(alias)) next.delete(alias);
+    else next.add(alias);
+    setImportSelected(next);
+  };
+  const applyImport = () => {
+    const chosen = importHosts.filter((host) => importSelected.has(host.alias));
+    if (!chosen.length) return;
+    let next = [...configs];
+    let select: string | null = null;
+    for (const host of chosen) {
+      const existing = next.find((config) => existingSshConfig([config], host.alias));
+      if (existing) {
+        next = next.map((config) => (config.id === existing.id ? updatedSshConfig(existing, host) : config));
+        select ??= existing.id;
+      } else {
+        const config = sshConfigFromHost(host);
+        next = [...next, config];
+        select ??= config.id;
+      }
+    }
+    setConfigs(next);
+    if (select) setSelected(select);
+    setImportOpen(false);
+  };
 
   return (
     <div className={styles.toolsLayout}>
@@ -501,6 +559,12 @@ export function SshConfigsEditor() {
             size="small"
             disabled={!current}
             onClick={() => current && add(current)}
+          />
+          <IconButton
+            icon="download"
+            title="Import from ~/.ssh/config"
+            size="small"
+            onClick={() => void startImport()}
           />
         </div>
         <div className={styles.toolList} role="listbox" aria-label={tx("SSH configurations")}>
@@ -528,6 +592,61 @@ export function SshConfigsEditor() {
         </div>
       </div>
       {current && <SshConfigForm key={`${current.id}:${current.auth}`} config={current} update={update} />}
+      <Dialog
+        open={importOpen}
+        title={tx("Import SSH Hosts")}
+        onClose={() => setImportOpen(false)}
+        width={560}
+        buttons={[
+          {
+            label: "Import",
+            role: "default",
+            disabled: !importSelected.size || importLoading,
+            onClick: applyImport,
+          },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <div className={styles.importBody}>
+          {importLoading ? (
+            <p className={styles.note}>
+              <T>Loading…</T>
+            </p>
+          ) : importError ? (
+            <div className={styles.importError} role="alert">
+              <T>Couldn't read ~/.ssh/config.</T>
+              <span>{importError}</span>
+            </div>
+          ) : importHosts.length === 0 ? (
+            <p className={styles.note}>
+              <T>No hosts found in ~/.ssh/config.</T>
+            </p>
+          ) : (
+            <div className={styles.importList} role="group" aria-label={tx("Hosts in ~/.ssh/config")}>
+              {importHosts.map((host) => {
+                const existing = existingSshConfig(configs, host.alias);
+                return (
+                  <div key={host.alias} className={styles.importRow}>
+                    <Checkbox
+                      checked={importSelected.has(host.alias)}
+                      onChange={() => toggleImport(host.alias)}
+                      label={
+                        <span>
+                          <strong>{host.alias}</strong>
+                          {existing && <span className={styles.note}> · {tx("Already imported")}</span>}
+                        </span>
+                      }
+                    />
+                    <span className={styles.importDetail} title={sshConfigHostDetail(host)}>
+                      {sshConfigHostDetail(host)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </Dialog>
       <div className={styles.note}>
         <T>
           {

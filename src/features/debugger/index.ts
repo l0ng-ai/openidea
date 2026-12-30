@@ -7,6 +7,7 @@ import { lazyComponent, lazyWhen } from "@/ui";
 import { onFilesMoved } from "@/platform/fileOps";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { validateWorkflow } from "@/platform/workflowSettings";
 import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
 import { quickEvaluateMouse } from "./editor/quickEvaluate";
 import { registerEditorContribution } from "@/editor/api";
@@ -16,6 +17,7 @@ import {
   registerMenuGroup,
   registerOverlay,
   registerRunConfigType,
+  registerTitleItem,
   registerToolWindow,
   useDebugRunSessions,
 } from "@/workbench/contributions";
@@ -54,6 +56,7 @@ import {
 } from "./state";
 import { moveBreakpointPopover, useOverlays } from "./ui/popoverStore";
 import { REMOTE_TYPES } from "./remote";
+import { LISTEN_ACTION, LISTEN_WIDGET } from "./listen";
 import { jsBrowserType } from "./browser";
 import { forgetInstances } from "./memory/instancesState";
 import { forgetHeapCapture, forgetHeapOnProjectChange } from "./heap/heapState";
@@ -116,6 +119,17 @@ export function activate(): () => void {
     // Remote JVM Debug, Go Remote, …: Run/Debug Configurations › Add New Configuration.
     ...REMOTE_TYPES.map(registerRunConfigType),
     registerRunConfigType(jsBrowserType),
+    // Not in the default toolbar: the Customize Main Toolbar dialog lists it to add.
+    registerTitleItem({
+      id: LISTEN_WIDGET,
+      title: "Listen for PHP Debug Connections",
+      icon: "debug-listen",
+      align: "right",
+      priority: -2,
+      defaultVisible: false,
+      action: LISTEN_ACTION,
+      component: lazyComponent(() => import("./ui/PhpListenButton").then((m) => m.PhpListenButton)),
+    }),
     registerToolWindow({
       id: "debug",
       title: "Debug",
@@ -212,8 +226,8 @@ export function activate(): () => void {
     useProject.subscribe((s, prev) => {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
-        useOverlays.setState({ attach: null, markObject: null });
-        resetSessions();
+        useOverlays.setState({ attach: null, evaluate: null, markObject: null });
+        resetSessions(validateWorkflow(prev.settings));
         loadWatches(root);
         loadPinnedFields(root);
         loadInlineWatches(root);

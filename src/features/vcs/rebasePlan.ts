@@ -320,9 +320,21 @@ export function combineRebaseRows(
   result.splice(last + 1, 0, ...joins.map((row) => ({ ...row, action: "fixup" as const, fixupMessage: undefined })));
   if (action === "fixup") return { rows: result };
 
+  const joinedGroups = new Map<string, RebaseRow[]>();
+  const joinedRoots: RebaseRow[] = [];
+  for (const row of joins) {
+    const parent = rootOf.get(row.commit.id)!;
+    if (parent !== row.commit.id && joined.has(parent)) {
+      const children = joinedGroups.get(parent) ?? [];
+      children.push(row);
+      joinedGroups.set(parent, children);
+    } else {
+      joinedRoots.push(row);
+    }
+  }
   const messages = [
     ...groupMessages(targetRow, result.slice(target + 1, last + 1)),
-    ...joins.map((row) => (row.action === "reword" ? row.message : row.commit.message)),
+    ...joinedRoots.flatMap((row) => groupMessages(row, joinedGroups.get(row.commit.id) ?? [])),
   ];
   for (let i = target + 1; i <= last; i++) {
     const row = result[i]!;

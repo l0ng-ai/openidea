@@ -6,6 +6,7 @@ import { resolveJavaLaunch } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
+import { enhancedRedefinitionField } from "./jvmTypes";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";
 
 const validatePort = (value: string) =>
@@ -101,6 +102,7 @@ export const tomcatType: RunConfigTypeContribution = {
       placeholder: "Project JDK",
       hint: "Java installation directory; empty uses the project JDK",
     },
+    enhancedRedefinitionField,
     { key: "vmOptions", label: "VM options", control: "textarea", rows: 2, mono: true },
     {
       key: "httpPort",
@@ -287,17 +289,21 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
 
 /**
  * Updates running artifact deployments without rebuilding their WARs: compiles each WAR module
- * incrementally and copies its changed classes, resources and web files into its deployment.
- * `false` when that isn't possible for one of them (other deployment kinds, no Java language
- * server, a changed dependency module): the caller rebuilds the WARs.
+ * incrementally and copies its changed classes, resources and web files into its deployment,
+ * patching the archives that package changed dependency modules. `classFiles`: the class files
+ * the sync actually wrote (empty when only resources changed, even if the build wrote classes).
+ * `reload`: a class was added or removed, which HotSwap cannot apply, so the webapp needs a
+ * reload. `false` when that isn't possible for one of them (other deployment kinds, no Java
+ * language server, a changed dependency module without an archive): the caller rebuilds the WARs.
  */
 export async function syncTomcatOutputs(
   config: RunConfig,
   resourcesOnly: boolean,
   buildPolicy: "make" | "noBuild" = "make",
-): Promise<false | { classFiles: string[]; outputDirs: string[] }> {
+): Promise<false | { classFiles: string[]; outputDirs: string[]; reload: boolean }> {
   const classFiles = new Set<string>();
   const outputDirs = new Set<string>();
+  let reload = false;
   const deployments = tomcatDeploymentConfigs(config);
   if (deployments.some((d) => (d.params?.deployment ?? "artifact") !== "artifact")) return false;
   const artifacts = await call(commands.runTomcatArtifacts());
@@ -318,12 +324,15 @@ export async function syncTomcatOutputs(
     if (info.build === "failed" || info.build === "withErrors" || info.build === "cancelled")
       throw updateBuildError(info);
     // oxlint-disable-next-line no-await-in-loop
-    if (!(await call(commands.runTomcatSync(deployment, artifact.module, info.classPaths, resourcesOnly))))
-      return false;
-    for (const file of info.writtenClasses) classFiles.add(file);
+    const synced = await call(commands.runTomcatSync(deployment, artifact.module, info.classPaths, resourcesOnly));
+    if (!synced.synced) return false;
+    reload ||= synced.reload;
+    // Only the classes the sync wrote changed. `info.writtenClasses` lists every class the
+    // build wrote, which a from-scratch build fills with the whole module.
+    for (const file of synced.changedClasses ?? []) classFiles.add(file);
     for (const dir of info.outputDirs) outputDirs.add(dir);
   }
-  return { classFiles: [...classFiles], outputDirs: [...outputDirs] };
+  return { classFiles: [...classFiles], outputDirs: [...outputDirs], reload };
 }
 
 /**

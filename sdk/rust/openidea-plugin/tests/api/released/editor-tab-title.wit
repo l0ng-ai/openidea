@@ -1,4 +1,4 @@
-package openidea:plugin@1.26.0;
+package openidea:plugin@1.27.0;
 
 /// Optional editor tab title provider (API 1.26). Only matching files are asked.
 /// The original path remains the document identity. Both fields are plain text.

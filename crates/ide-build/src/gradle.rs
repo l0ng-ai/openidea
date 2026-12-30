@@ -3,10 +3,11 @@
 //! `gradle tasks --all` (after a sync; until then the usual tasks of the
 //! applied plugins are shown).
 
+use ide_core::gradle::strip_comments;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -167,52 +168,6 @@ pub struct GradleTask {
 
 fn task(group: &str, name: &str) -> GradleTask {
     GradleTask { name: name.to_owned(), group: group.to_owned(), description: None }
-}
-
-/// A Groovy / Kotlin script with `//` and `/* */` comments removed.
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut quote: Option<char> = None;
-    while let Some(c) = chars.next() {
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            } else if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '"' | '\'' => {
-                quote = Some(c);
-                out.push(c);
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                for n in chars.by_ref() {
-                    if n == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut prev = ' ';
-                for n in chars.by_ref() {
-                    if prev == '*' && n == '/' {
-                        break;
-                    }
-                    prev = n;
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// Quoted string literals in `s`.
@@ -885,16 +840,28 @@ pub(crate) fn dir_key(dir: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Where the state of the project file or folder `path` is kept: always inside `base`, also when
+/// `path` is outside the root (absolute, or through `..`).
+pub(crate) fn state_path(base: &Path, path: &str) -> PathBuf {
+    if Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        base.join(path)
+    } else {
+        base.join("_linked").join(dir_key(path))
+    }
+}
+
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.
 pub fn script_java_version(text: &str) -> Option<u32> {
     let number = |s: &str| -> Option<u32> {
-        let s = s.trim_start_matches([' ', '=', '\t', '(', '"', '\'']);
+        let s = s.trim_start_matches([' ', '\t']);
+        let s = s.strip_prefix('=').map_or(s, str::trim_start);
+        let s = s.trim_start_matches([' ', '\t', '(', '"', '\'']);
         let s = s.strip_prefix("JavaVersion.VERSION_").unwrap_or(s);
         let s = s.strip_prefix("1_").or_else(|| s.strip_prefix("1.")).unwrap_or(s);
         s.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
     };
     for key in ["JavaLanguageVersion.of(", "sourceCompatibility", "jvmToolchain("] {
-        if let Some(v) = text.find(key).and_then(|i| number(&text[i + key.len()..])) {
+        if let Some(v) = text.match_indices(key).find_map(|(i, _)| number(&text[i + key.len()..])) {
             return Some(v);
         }
     }
@@ -2737,9 +2704,17 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
         assert_eq!(script_java_version("sourceCompatibility = JavaVersion.VERSION_1_8"), Some(8));
         assert_eq!(script_java_version("kotlin { jvmToolchain(17) }"), Some(17));
         assert_eq!(script_java_version("sourceCompatibility = '11'"), Some(11));
+        assert_eq!(script_java_version("sourceCompatibility =\n    JavaVersion.VERSION_17"), Some(17));
+        assert_eq!(script_java_version("sourceCompatibility\r\n21"), None);
 
         let none = tempfile::tempdir().unwrap();
         assert!(load(none.path()).is_none());
+    }
+
+    #[test]
+    fn java_version_after_a_gradle_property_read() {
+        let script = "val previous = java.sourceCompatibility\njava { sourceCompatibility = JavaVersion.VERSION_17 }";
+        assert_eq!(script_java_version(script), Some(17));
     }
 
     #[test]

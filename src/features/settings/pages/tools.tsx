@@ -36,6 +36,12 @@ import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
 
+const COMPLETION_POPUP_OPTIONS = [
+  { value: "parameters", label: "Only for parameters" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
+
 const SEND_KEY_OPTIONS = [
   { value: "enter", label: "Enter" },
   { value: "modEnter", label: "⌘Enter" },
@@ -302,6 +308,12 @@ function TerminalOptions() {
           }
         />
       </div>
+      <SettingSelect
+        k="terminal.completionPopup"
+        label="Show completion popup automatically"
+        hint="In bash, zsh and fish with shell integration. The Basic Completion shortcut opens it at any time."
+        options={COMPLETION_POPUP_OPTIONS}
+      />
       <SettingSelect
         k="terminal.maxFps"
         label="Maximum refresh rate"
@@ -1116,6 +1128,17 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+        ],
+      },
+      {
+        title: "Review",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.reviewEdits",
+            label: "Review edits in the editor",
+            hint: "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
           },
         ],
       },

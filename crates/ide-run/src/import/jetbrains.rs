@@ -147,13 +147,14 @@ fn collect_run_xml(root: &Path, suffix: &str, depth: usize, out: &mut Vec<(usize
 }
 
 /// The configurations of `manager` (`RunManager` in workspace.xml), without IDEA's templates for
-/// new configurations and the temporary ones it makes for a single run.
+/// new configurations. Temporary configurations stay: IDEA writes them to workspace.xml and keeps
+/// them there across sessions, and for Spring Boot and similar types they may be the only copy.
 fn configurations<'a>(doc: &'a El, manager: &'a str) -> impl Iterator<Item = &'a El> {
     std::iter::once(doc)
         .chain(doc.children.iter())
         .filter(move |c| c.name == "component" && c.attr("name") == Some(manager))
         .flat_map(|component| component.children_named("configuration"))
-        .filter(|c| c.attr("default") != Some("true") && c.attr("temporary") != Some("true"))
+        .filter(|c| c.attr("default") != Some("true"))
 }
 
 pub(crate) fn entries(root: &Path, env: &BTreeMap<String, String>) -> IdeResult<Vec<Entry>> {
@@ -1121,8 +1122,12 @@ impl Cx<'_> {
 
     fn django_server(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
         let (exe, mut args, dir, cwd) = self.interpreter(c, ignored)?;
-        args.push(self.manage_py(&dir)?);
+        let manage = self.manage_py(&dir)?;
         let custom = if c.flag("useCustomRunCommand") { self.text(c.option("customRunCommand"))? } else { None };
+        // The Django server form runs `manage.py runserver` from the working directory; another
+        // script or command stays a Python run.
+        let kind = if custom.is_none() && manage == "manage.py" { "django" } else { "python" };
+        args.push(manage);
         args.push(custom.unwrap_or_else(|| "runserver".into()));
         let port = self.text(c.option("port"))?;
         match (self.text(c.option("host"))?, port) {
@@ -1139,7 +1144,7 @@ impl Cx<'_> {
                 ignored.push(key.into());
             }
         }
-        let mut rc = config(name, "python", exe, args, Some("debugpy"));
+        let mut rc = config(name, kind, exe, args, Some("debugpy"));
         rc.cwd = cwd.map(Into::into);
         self.python_env(c, &mut rc, ignored)?;
         Ok(rc)

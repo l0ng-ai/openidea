@@ -99,6 +99,8 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.inlineCompletion.next": ["Alt+]"],
   "editor.inlineCompletion.previous": ["Alt+["],
   "code.parameterInfo": ["Ctrl+P"],
+  "code.previousMethodOverload": ["Ctrl+Up"],
+  "code.nextMethodOverload": ["Ctrl+Down"],
   "code.quickDocumentation": ["Ctrl+Q"],
   "code.externalDocumentation": ["Shift+F1"],
   "code.quickDefinition": ["Ctrl+Shift+I"],
@@ -182,6 +184,10 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.moveDownAndScrollWithSelection": [],
   "editor.scrollToTop": [],
   "editor.scrollToBottom": [],
+  "editor.pageUp": [],
+  "editor.pageDown": [],
+  "editor.pageUpWithSelection": [],
+  "editor.pageDownWithSelection": [],
   "editor.moveToPageTop": ["Ctrl+PageUp"],
   "editor.moveToPageBottom": ["Ctrl+PageDown"],
   "editor.moveToPageTopWithSelection": ["Ctrl+Shift+PageUp"],
@@ -268,6 +274,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],
   "file.newScratchBuffer": [],
+  "file.showScratchFiles": [],
   "editor.closeTab": ["Ctrl+F4"],
   "toolwindow.closeContent": ["Ctrl+F4", "Ctrl+Shift+F4"],
   "editor.reopenClosedTab": [],
@@ -280,6 +287,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.lineSeparators.crLf": [],
   "file.lineSeparators.lf": [],
   "file.lineSeparators.cr": [],
+  "file.associateFileType": [],
   "editor.nextTab": ["Alt+Right"],
   "editor.prevTab": ["Alt+Left"],
   "editor.splitRight": [],
@@ -375,6 +383,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Run / debug
   "run.run": ["Shift+F10"],
   "run.debug": ["Shift+F9"],
+  "run.recentTests": ["Ctrl+Shift+;"],
   "run.runContext": ["Ctrl+Shift+F10"],
   // In HTML editors (keyWhen) Run opens the browser; listed later, so it wins over run.runContext.
   "web.openInBrowser": ["Ctrl+Shift+F10"],
@@ -397,6 +406,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.viewBreakpoints": ["Ctrl+Shift+F8"],
   "debug.removeAllBreakpoints": [],
   "debug.removeAllBreakpointsInFile": [],
+  "debug.unmuteOnFinish": [],
   "debug.resume": ["F9"],
   "debug.stepOver": ["F8"],
   "debug.stepInto": ["F7"],
@@ -431,6 +441,12 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "vcs.update": ["Ctrl+T"],
   "vcs.rollback": ["Ctrl+Alt+Z"],
+  // The agent's change at the caret (keyWhen).
+  "agents.review.undoChange": ["Alt+Shift+Backspace"],
+  "agents.review.keepChange": ["Alt+Shift+K"],
+  "agents.review.keepFile": ["Alt+Shift+S"],
+  "agents.review.nextChange": ["Alt+Shift+PageDown"],
+  "agents.review.previousChange": ["Alt+Shift+PageUp"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
   "vcs.showDiff": ["Ctrl+D"],
   "vcs.log.changes.showDiff": ["Ctrl+D"],
@@ -439,6 +455,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
+  "vcs.showCurrentChange": [],
   // After Next / Previous Change: these win the shared keys in a tool window.
   "toolwindow.resizeLeft": ["Ctrl+Alt+Shift+Left"],
   "toolwindow.resizeRight": ["Ctrl+Alt+Shift+Right"],
@@ -479,6 +496,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 there win while a diff is focused)
   "editor.resetFontSize": [],
   "editor.resetFontSizeAll": [],
+  "merge.apply": ["Ctrl+Enter"],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": jumpToSource,
@@ -548,6 +566,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.revertChanges": ["Ctrl+Alt+Z"],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Ctrl+F5"],
+  "db.autoRefresh": [],
   "db.firstPage": [],
   "db.previousPage": ["Ctrl+Alt+Up"],
   "db.nextPage": ["Ctrl+Alt+Down"],
@@ -562,6 +581,8 @@ export const intellijWindows: Record<string, string[]> = {
   "db.exportData": [],
   "db.goToRelatedRows": [],
   "db.editCell": [],
+  // Shares Stop's shortcut, as in IDEA: only while the focused table or console runs a statement (after `run.stop`).
+  "db.cancelRunningStatements": ["Ctrl+F2"],
   "db.showToolWindow": [],
   "agents.newTask": ["Ctrl+Alt+Shift+I"],
   // Git Log / File History (outside popups): before the Agents input, which yields to a panel claiming Ctrl+L.
