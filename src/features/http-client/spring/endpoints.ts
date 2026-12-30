@@ -167,10 +167,7 @@ export class Constants {
       if (v != null) return v;
     }
     const init = this.fields.get(last);
-    if (init && !seen.has(last)) {
-      seen.add(last);
-      return this.value(init, enums, seen);
-    }
+    if (init && !seen.has(last)) return this.value(init, enums, new Set([...seen, last]));
     if (!qualifier && !enums) {
       const v = this.external?.(undefined, last);
       if (v != null) return v;

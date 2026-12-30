@@ -184,7 +184,10 @@ function keyText(pair: SyntaxNode, doc: Text): string {
   if (scalar && (scalar.name === "Literal" || scalar.name === "QuotedLiteral")) {
     const raw = doc.sliceString(scalar.from, scalar.to);
     if (scalar.name === "Literal") return raw;
-    if (raw.length >= 2 && raw[0] === raw[raw.length - 1]) return raw.slice(1, -1);
+    if (raw.length >= 2 && raw[0] === raw[raw.length - 1]) {
+      const value = raw.slice(1, -1);
+      return raw[0] === "'" ? value.replaceAll("''", "'") : value;
+    }
     return raw.slice(1);
   }
   return doc.sliceString(key.from, key.to).trim();

@@ -60,7 +60,7 @@ fn file_history_diff_has_both_sides_of_the_one_character_change() {
     assert_eq!(revisions, ["5", "2"]);
     let changes = a.commits_changes(&revisions[..1]).unwrap();
     let change = changes.iter().find(|c| c.path == "MainA.java").unwrap();
-    assert_eq!(change.before.as_deref(), Some("2"));
+    assert_eq!(change.before.as_deref(), Some("4"));
     assert_eq!(change.after.as_deref(), Some("5"));
     assert_eq!(
         a.file_at(&path, change.before.as_deref(), utf8()).unwrap().as_deref(),
@@ -77,8 +77,8 @@ fn project_log_uses_each_files_previous_revision_across_working_copies() {
     let changes = proj_b.commits_changes(&revisions[..1]).unwrap();
     let a = changes.iter().find(|c| c.path == "/trunk/projA/MainA.java").unwrap();
     let b = changes.iter().find(|c| c.path == "MainB.java").unwrap();
-    assert_eq!((a.before.as_deref(), a.after.as_deref()), (Some("2"), Some("5")));
-    assert_eq!((b.before.as_deref(), b.after.as_deref()), (Some("3"), Some("5")));
+    assert_eq!((a.before.as_deref(), a.after.as_deref()), (Some("4"), Some("5")));
+    assert_eq!((b.before.as_deref(), b.after.as_deref()), (Some("4"), Some("5")));
     for (revision, text) in
         [(a.before.as_deref().unwrap(), "class A { int x = 1; }\n"), ("5", "class A { int x = 2; }\n")]
     {

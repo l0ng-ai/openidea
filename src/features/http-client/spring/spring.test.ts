@@ -134,6 +134,21 @@ class DocsController {
     expect(byMethod(eps, "rename").paths).toEqual(["/api/users/{id}/name"]);
   });
 
+  it("resolves repeated constants in a mapping without following cycles", () => {
+    const [controller] = springControllers(`
+@RestController
+class Users {
+    static final String SEP = "/";
+    static final String ROOT = SEP + "users";
+    static final String CYCLE = Users.CYCLE;
+
+    @GetMapping(ROOT + SEP + "me") String profile() { return ""; }
+    @GetMapping(CYCLE) String cyclic() { return ""; }
+}`);
+    expect(byMethod(controller!.endpoints, "profile").paths).toEqual(["/users/me"]);
+    expect(byMethod(controller!.endpoints, "cyclic").paths).toEqual(["/"]);
+  });
+
   it("reads HTTP methods from shortcuts and RequestMapping#method", () => {
     expect(eps.map((e) => e.httpMethod)).toEqual(["GET", "GET", "POST", "PUT", "DELETE", "PATCH"]);
   });
@@ -404,6 +419,18 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("uses the last value of a repeated property within its document", () => {
+    const file =
+      "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
+    expect(hostFromConfig([parseProperties(file)])).toBe("http://localhost:9090");
+    for (const marker of ["#---", "!---"]) {
+      const config = parseProperties(file + `\n${marker}\nspring.config.activate.on-profile=dev\nserver.port=7000`);
+      expect(hostFromConfig([config])).toBe("http://localhost:9090");
+    }
+    expect(parseProperties("server.port=8000\n# note\n#---\nserver.port=9000").get("server.port")).toBe("9000");
+    expect(parseProperties("server.port=8000\n#---\n\n! note\nserver.port=9000").get("server.port")).toBe("9000");
+  });
+
   it("only continues a properties line after an unescaped trailing backslash", () => {
     const host = (suffix: string) => {
       const text = [`workspace=cache${suffix}`, "server.port=9191", "server.servlet.context-path=/sto\\", "  re"].join(
@@ -444,6 +471,18 @@ describe("server address", () => {
     expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
     // The innermost placeholder has no default.
     expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
+  });
+
+  it("lets a profile clear the base context path without losing the inherited port", () => {
+    const base = parseProperties("server.port=9090\nserver.servlet.context-path=/api");
+    for (const profile of [
+      parseProperties("server.servlet.context-path="),
+      parseProperties("server.servlet.context-path=${CONTEXT_PATH:}"),
+      parseYaml('server:\n  servlet:\n    contextPath: ""'),
+    ]) {
+      expect(hostFromConfig([profile, base])).toBe("http://localhost:9090");
+    }
+    expect(hostFromConfig([parseProperties("server.port=9191"), base])).toBe("http://localhost:9191/api");
   });
 
   it("reads relaxed Spring Boot names before falling back to a lower-priority file", () => {
