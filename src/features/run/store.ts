@@ -60,6 +60,7 @@ import {
   type TestEvent,
   type TestNode,
   type TestOutputParser,
+  nodeStatus,
 } from "./testing";
 import { PluginTestOutput } from "./testing/plugin";
 import { GoTestOutput } from "./testing/go";
@@ -67,6 +68,7 @@ import { RecordsOutput } from "./testing/records";
 import { SwiftTestOutput } from "./testing/swift";
 import { DotnetReports } from "./testing/dotnet";
 import { XcodeReports, xcresultEvents } from "./testing/xcode";
+import { testResultsXml } from "./testing/export";
 import { moveToReportedClasses } from "./testing/jvm";
 import { RubyTestOutput } from "./testing/ruby";
 import { TeamcityOutput } from "./testing/teamcity";
@@ -110,7 +112,7 @@ import {
   resetTomcatSessions,
 } from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
-import { openUrl } from "./navigate";
+import { openUrl, runDirectory } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
 import { followLaunchBuild } from "@/workbench/contributions";
@@ -210,6 +212,8 @@ interface SessionRuntime {
    * process becomes SIGKILL, which writes no profile), so the first Stop's continuation checks it.
    */
   stopSent?: boolean;
+  /** The output being shown was printed before this window attached: its watch cycles aren't new runs. */
+  replaying?: boolean;
   /** The exit is known and being applied; a second report of it changes nothing. */
   exiting?: boolean;
   /** User input typed into the console, not yet sent (IDEA: Enter sends the line). */
@@ -492,7 +496,9 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
         activeSession: s.activeSession ?? sessionId,
       }));
       for (const chunk of attached.buffered) enqueue(sessionId, chunk);
+      rt.replaying = true;
       flush(sessionId);
+      rt.replaying = false;
       // It may have exited between the two answers, before there was a session to finish.
       const exited = pendingExits.get(info.id);
       if (exited !== undefined) {
@@ -1065,12 +1071,13 @@ function newRuntime(config: RunConfig): SessionRuntime {
         })
       : null;
   const parser = pluginTests ? null : builtIn;
-  // A watch cycle's end records the test states like a finished run (gutter icons).
+  // A watch cycle's end records the test states (gutter icons) and the history like a finished run.
   const applyTests = (events: TestEvent[]) => {
     tests!.apply(events);
     if (!events.some((e) => e.type === "end")) return;
     recordTestStates(tests!);
     for (const [id, rt] of runtimes) if (rt.tests === tests) recordRecent(id, rt.tests!, null);
+    if (!runtime.replaying) recordTestHistory(config, tests!);
   };
   const feed = (line: string) => {
     if (tests && parser) applyTests(parser.feed(line));
@@ -1237,6 +1244,24 @@ interface StartRunOptions {
   noDevice?: boolean;
 }
 
+/** Keeps the results of a finished run, or watch cycle, for Test History. `failed`: its process failed. */
+function recordTestHistory(config: RunConfig, tests: TestResults, failed = false) {
+  const root = useProject.getState().project?.root;
+  const counts = tests.counts();
+  if (!root || tests.isEmpty || !(counts.passed + counts.failed + counts.skipped)) return;
+  // Written out now: a watcher's next cycle clears the results, maybe in the same batch of output.
+  const xml = testResultsXml(tests, {
+    name: config.name,
+    cwd: runDirectory(config.cwd),
+    date: new Date(),
+    status: failed || tests.roots.some((n) => nodeStatus(n) === "failed") ? "failed" : undefined,
+  });
+  void import("./testHistory").then(
+    (m) => m.recordTestRun(root, xml),
+    (e: unknown) => console.warn("loading the test history failed", e),
+  );
+}
+
 /** Finishes an in-host Unity test session, recording its results for the test tree and gutter. */
 function finishUnityTestSession(
   sessionId: string,
@@ -1261,6 +1286,7 @@ function finishUnityTestSession(
       exitCode: outcome.exitCode,
       stopped: !!outcome.stopped || outcome.status === "failed",
     });
+    if (!outcome.stopped) recordTestHistory(current.config, tests, outcome.status === "failed");
   }
   if (outcome.message) {
     const kind = outcome.status === "failed" ? "stderr" : "system";
@@ -1918,6 +1944,8 @@ async function settleOutput(session: RunSession, rt: SessionRuntime, code: numbe
   await rt.pluginTests?.end();
   if (runtimes.get(sessionId) !== rt) return;
   if (rt.tests && (rt.parser || rt.pluginTests)) {
+    // A watcher stopped between two cycles: the last one is in the history already.
+    const inHistory = rt.tests.finished;
     rt.tests.apply(rt.parser?.end?.() ?? []);
     if (rt.dotnetReports) {
       try {
@@ -1954,6 +1982,7 @@ async function settleOutput(session: RunSession, rt: SessionRuntime, code: numbe
     rt.tests.finish(stopped ? 1 : code);
     recordTestStates(rt.tests);
     if (!recorded) recordRecent(sessionId, rt.tests, { exitCode: code, stopped });
+    if (!inHistory && !stopped) recordTestHistory(session.config, rt.tests, code !== 0);
     // The build's test task succeeded without running a test: say why instead of ending silently.
     const ran = rt.tests.counts();
     if (code === 0 && frameworkFor(session.config) === "jvm" && !(ran.passed + ran.failed + ran.skipped)) {

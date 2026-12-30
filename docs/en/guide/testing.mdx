@@ -69,6 +69,8 @@ Detected test configurations show results in the tree automatically. For your ow
 
 **⋯ › Export Test Results…** in the test tree toolbar saves the results of a finished run as an HTML report or as XML. **⋯ › Import Tests from File…** (also in **Find Action…**) opens such an XML file, or a JUnit XML report from a CI job, in a tab of its own with the same tree, output and **Show Diff**. To see a whole build, select all the files of its report folder, such as `surefire-reports` or `build/test-results/test`: JUnit XML reports picked together share one tree. **Jump to Source** works for tests whose file the report names, and for failed JVM tests. It also reads the XML that IntelliJ IDEA exports. Imported tests can't be rerun from that tab, and they don't change the icons in the gutter.
 
+**⋯ › Test History** (also in **Find Action…**) lists the project's last 10 finished test runs, with their result and time. Choose one to open its results in a tab of its own, for example to compare a failure with the run before it. In Jest and Vitest watch mode, each cycle is a run. Runs you stop are not kept, and a run with very long output is kept without it. The history is kept in the IDE's data folder, not in the project, and stays after a restart.
+
 ## Rerun tests
 
 | Action                             | macOS | Windows / Linux |
