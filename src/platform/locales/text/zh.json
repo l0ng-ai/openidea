@@ -14112,6 +14112,7 @@
   "WSL distribution:": "WSL 发行版：",
   "WSL distributions could not be listed: {e}": "无法列出 WSL 发行版：{e}",
   "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL 目标通过 wsl.exe 在所选发行版中运行，项目通过 /mnt 读取。调试、覆盖率和性能分析仍在本机进行。",
+  "Wait for a Stopping Process": "等待正在停止的进程",
   "Wait for all attempts to finish before running the judge.": "请等待所有方案运行完成后再启动评审。",
   "Wait for synchronization to finish before opening another comparison.": "请等待同步完成后再打开其他比较。",
   "Waiting": "等待中",

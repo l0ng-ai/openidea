@@ -7976,6 +7976,7 @@
   "WSL distribution:": "WSL distribution:",
   "WSL distributions could not be listed: {e}": "WSL distributions could not be listed: {e}",
   "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.",
+  "Wait for a Stopping Process": "Wait for a Stopping Process",
   "Wait for all attempts to finish before running the judge.": "Wait for all attempts to finish before running the judge.",
   "Waiting": "Waiting",
   "Waiting for Tomcat Catalina log…": "Waiting for Tomcat Catalina log…",
