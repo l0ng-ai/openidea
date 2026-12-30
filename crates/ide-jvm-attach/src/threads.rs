@@ -18,14 +18,15 @@ pub const THREAD_DUMP_TIMEOUT: Duration = Duration::from_secs(10);
 /// forks it outside the run's process tree (a Gradle daemon).
 pub const RUN_TOKEN_PROPERTY: &str = "-Dopenidea.run.token=";
 
-/// Gradle's own JVMs: the client that waits for the build, the daemon that runs it, and the
-/// workers and Kotlin compile daemon it forks (beside the application under `--no-daemon`).
-/// None is the application, even when it is the only JVM under the run's root.
-const GRADLE_JVM_MARKERS: [&str; 5] = [
-    "org.gradle.wrapper.GradleWrapperMain",
-    "org.gradle.launcher.GradleMain",
-    "org.gradle.launcher.daemon",
-    "org.gradle.process.internal.worker.GradleWorkerMain",
+/// The main classes of the Gradle client that waits for the build. The start scripts of Gradle 8.14
+/// and later name none: see [`is_gradle_client`].
+const GRADLE_CLIENT_CLASSES: [&str; 2] = ["org.gradle.wrapper.GradleWrapperMain", "org.gradle.launcher.GradleMain"];
+
+/// The main classes of Gradle's other JVMs: the daemon that runs the build, and the workers and Kotlin
+/// compile daemon it forks (beside the application under `--no-daemon`).
+const GRADLE_BUILD_CLASSES: [&str; 3] = [
+    "org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+    "worker.org.gradle.process.internal.worker.GradleWorkerMain",
     "org.jetbrains.kotlin.daemon.KotlinCompileDaemon",
 ];
 
@@ -109,15 +110,30 @@ fn parse_ps_line(line: &str) -> Option<ProcEntry> {
 /// The JVM that runs a run configuration: the deepest HotSpot JVM below `root` that is not
 /// Gradle's own (a Maven `spring-boot:run` forks the application under the Maven JVM), else
 /// the one carrying `token` (a Gradle daemon forks it outside the run's tree, which then holds
-/// only the Gradle client). Ties go to the highest pid.
+/// only the Gradle client). Ties go to the highest pid. `None` when the token's JVM may be
+/// another run's.
 pub fn select_run_jvm(
     table: &[ProcEntry],
     root: u32,
     token: Option<&str>,
     is_hotspot: impl Fn(u32) -> bool,
+    started: impl Fn(u32) -> Option<SystemTime>,
 ) -> Option<u32> {
+    let tree = process_tree(table, root);
     // The tree first: a token is only as unique as the configuration and project it names.
-    deepest_jvm_in_tree(table, root, &is_hotspot).or_else(|| tagged_jvms(table, token?, &is_hotspot).max())
+    let deepest = tree.iter().filter(|(_, entry)| !is_gradle_jvm(&entry.command) && is_hotspot(entry.pid));
+    deepest.map(|(depth, entry)| (*depth, entry.pid)).max().map(|(_, pid)| pid).or_else(|| {
+        let outside: Vec<_> =
+            table.iter().filter(|entry| tree.iter().all(|(_, inside)| inside.pid != entry.pid)).collect();
+        let found = daemon_jvms(&outside, token?, root, is_hotspot, started);
+        let (last, _) = found.iter().max_by_key(|(entry, _)| entry.pid)?;
+        // A daemon runs one build at a time. Another one's application outlives its client while it
+        // shuts down. A JVM that an application started has that application's daemon.
+        let mut daemons =
+            found.iter().map(|(entry, _)| entry.ppid).filter(|ppid| found.iter().all(|(entry, _)| entry.pid != *ppid));
+        let daemon = daemons.next()?;
+        daemons.all(|other| other == daemon).then_some(last.pid)
+    })
 }
 
 /// The application JVM a Gradle daemon forked for a delegated run. It is no child of the run's
@@ -135,21 +151,15 @@ impl DaemonJvm {
     /// group, outside that group. `None` when several do, or when the Gradle client of another run
     /// does (one that a second IDE started): the token names the configuration, not one run of it.
     pub fn find(token: &str, client: u32) -> Option<Self> {
-        let since = process_start(client)?;
         let mut table = process_table();
         // SAFETY: plain syscall.
         table.retain(|e| {
             has_token(&e.command, token) && unsafe { libc::getpgid(e.pid as libc::pid_t) } != client as libc::pid_t
         });
-        // Set by Gradle's start scripts, which run the wrapper by its class or by its jar.
-        if table.iter().any(|e| e.command.contains("-Dorg.gradle.appname=")) {
-            return None;
+        match daemon_jvms(&table.iter().collect::<Vec<_>>(), token, client, is_hotspot, process_start)[..] {
+            [(entry, started)] => Some(Self { pid: entry.pid, started }),
+            _ => None,
         }
-        let mut found = tagged_jvms(&table, token, is_hotspot)
-            .filter_map(|pid| Some(Self { pid, started: process_start(pid)? }))
-            .filter(|jvm| jvm.started >= since);
-        let jvm = found.next()?;
-        found.next().is_none().then_some(jvm)
     }
 
     pub fn is_running(&self) -> bool {
@@ -159,22 +169,31 @@ impl DaemonJvm {
     }
 }
 
-/// An application JVM's command line that carries `token`. The Gradle client carries it too: a
-/// delegated run passes it on its command line.
-fn is_tagged(command: &str, token: &str) -> bool {
-    has_token(command, token) && !is_gradle_jvm(command)
+/// The application JVMs among `others`, the processes outside a run, that carry the run's `token` and
+/// started after `client`, its Gradle client. None while the Gradle client of another run carries it
+/// too: any of them may be that run's.
+fn daemon_jvms<'a>(
+    others: &[&'a ProcEntry],
+    token: &str,
+    client: u32,
+    is_hotspot: impl Fn(u32) -> bool,
+    started: impl Fn(u32) -> Option<SystemTime>,
+) -> Vec<(&'a ProcEntry, SystemTime)> {
+    let Some(since) = started(client) else { return Vec::new() };
+    let tagged: Vec<_> = others.iter().filter(|entry| has_token(&entry.command, token)).collect();
+    if tagged.iter().any(|entry| is_gradle_client(&entry.command)) {
+        return Vec::new();
+    }
+    tagged
+        .into_iter()
+        .filter(|entry| !is_gradle_jvm(&entry.command) && is_hotspot(entry.pid))
+        .filter_map(|entry| Some((*entry, started(entry.pid)?)))
+        .filter(|(_, start)| *start >= since)
+        .collect()
 }
 
 fn has_token(command: &str, token: &str) -> bool {
     !token.is_empty() && command.split_whitespace().any(|arg| arg.strip_prefix(RUN_TOKEN_PROPERTY) == Some(token))
-}
-
-fn tagged_jvms<'a>(
-    table: &'a [ProcEntry],
-    token: &'a str,
-    is_hotspot: impl Fn(u32) -> bool + 'a,
-) -> impl Iterator<Item = u32> + 'a {
-    table.iter().filter(move |entry| is_tagged(&entry.command, token) && is_hotspot(entry.pid)).map(|entry| entry.pid)
 }
 
 /// Confirmed HotSpot (`is_hotspot`) and, by its command line, not one of Gradle's own JVMs.
@@ -187,11 +206,26 @@ fn command_line(pid: u32) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Whether the JVM runs Gradle. None of those is the application, even when it is the only JVM under
+/// the run's root.
 fn is_gradle_jvm(command: &str) -> bool {
-    GRADLE_JVM_MARKERS.iter().any(|marker| command.contains(marker))
+    is_gradle_client(command) || command.split_whitespace().any(|arg| GRADLE_BUILD_CLASSES.contains(&arg))
 }
 
-fn deepest_jvm_in_tree(table: &[ProcEntry], root: u32, is_hotspot: &dyn Fn(u32) -> bool) -> Option<u32> {
+/// By its main class, or by the `-jar` that Gradle's start scripts put after this property (8.14 to
+/// 9.0 with an empty class path in between). An application may have either alone: the build script can
+/// hand Gradle's system properties on to it.
+fn is_gradle_client(command: &str) -> bool {
+    let args: Vec<_> = command.split_whitespace().collect();
+    args.iter().enumerate().any(|(at, arg)| {
+        GRADLE_CLIENT_CLASSES.contains(arg)
+            || (arg.starts_with("-Dorg.gradle.appname=")
+                && matches!(args[at + 1..], ["-jar", ..] | ["-classpath", _, "-jar", ..]))
+    })
+}
+
+/// `root` and everything below it, each with its depth.
+fn process_tree(table: &[ProcEntry], root: u32) -> Vec<(usize, &ProcEntry)> {
     let mut children: HashMap<u32, Vec<&ProcEntry>> = HashMap::new();
     for entry in table {
         children.entry(entry.ppid).or_default().push(entry);
@@ -200,19 +234,16 @@ fn deepest_jvm_in_tree(table: &[ProcEntry], root: u32, is_hotspot: &dyn Fn(u32) 
 
     let mut seen = HashSet::from([root]);
     let mut queue = VecDeque::from([(root, 0usize)]);
-    let mut best: Option<(usize, u32)> = None;
+    let mut tree = Vec::new();
     while let Some((pid, depth)) = queue.pop_front() {
-        let is_app_jvm = by_pid.get(&pid).is_some_and(|entry| !is_gradle_jvm(&entry.command)) && is_hotspot(pid);
-        if is_app_jvm && best.is_none_or(|found| (depth, pid) > found) {
-            best = Some((depth, pid));
-        }
+        tree.extend(by_pid.get(&pid).map(|entry| (depth, *entry)));
         for child in children.get(&pid).into_iter().flatten() {
             if seen.insert(child.pid) {
                 queue.push_back((child.pid, depth + 1));
             }
         }
     }
-    best.map(|(_, pid)| pid)
+    tree
 }
 
 #[cfg(test)]
@@ -226,6 +257,11 @@ mod tests {
 
     fn any_pid(_: u32) -> bool {
         true
+    }
+
+    /// Processes started in the order of their pids.
+    fn by_pid(pid: u32) -> Option<SystemTime> {
+        Some(UNIX_EPOCH + Duration::from_secs(pid.into()))
     }
 
     /// The shell at pid 10 is not a JVM, as the real `is_hotspot` would say.
@@ -244,8 +280,8 @@ mod tests {
     #[test]
     fn select_falls_back_to_the_token_when_the_tree_holds_only_gradle() {
         let table = gradle_run();
-        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell), Some(50));
-        assert_eq!(select_run_jvm(&table, 10, Some("cfg-2"), not_the_shell), None);
+        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell, by_pid), Some(50));
+        assert_eq!(select_run_jvm(&table, 10, Some("cfg-2"), not_the_shell, by_pid), None);
     }
 
     #[test]
@@ -260,15 +296,81 @@ mod tests {
         let app = entry(50, 40, "/jdk/bin/java -Dopenidea.run.token=cfg-1 -cp app Main");
         for client_pid in [11, 99] {
             let table = vec![entry(10, 1, "/bin/zsh"), client(client_pid), app.clone()];
-            assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell), Some(50), "client {client_pid}");
+            assert_eq!(
+                select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell, by_pid),
+                Some(50),
+                "client {client_pid}"
+            );
         }
         // Only the client carries it: the tree rules apply, which skip the client too.
         let table = vec![entry(10, 1, "/bin/zsh"), client(11), entry(12, 11, "/jdk/bin/java -cp app Main")];
-        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell), Some(12));
+        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell, by_pid), Some(12));
         let alone = vec![entry(10, 1, "/bin/zsh"), client(11)];
-        assert_eq!(select_run_jvm(&alone, 10, Some("cfg-1"), not_the_shell), None);
+        assert_eq!(select_run_jvm(&alone, 10, Some("cfg-1"), not_the_shell, by_pid), None);
         let launcher = entry(13, 10, "java -Dopenidea.run.token=cfg-1 org.gradle.launcher.GradleMain run");
-        assert_eq!(select_run_jvm(&[entry(10, 1, "sh"), launcher], 10, Some("cfg-1"), not_the_shell), None);
+        assert_eq!(select_run_jvm(&[entry(10, 1, "sh"), launcher], 10, Some("cfg-1"), not_the_shell, by_pid), None);
+    }
+
+    const TOKEN: &str = "-Dopenidea.run.token=cfg-1";
+
+    fn wrapper_jar_client(pid: u32) -> ProcEntry {
+        let jar = "-Dorg.gradle.appname=gradlew -jar /my.jar apps/shop/gradle/wrapper/gradle-wrapper.jar";
+        entry(pid, 10, &format!("/jdk/bin/java -Xmx64m {jar} --console=plain {TOKEN} :openideaRun"))
+    }
+
+    #[test]
+    fn select_skips_a_gradle_client_that_runs_from_a_jar() {
+        // The start scripts of Gradle 8.14 and later name no class.
+        let gradle = "/jdk/bin/java -Dorg.gradle.appname=gradle -jar /opt/gradle/lib/gradle-gradle-cli-main-9.1.0.jar";
+        let with_class_path = gradle.replace("-jar", r#"-classpath \"\" -jar"#);
+        for client in [
+            wrapper_jar_client(11),
+            entry(11, 10, &format!("{gradle} {TOKEN} bootRun")),
+            entry(11, 10, &format!("{with_class_path} {TOKEN} bootRun")),
+        ] {
+            let app = entry(50, 40, &format!("/jdk/bin/java {TOKEN} -cp app Main"));
+            let table = [entry(10, 1, "/bin/zsh"), client.clone(), app];
+            assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell, by_pid), Some(50));
+            // While Gradle still builds there is no application, and its client is no substitute.
+            assert_eq!(select_run_jvm(&table[..2], 10, Some("cfg-1"), not_the_shell, by_pid), None);
+        }
+    }
+
+    #[test]
+    fn an_application_that_only_mentions_gradle_is_not_gradle() {
+        for command in [
+            // `bootRun { systemProperties = System.properties }` hands on the daemon's properties.
+            "java -Dorg.gradle.appname=gradlew -Dsun.java.command=org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.3 -cp app Main",
+            "java -cp /p/gradle/wrapper/gradle-wrapper.jar:/p/classes com.example.Main",
+            "java -cp app com.example.Main /p/gradle/wrapper/gradle-wrapper.jar",
+            "java -cp /lib/org.gradle.launcher.daemon.jar com.example.Main",
+            "java -jar /p/app.jar -jar /p/gradle/wrapper/gradle-wrapper.jar",
+            "java -cp app com.example.Main -jar /p/gradle/wrapper/gradle-wrapper.jar",
+            "java -jar /p/gradle-wrapper-validator-1.0.jar",
+        ] {
+            assert!(!is_gradle_jvm(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn select_leaves_out_the_application_of_another_run() {
+        let app = |pid, daemon| entry(pid, daemon, &format!("/jdk/bin/java {TOKEN} -cp app Main"));
+        let select = |rest: &[ProcEntry]| {
+            let table = [&[entry(10, 1, "/bin/zsh"), wrapper_jar_client(11)], rest].concat();
+            select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell, by_pid)
+        };
+        // One build may start several applications; it has its daemon to itself.
+        assert_eq!(select(&[app(50, 40), app(51, 40)]), Some(51));
+        assert_eq!(select(&[app(50, 40), app(51, 50)]), Some(51));
+        // A test worker that the build script hands the same properties.
+        let worker = "java -Dopenidea.run.token=cfg-1 worker.org.gradle.process.internal.worker.GradleWorkerMain";
+        assert_eq!(select(&[app(50, 40), entry(51, 40, worker)]), Some(50));
+        // Older than this run.
+        assert_eq!(select(&[app(9, 40)]), None);
+        // The other run's client is still there: its application may be the only one so far.
+        assert_eq!(select(&[app(50, 40), entry(9, 1, &wrapper_jar_client(9).command)]), None);
+        // The other run was stopped: its client is gone and its application still shuts down.
+        assert_eq!(select(&[app(50, 40), app(51, 41)]), None);
     }
 
     #[test]
@@ -279,7 +381,7 @@ mod tests {
             entry(11, 10, "/jdk/bin/java -Dopenidea.run.token=cfg-1 -cp app Main"),
             entry(50, 40, "/jdk/bin/java -Dopenidea.run.token=cfg-1 -cp app Main"),
         ];
-        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell), Some(11));
+        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), not_the_shell, by_pid), Some(11));
     }
 
     #[test]
@@ -289,20 +391,20 @@ mod tests {
             entry(11, 10, "/jdk/bin/java -classpath maven.jar org.codehaus.plexus.classworlds.launcher.Launcher"),
             entry(12, 11, "/jdk/bin/java -cp app Main"),
         ];
-        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell), Some(12));
+        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell, by_pid), Some(12));
     }
 
     #[test]
     fn select_ignores_token_substring() {
         let table = vec![entry(50, 1, "java -Dopenidea.run.token=cfg-10 -cp app Main")];
-        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), any_pid), None);
-        assert_eq!(select_run_jvm(&table, 10, Some("cfg-10"), any_pid), Some(50));
+        assert_eq!(select_run_jvm(&table, 10, Some("cfg-1"), any_pid, by_pid), None);
+        assert_eq!(select_run_jvm(&table, 10, Some("cfg-10"), any_pid, by_pid), Some(50));
     }
 
     #[test]
     fn select_none_when_tree_has_no_jvm() {
         let table = vec![entry(10, 1, "/bin/zsh"), entry(11, 10, "/bin/sleep 5"), entry(12, 1, "java -cp app Main")];
-        assert_eq!(select_run_jvm(&table, 10, None, |pid| pid == 12), None);
+        assert_eq!(select_run_jvm(&table, 10, None, |pid| pid == 12, by_pid), None);
     }
 
     #[test]
@@ -310,33 +412,33 @@ mod tests {
         // "-Dopenidea.run.token=" with nothing after it must not tag every such process.
         let table =
             vec![entry(50, 1, "java -Dopenidea.run.token= -cp app Main"), entry(10, 1, "sh"), entry(11, 10, "java a")];
-        assert_eq!(select_run_jvm(&table, 10, Some(""), not_the_shell), Some(11));
+        assert_eq!(select_run_jvm(&table, 10, Some(""), not_the_shell, by_pid), Some(11));
     }
 
     #[test]
     fn select_takes_the_highest_pid_among_equally_deep_jvms() {
         let table = vec![entry(10, 1, "sh"), entry(11, 10, "java a"), entry(12, 10, "java b")];
-        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell), Some(12));
-        let tagged = vec![entry(5, 1, "java -Dopenidea.run.token=t"), entry(7, 1, "java -Dopenidea.run.token=t")];
-        assert_eq!(select_run_jvm(&tagged, 10, Some("t"), any_pid), Some(7));
+        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell, by_pid), Some(12));
+        let tagged = vec![entry(15, 1, "java -Dopenidea.run.token=t"), entry(17, 1, "java -Dopenidea.run.token=t")];
+        assert_eq!(select_run_jvm(&tagged, 10, Some("t"), any_pid, by_pid), Some(17));
     }
 
     #[test]
     fn select_skips_tagged_processes_that_are_not_a_hotspot_jvm() {
         let table = vec![entry(50, 1, "native -Dopenidea.run.token=t"), entry(10, 1, "sh"), entry(11, 10, "java a")];
-        assert_eq!(select_run_jvm(&table, 10, Some("t"), |pid| pid == 11), Some(11));
+        assert_eq!(select_run_jvm(&table, 10, Some("t"), |pid| pid == 11, by_pid), Some(11));
     }
 
     #[test]
     fn select_includes_the_root_itself() {
         let table = vec![entry(10, 1, "java -cp app Main")];
-        assert_eq!(select_run_jvm(&table, 10, None, any_pid), Some(10));
+        assert_eq!(select_run_jvm(&table, 10, None, any_pid, by_pid), Some(10));
     }
 
     #[test]
     fn select_survives_a_parent_cycle() {
         let table = vec![entry(10, 11, "sh"), entry(11, 10, "java a")];
-        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell), Some(11));
+        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell, by_pid), Some(11));
     }
 
     /// The path the fake JVM is asked to write, from `Thread.dump_to_file … "<path>"`.
@@ -424,9 +526,9 @@ mod tests {
             entry(20, 11, worker),
             entry(21, 11, kotlin),
         ];
-        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell), Some(12));
+        assert_eq!(select_run_jvm(&table, 10, None, not_the_shell, by_pid), Some(12));
         let helpers = vec![entry(10, 1, "/bin/zsh"), build, entry(20, 11, worker), entry(21, 11, kotlin)];
-        assert_eq!(select_run_jvm(&helpers, 10, None, not_the_shell), None);
+        assert_eq!(select_run_jvm(&helpers, 10, None, not_the_shell, by_pid), None);
     }
 
     #[cfg(unix)]
