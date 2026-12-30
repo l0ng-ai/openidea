@@ -1557,7 +1557,7 @@ const NAME_PATTERNS: readonly (readonly [RegExp, IconName])[] = [
 const EXT_ICONS = table({
   "file-python": "py pyi pyw pyx pxd",
   "file-jupyter": "ipynb",
-  "file-js": "js mjs cjs",
+  "file-js": "js mjs cjs ejs",
   "file-jsx": "jsx",
   "file-ts": "ts mts cts",
   "file-tsx": "tsx",
