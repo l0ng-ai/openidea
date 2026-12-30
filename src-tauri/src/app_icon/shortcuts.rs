@@ -58,8 +58,9 @@ mod native {
         CoUninitialize, IPersistFile, STGM_READWRITE,
     };
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED,
-        SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
+        FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData,
+        IShellLinkW, KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_IDLIST, SHCNF_PATHW, SHChangeNotify,
+        SHGetKnownFolderPath, SLGP_RAWPATH, ShellLink,
     };
     use windows::core::{GUID, HSTRING, Interface};
 
@@ -94,11 +95,12 @@ mod native {
             None => exe.clone(),
         };
         let (mut changed, mut failed) = (false, false);
+        let mut changed_links = Vec::new();
         {
             let _com = Com::new();
             for link in shortcuts() {
                 match set_shortcut_icon(&link, &exe, &icon, ico_file) {
-                    Ok(true) => changed = true,
+                    Ok(true) => changed_links.push(link),
                     Ok(false) => {}
                     Err(error) => {
                         failed = true;
@@ -107,12 +109,20 @@ mod native {
                 }
             }
         }
+        changed |= !changed_links.is_empty();
         let (menu_changed, menu_failed) = set_menu_icons(&exe, &icon, ico_file);
         changed |= menu_changed;
         failed |= menu_failed;
         if changed {
-            // Explorer and the taskbar keep icons cached until told.
+            // Explorer and the taskbar keep icons cached until told; the per-item update also
+            // reaches Start menu pins and taskbar buttons already on screen.
             unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+            for link in &changed_links {
+                let path = HSTRING::from(link.as_path());
+                unsafe {
+                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(path.as_ptr() as *const _), None);
+                }
+            }
         }
         // Kept while anything may still name it; the next start retries.
         if pngs.is_none()
@@ -125,25 +135,41 @@ mod native {
         Ok(())
     }
 
-    /// The `.lnk` files on the desktop, in the Start menu (one folder deep) and pinned to the taskbar.
+    /// The `.lnk` files on the desktop, in the Start menu (all levels) of this user and all users,
+    /// and pinned to the taskbar. Per-machine shortcuts fail to save without elevation and are
+    /// skipped with a debug log.
     fn shortcuts() -> Vec<PathBuf> {
         let mut folders = Vec::new();
         folders.extend(known_folder(&FOLDERID_Desktop));
-        if let Some(programs) = known_folder(&FOLDERID_Programs) {
-            if let Ok(entries) = std::fs::read_dir(&programs) {
-                folders.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-            }
-            folders.push(programs);
-        }
+        folders.extend(known_folder(&FOLDERID_PublicDesktop));
+        folders.extend(known_folder(&FOLDERID_Programs));
+        folders.extend(known_folder(&FOLDERID_CommonPrograms));
         if let Some(roaming) = known_folder(&FOLDERID_RoamingAppData) {
             folders.push(roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
         }
-        folders
-            .iter()
-            .filter_map(|folder| std::fs::read_dir(folder).ok())
-            .flat_map(|entries| entries.flatten().map(|e| e.path()))
-            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")))
-            .collect()
+        let mut links = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for folder in folders {
+            lnk_files(&folder, 0, &mut links);
+        }
+        links.retain(|link| seen.insert(link.to_string_lossy().to_lowercase()));
+        links
+    }
+
+    fn lnk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                lnk_files(&path, depth + 1, out);
+            } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+                out.push(path);
+            }
+        }
     }
 
     fn known_folder(id: &GUID) -> Option<PathBuf> {
