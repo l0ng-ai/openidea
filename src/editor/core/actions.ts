@@ -10,6 +10,8 @@ import {
   cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineStart,
+  cursorPageDown,
+  cursorPageUp,
   indentSelection,
   moveLineDown,
   moveLineUp,
@@ -20,6 +22,8 @@ import {
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
+  selectPageDown,
+  selectPageUp,
 } from "@codemirror/commands";
 import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
@@ -1599,6 +1603,35 @@ export function registerEditorActions(): () => void {
     ),
     caret("editor.scrollToTop", "Scroll to Top", (v) => scrollToTop(v), { category: "Editor Actions" }),
     caret("editor.scrollToBottom", "Scroll to Bottom", (v) => scrollToBottom(v), { category: "Editor Actions" }),
+    // As Page Up / Down do: by a page of the completion popup when it is open.
+    caret(
+      "editor.pageUp",
+      "Page Up",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(false, "page")
+          : isStickySelection(v.state)
+            ? selectPageUp
+            : cursorPageUp)(v),
+      { category: "Editor Actions" },
+    ),
+    caret(
+      "editor.pageDown",
+      "Page Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true, "page")
+          : isStickySelection(v.state)
+            ? selectPageDown
+            : cursorPageDown)(v),
+      { category: "Editor Actions" },
+    ),
+    caret("editor.pageUpWithSelection", "Page Up with Selection", (v) => selectPageUp(v), {
+      category: "Editor Actions",
+    }),
+    caret("editor.pageDownWithSelection", "Page Down with Selection", (v) => selectPageDown(v), {
+      category: "Editor Actions",
+    }),
     caret("editor.moveToPageTop", "Move Caret to Page Top", (v) => cursorPageTop(v), { category: "Editor Actions" }),
     caret("editor.moveToPageBottom", "Move Caret to Page Bottom", (v) => cursorPageBottom(v), {
       category: "Editor Actions",

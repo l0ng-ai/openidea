@@ -92,6 +92,11 @@ describe("IDEA keymap parity", () => {
     // Only IDEA's Xcode keymap binds these (Home / End).
     ["editor.scrollToTop", [], []],
     ["editor.scrollToBottom", [], []],
+    // Page Up / Down themselves are the editor's own keys.
+    ["editor.pageUp", [], []],
+    ["editor.pageDown", [], []],
+    ["editor.pageUpWithSelection", [], []],
+    ["editor.pageDownWithSelection", [], []],
     // `$default` Ctrl reads as ⌘ in the Mac keymaps that inherit it.
     ["editor.moveToPageTop", ["Meta+PageUp"], ["Ctrl+PageUp"]],
     ["editor.moveToPageBottom", ["Meta+PageDown"], ["Ctrl+PageDown"]],
