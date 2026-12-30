@@ -2146,19 +2146,21 @@ impl DbManager {
                 };
                 let is_partition = partition.is_some();
                 let foreign_q = (kind == "f").then(|| sql::postgres_foreign_options(oid));
-                let (cols_q, keys_q, grants_q, index_q, trigger_q) = (
+                let (cols_q, keys_q, grants_q, index_q, trigger_q, inherits_q) = (
                     sql::postgres_ddl_columns(oid, is_partition),
                     sql::postgres_ddl_constraints(oid, is_partition),
                     sql::postgres_ddl_grants(oid),
                     sql::postgres_ddl_indexes(oid, is_partition),
                     sql::postgres_ddl_triggers(oid, is_partition),
+                    sql::postgres_ddl_inherits(oid),
                 );
-                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows, foreign_rows) = futures::join!(
+                let (col_rows, key_rows, grant_rows, index_rows, trigger_rows, inherits_rows, foreign_rows) = futures::join!(
                     catalog_rows(&pool, &cols_q),
                     pool.rows(&keys_q, MAX_META_ROWS),
                     pool.rows(&grants_q, MAX_META_ROWS),
                     pool.rows(&index_q, MAX_META_ROWS),
                     catalog_rows(&pool, &trigger_q),
+                    catalog_rows(&pool, &inherits_q),
                     async {
                         match &foreign_q {
                             Some(q) => pool.rows(q, MAX_META_ROWS).await,
@@ -2179,7 +2181,8 @@ impl DbManager {
                         let generated = it.next().flatten();
                         let value =
                             sql::DdlColumnValue::from_catalog(identity.as_deref(), generated.as_deref(), expression);
-                        Some(sql::DdlColumn { name, data_type, not_null, value, comment })
+                        let collation = it.next().flatten();
+                        Some(sql::DdlColumn { name, data_type, collation, not_null, value, comment })
                     })
                     .collect::<Vec<_>>();
                 let constraints = key_rows?
@@ -2195,11 +2198,23 @@ impl DbManager {
                     .into_iter()
                     .filter_map(|r| {
                         let mut it = r.into_iter();
-                        Some((it.next().flatten()?, it.next().flatten()?, flag(&it.next().flatten())))
+                        Some(sql::DdlGrant {
+                            grantee: it.next().flatten()?,
+                            privileges: it.next().flatten()?,
+                            grantable: flag(&it.next().flatten()),
+                            column: it.next().flatten().filter(|c| !c.is_empty()),
+                        })
                     })
                     .collect::<Vec<_>>();
                 let triggers =
                     trigger_rows?.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect::<Vec<_>>();
+                let inherits = inherits_rows?
+                    .into_iter()
+                    .filter_map(|r| {
+                        let mut it = r.into_iter();
+                        Some((it.next().flatten()?, it.next().flatten()?))
+                    })
+                    .collect::<Vec<_>>();
                 let foreign_rows = foreign_rows?;
                 let foreign = foreign_q.map(|_| {
                     let mut foreign = sql::DdlForeign::default();
@@ -2215,6 +2230,7 @@ impl DbManager {
                 });
                 let options = sql::DdlTableOptions {
                     unlogged: persistence.as_deref() == Some("u"),
+                    inherits,
                     partition_key: partition_key.clone(),
                     partition,
                     foreign,
