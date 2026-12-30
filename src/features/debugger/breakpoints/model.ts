@@ -23,6 +23,8 @@ export interface BreakpointEntry extends LineMark {
   logHit?: boolean;
   /** The user's note, shown in the Breakpoints dialog (IDEA's Edit Description). */
   description?: string;
+  /** The group it was moved to in the Breakpoints dialog (IDEA's Move to Group). */
+  group?: string;
 }
 
 export interface BreakpointStatus {
@@ -55,12 +57,13 @@ export function makeBreakpoint(
     ...(props.logHit ? { logHit: true } : {}),
     ...(props.logExpression ? { logExpression: props.logExpression } : {}),
     ...(props.description ? { description: props.description } : {}),
+    ...(props.group ? { group: props.group } : {}),
   };
 }
 
-/** A description is only shown: the debugger isn't sent the breakpoints again for it (hit counts could restart). */
+/** A description and a group are only shown: the debugger isn't sent the breakpoints again for them (hit counts could restart). */
 export function changesDebugger(patch: object): boolean {
-  return Object.keys(patch).some((key) => key !== "description");
+  return Object.keys(patch).some((key) => key !== "description" && key !== "group");
 }
 
 export function suspends(b: BreakpointEntry): boolean {
@@ -192,7 +195,8 @@ export function sameEntries(a: readonly BreakpointEntry[], b: readonly Breakpoin
       suspends(x) === suspends(y) &&
       x.suspendPolicy === y.suspendPolicy &&
       !!x.logHit === !!y.logHit &&
-      (x.description ?? "") === (y.description ?? "")
+      (x.description ?? "") === (y.description ?? "") &&
+      x.group === y.group
     );
   });
 }

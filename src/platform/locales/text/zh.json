@@ -4506,6 +4506,7 @@
   "Enable drag-and-drop functionality in editor": "在编辑器中启用拖放功能",
   "Enable exception breakpoint on {name}": "启用 {name} 上的异常断点",
   "Enable file colors": "启用文件颜色",
+  "Enable group {name}": "启用组 {name}",
   "Enable in Settings": "在设置中启用",
   "Enable inline completion": "启用内联补全",
   "Enable interactive mode": "启用交互模式",
