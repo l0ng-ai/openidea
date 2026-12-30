@@ -65,6 +65,8 @@ pub struct Element {
     pub inner_end: usize,
     /// Byte offset just past the end tag (past the start tag for `<empty/>`).
     pub end: usize,
+    /// Written as `<empty/>`.
+    pub empty: bool,
 }
 
 impl Element {
@@ -200,8 +202,8 @@ pub fn parse(text: &str) -> Option<Element> {
             let start = at(tag);
             rest = tag.get(i + 1..).unwrap_or("");
             let after = at(rest);
-            let el =
-                Element { name: local(&inner[..name_end]), start, inner_end: after, end: after, ..Element::default() };
+            let name = local(&inner[..name_end]);
+            let el = Element { name, start, inner_end: after, end: after, empty, ..Element::default() };
             if empty {
                 stack.last_mut()?.children.push(el);
             } else {
@@ -255,6 +257,7 @@ mod tests {
         assert_eq!(&doc[b.start..b.inner_end], "<b>x");
         let c = root.child("c").unwrap();
         assert_eq!(&doc[c.start..c.end], "<c/>");
+        assert!(c.empty && !b.empty);
         let broken = parse("<a><b>x</a>").unwrap();
         let b = broken.child("b").unwrap();
         assert_eq!((b.inner_end, b.end), (7, 7));
