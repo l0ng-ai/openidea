@@ -1387,6 +1387,9 @@ function onEvent(e: AgentEvent) {
     case "attention": {
       if (retiredTasks.has(e.task)) return;
       markUnread(e.task);
+      const current = s.tasks.get(e.task);
+      if (current && current.status !== "archived" && viewing(e.task) && !s.quietTasks.has(e.task) && isTauri())
+        void commands.agentMarkRead?.(e.task)?.catch(() => {});
       notifyAttention(e.task, e.eventId, e.reason);
       break;
     }
