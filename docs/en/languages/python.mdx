@@ -303,7 +303,7 @@ Turn on **Missing or empty docstring** in **Settings › Editor › Inspections*
 These are left alone:
 
 - names that start with an underscore, including `__init__`, and files without any code;
-- functions whose name starts with `test` (pytest fixtures are checked), `TestCase` subclasses, and classes named `Test…` or `…Test` that contain tests;
+- functions whose name starts with `test` (pytest fixtures are checked), `TestCase` subclasses, and classes named `Test…` or `…Test` that contain tests (their other methods are checked);
 - property setters and deleters, and `@overload` declarations;
 - a class whose base class has a docstring, and a method that a base class documents. Base classes are looked up in the same file; one defined elsewhere may have a docstring, so nothing is reported, except for common standard ones such as `object`, `ABC`, `Protocol`, `Enum` and `Exception`.
 

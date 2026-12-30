@@ -30,7 +30,7 @@ export function stringExpression(node: SyntaxNode, text: Text): boolean {
     return /^(?:r|u|ru|ur)?$/i.test(prefix);
   }
   const parts: SyntaxNode[] = [];
-  for (let child = node.firstChild; child; child = child.nextSibling) parts.push(child);
+  for (let child = node.firstChild; child; child = child.nextSibling) if (child.name !== "Comment") parts.push(child);
   if (node.name === "ContinuedString") return parts.length > 0 && parts.every((part) => stringExpression(part, text));
   if (node.name === "ParenthesizedExpression") {
     const expressions = parts.filter((child) => child.name !== "(" && child.name !== ")");

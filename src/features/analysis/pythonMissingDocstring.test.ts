@@ -80,6 +80,7 @@ describe("missingDocstringFindings", () => {
     ["documented code", `${DOC}class A:\n    'A.'\n    def f(self):\n        # note\n        r"""F."""\n`],
     ["a docstring that shares its line", `"M."; x = 1\ndef f(): "F."; return 1\n`],
     ["a concatenated docstring with text", `${DOC}def f():\n    "" "a"\n`],
+    ["a docstring in parentheses with a comment", `${DOC}def f():\n    (\n        "F."  # note\n    )\n`],
     ["private names", `${DOC}def _f(): ...\nclass _A:\n    def __init__(self): ...\n`],
     ["test functions", `${DOC}def test_a(): ...\n@pytest.mark.slow\ndef test_b(): ...\n`],
     ["test classes", `${DOC}class TestA:\n    def test_a(self): ...\nclass B(unittest.TestCase): x = 1\n`],
@@ -118,8 +119,21 @@ describe("missingDocstringFindings", () => {
     ]);
   });
 
-  it("stops at circular base classes", () => {
-    expect(scan(`${DOC}class A(B): ...\nclass B(A): ...\n`)).toEqual(["missing class A", "missing class B"]);
+  it("does not take a class of the same name for the base class", () => {
+    expect(scan(`${DOC}class A(A): ...\n`)).toEqual([]);
+    expect(scan(`${DOC}class A(B): ...\nclass _B: ...\nclass B(A): ...\n`)).toEqual([]);
+    expect(scan(`${DOC}class _C:\n    class A: x = 1\nclass B(A): ...\n`)).toEqual(["missing class A"]);
+    expect(scan(`${DOC}class A(graphene.Enum): ...\n`)).toEqual([]);
+  });
+
+  it("finds a base class in the same scope or an enclosing one", () => {
+    const nested = "    class A: ...\n    class B(A): ...\n";
+    expect(scan(`${DOC}class _C:\n${nested}`)).toEqual(["missing class A", "missing class B"]);
+    expect(scan(`${DOC}def _f():\n${nested}    def _g():\n        class C(A): ...\n`)).toEqual([
+      "missing class A",
+      "missing class B",
+      "missing class C",
+    ]);
   });
 });
 

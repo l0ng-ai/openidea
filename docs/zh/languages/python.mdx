@@ -303,7 +303,7 @@ Python 的实时模板包括 `main`、`def`、`class`、`ifmain`、`with`、`try
 以下情况不会报告：
 
 - 以下划线开头的名称（包括 `__init__`），以及没有任何代码的文件；
-- 名称以 `test` 开头的函数（pytest fixture 仍会检查）、`TestCase` 的子类，以及包含测试且命名为 `Test…` 或 `…Test` 的类；
+- 名称以 `test` 开头的函数（pytest fixture 仍会检查）、`TestCase` 的子类，以及包含测试且命名为 `Test…` 或 `…Test` 的类（其中的其他方法仍会检查）；
 - 属性的 setter 和 deleter，以及 `@overload` 声明；
 - 基类有文档字符串的类，以及基类已编写文档的方法。基类只在同一文件中查找；定义在其他位置的基类可能有文档字符串，因此不会报告，但 `object`、`ABC`、`Protocol`、`Enum`、`Exception` 等常见标准基类除外。
 

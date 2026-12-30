@@ -27,13 +27,8 @@ import {
 } from "./pythonSyntaxRunner";
 
 /** Standard base classes that have no docstring to inherit and declare no public method a subclass would override. */
-const PLAIN_BASES = new Set(
-  (
-    "object ABC Generic Protocol NamedTuple TypedDict Enum IntEnum StrEnum Flag IntFlag " +
-    "BaseException Exception ArithmeticError AssertionError AttributeError EOFError ImportError " +
-    "IndexError KeyError LookupError NameError NotImplementedError OSError RuntimeError TypeError ValueError"
-  ).split(" "),
-);
+const PLAIN_BASES =
+  /^(?:(?:abc\.)?ABC|(?:(?:typing|typing_extensions)\.)?(?:Generic|Protocol|NamedTuple|TypedDict)|(?:enum\.)?(?:Enum|IntEnum|StrEnum|Flag|IntFlag)|object|BaseException|Exception|(?:Arithmetic|Assertion|Attribute|EOF|Import|Index|Key|Lookup|Name|NotImplemented|OS|Runtime|Type|Value)Error)$/;
 const FIXTURES = new Set(["fixture", "pytest.fixture", "pytest_asyncio.fixture"]);
 
 export interface MissingDocstringFinding {
@@ -65,7 +60,7 @@ function docstringOf(node: SyntaxNode, doc: Text): SyntaxNode | null {
 /** Whether every part of the docstring `node` holds only spaces and line breaks. */
 function isBlank(node: SyntaxNode, doc: Text): boolean {
   if (node.name !== "String")
-    return children(node).every((child) => child.name === "(" || child.name === ")" || isBlank(child, doc));
+    return children(node).every((child) => ["(", ")", "Comment"].includes(child.name) || isBlank(child, doc));
   return /^[A-Za-z]*("""|'''|"|')\s*\1$/.test(doc.sliceString(node.from, node.to));
 }
 
@@ -169,23 +164,30 @@ export function missingDocstringFindings(state: EditorState, tree?: Tree): Missi
     functions.push({ def, owner });
   }
 
+  /** The class that `base` names in the header of `cls`; null when this file does not tell. */
+  const resolve = (cls: ClassInfo, base: string): ClassInfo | null => {
+    const visible = (byName.get(base) ?? []).filter((other) => {
+      if (other.node.from >= cls.node.from) return false;
+      const scope = scopeOf(other.node);
+      if (!scope || scope.from === scopeOf(cls.node)?.from) return true;
+      return scope.name === "FunctionDefinition" && scope.from < cls.node.from && scope.to >= cls.node.to;
+    });
+    return visible.length === 1 ? visible[0]! : null;
+  };
   /**
    * Whether a base class has a docstring of its own (for `method`: on that method), which is
    * inherited. A base that this file does not define may have one, so it counts too.
    */
-  const inheritsDocstring = (cls: ClassInfo, method?: string, seen = new Set<ClassInfo>()): boolean => {
-    seen.add(cls);
-    return cls.bases.some((base) => {
-      const known = base === null ? [] : (byName.get(base) ?? []);
-      if (known.length !== 1) return known.length > 1 || !PLAIN_BASES.has(base?.split(".").at(-1) ?? "");
-      const parent = known[0]!;
-      if (seen.has(parent)) return false;
+  const inheritsDocstring = (cls: ClassInfo, method?: string): boolean =>
+    cls.bases.some((base) => {
+      if (base === null) return true;
+      const parent = resolve(cls, base);
+      if (!parent) return byName.has(base) || !PLAIN_BASES.test(base);
       const documented = method
         ? parent.methods.some((other) => other.name === method && other.documented)
         : parent.documented;
-      return documented || inheritsDocstring(parent, method, seen);
+      return documented || inheritsDocstring(parent, method);
     });
-  };
 
   const isTest = (def: Definition) =>
     def.name.startsWith("test") && !decoratorsOf(def.node, doc).some((name) => FIXTURES.has(name));
