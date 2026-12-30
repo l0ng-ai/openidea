@@ -19,8 +19,10 @@ const strict =
   '<inspection_tool class="MarkdownOutdatedTableOfContents" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownMissingHeaderSpace" enabled="true" level="ERROR" enabled_by_default="true" />' +
   '<inspection_tool class="MarkdownTablePipeInCodeSpan" enabled="false" level="WARNING" enabled_by_default="false" />' +
+  '<inspection_tool class="MarkdownLinkDestinationWithSpaces" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownUnusedLinkDefinition" enabled="false" level="WARNING" enabled_by_default="false" />' +
   '<inspection_tool class="MarkdownDuplicateLinkDefinition" enabled="true" level="ERROR" enabled_by_default="true" />' +
+  '<inspection_tool class="MarkdownUnresolvedLinkLabel" enabled="false" level="WARNING" enabled_by_default="false" />' +
   "</profile>";
 
 it("turns a named profile into an IDE-level copy, and lists what has no counterpart", () => {
@@ -47,14 +49,16 @@ it("turns a named profile into an IDE-level copy, and lists what has no counterp
             "builtin:markdown-outdated-toc": { enabled: false, severity: "warning" },
             "builtin:markdown-header-space": { enabled: true, severity: "error" },
             "builtin:markdown-pipe-in-code-span": { enabled: false, severity: "warning" },
+            "builtin:markdown-link-spaces": { enabled: false, severity: "warning" },
             "builtin:markdown-unused-link-definition": { enabled: false, severity: "warning" },
             "builtin:markdown-duplicate-link-definition": { enabled: true, severity: "error" },
+            "builtin:markdown-unresolved-link-label": { enabled: false, severity: "warning" },
           },
         },
       },
     ],
   ]);
-  expect(result.profiles).toEqual([{ name: "Strict", count: 11, id: "ide:strict", replaces: false }]);
+  expect(result.profiles).toEqual([{ name: "Strict", count: 13, id: "ide:strict", replaces: false }]);
   expect(result.unmapped).toEqual([
     "PyPep8Inspection: W5",
     "SpellCheckingInspection (Tests)",
@@ -261,6 +265,17 @@ it("carries the duplicate alternation branch inspection over", () => {
   const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
   expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
     "builtin:regexp-duplicate-alternation-branch": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
+it("carries the duplicate character in class inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpDuplicateCharacterInClass" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-duplicate-character-in-class": { enabled: false, severity: "warning" },
   });
   expect(result.unmapped).toEqual([]);
 });

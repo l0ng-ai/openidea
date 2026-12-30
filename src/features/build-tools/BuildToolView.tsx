@@ -31,14 +31,18 @@ import {
   T,
 } from "@/ui";
 import {
+  GOAL_TRIGGER_PHASES,
   buildNodeContext,
+  goalTriggerPhases,
   gradleChildren,
   gradleRoots,
   gradleProjectKey,
   gradleTaskConfig,
+  isMavenGoal,
   isRunnable,
   mavenChildren,
   mavenGoalConfig,
+  mavenGoalOf,
   mavenRoots,
   missingPomLines,
   nextProfileChoice,
@@ -46,9 +50,11 @@ import {
   nodeLabel,
   pluginCoordinates,
   profileState,
+  withGoalTriggers,
   withGradleOptions,
   gradleHasTestTask,
   type BuildNode,
+  type GoalTriggerPhase,
 } from "./model";
 import { jumpToDependencyDeclaration } from "./dependencyDeclaration";
 import {
@@ -59,6 +65,7 @@ import {
   setExpanded,
   setProfile,
   syncTool,
+  updateSettings,
   useBuild,
 } from "./store";
 import { SyncOutput } from "./SyncOutput";
@@ -75,7 +82,28 @@ export function GradleView() {
   return <BuildToolView tool="gradle" />;
 }
 
-const isMavenGoal = (node: BuildNode | undefined) => node?.kind === "phase" || node?.kind === "goal";
+const TRIGGER_LABELS: Record<GoalTriggerPhase, { menu: string; mark: string }> = {
+  beforeBuild: { menu: "Execute Before Build", mark: "Before Build" },
+  afterBuild: { menu: "Execute After Build", mark: "After Build" },
+  beforeRebuild: { menu: "Execute Before Rebuild", mark: "Before Rebuild" },
+  afterRebuild: { menu: "Execute After Rebuild", mark: "After Rebuild" },
+};
+
+/** Execute Before Build and the like; checked when every selected goal has it. */
+function triggerItems(nodes: readonly BuildNode[]): MenuItem[] {
+  const goals = nodes.filter(isMavenGoal);
+  if (!goals.length || goals.length !== nodes.length) return [];
+  const { goalTriggers } = useBuild.getState().settings;
+  return GOAL_TRIGGER_PHASES.map((phase) => {
+    const checked = goals.every((n) => goalTriggerPhases(n, goalTriggers).includes(phase));
+    return {
+      label: TRIGGER_LABELS[phase].menu,
+      checked,
+      run: () =>
+        updateSettings((s) => ({ ...s, goalTriggers: withGoalTriggers(s.goalTriggers, goals, phase, !checked) })),
+    };
+  });
+}
 
 /** The run configuration a runnable node (or several of one project) starts. */
 export function nodeConfig(
@@ -90,11 +118,10 @@ export function nodeConfig(
       ? withGradleOptions(first.config, settings.gradle, gradleHasTestTask(model.gradle ?? []))
       : first.config;
   if ((first.kind === "phase" || first.kind === "goal") && model.maven) {
-    const same = nodes.filter(
-      (n): n is Extract<BuildNode, { kind: "phase" | "goal" }> =>
-        (n.kind === "phase" || n.kind === "goal") && n.project.pom === first.project.pom,
-    );
-    const goals = same.map((n) => (n.kind === "phase" ? n.phase : `${n.plugin.prefix}:${n.goal}`));
+    const goals = nodes
+      .filter(isMavenGoal)
+      .filter((n) => n.project.pom === first.project.pom)
+      .map(mavenGoalOf);
     return mavenGoalConfig(first.project, goals, model.maven, settings.maven);
   }
   if (first.kind === "task") {
@@ -361,6 +388,7 @@ function NodeRow({ node, state }: { node: BuildNode; state: TreeRowState }) {
   // Each toggle strikes through only its own tool's tree: the Maven `test` phase, or the Gradle `test` task.
   const mavenSkipTests = useBuild((s) => s.settings.maven.skipTests);
   const gradleSkipTests = useBuild((s) => s.settings.gradle.skipTests);
+  const triggers = useBuild((s) => s.settings.goalTriggers);
   if (node.kind === "profile") {
     const state = profileState(node.profile, choices);
     return (
@@ -383,7 +411,11 @@ function NodeRow({ node, state }: { node: BuildNode; state: TreeRowState }) {
         ? `(${node.dependency.scope}${node.dependency.optional ? ", optional" : ""})`
         : node.kind === "dependency" && node.dependency.optional
           ? "(optional)"
-          : null;
+          : isMavenGoal(node)
+            ? goalTriggerPhases(node, triggers)
+                .map((phase) => tx(TRIGGER_LABELS[phase].mark))
+                .join(", ")
+            : null;
   const skipped =
     (mavenSkipTests && node.kind === "phase" && node.phase === "test") ||
     (gradleSkipTests && node.kind === "task" && node.task.name === "test");
@@ -482,6 +514,8 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
       if (node.kind === "runConfig")
         items.push({ kind: "action", action: "run.editConfigs", arg: node.config.id, label: "Edit Configuration…" });
       else items.push({ label: "Create Run Configuration…", icon: "edit", run: () => void createRunConfig(config) });
+      const triggers = triggerItems(nodes);
+      if (triggers.length) items.push({ kind: "separator" }, ...triggers);
     }
     if (node.kind === "mavenProject") {
       items.push({ kind: "action", action: "maven.unlinkProjects", arg: { pom: node.project.pom } });

@@ -127,7 +127,7 @@ describe("untitled editor input", () => {
     expect(useDocMeta.getState()["/p/new/dir/hello.rs"]).toBeDefined();
     expect(useDocMeta.getState()["untitled:Untitled-1"]).toBeUndefined();
     // Save cleanup adds the final newline.
-    expect(backend.files.get("/p/new/dir/hello.rs")).toBe("draft\n");
+    expect(backend.files.get("/p/new/dir/hello.rs")).toBe("draft");
     // Saved as .rs: the buffer is a regular file document again.
     expect(model.virtual).toBe(false);
     expect((await backend.snapshot(model.doc)).uri).toBeUndefined();
@@ -158,15 +158,15 @@ describe("untitled editor input", () => {
     });
     const pending = model.save("explicit");
     try {
-      await vi.waitFor(() => expect(backend.files.get(path)).toBe("draft\n"));
+      await vi.waitFor(() => expect(backend.files.get(path)).toBe("draft"));
       slot.dispatchLocal({ changes: { from: 5, insert: " newer" } });
       await model.sync.whenIdle();
       release();
       await pending;
       expect(activeTab().input.path).toBe(path);
-      expect(slot.currentState().doc.toString()).toBe("draft newer\n");
-      expect(backend.files.get(path)).toBe("draft\n");
-      expect(await backend.snapshot(model.doc)).toMatchObject({ text: "draft newer\n", dirty: true });
+      expect(slot.currentState().doc.toString()).toBe("draft newer");
+      expect(backend.files.get(path)).toBe("draft");
+      expect(await backend.snapshot(model.doc)).toMatchObject({ text: "draft newer", dirty: true });
       expect(useDocMeta.getState()[path]?.dirty).toBe(true);
     } finally {
       release();
@@ -191,7 +191,7 @@ describe("untitled editor input", () => {
       slot.dispatchLocal({ changes: { from: 5, insert: " newer" } });
       choose(path);
       await saving;
-      expect(slot.currentState().doc.toString()).toBe("draft newer\n");
+      expect(slot.currentState().doc.toString()).toBe("draft newer");
       if (rejected) {
         expect(write).not.toHaveBeenCalled();
         expect(backend.files.has(path)).toBe(false);
@@ -204,7 +204,7 @@ describe("untitled editor input", () => {
           body: "Untitled files were not saved",
         });
       } else {
-        expect(backend.files.get(path)).toBe("draft newer\n");
+        expect(backend.files.get(path)).toBe("draft newer");
         expect(activeTab().input.path).toBe(path);
       }
     } finally {
@@ -258,7 +258,7 @@ describe("untitled editor input", () => {
     vi.mocked(save).mockResolvedValue("/p/kept.txt");
     expect(await ctrl!.closeTab(paneId, tab.id)).toBe(true);
     expect(Object.values(useTabs.getState().panes).flatMap((p) => p.tabs)).toHaveLength(0);
-    expect(backend.files.get("/p/kept.txt")).toBe("draft\n");
+    expect(backend.files.get("/p/kept.txt")).toBe("draft");
   });
 
   it("closes an untitled buffer without saving when the user declines", async () => {
@@ -471,7 +471,7 @@ describe("untitled editor input", () => {
     slot.dispatchLocal({ changes: { from: 0, insert: "pending draft" } });
     await expect(slot.model.save("explicit")).rejects.toThrow("Untitled files were not saved");
     expect(save).not.toHaveBeenCalled();
-    expect(slot.currentState().doc.toString()).toBe("pending draft\n");
+    expect(slot.currentState().doc.toString()).toBe("pending draft");
   });
 
   it.each(["discard", "cancel", "save"] as const)("offers %s even if a draft edit was rejected", async (button) => {

@@ -10,9 +10,17 @@ import { onFileOperation } from "@/platform/fileOps";
 import { tx, useI18n } from "@/platform/i18n";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
-import { registerMenuGroup, registerOverlay, registerProjectViewRoot } from "@/workbench/contributions";
+import {
+  notifications,
+  registerMenuGroup,
+  registerOverlay,
+  registerProjectViewRoot,
+  type ContextMenuId,
+  type MenuGroupContext,
+  type MenuGroupContribution,
+} from "@/workbench/contributions";
 import { ScratchChooserHost } from "./ScratchChooser";
-import { openChooser } from "./store";
+import { closeChooser, openChooser, openScratchFiles, useScratch } from "./store";
 import {
   createScratchFromSelection,
   newScratchBuffer,
@@ -24,7 +32,27 @@ import {
 export { newScratchBuffer };
 
 export async function newScratchFile() {
+  // An open popup gives the focus back before the next one takes it.
+  closeChooser();
   openChooser(await scratchBackend().languages());
+}
+
+/** IDEA's Show Scratch Files: a searchable list of them all. */
+export async function showScratchFiles() {
+  closeChooser();
+  const { seq } = useScratch.getState();
+  try {
+    const { listScratchFiles } = await import("./scratchFiles");
+    const files = await listScratchFiles(await scratchesDir());
+    // Another popup opened during a slow listing stays.
+    if (useScratch.getState().seq === seq) openScratchFiles(files);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot list scratch files",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
 }
 
 /** IDEA's Create New Scratch File from Selection, available only for a non-empty selection. */
@@ -48,6 +76,32 @@ export function scratchFromSelectionIntentions(view: EditorView): ContributedInt
       },
     },
   ];
+}
+
+/** Change Language, on one file of the scratches folder `dir`. */
+function changeLanguageMenu(dir: () => string | null): MenuGroupContribution {
+  let choose: ((menu: ContextMenuId, path: string, row?: HTMLElement) => void) | null = null;
+  const scratch = ({ paths, dirs }: MenuGroupContext) => {
+    const root = dir();
+    const path = paths.length === 1 && !dirs?.[0] ? paths[0]! : null;
+    return root && path?.startsWith(`${root}/`) ? path : null;
+  };
+  return {
+    id: "scratch.changeLanguage",
+    menus: ["projectView", "editorTab"],
+    // Above Override File Type.
+    order: 89,
+    prepare: async (_menu, ctx) => {
+      if (!scratch(ctx)) return;
+      const { allLanguages, chooseScratchLanguage } = await import("./changeLanguage");
+      const languages = await allLanguages();
+      choose = (menu, path, row) => chooseScratchLanguage(menu, path, languages, row);
+    },
+    items: (menu, ctx) => {
+      const path = scratch(ctx);
+      return path && choose ? [{ label: "Change Language", run: (row) => choose?.(menu, path, row) }] : [];
+    },
+  };
 }
 
 export function activate(): () => void {
@@ -107,6 +161,7 @@ export function activate(): () => void {
       order: 0,
       items: () => [{ kind: "action", action: "file.newScratchFile", label: "Scratch File" }],
     }),
+    registerMenuGroup(changeLanguageMenu(() => dir)),
     registerActions([
       {
         id: "file.newScratchFile",
@@ -127,6 +182,15 @@ export function activate(): () => void {
         run: async () => {
           await newScratchBuffer();
         },
+      },
+      {
+        id: "file.showScratchFiles",
+        title: "Show Scratch Files",
+        category: "File",
+        icon: "scratches",
+        keywords: ["scratch", "temporary file", "buffer"],
+        when: "projectOpen",
+        run: () => showScratchFiles(),
       },
     ]),
   ];

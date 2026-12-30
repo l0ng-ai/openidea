@@ -67,7 +67,8 @@ function deferred() {
   return { promise, resolve };
 }
 
-function setup(files: Record<string, string>, settings = {}) {
+function setup(files: Record<string, string>, given = {}) {
+  const settings = { files: { ensureFinalNewline: true }, ...given };
   _resetLanguages();
   const backend: MemoryBackend = createMemoryBackend(files);
   const scheduled: Array<() => void> = [];
@@ -1763,6 +1764,21 @@ describe("save cleanup", () => {
       { from: 1, to: 3 },
       { from: 11, to: 11, insert: "\n" },
     ]);
+  });
+
+  it("leaves a missing final line break alone unless it is asked for (#13634)", async () => {
+    const { backend, manager } = setup({ "/p/a.yml": "a: 1\nb: 2" }, { files: {} });
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.yml");
+      slot = new EditorSlot(model, "t1", host);
+      slot.dispatchLocal({ changes: { from: 4, insert: "0" }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.yml")).toBe("a: 10\nb: 2");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
   });
 
   it("undoes the added final line break together with the edit before it (#14221)", async () => {

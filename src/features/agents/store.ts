@@ -1588,6 +1588,33 @@ async function readPage(task: string, subagent: string | null, before: number | 
   return { entries, start: page.start, earlier: page.earlier };
 }
 
+/** One decoded page of a conversation, with the absolute index of its first entry. */
+export interface EntriesPage {
+  entries: AgentEntry[];
+  start: number;
+}
+
+/**
+ * One page of a conversation: compressed and bounded when the host supports `agent_entries_mobile`.
+ * A host without it falls back to unpaged entries with `start: 0`.
+ */
+export async function readEntriesPage(
+  task: string,
+  subagent: string | null,
+  before: number | null,
+  from: number | null,
+): Promise<EntriesPage> {
+  if (hostSupports("agent_entries_mobile") && typeof DecompressionStream !== "undefined") {
+    try {
+      return await readPage(task, subagent, before, from);
+    } catch (error) {
+      if (!isMissingRemoteCommand(error, "agent_entries_mobile")) throw error;
+    }
+  }
+  const entries = await withHistoryTimeout(readUnpagedEntries(task, subagent));
+  return { entries, start: 0 };
+}
+
 /** Over a network, pages arrive compressed and images are read as they are shown. */
 function pagesHistory() {
   return (

@@ -44,6 +44,8 @@ export interface FindOptions {
   preserveCase: boolean;
   maskEnabled: boolean;
   mask: string;
+  /** Also search what .gitignore / .ignore / info/exclude leave out (backend `SearchQuery.includeExcluded`). */
+  includeExcluded: boolean;
   scopeTab: ScopeTab;
   /** Module tab: relative module folder or absolute workspace member (`""`: plain project root). */
   module: string;
@@ -89,6 +91,7 @@ export const useFindPopup = create<FindPopupState>(() => ({
   preserveCase: false,
   maskEnabled: false,
   mask: "",
+  includeExcluded: false,
   scopeTab: "project",
   module: "",
   directory: "",
@@ -244,6 +247,7 @@ export function buildQuery(o: FindOptions, scope: SearchScope, maxMatches: numbe
     scope,
     maxMatches,
   };
+  if (o.includeExcluded) q.includeExcluded = true;
   if (o.context !== "any") q.context = o.context;
   return q;
 }

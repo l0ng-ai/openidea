@@ -31,15 +31,15 @@ test("side-by-side unchanged separators expand both panes from the keyboard", as
   const right = page.locator(".cm-merge-b");
   const row = left.locator(".cm-collapsedLines").first();
   await expect(row).toBeVisible();
-  const control = row.getByRole("button", { name: "8 unchanged lines" });
+  const control = row.getByRole("button", { name: "7 unchanged lines" });
   await expect(control).toBeVisible();
   await expect(control).toHaveCSS("font-size", "13px");
-  await expect(right.getByRole("button", { name: "8 unchanged lines" })).toBeVisible();
+  await expect(right.getByRole("button", { name: "7 unchanged lines" })).toBeVisible();
   await expect(left.locator(".cm-line").getByText("item1", { exact: true })).toBeHidden();
 
   await control.press("Enter");
-  await expect(left.getByRole("button", { name: "8 unchanged lines" })).toBeHidden();
-  await expect(right.getByRole("button", { name: "8 unchanged lines" })).toBeHidden();
+  await expect(left.getByRole("button", { name: "7 unchanged lines" })).toBeHidden();
+  await expect(right.getByRole("button", { name: "7 unchanged lines" })).toBeHidden();
   await expect(left.locator(".cm-line").getByText("item1", { exact: true })).toBeVisible();
   await expect(right.locator(".cm-line").getByText("item1", { exact: true })).toBeVisible();
   await expect(left.locator(".cm-content")).toBeFocused();
@@ -107,13 +107,13 @@ test("the unified separator stays legible in a narrow viewer and expands on clic
   const pane = page.locator(".cm-merge-b");
   const first = pane.locator(".cm-collapsedLines").first();
   await expect(first).toBeVisible();
-  const control = first.getByRole("button", { name: "8 unchanged lines" });
+  const control = first.getByRole("button", { name: "7 unchanged lines" });
   await expect(control).toBeInViewport({ ratio: 1 });
   const row = (await first.boundingBox())!;
   const bounds = (await control.boundingBox())!;
   expect(bounds.width).toBeGreaterThanOrEqual(row.width - 1);
   await control.click();
-  await expect(pane.getByRole("button", { name: "8 unchanged lines" })).toBeHidden();
+  await expect(pane.getByRole("button", { name: "7 unchanged lines" })).toBeHidden();
   await expect(pane.locator(".cm-line").getByText("item1", { exact: true })).toBeVisible();
   await expect(pane.locator(".cm-collapsedLines").first()).toBeVisible();
 });

@@ -360,6 +360,11 @@ export function closeHierarchy() {
   toolWindowService().hide("hierarchy", { removeFromStripe: true });
 }
 
+/** Whether the first level has arrived (or failed) and Expand All isn't loading more. */
+export function canExportHierarchy(s: HierarchyState = useHierarchy.getState()): boolean {
+  return !!s.root && !s.loading && !s.expandingAll && (s.children.has(ROOT_ID) || s.failed.has(ROOT_ID));
+}
+
 /** The empty-result line of the hierarchy tree. */
 export function noneFoundLabel(mode: HierarchyMode, direction: HierarchyDirection): string {
   if (mode === "call") return direction === "incoming" ? tx`— no callers found` : tx`— no callees found`;
