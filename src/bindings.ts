@@ -34,8 +34,12 @@ export const commands = {
 	/**
 	 *  Accept: copies a worktree task's changed files among `paths` (all without) into the
 	 *  local checkout, uncommitted; files the checkout changed itself are left alone and reported.
+	 *  With `versions`, by path, only what the user was shown: of the first one its `text`, if given.
 	 */
-	agentAcceptChanges: (task: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths })),
+	agentAcceptChanges: (task: string, paths: string[] | null, versions: { [key in string]: string } | null, text: {
+	path: string,
+	text: string,
+} | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths, versions, text })),
 	/**  The account a connected agent is signed in to, when it reports one. */
 	agentAccount: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_account", { task })),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
@@ -4668,6 +4672,19 @@ export type AgentAcceptSkipped = {
 	reason: string,
 };
 
+/**  The version of a file that a row of the list shows. */
+export type AgentAcceptState = {
+	/**  Digest of its bytes; empty: it is deleted. */
+	version: string,
+	/**  Whether the local checkout has that version already. */
+	accepted: boolean,
+	/**
+	 *  Whether the row's diff shows all that accepting it copies: no earlier commit or turn of the
+	 *  task changed the file, and it had no uncommitted changes when the task started.
+	 */
+	whole: boolean,
+};
+
 /**  Why a task needs the user's attention (native / in-app notify). */
 export type AgentAttentionReason = "finished" | "input" | "failed";
 
@@ -4994,6 +5011,8 @@ export type AgentChange_Deserialize = {
 	 *  changes in an external linked worktree) and cannot be rolled back by this task.
 	 */
 	readOnly?: boolean,
+	/**  Of a worktree task, what accepting this copies: nothing when the file is as the task found it. */
+	accept?: AgentAcceptState | null,
 };
 
 /**
@@ -5015,6 +5034,8 @@ export type AgentChange_Serialize = {
 	 *  changes in an external linked worktree) and cannot be rolled back by this task.
 	 */
 	readOnly?: boolean,
+	/**  Of a worktree task, what accepting this copies: nothing when the file is as the task found it. */
+	accept?: AgentAcceptState | null,
 };
 
 /**  A task's uncommitted files and the commits made since it started. */

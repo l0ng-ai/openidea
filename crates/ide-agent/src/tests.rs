@@ -16752,7 +16752,7 @@ async fn unaccept_skips_unwritten_files_and_restores_exact_crlf_bytes() {
     std::fs::write(attempt.cwd.0.join("crlf.txt"), b"line1\nupdated\n").unwrap();
     std::fs::write(attempt.cwd.0.join("already.txt"), b"same-as-attempt\n").unwrap();
 
-    let accepted = mgr.accept_changes(&attempt.id, None).await.unwrap();
+    let accepted = mgr.accept_changes(&attempt.id, None, None, |_| false).await.unwrap();
     assert!(accepted.skipped.is_empty());
     assert_eq!(std::fs::read(repo.dir.join("crlf.txt")).unwrap(), b"line1\nupdated\n");
     assert_eq!(std::fs::read(repo.dir.join("already.txt")).unwrap(), b"same-as-attempt\n");
@@ -16799,7 +16799,7 @@ async fn swap_and_unaccept_changes_switch_cleanly_between_worktree_attempts_and_
     std::fs::write(b.cwd.0.join("shared.txt"), "from B\n").unwrap();
     std::fs::write(b.cwd.0.join("only_b.txt"), "added by B\n").unwrap();
 
-    let out_a = mgr.accept_changes(&a.id, None).await.unwrap();
+    let out_a = mgr.accept_changes(&a.id, None, None, |_| false).await.unwrap();
     assert!(out_a.skipped.is_empty());
     assert!(mgr.task_snapshot(&a.id).unwrap().applied);
     assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from A\n");
@@ -16830,6 +16830,52 @@ async fn swap_and_unaccept_changes_switch_cleanly_between_worktree_attempts_and_
     assert!(!mgr.task_snapshot(&b.id).unwrap().applied);
     assert!(!repo.dir.join("only_b.txt").exists());
     assert_eq!(std::fs::read_to_string(repo.dir.join("shared.txt")).unwrap(), "from B + user tweak\n");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_touches_the_files_named() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("shared.txt", "base\n");
+    repo.commit("init");
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let target = |provider: &str| NewAgentBatchTarget { provider: provider.into(), ..Default::default() };
+    let created = mgr
+        .create_batch(NewAgentBatch {
+            prompt: text("Fix shared file"),
+            isolation: Isolation::Worktree,
+            targets: vec![target("claude"), target("codex")],
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (a, b) = (&created.tasks[0], &created.tasks[1]);
+    std::fs::write(a.cwd.0.join("shared.txt"), "from A\n").unwrap();
+    std::fs::write(a.cwd.0.join("feature.txt"), "f\n").unwrap();
+    std::fs::write(b.cwd.0.join("shared.txt"), "from B\n").unwrap();
+    let read = |name: &str| std::fs::read_to_string(repo.dir.join(name)).unwrap();
+    let names = |paths: &[&str]| Some(paths.iter().map(|path| (*path).to_owned()).collect());
+    mgr.accept_changes(&a.id, None, None, |_| false).await.unwrap();
+
+    // The agent takes a file back that was accepted: only asked by name, and then said.
+    std::fs::remove_file(a.cwd.0.join("feature.txt")).unwrap();
+    assert!(mgr.accept_changes(&a.id, None, None, |_| false).await.unwrap().skipped.is_empty());
+    let named = mgr.accept_changes(&a.id, names(&["shared.txt", "feature.txt"]), None, |_| false).await.unwrap();
+    assert_eq!(named.accepted, ["shared.txt"]);
+    assert!(named.skipped.len() == 1 && named.skipped[0].path == "feature.txt", "{named:?}");
+    assert_eq!(read("feature.txt"), "f\n");
+
+    mgr.swap_accepted_changes(&a.id, &b.id, None).await.unwrap();
+    assert_eq!(read("shared.txt"), "from B\n");
+
+    // Moved in the last turn, both names are rows there.
+    let at = b.cwd.0.to_str().unwrap();
+    repo.git(&["-C", at, "checkout", "-q", "--", "."]);
+    repo.git(&["-C", at, "mv", "shared.txt", "moved.txt"]);
+    let moved = mgr.accept_changes(&b.id, names(&["moved.txt", "shared.txt"]), None, |_| false).await.unwrap();
+    assert!(moved.accepted == ["moved.txt"] && moved.skipped.is_empty(), "{moved:?}");
+    assert!(!repo.dir.join("shared.txt").exists());
     mgr.shutdown();
 }
 
