@@ -30,6 +30,7 @@ import {
   javaConstructedType,
   javaTypeFromHover,
   literalType,
+  namesParameters,
   replacesBareStatement,
   trailingName,
   typedByUse,
@@ -267,7 +268,7 @@ async function perform(p: Prepared, expr: SyntaxNode): Promise<void> {
 
 /** `text` with string literals and comments blanked out, so their contents aren't read as code. */
 const codeOnly = (text: string) =>
-  text.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+  text.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
 
 /** `right` is the operand of `a && right` (`||`, `??`, `?:`, `and`, `or`): evaluated only sometimes. */
 function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolean {
@@ -424,6 +425,22 @@ async function nameBlocker(
 // ---------------------------------------------------------------------------
 // Variable
 
+const IN_LAMBDA = "the expression is in a lambda with an expression body; convert it to a block body first";
+
+/** Whether `expr` is in a lambda without a block; in Scala's `xs.map { x => f(x) }` that lambda is the statement. */
+function inLambdaExpression(at: ExpressionAt, expr: SyntaxNode): boolean {
+  if (at.functionBoundary) return true;
+  return at.statement?.kind === "lambda_expression" && !sameRange(at.statement.range, expr.range);
+}
+
+/** The lambda after the parentheses of a Kotlin or Swift call: `list.map { … }`. */
+function isTrailingLambda(chain: SyntaxNode[], self: number): boolean {
+  return (
+    chain[self]!.kind === "lambda_literal" &&
+    /^(annotated_lambda|(call|constructor)_suffix)$/.test(chain[self + 1]?.kind ?? "")
+  );
+}
+
 /** Why declaring the expression before `statement` would change how often / whether it runs, or null. */
 function hoistBlocker(doc: Text, chain: SyntaxNode[], self: number, statement: SyntaxNode): string | null {
   for (let i = self; i < chain.length; i++) {
@@ -460,8 +477,7 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
   // `assert` evaluates its expressions only when assertions are enabled.
   if (/assert/.test(at.statement.kind))
     return "the expression is evaluated conditionally or repeatedly by its statement";
-  if (at.functionBoundary)
-    return "the expression is in a lambda with an expression body; convert it to a block body first";
+  if (inLambdaExpression(at, at.expression)) return IN_LAMBDA;
   const c = chainOf(await structure.nodeAt(ctx.doc, at.expression.range), at.expression.range, at.expression.kind);
   const blocked = c && hoistBlocker(doc, c.chain, c.self, at.statement);
   if (blocked) return blocked;
@@ -469,6 +485,37 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
   return runsEarlier(doc, rangeToOffsets(doc, at.statement.range).from, expr.from, expr.to)
     ? "code before the expression in its statement may run first or change its value"
     : null;
+}
+
+/** Kotlin functions whose lambda has no `it`: the `it` in `{ run { it } }` belongs to the lambda around. */
+const NO_IT =
+  /\b(?:run|apply|with|build[A-Z]\w*|runCatching|synchronized|launch|async|runBlocking|withContext|lazy|remember)\s*(?:\([^{}]*\)\s*)?$/;
+
+/** Whether a Kotlin or Swift lambda reads its `it` / `$0`, not the one of a lambda inside it. */
+async function readsImplicitParameter(p: Prepared, lambda: SyntaxNode): Promise<boolean> {
+  const { doc, ctx } = p;
+  const { from, to } = rangeToOffsets(doc, lambda.range);
+  const text = doc.sliceString(from, to);
+  if (namesParameters(ctx.language, codeOnly(text))) return false;
+  const name = ctx.language === "swift" ? /(^|[^\w.]|\.\.)(\$\d+)/g : /(^|[^\w.]|\.\.)(it)\b/g;
+  const textBefore = (node: SyntaxNode) => doc.sliceString(from, rangeToOffsets(doc, node.range).from);
+  const owned = await Promise.all(
+    [...text.matchAll(name)].map(async (m) => {
+      const at = from + m.index + m[1]!.length;
+      const found = await structure.nodeAt(ctx.doc, offsetsToRange(doc, at, at + m[2]!.length));
+      if (!found) return false;
+      // The tree has no node for the name in Kotlin's `"$it"`.
+      if (/comment|string|str_text|raw_str/.test(found.node.kind) && m[1] !== "$") return false;
+      const owner = found.ancestors.find(
+        (n) =>
+          n.kind === "lambda_literal" &&
+          !namesParameters(ctx.language, codeOnly(nodeText(doc, n))) &&
+          (sameRange(n.range, lambda.range) || ctx.language !== "kotlin" || !NO_IT.test(textBefore(n))),
+      );
+      return !!owner && sameRange(owner.range, lambda.range);
+    }),
+  );
+  return owned.includes(true);
 }
 
 /** `typedByUse` of the expression inside any parentheses. */
@@ -485,20 +532,23 @@ async function hasNoOwnType(p: Prepared, expr: SyntaxNode): Promise<boolean> {
     if (!found || sameRange(found.node.range, node.range)) return false;
     node = found.node;
   }
-  return typedByUse(ctx.language, node.kind, codeOnly(nodeText(doc, node)));
+  if (typedByUse(ctx.language, node.kind, codeOnly(nodeText(doc, node)))) return true;
+  return node.kind === "lambda_literal" && readsImplicitParameter(p, node);
 }
 
 async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { doc, ctx, at } = p;
   const statement = at.statement;
   if (!statement || !at.block) return void refuse(p, "no statement to put the declaration before");
-  if (at.functionBoundary) {
-    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
-  }
+  if (inLambdaExpression(at, expr)) return void refuse(p, IN_LAMBDA);
   const blocked = hoistBlocker(doc, chain, self, statement);
   if (blocked) return void refuse(p, blocked);
   if (await hasNoOwnType(p, expr)) {
     return void refuse(p, "the expression has no type of its own, only the one its place expects");
+  }
+
+  if (isTrailingLambda(chain, self)) {
+    return void refuse(p, "a name can't replace a lambda outside the parentheses of its call");
   }
 
   const exprText = nodeText(doc, expr);
@@ -528,6 +578,7 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
     const blockAt = above.findIndex((n) => sameRange(n.range, block.range));
     if (blockAt < 0 || above.slice(0, blockAt).some((n) => functionLike(ctx.language, n.kind))) return false;
     if (isWritten(s.chain, s.self) || isBareStatement(s.chain, s.self, doc)) return false;
+    if (isTrailingLambda(s.chain, s.self)) return false;
     return sameResolution(p, resolution, { from: exprFrom, to: exprTo }, o);
   });
 
@@ -559,9 +610,7 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
 
 async function introduceField(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { view, doc, at } = p;
-  if (at.functionBoundary) {
-    return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
-  }
+  if (at.functionBoundary) return void refuse(p, IN_LAMBDA);
   const exprRange = rangeToOffsets(doc, expr.range);
   const tree = await wholeTree(view);
   if (!tree || view.state.doc !== doc) {
