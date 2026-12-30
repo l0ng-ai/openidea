@@ -1,8 +1,13 @@
+import { act, renderHook } from "@testing-library/react";
 import { conversationOf } from "@/test/conversation";
+import { deferred } from "@/test/deferred";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
+import { refreshMcpCatalog, useMcpCatalog, useMcpCatalogSync } from "./mcpModel";
+import { EMPTY_MEMORY_CATALOG, refreshMemoryCatalog, useMemoryCatalog, useMemoryCatalogSync } from "./memoryModel";
+import { refreshSkillsCatalog, useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import {
   connect,
   disconnect,
@@ -29,6 +34,9 @@ const backend = vi.hoisted(() => ({
   closeInput: vi.fn(async (_key: string) => {}),
   create: vi.fn(),
   setOverride: vi.fn(),
+  onIdeEvent: vi.fn((_type: string) => () => {}),
+  queues: { mcp: [], src: [], skills: [], mem: [] } as Record<string, Array<() => Promise<never>>>,
+  catalog: vi.fn((k: string) => backend.queues[k]?.shift()?.() ?? Promise.resolve([] as never)),
 }));
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -44,6 +52,7 @@ vi.mock("@/platform/ipc", async (original) => {
   return {
     ...actual,
     isTauri: () => true,
+    onIdeEvent: backend.onIdeEvent,
     commands: {
       ...actual.commands,
       agentSubscribe: async (channel: { onmessage: (event: AgentEvent) => void }) => {
@@ -71,6 +80,10 @@ vi.mock("@/platform/ipc", async (original) => {
       agentSetMcpOverrides: (_: string, o: unknown) => ok(backend.setOverride("mcp", o)),
       agentSetSkillOverrides: (_: string, o: unknown) => ok(backend.setOverride("skill", o)),
       agentSetMemoryOverrides: (_: string, o: unknown) => ok(backend.setOverride("memory", o)),
+      agentMcpList: () => ok(backend.catalog("mcp")),
+      agentMcpDiscoverSources: () => ok(backend.catalog("src")),
+      agentSkillsList: () => ok(backend.catalog("skills")),
+      agentMemoryList: () => ok(backend.catalog("mem")),
       agentReconcileInterrupted: async () => ({
         status: "ok" as const,
         data: { instanceId: "inst", firstReconcile: false, autoResumed: [], interrupted: [] },
@@ -141,6 +154,7 @@ beforeEach(() => {
   backend.during = [];
   backend.fail = null;
   backend.entriesCalls = 0;
+  for (const q of Object.values(backend.queues)) q.length = 0;
 });
 
 afterEach(() => {
@@ -435,4 +449,70 @@ it("skips host mark-read for quiet, archived, or unknown tasks on attention", ()
       stopQuiet();
     }
   });
+});
+
+const KEYS = ["mcp", "src", "skills", "mem"] as const;
+const refreshAll = () => Promise.all([refreshMcpCatalog(), refreshSkillsCatalog(), refreshMemoryCatalog()]);
+const catalogSnap = () => [useMcpCatalog.getState(), useSkillsCatalog.getState(), useMemoryCatalog.getState()];
+const payload = (tag: string, workspaceTrusted = true) => ({
+  mcp: [{ id: tag, name: tag }] as never,
+  src: [{ id: tag }] as never,
+  skills: [{ skill: { name: tag } }] as never,
+  mem: { entries: [{ id: tag }], providers: [], workspaceTrusted } as never,
+});
+const snap = (tag?: string, trusted = true) => {
+  const p = tag ? payload(tag, trusted) : { mcp: [], src: [], skills: [], mem: EMPTY_MEMORY_CATALOG };
+  return [
+    { servers: p.mcp, sources: p.src, loaded: !!tag, probes: {}, probing: {} },
+    { skills: p.skills, loaded: !!tag },
+    { catalog: p.mem, loaded: !!tag },
+  ];
+};
+function queueCatalog(tag: string, trusted = true) {
+  const p = payload(tag, trusted);
+  const d = { mcp: deferred(), src: deferred(), skills: deferred(), mem: deferred() };
+  for (const k of KEYS) backend.queues[k]!.push(() => d[k].promise as Promise<never>);
+  return (wait?: Promise<unknown>) => (KEYS.forEach((k) => d[k].resolve(p[k])), wait);
+}
+
+it("leaves MCP catalog unloaded when both list and discoverSources fail", async () => {
+  const fail = () => Promise.reject(new Error("fail"));
+  backend.queues.mcp!.push(fail, () => Promise.resolve(payload("ok").mcp));
+  backend.queues.src!.push(fail, fail);
+  await refreshMcpCatalog();
+  expect(useMcpCatalog.getState()).toMatchObject({ servers: [], sources: [], loaded: false });
+  await refreshMcpCatalog();
+  expect(useMcpCatalog.getState()).toMatchObject({ servers: payload("ok").mcp, sources: [], loaded: true });
+});
+
+it("refetches catalogs on same-root trust toggle without duplicating settingsChanged listeners", async () => {
+  queueCatalog("trusted", true)();
+  renderHook(() => (useMcpCatalogSync(true), useSkillsCatalogSync(true), useMemoryCatalogSync(true)));
+  await vi.waitFor(() => expect(catalogSnap()).toEqual(snap("trusted", true)));
+  expect(backend.onIdeEvent.mock.calls.filter(([t]) => t === "settingsChanged")).toHaveLength(3);
+  const finishNext = queueCatalog("untrusted", false);
+  disconnect();
+  act(() => useProject.setState({ project: { root: "/project", name: "project", trusted: false } } as never));
+  expect(KEYS.map((k) => backend.catalog.mock.calls.filter(([c]) => c === k).length)).toEqual([2, 2, 2, 2]);
+  finishNext();
+  await vi.waitFor(() => expect(catalogSnap()).toEqual(snap("untrusted", false)));
+  expect(backend.onIdeEvent.mock.calls.filter(([t]) => t === "settingsChanged")).toHaveLength(3);
+});
+
+it("resets catalogs on disconnect and drops stale or out-of-order refreshes", async () => {
+  const [finishStale, a] = [queueCatalog("old"), payload("a")];
+  useMcpCatalog.setState({ servers: a.mcp, sources: a.src, loaded: true, probes: { a: a.mcp }, probing: { a: true } });
+  useSkillsCatalog.setState({ skills: a.skills, loaded: true });
+  useMemoryCatalog.setState({ catalog: a.mem, loaded: true });
+  const inflight = refreshAll();
+  disconnect();
+  expect(catalogSnap()).toEqual(snap());
+  await finishStale(inflight);
+  expect(catalogSnap()).toEqual(snap());
+  const [finishFirst, finishSecond] = [queueCatalog("first"), queueCatalog("second")];
+  const [first, second] = [refreshAll(), refreshAll()];
+  useMcpCatalog.setState({ servers: payload("local").mcp, loaded: true });
+  await finishSecond(second);
+  await finishFirst(first);
+  expect(catalogSnap()).toEqual(snap("second"));
 });
