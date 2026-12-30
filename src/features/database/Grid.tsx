@@ -619,7 +619,7 @@ export function Grid(props: GridProps) {
     return (r: number) => rows.has(r);
   })();
 
-  const copy = async (format: CopyFormat, header: boolean, wholeRows = false) => {
+  const copy = async (format: CopyFormat, wholeRows = false) => {
     if (!sel) return;
     const n = norm(sel);
     const cols =
@@ -648,7 +648,7 @@ export function Grid(props: GridProps) {
       void writeClipboardText(text);
       return;
     }
-    const withHeader = header || format === "csvHeader" || format === "tsvHeader";
+    const withHeader = format === "csvHeader" || format === "tsvHeader";
     const head = withHeader ? cols.map((c) => columns[c]!.name) : null;
     // One-Row lists SQL literals, so it keeps the stored values.
     const shownRows = () => rows.map((row) => row.map((v, j) => shownValue(cols[j]!, v)));
@@ -840,10 +840,9 @@ export function Grid(props: GridProps) {
       hasSelection: () => !!sel && !editing,
       copy: (kind) => {
         if (!actions.hasSelection()) return;
-        if (kind === "header") copy("tsv", true);
-        else if (kind === "rowsTsv") copy("tsv", true, true);
-        else if (kind === "rowsCsv") copy("csv", true, true);
-        else copy(kind, false);
+        if (kind === "rowsTsv") copy("tsvHeader", true);
+        else if (kind === "rowsCsv") copy("csvHeader", true);
+        else copy(kind);
       },
       canCopyReference: (column) => {
         if (!props.columnReference || !sel || editing) return false;
@@ -869,7 +868,7 @@ export function Grid(props: GridProps) {
   const copySelection = () => {
     if (!sel) return;
     if (props.copySelectedCells) void props.copySelectedCells(selectedRows(), selectedCols());
-    else void copy(copyFormat, false);
+    else void copy(copyFormat);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -1023,7 +1022,7 @@ export function Grid(props: GridProps) {
         label: "Copy as",
         submenu: [
           { kind: "action", action: "db.copyAsTsv", label: "TSV", arg: cellActions.current },
-          { kind: "action", action: "db.copyAsTsvHeader", label: "TSV with header", arg: cellActions.current },
+          { kind: "action", action: "db.copyWithHeader", label: "TSV with header", arg: cellActions.current },
           { kind: "action", action: "db.copyAsCsv", label: "CSV", arg: cellActions.current },
           { kind: "action", action: "db.copyAsCsvHeader", label: "CSV with header", arg: cellActions.current },
           { kind: "separator" },

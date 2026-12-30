@@ -3192,7 +3192,6 @@
   "CSV with header": "CSV（含表头）",
   "TSV with header": "TSV（含表头）",
   "Copy as CSV with header": "复制为 CSV（含表头）",
-  "Copy as TSV with header": "复制为 TSV（含表头）",
   "Copy as JSON": "复制为 JSON",
   "Copy as HTML": "复制为 HTML",
   "Copy as Markdown": "复制为 Markdown",
