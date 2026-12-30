@@ -42,7 +42,13 @@ import {
   writtenBoolean,
   type BooleanLiterals,
 } from "./cellEditors";
-import { copyAggregate, registerCellGrid, type CellActions, type CopyReferenceTarget } from "./cellActions";
+import {
+  cellGridChanged,
+  copyAggregate,
+  registerCellGrid,
+  type CellActions,
+  type CopyReferenceTarget,
+} from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
 import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
@@ -132,6 +138,8 @@ export interface GridProps {
   loadedRow?: (row: number) => number;
   /** The selected range changed (the Record / Value / Aggregates panel follows it). */
   onSelectionChange?: (range: GridRange | null) => void;
+  /** Opens the Aggregates panel beside the grid (the status bar's aggregate offers it). */
+  onShowAggregates?: () => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
   onFilter?: (col: number, anchor: HTMLElement) => void;
   /** A header was dragged onto column `to` (IDEA's CSV table editor): the file's columns are reordered. */
@@ -606,6 +614,7 @@ export function Grid(props: GridProps) {
     return position === null ? null : heatAt(position, colorMapping);
   };
 
+  const shownRowNumber = (r: number): number => props.rowNumber?.(r) ?? firstRowNumber + r;
   const selectedRows = (): number[] => (sel ? rangeRows({ ...norm(sel), rows: sel.rows }) : []);
   const selectedCols = (): number[] => {
     if (!sel) return [];
@@ -865,11 +874,25 @@ export function Grid(props: GridProps) {
         if (text) void writeClipboardText(text);
       },
       selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
-      aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
+      aggregates: () => (sel ? aggregates(selectedCells()) : null),
+      selection: () => {
+        if (!sel) return null;
+        const rows = selectedRows();
+        const { left, right } = norm(sel);
+        return {
+          cells: rows.length * (right - left + 1),
+          rows: rows.length,
+          row: shownRowNumber(rows[0]!),
+          column: left + 1,
+        };
+      },
+      showAggregates: props.onShowAggregates,
     };
     Object.assign((cellActions.current ??= {} as CellActions), actions);
   });
   useEffect(() => registerCellGrid(scrollRef.current!, cellActions.current), []);
+  // `value` changes with the caller's data, not when the grid itself renders (scrolling).
+  useEffect(() => cellGridChanged(cellActions.current), [sel, value, columns, rowCount]);
 
   const copySelection = () => {
     if (!sel) return;
@@ -1379,7 +1402,7 @@ export function Grid(props: GridProps) {
                     });
                 }}
               >
-                {state === "inserted" ? "+" : (props.rowNumber?.(r) ?? firstRowNumber + r)}
+                {state === "inserted" ? "+" : shownRowNumber(r)}
               </div>
               {columns.map((col, c) => {
                 if (editing && !editing.dialog && editing.row === r && editing.col === c) {
@@ -1580,7 +1603,7 @@ function CellSelect({
 
 /** Copy Aggregation Result › each aggregate the selection has (Sum of text has none), with its value. */
 function aggregateMenu(grid: CellActions): MenuItem {
-  const a = grid.aggregates();
+  const a = grid.hasSelection() ? grid.aggregates() : null;
   const submenu: MenuItem[] = a
     ? AGGREGATE_ROWS.flatMap(([label, key]) => {
         const text = aggregateText(a, key);
