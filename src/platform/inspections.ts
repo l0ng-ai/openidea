@@ -580,6 +580,10 @@ export const HTML_REQUIRED_TITLE_ELEMENT_INSPECTION = "builtin:html-required-tit
 export const HTML_EMPTY_SELF_CLOSING_TAG_PRODUCER = "html-empty-self-closing-tag";
 export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-closing-tag";
 
+/** IDEA's "Duplicate 'id' attribute" inspection in HTML files (`features/analysis/htmlDuplicateId.ts`). */
+export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
+export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
+
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
 export const XML_EMPTY_TAG_BODY_INSPECTION = "builtin:xml-empty-tag-body";
@@ -1700,6 +1704,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
     defaultLevel: "warning",
+  },
+  {
+    id: HTML_DUPLICATE_ID_INSPECTION,
+    suppressId: "XmlDuplicatedId",
+    producer: HTML_DUPLICATE_ID_PRODUCER,
+    name: "Duplicate 'id' attribute",
+    group: "HTML",
+    description:
+      "Reports each id that more than one element of an HTML file has. The content of a <template> or <noscript> element and of a Thymeleaf fragment is checked on its own. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}}, ids filled in by a template, and elements shown on a condition (v-if, *ngIf, th:if) with their content are left alone.",
+    defaultLevel: "error",
   },
   {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,
