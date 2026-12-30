@@ -9,7 +9,7 @@
 //! `${input:…}`, `${command:…}`) is skipped.
 
 use super::{
-    Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, join_args, normalize,
+    Entry, Found, Origin, SkipReason, command_name, config, dart_package, env_var, flutter_run, join_args, normalize,
     path_from, project_python, relative_to, split_args, working_dir,
 };
 use crate::RunConfig;
@@ -307,7 +307,7 @@ impl Cx<'_> {
             ignored.push("restart".into());
         }
         ignored.sort();
-        Ok(Found { config, members: Vec::new(), ignored })
+        Ok(Found { config, members: Vec::new(), ignored, origin: Origin::default(), run_steps: Vec::new() })
     }
 
     fn python_launch(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
@@ -686,7 +686,13 @@ impl Cx<'_> {
                     .cloned()
                     .collect();
                 ignored.sort();
-                Ok(Found { config: config(&name, "compound", String::new(), Vec::new(), None), members, ignored })
+                Ok(Found {
+                    config: config(&name, "compound", String::new(), Vec::new(), None),
+                    members,
+                    ignored,
+                    origin: Origin::default(),
+                    run_steps: Vec::new(),
+                })
             }
             _ => Err(SkipReason::Invalid),
         };
