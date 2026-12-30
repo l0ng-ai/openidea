@@ -173,6 +173,10 @@ export interface ConsoleLine {
   spans: Span[];
   /** A carriage return ended the output so far: the next text replaces the line. */
   cr?: boolean;
+  /** The next line belongs to the same result of an expression. */
+  continues?: boolean;
+  /** Continues a line whose start has left the buffer. */
+  startDropped?: boolean;
 }
 
 interface DebugState {
@@ -256,6 +260,8 @@ export const useExecutionPoint = create<ExecutionPoint>(() => ({
 const MAX_CONSOLE_LINES = 50_000;
 /** Longer lines are broken up, as in the Run console, so one blob can't stall rendering. */
 export const MAX_LINE_LENGTH = 8_000;
+/** A full row without a line break was cut at MAX_LINE_LENGTH: the next row continues its line. */
+export const isCut = (line: ConsoleLine) => line.text.length >= MAX_LINE_LENGTH && !line.text.endsWith("\n");
 /**
  * Output of one session waiting for the next frame, in characters. A program printing faster
  * than the console parses keeps only the newest output (the rest would be trimmed anyway), so
@@ -771,6 +777,7 @@ export function appendConsole(session: DebugSessionId, category: string, raw: st
     const prev = s.console[session] ?? [];
     const next = [...prev];
     const weight = consoleWeight(prev) + appendConsoleLines(next, category, spans);
+    if (category === "result") for (const line of next.slice(prev.length, -1)) line.continues = true;
     const { dropped, total } = trimConsole(next, weight);
     consoleChars.set(next, total);
     return {
@@ -1082,7 +1089,8 @@ function trimConsole(lines: ConsoleLine[], total: number): { dropped: number; to
   if (dropped === 0) return { dropped: 0, total };
   let removed = 0;
   for (let i = 0; i < dropped; i++) removed += lines[i]!.text.length + 1;
-  lines.splice(0, dropped);
+  const last = lines.splice(0, dropped).at(-1)!;
+  if ((last.continues || isCut(last)) && lines[0]) lines[0] = { ...lines[0], startDropped: true };
   return { dropped, total: total - removed };
 }
 
