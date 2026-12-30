@@ -1,4 +1,5 @@
 import { lazyComponent } from "@/ui";
+import { aiFeaturesEnabled } from "@/platform/aiPolicy";
 import { registerSettingsPages } from "@/workbench/contributions";
 import {
   AGENT_PLUGINS_PAGE,
@@ -16,9 +17,12 @@ import {
 } from "./model";
 
 export function activateSettingsPages(): () => void {
+  // AI features off (global switch or the project's `.noai`): hide every agent page.
+  const aiHidden = () => !aiFeaturesEnabled();
   return registerSettingsPages([
     {
       id: "agents.modelServices",
+      hidden: aiHidden,
       title: "Providers",
       group: AGENTS_GROUP,
       order: 452,
@@ -28,6 +32,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: REGISTRY_PAGE,
+      hidden: aiHidden,
       title: "Coding Agents",
       group: AGENTS_GROUP,
       // After General (450), before Permissions (460).
@@ -51,6 +56,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: SWARM_PAGE,
+      hidden: aiHidden,
       title: "Swarm",
       group: AGENTS_GROUP,
       // After Rules & Memory (465), before Skills (470).
@@ -72,6 +78,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: POLICY_PAGE,
+      hidden: aiHidden,
       title: "Permissions",
       group: AGENTS_GROUP,
       order: 460,
@@ -93,6 +100,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: MEMORY_PAGE,
+      hidden: aiHidden,
       title: "Rules & Memory",
       group: AGENTS_GROUP,
       order: 465,
@@ -103,6 +111,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: SKILLS_PAGE,
+      hidden: aiHidden,
       title: "Skills",
       group: AGENTS_GROUP,
       order: 470,
@@ -113,6 +122,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: MCP_GROUP_PAGE,
+      hidden: aiHidden,
       title: "MCP",
       group: AGENTS_GROUP,
       order: 475,
@@ -120,6 +130,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: MCP_PAGE,
+      hidden: aiHidden,
       title: "External Servers",
       order: 1,
       projectScope: true,
@@ -138,6 +149,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: IDE_MCP_PAGE,
+      hidden: aiHidden,
       title: "IDE Server",
       order: 2,
       keywords: [
@@ -159,6 +171,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: AGENT_PLUGINS_PAGE,
+      hidden: aiHidden,
       title: "Agent Plugins",
       group: AGENTS_GROUP,
       order: 480,
@@ -179,6 +192,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: AUTOMATIONS_PAGE,
+      hidden: aiHidden,
       title: "Automations",
       group: AGENTS_GROUP,
       order: 485,
@@ -187,6 +201,7 @@ export function activateSettingsPages(): () => void {
     },
     {
       id: OBSERVABILITY_PAGE,
+      hidden: aiHidden,
       title: "Observability",
       group: AGENTS_GROUP,
       order: 488,

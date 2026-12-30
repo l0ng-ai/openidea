@@ -2663,6 +2663,8 @@
   "Empty: the project's path under /mnt, such as /mnt/c/work/app.": "Empty: the project's path under /mnt, such as /mnt/c/work/app.",
   "Empty: uses {autoPath}. Applies to new sessions.": "Empty: uses {autoPath}. Applies to new sessions.",
   "Enable": "Enable",
+  "Enable AI features": "Enable AI features",
+  "Turn off to stop running agents, automations, the built-in MCP server and inline completion without a restart, and hide Agents. Conversations and AI settings are kept. A .noai file in a project root does the same for that project.": "Turn off to stop running agents, automations, the built-in MCP server and inline completion without a restart, and hide Agents. Conversations and AI settings are kept. A .noai file in a project root does the same for that project.",
   "Enable Any exception": "Enable Any exception",
   "Enable CSS Modules Kit": "Enable CSS Modules Kit",
   "Enable Emmet": "Enable Emmet",
