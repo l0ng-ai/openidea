@@ -440,12 +440,8 @@ mod tests {
                 |dependency: &str| ide_build::MissingPom { dependency: dependency.into(), modules: vec![name.into()] };
             // `b` was never installed, so Maven doesn't find it for `a`.
             let missing_poms = if name == "a" { vec![missing("g:b:1"), missing("x:lib:9")] } else { Vec::new() };
-            let maven = ide_build::MavenModel {
-                projects: vec![project],
-                synced_at: Some(1.0),
-                missing_poms,
-                ..Default::default()
-            };
+            let mut maven = ide_build::MavenModel::default();
+            (maven.projects, maven.synced_at, maven.missing_poms) = (vec![project], Some(1.0), missing_poms);
             BuildModel { maven: Some(maven), ..Default::default() }
         });
         let maven = combined.maven.unwrap();
