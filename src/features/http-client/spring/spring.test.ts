@@ -134,6 +134,21 @@ class DocsController {
     expect(byMethod(eps, "rename").paths).toEqual(["/api/users/{id}/name"]);
   });
 
+  it("resolves repeated constants in a mapping without following cycles", () => {
+    const [controller] = springControllers(`
+@RestController
+class Users {
+    static final String SEP = "/";
+    static final String ROOT = SEP + "users";
+    static final String CYCLE = Users.CYCLE;
+
+    @GetMapping(ROOT + SEP + "me") String profile() { return ""; }
+    @GetMapping(CYCLE) String cyclic() { return ""; }
+}`);
+    expect(byMethod(controller!.endpoints, "profile").paths).toEqual(["/users/me"]);
+    expect(byMethod(controller!.endpoints, "cyclic").paths).toEqual(["/"]);
+  });
+
   it("reads HTTP methods from shortcuts and RequestMapping#method", () => {
     expect(eps.map((e) => e.httpMethod)).toEqual(["GET", "GET", "POST", "PUT", "DELETE", "PATCH"]);
   });
