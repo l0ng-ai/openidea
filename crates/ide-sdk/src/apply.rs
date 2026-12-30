@@ -2268,14 +2268,13 @@ pub fn configure_tsconfig_plugins(cfg: &mut LanguageServerConfig, server_root: &
     true
 }
 
-/// The servers `language` uses after Settings › Language Servers: the
-/// definition's ones that aren't disabled, then the ones defined in settings for it.
+/// The enabled servers of the language definition and Settings › Language Servers.
 pub fn language_servers(language: &str, defined: &[LanguageServerConfig], s: &Settings) -> Vec<LanguageServerConfig> {
     let enabled = |name: &str| s.language_servers.get(name).is_none_or(|ls| ls.enabled);
     let mut out: Vec<LanguageServerConfig> = defined.iter().filter(|c| enabled(&c.name)).cloned().collect();
     for (name, ls) in &s.language_servers {
-        if ls.enabled && ls.languages.iter().any(|l| l == language) && !out.iter().any(|c| &c.name == name) {
-            out.push(custom_server(name, ls));
+        if ls.enabled {
+            add_configured_server(&mut out, language, name, ls);
         }
     }
     if non_empty(&s.languages.ruff.configuration_directory).is_some() {
@@ -2317,13 +2316,50 @@ pub fn server_command_paths<'a>(
 /// Adds the servers defined in settings to the languages they serve (to list
 /// them with the tools); disabled ones stay so they can be turned back on.
 pub fn with_custom_servers(langs: &mut [LanguageConfig], s: &Settings) {
-    for (name, ls) in s.language_servers.iter().filter(|(_, ls)| ls.is_custom()) {
-        for lang in langs.iter_mut().filter(|l| ls.languages.iter().any(|id| id == l.id.as_str())) {
-            if !lang.language_servers.iter().any(|c| &c.name == name) {
-                lang.language_servers.push(custom_server(name, ls));
-            }
+    for (name, ls) in &s.language_servers {
+        for lang in langs.iter_mut() {
+            add_configured_server(&mut lang.language_servers, lang.id.as_str(), name, ls);
         }
     }
+}
+
+fn add_configured_server(
+    servers: &mut Vec<LanguageServerConfig>,
+    language: &str,
+    name: &str,
+    ls: &LanguageServerSettings,
+) {
+    let selected = ls.languages.iter().any(|id| id == language);
+    let web = name == "web-ls" && !ls.command.trim().is_empty() && (!ls.is_custom() || selected);
+    if (!web && !selected) || servers.iter().any(|s| s.name == name) {
+        return;
+    }
+    if web && let Some(replaces) = web_ls_replaces(language) {
+        // All languages share a workspace. Leave the usual servers in the chain
+        // so they can take over if web-ls fails to start.
+        let mut cfg = custom_server(name, ls);
+        cfg.args = vec!["--stdio".into()];
+        // Rename the declaration from a usage, instead of aliasing only the import.
+        cfg.settings = Some(json!({ "js/ts": { "preferences": { "useAliasesForRenames": false } } }));
+        cfg.replaces = replaces.iter().map(|s| (*s).to_owned()).collect();
+        servers.insert(0, cfg);
+    } else if selected {
+        servers.push(custom_server(name, ls));
+    }
+}
+
+fn web_ls_replaces(language: &str) -> Option<&'static [&'static str]> {
+    Some(match language {
+        "javascript" | "javascriptreact" | "typescript" | "typescriptreact" => {
+            &["vtsls", "typescript-language-server", "angular-language-server"]
+        }
+        "html" => &["angular-language-server", "vscode-html-language-server"],
+        "css" | "less" | "scss" => &["vscode-css-language-server", "vtsls"],
+        "vue" => &["vue-language-server", "vtsls"],
+        "svelte" => &["svelte-language-server"],
+        "astro" => &["astro-ls"],
+        _ => return None,
+    })
 }
 
 fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfig {

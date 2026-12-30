@@ -699,6 +699,28 @@ fn unsupported(servers: &[Arc<Server>], feature: &str) -> IdeError {
     }
 }
 
+// web-ls caches auto-import paths per file across didChangeConfiguration and
+// didClose. Restart only for import preferences, replaying the open buffers.
+fn web_ls_imports_changed(current: &LanguageServerConfig, next: &LanguageServerConfig) -> bool {
+    if current.name != "web-ls" {
+        return false;
+    }
+    let before = handler::all_settings(current);
+    let after = handler::all_settings(next);
+    ["js/ts", "typescript", "javascript"].iter().any(|&language| {
+        let old = &before[language]["preferences"];
+        let new = &after[language]["preferences"];
+        [
+            "importModuleSpecifier",
+            "importModuleSpecifierEnding",
+            "autoImportFileExcludePatterns",
+            "autoImportSpecifierExcludeRegexes",
+        ]
+        .iter()
+        .any(|&key| old[key] != new[key])
+    })
+}
+
 /// Folds per-server results: any success wins over errors; errors surface only
 /// when every server failed (cancellation first).
 struct Outcome<T> {
@@ -7342,6 +7364,7 @@ impl LspManager {
                 && without_settings(&next) == without_settings(&current)
                 && !jdtls::source_paths_removed(&current, &next)
                 && !jdtls::maven_settings_changed(&current, &next)
+                && !web_ls_imports_changed(&current, &next)
             {
                 s.set_effective_config(run.generation, next);
                 self.send_java_libraries(&s, &run, Some(&current));

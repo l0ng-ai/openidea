@@ -1898,6 +1898,46 @@ fn persisting_a_maven_goal_keeps_explicit_options_equal_to_the_defaults() {
 }
 
 #[test]
+fn web_ls_is_opt_in_and_leaves_linters_and_fallbacks_available() {
+    use crate::apply::{language_servers, with_custom_servers};
+    let mut langs = ide_language::LanguageRegistry::load(None).unwrap().all();
+    let mut settings = Settings::default();
+    let ts = langs.iter().find(|l| l.id.as_str() == "typescript").unwrap();
+    assert_eq!(language_servers("typescript", &ts.language_servers, &settings), ts.language_servers);
+
+    settings.language_servers.entry("web-ls".into()).or_default().command = "web-ls".into();
+    with_custom_servers(&mut langs, &settings);
+    let mut count = 0;
+    for lang in &langs {
+        let id = lang.id.as_str();
+        let servers = language_servers(id, &lang.language_servers, &settings);
+        let Some(web) = servers.iter().find(|s| s.name == "web-ls") else { continue };
+        count += 1;
+        assert_eq!(web, &servers[0], "{id}");
+        assert_eq!(web.args, ["--stdio"]);
+        assert_eq!(servers.iter().filter(|s| s.name == "web-ls").count(), 1);
+        let remaining: Vec<_> =
+            servers.iter().skip(1).filter(|s| !web.replaces.contains(&s.name)).map(|s| s.name.as_str()).collect();
+        assert!(
+            remaining.iter().all(|name| matches!(
+                *name,
+                "eslint" | "oxlint" | "biome" | "stylelint" | "tailwindcss-language-server"
+            )),
+            "{id}: {remaining:?}"
+        );
+        assert!(remaining.contains(&"eslint") || remaining.contains(&"stylelint"), "{id}");
+        assert!(servers.iter().skip(1).any(|s| web.replaces.contains(&s.name)), "{id}");
+    }
+    assert_eq!(count, 11);
+    let web = settings.language_servers.get_mut("web-ls").unwrap();
+    web.languages = vec!["vue".into()];
+    assert!(language_servers("typescript", &[], &settings).is_empty());
+    assert_eq!(language_servers("vue", &[], &settings)[0].name, "web-ls");
+    settings.language_servers.get_mut("web-ls").unwrap().enabled = false;
+    assert!(language_servers("vue", &[], &settings).is_empty());
+}
+
+#[test]
 fn language_server_settings_disable_add_and_override() {
     use crate::apply::{language_servers, server_launch_overrides, server_protocol_overrides, with_custom_servers};
     use ide_core::settings::LanguageServerSettings;

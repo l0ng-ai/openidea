@@ -85,6 +85,19 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 
 **添加语言服务器…** 用来注册任何定义里都没有的服务器：填写它的命令、服务的语言和根标记即可。
 
+### 试用 web-ls
+
+[web-ls](https://github.com/l0ng-ai/web-ls) 可以同时处理 TypeScript、JavaScript、TSX、JSX、HTML、CSS、SCSS、Less、Vue、Svelte 和 Astro。在它的源码目录运行 `cargo build --release -p web_cli`，然后在要试用的受信任项目的 `.openidea/settings.toml` 中填写可执行文件路径：
+
+```toml
+[languageServers.web-ls]
+command = '/path/to/web-ls/target/release/web-ls'
+```
+
+Windows 下填写 `web-ls.exe` 的路径。OpenIDEA 会传入 `--stdio`，让这些语言共用一个服务，从 HTML 或 JSX 中的类名即可跳到 CSS 规则。如果只想在部分语言中使用，可以加上 `languages = ["html", "css"]`，也可以通过**添加语言服务器…** 将名称设为 `web-ls` 并选择语言。
+
+如果 web-ls 不可用或设置了 `enabled = false`，原有的语言和框架服务会接管。代码检查工具、Tailwind CSS 和格式化工具保留各自的设置。请安装项目依赖以获取模板中的类型信息。已知限制见 [web-ls 功能说明](https://github.com/l0ng-ai/web-ls/blob/main/docs/FEATURES.md)。
+
 ## 支持矩阵
 
 下表列出全部内置语言定义。**加粗** 的服务器和调试器可以在 IDE 中一键安装，其余需要自行安装（IDE 中的安装提示会说明方法）。"高亮"和"Tree-sitter"两列分别表示是否有即时高亮，以及是否有用于大纲和折叠的内置语法。

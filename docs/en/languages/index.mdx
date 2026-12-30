@@ -89,6 +89,19 @@ Selecting a language server on the Language Servers page shows its settings, whi
 
 **Add Language Server…** registers a server that no definition knows about: give its command, the languages it serves and its root markers.
 
+### Trying web-ls
+
+[web-ls](https://github.com/l0ng-ai/web-ls) can serve TypeScript, JavaScript, TSX, JSX, HTML, CSS, SCSS, Less, Vue, Svelte and Astro together. Build it with `cargo build --release -p web_cli` in its checkout. To try it in one trusted project, put the executable path in `.openidea/settings.toml`:
+
+```toml
+[languageServers.web-ls]
+command = '/path/to/web-ls/target/release/web-ls'
+```
+
+On Windows use the path to `web-ls.exe`. OpenIDEA passes `--stdio` and uses one server for the project, so a class in HTML or JSX can navigate to its CSS rule. To limit it to specific languages, add `languages = ["html", "css"]` or use **Add Language Server…** with the name `web-ls` and select the languages.
+
+The usual language and framework servers take over if web-ls is unavailable or you set `enabled = false`. Linters, Tailwind CSS and formatters keep their own settings. Install the project's dependencies for template types. See [web-ls feature coverage](https://github.com/l0ng-ai/web-ls/blob/main/docs/FEATURES.md) for limitations.
+
 ## Support matrix
 
 The table lists every built-in language definition. Server and debugger names in **bold** can be installed from the IDE; the others you install yourself (the install hint in the IDE says how). "Highlighting" and "Tree-sitter" mark instant highlighting and the bundled grammar for outline and folding.
