@@ -228,14 +228,26 @@ pub fn maven_external_roots(
         return Vec::new();
     }
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
-    if settings.auto_discover
-        || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml")
-    {
-        let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
-        dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
-    }
+    dirs.extend(maven_modules_outside(root, cache_dir, settings, trusted));
     let owned: Vec<String> = dirs.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
     gradle::external_roots(root, owned.iter().map(String::as_str))
+}
+
+/// The part of [`maven_external_roots`] that the project's own POM lists as modules, so whoever
+/// imports `root` reads them already.
+pub fn maven_modules_outside(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::MavenSettings,
+    trusted: bool,
+) -> Vec<PathBuf> {
+    let reads_root = settings.auto_discover
+        || maven::normalize_linked_poms(root, &settings.linked_projects).iter().any(|p| p == "pom.xml");
+    if !trusted || !reads_root {
+        return Vec::new();
+    }
+    let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
+    maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects)
 }
 
 /// Linked sbt build folders outside `root` (builds linked from outside the project):
