@@ -2762,6 +2762,37 @@ fn revision_patch_applies_only_the_selected_paths() {
 }
 
 #[test]
+fn patch_overwrites_the_files_it_creates_only_when_asked() {
+    let fx = Fixture::new();
+    fx.write("kept.txt", "base\n");
+    fx.commit_all("initial");
+    let created = "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+from patch\n";
+    // Staged, then edited again: what Create Patch of a new file leaves behind.
+    fx.write("new.txt", "staged\n");
+    fx.git(&["add", "new.txt"]);
+    fx.write("new.txt", "local\n");
+    let repo = fx.repo();
+
+    let preview = repo.patch_preview(created).unwrap();
+    assert!(preview[0].exists && !preview[0].applies);
+    assert!(repo.apply_patch(created).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+
+    // A file the patch cannot change: the whole patch fails, and the set-aside file comes back.
+    let failing = format!(
+        "{created}diff --git a/kept.txt b/kept.txt\nindex 2222222..3333333 100644\n--- a/kept.txt\n+++ b/kept.txt\n@@ -1 +1 @@\n-other\n+changed\n"
+    );
+    assert!(repo.apply_patch_overwriting(&failing, None).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+    assert_eq!(fx.read("kept.txt"), "base\n");
+
+    let outcome = repo.apply_patch_overwriting(created, Some(&["new.txt".to_owned()])).unwrap();
+    assert_eq!(outcome.applied, ["new.txt"]);
+    assert_eq!(fx.read("new.txt"), "from patch\n");
+    assert!(!repo.patch_preview(created).unwrap()[0].applies);
+}
+
+#[test]
 fn selected_patch_keeps_its_conflict_sides_as_files_are_resolved() {
     let fx = Fixture::new();
     let files = ["one.txt", "two.txt"];
