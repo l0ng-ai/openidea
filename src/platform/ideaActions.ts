@@ -272,6 +272,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   Annotate: "vcs.annotate",
   VcsShowNextChangeMarker: "vcs.nextChange",
   VcsShowPrevChangeMarker: "vcs.prevChange",
+  VcsShowCurrentChangeMarker: "vcs.showCurrentChange",
   "Compare.SameVersion": "vcs.showDiff",
   CompareFileWithEditor: "diff.compareFileWithEditor",
   "ChangesView.ShelveSilently": "vcs.shelveSilently",

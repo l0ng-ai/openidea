@@ -485,6 +485,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Alt+F5"],
   "vcs.prevChange": ["Alt+Shift+F5"],
+  "vcs.showCurrentChange": [],
   "vcs.branches": [],
   "vcs.newBranch": [],
   "vcs.annotate": [],

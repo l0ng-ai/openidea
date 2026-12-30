@@ -174,8 +174,9 @@ fn written_since_start(modified: SystemTime, started: Option<SystemTime>) -> boo
     started.and_then(|start| start.checked_sub(START_SLACK)).is_some_and(|earliest| modified >= earliest)
 }
 
+/// When `pid` started.
 #[cfg(target_os = "macos")]
-pub(crate) fn process_start(pid: u32) -> Option<SystemTime> {
+pub fn process_start(pid: u32) -> Option<SystemTime> {
     let pid = libc::c_int::try_from(pid).ok()?;
     // SAFETY: proc_bsdinfo is plain data; all-zero is a valid value.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
@@ -188,8 +189,9 @@ pub(crate) fn process_start(pid: u32) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec))
 }
 
+/// When `pid` started.
 #[cfg(target_os = "linux")]
-pub(crate) fn process_start(pid: u32) -> Option<SystemTime> {
+pub fn process_start(pid: u32) -> Option<SystemTime> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let system = std::fs::read_to_string("/proc/stat").ok()?;
     // SAFETY: sysconf has no preconditions.
@@ -197,8 +199,8 @@ pub(crate) fn process_start(pid: u32) -> Option<SystemTime> {
     start_from_proc(&stat, &system, u64::try_from(ticks_per_sec).ok().filter(|t| *t > 0)?)
 }
 
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-pub(crate) fn process_start(_pid: u32) -> Option<SystemTime> {
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn process_start(_pid: u32) -> Option<std::time::SystemTime> {
     None
 }
 

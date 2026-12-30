@@ -5,6 +5,7 @@
  * from the introspected schema.
  */
 import {
+  autocompletion,
   hasNextSnippetField,
   hasPrevSnippetField,
   insertCompletionText,
@@ -18,10 +19,12 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { PLSQL, PostgreSQL } from "@codemirror/lang-sql";
 import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
+import { indentedPaste } from "@/editor/core/cm/stringClipboard";
 import { sqlBackslashEscapes, sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
 import {
   call,
@@ -1148,6 +1151,37 @@ const completeAfterTemplate = EditorView.updateListener.of((u) => {
   }, 0);
 });
 
+/** Repeat the SQL comment prefix and its whitespace while preserving the pasted text's indentation. */
+const pasteInComment = Prec.lowest(
+  EditorState.transactionFilter.of((tr) => {
+    const state = tr.startState;
+    if (!tr.isUserEvent("input.paste") || !tr.docChanged || state.selection.ranges.length !== 1) return tr;
+    const { from, to } = state.selection.main;
+    const line = state.doc.lineAt(from);
+    if (to > line.to || tr.newDoc.lines <= state.doc.lines) return tr;
+    // Only transform pastes at the selection. Leave whole lines pasted above the caret alone.
+    let pasted = "";
+    tr.changes.iterChanges((start, stop, _newFrom, _newTo, content) => {
+      if (start === from && stop === to) pasted = content.toString();
+    });
+    if (!pasted.includes("\n")) return tr;
+    const comment = ensureSyntaxTree(state, from, 20)?.resolveInner(from, -1);
+    if (comment?.name !== "LineComment") return tr;
+    const marker = /^(?:--|#)[ \t]*/.exec(state.sliceDoc(comment.from, from))?.[0];
+    if (!marker) return tr;
+    const indent = /^[ \t]*/.exec(line.text)![0];
+    const prefix = indent + marker;
+    const insert = pasted.replace(/\n/g, () => "\n" + prefix);
+    return {
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      userEvent: "input.paste",
+      annotations: indentedPaste.of(true),
+      scrollIntoView: true,
+    };
+  }),
+);
+
 export function consoleExtension(ctx: EditorDocContext): Extension {
   if (ctx.language !== SQL_LANGUAGE || ctx.virtual) return [];
   if (ctx.readOnly) return ctx.large ? [] : dialectColours(ctx.path);
@@ -1162,6 +1196,10 @@ export function consoleExtension(ctx: EditorDocContext): Extension {
     inlineField,
     syncInline,
     showPanel.of(consolePanel(ctx.path)),
+    pasteInComment,
+    // Shorten the SQL delay so continuous typing does not keep resetting the default 100 ms timer.
+    // Briefly batch rapid edits. The editor still controls completion sources and the auto-popup setting.
+    autocompletion({ activateOnTypingDelay: 35 }),
     EditorState.languageData.of(() => [
       { openideaCompletion: completionSource(ctx.path), [TEMPLATE_CONTEXT_KEY]: templateContextsAt(ctx.path) },
     ]),

@@ -100,7 +100,8 @@ function tablePath(ref: TableRef, known: KnownPaths): EditorNavigationSegment[] 
   if (source?.name) segments.push({ label: source.name, run: () => selectTableNode(ref, "source", known) });
   if (database) segments.push({ label: database, run: () => selectTableNode(ref, "database", known) });
   if (ref.schema) segments.push({ label: ref.schema, run: () => selectTableNode(ref, "schema", known) });
-  segments.push({ label: tx(FOLDER_LABELS[listedIn(info)]), run: () => selectTableNode(ref, "folder", known) });
+  if (useDatabase.getState().groupSchemaObjects)
+    segments.push({ label: tx(FOLDER_LABELS[listedIn(info)]), run: () => selectTableNode(ref, "folder", known) });
   for (let depth = 0; depth < ancestors.length; depth += 1) {
     const ancestor = ancestors[depth]!;
     segments.push({
@@ -195,7 +196,8 @@ export function installTableNavigation() {
       s.ddlFiles !== prev.ddlFiles ||
       s.sources !== prev.sources ||
       s.databases !== prev.databases ||
-      s.tables !== prev.tables
+      s.tables !== prev.tables ||
+      s.groupSchemaObjects !== prev.groupSchemaObjects
     )
       sync();
   });

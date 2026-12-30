@@ -4,10 +4,12 @@ import { arrowFunctionBracesExtension } from "./arrowFunctionBraces";
 import { operatorAssignmentExtension } from "./operatorAssignment";
 import { shorthandPropertyExtension } from "./shorthandProperty";
 import { stringConcatenationExtension } from "./stringConcatenation";
+import { duplicateAlternationBranchExtension } from "./duplicateAlternationBranch";
 
 export const javascriptInspections = (): Extension => [
   arrowFunctionBracesExtension(),
   operatorAssignmentExtension(),
   shorthandPropertyExtension(),
   stringConcatenationExtension(),
+  duplicateAlternationBranchExtension(),
 ];

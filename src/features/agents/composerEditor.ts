@@ -124,7 +124,7 @@ interface LineToken {
 }
 
 /** `@`, `/` and link tokens of the line around `pos`, in document positions. */
-function lineTokens(doc: Text, pos: number): LineToken[] {
+export function lineTokens(doc: Text, pos: number): LineToken[] {
   const line = doc.lineAt(pos);
   const links: LineToken[] = linkSpans(line.text).map((l) => ({
     kind: "link",
