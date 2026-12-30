@@ -28,7 +28,7 @@ const docPythonOutlineAt = vi.fn(async (path: string) => ({
   status: "ok" as const,
   data: pythonOutlines[path] ?? [],
 }));
-const lspReferences = vi.fn(async (_request: number, _doc: number, pos: Pos) => {
+const lspReferences = vi.fn(async (_request: number, _doc: number, pos: Pos, ..._rest: unknown[]) => {
   const r = references(pos);
   return r.status === "ok" ? { status: "ok" as const, data: { locations: r.data, incomplete: null } } : r;
 });
@@ -373,6 +373,8 @@ describe("safeDelete in the editor", () => {
       [7, abstract.selection_range.start],
     ]);
     expect(calls[1]!.request).toBe(calls[0]!.request);
+    // A count may leave usages out: what is deleted never depends on one.
+    expect(lspReferences.mock.calls.map((call) => call[6])).toEqual([false, false]);
   });
 
   it("refuses to delete a Python override when the calls through its base can't be searched", async () => {
@@ -543,6 +545,7 @@ describe("file references", () => {
       expect.anything(),
       7,
       { line: 1, col: 7 },
+      false,
       false,
       false,
       false,

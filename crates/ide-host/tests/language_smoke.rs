@@ -396,6 +396,7 @@ impl Smoke {
                 true,
                 true,
                 false,
+                false,
                 ops::Channel::new(|_| {}),
             )
             .await;
@@ -423,6 +424,7 @@ impl Smoke {
                 pos,
                 true,
                 true,
+                false,
                 false,
                 ops::Channel::new(|_| {}),
             )

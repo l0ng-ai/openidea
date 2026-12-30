@@ -2776,6 +2776,7 @@ mod tests {
             generation,
             peer: client,
             caps: Arc::new(parking_lot::RwLock::new(crate::caps::ServerCaps::parse(json!({})))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
