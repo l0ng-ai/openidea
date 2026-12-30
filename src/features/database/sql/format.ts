@@ -531,6 +531,10 @@ function formatStatement(
   let nextMarker = 0;
   const markerInfo = new Map<string, AlignMarker>();
   const markerFor = (group: number, col: number) => {
+    // A character of the statement itself is never taken for a marker.
+    while (source.includes(String.fromCharCode(0xe000 + nextMarker))) nextMarker++;
+    // The private-use area is used up: the rest of a huge statement stays unaligned.
+    if (nextMarker >= 6400) return "";
     const ch = String.fromCharCode(0xe000 + nextMarker++);
     markerInfo.set(ch, { group, col });
     return ch;

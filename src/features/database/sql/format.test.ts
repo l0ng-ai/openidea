@@ -755,6 +755,15 @@ describe("SQL IntelliJ preset", () => {
     expect(formatted(inserted, "postgres", style)).toBe(inserted);
   });
 
+  it("keeps private-use characters of the statement and formats a huge one", () => {
+    const icon = "update demo\nset a    = '\ue000\ue001',\n    long = 1;";
+    expect(formatted(icon.replace(/ +/g, " "), "postgres", style)).toBe(icon);
+    const columns = Array.from({ length: 7000 }, (_, i) => `c${i} int`);
+    const table = formatted(`create table t (${columns.join(", ")});`, "postgres", style);
+    expect(table.replace(/\s+/g, " ")).toBe(`create table t ( ${columns.join(", ")} );`);
+    expect(table).toContain("    c1    int,\n");
+  });
+
   it("leaves the default style unchanged when the preset is off", () => {
     const input = "select id as k, lower(name) as label from demo where qty = 1;";
     expect(formatted(input, "postgres", { ...style, preset: "default" })).toBe(
