@@ -164,7 +164,7 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 
 文件自身的条目优先于 `.editorconfig`。文件夹的条目在 `.editorconfig` 未设置 `charset` 时生效，并优先于项目编码；最近的文件夹优先。编码未知或路径在项目之外的条目会被忽略。
 
-非 UTF-8 的 XML 文件按其 `<?xml … encoding="…"?>` 声明的编码读取和保存，除非其字节在该编码中无效；只有文件自身的条目优先于该声明。
+非 UTF-8 的 XML 文件按其 `<?xml … encoding="…"?>` 声明的编码读取和保存，HTML 页面按其 `<meta charset="…">` 指定的编码读取和保存，除非其字节在该编码中无效；只有文件自身的条目优先于该声明。
 
 ### `[files]`
 
