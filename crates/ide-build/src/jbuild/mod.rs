@@ -201,6 +201,11 @@ impl JavaBuildService {
             })
             .map(|(path, _)| path.clone())
             .collect();
+        // JPA metamodel processors derive one generated class from the whole source set: an
+        // embeddable or mapped superclass can change the access mode selected for another source.
+        // Compile the set together, but keep the previous records so unchanged outputs are not
+        // reported as new. The detector only accepts actual JPA annotations, not imports or prose.
+        let whole_compile = changed.iter().any(|path| incremental::is_jpa_mapping_source(path));
         let removed: BTreeSet<PathBuf> =
             previous.sources.keys().filter(|p| !source_stamps.contains_key(*p)).cloned().collect();
         let mut server: Option<Arc<javac::JavacServer>> = None;
@@ -409,6 +414,8 @@ impl JavaBuildService {
             state.unowned.clear();
             state.tracked_outputs.clear();
             state.classes.retain(|_, r| r.source.as_ref().is_some_and(|s| source_stamps.contains_key(s)));
+            source_stamps.keys().cloned().collect()
+        } else if whole_compile {
             source_stamps.keys().cloned().collect()
         } else {
             let affected =

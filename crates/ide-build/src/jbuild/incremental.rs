@@ -309,6 +309,87 @@ pub(super) fn load_state(path: &Path) -> Option<SetState> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// Whether a Java source directly declares a JPA mapping annotation.
+///
+/// A source set containing these annotations must be compiled as one unit: JPA metamodel
+/// processors can change an embeddable's generated members when a different source changes.
+/// Tokenising enough of Java here avoids treating imports, comments, strings, or arbitrary text
+/// mentioning `Entity` as an annotation. Simple names count only when imported from JPA.
+pub(super) fn is_jpa_mapping_source(path: &Path) -> bool {
+    const NAMES: [&str; 6] = ["Entity", "Embeddable", "MappedSuperclass", "Id", "Embedded", "EmbeddedId"];
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut imported = BTreeSet::new();
+    let mut wildcard_import = false;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("import ") else { continue };
+        let rest = rest.strip_suffix(';').unwrap_or(rest);
+        let Some(name) = rest.strip_prefix("javax.persistence.").or_else(|| rest.strip_prefix("jakarta.persistence."))
+        else {
+            continue;
+        };
+        if rest == "*" {
+            wildcard_import = true;
+        } else if NAMES.contains(&name) {
+            imported.insert(name.to_owned());
+        }
+    }
+
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'@' => {
+                i += 1;
+                while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+                    i += 1;
+                }
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let name = &text[start..i];
+                let simple = name.rsplit('.').next().unwrap_or(name);
+                let qualified = name.starts_with("javax.persistence.") || name.starts_with("jakarta.persistence.");
+                if NAMES.contains(&simple) && (qualified || wildcard_import || imported.contains(simple)) {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 /// `seeds` and the classes of `classes` that extend or implement one of them, transitively:
 /// a class that inherits a changed member changes for the classes that use it.
 pub(super) fn with_subclasses(classes: &BTreeMap<String, ClassRecord>, seeds: &BTreeSet<String>) -> BTreeSet<String> {
