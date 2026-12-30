@@ -100,6 +100,43 @@ export function variableDeclaration(language: string, name: string, expr: string
   }
 }
 
+/** A C# lambda with a parameter without a type (`x => …`, `async (a, b) => …`). */
+function untypedLambda(text: string): boolean {
+  const m = /^(?:(?:async|static)\b\s*)*(?:@?[\p{L}\p{N}_]+|\(([^()]*)\))\s*=>/u.exec(text);
+  if (!m) return false;
+  if (m[1] === undefined) return true;
+  return m[1]
+    .replace(/<[^=]*>/g, "")
+    .split(",")
+    .some((parameter) => /^\s*@?[\p{L}\p{N}_]+\s*$/u.test(parameter));
+}
+
+/**
+ * The expression gets its type from the place it is used in (`null`, a Java lambda, C#'s `new()`),
+ * so a declaration that infers the type from it does not compile. `text` comes without
+ * strings, comments and the parentheses around it.
+ */
+export function typedByUse(language: string, kind: string, text: string): boolean {
+  switch (language) {
+    case "java":
+      return /^(null_literal|lambda_expression|method_reference)$/.test(kind);
+    case "csharp":
+      if (kind === "lambda_expression") return untypedLambda(text);
+      if (kind === "anonymous_method_expression") return /^(?:(?:async|static)\s+)*delegate\s*\{/.test(text);
+      if (kind === "default_expression") return text === "default";
+      return /^(null_literal|implicit_object_creation_expression|collection_expression|initializer_expression)$/.test(
+        kind,
+      );
+    case "go":
+      return kind === "nil";
+    case "cpp":
+      // `auto x = NULL` is an integer, which no longer converts to a pointer; `nullptr` still does.
+      return kind === "null" && text === "NULL";
+    default:
+      return false;
+  }
+}
+
 /**
  * Python constructor mode: `receiver.name = expr`. The name is the attribute
  * after `receiver.`, and occurrences refer to `receiver.name`.

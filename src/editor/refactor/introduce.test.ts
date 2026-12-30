@@ -262,6 +262,100 @@ describe("Introduce Variable fallback", () => {
     expect(showHint.mock.calls.at(-1)?.[1]).toMatch(/type of the expression is unknown/);
   });
 
+  /** Runs Introduce Variable on `expr` in `sink(expr);`; `nodes`: its node kind, and those inside parentheses. */
+  async function introduceArgument(language: string, expr: string, ...nodes: [string, string][]) {
+    const src = `{\n  sink(${expr});\n}\n`;
+    const at = src.indexOf(expr);
+    const v = editor(src, language, `/p/a.${language}`, { anchor: at, head: at + expr.length });
+    tree([
+      ["program", src],
+      ["block", src.trimEnd()],
+      ["expression_statement", `sink(${expr});`],
+      ["call", `sink(${expr})`],
+      ["argument_list", `(${expr})`],
+      ...nodes,
+    ]);
+    const e = syn(nodes[0]![0]);
+    expressionAt = () => ({
+      expression: e,
+      exact: true,
+      candidates: [e],
+      statement: syn("expression_statement"),
+      block: syn("block"),
+      functionBoundary: null,
+      hasError: false,
+    });
+    expect(await introduceFallback(v, "variable", "notReady")).toBe(true);
+    return { src, after: v.state.doc.toString() };
+  }
+
+  it.each([
+    ["java", "null", "null_literal"],
+    ["java", "() -> 1", "lambda_expression"],
+    ["java", "String::valueOf", "method_reference"],
+    ["csharp", "null", "null_literal"],
+    ["csharp", "x => x + 1", "lambda_expression"],
+    ["csharp", "async (a, b) => a", "lambda_expression"],
+    ["csharp", "async(x) => x", "lambda_expression"],
+    ["csharp", "(größe) => größe * 2", "lambda_expression"],
+    ["csharp", "(a /* index */, b) => a", "lambda_expression"],
+    ["csharp", "delegate { }", "anonymous_method_expression"],
+    ["csharp", "new()", "implicit_object_creation_expression"],
+    ["csharp", "default", "default_expression"],
+    ["csharp", "[1, 2]", "collection_expression"],
+    ["csharp", "{ 1, 2 }", "initializer_expression"],
+    ["go", "nil", "nil"],
+    ["cpp", "NULL", "null"],
+  ])("refuses an expression without a type of its own (%s: %s)", async (language, expr, kind) => {
+    files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+    const { src, after } = await introduceArgument(language, expr, [kind, expr]);
+    expect(after).toBe(src);
+    expect(showHint.mock.calls.at(-1)?.[1]).toBe(
+      "Cannot perform refactoring: the expression has no type of its own, only the one its place expects",
+    );
+    expect(popup()).toBeNull();
+  });
+
+  it("looks for that expression inside parentheses", async () => {
+    files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+    const { src, after } = await introduceArgument(
+      "java",
+      "(( null ))",
+      ["parenthesized_expression", "(( null ))"],
+      ["parenthesized_expression", "( null )"],
+      ["null_literal", "null"],
+    );
+    expect(after).toBe(src);
+    const sum = await introduceArgument(
+      "java",
+      "(a + b)",
+      ["parenthesized_expression", "(a + b)"],
+      ["binary_expression", "a + b"],
+    );
+    expect(sum.after).toMatch(/var \w+ = \(a \+ b\);/);
+  });
+
+  it.each([
+    ["java", "(Runnable) () -> run()", "cast_expression", "var"],
+    ["csharp", "() => 1", "lambda_expression", "var"],
+    ["csharp", "(int x) => x", "lambda_expression", "var"],
+    ["csharp", "(Dictionary<int, string> d, int n) => n", "lambda_expression", "var"],
+    ["csharp", '(string s = "a, b, c") => s.Length', "lambda_expression", "var"],
+    ["csharp", "delegate (int x) { return x; }", "anonymous_method_expression", "var"],
+    ["csharp", "default(int)", "default_expression", "var"],
+    ["go", "func() int { return 1 }", "func_literal", ""],
+    ["cpp", "nullptr", "null", "auto"],
+    ["typescript", "null", "null", "const"],
+    ["python", "None", "none", ""],
+  ])("still introduces a variable for %s: %s", async (language, expr, kind, keyword) => {
+    files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
+    const { after } = await introduceArgument(language, expr, [kind, expr]);
+    const [, declaration] = after.split("\n");
+    expect(declaration!.trim().startsWith(keyword)).toBe(true);
+    expect(declaration).toContain(`= ${expr}`);
+    expect(after).toMatch(/sink\(\w+\);/);
+  });
+
   const tsSrc = "function f(o) {\n  const a = o.getUser().name;\n  log(o.getUser());\n}\n";
 
   function tsTree() {
