@@ -1,5 +1,6 @@
 use ide_core::{IdeError, IdeResult};
-use semver::{Comparator, Op, Version, VersionReq};
+use ide_tools::parse_node_range as parse_range;
+use semver::Version;
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::fs;
@@ -175,65 +176,6 @@ fn manifest_for(entry: &Path, bin: Option<&str>, shim: bool, node_args: Vec<Stri
         }
     }
     None
-}
-
-fn parse_range(text: &str) -> Option<Vec<VersionReq>> {
-    text.split("||").map(parse_set).collect()
-}
-
-fn parse_set(text: &str) -> Option<VersionReq> {
-    let mut comparators = Vec::new();
-    let words = text.split_whitespace().collect::<Vec<_>>();
-    if let [start, "-", end] = words.as_slice() {
-        push_comparator(&mut comparators, ">=", start)?;
-        push_comparator(&mut comparators, "<=", end)?;
-    } else {
-        let mut words = words.into_iter();
-        while let Some(word) = words.next() {
-            let op = [">=", "<=", ">", "<", "=", "^", "~"].into_iter().find(|op| word.starts_with(op)).unwrap_or("");
-            let version = if word == op { words.next()? } else { &word[op.len()..] };
-            push_comparator(&mut comparators, op, version)?;
-        }
-    }
-    Some(VersionReq { comparators })
-}
-
-fn push_comparator(comparators: &mut Vec<Comparator>, op: &str, version: &str) -> Option<()> {
-    let version = version.strip_prefix('v').unwrap_or(version);
-    if matches!(version, "*" | "x" | "X") {
-        if matches!(op, "<" | ">") {
-            comparators.push("<0.0.0-0".parse().ok()?);
-        }
-    } else {
-        let mut comparator: Comparator = format!("{op}{version}").parse().ok()?;
-        if op.is_empty() {
-            comparator.op = Op::Exact;
-        }
-        if comparator.patch.is_none() {
-            match comparator.op {
-                Op::Greater | Op::LessEq => {
-                    comparator.minor = Some(if let Some(minor) = comparator.minor {
-                        minor.checked_add(1)?
-                    } else {
-                        comparator.major = comparator.major.checked_add(1)?;
-                        0
-                    });
-                    comparator.patch = Some(0);
-                    comparator.op = if op == ">" { Op::GreaterEq } else { Op::Less };
-                }
-                Op::GreaterEq | Op::Less => {
-                    comparator.minor = Some(comparator.minor.unwrap_or(0));
-                    comparator.patch = Some(0);
-                }
-                _ => {}
-            }
-            if comparator.op == Op::Less && comparator.patch == Some(0) {
-                comparator.pre = semver::Prerelease::new("0").ok()?;
-            }
-        }
-        comparators.push(comparator);
-    }
-    Some(())
 }
 
 #[cfg(test)]

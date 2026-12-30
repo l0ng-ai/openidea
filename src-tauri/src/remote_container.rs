@@ -17,7 +17,7 @@ use ide_jsonrpc::{Handler, Peer};
 use ide_remote::container_tunnel::Exec;
 use ide_remote::devcontainer::{self, Target, UP_TIMEOUT, Up};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,9 +25,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `devcontainer up` for `folder` (with configuration `config`, relative to it; empty = the
 /// default one). Its log goes to `tail` and the IDE log.
-async fn up(data_dir: PathBuf, cli: &Path, docker: &Path, folder: &Path, config: &str, tail: &Tail) -> IdeResult<Up> {
-    let (cli, docker, target, tail) =
-        (cli.to_owned(), docker.to_owned(), Target::relative(folder, config), tail.clone());
+async fn up(data_dir: PathBuf, cli: Command, docker: &Path, folder: &Path, config: &str, tail: &Tail) -> IdeResult<Up> {
+    let (docker, target, tail) = (docker.to_owned(), Target::relative(folder, config), tail.clone());
     let config = config.to_owned();
     let cancel = ide_core::CancellationToken::new();
     // This future dropped (the command was cancelled): the CLI stops with it. A superseded
@@ -37,7 +36,7 @@ async fn up(data_dir: PathBuf, cli: &Path, docker: &Path, folder: &Path, config:
         let endpoint = ide_docker::DockerEndpoint::Default;
         ide_host::devcontainer_built::remember_built(&data_dir, &endpoint, target.folder(), &config, || {
             devcontainer::up(
-                &cli,
+                cli,
                 &docker,
                 &target,
                 &[],
@@ -184,10 +183,11 @@ pub(crate) async fn connect(
         ));
     }
     let data = state.host.local_data_dir.clone();
-    let cli = tokio::task::spawn_blocking(move || ide_host::devcontainer::cli(&data))
+    let downloads = state.host.tool_downloads();
+    let cli = tokio::task::spawn_blocking(move || ide_host::devcontainer::cli(&data, downloads))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
-    let up = up(state.host.local_data_dir.clone(), &cli, &docker, &local, config, tail).await?;
+    let up = up(state.host.local_data_dir.clone(), cli, &docker, &local, config, tail).await?;
     // The MCP tools and a rebuild leave this container alone from here on.
     let attached = state.host.dev_containers_attached.hold(&up.container);
     {
@@ -290,7 +290,7 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tail = Tail::default();
         let config = ".devcontainer/python/devcontainer.json";
-        let up = up(dir.path().join("data"), &cli, Path::new("/usr/bin/docker"), &folder, config, &tail)
+        let up = up(dir.path().join("data"), Command::new(&cli), Path::new("/usr/bin/docker"), &folder, config, &tail)
             .await
             .unwrap_or_else(|e| {
                 panic!("{e:?}; the CLI said: {}", tail.text());
@@ -308,7 +308,9 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         std::fs::write(&cli, "#!/bin/sh\necho 'Error: Dockerfile not found' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let err =
-            up(dir.path().join("data"), &cli, Path::new("docker"), dir.path(), "", &Tail::default()).await.unwrap_err();
+            up(dir.path().join("data"), Command::new(&cli), Path::new("docker"), dir.path(), "", &Tail::default())
+                .await
+                .unwrap_err();
         assert!(err.message.contains("Dockerfile not found"), "{}", err.message);
     }
 
@@ -323,7 +325,9 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         std::fs::write(&cli, format!("#!/bin/sh\ncat <<'RESULT'\n{output}\nRESULT\nexit 1\n")).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let err =
-            up(dir.path().join("data"), &cli, Path::new("docker"), dir.path(), "", &Tail::default()).await.unwrap_err();
+            up(dir.path().join("data"), Command::new(&cli), Path::new("docker"), dir.path(), "", &Tail::default())
+                .await
+                .unwrap_err();
         assert!(err.message.contains("exited with"), "{}", err.message);
     }
 
@@ -367,7 +371,7 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         let docker = ide_docker::docker_executable().expect("docker");
         let data = tempfile::tempdir().unwrap();
         let tail = Tail::default();
-        let up = up(data.path().to_owned(), Path::new("devcontainer"), &docker, root, "", &tail)
+        let up = up(data.path().to_owned(), Command::new("devcontainer"), &docker, root, "", &tail)
             .await
             .unwrap_or_else(|e| panic!("{e:?}; the CLI said: {}", tail.text()));
         struct RemoveContainer<'a>(&'a Path, &'a str);

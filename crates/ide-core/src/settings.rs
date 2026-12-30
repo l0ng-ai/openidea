@@ -906,6 +906,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// Use the IDE's Node.js for its npm tools even when the system version is suitable.
+    pub prefer_managed_node: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
     /// System Settings › Updates: look for newer versions of the language servers and debuggers
@@ -920,6 +922,7 @@ impl Default for ToolDownloadSettings {
         Self {
             github_mirror: String::new(),
             configured_registries_only: false,
+            prefer_managed_node: false,
             vue_language_server_version: String::new(),
             auto_check_updates: true,
             auto_download_updates: false,
