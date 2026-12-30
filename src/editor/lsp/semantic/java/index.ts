@@ -12,6 +12,7 @@ import {
 } from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
 import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import { javaLongLiteralLowercaseLFixes, javaLongLiteralLowercaseLIntentions } from "./longLiteralLowercaseL";
 import { javaMissortedModifiersFixes, javaMissortedModifiersIntentions } from "./missortedModifiers";
 import {
   javaMultipleVariablesInDeclarationFixes,
@@ -146,6 +147,7 @@ const javaSemantics: LanguageSemantics = {
     ...numberLiteralIntentions(view, "java"),
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
     ...forLoopReplaceableByWhileIntentions(view),
+    ...javaLongLiteralLowercaseLIntentions(view),
     ...javaUnnecessaryBlockStatementIntentions(view),
     ...javaSwapIfStatementsIntentions(view),
     ...javaCStyleArrayDeclarationIntentions(view),
@@ -156,6 +158,7 @@ const javaSemantics: LanguageSemantics = {
   quickFixes: (view, from, to) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaLongLiteralLowercaseLFixes(view, from, to),
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
     // Before the split of the same declaration: Apply Quick Fix on the brackets takes the first.
     ...javaCStyleArrayDeclarationFixes(view, from, to),

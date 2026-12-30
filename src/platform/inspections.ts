@@ -254,6 +254,10 @@ export const JAVA_UNNECESSARY_LABEL_ON_BREAK_STATEMENT_INSPECTION = "builtin:jav
 export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_PRODUCER = "java-for-loop-replaceable-by-while";
 export const JAVA_FOR_LOOP_REPLACEABLE_BY_WHILE_INSPECTION = "builtin:java-for-loop-replaceable-by-while";
 
+/** Producer key of the lowercase `long` suffix inspection's diagnostics. */
+export const JAVA_LONG_LITERAL_LOWERCASE_L_PRODUCER = "java-long-literal-lowercase-l";
+export const JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION = "builtin:java-long-literal-lowercase-l";
+
 /** Producer key of the unnecessary block statement inspection's diagnostics. */
 export const JAVA_UNNECESSARY_BLOCK_STATEMENT_PRODUCER = "java-unnecessary-block-statement";
 export const JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION = "builtin:java-unnecessary-block-statement";
@@ -838,6 +842,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
         default: true,
       },
     ],
+  },
+  {
+    id: JAVA_LONG_LITERAL_LOWERCASE_L_INSPECTION,
+    suppressId: "LongLiteralEndingWithLowercaseL",
+    producer: JAVA_LONG_LITERAL_LOWERCASE_L_PRODUCER,
+    name: "'long' literal ending with 'l' instead of 'L'",
+    group: "Java",
+    description:
+      "Reports a 'long' literal that ends with a lowercase 'l', such as '100l', since the letter is easily read as the digit one. Alt+Enter offers 'Replace 'l' with 'L'', which writes '100L'. The check reads only the syntax tree.",
+    defaultLevel: "warning",
   },
   {
     id: JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,

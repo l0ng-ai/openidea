@@ -574,6 +574,17 @@ it("carries the division by zero inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the lowercase 'long' suffix inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="LongLiteralsEndingWithLowercaseL" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toMatchObject({
+    "builtin:java-long-literal-lowercase-l": { enabled: false },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the unnecessary label on break statement inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
