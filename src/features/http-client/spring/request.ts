@@ -16,13 +16,25 @@ function continues(line: string): boolean {
 /** Flat `key → value` of a `.properties` file (`=`, `:` or space separated; `#` / `!` comments). */
 export function parseProperties(text: string): Map<string, string> {
   const out = new Map<string, string>();
+  let earlier: Set<string> | undefined;
   const lines = text.split(/\r?\n/);
+  const comment = (i: number) => /^[#!]/.test(lines[i]?.trimStart() ?? "");
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i]!.trimStart();
-    if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+    if (!line) continue;
+    if (comment(i)) {
+      // Keep the first document defining a key, but let later entries in that document win.
+      if (/^[#!]---\s*$/.test(lines[i]!) && !comment(i - 1)) {
+        while (lines[i + 1]?.trim() === "") i++;
+        if (!comment(i + 1)) earlier = new Set(out.keys());
+      }
+      continue;
+    }
     while (continues(line) && i + 1 < lines.length) line = line.slice(0, -1) + lines[++i]!.trimStart();
     const m = /^((?:\\.|[^=:\s])+)\s*[=:\s]\s*(.*)$/.exec(line);
-    if (m && !out.has(m[1]!)) out.set(m[1]!.replace(/\\(.)/g, "$1"), m[2]!.trim());
+    if (!m) continue;
+    const key = m[1]!.replace(/\\(.)/g, "$1");
+    if (!earlier?.has(key)) out.set(key, m[2]!.trim());
   }
   return out;
 }

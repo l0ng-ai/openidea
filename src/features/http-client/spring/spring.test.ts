@@ -419,6 +419,18 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("uses the last value of a repeated property within its document", () => {
+    const file =
+      "server.port=8000\n# changed\nserver.port: 9090\nserver.servlet.context-path=/old\nserver.servlet.context-path=";
+    expect(hostFromConfig([parseProperties(file)])).toBe("http://localhost:9090");
+    for (const marker of ["#---", "!---"]) {
+      const config = parseProperties(file + `\n${marker}\nspring.config.activate.on-profile=dev\nserver.port=7000`);
+      expect(hostFromConfig([config])).toBe("http://localhost:9090");
+    }
+    expect(parseProperties("server.port=8000\n# note\n#---\nserver.port=9000").get("server.port")).toBe("9000");
+    expect(parseProperties("server.port=8000\n#---\n\n! note\nserver.port=9000").get("server.port")).toBe("9000");
+  });
+
   it("only continues a properties line after an unescaped trailing backslash", () => {
     const host = (suffix: string) => {
       const text = [`workspace=cache${suffix}`, "server.port=9191", "server.servlet.context-path=/sto\\", "  re"].join(
