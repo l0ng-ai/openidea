@@ -1444,13 +1444,19 @@ impl RevealTrigger {
 struct DeferredReveal {
     pending: Arc<AtomicBool>,
     focused: bool,
-    created_at: std::time::Instant,
+    /// When the hidden window finished being built; replaced by the builder after it returns so
+    /// "after create" shares the `created hidden` log's milestone instead of the gate's creation.
+    created_at: Arc<Mutex<std::time::Instant>>,
 }
 
 #[cfg(any(windows, test))]
 impl DeferredReveal {
     fn new(focused: bool) -> Self {
-        Self { pending: Arc::new(AtomicBool::new(true)), focused, created_at: std::time::Instant::now() }
+        Self {
+            pending: Arc::new(AtomicBool::new(true)),
+            focused,
+            created_at: Arc::new(Mutex::new(std::time::Instant::now())),
+        }
     }
 
     /// Claims the reveal once on `PageLoadEvent::Finished`.
@@ -1467,8 +1473,12 @@ impl DeferredReveal {
         self.focused
     }
 
+    fn mark_created(&self, at: std::time::Instant) {
+        *self.created_at.lock() = at;
+    }
+
     fn created_at(&self) -> std::time::Instant {
-        self.created_at
+        *self.created_at.lock()
     }
 }
 
@@ -1631,7 +1641,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
             IdeError::internal(format!("cannot create window: {e}"))
         })?;
     #[cfg(windows)]
-    if deferred_reveal.is_some() {
+    if let Some(reveal) = &deferred_reveal {
+        reveal.mark_created(std::time::Instant::now());
         tracing::info!(
             "startup: window {} created hidden {:.0} ms after process start",
             window.label(),
@@ -4148,7 +4159,10 @@ mod tests {
         assert_eq!(RevealTrigger::PageLoad.as_str(), "page_load");
         assert_eq!(RevealTrigger::FirstPaint.as_str(), "first_paint");
         assert_eq!(RevealTrigger::Fallback.as_str(), "fallback");
-        assert!(reveal.created_at().elapsed() < std::time::Duration::from_secs(10));
+        // "after create" measures from the builder returning, the same milestone as "created hidden".
+        let created_at = std::time::Instant::now();
+        taken.mark_created(created_at);
+        assert_eq!(reveal.created_at(), created_at);
     }
 
     #[test]
