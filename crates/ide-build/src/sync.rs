@@ -975,6 +975,7 @@ pub(crate) fn error_summary(output: &Output) -> String {
             }
         }
     }
+    general.extend(project);
     let mut summary = if general.is_empty() {
         text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the build failed").trim().to_owned()
     } else {
