@@ -48,9 +48,10 @@ impl SourceMirror {
     }
 
     fn with_dirs(project: &Path, source_dirs: Vec<(PathBuf, bool)>) -> IdeResult<Self> {
-        let base = fs::canonicalize(std::env::temp_dir())?;
+        // dunce: a `\\?\` verbatim path is rejected by the Java adapter's path parser.
+        let base = dunce::canonicalize(std::env::temp_dir())?;
         // Check before creating anything, including when TMPDIR points into a project.
-        if base.starts_with(fs::canonicalize(project)?) {
+        if base.starts_with(dunce::canonicalize(project)?) {
             return Err(IdeError::invalid("Kotlin source mirror must be outside the project"));
         }
         let dir = tempfile::Builder::new().prefix("openidea-kotlin-").tempdir_in(base)?;
@@ -215,6 +216,14 @@ fn package(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mirror_root_is_a_plain_absolute_path() {
+        let project = tempfile::tempdir().unwrap();
+        let mirror = SourceMirror::create(project.path()).unwrap();
+        let root = mirror.root().to_string_lossy();
+        assert!(mirror.root().is_absolute(), "{root}");
+        assert!(!root.starts_with(r"\\?\"), "Java adapter rejects verbatim paths: {root}");
+    }
     #[test]
     fn external_mirror_round_trip_and_cleanup() {
         let project = tempfile::tempdir().unwrap();

@@ -22,6 +22,7 @@ ide-http.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
 dirs.workspace = true
+dunce.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true

@@ -4842,6 +4842,7 @@ version = "0.1.64"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
+ "dunce",
  "flate2",
  "futures",
  "ide-core",
