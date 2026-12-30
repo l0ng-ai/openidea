@@ -411,6 +411,71 @@ describe("Move Element Left / Right", () => {
       expect(await move(language, before, moveElementLeft)).toBe(after);
     });
 
+    it.each([
+      // A comprehension or a generator is one element.
+      ["Python", "f([|a for a, b in c], d)", "f(d, [|a for a, b in c])"],
+      ["Python", "f({k: |v for k, v in c.items()}, d)", "f(d, {k: |v for k, v in c.items()})"],
+      ["Python", "f({a for a, b in |c}, d)", "f(d, {a for a, b in |c})"],
+      ["Python", "f((a for a, b |in c), d)", "f(d, (a for a, b |in c))"],
+      ["Python", "f(g(|a for a, b in c), d)", "f(d, g(|a for a, b in c))"],
+      ["Python", "f([a async |for a, b in c], d)", "f(d, [a async |for a, b in c])"],
+      ["Python", "f([a for |a in b for c, d in a], d)", "f(d, [a for |a in b for c, d in a])"],
+      // Its targets are a list.
+      ["Python", "[a for |a, b in c]", "[a for b, |a in c]"],
+      ["Python", "f(a for a in b for |c, d in a)", "f(a for a in b for d, |c in a)"],
+      ["Python", "{k: v for _, |k, v in c}", "{k: v for _, v, |k in c}"],
+      ["Python", "[a for |a, (b, c) in d]", "[a for (b, c), |a in d]"],
+      ["Python", "[a for (|a, b), c in d]", "[a for (b, |a), c in d]"],
+      ["Python", "f([(|a, b) for a, b in c], d)", "f([(b, |a) for a, b in c], d)"],
+      ["Python", "[a for a, b in f(|c, d)]", "[a for a, b in f(d, |c)]"],
+      // The parameters of a lambda are a list, and the lambda is one element of the list around it.
+      ["Python", "f(|c, key=lambda a, b: a)", "f(key=lambda a, b: a, |c)"],
+      ["Python", "f(lambda a, b: a| + b, c)", "f(c, lambda a, b: a| + b)"],
+      ["Python", "f(|lambda a, b: a, c)", "f(c, |lambda a, b: a)"],
+      ["Python", "f(lambda |a, b: a, c)", "f(lambda b, |a: a, c)"],
+      ["Python", "f(lambda |a: a, c)", "f(c, lambda |a: a)"],
+      ["Python", "f(lambda a=(|1), b=2: a, c)", "f(lambda b=2, a=(|1): a, c)"],
+      ["Python", "f(lambda |a=lambda x, y: x, b=2: a, c)", "f(lambda b=2, |a=lambda x, y: x: a, c)"],
+      ["Python", "[lambda |a, b: a for c, d in e]", "[lambda b, |a: a for c, d in e]"],
+      ["Rust", "fn f() { g(|0, ~a, b~ a + b); }", "fn f() { g(~a, b~ a + b, |0); }"],
+      ["Rust", "fn f() { g(|~a, b~ a, 0); }", "fn f() { g(0, |~a, b~ a); }"],
+      ["Rust", "fn f() { g(~|a: A<B, C>, b~ a, 0); }", "fn f() { g(~b, |a: A<B, C>~ a, 0); }"],
+      ["Rust", "fn f() { g(move ~(|a, b), c~ a, 0); }", "fn f() { g(move ~(b, |a), c~ a, 0); }"],
+      // Names that share a type.
+      ["Go", "package p\nfunc f(a, b |int, c string) {}", "package p\nfunc f(c string, a, b |int) {}"],
+      ["Go", "package p\nfunc f(|a, b int, c string) {}", "package p\nfunc f(b, |a int, c string) {}"],
+      ["Go", "package p\nfunc f(\n|a, // c\nb int,\n) {}", "package p\nfunc f(\nb, // c\n|a int,\n) {}"],
+      ["Go", "package p\nfunc f(|a, /* c */ b int, d T) {}", "package p\nfunc f(/* c */ b, |a int, d T) {}"],
+      ["Go", "package p\nfunc f() (|n int, a, b string) {}", "package p\nfunc f() (a, b string, |n int) {}"],
+      ["Go", "package p\nvar f = func(|c T, a, b int) {}", "package p\nvar f = func(a, b int, |c T) {}"],
+      ["Go", "package p\nfunc f[|T comparable, K, V any]() {}", "package p\nfunc f[K, V any, |T comparable]() {}"],
+      ["Go", "package p\nfunc f(|int, string) {}", "package p\nfunc f(string, |int) {}"],
+    ])("keeps a list without brackets in one element in %s: %s", async (language, before, after) => {
+      const pipes = (text: string) => text.replaceAll("~", "|");
+      const [at, to] = [before.indexOf("|"), after.indexOf("|")];
+      const view = new EditorView({
+        state: parsedState({
+          doc: pipes(before.replace("|", "")),
+          selection: EditorSelection.cursor(at),
+          extensions: await LanguageDescription.matchLanguageName(languages, language)!.load(),
+        }),
+      });
+      moveElementRight(view);
+      expect(view.state.doc.toString()).toBe(pipes(after.replace("|", "")));
+      expect(view.state.selection.main.head).toBe(to);
+      view.destroy();
+    });
+
+    it.each([
+      ["Python", "[a for a, |b in c]"],
+      ["Python", "{k: v| for k, v in c.items()}"],
+      ["Python", "f(|a for a, b in c)"],
+      ["Python", "f(lambda a, |b: a, c)"],
+      ["Go", "package p\nfunc f(a, |b int, c string) {}"],
+    ])("moves nothing out of a list without brackets in %s: %s", async (language, text) => {
+      expect(await move(language, text, moveElementRight)).toBe(text);
+    });
+
     it.each(["JavaScript", "C#"])("leaves the declaration of a for loop alone in %s", async (language) => {
       const text = "for (let i = 0, |j = 1; i < j; i++) {}";
       expect(await move(language, text, moveElementLeft)).toBe(text);

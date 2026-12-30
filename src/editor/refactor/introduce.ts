@@ -32,6 +32,7 @@ import {
   literalType,
   replacesBareStatement,
   trailingName,
+  typedByUse,
   variableDeclaration,
   type DeclContext,
   type DeclResult,
@@ -470,6 +471,23 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
     : null;
 }
 
+/** `typedByUse` of the expression inside any parentheses. */
+async function hasNoOwnType(p: Prepared, expr: SyntaxNode): Promise<boolean> {
+  const { doc, ctx } = p;
+  let node = expr;
+  while (node.kind === "parenthesized_expression") {
+    const { from, to } = rangeToOffsets(doc, node.range);
+    const inner = doc.sliceString(from + 1, to - 1);
+    const start = from + 1 + inner.length - inner.trimStart().length;
+    // oxlint-disable-next-line no-await-in-loop -- each level is found from the one around it
+    const found = await structure.nodeAt(ctx.doc, offsetsToRange(doc, start, start + inner.trim().length));
+    // A comment next to the expression makes this the same node again.
+    if (!found || sameRange(found.node.range, node.range)) return false;
+    node = found.node;
+  }
+  return typedByUse(ctx.language, node.kind, codeOnly(nodeText(doc, node)));
+}
+
 async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { doc, ctx, at } = p;
   const statement = at.statement;
@@ -479,6 +497,9 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
   }
   const blocked = hoistBlocker(doc, chain, self, statement);
   if (blocked) return void refuse(p, blocked);
+  if (await hasNoOwnType(p, expr)) {
+    return void refuse(p, "the expression has no type of its own, only the one its place expects");
+  }
 
   const exprText = nodeText(doc, expr);
   const { from: exprFrom, to: exprTo } = rangeToOffsets(doc, expr.range);
