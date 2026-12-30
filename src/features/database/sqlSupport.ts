@@ -28,6 +28,7 @@ import { editorPrefs, sqlStyleOf } from "@/platform/editorSettings";
 import { SqlResolver, type SqlSymbol } from "./sql/resolve";
 import { useProject } from "@/platform/project";
 import { configuredSqlFileDialect } from "./sqlLanguage";
+import { TABLE_KIND_SQL } from "./nodes";
 import { relationModel } from "./virtualKeys";
 import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceById, useDatabase } from "./store";
 
@@ -215,7 +216,7 @@ function tableDoc(t: DbCompletionTable, model: DbCompletion | null): string {
         .join(", ")} |${comments ? ` ${tableCell(c.comment ?? "")} |` : ""}`,
   );
   return [
-    `${t.kind === "materializedView" ? "materialized view" : t.kind} **${t.name}** in ${code(t.schema)}`,
+    `${TABLE_KIND_SQL[t.kind]} **${t.name}** in ${code(t.schema)}`,
     "",
     comments ? "| column | type | | comment |" : "| column | type | |",
     comments ? "|---|---|---|---|" : "|---|---|---|",

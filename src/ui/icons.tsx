@@ -534,6 +534,7 @@ const ICONS = {
   bell: "toolwindows/notifications",
   database: "nodes/dataTables",
   "db-table": "openidea/database/table",
+  "db-foreign-table": "openidea/database/foreignTable",
   "db-view": "openidea/database/view",
   "db-column": "openidea/database/column",
   "db-columns": "openidea/database/columns",
