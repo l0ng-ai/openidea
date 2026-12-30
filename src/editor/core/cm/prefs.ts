@@ -82,7 +82,6 @@ import {
   tabOut,
   placeholderBrace,
   templateBrace,
-  latexSmartPairs,
 } from "./smartKeys";
 import { enterAfterJsonProperty, JSON_LANGUAGES, jsonNameQuotes } from "./jsonTyping";
 import { lineLiteralAt } from "./literals";
@@ -1255,7 +1254,6 @@ export function pairingExtension(o: {
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (!o.readOnly && k.insertPythonSelf && o.language === "python") out.push(pythonSelf);
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket), imeBrackets);
-  if (o.language === "latex") out.push(...latexSmartPairs({ quotes: k.pairQuotes, brackets: k.pairBrackets }));
   return out;
 }
 
