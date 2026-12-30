@@ -44,6 +44,20 @@
 .more {
   display: none;
 }
+.status {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.status:hover {
+  background: var(--bg-hover);
+}
 @container (max-width: 719.98px) {
   .all {
     display: none;

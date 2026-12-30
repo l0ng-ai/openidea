@@ -75,6 +75,7 @@ import { activateAgentDiffReview } from "./AgentDiffReview";
 import { registerSelectionButton } from "./selectionButton";
 import { registerReviewActions } from "./review/actions";
 import { reviewExtension } from "./review/editor";
+import { reviewStatusItem } from "./review/panel";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -512,6 +513,7 @@ export function activate(): () => void {
       component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
+    registerStatusItem(reviewStatusItem),
     registerSelectionButton(),
     registerEditorContribution({ id: "agents.review", extensions: reviewExtension }),
     registerReviewActions(),

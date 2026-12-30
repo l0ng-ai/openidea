@@ -1,9 +1,11 @@
 import { history } from "@codemirror/commands";
+import { act } from "react";
 import { codeFolding, foldEffect, foldedRanges } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentReviewFile, AgentReviewHunks, LineHunk } from "@/bindings";
 import { useEditorRegistry } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { reviewExtension } from "./editor";
 import { reviewField, reviewHunks } from "./hunks";
 import { keepInEditor } from "./keep";
@@ -147,6 +149,19 @@ describe("moving between the changes", () => {
     expect(caret(view)).toBe("7:4");
   });
 
+  it("opens the next waiting file at its first change from a clean file's Next File bar", async () => {
+    const clean = mount("/p/0.ts");
+    receiveReview([file("/p/a.ts"), file("/p/b.ts")]);
+    await vi.advanceTimersByTimeAsync(400);
+    const button = [...clean.dom.querySelectorAll("button")].find((b) => b.textContent === "Next File");
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+    await vi.advanceTimersByTimeAsync(400);
+    expect(workbench.openFile).toHaveBeenLastCalledWith("/p/a.ts", expect.anything());
+    expect(caret(views.get("/p/a.ts")!)).toBe("1:4");
+    expect(backend.agentReviewKeep).not.toHaveBeenCalled();
+  });
+
   it("switches files without touching the hunks of the one left", async () => {
     const view = await open(file("/p/a.ts"), file("/p/b.ts"));
     await goToFile(1);
@@ -201,6 +216,24 @@ describe("moving between the changes", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(shown()).toBe(false);
     expect(view.scrollDOM.scrollTop).toBe(1000 - 131);
+  });
+
+  it("keeps the line at the caret in place when another file's changes come and go", async () => {
+    useProject.setState({ settings: { agents: { reviewEdits: true } } as never });
+    const view = mount("/p/clean.ts");
+    const shown = () => !!view.dom.querySelector(".cm-panels");
+    view.coordsAtPos = () => ({ top: shown() ? 300 : 169, bottom: 320, left: 0, right: 0 });
+    view.scrollDOM.getBoundingClientRect = () => ({ top: shown() ? 141 : 100, bottom: 600 }) as DOMRect;
+    Object.defineProperty(view.scrollDOM, "scrollTop", { value: 1000, writable: true });
+    receiveReview([file("/p/b.ts")]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(shown()).toBe(true);
+    expect(view.scrollDOM.scrollTop).toBe(1131);
+    receiveReview([]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(shown()).toBe(false);
+    expect(view.scrollDOM.scrollTop).toBe(1000);
+    useProject.setState({ settings: null });
   });
 
   it("opens a folded block that hides the change", async () => {

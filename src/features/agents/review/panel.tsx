@@ -1,6 +1,6 @@
 /** The bar above a file with pending hunks: moving between them and between files, and whole-file answers. */
-import { EditorView, showPanel, type Panel } from "@codemirror/view";
-import { Prec, type Extension } from "@codemirror/state";
+import { EditorView, showPanel, ViewPlugin, type Panel } from "@codemirror/view";
+import { Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { createRoot } from "react-dom/client";
 import { useRef } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
@@ -9,9 +9,9 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { isMacHost, shortcutLabel } from "@/platform/keymap";
 import { Button, IconButton, showContextMenu, tooltipAttrs } from "@/ui";
-import { reviewField } from "./hunks";
+import { holdingCaretLine, reviewField } from "./hunks";
 import { keepInEditor } from "./keep";
-import { goToChange, goToFile, queueFiles } from "./navigation";
+import { goToChange, goToFile, isArriving, queueFiles } from "./navigation";
 import { queuePath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import styles from "./Panel.module.css";
@@ -42,6 +42,28 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
   const file = paths.indexOf(queuePath(ctx.path));
   const bar = useRef<HTMLDivElement>(null);
   const editor = { view, ctx };
+  if (!hunks) {
+    if (!paths.length) return null;
+    const count = paths.length;
+    const label = count === 1 ? tx`${count} file to review` : tx`${count} files to review`;
+    return (
+      <div
+        className={styles.bar}
+        role="toolbar"
+        aria-label={tx("Agent changes")}
+        ref={bar}
+        data-agent-review-bar
+        data-agent-review-next
+      >
+        <div className={styles.row}>
+          <Button variant="ghost" size="small" onClick={() => void goToFile(1, editor)}>
+            Next File
+          </Button>
+          <span className={styles.count}>{label}</span>
+        </div>
+      </div>
+    );
+  }
   const keepKey = shortcutLabel("agents.review.keepFile");
   const undoBlocked = working ? tx(BUSY) : undefined;
   const keepFile = () => void (pending || keepInEditor(view, ctx));
@@ -144,6 +166,14 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
   );
 }
 
+/** Whether another file's changes wait, so a clean file shows where to go next. */
+const otherFilesWaiting = (path: string, files = useReview.getState().files) => {
+  const here = queuePath(path);
+  return queueFiles(files).some((p) => p !== here);
+};
+
+const setOtherWaiting = StateEffect.define<boolean>();
+
 /** A panel rather than an overlay, so that it covers no code. */
 export function reviewPanel(ctx: EditorDocContext): Extension {
   const create = (view: EditorView): Panel => {
@@ -162,6 +192,66 @@ export function reviewPanel(ctx: EditorDocContext): Extension {
       destroy: () => queueMicrotask(() => root.unmount()),
     };
   };
+  const otherWaiting = StateField.define<boolean>({
+    create: () => otherFilesWaiting(ctx.path),
+    update: (value, tr) => {
+      for (const effect of tr.effects) if (effect.is(setOtherWaiting)) return effect.value;
+      return value;
+    },
+  });
+  const followQueue = ViewPlugin.define((view) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let destroyed = false;
+    const check = () => {
+      const next = otherFilesWaiting(ctx.path);
+      if (next === view.state.field(otherWaiting)) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (destroyed || next === view.state.field(otherWaiting)) return;
+        const apply = () => view.dispatch({ effects: setOtherWaiting.of(next) });
+        // A file about to be moved to its change has no place to keep.
+        if (isArriving(ctx.path)) apply();
+        else holdingCaretLine(view, apply);
+      });
+    };
+    const unqueue = useReview.subscribe(check);
+    return {
+      destroy() {
+        destroyed = true;
+        clearTimeout(timer);
+        unqueue();
+      },
+    };
+  });
   // First among the top panels.
-  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length ? create : null)));
+  return [
+    otherWaiting,
+    followQueue,
+    Prec.highest(
+      showPanel.compute([reviewField, otherWaiting], (state) =>
+        state.field(reviewField).hunks.length || state.field(otherWaiting) ? create : null,
+      ),
+    ),
+  ];
 }
+
+/** Status bar widget: how many files wait for review; click moves to the next change. */
+export function ReviewStatus() {
+  const tx = useTx();
+  const count = useReview((s) => s.files.size);
+  if (!count) return null;
+  const label = count === 1 ? tx`${count} file to review` : tx`${count} files to review`;
+  return (
+    <button type="button" className={styles.status} data-agent-review-status onClick={() => void goToChange(1)}>
+      {label}
+    </button>
+  );
+}
+
+export const reviewStatusItem = {
+  id: "agents.reviewStatus",
+  align: "right" as const,
+  priority: 2,
+  title: "Agent Review",
+  component: ReviewStatus,
+};
