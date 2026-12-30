@@ -147,16 +147,18 @@ pub async fn db_create_ducklake(host: &Host, window: &str, jdbc_driver: String, 
 
 #[command(trust = trusted)]
 pub fn db_source_folders(host: &Host, window: &str) -> IdeResult<Vec<DbSourceFolder>> {
-    // The project's user-created folders and their data source members.
-    ide_db::source::load_folders(&host.project(window)?.root)
+    // The project's folders and the app-wide folders of global data sources.
+    host.project(window)?.db.source_folders()
 }
 
 #[command(trust = trusted)]
 pub fn db_save_source_folders(host: &Host, window: &str, folders: Vec<DbSourceFolder>) -> IdeResult<()> {
-    // Replaces the project's data source folders; only grouping changes, never a source.
-    let root = host.project(window)?.root.clone();
-    ide_db::source::save_folders(&root, &folders)?;
-    sources_changed(host, window)
+    // Replaces the folders; folders grouping global data sources are shared by every project.
+    host.project(window)?.db.save_source_folders(&folders)?;
+    for project in host.projects() {
+        project.sink.emit(ide_core::IdeEvent::DbSourcesChanged);
+    }
+    Ok(())
 }
 
 #[command(trust = trusted)]
