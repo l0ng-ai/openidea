@@ -14,6 +14,7 @@ import { AUX_CLOSED, type AuxCloseResult } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
+import { keyClaimed } from "@/platform/keymap";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
 import { installInclusionSync } from "./inclusionSync";
@@ -276,7 +277,7 @@ export function activateDiffWindow(parent: string): () => void {
   };
   const onCloseShortcut = (event: KeyboardEvent) => {
     if (isImeKey(event) || isPopupOpen()) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w" && !keyClaimed(event)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       void native.close();
