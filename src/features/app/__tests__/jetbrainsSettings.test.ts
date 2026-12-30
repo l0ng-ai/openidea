@@ -76,6 +76,7 @@ describe("planJetBrainsImport", () => {
       "editor.fontSize": 17,
       // (18 + 6) × the default spacing 1.2, rounded up, as WebStorm draws it.
       "editor.lineHeight": 29,
+      "editor.lineSpacing": 1.2,
       "editor.ligatures": true,
       "files.trimTrailingWhitespace": true,
       "editor.general.stripTrailingScope": "all",
@@ -121,6 +122,7 @@ describe("planJetBrainsImport", () => {
     expect(plan.writes).toEqual([
       // (14 + 4) × 1.5
       ["editor.lineHeight", 27],
+      ["editor.lineSpacing", 1.5],
       ["files.trimTrailingWhitespace", false],
       ["editor.softWrap", true],
       ["console.softWrap", true],
@@ -159,6 +161,7 @@ describe("planJetBrainsImport", () => {
     expect(plan.writes).toEqual([
       ["editor.fontSize", 20],
       ["editor.lineHeight", 29],
+      ["editor.lineSpacing", 1.2],
     ]);
   });
 
@@ -296,13 +299,21 @@ describe("planJetBrainsImport", () => {
         IS_ANIMATED_SCROLLING: "false",
       }).replace(/<\/?application>/g, "") +
       component("CodeInsightSettings", {
+        SMART_END_ACTION: "true",
         AUTOINSERT_PAIR_QUOTE: "false",
         REFORMAT_BLOCK_ON_RBRACE: "false",
+        JAVADOC_GENERATE_CLOSING_TAG: "false",
         REFORMAT_ON_PASTE: "2",
         SMART_BACKSPACE: "1",
         PARAMETER_INFO_DELAY: "500",
         COMPLETION_CASE_SENSITIVE: "2",
       }).replace(/<\/?application>/g, "") +
+      component("JsonEditorOptions", {
+        COMMA_ON_ENTER: "false",
+        AUTO_QUOTE_PROP_NAME: "false",
+        COMMA_ON_PASTE: "false",
+      }).replace(/<\/?application>/g, "") +
+      component("YamlEditorOptions", { useSmartPaste: "false" }).replace(/<\/?application>/g, "") +
       "</application>";
     const plan = await planJetBrainsImport({ entries: [], files: { "options/editor.xml": xml } }, settings);
     expect(Object.fromEntries(plan.writes)).toEqual({
@@ -312,9 +323,14 @@ describe("planJetBrainsImport", () => {
       "editor.appearance.blockCaret": true,
       "editor.appearance.lineNumbers": false,
       "editor.appearance.caretBlinkPeriod": 700,
+      "editor.smartKeys.endOnBlankLine": true,
       "editor.smartKeys.pairQuotes": false,
       "editor.smartKeys.reformatBlockOnTypingBrace": false,
+      "editor.smartKeys.closeJavadocTags": false,
       "editor.completion.parameterInfoDelay": 500,
+      "editor.smartKeys.jsonCommaOnEnter": false,
+      "editor.smartKeys.jsonQuoteNames": false,
+      "editor.smartKeys.yamlExpandKeysOnPaste": false,
       "editor.smartKeys.reformatOnPaste": "indentBlock",
       "editor.smartKeys.backspaceUnindent": "nearest",
     });

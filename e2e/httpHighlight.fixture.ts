@@ -42,7 +42,8 @@ POST https://example.test/messages
 
 ### Signed request
 < {%
-/x
+// sign the request
+const secret = "abc";
 %}
 GET https://example.test/signed`,
   extensions: [support!, syntaxHighlighting(openideaHighlightStyle)],

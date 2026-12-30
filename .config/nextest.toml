@@ -1,3 +1,8 @@
+# No test runs for minutes: one that hangs is ended after 10 minutes instead of holding the job
+# until it is cancelled, which hides every other result.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 # Nextest runs tests in separate processes. These three tests write the same Windows clipboard.
 [test-groups.windows-clipboard]
 max-threads = 1
@@ -34,3 +39,16 @@ filter = '''
 | (package(=ide-vfs) & test(=watch::pipeline_tests::a_batch_of_created_files_does_not_walk_the_cached_rules_once_per_file))
 '''
 retries = 2
+
+# On the hosted Windows runner these three sometimes hang for the whole 5 minutes. What blocks is not
+# known; the plugin one starts no git process, and all three open and close a project (#11776).
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = '''
+package(=ide-host) & binary(=integration) & (
+    test(=plugin_diagnostics::a_plugin_reads_back_the_diagnostics_the_host_recorded)
+    | test(=vcs_documents::applying_patch_reloads_clean_open_documents_before_returning)
+    | test(=vcs_watcher_moved_repository::moving_a_repository_into_the_project_registers_it)
+)
+'''
+retries = 1

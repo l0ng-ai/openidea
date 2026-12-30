@@ -15,6 +15,7 @@ const cmd = {
   lspGoto: vi.fn((): R<unknown> => unavailable()),
   lspDocumentHighlights: vi.fn((): R<unknown> => unavailable()),
   lspPrepareRename: vi.fn((): R<unknown> => unavailable()),
+  lspRenamePolicy: vi.fn((): R<unknown> => ok({ applies: false, reason: null })),
   lspRename: vi.fn((): R<unknown> => unavailable()),
   syntaxSupport: vi.fn(() => ok({ tree: true, locals: true })),
   syntaxLocals: vi.fn((): R<Locals> => ok({ status: "noIdentifier" })),
@@ -231,6 +232,74 @@ describe("declarationFallback", () => {
     });
     cmd.fsReadText.mockReset();
     cmd.fsReadText.mockImplementation(() => ok(""));
+  });
+
+  describe("a renamed Kotlin import", () => {
+    const kotlin = { doc: 1, path: "/p/src/com/example/Demo.kt", language: "kotlin" };
+    const lines = [
+      "package com.example",
+      "import com.example.a.User",
+      "import com.example.b.User as Person",
+      "fun f(p: Person) = p.Person",
+    ];
+    const users = ["a", "b"].map((pkg) => sym("User", "class", `/p/src/com/example/${pkg}/User.kt`));
+    const paths = async (name: string, line: number, reason: "unresolved" | "member", symbols: SymbolMatch[]) => {
+      const col = lines[line]!.lastIndexOf(name);
+      const range = r(line, col, col + name.length);
+      const statement = node("import", r(line, 0, lines[line]!.length));
+      cmd.syntaxLocals.mockReturnValueOnce(ok({ status: "notLocal", name, range, reason }));
+      cmd.syntaxNodeAt.mockReturnValueOnce(
+        ok({ node: node("identifier", range), ancestors: line < 3 ? [statement] : [node("user_type", range)] }),
+      );
+      cmd.findSymbols.mockImplementation((query?: unknown) => ok(symbols.filter((s) => s.name === query)));
+      cmd.fsReadText.mockImplementation((path?: unknown) =>
+        ok(`package com.example.${String(path).includes("/a/") ? "a" : "b"}\n\nclass User\n`),
+      );
+      const res = await fb.declarationFallback(kotlin, Text.of(lines), { line, col });
+      return res.kind === "targets" ? res.targets.map((t) => t.path) : null;
+    };
+    afterEach(() => {
+      cmd.findSymbols.mockReset().mockImplementation(() => ok([]));
+      cmd.fsReadText.mockReset().mockImplementation(() => ok(""));
+    });
+
+    it("goes to the class the new name stands for", async () => {
+      expect(await paths("Person", 3, "unresolved", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+    });
+
+    it("goes to the class from both names in the import, and from the plain import", async () => {
+      expect(await paths("Person", 2, "unresolved", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+      expect(await paths("User", 2, "member", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+      expect(await paths("User", 1, "member", users)).toEqual(["/p/src/com/example/a/User.kt"]);
+    });
+
+    it("has no target when the project lacks the imported class", async () => {
+      expect(await paths("Person", 3, "unresolved", users.slice(0, 1))).toEqual([]);
+    });
+
+    it("leaves a member of the same name alone", async () => {
+      const person = sym("Person", "property", "/p/src/com/example/c/Team.kt", "Team");
+      expect(await paths("Person", 3, "member", [...users, person])).toEqual([person.path]);
+    });
+
+    it("goes to an extension function called by its new name", async () => {
+      expect(await paths("Person", 3, "member", users)).toEqual(["/p/src/com/example/b/User.kt"]);
+    });
+
+    it("offers the file's own declaration of that name too", async () => {
+      const own = sym("Person", "class", kotlin.path, "Demo");
+      const other = sym("Person", "class", "/p/src/com/example/c/Person.kt");
+      expect(await paths("Person", 3, "unresolved", [...users, own, other])).toEqual([
+        kotlin.path,
+        "/p/src/com/example/b/User.kt",
+      ]);
+      expect(await paths("Person", 2, "unresolved", [...users, own, other])).toEqual(["/p/src/com/example/b/User.kt"]);
+    });
+
+    it("isn't lost among the constructors of other classes", async () => {
+      const constructors = Array.from({ length: 30 }, () => sym("User", "constructor", users[0]!.path, "User"));
+      expect(await paths("Person", 3, "unresolved", [...users, ...constructors])).toEqual([users[1]!.path]);
+    });
   });
 
   it("does not filter members by role", async () => {
@@ -1367,4 +1436,50 @@ describe("same-document fragment navigation", () => {
 it("reads a macro-body identifier with supplementary-plane letters whole", () => {
   const at = { node: { kind: "preproc_arg" } } as NodeAt;
   expect(fb.identifierText(Text.of(["#define A 𠮷x(1)"]), at, { line: 0, col: 12 })).toBe("𠮷x");
+});
+
+describe("plugin rename policy", () => {
+  it("shows the refusal without opening an in-place rename or computing edits", async () => {
+    cmd.lspRenamePolicy.mockReturnValueOnce(ok({ applies: true, reason: "Generated alias is protected" }));
+    const view = editor("def protected", "text", 4, "/p/guarded.idx");
+    view.dispatch({ effects: StateEffect.appendConfig.of(inplaceRenameExtension()) });
+    await startRename(view);
+    expect(document.querySelector(".cm-lsp-hint")?.textContent).toContain("Generated alias is protected");
+    expect(useLspPopup.getState().popup).toBeNull();
+    expect(inplaceSession(view.state)).toBeNull();
+    expect(cmd.lspPrepareRename).not.toHaveBeenCalled();
+    expect(cmd.lspRename).not.toHaveBeenCalled();
+  });
+
+  it("does not let spelling-to-rename bypass an applicable policy through syntax fallback", async () => {
+    cmd.lspPrepareRename.mockReturnValueOnce(ok(null));
+    cmd.lspRenamePolicy.mockReturnValueOnce(ok({ applies: true, reason: null }));
+    const view = editor("mesage = 'hello'\nprint(mesage)", "python", 0);
+    await renameNamePart(view, { from: 0, to: 6 }, "message");
+    expect(view.state.doc.toString()).toBe("mesage = 'hello'\nprint(mesage)");
+    expect(cmd.syntaxLocals).not.toHaveBeenCalled();
+    expect(cmd.lspRename).not.toHaveBeenCalled();
+  });
+
+  it("uses the validated dialog for an applicable symbol and rejects results after the source changes", async () => {
+    cmd.lspRenamePolicy.mockReturnValueOnce(ok({ applies: true, reason: null }));
+    cmd.lspPrepareRename.mockReturnValueOnce(ok(r(0, 4, 9)));
+    const view = editor("def route", "text", 4, "/p/definition.idx");
+    view.dispatch({ effects: StateEffect.appendConfig.of(inplaceRenameExtension()) });
+    await startRename(view);
+    expect(inplaceSession(view.state)).toBeNull();
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "symbolRename" || !popup.validate) throw new Error("missing policy dialog");
+    cmd.lspRenamePolicy.mockReturnValueOnce(ok({ applies: true, reason: "Invalid alias" }));
+    expect(await popup.validate("bad name")).toBe("Invalid alias");
+    let release!: (result: Awaited<R<unknown>>) => void;
+    cmd.lspRenamePolicy.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    const pending = popup.validate("new.alias");
+    await vi.waitFor(() => expect(cmd.lspRenamePolicy).toHaveBeenCalledTimes(3));
+    view.dispatch({ changes: { from: 4, to: 9, insert: "other" } });
+    release({ status: "ok", data: { applies: true, reason: null } });
+    expect(await pending).toBe("The file changed; rename cancelled");
+    popup.onSubmit("new.alias");
+    expect(cmd.lspRename).not.toHaveBeenCalled();
+  });
 });

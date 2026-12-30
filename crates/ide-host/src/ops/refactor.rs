@@ -3,18 +3,25 @@
 use crate::Host;
 use ide_command::command;
 
-use ide_core::{FileEdit, IdeResult, IpcPath, Range, RequestId, WorkspaceEdit};
+use ide_core::event::NotifyLevel;
+use ide_core::{
+    CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Range, RequestId, SharedSink, TextEdit,
+    WorkspaceEdit,
+};
 use ide_language::Syntax;
 use ide_lsp::types::FileRenameEdits;
+use ide_text::{LineEnding, normalize_line_endings};
 use ide_workspace::Documents;
 use ide_workspace::file_moves::{moved_path, read_text};
 use ide_workspace::roots::{PYTHON_FILES, ProjectRoots, RootKind, SourceFolder};
-use ide_workspace::{FileMove, UndoOutcome};
+use ide_workspace::{DocumentInfo, FileMove, UndoOutcome};
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::blocking;
+use super::fs::CopyProgress;
+use super::{Channel, blocking};
 
 fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
     moves.iter().map(|m| (m.from.to_path_buf(), m.to.to_path_buf())).collect()
@@ -282,6 +289,244 @@ pub async fn refactor_move_files(
     Ok(id)
 }
 
+fn is_java(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "java")
+}
+
+/// The Java files `path` is or contains, as [`has_python`] walks them. Links are copied as links.
+fn java_files(path: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(meta) = path.symlink_metadata() else { return };
+    if meta.is_file() && is_java(path) {
+        out.push(path.to_path_buf());
+    }
+    if !meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if !name.to_string_lossy().starts_with('.') && name != "node_modules" {
+            java_files(&e.path(), out);
+        }
+    }
+}
+
+/// What a move of the copied Java files would edit in them (packages, imports).
+#[derive(Default)]
+pub(crate) struct CopyEdits {
+    /// The copies the edits are for.
+    copies: Vec<FileMove>,
+    edit: WorkspaceEdit,
+    /// The Java files of `copies` with the text and encoding their copies have.
+    originals: HashMap<PathBuf, (String, String)>,
+}
+
+/// A copy of more Java files or text keeps their packages: the servers get every one of them.
+const MAX_EDITED_COPIES: usize = 200;
+const MAX_EDITED_COPY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Asks for the edits of `copies`, before the copy. Empty when no server runs: the copies then
+/// stay as the originals are. `buffer`: the open document that is copied instead of its file.
+pub(crate) async fn copy_edits(
+    project: &Arc<crate::Project>,
+    copies: &[FileMove],
+    buffer: Option<DocumentInfo>,
+) -> IdeResult<CopyEdits> {
+    let (p, copies) = (project.clone(), copies.to_vec());
+    let (copies, originals) = blocking(move || {
+        let mut java = Vec::new();
+        let mut files = Vec::new();
+        for mut c in copies {
+            // Servers know the files without the links on the way to them.
+            for path in [&mut c.from, &mut c.to] {
+                if let (Some(Ok(dir)), Some(name)) = (path.parent().map(ide_core::canonicalize), path.file_name()) {
+                    *path = dir.join(name).into();
+                }
+            }
+            // A file copied beside itself stays in its package. Under another name its type is renamed
+            // too, which the servers don't know: references could end up at another type.
+            if !c.from.is_dir() && (c.from.parent() == c.to.parent() || c.from.file_name() != c.to.file_name()) {
+                continue;
+            }
+            let before = files.len();
+            java_files(&c.from, &mut files);
+            if files.len() > before {
+                java.push(c);
+            }
+        }
+        if files.is_empty() || !p.lsp.has_java_server(&files) {
+            return Ok(Default::default());
+        }
+        let many = || IdeError::invalid("There are too many Java files to update in one copy.");
+        if files.len() > MAX_EDITED_COPIES {
+            return Err(many());
+        }
+        let mut originals = HashMap::new();
+        let mut bytes = 0;
+        for file in files {
+            let original = match &buffer {
+                Some(open) => (open.text.clone(), open.encoding.clone()),
+                None => {
+                    let loaded = p.documents.load_file(&file)?;
+                    if loaded.binary || loaded.large || loaded.too_large {
+                        return Err(IdeError::invalid(format!("{} is too large or not text", file.display())));
+                    }
+                    (normalize_line_endings(&loaded.text).into_owned(), loaded.encoding)
+                }
+            };
+            bytes += original.0.len();
+            if bytes > MAX_EDITED_COPY_BYTES {
+                return Err(many());
+            }
+            originals.insert(file, original);
+        }
+        Ok((java, originals))
+    })
+    .await?;
+    if copies.is_empty() {
+        return Ok(CopyEdits::default());
+    }
+    let texts: Vec<_> = originals.iter().map(|(path, (text, _))| (path.clone(), text.clone())).collect();
+    let found = project.lsp.java_copy_edits(&pairs(&copies), &texts).await?;
+    if !found.errors.is_empty() {
+        return Err(IdeError::invalid(found.errors.join("\n")));
+    }
+    Ok(CopyEdits { copies, edit: found.edit, originals })
+}
+
+/// Makes the edits of [`copy_edits`] in the copies, and tells the user when that wasn't possible.
+pub(crate) fn update_copies(edits: IdeResult<CopyEdits>, sink: &SharedSink) {
+    if let Err(e) = edits.and_then(edit_copies) {
+        tracing::warn!("copied Java files keep their package: {e}");
+        sink.emit(IdeEvent::Notify {
+            level: NotifyLevel::Warning,
+            title: "Some references may not have been updated".into(),
+            body: Some(format!(
+                "The files were copied, but their packages and imports were not changed. {}",
+                e.message
+            )),
+        });
+    }
+}
+
+/// Makes the edits that fall in the copied files in the copies, and leaves every other byte as it
+/// is. When one copy, edited or not, hasn't the text the servers had, all of them stay as they are.
+fn edit_copies(CopyEdits { copies, edit, originals }: CopyEdits) -> IdeResult<()> {
+    let mut edits: HashMap<PathBuf, Vec<TextEdit>> = HashMap::new();
+    for file in edit.files {
+        if let FileEdit::Edit { path, edits: found, .. } = file
+            && originals.contains_key(&*path)
+        {
+            edits.entry(path.into_path_buf()).or_default().extend(found);
+        }
+    }
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let mut changed = Vec::new();
+    for (path, (text, encoding)) in &originals {
+        let Some(copied) = copies.iter().find(|c| path.starts_with(&c.from)) else { continue };
+        let copy = moved_path(path, std::slice::from_ref(copied));
+        let edits = edits.remove(path).unwrap_or_default();
+        let Some((before, after)) = edited(&copy, edits, text, encoding) else {
+            return Err(IdeError::invalid(format!(
+                "{} is read-only, was changed meanwhile or can't be edited in its encoding",
+                path.display()
+            )));
+        };
+        if before != after {
+            changed.push((copy, before, after));
+        }
+    }
+    for (i, (copy, _, after)) in changed.iter().enumerate() {
+        if let Err(e) = ide_vfs::save_file(copy, after) {
+            for (copy, before, _) in &changed[..i] {
+                let _ = ide_vfs::save_file(copy, before);
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// The bytes of `copy` before and after `edits`. `None` when it doesn't read as `expected`, or when
+/// the edits can't be made without touching anything else.
+fn edited(copy: &Path, mut edits: Vec<TextEdit>, expected: &str, encoding: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let before = std::fs::read(copy).ok()?;
+    let loaded = ide_vfs::load_text_as(copy, encoding).ok()?;
+    if normalize_line_endings(&loaded.text) != expected {
+        return None;
+    }
+    if edits.is_empty() {
+        return Some((before.clone(), before));
+    }
+    let encode = |text: &str| ide_vfs::encode(text, &loaded.encoding, loaded.has_bom).ok();
+    edits.sort_by_key(|e| e.range.start);
+    if copy.metadata().ok()?.permissions().readonly()
+        || encode(&loaded.text)? != before
+        || edits.windows(2).any(|e| e[1].range.start < e[0].range.end)
+    {
+        return None;
+    }
+    let plain = ide_search::apply_edits(expected, &edits);
+    let line_ending = LineEnding::detect(&loaded.text).as_str();
+    for e in &mut edits {
+        e.new_text = normalize_line_endings(&e.new_text).replace('\n', line_ending);
+    }
+    let text = ide_search::apply_edits(&loaded.text, &edits);
+    // A lone `\r` ends a line for the server but not for `apply_edits`.
+    let same = normalize_line_endings(&text) == normalize_line_endings(&plain);
+    Some((before, encode(&text).filter(|_| same)?))
+}
+
+/// Copies files and folders. Java files among them get the package of their new folder and the
+/// imports it takes, as a move would; the originals and every other file stay as they are.
+/// Returns why each one could not be copied, in order. Cancelling `request` removes the one being
+/// copied and leaves out the rest.
+#[command(trust = always)]
+pub async fn refactor_copy_files(
+    host: &Host,
+    window: &str,
+    copies: Vec<FileMove>,
+    request: RequestId,
+    on_progress: Channel<CopyProgress>,
+) -> IdeResult<Vec<Option<IdeError>>> {
+    let cancel = host.begin_request(request);
+    let result = copy_files(host, window, copies, cancel, on_progress).await;
+    host.end_request(request);
+    result
+}
+
+async fn copy_files(
+    host: &Host,
+    window: &str,
+    copies: Vec<FileMove>,
+    cancel: CancellationToken,
+    on_progress: Channel<CopyProgress>,
+) -> IdeResult<Vec<Option<IdeError>>> {
+    let project = host.project(window).ok();
+    let edit = match &project {
+        Some(project) => copy_edits(project, &copies, None).await,
+        None => Ok(CopyEdits::default()),
+    };
+    let sink = host.window_sink(window);
+    blocking(move || {
+        let failed = super::fs::copy_items(&copies, &cancel, &on_progress);
+        let Some(project) = project else { return Ok(failed) };
+        // The edits expect all of them in the new place.
+        if failed.iter().all(Option::is_none) {
+            update_copies(edit, &sink);
+        }
+        for (copy, _) in copies.iter().zip(&failed).filter(|(_, error)| error.is_none()) {
+            // After `update_copies`: what the copy holds now is the text the user got.
+            project.agents.review_ide_created(&copy.to);
+            super::fs::notify_vcs_of_created_file(&project, &copy.to);
+        }
+        Ok(failed)
+    })
+    .await
+}
+
 /// Undoes a file move: moves back and reverts the reference updates.
 #[command(trust = always)]
 pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeResult<UndoOutcome> {
@@ -499,6 +744,7 @@ fn python_mention_edits(
 
 ide_command::domain!(
     refactor:
+    refactor_copy_files,
     refactor_file_move_edits,
     refactor_file_move_text_edits,
     refactor_move_files,
@@ -575,10 +821,19 @@ pub async fn refactor_python_notebook_rename(
 /// cell imports the name, or the result would no longer parse as a notebook.
 fn notebook_rename(syntax: &Syntax, path: &Path, old: &str, new: &str) -> Option<FileEdit> {
     let text = std::fs::read_to_string(path).ok()?;
+    // Most notebooks never mention the name. Only ASCII names can be pre-filtered on the raw JSON:
+    // Python's `json.dump(..., ensure_ascii=True)` escapes non-ASCII characters as `\uXXXX`, so a
+    // non-ASCII `old` would miss its escaped occurrences. The cell check below is on decoded text.
+    if old.is_ascii() && !text.contains(old) {
+        return None;
+    }
     let mut notebook = ide_notebook::NotebookDocument::from_text(path.to_owned(), text.clone()).ok()?;
     let snapshot = notebook.snapshot();
     let mut touched = false;
     for cell in snapshot.cells.iter().filter(|c| c.cell_type == "code") {
+        if !cell.source.contains(old) {
+            continue;
+        }
         let ranges = syntax.python_symbol_uses(&cell.source, old);
         if ranges.is_empty() {
             continue;
@@ -683,6 +938,67 @@ mod tests {
         assert!(edits("backend/native/_ext.pyi", "backend/native/_ext2.pyi").is_empty());
     }
 
+    #[test]
+    fn python_module_strings_in_calls_follow_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |p: &str, text: &str| {
+            let path = root.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("backend/pyproject.toml", "[project]\nname = \"b\"\n");
+        write("backend/pkg/__init__.py", "");
+        write("backend/pkg/models.py", "class Task:\n    pass\n");
+        write(
+            "backend/tests/test_models.py",
+            r#"import importlib
+from unittest import mock
+
+@mock.patch("pkg.models.Task")
+def test_task(task):
+    return importlib.import_module("pkg.models.sub")
+
+NAME = "pkg.models.Task"
+"#,
+        );
+        let roots = ProjectRoots::compute(ide_workspace::roots::detect(root), &Default::default());
+        let documents = Documents::new(
+            std::sync::Arc::new(|_| {}),
+            Box::new(|_: &Path, _: Option<&str>| ide_core::LanguageId::new("python")),
+        );
+        let moves = vec![FileMove {
+            from: root.join("backend/pkg/models.py").into(),
+            to: root.join("backend/pkg/domain.py").into(),
+        }];
+        let edit = python_import_edits(root, &roots, &[], &documents, &Syntax::new(), &moves, &|| false);
+        let files: Vec<_> = edit
+            .files
+            .into_iter()
+            .filter_map(|f| match f {
+                FileEdit::Edit { path, edits, .. } => Some((rel_path(root, &path).unwrap(), edits)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "backend/tests/test_models.py");
+        let original = std::fs::read_to_string(root.join("backend/tests/test_models.py")).unwrap();
+        let mut updated = ide_text::Document::new(&original);
+        updated.apply_edits(&files[0].1).unwrap();
+        assert_eq!(
+            updated.text(),
+            r#"import importlib
+from unittest import mock
+
+@mock.patch("pkg.domain.Task")
+def test_task(task):
+    return importlib.import_module("pkg.domain.sub")
+
+NAME = "pkg.models.Task"
+"#
+        );
+    }
+
     /// A notebook whose code cells are `cells` (`id`, `source`).
     fn notebook(dir: &Path, cells: &[(&str, &str)]) -> PathBuf {
         let path = dir.join("nb.ipynb");
@@ -730,5 +1046,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = notebook(dir.path(), &[("a", "print('unrelated')")]);
         assert!(notebook_rename(&Syntax::new(), &path, "db_url", "langchain_db_url").is_none());
+    }
+
+    #[test]
+    fn a_cell_without_the_name_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path =
+            notebook(dir.path(), &[("a", "print('unrelated')"), ("b", "from my_model import db_url\nprint(db_url)")]);
+        let edit = notebook_rename(&Syntax::new(), &path, "db_url", "langchain_db_url").unwrap();
+        let sources = renamed_sources(&edit);
+        assert_eq!(sources[0], "print('unrelated')\n", "a cell without the name is left alone");
+        assert_eq!(sources[1], "from my_model import langchain_db_url\nprint(langchain_db_url)\n");
+    }
+
+    #[test]
+    fn an_escaped_non_ascii_name_is_still_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nb.ipynb");
+        // `json.dump(..., ensure_ascii=True)` writes non-ASCII names as `\uXXXX`.
+        let text = r#"{
+  "cells": [{
+    "cell_type": "code", "execution_count": 1, "id": "a", "metadata": {}, "outputs": [],
+    "source": ["from my_model import caf\u00e9\n", "print(caf\u00e9)\n"]
+  }],
+  "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+}"#;
+        std::fs::write(&path, text).unwrap();
+        let edit = notebook_rename(&Syntax::new(), &path, "café", "thé").unwrap();
+        assert_eq!(renamed_sources(&edit)[0], "from my_model import thé\nprint(thé)\n");
     }
 }

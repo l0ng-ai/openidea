@@ -145,6 +145,8 @@ export const openideaHighlightStyle = HighlightStyle.define([
   // Markup (Markdown, docs)
   token(t.heading, "markup-heading", { bold: "var(--fw-code-bold, 700)" }),
   token(t.processingInstruction, "processing-instruction", { color: "keyword" }),
+  // An autolink is a leaf, so its link style takes precedence over quotes and headings.
+  token(t.special(t.link), "link", { effect: "underline" }),
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strong, fontWeight: "var(--fw-code-bold, 700)" },
   { tag: t.strikethrough, textDecoration: "line-through" },

@@ -85,6 +85,7 @@ pub(super) fn append(events: &mut Vec<WorkbenchEvent>, incoming: Vec<WorkbenchEv
             events.push(event);
         }
     }
+    super::problems_changed::coalesce(events);
 }
 
 impl PluginHost {

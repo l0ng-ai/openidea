@@ -798,6 +798,16 @@ pub struct CallHierarchy {
     pub incomplete: Option<ReferencesIncomplete>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeHierarchy {
+    /// The type the hierarchy is for; `None` when the server prepared several at the position.
+    #[serde(default)]
+    #[specta(optional)]
+    pub root: Option<HierarchyItem>,
+    pub items: Vec<HierarchyItem>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ReferenceKind {

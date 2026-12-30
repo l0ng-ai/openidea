@@ -3,13 +3,14 @@ import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { codeLenses, shownAgain, type CodeLens } from "@/editor/api";
 import {
   affectsMarkers,
-  fillMarkers,
+  fillSharedMarkers,
   markerBatches,
   markerDeps,
   markersOf,
   openMarkerTargets,
   outlinedMarkers,
   watchChanges,
+  viewStale,
   type DocMarkers,
 } from "@/editor/navigation/implementationGutter";
 import { candidateKey, type MarkerCandidate, type MarkerGroup } from "@/editor/navigation/lineMarkers";
@@ -97,6 +98,8 @@ class ImplementationsLensPlugin {
   private skipped = false;
   private yielded = false;
   private request: RequestId | null = null;
+  /** The pass's type hierarchy requests: the gutter's pass may be waiting for a cancelled one. */
+  private hierarchyRequests = new Set<RequestId>();
   private disposers: Array<() => void>;
 
   constructor(private view: EditorView) {
@@ -109,7 +112,7 @@ class ImplementationsLensPlugin {
       onServerSettled(() => this.refresh()),
       onLspRefresh("inheritance", () => this.refresh()),
       onIdeEvent("fsChanged", (e) => {
-        if (affectsMarkers([...e.created, ...e.modified, ...e.removed])) this.refresh();
+        if (affectsMarkers([...e.created, ...e.modified, ...e.removed]) && viewStale(this.view)) this.refresh();
       }),
       onForeground((foreground) => {
         if (foreground) {
@@ -138,6 +141,8 @@ class ImplementationsLensPlugin {
   }
 
   private cancelRequest() {
+    for (const id of this.hierarchyRequests) void commands.cancelRequest(id).catch(() => {});
+    this.hierarchyRequests.clear();
     if (this.request === null) return;
     void commands.cancelRequest(this.request).catch(() => {});
     this.request = null;
@@ -173,11 +178,11 @@ class ImplementationsLensPlugin {
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
-        await fillMarkers(
+        await fillSharedMarkers(
           ctx.path,
           batch,
           INHERITOR_GROUPS,
-          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          markerDeps(ctx, items, request, entry.cache, () => !stale(), this.hierarchyRequests),
           entry.cache,
         );
         if (this.request === request) this.request = null;
@@ -186,6 +191,7 @@ class ImplementationsLensPlugin {
         if ((this.skipped = !view.dom.isConnected)) return;
       }
     } catch (e) {
+      if (!stale()) entry.cache.incomplete = true;
       if (isUnavailable(e)) implementationsBackoff.mark(ctx.doc);
       else if (!isCancelled(e)) console.debug("[implementationLens]", e);
     }

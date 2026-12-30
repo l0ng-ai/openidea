@@ -12,8 +12,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import {
   defaultRangeExtractor,
@@ -22,9 +24,10 @@ import {
   observeElementRect,
   useVirtualizer,
   type Range,
+  type Virtualizer,
 } from "@tanstack/react-virtual";
 import clsx from "clsx";
-import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
+import { nearestMark, scrollbarThumb } from "@/editor/core/cm/lanes";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
@@ -41,18 +44,23 @@ import {
   fileIconName,
   isPopupOpen,
 } from "@/ui";
+import { lockScrollbarCursor } from "@/ui/dragCursor";
+import { scrollNow } from "@/ui/Scrollbar";
 import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
+import type { DiffKind } from "./cm";
 import {
   ResolvedDiffEditor,
   plainEscape,
-  type DiffEditorProps,
+  type DiffBlockChunk,
+  type DiffBlockHandle,
   type DiffSidesCache,
   type DiffViewState,
 } from "./DiffEditor";
-import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { DiffFontZoomIndicator, DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
-import { diffInput, hasGitlink, openDiff, withChain, type DiffData } from "./diffInput";
+import { diffInput, hasGitlink, openDiff, sideFile, withChain, type DiffData } from "./diffInput";
+import { combinedDiffToolbars } from "./diffViewerProviders";
+import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { useGitDiffEntries, type DiffEntriesCache } from "./gitDiffEntries";
 import { KIND_COLOR, KIND_LABEL, baseName, fileCount, stripSlash } from "./model";
@@ -68,6 +76,368 @@ type Kind = "added" | "deleted" | "modified";
 export function blockKind(item: DiffData): Kind {
   const absent = (s: DiffData["left"]) => s.type === "text" && !!s.absent;
   return absent(item.left) ? "added" : absent(item.right) ? "deleted" : "modified";
+}
+
+const STRIPE_COLOR: Record<DiffKind, string> = {
+  modified: "var(--diff-modified-stripe)",
+  inserted: "var(--diff-inserted-stripe)",
+  deleted: "var(--diff-deleted-stripe)",
+};
+
+const blockDiffKind = (item: DiffData): DiffKind => {
+  const kind = blockKind(item);
+  return kind === "added" ? "inserted" : kind;
+};
+
+const MAX_OVERVIEW_MARKS = 4000;
+const DEFAULT_HEADER_HEIGHT = 42;
+const DEFAULT_SLOT_GAP = 10;
+
+interface PendingJump {
+  key: string;
+  target: "first" | "last" | number;
+  focus: boolean;
+  /** When stepping Next / Previous Difference across blocks, keep scanning past 0-chunk files. */
+  advanceOnEmpty?: 1 | -1;
+}
+
+function sameChunks(a: readonly DiffBlockChunk[] | undefined, b: readonly DiffBlockChunk[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.index !== y.index ||
+      x.kind !== y.kind ||
+      x.posB !== y.posB ||
+      Math.abs(x.fromRatio - y.fromRatio) > 1e-4 ||
+      Math.abs(x.toRatio - y.toRatio) > 1e-4
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Shared viewport overview lane and vertical scrollbar for `CombinedDiffView`: maps every file's
+ * diff chunks proportionally onto the scroller track (matching `OverviewLane` in `cm/lanes.ts`)
+ * so change marks stay visible while scrolling and clicking a mark jumps straight to that change.
+ */
+function CombinedDiffOverview({
+  scrollRef,
+  blocksRef,
+  entries,
+  diffKeys,
+  collapsed,
+  mode,
+  virtualizer,
+  chunksCache,
+  readyCache,
+  opaqueCache,
+  redrawRef,
+  onJump,
+  onUserScroll,
+}: {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  blocksRef: RefObject<HTMLDivElement | null>;
+  entries: readonly CombinedDiffItem[];
+  diffKeys: readonly string[];
+  collapsed: ReadonlySet<string>;
+  mode: "split" | "unified";
+  virtualizer: Virtualizer<HTMLDivElement, Element>;
+  chunksCache: RefObject<Map<string, readonly DiffBlockChunk[]>>;
+  readyCache: RefObject<Set<string>>;
+  opaqueCache: RefObject<Set<string>>;
+  redrawRef: RefObject<(() => void) | null>;
+  onJump: (key: string, chunkIndex: number | null) => void;
+  onUserScroll: () => void;
+}) {
+  const laneRef = useRef<HTMLDivElement>(null);
+  const marksRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLDivElement>(null);
+  const lastKeyRef = useRef("");
+  const lastThumbHeightRef = useRef(-1);
+  const dragRef = useRef<{
+    pointerId: number;
+    grabOffset: number;
+    unlock: () => void;
+  } | null>(null);
+  const propsRef = useRef({ entries, diffKeys, collapsed, mode, virtualizer, onJump, onUserScroll });
+  useLayoutEffect(() => {
+    propsRef.current = { entries, diffKeys, collapsed, mode, virtualizer, onJump, onUserScroll };
+  });
+
+  const updateThumb = useCallback(() => {
+    const scrollEl = scrollRef.current;
+    const thumbEl = thumbRef.current;
+    if (!scrollEl || !thumbEl) return;
+    const thumb = scrollbarThumb(scrollEl.scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
+    thumbEl.style.display = thumb ? "" : "none";
+    if (!thumb) return;
+    thumbEl.style.transform = `translateY(${thumb.top}px)`;
+    const height = thumb.bottom - thumb.top;
+    if (height !== lastThumbHeightRef.current) {
+      lastThumbHeightRef.current = height;
+      thumbEl.style.height = `${height}px`;
+    }
+  }, [scrollRef]);
+
+  const drawMarks = useCallback(() => {
+    const scrollEl = scrollRef.current;
+    const marksEl = marksRef.current;
+    if (!scrollEl || !marksEl) return;
+    const {
+      entries: list,
+      diffKeys: contentKeys,
+      collapsed: collapsedSet,
+      mode: layoutMode,
+      virtualizer: virt,
+    } = propsRef.current;
+    const laneHeight = scrollEl.clientHeight;
+    const padTop = blocksRef.current?.offsetTop ?? 0;
+    const totalSize = virt.getTotalSize();
+    const totalHeight = Math.max(scrollEl.scrollHeight, padTop + totalSize, 1);
+    const fits = laneHeight > 0 && totalHeight <= laneHeight + 1;
+    const scale = fits || laneHeight <= 0 ? 1 : laneHeight / totalHeight;
+    const unit = fits ? "px" : "%";
+    const toPos = (y: number) => (fits ? Math.floor(y) : +((y / totalHeight) * 100).toFixed(3));
+    const toSize = (h: number) => (fits ? Math.round(h) : +((h / totalHeight) * 100).toFixed(3));
+
+    const sampleHeader = scrollEl.querySelector<HTMLElement>("[data-combined-header]");
+    const rawHeaderH = sampleHeader?.offsetHeight || DEFAULT_HEADER_HEIGHT;
+    const defaultHeaderH = rawHeaderH > DEFAULT_HEADER_HEIGHT * 2 ? DEFAULT_HEADER_HEIGHT : rawHeaderH;
+    const sampleBody = scrollEl.querySelector<HTMLElement>("[data-combined-body]:not([hidden])");
+    const sampleEditor = sampleBody?.querySelector<HTMLElement>(".cm-mergeView, .cm-editor");
+    const defaultLabelsH =
+      sampleBody && sampleEditor
+        ? Math.max(0, Math.round(sampleEditor.getBoundingClientRect().top - sampleBody.getBoundingClientRect().top))
+        : 0;
+
+    type Row = { top: number; height: number; kind: DiffKind; key: string; chunkIndex: number | null; title: string };
+    const rows = new Map<string, Row>();
+    const addMark = (y0: number, y1: number, kind: DiffKind, key: string, chunkIndex: number | null, title: string) => {
+      if (rows.size >= MAX_OVERVIEW_MARKS) return;
+      const clamped0 = Math.max(0, Math.min(totalHeight, y0));
+      const clamped1 = Math.max(clamped0, Math.min(totalHeight, y1));
+      const px = Math.floor(clamped0 * scale);
+      const top = toPos(clamped0);
+      const height = toSize(clamped1 - clamped0);
+      const rowKey = `${px}:${kind}`;
+      const prev = rows.get(rowKey);
+      if (!prev || height > prev.height) {
+        rows.set(rowKey, {
+          top: prev?.top ?? top,
+          height: Math.max(height, prev?.height ?? 0),
+          kind,
+          key: prev?.key ?? key,
+          chunkIndex: prev ? prev.chunkIndex : chunkIndex,
+          title: prev?.title ?? title,
+        });
+      }
+    };
+
+    const measurements = virt.measurementsCache;
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i]!;
+      const m = measurements[i];
+      const start = m ? m.start : i * ESTIMATE;
+      const size = m ? m.size : ESTIMATE;
+      const slotTop = padTop + start;
+      const cacheKey = `${layoutMode}\0${contentKeys[i] ?? entry.key}`;
+      const isReady = readyCache.current.has(cacheKey);
+      const isOpaque = opaqueCache.current.has(cacheKey);
+      const chunks = chunksCache.current.get(cacheKey);
+      const title = baseName(entry.data.path);
+
+      if (collapsedSet.has(entry.key)) {
+        if (isReady && !isOpaque && (!chunks || chunks.length === 0)) continue;
+        const kind = chunks?.[0]?.kind ?? blockDiffKind(entry.data);
+        const y = slotTop + Math.min(size / 2, defaultHeaderH / 2);
+        addMark(y, y, kind, entry.key, null, title);
+        continue;
+      }
+
+      if (isReady && !isOpaque) {
+        if (!chunks || chunks.length === 0) continue;
+        const bodyTop = slotTop + defaultHeaderH + defaultLabelsH;
+        const bodyH = Math.max(1, size - DEFAULT_SLOT_GAP - defaultHeaderH - defaultLabelsH);
+        for (const c of chunks) {
+          addMark(bodyTop + c.fromRatio * bodyH, bodyTop + c.toRatio * bodyH, c.kind, entry.key, c.index, title);
+        }
+      } else {
+        const y0 = slotTop + defaultHeaderH;
+        const y1 = Math.max(y0, slotTop + size - DEFAULT_SLOT_GAP);
+        addMark(y0, y1, blockDiffKind(entry.data), entry.key, null, title);
+      }
+    }
+
+    const listRows = [...rows.values()];
+    const renderKey =
+      listRows.map((r) => `${r.top},${r.height},${r.kind},${r.key},${r.chunkIndex}`).join("|") +
+      `#${unit}${laneHeight}:${totalHeight}`;
+    if (renderKey !== lastKeyRef.current) {
+      lastKeyRef.current = renderKey;
+      const frag = document.createDocumentFragment();
+      for (const r of listRows) {
+        const el = document.createElement("div");
+        el.className = styles.overviewMark ?? "";
+        el.dataset.overviewMark = "";
+        el.dataset.kind = r.kind;
+        el.dataset.key = r.key;
+        el.dataset.chunk = r.chunkIndex === null ? "" : String(r.chunkIndex);
+        el.style.top = `clamp(0px, ${r.top}${unit}, calc(100% - 2px))`;
+        el.style.height = `${r.height}${unit}`;
+        el.style.background = STRIPE_COLOR[r.kind];
+        el.title = r.title;
+        frag.appendChild(el);
+      }
+      marksEl.replaceChildren(frag);
+    }
+    updateThumb();
+  }, [scrollRef, blocksRef, chunksCache, readyCache, opaqueCache, updateThumb]);
+
+  const drawFrameRef = useRef(0);
+  const scheduleDraw = useCallback(() => {
+    if (drawFrameRef.current) return;
+    drawFrameRef.current = requestAnimationFrame(() => {
+      drawFrameRef.current = 0;
+      drawMarks();
+    });
+  }, [drawMarks]);
+  const cancelDraw = useCallback(() => {
+    if (drawFrameRef.current) {
+      cancelAnimationFrame(drawFrameRef.current);
+      drawFrameRef.current = 0;
+    }
+  }, []);
+
+  const endDrag = useCallback(() => {
+    const cur = dragRef.current;
+    if (!cur) return;
+    dragRef.current = null;
+    cur.unlock();
+    delete thumbRef.current?.dataset.dragging;
+    const lane = laneRef.current;
+    if (lane?.hasPointerCapture(cur.pointerId)) lane.releasePointerCapture(cur.pointerId);
+  }, []);
+
+  useLayoutEffect(() => {
+    redrawRef.current = scheduleDraw;
+    drawMarks();
+    return () => {
+      if (redrawRef.current === scheduleDraw) redrawRef.current = null;
+      cancelDraw();
+    };
+  }, [redrawRef, scheduleDraw, cancelDraw, drawMarks, entries, collapsed, mode]);
+
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl) return;
+    const onScroll = () => updateThumb();
+    scrollEl.addEventListener("scroll", onScroll, { passive: true });
+    const observer = new ResizeObserver(() => scheduleDraw());
+    observer.observe(scrollEl);
+    if (blocksRef.current) observer.observe(blocksRef.current);
+    window.addEventListener("blur", endDrag);
+    return () => {
+      endDrag();
+      window.removeEventListener("blur", endDrag);
+      scrollEl.removeEventListener("scroll", onScroll);
+      observer.disconnect();
+      cancelDraw();
+    };
+  }, [scrollRef, blocksRef, updateThumb, scheduleDraw, cancelDraw, endDrag]);
+
+  return (
+    <div
+      ref={laneRef}
+      className={styles.overview}
+      data-combined-overview=""
+      aria-hidden="true"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || dragRef.current) return;
+        const scrollEl = scrollRef.current;
+        const laneEl = laneRef.current;
+        const marksEl = marksRef.current;
+        if (!scrollEl || !laneEl || !marksEl) return;
+        const laneRect = laneEl.getBoundingClientRect();
+        const thumb = scrollbarThumb(scrollEl.scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
+
+        // Right 10px track: dedicated vertical scrollbar drag / page, matching `cm/lanes.ts`.
+        if (e.clientX >= laneRect.left + 6) {
+          e.preventDefault();
+          if (!thumb) return;
+          const y = e.clientY - laneRect.top;
+          if (y >= thumb.top && y <= thumb.bottom) {
+            laneEl.setPointerCapture(e.pointerId);
+            dragRef.current = {
+              pointerId: e.pointerId,
+              grabOffset: y - thumb.top,
+              unlock: lockScrollbarCursor(),
+            };
+            if (thumbRef.current) thumbRef.current.dataset.dragging = "";
+            propsRef.current.onUserScroll();
+          } else if (y < thumb.top) {
+            propsRef.current.onUserScroll();
+            scrollNow(scrollEl, scrollEl.scrollTop - scrollEl.clientHeight);
+          } else {
+            propsRef.current.onUserScroll();
+            scrollNow(scrollEl, scrollEl.scrollTop + scrollEl.clientHeight);
+          }
+          return;
+        }
+
+        // Left 6px error stripe: click nearest change mark to jump straight to that change.
+        const marks = [...marksEl.querySelectorAll<HTMLElement>("[data-overview-mark]")].map((el) => {
+          const r = el.getBoundingClientRect();
+          const rawChunk = el.dataset.chunk;
+          return {
+            top: r.top,
+            bottom: r.bottom,
+            key: el.dataset.key ?? "",
+            chunkIndex: rawChunk ? Number(rawChunk) : null,
+          };
+        });
+        const hit = nearestMark(marks, e.clientY);
+        e.preventDefault();
+        if (hit && hit.key) {
+          propsRef.current.onJump(hit.key, hit.chunkIndex);
+          return;
+        }
+        if (!thumb) return;
+        const y = e.clientY - laneRect.top;
+        propsRef.current.onUserScroll();
+        if (y < thumb.top) scrollNow(scrollEl, scrollEl.scrollTop - scrollEl.clientHeight);
+        else if (y > thumb.bottom) scrollNow(scrollEl, scrollEl.scrollTop + scrollEl.clientHeight);
+      }}
+      onPointerMove={(e) => {
+        const cur = dragRef.current;
+        const scrollEl = scrollRef.current;
+        const laneEl = laneRef.current;
+        if (!cur || cur.pointerId !== e.pointerId || !scrollEl || !laneEl) return;
+        const travel = scrollEl.scrollHeight - scrollEl.clientHeight;
+        if (travel <= 0) return;
+        // Re-read live scrollHeight & thumb size each move so virtualized blocks expanding
+        // mid-drag never leave the thumb stuck short of the bottom.
+        const liveThumb = scrollbarThumb(scrollEl.scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
+        const thumbHeight = liveThumb ? liveThumb.bottom - liveThumb.top : 32;
+        const track = Math.max(1, scrollEl.clientHeight - thumbHeight);
+        const y = e.clientY - laneEl.getBoundingClientRect().top;
+        const ratio = Math.min(1, Math.max(0, (y - cur.grabOffset) / track));
+        scrollNow(scrollEl, ratio * travel);
+      }}
+      onPointerUp={(e) => {
+        if (dragRef.current?.pointerId === e.pointerId) endDrag();
+      }}
+      onLostPointerCapture={(e) => {
+        if (dragRef.current?.pointerId === e.pointerId) endDrag();
+      }}
+    >
+      <div ref={marksRef} className={styles.overviewMarks} />
+      <div ref={thumbRef} className={styles.overviewThumb} data-overview-thumb="" />
+    </div>
+  );
 }
 
 /** Height of a block not measured yet: its header and a short diff. */
@@ -86,29 +456,15 @@ export interface CombinedDiffItem {
   detail?: string;
 }
 
-type BlockNavigation = NonNullable<DiffEditorProps["combined"]>;
-type Destination = { key: string; move: "first" | "last" | 1 | -1; focus: boolean };
-const noRequest = () => undefined;
-
-// React detaches this ref before removing a refreshed block and its focused editor.
-function keepBlockFocus(block: HTMLElement | null) {
-  if (!block) return;
-  return () => {
-    if (block.contains(document.activeElement))
-      block.closest<HTMLElement>("[data-combined-scroll]")?.focus({ preventScroll: true });
-  };
-}
-
+/** Scrolls the view to the block of an item. */
 export interface CombinedDiffHandle {
-  /** Scroll to a file, a difference, or the previous offset inside the file. */
-  reveal(key: string, edge?: "first" | "last" | number): void;
-  position(): { key: string; offset: number } | null;
-  step(dir: 1 | -1): void;
+  reveal(key: string): void;
 }
 
 // Memoized: selecting a file elsewhere (a file list beside the view) mustn't render every diff again.
 const Block = memo(function Block({
   entry,
+  diffKey,
   index,
   items,
   collapsed,
@@ -120,12 +476,15 @@ const Block = memo(function Block({
   viewStates,
   entriesCache,
   sidesCache,
-  headerEnd,
-  take,
-  onFile,
-  scroll,
+  fitScroller,
+  onBlockHandle,
+  onChunksChange,
+  onStepDifference,
+  onStepFile,
+  onBlockFocus,
 }: {
   entry: CombinedDiffItem;
+  diffKey: string;
   index: number;
   items: readonly DiffData[];
   collapsed: boolean;
@@ -141,10 +500,19 @@ const Block = memo(function Block({
   entriesCache: DiffEntriesCache;
   /** Immutable revision contents of the blocks, so blocks back in view render synchronously. */
   sidesCache: DiffSidesCache;
-  headerEnd?: (entry: CombinedDiffItem) => ReactNode;
-  take: BlockNavigation["take"];
-  onFile: (index: number, dir: 1 | -1) => void;
-  scroll: BlockNavigation["scroll"];
+  fitScroller: RefObject<HTMLDivElement | null>;
+  onBlockHandle: (key: string, handle: DiffBlockHandle | null) => void;
+  onChunksChange: (
+    key: string,
+    diffKey: string,
+    mode: "split" | "unified",
+    chunks: readonly DiffBlockChunk[],
+    ready: boolean,
+    opaque?: boolean,
+  ) => void;
+  onStepDifference: (dir: 1 | -1) => void;
+  onStepFile: (dir: 1 | -1) => void;
+  onBlockFocus: (key: string) => void;
 }) {
   const item = entry.data;
   // A block mounted collapsed creates its diff once expanded.
@@ -153,10 +521,6 @@ const Block = memo(function Block({
   const request = useMemo(() => ({ ...item, mode }), [item, mode]);
   const input = useMemo(() => diffInput(request), [request]);
   const diff = useGitDiffEntries(request, entriesCache);
-  const combined = useMemo<BlockNavigation>(
-    () => ({ take, file: (dir) => onFile(index, dir), scroll }),
-    [take, onFile, index, scroll],
-  );
 
   // Back in view, the diff loads again: until it is as tall as before (or for a second), the block
   // keeps its last height, so the blocks around it don't move while the view scrolls.
@@ -191,15 +555,24 @@ const Block = memo(function Block({
   const root = useProject((s) => s.project?.root ?? "");
   const dir = entry.detail ?? relativeDir(root, item.path);
   const statusDir = useVcs((s) => s.status.some((f) => stripSlash(f.path) === stripSlash(item.path) && f.dir));
+  const jumpPath = sideFile(item.right, item.path);
+  const handleBlock = useCallback(
+    (h: DiffBlockHandle | null) => onBlockHandle(entry.key, h),
+    [onBlockHandle, entry.key],
+  );
+  const handleChunks = useCallback(
+    (chunks: readonly DiffBlockChunk[], ready: boolean, opaque?: boolean) =>
+      onChunksChange(entry.key, diffKey, mode, chunks, ready, opaque),
+    [onChunksChange, entry.key, diffKey, mode],
+  );
   return (
     <section
-      ref={keepBlockFocus}
       className={styles.block}
       data-combined-block={item.path}
       data-collapsed={collapsed || undefined}
       aria-label={name}
     >
-      <div className={styles.header}>
+      <div className={styles.header} data-combined-header="">
         <IconButton
           icon={collapsed ? "chevron-right" : "chevron-down"}
           title={collapsed ? "Expand File" : "Collapse File"}
@@ -214,12 +587,12 @@ const Block = memo(function Block({
           // The file's own diff, still knowing its siblings for Compare Next File.
           onClick={() => void editorService().openInput(diffInput(withChain(items, index)), { focus: true })}
         />
-        {!diff.loading && !gitlink && !statusDir && item.right.type === "worktree" && (
+        {!diff.loading && !gitlink && !statusDir && jumpPath && (
           <IconButton
             icon="edit"
             title="Jump to Source"
             size="small"
-            onClick={() => void editorService().openFile(item.path, { focus: true })}
+            onClick={() => void editorService().openFile(jumpPath, { focus: true })}
           />
         )}
         <span className={styles.sep} aria-hidden="true" />
@@ -231,14 +604,20 @@ const Block = memo(function Block({
           {gitlink && <span className={styles.dir}>{tx("Submodule")}</span>}
           {dir && <span className={styles.dir}>{dir}</span>}
         </div>
-        {headerEnd?.(entry)}
       </div>
       {/* Collapsing hides the diff instead of unmounting it, so expanding it doesn't load it again.
           A block scrolled away does unmount: its unsaved working-tree edits stay open in their
           document (saved first with autosave on). Unmounting saves staged edits to the index, so
           with autosave off a block holding some stays mounted (`rangeExtractor`). */}
       {loaded && (
-        <div ref={bodyRef} className={styles.body} hidden={collapsed} style={hold ? { minHeight: hold } : undefined}>
+        <div
+          ref={bodyRef}
+          className={styles.body}
+          data-combined-body=""
+          hidden={collapsed}
+          style={hold ? { minHeight: hold } : undefined}
+          onFocusCapture={() => onBlockFocus(entry.key)}
+        >
           <ResolvedDiffEditor
             diff={diff}
             input={input}
@@ -246,7 +625,11 @@ const Block = memo(function Block({
             onClose={onClose}
             viewState={viewState}
             sidesCache={sidesCache}
-            combined={combined}
+            fitScroller={fitScroller}
+            onBlockHandle={handleBlock}
+            onChunksChange={handleChunks}
+            onStepDifference={onStepDifference}
+            onStepFile={onStepFile}
             fit
           />
         </div>
@@ -264,6 +647,7 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
   const reveal =
     entries.find((e) => e.key === data.revealKey)?.key ??
     (data.reveal ? entries.find((e) => e.data.path === data.reveal)?.key : undefined);
+  const extraToolbars = combinedDiffToolbars();
   return (
     <CombinedDiffView
       items={entries}
@@ -275,6 +659,15 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
         setAllInOneDiff(false);
         void openDiff(withChain(data.items, at)).then(close);
       }}
+      toolbarEnd={
+        extraToolbars.length ? (
+          <>
+            {extraToolbars.map(({ id, Toolbar }) => (
+              <Toolbar key={id} items={data.items} />
+            ))}
+          </>
+        ) : undefined
+      }
     />
   );
 }
@@ -297,13 +690,6 @@ export function CombinedDiffView({
   toolbarEnd,
   phoneActions,
   files,
-  toolbarNavigation = "files",
-  collapsed: controlled,
-  onCollapsedChange,
-  headerEnd,
-  onActiveChange,
-  onBoundary,
-  canMove,
 }: {
   items: readonly CombinedDiffItem[];
   tabKey: string;
@@ -320,23 +706,16 @@ export function CombinedDiffView({
   /** On a phone, merge review actions and viewer options into one overflow menu. */
   phoneActions?: MenuItem[];
   files?: { content: ReactNode; label: string; storageKey: string };
-  toolbarNavigation?: "files" | "differences";
-  collapsed?: ReadonlySet<string>;
-  onCollapsedChange?: (keys: ReadonlySet<string>) => void;
-  headerEnd?: (entry: CombinedDiffItem) => ReactNode;
-  onActiveChange?: (key: string) => void;
-  onBoundary?: (dir: 1 | -1) => void;
-  /** A review can ask for confirmation before crossing a repository boundary. */
-  canMove?: (from: string, to: string) => boolean;
 }) {
   const [actionsAnchor, setActionsAnchor] = useState<HTMLElement | null>(null);
   const items = useMemo(() => entries.map((e) => e.data), [entries]);
-  const [localCollapsed, setLocalCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const collapsed = controlled ?? localCollapsed;
-  const setCollapsed = onCollapsedChange ?? setLocalCollapsed;
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
   const rootRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const scrollWrapRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const blocksRef = useRef<HTMLDivElement>(null);
   // A returning tab receives focus on its host. Keep it on the scroller so no block
   // scrolls into view or takes focus just because it was mounted.
   const shown = usePaneShown();
@@ -360,8 +739,23 @@ export function CombinedDiffView({
   const [viewStates] = useState(() => new Map<string, DiffViewState>());
   const [entriesCache] = useState<DiffEntriesCache>(() => new Map());
   const [sidesCache] = useState<DiffSidesCache>(() => new Map());
+  const blockHandles = useRef(new Map<string, DiffBlockHandle>());
+  const chunksCache = useRef(new Map<string, readonly DiffBlockChunk[]>());
+  const readyCache = useRef(new Set<string>());
+  const opaqueCache = useRef(new Set<string>());
+  const overviewRedrawRef = useRef<(() => void) | null>(null);
+  const pendingJumpRef = useRef<PendingJump | null>(null);
+  const activeKeyRef = useRef<string | null>(null);
+  const hasEnteredActiveRef = useRef(false);
+  const userScrolledRef = useRef(false);
+  const initialRevealDoneRef = useRef(false);
+  const collapsedRef = useRef(collapsed);
   const keys = useMemo(() => entries.map((e) => e.key), [entries]);
-  const lastKeys = useRef(keys);
+  const keysRef = useRef(keys);
+  useLayoutEffect(() => {
+    collapsedRef.current = collapsed;
+    keysRef.current = keys;
+  });
   // Each diff's own key, hashing its texts: worked out once, not on every scroll frame.
   const diffKeys = useMemo(() => items.map((item) => diffInput(item).key), [items]);
 
@@ -372,18 +766,14 @@ export function CombinedDiffView({
       const shown = new Set(defaultRangeExtractor(range));
       const active = document.activeElement;
       const slot = scrollRef.current?.contains(active) ? active?.closest<HTMLElement>("[data-index]") : null;
-      if (slot) {
-        const old = Number(slot.dataset.index);
-        const index = lastKeys.current === keys ? old : keys.indexOf(lastKeys.current[old]!);
-        if (index >= 0 && index < diffKeys.length) shown.add(index);
-      }
+      if (slot) shown.add(Number(slot.dataset.index));
       if (useProject.getState().settings?.files?.autoSave === false)
         diffKeys.forEach((key, index) => {
           if (ownedStagedDocument(combinedDiffDocumentOwner(tabKey, key))?.dirty) shown.add(index);
         });
       return [...shown].sort((a, b) => a - b);
     },
-    [diffKeys, keys, tabKey],
+    [diffKeys, tabKey],
   );
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -391,9 +781,6 @@ export function CombinedDiffView({
     getItemKey: (index) => keys[index]!,
     estimateSize: () => ESTIMATE,
     overscan: 2,
-    // A reveal can change which slots are mounted during a measurement batch.
-    // Defer it until the observer has finished delivering the current sizes.
-    useAnimationFrameWithResizeObserver: toolbarNavigation === "differences",
     rangeExtractor,
     // A view with no height (hidden behind a maximized tool window) makes the library render nothing,
     // skipping `rangeExtractor`: report at least 1 px so the focused and unsaved blocks stay mounted.
@@ -419,277 +806,421 @@ export function CombinedDiffView({
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
     item.end <= (instance.scrollOffset ?? 0);
 
-  // A short last block may never reach the top. Keep the selected file until scrolled out of view.
-  const active = useRef(reveal ?? keys[0]);
-  // Near the end, scrollToIndex initially clamps to the estimated scroll height.
-  // Its own reconciliation can finish before the revision contents arrive. Reapply
-  // that alignment as the list grows, until the file reaches the top or the user moves.
-  const revealing = useRef<{ key: string; index: number } | null>(null);
-  const restoring = useRef<{ key: string; index: number; offset: number } | null>(null);
-  const interruptReveal = () => {
-    restoring.current = null;
-    if (!revealing.current) return;
-    revealing.current = null;
-    virtualizer.cancelScroll();
-  };
-  useLayoutEffect(() => {
-    const target = revealing.current;
-    const scroll = scrollRef.current;
-    if (!target || !scroll) return;
-    const { index, key } = target;
-    const item = virtualizer.getVirtualItems().find((i) => i.index === index);
-    if (keys[index] !== key || (item && Math.abs(item.start - scroll.scrollTop) <= 1)) {
-      revealing.current = null;
-      return;
-    }
-    const offset = virtualizer.getOffsetForIndex(index, "start")?.[0];
-    if (offset !== undefined && Math.abs(scroll.scrollTop - offset) > 1)
-      virtualizer.scrollToIndex(index, { align: "start" });
-  });
-  const activate = useCallback(
-    (key: string) => {
-      if (active.current === key) return;
-      active.current = key;
-      onActiveChange?.(key);
-    },
-    [onActiveChange],
+  /** Index of the block at the top of the view. */
+  const current = useCallback(
+    () => virtualizer.getVirtualItemForOffset(scrollRef.current?.scrollTop ?? 0)?.index ?? keysRef.current.length - 1,
+    [virtualizer],
   );
-  const top = () => virtualizer.getVirtualItemForOffset(scrollRef.current?.scrollTop ?? 0)?.index ?? 0;
-  const current = () => {
-    const index = active.current == null ? -1 : keys.indexOf(active.current);
-    return index < 0 ? top() : index;
-  };
-  // A refresh can insert or remove files above a scrolled review. Keep the active
-  // file at the same pixel, or pick its closest surviving neighbour.
-  const position = useRef<{ key: string; offset: number } | null>(null);
-  const rememberPosition = () => {
-    if (toolbarNavigation !== "differences") return;
-    const item = virtualizer.getVirtualItems().find((v) => v.key === active.current);
-    if (item) position.current = { key: keys[item.index]!, offset: (scrollRef.current?.scrollTop ?? 0) - item.start };
-  };
-  useLayoutEffect(() => {
-    const old = lastKeys.current;
-    lastKeys.current = keys;
-    const saved = position.current;
-    if (old !== keys && saved && keys.length && saved.key === active.current) {
-      const oldIndex = old.indexOf(saved.key);
-      let index = keys.indexOf(saved.key);
-      const removed = index < 0;
-      if (removed) {
-        const next = new Map(keys.map((key, i) => [key, i]));
-        for (let d = 1; d < old.length && index < 0; d++)
-          index = next.get(old[oldIndex + d]!) ?? next.get(old[oldIndex - d]!) ?? -1;
-        index = Math.max(0, index);
-        activate(keys[index]!);
+
+  const stepFile = useCallback(
+    (dir: 1 | -1) => {
+      const list = keysRef.current;
+      if (!list.length) return;
+      let baseIdx = -1;
+      if (!userScrolledRef.current) {
+        for (let i = 0; i < list.length; i++) {
+          if (blockHandles.current.get(list[i]!)?.hasFocus()) {
+            baseIdx = i;
+            break;
+          }
+        }
+        if (baseIdx < 0 && activeKeyRef.current) {
+          const activeIdx = list.indexOf(activeKeyRef.current);
+          if (activeIdx >= 0) baseIdx = activeIdx;
+        }
       }
-      if (removed || oldIndex !== index) {
-        interruptReveal();
-        virtualizer.cancelScroll();
-        restoring.current = { key: keys[index]!, index, offset: removed ? 0 : saved.offset };
-      }
-    }
-    // Newly inserted slots initially use ESTIMATE. Measurements and the restored
-    // Viewed folds arrive in later renders, sometimes after WebKit resumes a window.
-    const target = restoring.current;
-    if (target) {
-      const item = virtualizer.measurementsCache[target.index];
-      const scroll = scrollRef.current;
-      if (!item || item.key !== target.key || active.current !== target.key) restoring.current = null;
-      else if (scroll) {
-        const top = item.start + Math.min(target.offset, item.size - 1);
-        if (Math.abs(scroll.scrollTop - top) > 1) scroll.scrollTop = top;
-        position.current = target;
+      if (baseIdx < 0) baseIdx = current();
+      const next = baseIdx + dir;
+      if (next < 0 || next >= list.length) return;
+      pendingJumpRef.current = null;
+      activeKeyRef.current = list[next]!;
+      hasEnteredActiveRef.current = false;
+      userScrolledRef.current = false;
+      // Release focus from the previous file's editor so `rangeExtractor` unpins it and F7 starts at `next`.
+      scrollRef.current?.focus({ preventScroll: true });
+      virtualizer.scrollToIndex(next, { align: "start" });
+    },
+    [current, virtualizer],
+  );
+
+  const jumpToBlock = useCallback(
+    (
+      key: string,
+      target: "first" | "last" | number,
+      opts?: { focus?: boolean; advanceOnEmpty?: 1 | -1; expand?: boolean },
+    ) => {
+      const list = keysRef.current;
+      const at = list.indexOf(key);
+      if (at < 0) return;
+      const focus = !!opts?.focus;
+      const expand = opts?.expand ?? true;
+      userScrolledRef.current = false;
+      activeKeyRef.current = key;
+
+      if (expand && collapsedRef.current.has(key)) {
+        pendingJumpRef.current = { key, target, focus, advanceOnEmpty: opts?.advanceOnEmpty };
+        setCollapsed((c) => {
+          if (!c.has(key)) return c;
+          const s = new Set(c);
+          s.delete(key);
+          return s;
+        });
+        virtualizer.scrollToIndex(at, { align: "start" });
         return;
       }
-    }
-    rememberPosition();
-  });
-  const [target, setTarget] = useState<Destination | null>(() =>
-    active.current == null ? null : { key: active.current, move: "first", focus: false },
-  );
-  const consumed = useRef<Destination | null>(null);
-  const stop = useRef(() => {});
-  useEffect(() => () => stop.current(), []);
-  const scroll = useCallback<BlockNavigation["scroll"]>(
-    (view, pos) => {
-      const scroller = scrollRef.current;
-      if (!scroller) return;
-      // Once mounted, CodeMirror owns the final position, even as the virtualizer measures the file.
-      virtualizer.cancelScroll();
-      stop.current();
-      stop.current = smoothScrollIntoView(view, pos, { scroller, smooth: false });
+
+      const h = blockHandles.current.get(key);
+      if (h && h.isReady()) {
+        pendingJumpRef.current = null;
+        if (h.jumpToChunk(target, { focus })) {
+          hasEnteredActiveRef.current = true;
+          return;
+        }
+        if (opts?.advanceOnEmpty) {
+          const nextIdx = at + opts.advanceOnEmpty;
+          if (nextIdx >= 0 && nextIdx < list.length) {
+            jumpToBlock(list[nextIdx]!, opts.advanceOnEmpty === 1 ? "first" : "last", {
+              focus,
+              advanceOnEmpty: opts.advanceOnEmpty,
+              expand,
+            });
+            return;
+          }
+          // Reached the end while scanning past empty/non-text blocks: stop cleanly without scrolling back.
+          return;
+        }
+        hasEnteredActiveRef.current = false;
+        if (focus) scrollRef.current?.focus({ preventScroll: true });
+        virtualizer.scrollToIndex(at, { align: "start" });
+        return;
+      }
+
+      pendingJumpRef.current = { key, target, focus, advanceOnEmpty: opts?.advanceOnEmpty };
+      virtualizer.scrollToIndex(at, { align: "start" });
     },
     [virtualizer],
   );
-  const take = useCallback(() => {
-    if (!target || consumed.current === target) return;
-    consumed.current = target;
-    if (target.focus && document.activeElement !== scrollRef.current) return;
-    return target;
-  }, [target]);
-  const scrollTo = useCallback(
-    (key: string, edge?: "first" | "last" | number) => {
-      restoring.current = null;
-      const index = keys.indexOf(key);
-      if (index < 0) return;
-      stop.current();
-      activate(key);
-      if (typeof edge === "number") {
-        revealing.current = null;
-        virtualizer.cancelScroll();
-        restoring.current = { key, index, offset: edge };
-        setTarget(null);
-        virtualizer.scrollToIndex(index, { align: "start" });
+
+  const flushPendingJump = useCallback(
+    (key: string) => {
+      const pending = pendingJumpRef.current;
+      if (!pending || pending.key !== key || collapsedRef.current.has(key)) return;
+      const h = blockHandles.current.get(key);
+      if (!h || !h.isReady()) return;
+      pendingJumpRef.current = null;
+      activeKeyRef.current = key;
+      userScrolledRef.current = false;
+      if (h.jumpToChunk(pending.target, { focus: pending.focus })) {
+        hasEnteredActiveRef.current = true;
         return;
       }
-      revealing.current = edge ? null : { index, key };
-      if (edge) scrollRef.current?.focus({ preventScroll: true });
-      setTarget(edge ? { key, move: edge, focus: true } : null);
-      virtualizer.scrollToIndex(index, { align: "start" });
-    },
-    [activate, keys, virtualizer],
-  );
-  const adjacentHeader = (dir: 1 | -1) => {
-    const key = keys[current() + dir];
-    if (key != null) scrollTo(key);
-  };
-  const file = useCallback(
-    (index: number, dir: 1 | -1) => {
-      for (let i = index + dir; i >= 0 && i < keys.length; i += dir) {
-        const key = keys[i]!;
-        if (collapsed.has(key)) continue;
-        const from = keys[index];
-        if (from && canMove && !canMove(from, key)) return;
-        return scrollTo(key, dir === 1 ? "first" : "last");
+      if (pending.advanceOnEmpty) {
+        const list = keysRef.current;
+        const at = list.indexOf(key);
+        const nextIdx = at + pending.advanceOnEmpty;
+        if (nextIdx >= 0 && nextIdx < list.length) {
+          jumpToBlock(list[nextIdx]!, pending.advanceOnEmpty === 1 ? "first" : "last", {
+            focus: pending.focus,
+            advanceOnEmpty: pending.advanceOnEmpty,
+          });
+          return;
+        }
+        return;
       }
-      onBoundary?.(dir);
+      hasEnteredActiveRef.current = false;
+      if (pending.focus) scrollRef.current?.focus({ preventScroll: true });
     },
-    [keys, collapsed, scrollTo, onBoundary, canMove],
+    [jumpToBlock],
   );
-  const step = (dir: 1 | -1) => {
-    interruptReveal();
-    const index = current();
-    const key = keys[index];
-    if (key == null || collapsed.has(key)) return file(index, dir);
-    scrollRef.current?.focus({ preventScroll: true });
-    setTarget({ key, move: dir, focus: true });
-  };
-  useImperativeHandle(handle, () => ({ reveal: scrollTo, step, position: () => position.current }));
 
-  // Open at the file the diff was asked for.
-  useLayoutEffect(() => {
-    if (reveal && keys.includes(reveal)) virtualizer.scrollToIndex(keys.indexOf(reveal), { align: "start" });
-    // Once per view: later revisits keep their scroll position.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (pending && !collapsed.has(pending.key)) flushPendingJump(pending.key);
+  }, [collapsed, flushPendingJump]);
+
+  const stepDifference = useCallback(
+    (dir: 1 | -1) => {
+      const list = keysRef.current;
+      if (!list.length) return;
+      let startIdx = -1;
+      let fromViewport = false;
+
+      // Only stay anchored to the previously focused/navigated block while the user has not
+      // scrolled away with the wheel, scrollbar thumb, touch, or page keys.
+      if (!userScrolledRef.current) {
+        for (let i = 0; i < list.length; i++) {
+          if (blockHandles.current.get(list[i]!)?.hasFocus()) {
+            startIdx = i;
+            break;
+          }
+        }
+        if (startIdx < 0 && activeKeyRef.current) {
+          const activeIdx = list.indexOf(activeKeyRef.current);
+          if (activeIdx >= 0) {
+            if (!hasEnteredActiveRef.current) {
+              // Just stepped here with Next/Previous File or overview click on a non-text block.
+              const activeKey = list[activeIdx]!;
+              const activeHandle = blockHandles.current.get(activeKey);
+              if (activeHandle?.isReady() && activeHandle.chunkCount() === 0) {
+                const nextIdx = activeIdx + dir;
+                if (nextIdx >= 0 && nextIdx < list.length) {
+                  jumpToBlock(list[nextIdx]!, dir === 1 ? "first" : "last", { focus: true, advanceOnEmpty: dir });
+                }
+                return;
+              }
+              jumpToBlock(activeKey, dir === 1 ? "first" : "last", { focus: true, advanceOnEmpty: dir });
+              return;
+            }
+            if (blockHandles.current.has(list[activeIdx]!)) startIdx = activeIdx;
+          }
+        }
+      }
+      if (startIdx < 0) {
+        startIdx = Math.min(list.length - 1, Math.max(0, current()));
+        fromViewport = true;
+      }
+
+      const startKey = list[startIdx]!;
+      const startHandle = blockHandles.current.get(startKey);
+      if (!collapsedRef.current.has(startKey) && startHandle?.isReady()) {
+        if (startHandle.step(dir, { fromViewport })) {
+          activeKeyRef.current = startKey;
+          hasEnteredActiveRef.current = true;
+          userScrolledRef.current = false;
+          pendingJumpRef.current = null;
+          return;
+        }
+      } else if (collapsedRef.current.has(startKey) || !startHandle || !startHandle.isReady()) {
+        jumpToBlock(startKey, dir === 1 ? "first" : "last", { focus: true, advanceOnEmpty: dir });
+        return;
+      }
+
+      const nextIdx = startIdx + dir;
+      if (nextIdx >= 0 && nextIdx < list.length) {
+        jumpToBlock(list[nextIdx]!, dir === 1 ? "first" : "last", { focus: true, advanceOnEmpty: dir });
+      }
+    },
+    [current, jumpToBlock],
+  );
+
+  const revealBlock = useCallback(
+    (key: string) => {
+      jumpToBlock(key, "first", { focus: false });
+    },
+    [jumpToBlock],
+  );
+  useImperativeHandle(handle, () => ({ reveal: revealBlock }), [revealBlock]);
+
+  const onBlockHandle = useCallback((key: string, h: DiffBlockHandle | null) => {
+    if (h) blockHandles.current.set(key, h);
+    else blockHandles.current.delete(key);
   }, []);
+
+  const onChunksChange = useCallback(
+    (
+      key: string,
+      diffKey: string,
+      layoutMode: "split" | "unified",
+      chunks: readonly DiffBlockChunk[],
+      ready: boolean,
+      opaque = false,
+    ) => {
+      const cacheKey = `${layoutMode}\0${diffKey}`;
+      const wasReady = readyCache.current.has(cacheKey);
+      const wasOpaque = opaqueCache.current.has(cacheKey);
+      const changed =
+        !sameChunks(chunksCache.current.get(cacheKey), chunks) || (ready && !wasReady) || opaque !== wasOpaque;
+      chunksCache.current.set(cacheKey, chunks);
+      if (ready) readyCache.current.add(cacheKey);
+      if (opaque) opaqueCache.current.add(cacheKey);
+      else opaqueCache.current.delete(cacheKey);
+      if (changed) overviewRedrawRef.current?.();
+      if (ready && pendingJumpRef.current?.key === key) flushPendingJump(key);
+    },
+    [flushPendingJump],
+  );
+
+  const onBlockFocus = useCallback((key: string) => {
+    activeKeyRef.current = key;
+    hasEnteredActiveRef.current = true;
+    userScrolledRef.current = false;
+  }, []);
+
+  const onUserScroll = useCallback(() => {
+    userScrolledRef.current = true;
+    pendingJumpRef.current = null;
+  }, []);
+
+  // Open at the first difference of the requested file (or the first file once async items arrive).
+  useLayoutEffect(() => {
+    if (initialRevealDoneRef.current || !entries.length) return;
+    initialRevealDoneRef.current = true;
+    const targetKey = reveal && keys.includes(reveal) ? reveal : entries[0]!.key;
+    if (reveal && keys.includes(reveal)) {
+      jumpToBlock(targetKey, "first", { focus: false });
+    } else {
+      pendingJumpRef.current = { key: targetKey, target: "first", focus: false };
+      activeKeyRef.current = targetKey;
+      flushPendingJump(targetKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entries.length]);
+
+  const noop = useCallback(() => false, []);
+  const combinedNav = useRef<DiffNavigator>({
+    next: () => stepDifference(1),
+    prev: () => stepDifference(-1),
+    jumpToSource: () => {},
+    applyChange: noop,
+    file: stepFile,
+    showSettings: () => {},
+    focusOpposite: noop,
+    close: () => {
+      if (!onClose) return false;
+      onClose();
+      return true;
+    },
+    swapSides: noop,
+    showInExternalTool: noop,
+  });
+  useLayoutEffect(() => {
+    Object.assign(combinedNav.current, {
+      next: () => stepDifference(1),
+      prev: () => stepDifference(-1),
+      file: stepFile,
+      close: () => {
+        if (!onClose) return false;
+        onClose();
+        return true;
+      },
+    });
+  }, [stepDifference, stepFile, onClose]);
+  useEffect(
+    () => () => {
+      if (focusedDiffNavigator() === combinedNav.current) {
+        setFocusedDiffNavigator(null);
+        setContext("diffEditorFocus", false);
+      }
+    },
+    [],
+  );
 
   const setViewer = (next: "split" | "unified") => {
     setMode(next);
     saveDiffOptions({ ...loadDiffOptions(), mode: next });
   };
   const toggle = useCallback(
-    (key: string) => {
-      const next = new Set(collapsed);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      setCollapsed(next);
-    },
-    [collapsed, setCollapsed],
+    (key: string) =>
+      setCollapsed((c) => {
+        const s = new Set(c);
+        if (s.has(key)) s.delete(key);
+        else s.add(key);
+        return s;
+      }),
+    [],
   );
   const allCollapsed = items.length > 0 && keys.every((key) => collapsed.has(key));
 
-  // A tab initially focuses the scroller. Focusing a pane replaces this navigator with its own.
-  const nav = useRef<DiffNavigator>({
-    next: () => {},
-    prev: () => {},
-    file: () => {},
-    jumpToSource: () => {},
-    showSettings: () => {},
-    applyChange: () => false,
-    focusOpposite: () => false,
-    close: () => false,
-    swapSides: () => false,
-    showInExternalTool: () => false,
-  });
-  useLayoutEffect(() => {
-    nav.current.next = () => step(1);
-    nav.current.prev = () => step(-1);
-    nav.current.file = (dir) => file(current(), dir);
-    nav.current.close = () => {
-      onClose?.();
-      return !!onClose;
-    };
-  });
-  const blur = () => {
-    if (focusedDiffNavigator() !== nav.current) return;
-    setFocusedDiffNavigator(null);
-    setContext("diffEditorFocus", false);
-  };
-  useEffect(() => blur, []);
+  const onDiffFocusCapture = useCallback(() => {
+    setFocusedDiffNavigator(combinedNav.current);
+    setContext("diffEditorFocus", true);
+  }, []);
+  const onDiffBlurCapture = useCallback((e: FocusEvent) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && (scrollWrapRef.current?.contains(next) || toolbarRef.current?.contains(next))) {
+      return;
+    }
+    if (focusedDiffNavigator() === combinedNav.current) {
+      setFocusedDiffNavigator(null);
+      setContext("diffEditorFocus", false);
+    }
+  }, []);
 
   const scroller = (
     <div
-      ref={scrollRef}
-      className={styles.scroll}
-      tabIndex={-1}
-      data-combined-scroll
-      onWheelCapture={interruptReveal}
-      onPointerDownCapture={interruptReveal}
-      onKeyDownCapture={interruptReveal}
-      onFocusCapture={(e) => {
-        setFocusedDiffNavigator(nav.current);
-        setContext("diffEditorFocus", true);
-        const slot = e.target.closest<HTMLElement>("[data-index]");
-        const key = slot && keys[Number(slot.dataset.index)];
-        if (key != null) activate(key);
-        rememberPosition();
-      }}
-      onBlurCapture={blur}
-      onScroll={(e) => {
-        if (revealing.current || restoring.current) return;
-        rememberPosition();
-        const { scrollTop, clientHeight } = e.currentTarget;
-        const selected = virtualizer.getVirtualItems().find((item) => item.key === active.current);
-        if (selected && selected.end > scrollTop && selected.start < scrollTop + clientHeight) return;
-        const key = keys[top()];
-        if (key != null) activate(key);
-      }}
+      ref={scrollWrapRef}
+      className={styles.scrollWrap}
+      onFocusCapture={onDiffFocusCapture}
+      onBlurCapture={onDiffBlurCapture}
     >
-      {items.length ? (
-        <div className={styles.blocks} style={{ height: virtualizer.getTotalSize() }}>
-          {virtualizer.getVirtualItems().map(({ index, key, start }) => (
-            <div
-              // Keyed by diff alone: switching the layout keeps each block's diff and its documents.
-              key={key}
-              ref={virtualizer.measureElement}
-              data-index={index}
-              className={styles.slot}
-              // `top`, not a transform: a sticky header inside a transformed box sticks off by the transform.
-              style={{ top: start }}
-            >
-              <Block
-                entry={entries[index]!}
-                index={index}
-                items={items}
-                collapsed={collapsed.has(keys[index]!)}
-                onToggle={toggle}
-                mode={mode}
-                tabKey={tabKey}
-                onClose={onClose}
-                heights={heights}
-                viewStates={viewStates}
-                entriesCache={entriesCache}
-                sidesCache={sidesCache}
-                headerEnd={headerEnd}
-                take={!collapsed.has(keys[index]!) && target?.key === key ? take : noRequest}
-                onFile={file}
-                scroll={scroll}
-              />
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className={clsx(styles.placeholder, styles.empty)}>{empty}</div>
+      <div
+        ref={scrollRef}
+        className={clsx(styles.scroll, !phoneActions && items.length > 0 && styles.withOverview)}
+        tabIndex={-1}
+        data-combined-scroll
+        onWheel={onUserScroll}
+        onTouchStart={onUserScroll}
+        onKeyDown={(e) => {
+          if (
+            e.target === scrollRef.current &&
+            (e.key === "PageDown" ||
+              e.key === "PageUp" ||
+              e.key === "Home" ||
+              e.key === "End" ||
+              e.key === "ArrowDown" ||
+              e.key === "ArrowUp" ||
+              e.key === " ")
+          ) {
+            onUserScroll();
+          }
+        }}
+      >
+        {items.length ? (
+          <div ref={blocksRef} className={styles.blocks} style={{ height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map(({ index, key, start }) => (
+              <div
+                // Keyed by diff alone: switching the layout keeps each block's diff and its documents.
+                key={key}
+                ref={virtualizer.measureElement}
+                data-index={index}
+                className={styles.slot}
+                // `top`, not a transform: a sticky header inside a transformed box sticks off by the transform.
+                style={{ top: start }}
+              >
+                <Block
+                  entry={entries[index]!}
+                  diffKey={diffKeys[index]!}
+                  index={index}
+                  items={items}
+                  collapsed={collapsed.has(keys[index]!)}
+                  onToggle={toggle}
+                  mode={mode}
+                  tabKey={tabKey}
+                  onClose={onClose}
+                  heights={heights}
+                  viewStates={viewStates}
+                  entriesCache={entriesCache}
+                  sidesCache={sidesCache}
+                  fitScroller={scrollRef}
+                  onBlockHandle={onBlockHandle}
+                  onChunksChange={onChunksChange}
+                  onStepDifference={stepDifference}
+                  onStepFile={stepFile}
+                  onBlockFocus={onBlockFocus}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className={clsx(styles.placeholder, styles.empty)}>{empty}</div>
+        )}
+      </div>
+      {!phoneActions && items.length > 0 && (
+        <CombinedDiffOverview
+          scrollRef={scrollRef}
+          blocksRef={blocksRef}
+          entries={entries}
+          diffKeys={diffKeys}
+          collapsed={collapsed}
+          mode={mode}
+          virtualizer={virtualizer}
+          chunksCache={chunksCache}
+          readyCache={readyCache}
+          opaqueCache={opaqueCache}
+          redrawRef={overviewRedrawRef}
+          onJump={(key, chunkIndex) => jumpToBlock(key, chunkIndex ?? "first", { focus: true })}
+          onUserScroll={onUserScroll}
+        />
       )}
     </div>
   );
@@ -699,16 +1230,6 @@ export function CombinedDiffView({
       <div
         ref={rootRef}
         className={styles.root}
-        onFocusCapture={
-          toolbarNavigation === "differences"
-            ? (e) => {
-                if (!e.currentTarget.contains(e.target) || scrollRef.current?.contains(e.target)) return;
-                setFocusedDiffNavigator(nav.current);
-                setContext("diffEditorFocus", true);
-              }
-            : undefined
-        }
-        onBlurCapture={toolbarNavigation === "differences" ? blur : undefined}
         onKeyDown={(e) => {
           if (!onClose || e.defaultPrevented || !plainEscape(e) || isPopupOpen()) return;
           e.preventDefault();
@@ -717,36 +1238,58 @@ export function CombinedDiffView({
         }}
       >
         <div
+          ref={toolbarRef}
           className={clsx(styles.toolbar, phoneActions && styles.phoneToolbar)}
           role="toolbar"
           aria-label={tx("Combined Changes Diff")}
+          onFocusCapture={onDiffFocusCapture}
+          onBlurCapture={onDiffBlurCapture}
         >
           {toolbarStart}
           {toolbarStart && !phoneActions && <span className={styles.sep} />}
-          {toolbarNavigation === "differences" ? (
+          {phoneActions ? (
+            items.length > 1 && (
+              <>
+                <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => stepFile(-1)} />
+                <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => stepFile(1)} />
+              </>
+            )
+          ) : (
             <>
               <IconButton
                 icon="arrow-up"
                 title="Previous Difference"
                 shortcut={shortcutLabel("diff.prevDifference")}
                 size="small"
-                onClick={() => step(-1)}
+                disabled={items.length === 0}
+                onClick={() => stepDifference(-1)}
               />
               <IconButton
                 icon="arrow-down"
                 title="Next Difference"
                 shortcut={shortcutLabel("diff.nextDifference")}
                 size="small"
-                onClick={() => step(1)}
+                disabled={items.length === 0}
+                onClick={() => stepDifference(1)}
+              />
+              <span className={styles.sep} />
+              <IconButton
+                icon="arrow-left"
+                title="Previous File"
+                shortcut={shortcutLabel("diff.prevFile")}
+                size="small"
+                disabled={items.length === 0}
+                onClick={() => stepFile(-1)}
+              />
+              <IconButton
+                icon="arrow-right"
+                title="Next File"
+                shortcut={shortcutLabel("diff.nextFile")}
+                size="small"
+                disabled={items.length === 0}
+                onClick={() => stepFile(1)}
               />
             </>
-          ) : (
-            (!phoneActions || items.length > 1) && (
-              <>
-                <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => adjacentHeader(-1)} />
-                <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => adjacentHeader(1)} />
-              </>
-            )
           )}
           {phoneActions ? (
             <>

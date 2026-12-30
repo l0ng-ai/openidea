@@ -1,8 +1,9 @@
 /**
  * Configurable file nesting in the default Project view (IDEA's "File Nesting…").
  * Within one directory a file nests under another when stripping a rule's
- * suffixes leaves the same name (`handler.go` ← `handler_test.go`). Off by
- * default; the switch and rules persist in localStorage.
+ * suffixes leaves the same name (`handler.go` ← `handler_test.go`). A `*` in the
+ * child suffix matches any characters (`.tsx` ← `.*.tsx`). Off by default; the
+ * switch and rules persist in localStorage.
  */
 import { create } from "zustand";
 import type { ProjectNode, TreeModel } from "./model";
@@ -10,7 +11,7 @@ import type { ProjectNode, TreeModel } from "./model";
 export interface FileNestingRule {
   /** Suffix of the parent file's name (`handler.go`). */
   parent: string;
-  /** Suffix of the nested child's name (`handler_test.go`). */
+  /** Suffix of the nested child's name (`handler_test.go`); `*` matches any characters. */
   child: string;
 }
 
@@ -19,10 +20,27 @@ export interface FileNestingConfig {
   rules: readonly FileNestingRule[];
 }
 
+const nest = (parent: string, ...children: string[]) => children.map((child) => ({ parent, child }));
+
+/** What a TypeScript compiler writes next to a source file, or a minifier next to a script. */
+const COMPILED = [".js", ".js.map", ".d.ts", ".d.ts.map"];
+const MINIFIED = [".min.js", ".min.js.map"];
+
+/**
+ * In order: a source file takes its whole output before the output's own files nest under a script,
+ * and a minified file goes under its script before it can take its own source map.
+ */
 export const DEFAULT_FILE_NESTING_RULES: readonly FileNestingRule[] = [
-  { parent: ".go", child: "_test.go" },
-  { parent: ".tsx", child: ".test.tsx" },
-  { parent: ".css", child: ".css.map" },
+  ...nest(".go", "_test.go"),
+  ...nest(".tsx", ".test.tsx", ".jsx", ".jsx.map", ...COMPILED, ...MINIFIED),
+  ...nest(".ts", ...COMPILED, ...MINIFIED),
+  ...nest(".mts", ".mjs", ".mjs.map", ".d.mts", ".d.mts.map"),
+  ...nest(".cts", ".cjs", ".cjs.map", ".d.cts", ".d.cts.map"),
+  ...nest(".js", ...MINIFIED, ".js.map", ".d.ts", ".d.ts.map"),
+  ...nest(".scss", ".css", ".css.map", ".min.css", ".min.css.map"),
+  ...nest(".sass", ".css", ".css.map", ".min.css", ".min.css.map"),
+  ...nest(".less", ".css", ".css.map", ".min.css", ".min.css.map"),
+  ...nest(".css", ".min.css", ".min.css.map", ".css.map"),
 ];
 
 export const DEFAULT_FILE_NESTING: FileNestingConfig = { enabled: false, rules: DEFAULT_FILE_NESTING_RULES };
@@ -74,6 +92,34 @@ const stemOf = (name: string, suffix: string): string | null => {
   return name.slice(0, name.length - suffix.length);
 };
 
+/**
+ * The stems `name` can have once the child `suffix` falls off, longest first. A
+ * literal suffix leaves one at most; a `*` can match from several places
+ * (`Button.dark.stories.tsx` is `Button.dark` or `Button` for `.*.tsx`).
+ */
+function childStems(name: string, suffix: string): string[] {
+  if (!suffix.includes("*")) {
+    const stem = stemOf(name, suffix);
+    return stem === null ? [] : [stem];
+  }
+  const parts = suffix.split("*");
+  const tail = parts.pop()!;
+  if (!name.endsWith(tail)) return [];
+  const matchesFrom = (start: number) => {
+    if (!name.startsWith(parts[0]!, start)) return false;
+    let at = start;
+    for (const part of parts) {
+      const found = name.indexOf(part, at);
+      if (found < 0) return false;
+      at = found + part.length;
+    }
+    return at <= name.length - tail.length;
+  };
+  const stems: string[] = [];
+  for (let end = name.length - 1; end > 0; end--) if (matchesFrom(end)) stems.push(name.slice(0, end));
+  return stems;
+}
+
 const nestable = (node: ProjectNode) => !node.dir && !node.placeholder && !node.group && !node.member;
 
 export interface NestedSiblings {
@@ -85,9 +131,10 @@ export interface NestedSiblings {
 
 /**
  * Applies the rules to one directory's rows: each file nests under the first
- * eligible parent of the first rule whose suffixes leave matching stems. A file
- * nested under a parent never becomes a parent itself, so nesting stays one
- * level deep and every file appears once. Null when nothing nests.
+ * eligible parent of the first rule whose suffixes leave matching stems; of several
+ * parents a `*` allows, the closest name that isn't nested itself. A file nested
+ * under a parent never becomes a parent, nor a parent a nested file, so nesting stays
+ * one level deep and every file appears once. Null when nothing nests.
  */
 export function nestSiblings(nodes: readonly ProjectNode[], rules: readonly FileNestingRule[]): NestedSiblings | null {
   const files = nodes.filter(nestable);
@@ -95,21 +142,31 @@ export function nestSiblings(nodes: readonly ProjectNode[], rules: readonly File
   const parentOf = new Map<ProjectNode, ProjectNode>();
   const childrenOf = new Map<ProjectNode, ProjectNode[]>();
   for (const rule of rules) {
-    for (const child of files) {
-      if (parentOf.has(child)) continue;
-      const stem = stemOf(child.label, rule.child);
-      if (stem === null) continue;
-      for (const parent of files) {
-        if (parent === child || parentOf.has(parent) || parent.key === child.key) continue;
-        if (stemOf(parent.label, rule.parent) !== stem) continue;
+    const parentByStem = new Map<string, ProjectNode>();
+    for (const file of files) {
+      const stem = stemOf(file.label, rule.parent);
+      if (stem !== null && !parentOf.has(file)) parentByStem.set(stem, file);
+    }
+    if (!parentByStem.size) continue;
+    // Shorter names first: whether `Button.dark.tsx` nests is known before its own variants look for a parent.
+    const order = rule.child.includes("*") ? [...files].sort((a, b) => a.label.length - b.label.length) : files;
+    for (const child of order) {
+      if (parentOf.has(child) || childrenOf.has(child)) continue;
+      for (const stem of childStems(child.label, rule.child)) {
+        const parent = parentByStem.get(stem);
+        if (!parent || parent === child || parentOf.has(parent)) continue;
         parentOf.set(child, parent);
-        const kids = childrenOf.get(parent);
-        childrenOf.set(parent, kids ? [...kids, child] : [child]);
+        childrenOf.set(parent, []);
         break;
       }
     }
   }
   if (!childrenOf.size) return null;
+  // In the directory's order, whichever rule nested them.
+  for (const child of files) {
+    const parent = parentOf.get(child);
+    if (parent) childrenOf.get(parent)!.push(child);
+  }
   const nested = new Map<string, ProjectNode[]>();
   const top: ProjectNode[] = [];
   for (const node of nodes) {

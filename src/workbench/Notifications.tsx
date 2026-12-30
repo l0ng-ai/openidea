@@ -5,18 +5,20 @@ import { EmptyState, Toast, T } from "@/ui";
 import {
   balloonTimeout,
   canSuppress,
+  canSuppressInProject,
   clearNotifications,
   dismissBalloon,
   markAllNotificationsRead,
   removeNotification,
+  setBalloonListOpen,
   suppressKey,
+  suppressKeyInProject,
   useNotifications,
+  visibleBalloons,
   type IdeNotification,
 } from "./notificationStore";
-import { useEffectiveVisible, useToolWindows } from "./toolwindows/ToolWindows";
+import { useEffectiveVisible, useToolWindows } from "./toolwindows/visible";
 import styles from "./Notifications.module.css";
-
-const MAX_BALLOONS = 3;
 
 function timeLabel(t: number) {
   const d = new Date(t);
@@ -43,11 +45,18 @@ function useWindowActive(): boolean {
 
 const DONT_SHOW_AGAIN = "Don't Show Again";
 
-/** The notification's own actions, then Don't Show Again, muting this notification only (IDEA). */
+const DONT_SHOW_AGAIN_IN_PROJECT = "Don't Show Again for This Project";
+
+/**
+ * The notification's own actions, then Don't Show Again and Don't Show Again for
+ * This Project, muting this notification only (IDEA).
+ */
 export function notificationActions(n: IdeNotification, wrap: (run: () => void) => () => void = (r) => r) {
   const own = n.actions ?? [];
   if (!canSuppress(n)) return own;
-  return [...own, { label: DONT_SHOW_AGAIN, run: wrap(() => void suppressKey(n).catch(() => {})) }];
+  const everywhere = { label: DONT_SHOW_AGAIN, run: wrap(() => void suppressKey(n).catch(() => {})) };
+  if (!canSuppressInProject(n)) return [...own, everywhere];
+  return [...own, everywhere, { label: DONT_SHOW_AGAIN_IN_PROJECT, run: wrap(() => suppressKeyInProject(n)) }];
 }
 
 /** Title and action labels in the UI language; a plugin's own text stays as written. */
@@ -107,10 +116,11 @@ function Balloon({ n }: { n: IdeNotification }) {
 export function Balloons() {
   const items = useNotifications((s) => s.items);
   const listOpen = useListVisible();
-  const balloons = items
-    .filter((n) => n.balloon && (!listOpen || !n.logged))
-    .slice(0, MAX_BALLOONS)
-    .reverse();
+  useEffect(() => {
+    setBalloonListOpen(listOpen);
+    return () => setBalloonListOpen(false);
+  }, [listOpen]);
+  const balloons = visibleBalloons(items, listOpen).reverse();
   if (!balloons.length) return null;
   return (
     <div className={styles.stack} aria-live="polite">

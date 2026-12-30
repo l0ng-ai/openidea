@@ -746,6 +746,25 @@ describe("Don't Show Again", () => {
     }
   });
 
+  it("is followed by its project-only variant while a project is open", async () => {
+    const { useProject } = await import("@/platform/project");
+    const base = { id: 1, time: 0, read: false, balloon: true, sticky: false, logged: true, title: "x" } as const;
+    const own = [{ label: "Open", run: () => {} }];
+    useProject.setState({ project: { root: "/work/a", name: "a" } } as never);
+    try {
+      expect(notificationActions({ ...base, level: "info", group: "vcs", actions: own }).map((a) => a.label)).toEqual([
+        "Open",
+        "Don't Show Again",
+        "Don't Show Again for This Project",
+      ]);
+      expect(notificationActions({ ...base, level: "info", group: "updates" }).map((a) => a.label)).toEqual([
+        "Don't Show Again",
+      ]);
+    } finally {
+      useProject.setState({ project: null });
+    }
+  });
+
   it("is not offered for a notification muted by Don't Show Again", async () => {
     const { useProject } = await import("@/platform/project");
     const base = {

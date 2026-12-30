@@ -1024,21 +1024,34 @@ fn is_block_scalar_header(val: &str) -> bool {
 ///
 /// This deliberately over-approximates YAML instead of parsing it: every token of the value — inline,
 /// block scalar, flow or block sequence, continuation lines — is checked, and tokens a YAML loader could
-/// turn into something else (aliases, escape sequences) count as grants. A false positive only adds a
-/// warning; a missed grant hides one.
+/// turn into something else (aliases, escape sequences) count as grants. So does the value of a top-level
+/// key that isn't written as a plain word, which may spell `allowed-tools` in another way. A false positive
+/// only adds a warning; a missed grant hides one.
 fn frontmatter_shell_tools(markdown: &str) -> Vec<String> {
     let text = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
-    let mut lines = text.lines().skip_while(|l| l.trim().is_empty());
+    let mut lines = text.split('\n').skip_while(|l| l.trim().is_empty());
     if lines.next().map(str::trim) != Some("---") {
         return Vec::new();
     }
-    let lines: Vec<&str> = lines.take_while(|l| !matches!(l.trim(), "---" | "...")).collect();
+    // An indented `---` is text of a block scalar. YAML 1.1 also breaks lines at the characters below.
+    let lines: Vec<&str> = lines
+        .take_while(|l| l.trim_end() != "---")
+        .flat_map(|l| l.split(['\r', '\u{85}', '\u{2028}', '\u{2029}']))
+        .collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let is_content = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    let top = lines.iter().find(|l| is_content(l)).map_or(0, |l| indent(l));
     let mut tools: Vec<String> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        let Some(rest) = after_allowed_tools_key(lines[i]) else {
-            i += 1;
-            continue;
+        let line = lines[i];
+        let rest = match after_allowed_tools_key(line) {
+            Some(rest) => rest,
+            None if is_content(line) && indent(line) <= top && !is_harmless_top_level_line(line.trim_start()) => line,
+            None => {
+                i += 1;
+                continue;
+            }
         };
         let mut value = rest.to_owned();
         i += 1;
@@ -1076,6 +1089,22 @@ fn is_plain_top_level_key(line: &str) -> bool {
     let Some((key, rest)) = line.split_once(':') else { return false };
     key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
         && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// A top-level line that cannot be an `allowed-tools` key: a plain or simply quoted key, or an item of a list.
+fn is_harmless_top_level_line(line: &str) -> bool {
+    let quoted_key = |quote: char| {
+        line.strip_prefix(quote).and_then(|l| l.split_once(quote)).is_some_and(|(key, rest)| {
+            !key.contains('\\')
+                && rest.trim_start().strip_prefix(':').is_some_and(|v| v.is_empty() || v.starts_with(' '))
+        })
+    };
+    is_plain_top_level_key(line)
+        || line == "-"
+        || line.starts_with("- ")
+        || line.starts_with("-\t")
+        || quoted_key('"')
+        || quoted_key('\'')
 }
 
 /// Splits a YAML value into candidate tool entries, keeping `Tool(args with spaces, commas)` whole.
@@ -2106,6 +2135,12 @@ mod tests {
             "tools: &t Bash\nallowed-tools: *t",
             "allowed-tools: \"\\x42ash\"",
             "allowed-tools: '*'",
+            "\"allowed\\x2dtools\": Bash",
+            "x: &k allowed-tools\nlicense: MIT\n*k : [Bash]",
+            "? \"allowed-\\\n  tools\"\n: Bash",
+            "allowed-tools:\n  - Read\n  - |-\n    x\n    ---\n  - Bash",
+            "x: &m {\"allowed\\x2dtools\": Bash}\n<<: *m",
+            "license: MIT\r\"allowed\\x2dtools\": Bash",
         ] {
             assert!(!shell(fm).is_empty(), "missed shell grant in {fm:?}");
         }

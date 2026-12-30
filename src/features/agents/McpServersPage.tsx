@@ -50,6 +50,8 @@ import {
   masterStyles,
   useSettingsMcpScope,
 } from "./AgentMasterDetail";
+import { formatArgs, parseArgs } from "./agentArgs";
+import { formatEnvLines, parseEnvLines } from "./agentEnv";
 import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
 import { McpRegistryBrowse } from "./McpRegistryBrowse";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
@@ -96,32 +98,6 @@ function parseKeyValues(text: string): McpKeyValue[] {
       };
     })
     .filter((kv) => kv.name.length > 0);
-}
-
-function parseArgs(text: string): string[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-  const out: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current) {
-        out.push(current);
-        current = "";
-      }
-    } else {
-      current += ch;
-    }
-  }
-  if (current) out.push(current);
-  return out;
 }
 
 function parseAgents(text: string): string[] {
@@ -1333,8 +1309,8 @@ function McpServerModal({
   const [scope, setScope] = useState<McpScope>(initialScope);
   const [transport, setTransport] = useState<McpTransport>(server?.transport ?? "stdio");
   const [command, setCommand] = useState(server?.command ?? "");
-  const [argsText, setArgsText] = useState((server?.args ?? []).join(" "));
-  const [envText, setEnvText] = useState(formatKeyValues(server?.env ?? []));
+  const [argsText, setArgsText] = useState(formatArgs(server?.args ?? []));
+  const [envText, setEnvText] = useState(formatEnvLines(server?.env ?? []));
   const [url, setUrl] = useState(server?.url ?? "");
   const [headersText, setHeadersText] = useState(formatKeyValues(server?.headers ?? []));
   const [agentsText, setAgentsText] = useState((server?.agents ?? []).join(", "));
@@ -1376,7 +1352,7 @@ function McpServerModal({
         command: transport === "stdio" ? command.trim() : null,
         args: transport === "stdio" ? parseArgs(argsText) : [],
         url: transport === "stdio" ? null : url.trim(),
-        env: transport === "stdio" ? parseKeyValues(envText) : [],
+        env: transport === "stdio" ? parseEnvLines(envText) : [],
         headers: transport === "stdio" ? [] : parseKeyValues(headersText),
         agents: selectedAgents,
       };

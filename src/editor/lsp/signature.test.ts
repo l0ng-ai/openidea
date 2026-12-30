@@ -21,6 +21,7 @@ const {
   parameterAt,
   argumentSpans,
   argumentStop,
+  argumentStopInDoc,
   parameterInfoOrLeave,
   parameterTabKeys,
   triggerSignatureHelp,
@@ -28,11 +29,13 @@ const {
   signatureOffset,
 } = await import("./signature");
 const { lspDoc } = await import("./lsp");
+const { useProject } = await import("@/platform/project");
 
 const views: EditorView[] = [];
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
   lspSignatureHelp.mockClear();
+  useProject.setState({ settings: null });
 });
 
 function typeChar(view: EditorView, ch: string) {
@@ -348,6 +351,110 @@ describe("C# parameter info", () => {
   });
 });
 
+describe("full method signatures", () => {
+  const fullSignatures = (on: boolean) =>
+    useProject.setState({
+      settings: { editor: { completion: { showFullMethodSignatures: on } } } as never,
+    });
+  const rows = (view: EditorView) => [...view.dom.querySelectorAll<HTMLElement>(".cm-lsp-signature-row")];
+  const bold = (row: HTMLElement) => row.querySelector("b")?.textContent ?? null;
+  /** The text around a row's bold parameter. */
+  const split = (row: HTMLElement) => {
+    const param = row.querySelector("b");
+    if (!param) return null;
+    let before = "";
+    for (let n = row.firstChild; n && n !== param; n = n.nextSibling) before += n.textContent ?? "";
+    let after = "";
+    for (let n = param.nextSibling; n; n = n.nextSibling) after += n.textContent ?? "";
+    return { before, param: param.textContent ?? "", after };
+  };
+  type SigReply = { label: string; documentation: null; parameters: number[][] };
+  async function show(signatures: SigReply[], activeParameter = 0, activeSignature = 0): Promise<EditorView> {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(x)",
+        selection: { anchor: 2 },
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          signatureExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    lspSignatureHelp.mockResolvedValueOnce({
+      status: "ok" as const,
+      data: { signatures, activeSignature, activeParameter },
+    } as never);
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-signature")).not.toBeNull());
+    return view;
+  }
+
+  const add = {
+    label: "int Demo.Add(int first, int second)",
+    documentation: null,
+    parameters: [
+      [17, 22],
+      [28, 34],
+    ],
+  };
+
+  it("shows only the parameter list when off (the default)", async () => {
+    const view = await show([add], 1);
+    const [row] = rows(view);
+    expect(row!.textContent).toBe("int first, int second");
+    expect(split(row!)).toEqual({ before: "int first, int ", param: "second", after: "" });
+  });
+
+  it("shows the whole signature with the active parameter bold when on", async () => {
+    fullSignatures(true);
+    const view = await show([add], 1);
+    const [row] = rows(view);
+    expect(row!.textContent).toBe("int Demo.Add(int first, int second)");
+    expect(split(row!)).toEqual({
+      before: "int Demo.Add(int first, int ",
+      param: "second",
+      after: ")",
+    });
+  });
+
+  it("shows the whole signature when there are no parameters", async () => {
+    fullSignatures(true);
+    const view = await show([{ label: "now() : long", documentation: null, parameters: [] }]);
+    const [row] = rows(view);
+    expect(row!.textContent).toBe("now() : long");
+    expect(bold(row!)).toBeNull();
+  });
+
+  it("shows overloads whole and highlights the active parameter in the active one", async () => {
+    fullSignatures(true);
+    const overloads = [
+      { label: "add(a: number): number", documentation: null, parameters: [[4, 13]] },
+      {
+        label: "add(a: number, b: number): number",
+        documentation: null,
+        parameters: [
+          [4, 13],
+          [15, 24],
+        ],
+      },
+    ];
+    const view = await show(overloads, 1, 1);
+    const [first, second] = rows(view);
+    expect(first!.textContent).toBe("add(a: number): number");
+    expect(first!.classList.contains("cm-lsp-signature-disabled")).toBe(true);
+    expect(bold(first!)).toBeNull();
+    expect(second!.textContent).toBe("add(a: number, b: number): number");
+    expect(second!.getAttribute("aria-current")).toBe("true");
+    expect(split(second!)).toEqual({
+      before: "add(a: number, ",
+      param: "b: number",
+      after: "): number",
+    });
+  });
+});
+
 describe("acceptsParameter", () => {
   it("rejects overloads with too few parameters unless the last is variadic", () => {
     expect(acceptsParameter({ label: "println() : void", parameters: [] }, 0)).toBe(false);
@@ -375,6 +482,24 @@ describe("argument navigation", () => {
     const to = argumentStop(text, pos, dir);
     return to === null ? null : `${text.slice(0, to)}|${text.slice(to)}`;
   };
+  const docFor = (text: string) => Text.of(text.split("\n"));
+  const stopInDoc = (src: string, dir: 1 | -1) => {
+    const { text, pos } = at(src);
+    const to = argumentStopInDoc(docFor(text), pos, dir);
+    return to === null ? null : `${text.slice(0, to)}|${text.slice(to)}`;
+  };
+  /** Every caret position, in both directions, agrees between the string and document paths. */
+  const expectParity = (text: string) => {
+    const doc = docFor(text);
+    const flat = doc.toString();
+    for (let pos = 0; pos <= flat.length; pos++) {
+      for (const dir of [1, -1] as const) {
+        expect(argumentStopInDoc(doc, pos, dir), `${JSON.stringify(flat)} at ${pos} dir ${dir}`).toBe(
+          argumentStop(flat, pos, dir),
+        );
+      }
+    }
+  };
 
   it("splits arguments at top-level commas, outside strings and nested brackets", () => {
     const text = 'f(a, g(b, c), "x, y", [1, 2])';
@@ -392,7 +517,144 @@ describe("argument navigation", () => {
     expect(stop('f("(", |b)', -1)).toBe('f(|"(", b)');
   });
 
-  it("⇥ moves while parameter info is shown and is left alone otherwise", async () => {
+  it("moves the same way on the document path", () => {
+    expect(stopInDoc("f(a|b, c)", 1)).toBe("f(ab, |c)");
+    expect(stopInDoc("f(ab, c|)", -1)).toBe("f(|ab, c)");
+    expect(stopInDoc("f(ab,| c)", 1)).toBeNull();
+    expect(stopInDoc("f(ab, c|)", 1)).toBeNull();
+    expect(stopInDoc("f(a, |)", -1)).toBe("f(|a, )");
+    expect(stopInDoc("f(a, g(|x, y), z)", 1)).toBe("f(a, g(x, |y), z)");
+    expect(stopInDoc('f("(", |b)', -1)).toBe('f(|"(", b)');
+  });
+
+  it("matches argumentStop at every caret across unclosed, empty, quoted, nested and commented calls", () => {
+    const corpus = [
+      "",
+      "f()",
+      "f(   )",
+      "f(a, b)",
+      'f(a, g(b, c), "x, y", [1, 2])',
+      "f(a, )",
+      "f(a,)",
+      "f(a,   )",
+      "f(a, , b)",
+      "f(,,)",
+      "f(, a)",
+      "f( , , )",
+      "f(a, b",
+      "f(a, b, c",
+      "f(a",
+      "f(a, ",
+      "f(",
+      "f(,",
+      "f(a, b, c, ",
+      "f(a]",
+      "f(a], b)",
+      "f(a, [b, c])",
+      "f((a), b)",
+      "f(a, g(b, c)",
+      "f('a, b', c)",
+      'f("a, b", c)',
+      'f("a\\"b, c", d)',
+      "f('a\\'b, c', d)",
+      "f(don't, b)",
+      "f(caf', b)",
+      "f(café', b', c)",
+      "f(\\'a, b')",
+      "f(a\\'b, c)",
+      'f("abc',
+      "f('a\n, b)",
+      "f(`a, b`, c)",
+      "f(`a\nb`, c)",
+      "f(`a\\\nb`, c)",
+      "f(`a\\`\nb`, c)",
+      "f(a, // b, c\n d)",
+      "f(// ( )\n a, b)",
+      "f(// '\n a, b)",
+      "f(a # , b)",
+      "f(a, # ( )\n b)",
+      "f(a,\r\n b)",
+      "f('😀, x', b)",
+      "f(g(a, b), [c, d], {e: f})",
+      "f((a, b",
+      "f(a, (b]",
+    ];
+    for (const text of corpus) expectParity(text);
+  });
+
+  it("matches at the 4000-character enclosing window edge", () => {
+    const start = 20;
+    const pos = start + 4000;
+    const head = `${"x".repeat(start - 1)}a'(`;
+    const text = `${head}a, ${" ".repeat(pos - head.length - 3)}b)`;
+    expect(text[start]).toBe("'");
+    expect(text[pos]).toBe("b");
+    // `'` at the window start follows a word char, so it is not a quote start in either path.
+    expect(argumentStop(text, pos, -1)).toBe(head.length);
+    expect(argumentStopInDoc(Text.of([text]), pos, -1)).toBe(head.length);
+    expect(argumentStopInDoc(Text.of([text]), pos, 1)).toBe(argumentStop(text, pos, 1));
+    // With a non-word char before the window the same `'` starts a string in both paths.
+    const quoted = `${"x".repeat(start - 1)} '(${text.slice(head.length)}`;
+    expect(argumentStop(quoted, pos, -1)).toBeNull();
+    expect(argumentStopInDoc(Text.of([quoted]), pos, -1)).toBeNull();
+    // The call's `(` more than 4000 characters behind the caret is outside the window.
+    const far = `f(${"a".repeat(4001)})`;
+    expect(argumentStop(far, far.length - 1, -1)).toBeNull();
+    expect(argumentStopInDoc(Text.of([far]), far.length - 1, -1)).toBeNull();
+  });
+
+  it("matches when the closing bracket is far past the 4000-character window", () => {
+    const arg = `"${"x".repeat(5000)}"`;
+    const text = `f(${arg}, b)`;
+    const pos = 3; // inside the first string argument
+    expect(argumentStop(text, pos, 1)).toBe(text.indexOf("b"));
+    expect(argumentStopInDoc(Text.of([text]), pos, 1)).toBe(text.indexOf("b"));
+    expect(argumentStopInDoc(Text.of([text]), pos, -1)).toBe(argumentStop(text, pos, -1));
+    const multiline = Text.of([`f(\`${"x".repeat(3000)}`, "y".repeat(3000), `z\`, b)`]);
+    const flat = multiline.toString();
+    expect(argumentStop(flat, 4, 1)).toBe(flat.indexOf("b"));
+    for (const p of [4, 1000, 3002, 3004, 3500, 4000, 4001, 4002]) {
+      for (const dir of [1, -1] as const) {
+        expect(argumentStopInDoc(multiline, p, dir), `pos ${p} dir ${dir}`).toBe(argumentStop(flat, p, dir));
+      }
+    }
+  });
+
+  it("matches in a large document with big prefix and suffix", () => {
+    const prefix = Array.from({ length: 500 }, (_, i) => `const value${i} = "line ${i}";`);
+    const suffix = Array.from({ length: 500 }, (_, i) => `// trailing ${i} (unclosed`);
+    const doc = Text.of([...prefix, "result = call(first, second, third);", ...suffix]);
+    const text = doc.toString();
+    const open = text.indexOf("call(") + 4;
+    const first = text.indexOf(",", open);
+    const second = text.indexOf(",", first + 1);
+    const positions = [
+      open + 1,
+      first,
+      first + 1,
+      text.indexOf("second"),
+      second,
+      second + 1,
+      text.indexOf("third"),
+      text.indexOf(")", second),
+    ];
+    for (const pos of positions) {
+      for (const dir of [1, -1] as const) {
+        expect(argumentStopInDoc(doc, pos, dir), `pos ${pos} dir ${dir}`).toBe(argumentStop(text, pos, dir));
+      }
+    }
+    const unclosed = Text.of(["call(a, b, c", ...suffix]);
+    const flat = unclosed.toString();
+    for (const pos of [6, 7, 8, 10, 11, 12, flat.length]) {
+      for (const dir of [1, -1] as const) {
+        expect(argumentStopInDoc(unclosed, pos, dir), `unclosed pos ${pos} dir ${dir}`).toBe(
+          argumentStop(flat, pos, dir),
+        );
+      }
+    }
+  });
+
+  it("⇥ / ⇧⇥ move while parameter info is shown and are left alone otherwise", async () => {
     const text = "f(a, b)";
     const view = new EditorView({
       state: EditorState.create({
@@ -407,16 +669,21 @@ describe("argument navigation", () => {
       parent: document.body,
     });
     views.push(view);
-    const tab = () =>
+    const key = (shiftKey: boolean) =>
       view.contentDOM.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Tab", keyCode: 9, bubbles: true, cancelable: true }),
+        new KeyboardEvent("keydown", { key: "Tab", keyCode: 9, shiftKey, bubbles: true, cancelable: true }),
       );
+    const tab = () => key(false);
+    const shiftTab = () => key(true);
     expect(tab()).toBe(true); // not handled: no parameter info
+    expect(shiftTab()).toBe(true);
     expect(view.state.selection.main.head).toBe(3);
     triggerSignatureHelp(view, true);
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-signature")).not.toBeNull());
     expect(tab()).toBe(false);
     expect(view.state.selection.main.head).toBe(5);
+    expect(shiftTab()).toBe(false);
+    expect(view.state.selection.main.head).toBe(2);
   });
 });
 

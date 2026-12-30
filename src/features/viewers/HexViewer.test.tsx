@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
 import { commands } from "@/platform/ipc";
+import * as contributions from "@/workbench/contributions";
 import { binaryInput } from "./fileKinds";
 import { HexViewer } from "./HexViewer";
 
@@ -53,5 +54,18 @@ describe("hex view", () => {
   it("has no button without the action", () => {
     renderHex();
     expect(button()).toBeNull();
+  });
+
+  it("closes its tab when the file no longer exists", async () => {
+    const closeInput = vi.fn(() => Promise.resolve(true));
+    vi.spyOn(contributions, "maybeEditorService").mockReturnValue({
+      closeInput,
+    } as unknown as contributions.EditorService);
+    vi.spyOn(commands, "fsReadRange").mockResolvedValue({
+      status: "error",
+      error: { kind: "notFound", message: "no such file" },
+    });
+    render(<HexViewer input={input} />);
+    await waitFor(() => expect(closeInput).toHaveBeenCalledWith(input.key));
   });
 });

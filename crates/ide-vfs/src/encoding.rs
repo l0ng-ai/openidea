@@ -2,7 +2,7 @@
 
 use crate::{LoadedText, mtime_ms};
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, replace::lock_target};
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -32,13 +32,27 @@ fn unicode_character(text: &str) -> Option<(char, usize)> {
         let low = unicode_escape(&text[6..]).filter(|low| (0xDC00..=0xDFFF).contains(low))?;
         char::from_u32(0x10000 + ((unit as u32 - 0xD800) << 10) + low as u32 - 0xDC00).map(|c| (c, 12))
     } else {
-        // A decoded line terminator would save as a real line break and split the property.
-        char::from_u32(unit as u32).filter(|c| !matches!(c, '\n' | '\r')).map(|c| (c, 6))
+        char::from_u32(unit as u32).filter(|&c| !has_properties_syntax(c, &text[6..])).map(|c| (c, 6))
     }
 }
 
-/// Decodes eligible Java properties Unicode escapes once. Backslash pairs,
-/// malformed escapes and unpaired surrogates retain their literal spelling.
+/// Whether `c`, escaped before `rest`, means something else when written as itself: a line break
+/// splits the property, whitespace is trimmed, `=` and `:` end the key, `#` and `!` start a
+/// comment, and a backslash escapes what follows.
+fn has_properties_syntax(c: char, rest: &str) -> bool {
+    match c {
+        // `encode_properties_ascii` writes a backslash before a native character this way.
+        '\\' => match unicode_escape(rest) {
+            Some(unit) => unit < 0x80 || unicode_character(rest).is_none(),
+            None => rest.chars().next().is_none_or(|next| next.is_ascii()),
+        },
+        '\n' | '\r' | ' ' | '\t' | '\x0c' | '=' | ':' | '#' | '!' => true,
+        _ => false,
+    }
+}
+
+/// Decodes eligible Java properties Unicode escapes once. Backslash pairs, malformed escapes,
+/// unpaired surrogates and escaped syntax characters retain their literal spelling.
 pub fn decode_properties_escapes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -92,6 +106,7 @@ pub fn encode_properties_ascii(text: &str) -> String {
 /// Preserve an ASCII file's exact escape spelling when edits were undone or
 /// replaced with identical displayed text. Otherwise serialize the new buffer.
 pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)> {
+    let _guard = lock_target(path);
     if let Ok(bytes) = fs::read(path)
         && bytes.is_ascii()
         && decode_properties_escapes(std::str::from_utf8(&bytes).expect("ASCII")) == text
@@ -99,7 +114,7 @@ pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)
         return Ok((mtime_ms(&fs::metadata(path)?), bytes));
     }
     let bytes = encode_properties_ascii(text).into_bytes();
-    Ok((save_file(path, &bytes)?, bytes))
+    Ok((save_file_locked(path, &bytes, false)?, bytes))
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.
@@ -372,7 +387,7 @@ pub fn encode(text: &str, encoding: &str, has_bom: bool) -> IdeResult<Vec<u8>> {
 static TMP_COUNTER: AtomicU32 = AtomicU32::new(0);
 const TMP_MARKER: &str = ".openidea-tmp-";
 
-fn temp_path_for(target: &Path) -> PathBuf {
+pub(crate) fn temp_path_for(target: &Path) -> PathBuf {
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     target.with_file_name(format!(".{name}{TMP_MARKER}{}-{n}", std::process::id()))
@@ -398,45 +413,21 @@ fn sync_error_is_tolerable(e: &std::io::Error) -> bool {
     false
 }
 
-/// On Windows a file can't be replaced while another process has it open without
-/// delete sharing: an antivirus or indexer scan, a sync client, a program reading
-/// its config. Those let go within moments, so the replacing rename is retried briefly.
-const RENAME_ATTEMPTS: u32 = 10;
-const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// Access denied (os error 5), sharing and lock violations (32, 33) on Windows.
-fn held_by_another_process(e: &std::io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
-}
-
-fn retrying(
-    attempts: u32,
-    pause: std::time::Duration,
-    transient: impl Fn(&std::io::Error) -> bool,
-    mut op: impl FnMut() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    for _ in 1..attempts {
-        match op() {
-            Err(e) if transient(&e) => std::thread::sleep(pause),
-            r => return r,
-        }
-    }
-    op()
-}
-
 /// Writes `bytes` to `path` atomically: temp file in the same directory, fsync,
 /// rename over the target. Preserves the permissions of an existing file and
 /// writes through symlinks. Falls back to an in-place write when the directory
 /// does not allow creating files. Returns the new mtime in ms.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, true, false, true)
 }
 
 /// [`write_atomic`] without the fsync: the rename still makes the write atomic, but a
 /// crash can lose the new content or leave it short. For writes the caller remembers as
 /// unsynced and flushes before they become the only copy of something.
 pub fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, true, false, false)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, true, false, false)
 }
 
 /// `sync_all` on an existing file, with the tolerable-filesystem handling of [`write_atomic`].
@@ -451,17 +442,19 @@ pub fn sync_file(path: &Path) -> IdeResult<()> {
 /// Preserves existing permissions and writes through symlinks; if a sibling
 /// temporary file cannot be created, leaves the existing file untouched.
 pub fn write_atomic_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, false, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, false, false, true)
 }
 
 /// Atomically creates/replaces a private file, owner-only from creation.
 /// The parent must be a private directory (including an inheritable owner ACL
 /// on Windows). Existing Unix permissions are restricted to the owner.
 pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    write_atomic_impl(path, bytes, false, true, true)
+    let _guard = lock_target(path);
+    write_atomic_locked(path, bytes, false, true, true)
 }
 
-fn write_atomic_impl(
+fn write_atomic_locked(
     path: &Path,
     bytes: &[u8],
     allow_in_place: bool,
@@ -519,7 +512,7 @@ fn write_atomic_impl(
             fs::set_permissions(&tmp, permissions)?;
         }
         drop(file);
-        retrying(RENAME_ATTEMPTS, RENAME_PAUSE, held_by_another_process, || fs::rename(&tmp, &target))
+        ide_core::replace::rename_over(&tmp, &target)
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
@@ -548,29 +541,31 @@ pub fn sync(file: &fs::File, path: &Path) -> std::io::Result<()> {
 /// crash during the write can leave that copy, `.<name>.openidea-tmp-…`, beside a partly written
 /// file. A new file is written atomically. Returns the new mtime in ms.
 pub fn save_file(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, false)
+    let _guard = lock_target(path);
+    save_file_locked(path, bytes, false)
 }
 
 /// [`save_file`] that never writes an existing file without that copy: in a folder that allows
 /// no new file, it fails and leaves the file as it was.
 pub fn save_file_strict(path: &Path, bytes: &[u8]) -> IdeResult<f64> {
-    save_file_impl(path, bytes, true)
+    let _guard = lock_target(path);
+    save_file_locked(path, bytes, true)
 }
 
-fn save_file_impl(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
+fn save_file_locked(path: &Path, bytes: &[u8], strict: bool) -> IdeResult<f64> {
     let target = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
     let Some(meta) = fs::metadata(&target).ok().filter(fs::Metadata::is_file) else {
-        return write_atomic_impl(path, bytes, !strict, false, true);
+        return write_atomic_locked(path, bytes, !strict, false, true);
     };
     if meta.permissions().readonly() {
         let message = format!("{} is read-only", target.display());
         return Err(IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message));
     }
     let mut opened = None;
-    retrying(RENAME_ATTEMPTS, RENAME_PAUSE, held_by_another_process, || {
+    ide_core::replace::retry_while_held(|| {
         opened = Some(fs::OpenOptions::new().write(true).open(&target)?);
         Ok(())
     })?;
@@ -652,7 +647,7 @@ mod tests {
             (r"\\u0041", r"\\u0041"),
             (r"\\\u0041", r"\\A"),
             (r"\\\\u0041", r"\\\\u0041"),
-            (r"\u005Cu0041", r"\u0041"),
+            (r"\u005Cu0041", r"\u005Cu0041"),
             (r"\u123 \u12xz \uu0041 \uD800 \uDC00", r"\u123 \u12xz \uu0041 \uD800 \uDC00"),
             (r"\uD800\u0041", r"\uD800A"),
             (r"\uD800\uD83D\uDE00", "\\uD800😀"),
@@ -698,6 +693,30 @@ mod tests {
     }
 
     #[test]
+    fn properties_escapes_with_a_syntax_meaning_survive_an_edit() {
+        for source in [
+            r"separator=\u0020",
+            r"tab=\u0009 feed=\u000C",
+            r"folder=C:\u005Cnew\u005ctemp",
+            r"a\u003Db\u003ac=1",
+            r"\u0023channel=general",
+            r"\u0021channel=general",
+        ] {
+            assert_eq!(decode_properties_escapes(source), source);
+            assert_eq!(encode_properties_ascii(source), source);
+        }
+        // A backslash before a native character is written as an escape, and reads back as typed.
+        for (source, displayed) in
+            [(r"\u005C\u4E2D", "\\中"), (r"\u005C\u005C\u4E2D", "\\u005C\\中"), (r"\u005C\uD83D\uDE00", "\\😀")]
+        {
+            assert_eq!(decode_properties_escapes(source), displayed);
+            assert_eq!(encode_properties_ascii(displayed), source);
+        }
+        let run = r"\u005C".repeat(100_000);
+        assert_eq!(decode_properties_escapes(&run), run);
+    }
+
+    #[test]
     fn strict_write_replaces_complete_contents() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notebook.ipynb");
@@ -725,35 +744,6 @@ mod tests {
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"new notebook");
         assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
-    }
-
-    #[test]
-    fn replacing_is_retried_only_while_a_file_is_held() {
-        use std::io::{Error, ErrorKind};
-        let in_use = || Error::from_raw_os_error(32);
-        let transient = |e: &Error| e.raw_os_error() == Some(32);
-        let zero = std::time::Duration::ZERO;
-        for (fails, outcome) in [(0, true), (3, true), (RENAME_ATTEMPTS - 1, true), (RENAME_ATTEMPTS, false)] {
-            let mut calls = 0;
-            let r = retrying(RENAME_ATTEMPTS, zero, transient, || {
-                calls += 1;
-                if calls <= fails { Err(in_use()) } else { Ok(()) }
-            });
-            assert_eq!(r.is_ok(), outcome, "{fails} failures");
-            assert_eq!(calls, (fails + 1).min(RENAME_ATTEMPTS));
-        }
-        let mut calls = 0;
-        let r = retrying(RENAME_ATTEMPTS, zero, transient, || {
-            calls += 1;
-            Err(Error::from(ErrorKind::NotFound))
-        });
-        assert_eq!(r.unwrap_err().kind(), ErrorKind::NotFound);
-        assert_eq!(calls, 1, "other errors fail at once");
-
-        for code in [5, 32, 33] {
-            assert_eq!(held_by_another_process(&Error::from_raw_os_error(code)), cfg!(windows), "os error {code}");
-        }
-        assert!(!held_by_another_process(&Error::from(ErrorKind::NotFound)));
     }
 
     #[cfg(windows)]

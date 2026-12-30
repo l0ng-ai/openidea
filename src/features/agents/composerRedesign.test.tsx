@@ -1,11 +1,16 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import type { AgentConfigOption, AgentTask, PullRequestSummary } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 
 const ipcMocks = vi.hoisted(() => ({
   ghPrList: vi.fn(),
+  get agentConversation(): ReturnType<typeof conversationOf> {
+    return conversationOf(this.agentEntries);
+  },
   agentEntries: vi.fn(),
   findFiles: vi.fn(),
   findDirs: vi.fn(),
@@ -17,6 +22,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       ghPrList: (...args: unknown[]) => ipcMocks.ghPrList(...args),
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: (...args: unknown[]) => ipcMocks.agentEntries(...args),
       findFiles: (...args: unknown[]) => ipcMocks.findFiles(...args),
       findDirs: (...args: unknown[]) => ipcMocks.findDirs(...args),
@@ -213,6 +221,45 @@ describe("composerModel markdown & code-block ergonomics", () => {
 });
 
 describe("composer draft persistence", () => {
+  it("keeps another window's saved draft when typing in a different task", () => {
+    const olderWindow = useAgents.getState().composers;
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", { text: "Explain the build failure" });
+    flushComposerDrafts();
+    const saved = loadSavedComposerDrafts();
+    expect(saved.get("one")?.text).toBe("Check the migration");
+    expect(saved.get("two")?.text).toBe("Explain the build failure");
+  });
+
+  it("does not bring back a draft cleared in another window when clearing a different task", () => {
+    updateComposer("one", { text: "Already sent" });
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const olderWindow = loadSavedComposerDrafts();
+    updateComposer("one", emptyDraft());
+
+    useAgents.setState({ composers: olderWindow });
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().size).toBe(0);
+  });
+
+  it("saves a draft that didn't fit once another one makes room", () => {
+    updateComposer("two", { text: "Discard this" });
+    flushComposerDrafts();
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    updateComposer("one", { text: "Check the migration" });
+    flushComposerDrafts();
+    full.mockRestore();
+
+    updateComposer("two", emptyDraft());
+    expect(loadSavedComposerDrafts().get("one")?.text).toBe("Check the migration");
+  });
+
   it("debounces keystroke persistence, flushes on demand/clear, and omits images", () => {
     vi.useFakeTimers();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
@@ -484,9 +531,93 @@ describe("ACP prompt suggestions ghost text", () => {
     expect(composerDraft(ID).text).toBe("Explain the diff");
     expect(container.querySelector("[data-prompt-suggestion]")).toBeNull();
   });
+
+  describe("on a touch screen", () => {
+    const initial = useFormFactor.getState();
+    beforeEach(() => useFormFactor.setState({ formFactor: "phone", touch: true }));
+    afterEach(() => act(() => useFormFactor.setState(initial)));
+
+    const renderSuggestions = () => {
+      const { container } = render(
+        <Composer
+          id={ID}
+          placeholder="Reply to the agent"
+          root="/p"
+          projectRoot="/p"
+          commands={[]}
+          history={[]}
+          config={[]}
+          suggestions={["Run the unit tests", "Explain the diff"]}
+          onSubmit={vi.fn()}
+        />,
+      );
+      return EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    };
+    const input = (view: EditorView, text: string) => {
+      let handled = false;
+      act(() => {
+        handled = view.state
+          .facet(EditorView.inputHandler)
+          .some((handler) =>
+            handler(view, 0, 0, text, () => view.state.update({ changes: { from: 0, insert: text } })),
+          );
+      });
+      return handled;
+    };
+
+    it("cycles and uses a suggestion by tapping, without focusing the box", () => {
+      const view = renderSuggestions();
+      expect(view.dom).not.toHaveTextContent("Tab");
+      fireEvent.click(screen.getByRole("button", { name: "Next suggestion" }));
+      expect(screen.getByRole("button", { name: "Next suggestion" })).toHaveTextContent("2/2");
+      fireEvent.click(screen.getByRole("button", { name: "Use suggestion" }));
+      expect(composerDraft(ID).text).toBe("Explain the diff");
+      expect(view.hasFocus).toBe(false);
+      expect(screen.queryByRole("button", { name: "Use suggestion" })).toBeNull();
+    });
+
+    it("uses the suggestion when Space is typed in the empty box only", () => {
+      const view = renderSuggestions();
+      expect(input(view, "a")).toBe(false);
+      expect(input(view, " ")).toBe(true);
+      expect(composerDraft(ID).text).toBe("Run the unit tests");
+      expect(input(view, " ")).toBe(false);
+    });
+
+    it("still accepts with Tab from a hardware keyboard", () => {
+      const view = renderSuggestions();
+      fireEvent.keyDown(view.contentDOM, { key: "Tab" });
+      expect(composerDraft(ID).text).toBe("Run the unit tests");
+    });
+  });
 });
 
 describe("Prompt Stash", () => {
+  function editWithDraft() {
+    const original = { id: "queued", prompt: { text: "Check the notes", files: [], images: [] } };
+    const stashed = { ...emptyDraft(), text: "Update the checklist", targetProvider: "claude" };
+    useAgents.setState({ queuedEdits: new Map([[ID, { original, stashed }]]) });
+    updateComposer(ID, { text: "Check the notes and links" });
+  }
+
+  it("puts the preserved draft back when stashing an edited queued message", () => {
+    editWithDraft();
+    stashComposerDraft(ID);
+    expect(composerDraft(ID)).toMatchObject({ text: "Update the checklist", targetProvider: "claude" });
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
+  it("keeps the edit and the preserved draft when restoring a different prompt", () => {
+    updateComposer(ID, { text: "Read the setup instructions" });
+    const saved = stashComposerDraft(ID)!;
+    editWithDraft();
+    restoreStashedPrompt(ID, saved.id);
+    expect(composerDraft(ID).text).toBe("Read the setup instructions");
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Check the notes and links", "Update the checklist"]);
+    expect(useAgents.getState().queuedEdits.has(ID)).toBe(false);
+  });
+
   it("stashes, swaps on restore without losing current draft or images, persists, and deletes stashes", () => {
     const img = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }], images: [img] });

@@ -6,10 +6,11 @@ use ide_core::settings::{
     BIOME_LANGUAGES, ExternalFormatter, LanguagesSettings, PhpFormatterChoice, PhpSettings, Settings,
 };
 use ide_core::{
-    CancellationToken, ChangeSet, DocId, IdeError, IdeEvent, IdeResult, IpcPath, LanguageId, Pos, Range, TextEdit,
+    CancellationToken, ChangeSet, DocId, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, LanguageId, Pos, Range,
+    ServerId, TextEdit,
 };
 use ide_language::{LanguageConfig, PhpAlignment, Syntax};
-use ide_lsp::types::FormatOptions;
+use ide_lsp::types::{CodeAction, FormatOptions};
 use ide_tools::{Tools, formatter};
 use std::path::{Path, PathBuf};
 
@@ -175,6 +176,17 @@ fn project_takes_over(tool: ExternalFormatter, language: &str, file: &Path, reso
 fn runs_on_save(tool: ExternalFormatter, run_on_save: bool, takes_over: bool, format_on_save: bool) -> bool {
     run_on_save
         || ((matches!(tool, ExternalFormatter::Black | ExternalFormatter::Dprint) || takes_over) && format_on_save)
+}
+
+/// On save, the language server formats in place of the external tool selected for the file (if
+/// any): Format on save runs it, as does that tool's own Run on save. Without a replaced tool it
+/// follows Format on save only.
+fn lsp_runs_on_save(replaced: Option<ExternalFormatter>, settings: &LanguagesSettings, format_on_save: bool) -> bool {
+    match replaced {
+        // The server now formats in the tool's place, so Format on save keeps running.
+        Some(tool) => runs_on_save(tool, settings.formatter(tool).run_on_save, true, format_on_save),
+        None => format_on_save,
+    }
 }
 
 /// The project configures `tool`. Every formatter needs an arm. dprint is chosen before this check
@@ -806,6 +818,11 @@ async fn ruff_fix_source(
     if snap.read_only {
         return Err(IdeError::invalid("The file is read-only"));
     }
+    if let Some(doc) = snap.doc
+        && let Some(edits) = ruff_fix_lsp(project, doc, &snap.path, snap.version, &snap.text).await
+    {
+        return Ok(edits);
+    }
     let tools = Tools::new(&host.local_data_dir);
     let root = project.tool_root(&snap.path);
     let path = snap.path.0.clone();
@@ -815,6 +832,97 @@ async fn ruff_fix_source(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?
         .map_err(|e| e.with_tool("ruff"))
+}
+
+const RUFF_SERVER: &str = "ruff";
+const RUFF_FIX_ALL: &str = "source.fixAll.ruff";
+
+/// The whole document's range: from `(0, 0)` through the end of its last line.
+fn full_range(text: &str) -> Range {
+    let doc = ide_text::Document::new(text);
+    Range::new(Pos::new(0, 0), doc.offset_to_pos(doc.len_utf16()))
+}
+
+/// Ruff's fix-all action (`source.fixAll`, `source.fixAll.ruff`, ...) from a server named `ruff`, if
+/// the language server offered one.
+fn ruff_fix_action(actions: Vec<CodeAction>, ruff_servers: &[ServerId]) -> Option<CodeAction> {
+    actions.into_iter().find(|action| {
+        action.kind.as_deref().is_some_and(|k| k == "source.fixAll" || k.starts_with("source.fixAll."))
+            && ruff_servers.contains(&action.server)
+    })
+}
+
+/// The edits of `action` for the current document `text` at `version`, if the whole edit can be
+/// applied to it: no preconditions, only edits to this file at this version, and no out-of-bounds
+/// ranges. Edits that leave the text as it is are dropped.
+fn ruff_fix_edits_from_action(action: &CodeAction, path: &IpcPath, version: u32, text: &str) -> Option<Vec<TextEdit>> {
+    let edit = action.edit.as_ref()?;
+    if !edit.preconditions.is_empty() {
+        return None;
+    }
+    let doc = ide_text::Document::new(text);
+    let in_bounds = |pos: Pos| doc.line(pos.line).is_some_and(|line| pos.col <= line.encode_utf16().count() as u32);
+    let mut edits = Vec::new();
+    for file in &edit.files {
+        let FileEdit::Edit { path: edit_path, edits: file_edits, version: file_version } = file else {
+            return None;
+        };
+        if edit_path != path || file_version.is_some_and(|v| v != version as i32) {
+            return None;
+        }
+        for edit in file_edits {
+            if edit.range.start > edit.range.end || !in_bounds(edit.range.start) || !in_bounds(edit.range.end) {
+                return None;
+            }
+            let from = doc.pos_to_offset(edit.range.start);
+            let to = doc.pos_to_offset(edit.range.end);
+            if doc.slice(from, to) == edit.new_text {
+                continue;
+            }
+            edits.push(edit.clone());
+        }
+    }
+    Some(edits)
+}
+
+/// Ruff safe fixes from an already-ready Ruff language server; `None` leaves them to the CLI.
+async fn ruff_fix_lsp(
+    project: &crate::Project,
+    doc: DocId,
+    path: &IpcPath,
+    version: u32,
+    text: &str,
+) -> Option<Vec<TextEdit>> {
+    let range = full_range(text);
+    let actions = match project.lsp.code_actions_now(doc, range, vec![RUFF_FIX_ALL.to_owned()]).await {
+        Ok(actions) => actions,
+        Err(e) => {
+            tracing::debug!("Ruff safe fixes via the language server: {e}");
+            return None;
+        }
+    };
+    let ruff_servers: Vec<ServerId> =
+        project.lsp.servers().into_iter().filter(|s| s.name == RUFF_SERVER).map(|s| s.id).collect();
+    let mut action = ruff_fix_action(actions, &ruff_servers)?;
+    if action.disabled_reason.is_some() {
+        return None;
+    }
+    if action.edit.is_none() {
+        if action.data.is_none() && action.command.is_none() {
+            return None;
+        }
+        action = match project.lsp.resolve_code_action(doc, action).await {
+            Ok(action) => action,
+            Err(e) => {
+                tracing::debug!("Ruff safe fixes via the language server: {e}");
+                return None;
+            }
+        };
+        if action.disabled_reason.is_some() {
+            return None;
+        }
+    }
+    ruff_fix_edits_from_action(&action, path, version, text)
 }
 
 /// Apply Ruff's safe lint fixes to the current unsaved document.
@@ -1154,6 +1262,7 @@ async fn provider_edits(
         selected = external_tool(options.tool, language.as_ref(), &snap.path, &settings.languages)?;
     }
     let mut takes_over = false;
+    let mut replaced: Option<ExternalFormatter> = None;
     // Black is selected only when configured or preferred: the Ruff server's formatting doesn't replace it.
     if let Some(tool) = selected
         && options.tool.is_none()
@@ -1171,11 +1280,12 @@ async fn provider_edits(
                 None => project.lsp.can_format_text(&snap.path, &snap.language).await,
             }
         {
+            replaced = Some(tool);
             selected = None;
         }
     }
     let Some(selected) = selected else {
-        if options.on_save && !settings.editor.format_on_save {
+        if options.on_save && !lsp_runs_on_save(replaced, &settings.languages, settings.editor.format_on_save) {
             return Ok(None);
         }
         let edits = match doc {
@@ -1874,6 +1984,23 @@ mod tests {
     }
 
     #[test]
+    fn lsp_format_on_save_follows_the_replaced_formatters_run_on_save() {
+        let mut settings = LanguagesSettings::default();
+        // Both settings off: saving applies no edits through the language server.
+        assert!(!lsp_runs_on_save(Some(Ruff), &settings, false));
+        // The Ruff formatter page's Format on save runs formatting through the Ruff server.
+        settings.ruff.run_on_save = true;
+        assert!(lsp_runs_on_save(Some(Ruff), &settings, false));
+        // The editor's Format on save keeps running when Ruff's own toggle is off.
+        settings.ruff.run_on_save = false;
+        assert!(lsp_runs_on_save(Some(Ruff), &settings, true));
+        // A language with no external formatter follows Format on save only.
+        settings.ruff.run_on_save = true;
+        assert!(!lsp_runs_on_save(None, &settings, false));
+        assert!(lsp_runs_on_save(None, &settings, true));
+    }
+
+    #[test]
     fn ruff_safe_fixes_on_save_are_opt_in_and_independent_of_formatting() {
         let mut settings = Settings::default();
         let python = LanguageId::new("python");
@@ -2459,5 +2586,117 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
             let err = pint_container_edits(&data, unc_root, &wsl, &pint, &file, "<?php\n").unwrap_err();
             assert!(err.message.contains("set the project's Linux path"), "{}", err.message);
         }
+    }
+
+    fn ruff_fix_code_action(edit: Option<ide_core::WorkspaceEdit>) -> CodeAction {
+        CodeAction {
+            title: "Ruff: Fix all auto-fixable problems".into(),
+            diagnostics: Vec::new(),
+            original_diagnostics: None,
+            kind: Some(RUFF_FIX_ALL.into()),
+            is_preferred: false,
+            disabled_reason: None,
+            edit,
+            command: None,
+            data: None,
+            server: ServerId(3),
+        }
+    }
+
+    fn file_edit(path: &str, edits: Vec<TextEdit>, version: Option<i32>) -> FileEdit {
+        FileEdit::Edit { path: PathBuf::from(path).into(), edits, version }
+    }
+
+    fn workspace_edit(files: Vec<FileEdit>) -> ide_core::WorkspaceEdit {
+        ide_core::WorkspaceEdit { files, preconditions: Vec::new() }
+    }
+
+    #[test]
+    fn ruff_fix_uses_the_fix_all_edit_of_the_ruff_server() {
+        let path: IpcPath = Path::new("/project/main.py").into();
+        let deletion = TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(1, 0)), new_text: String::new() };
+        let action = ruff_fix_code_action(Some(workspace_edit(vec![file_edit(
+            "/project/main.py",
+            vec![deletion.clone()],
+            Some(4),
+        )])));
+        assert_eq!(ruff_fix_edits_from_action(&action, &path, 4, "import os\n\nprint(1)\n"), Some(vec![deletion]));
+    }
+
+    #[test]
+    fn ruff_fix_accepts_an_empty_fix_all_edit_without_editing() {
+        let path: IpcPath = Path::new("/project/main.py").into();
+        let action = ruff_fix_code_action(Some(workspace_edit(Vec::new())));
+        assert_eq!(ruff_fix_edits_from_action(&action, &path, 1, "print(1)\n"), Some(Vec::new()));
+        assert_eq!(ruff_fix_edits_from_action(&ruff_fix_code_action(None), &path, 1, "print(1)\n"), None);
+    }
+
+    #[test]
+    fn ruff_fix_rejects_edits_it_cannot_apply_to_the_document() {
+        let path: IpcPath = Path::new("/project/main.py").into();
+        let text = "import os\n";
+        let edit = TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(1, 0)), new_text: String::new() };
+        let edits =
+            |files| ruff_fix_edits_from_action(&ruff_fix_code_action(Some(workspace_edit(files))), &path, 7, text);
+        // Another file, resource operations, a stale version, preconditions and bad ranges all fall back.
+        assert_eq!(edits(vec![file_edit("/project/other.py", vec![edit.clone()], None)]), None);
+        assert_eq!(edits(vec![file_edit("/project/main.py", vec![edit.clone()], Some(6))]), None);
+        assert_eq!(edits(vec![file_edit("/project/main.py", vec![edit.clone()], Some(7))]), Some(vec![edit.clone()]));
+        assert_eq!(edits(vec![FileEdit::Rename { from: path.clone(), to: Path::new("/project/x.py").into() }]), None);
+        assert_eq!(edits(vec![FileEdit::Delete { path: path.clone(), recursive: false }]), None);
+        assert_eq!(edits(vec![FileEdit::Create { path: Path::new("/project/new.py").into(), overwrite: false }]), None);
+        let files = vec![file_edit("/project/main.py", vec![edit.clone()], None)];
+        let mut action = ruff_fix_code_action(Some(workspace_edit(files)));
+        action
+            .edit
+            .as_mut()
+            .unwrap()
+            .preconditions
+            .push(ide_core::WorkspaceEditPrecondition { path: path.clone(), hash: "stale".into() });
+        assert_eq!(ruff_fix_edits_from_action(&action, &path, 7, text), None);
+        let out_of_bounds = TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(2, 0)), new_text: String::new() };
+        assert_eq!(edits(vec![file_edit("/project/main.py", vec![out_of_bounds], None)]), None);
+        let past_line_end = TextEdit { range: Range::new(Pos::new(0, 20), Pos::new(0, 20)), new_text: "x".into() };
+        assert_eq!(edits(vec![file_edit("/project/main.py", vec![past_line_end], None)]), None);
+    }
+
+    #[test]
+    fn ruff_fix_drops_no_op_edits_and_keeps_the_servers_order() {
+        let path: IpcPath = Path::new("/project/main.py").into();
+        let text = "import os\nx = 1\n";
+        let noop = TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 6)), new_text: "import".into() };
+        let later = TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 5)), new_text: "x = 2".into() };
+        let earlier = TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(1, 0)), new_text: String::new() };
+        let action = ruff_fix_code_action(Some(workspace_edit(vec![file_edit(
+            "/project/main.py",
+            vec![noop, later.clone(), earlier.clone()],
+            None,
+        )])));
+        assert_eq!(ruff_fix_edits_from_action(&action, &path, 3, text), Some(vec![later, earlier]));
+    }
+
+    #[test]
+    fn ruff_fix_selects_only_a_ruff_fix_all_action() {
+        let ruff = [ServerId(3)];
+        let action = |kind: Option<&str>, server: ServerId| CodeAction {
+            kind: kind.map(str::to_owned),
+            server,
+            ..ruff_fix_code_action(None)
+        };
+        assert!(ruff_fix_action(vec![action(Some("quickfix"), ServerId(3))], &ruff).is_none());
+        assert!(ruff_fix_action(vec![action(None, ServerId(3))], &ruff).is_none());
+        assert!(ruff_fix_action(vec![action(Some(RUFF_FIX_ALL), ServerId(4))], &ruff).is_none());
+        assert!(ruff_fix_action(vec![action(Some(RUFF_FIX_ALL), ServerId(3))], &ruff).is_some());
+        assert!(ruff_fix_action(vec![action(Some("source.fixAll"), ServerId(3))], &ruff).is_some());
+        assert!(ruff_fix_action(vec![action(Some("source.fixAll.eslint"), ServerId(3))], &ruff).is_some());
+    }
+
+    #[test]
+    fn the_full_range_reaches_the_end_of_the_last_line() {
+        assert_eq!(full_range(""), Range::new(Pos::new(0, 0), Pos::new(0, 0)));
+        assert_eq!(full_range("a\nb\n"), Range::new(Pos::new(0, 0), Pos::new(2, 0)));
+        assert_eq!(full_range("a\nb"), Range::new(Pos::new(0, 0), Pos::new(1, 1)));
+        assert_eq!(full_range("😀\n"), Range::new(Pos::new(0, 0), Pos::new(1, 0)));
+        assert_eq!(full_range("😀"), Range::new(Pos::new(0, 0), Pos::new(0, 2)));
     }
 }

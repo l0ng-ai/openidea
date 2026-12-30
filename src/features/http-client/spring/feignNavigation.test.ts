@@ -222,6 +222,56 @@ describe("core service-aware Feign navigation", () => {
   });
 });
 
+describe("controllers that leave the mapping on an interface", () => {
+  const apiPath = "/p/api/src/main/java/api/UsersApi.java";
+  const api = (path = "/users/{id}") =>
+    `package api;\nimport org.springframework.web.bind.annotation.*;\npublic interface UsersApi { @GetMapping("${path}") String load(Long id); }`;
+  const inheriting = `import api.UsersApi;
+import org.springframework.web.bind.annotation.RestController;
+@RestController class Users implements UsersApi { public String load(Long id) { return ""; } }`;
+  const edit = (path: string) =>
+    _emitEditorEvent({ type: "docChanged", doc: 9, path, baseVersion: 1, version: 2, changes: [] });
+
+  beforeEach(() => {
+    files.set(apiPath, api());
+    files.set(users, inheriting);
+  });
+
+  it("opens the implementing method of the client's service", async () => {
+    const col = inheriting.split("\n")[2]!.indexOf("load(");
+    expect(await resolve()).toEqual([
+      { path: users, name: "Users.load", range: { start: { line: 2, col }, end: { line: 2, col: col + 4 } } },
+    ]);
+    files.set(admin, inheriting);
+    expect((await resolve()).map((t) => t.path)).toEqual([users]);
+  });
+
+  it("still lists the controllers with their own mappings", async () => {
+    files.set("/p/users/src/main/java/Direct.java", server);
+    expect((await resolve()).map((t) => t.name)).toEqual(["Users.find", "Users.load"]);
+  });
+
+  it("follows a controller or an interface edited but not saved", async () => {
+    const scanned = [...files].filter(([p]) => p.endsWith(".java")).map(([path, text]) => ({ path, text }));
+    vi.mocked(commands.springRouteSources).mockResolvedValue({ status: "ok", data: scanned });
+    expect((await resolve()).map((t) => t.path)).toEqual([users]);
+    files.set(apiPath, api("/people/{id}"));
+    edit(apiPath);
+    expect(await resolve()).toEqual([]);
+    expect((await resolve(client.replace("/users/{id}", "/people/{id}"))).map((t) => t.path)).toEqual([users]);
+    files.set(apiPath, api());
+    files.set(users, inheriting.replace("implements UsersApi", ""));
+    edit(users);
+    expect(await resolve()).toEqual([]);
+    expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds the endpoint of a RestTemplate call too", async () => {
+    const calls = 'class Calls { RestTemplate r; void f() { r.getForObject("http://users/users/1", String.class); } }';
+    expect((await restTargets(clientPath, restCalls(calls)[0]!)).map((t) => t.name)).toEqual(["Users.load"]);
+  });
+});
+
 describe("RestTemplate and WebClient call sites", () => {
   const call = (url: string) =>
     restTargets(

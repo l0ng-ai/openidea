@@ -285,16 +285,41 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return response;
     }
-    if req.method() != Method::POST {
-        // No stream of server-initiated messages: every answer is in the POST's response.
-        let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "only POST");
-        response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
-        return response;
-    }
     if let Some(version) = req.headers().get("mcp-protocol-version")
         && !version.to_str().is_ok_and(|v| protocol::SUPPORTED.contains(&v))
     {
         return plain(StatusCode::BAD_REQUEST, "unsupported MCP-Protocol-Version");
+    }
+    let streams =
+        req.headers().get_all(header::ACCEPT).iter().any(|v| v.to_str().is_ok_and(|v| v.contains("text/event-stream")));
+    if req.method() == Method::GET
+        && streams
+        && let Registry::Project(registry) = &shared.registry
+        && let Some(mut changes) = registry.tool_changes()
+    {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let cancel = shared.cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tx.closed() => break,
+                    changed = changes.changed() => {
+                        if changed.is_err() { break; }
+                        // A pending invalidation already tells the client to refetch the whole list.
+                        let _ = tx.try_send(event(&serde_json::json!({
+                            "jsonrpc": "2.0", "method": "notifications/tools/list_changed"
+                        })));
+                    }
+                }
+            }
+        });
+        return stream_response(rx);
+    }
+    if req.method() != Method::POST {
+        let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "only POST");
+        response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
+        return response;
     }
     let scope = req.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or(&scope).to_owned();
     let session_nonce = req
@@ -305,8 +330,6 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let project = project_of(&req);
-    let streams =
-        req.headers().get_all(header::ACCEPT).iter().any(|v| v.to_str().is_ok_and(|v| v.contains("text/event-stream")));
     let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
         Ok(body) => body.to_bytes(),
         Err(e) => return plain(StatusCode::PAYLOAD_TOO_LARGE, &format!("request body: {e}")),
@@ -404,6 +427,10 @@ fn event_stream(mut handled: JoinHandle<Handled>, id: Value, token: Option<Value
             }
         }
     });
+    stream_response(rx)
+}
+
+fn stream_response(rx: tokio::sync::mpsc::Receiver<Bytes>) -> Reply {
     let mut response = Response::new(Either::Right(EventStream(rx)));
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));

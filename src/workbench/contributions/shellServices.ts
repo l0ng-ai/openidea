@@ -38,6 +38,8 @@ export interface NotificationService {
     suppressGroupAction?: boolean;
     /** Replaces an earlier notification with the same key. */
     key?: string;
+    /** What "Don't Show Again" mutes, when that is neither the key nor the title. */
+    muteId?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
     verbatim?: boolean;
     /**
@@ -52,7 +54,7 @@ export interface NotificationService {
      * silence what the IDE reports on its own, not the answer to a request.
      */
     userInitiated?: boolean;
-    /** Skip the chime even when "Play sound" is on (e.g. native OS sound already played). */
+    /** Skip the chime, and the OS notification's sound, even when "Play sound" is on (another sound was played). */
     silent?: boolean;
     /**
      * Set to false to keep it inside the IDE: no OS notification (or the dock badge that comes
@@ -81,6 +83,11 @@ export interface EmbeddedTerminalOptions {
   onResize(cols: number, rows: number): void;
   /** Directory relative file links resolve against. */
   cwd?: string;
+  /**
+   * Allow clicked web links to be claimed by consented in-IDE URL handlers.
+   * Defaults to `false` so sign-in terminals (`CliSignInDialog`) always open links in the browser.
+   */
+  allowUrlHandlers?: boolean;
   "aria-label"?: string;
 }
 
@@ -207,6 +214,9 @@ export interface CommitService {
   /** Replaces the message if the draft is still at `revision`; false when it changed. */
   setMessage(revision: number, message: string): boolean;
 }
+
+/** An independent commit message field can supply its own diff and draft revision. */
+export type CommitMessageTarget = Pick<CommitService, "changes" | "revision" | "setMessage">;
 
 export interface CommitChanges {
   /** The draft's revision the diff was read at, for `CommitService.setMessage`. */

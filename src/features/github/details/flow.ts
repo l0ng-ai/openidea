@@ -13,6 +13,7 @@ import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { errorMessage } from "../api/client";
+import { findSquashMessage } from "../api/requests";
 import type { GHCommitFile, GHPullRequest, GHPullRequestRequestedReviewer } from "../api/types";
 import { mergeCommitMessage, splitCommitMessage, type ReviewerWithState } from "../data/model";
 import { checkoutPullRequest, fileDiffData, prepareDiff } from "../data/local";
@@ -73,18 +74,25 @@ export function reRequestReview(
   return adjustReviewers(number, requested, [...requested, ...reviewers.map((r) => r.reviewer)]);
 }
 
+/** The message github.com would use; a server that doesn't offer it gets the commits' subjects. */
+async function squashMessage(pr: GHPullRequest): Promise<string> {
+  const proposed = await findSquashMessage(pr.number).catch(() => null);
+  if (proposed) return [proposed.title, proposed.body.trim()].filter(Boolean).join("\n\n");
+  const commits = await loadPullRequestData(pr.number, "commits");
+  return mergeCommitMessage(
+    pr,
+    commits.map((c) => c.commit.messageHeadline),
+  );
+}
+
 /** Merge… / Squash and Merge… (after the commit message dialog) / Rebase. */
 export function merge(number: number, method: MergeMethod) {
   return runFlow(number, async () => {
     const pr = await loadPullRequestData(number, "details");
     if (method === "rebase") return ops.mergePullRequest(number, "rebase", pr.headRefOid);
-    const headlines =
-      method === "squash"
-        ? (await loadPullRequestData(number, "commits")).map((c) => c.commit.messageHeadline)
-        : undefined;
     const message = await mergeCommitMessageDialog({
       title: method === "squash" ? "Squash and Merge Review" : "Merge Review",
-      message: mergeCommitMessage(pr, headlines),
+      message: method === "squash" ? await squashMessage(pr) : mergeCommitMessage(pr),
     });
     if (message === null) return;
     await ops.mergePullRequest(number, method, pr.headRefOid, splitCommitMessage(message));

@@ -248,7 +248,7 @@ pub fn mcp_server_status(host: &Host, window: &str) -> IdeResult<McpServerStatus
 
 /// Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
 /// enabled plugin-contributed `mcpTools`) for the window's project.
-#[command(trust = always)]
+#[command(trust = always, desktop_body = spawn)]
 pub fn mcp_server_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpProbeResult> {
     let started = Instant::now();
     let disabled = super::disabled_tools(host);

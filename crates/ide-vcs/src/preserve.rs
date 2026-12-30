@@ -106,7 +106,7 @@ fn write_marker(r: &Repo, saved: &Saved) -> IdeResult<()> {
     let saved = serde_json::to_vec(saved).map_err(|e| IdeError::internal(e.to_string()))?;
     let mut temporary = tempfile::NamedTempFile::new_in(&r.git_dir)?;
     temporary.write_all(&saved)?;
-    temporary.persist(r.git_dir.join(MARKER)).map_err(|error| error.error)?;
+    ide_core::replace::persist(temporary, &r.git_dir.join(MARKER))?;
     Ok(())
 }
 
@@ -414,6 +414,7 @@ fn restore_shelves(r: &Repo, shelves: &SavedShelves, allow_unstaged: bool) -> Id
     if conflicts.iter().all(|path| owned.iter().flatten().any(|file| file == path)) {
         for (entry, files) in pending.iter().zip(owned) {
             if files.iter().all(|file| !conflicts.contains(file)) {
+                crate::shelf::sync_restored(r.root(), files.iter().map(String::as_str))?;
                 crate::shelf::delete(&shelves.directory, &entry.id)?;
             }
         }
@@ -501,6 +502,8 @@ fn restore_shelf(
             crate::shelf::materialize_snapshot(r, directory, entry)?;
             let conflicts = apply_snapshot(r, snapshot, allow_unstaged)?;
             if conflicts.is_empty() {
+                let files = crate::patch::parse_patch(&crate::shelf::patch_of(directory, entry)?);
+                crate::shelf::sync_restored(r.root(), files.iter().map(|file| file.path.as_str()))?;
                 crate::shelf::delete(directory, entry)?;
             }
             Ok(conflicts)

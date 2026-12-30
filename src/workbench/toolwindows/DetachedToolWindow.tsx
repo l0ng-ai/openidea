@@ -14,6 +14,8 @@ import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
 import { notifyFocusElement } from "../focus";
+import { keepBehindDialogs } from "./behindDialogs";
+import { detachedFeatures, trackDetachedBounds } from "./detachedBounds";
 import { hideToolWindow, setToolWindowViewMode, useToolWindowLayout } from "./store";
 import styles from "./ToolWindows.module.css";
 
@@ -88,7 +90,7 @@ export function ToolWindowSurface({
     const child = window.open(
       new URL(`tool-window.html#${mode}-${serial}`, document.baseURI),
       "_blank",
-      "popup,width=560,height=420",
+      detachedFeatures(id),
     );
     const failed = () => {
       setToolWindowViewMode(id, "dockPinned");
@@ -188,6 +190,13 @@ export function ToolWindowSurface({
       root.className = styles.detached!;
       root.append(surface);
       setDoc(docRoot);
+      let stopBounds = () => {};
+      let stopBehind = () => {};
+      void native.then((w) => {
+        if (!live || !w) return;
+        stopBounds = trackDetachedBounds(id, w);
+        stopBehind = keepBehindDialogs(w, mode === "float", child);
+      });
       child.addEventListener("focus", focus);
       docRoot.addEventListener("focusin", focus);
       child.addEventListener("pagehide", close);
@@ -195,6 +204,8 @@ export function ToolWindowSurface({
       focus();
       dispose = () => {
         child.removeEventListener("pagehide", close);
+        stopBounds();
+        stopBehind();
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();

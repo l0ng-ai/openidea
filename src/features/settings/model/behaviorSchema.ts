@@ -7,6 +7,7 @@
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import type { FileIconThemeOptions, ThemeBackgroundImage, ThemeGlass } from "@/bindings";
 import { usePlatform } from "@/platform/platformInfo";
+import { isSoundId, type SoundId } from "@/platform/sound";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
 import { version as appVersion } from "../../../../package.json";
@@ -115,6 +116,8 @@ export interface AppearanceExtras {
   treeStickyScrollMaxRows: number;
   /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
   smoothScrolling: boolean;
+  /** macOS: distance of a mouse wheel step, in percent of the system's; the backend applies it. */
+  mouseWheelSpeed: number;
   fullPathInTitle: boolean;
   /** Project tabs of a window group take the width of their names instead of sharing the row. */
   projectTabsFitNames: boolean;
@@ -177,6 +180,12 @@ export interface GeneralExtras {
   /** System Settings › Updates › Update channel; defaults to the running build's channel. */
   updateChannel: UpdateChannelSetting;
   autoCheckUpdates: boolean;
+  /** System Settings › Updates › Plugins: announce newer versions of installed plugins. */
+  autoCheckPluginUpdates: boolean;
+  /** Download them without asking; they are installed the next time OpenIDEA starts. */
+  autoDownloadPluginUpdates: boolean;
+  /** System Settings: no network requests the user did not ask for. */
+  blockBackgroundRequests: boolean;
   /** System Settings › Updates: show the What's New page after the app starts a new version. */
   showWhatsNewAfterUpdate: boolean;
   /** Version the app last started with; empty on the first run. */
@@ -200,13 +209,20 @@ export interface NotificationGroupValid {
 /** When a finished terminal command notifies (#3712, Settings › Notifications › Terminal). */
 export type TerminalCompletionMode = "off" | "longRunning" | "all";
 
+export type AgentSound = SoundId | "none";
+export type AgentSoundsValid = Record<"finished" | "input" | "failed", AgentSound>;
+
 export interface NotificationsValid {
   balloons: boolean;
   sound: boolean;
+  /** Sound of each agent event, whatever `sound` says; `none` leaves it to `sound`. */
+  agentSounds: AgentSoundsValid;
   /** Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
   systemNotifications: boolean;
   /** Flash the taskbar or Dock icon when an agent waits for an answer and no OpenIDEA window is focused. */
   flashTaskbarOnAgentRequest: boolean;
+  /** Show the number of agent tasks waiting for the user on the app's icon. */
+  showAgentTasksOnAppIcon: boolean;
   /** Terminal command completions: off, long-running ones only (default), or every one. */
   terminalCompletion: TerminalCompletionMode;
   /** Mode `longRunning`: the run time a command must reach, in seconds. */
@@ -235,6 +251,7 @@ function validateMuted(raw: unknown): MutedNotificationValid[] {
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
 export const RECENT_PROJECTS_LIMIT = { min: 0, max: 200 } as const;
 export const HIBERNATE_TAB_MINUTES_LIMITS = { min: 1, max: 1440 } as const;
+export const MOUSE_WHEEL_SPEED = { min: 10, max: 400 } as const;
 export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 /**
  * Range of the "Maximum number of folders" setting for sticky folders in trees.
@@ -260,6 +277,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   treeStickyScroll: false,
   treeStickyScrollMaxRows: 5,
   smoothScrolling: true,
+  mouseWheelSpeed: 100,
   fullPathInTitle: false,
   projectTabsFitNames: false,
   projectColorsInToolbar: true,
@@ -305,6 +323,9 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   updateSource: "auto",
   updateChannel: BUILD_UPDATE_CHANNEL,
   autoCheckUpdates: true,
+  autoCheckPluginUpdates: true,
+  autoDownloadPluginUpdates: false,
+  blockBackgroundRequests: false,
   showWhatsNewAfterUpdate: true,
   lastRunVersion: "",
   defaultProjectDirectory: "",
@@ -319,8 +340,10 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
 export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   balloons: true,
   sound: false,
+  agentSounds: { finished: "none", input: "none", failed: "none" },
   systemNotifications: true,
   flashTaskbarOnAgentRequest: true,
+  showAgentTasksOnAppIcon: true,
   terminalCompletion: "longRunning",
   terminalThresholdSeconds: 10,
   groups: {},
@@ -365,6 +388,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     treeStickyScroll: b("treeStickyScroll"),
     treeStickyScrollMaxRows: int(a.treeStickyScrollMaxRows, d.treeStickyScrollMaxRows, TREE_STICKY_MAX_ROWS),
     smoothScrolling: b("smoothScrolling"),
+    mouseWheelSpeed: int(a.mouseWheelSpeed, d.mouseWheelSpeed, MOUSE_WHEEL_SPEED),
     fullPathInTitle: b("fullPathInTitle"),
     projectTabsFitNames: b("projectTabsFitNames"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
@@ -466,6 +490,9 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
+    autoCheckPluginUpdates: bool(g.autoCheckPluginUpdates, d.autoCheckPluginUpdates),
+    autoDownloadPluginUpdates: bool(g.autoDownloadPluginUpdates, d.autoDownloadPluginUpdates),
+    blockBackgroundRequests: bool(g.blockBackgroundRequests, d.blockBackgroundRequests),
     showWhatsNewAfterUpdate: bool(g.showWhatsNewAfterUpdate, d.showWhatsNewAfterUpdate),
     lastRunVersion: typeof g.lastRunVersion === "string" ? g.lastRunVersion : d.lastRunVersion,
     defaultProjectDirectory: typeof g.defaultProjectDirectory === "string" ? g.defaultProjectDirectory : "",
@@ -489,6 +516,8 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
 
 export function validateNotifications(raw: unknown): NotificationsValid {
   const n = obj(raw);
+  const sounds = obj(n.agentSounds);
+  const sound = (v: unknown): AgentSound => (isSoundId(v) ? v : "none");
   const groups: Record<string, NotificationGroupValid> = {};
   for (const [id, v] of Object.entries(obj(n.groups))) {
     const g = obj(v);
@@ -497,8 +526,10 @@ export function validateNotifications(raw: unknown): NotificationsValid {
   return {
     balloons: bool(n.balloons, DEFAULT_NOTIFICATIONS.balloons),
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
+    agentSounds: { finished: sound(sounds.finished), input: sound(sounds.input), failed: sound(sounds.failed) },
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
     flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),
+    showAgentTasksOnAppIcon: bool(n.showAgentTasksOnAppIcon, DEFAULT_NOTIFICATIONS.showAgentTasksOnAppIcon),
     terminalCompletion: oneOf(n.terminalCompletion, TERMINAL_COMPLETIONS, DEFAULT_NOTIFICATIONS.terminalCompletion),
     terminalThresholdSeconds: int(n.terminalThresholdSeconds, DEFAULT_NOTIFICATIONS.terminalThresholdSeconds, {
       min: 1,

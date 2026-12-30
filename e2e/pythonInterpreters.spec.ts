@@ -1,4 +1,4 @@
-import { expect, test, stubDesktop } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 /** Settings › Languages & Frameworks › Python › All Interpreters over a stubbed backend. */
@@ -91,4 +91,121 @@ test("removes an interpreter in use and drops it from the interpreter combo", as
   await dialog.getByRole("button", { name: "Python interpreter" }).click();
   await expect(page.getByRole("option", { name: /Python 3\.13 \(tools\)/ })).toBeVisible();
   await expect(page.getByRole("option", { name: /Python 3\.9/ })).toHaveCount(0);
+});
+
+test("creates Python environments in the background with status-bar progress, cancel, and error output", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await stubSettingsWrites(page);
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const dialog = await interpretersPage(page);
+  await dialog.getByRole("treeitem", { name: "Dependencies", exact: true }).click();
+
+  await page.evaluate(() => {
+    interface PendingVenv {
+      args: Record<string, unknown>;
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+    }
+    const pending: PendingVenv[] = [];
+    (window as unknown as { __venvRuns?: PendingVenv[] }).__venvRuns = pending;
+    window.__ipc.handlers.sdk_python_hatch_envs = () => [];
+    window.__ipc.handlers.sdk_python_packages = () => [];
+    window.__ipc.handlers.sdk_python_effective = () => "/project/.venv/bin/python";
+    window.__ipc.handlers.sdk_python_create_venv = (args) =>
+      new Promise((resolve, reject) => {
+        pending.push({ args, resolve, reject });
+      });
+    window.__ipc.handlers.cancel_request = ({ id }) => {
+      const match = pending.find((p) => p.args.request === id);
+      match?.reject({ kind: "cancelled", message: "cancelled" });
+    };
+  });
+
+  // 1. Start creation: Add Interpreter closes immediately and runs in Background Tasks with Cancel.
+  await dialog.getByRole("button", { name: "Add Interpreter…" }).click();
+  const addDialog = page.getByRole("dialog", { name: "Add Python Interpreter" });
+  await expect(addDialog).toBeVisible();
+  await addDialog.getByRole("button", { name: "OK" }).click();
+  await expect(addDialog).toBeHidden();
+  // Close Settings so the user can keep working while creation runs in the background.
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.evaluate(() => {
+    const run = (window as unknown as { __venvRuns: { args: Record<string, unknown> }[] }).__venvRuns[0]!;
+    window.__ipc.send(run.args.onOutput, "$ /usr/bin/python3 -m venv /project/.venv");
+    window.__ipc.send(run.args.onOutput, "Installing pip...");
+  });
+
+  const status = page.getByRole("button", { name: "Background tasks: Creating environment" });
+  await expect(status).toBeVisible();
+  await status.click();
+  const tasksPopup = page.getByRole("dialog", { name: "Background tasks", exact: true });
+  await expect(tasksPopup).toBeVisible();
+  await expect(tasksPopup.getByText("Installing pip...")).toBeVisible();
+  const firstRequestId = await page.evaluate(
+    () => (window as unknown as { __venvRuns: { args: { request: unknown } }[] }).__venvRuns[0]!.args.request,
+  );
+  await tasksPopup.getByRole("button", { name: "Cancel Creating environment" }).click();
+  await expect(tasksPopup).toBeHidden();
+  await expect(status).toBeHidden();
+  expect(await ipcCalls(page, "cancel_request")).toContainEqual({ id: firstRequestId });
+  await expect(page.getByText("Cannot create Python environment")).toHaveCount(0);
+
+  // 2. Failure surfaces a notification with command output.
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    void (await import(/* @vite-ignore */ actions)).executeAction("file.settings", "python.interpreter");
+  });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Add Interpreter…" }).click();
+  await expect(addDialog).toBeVisible();
+  await addDialog.getByRole("button", { name: "OK" }).click();
+  await expect(addDialog).toBeHidden();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await page.evaluate(() => {
+    const run = (
+      window as unknown as {
+        __venvRuns: { args: Record<string, unknown>; reject: (e: unknown) => void }[];
+      }
+    ).__venvRuns[1]!;
+    window.__ipc.send(run.args.onOutput, "$ /usr/bin/python3 -m venv /project/.venv");
+    window.__ipc.send(run.args.onOutput, "Error: ensurepip is not available");
+    run.reject({ kind: "io", message: "/usr/bin/python3 exited with status 1\nError: ensurepip is not available" });
+  });
+  await expect(page.getByText("Cannot create Python environment")).toBeVisible();
+  await expect(page.getByText(/Error: ensurepip is not available/)).toBeVisible();
+
+  // 3. Success updates the project interpreter and notifies the user.
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    void (await import(/* @vite-ignore */ actions)).executeAction("file.settings", "python.interpreter");
+  });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Add Interpreter…" }).click();
+  await expect(addDialog).toBeVisible();
+  await addDialog.getByLabel("Location:").fill("/project/.venv-bg");
+  await addDialog.getByRole("button", { name: "OK" }).click();
+  await expect(addDialog).toBeHidden();
+
+  await page.evaluate(() => {
+    const run = (
+      window as unknown as {
+        __venvRuns: { args: Record<string, unknown>; resolve: (v: unknown) => void }[];
+      }
+    ).__venvRuns[2]!;
+    run.resolve({
+      path: "/project/.venv-bg/bin/python",
+      name: "Python 3.12 (.venv-bg)",
+      version: "3.12.0",
+      source: "venv",
+      home: "/project/.venv-bg",
+      extra: null,
+    });
+  });
+  await expect(page.getByText("Python environment created")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Python interpreter" })).toHaveText("Python 3.12 (.venv-bg)");
 });

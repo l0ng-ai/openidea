@@ -5,7 +5,7 @@
  */
 import { useEffect, useId, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import clsx from "clsx";
-import { call, commands, IpcError, isTauri, type FsConnection, type RemoteEntry } from "@/platform/ipc";
+import { call, commands, IpcError, type FsConnection, type RemoteEntry } from "@/platform/ipc";
 import { useTx, tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
@@ -34,7 +34,8 @@ import {
 } from "@/ui";
 import { GlobListEditor, Row } from "../components/Form";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
-import { usePageContext, useSetting, useSettingsFormFor } from "../components/context";
+import { useSetting } from "../components/context";
+import { useSavedPassword } from "../components/savedPassword";
 import {
   addMapping,
   fixDefaultServer,
@@ -290,46 +291,13 @@ function TextField({
   );
 }
 
-interface FtpPassword {
-  password: string;
-  save: boolean;
-}
-
-/** The FTP password, staged like a setting and written to the saved passwords on Apply. */
-function useFtpPassword(secretKey: string, ftp: boolean) {
-  const page = usePageContext();
-  const form = useSettingsFormFor(page.pageId, page.scope);
-  const [known, setKnown] = useState<{ key: string; saved: boolean } | null>(null);
-  const saved = known?.key === secretKey && known.saved;
-  useEffect(() => {
-    let live = true;
-    if (ftp && isTauri())
-      void commands.sshPasswordSaved(secretKey).then(
-        (stored) => live && setKnown({ key: secretKey, saved: stored }),
-        () => {},
-      );
-    return () => {
-      live = false;
-    };
-  }, [secretKey, ftp]);
-  const base: FtpPassword = { password: "", save: saved };
-  const value = form.useExternal<FtpPassword>(`ftpPassword.${secretKey}`, base, async ({ password, save }) => {
-    if (password) await commands.sshSetSecret(secretKey, password, save);
-    else if (!save) await commands.sshSetSecret(secretKey, null, false);
-    const stored = password ? save : save && saved;
-    setKnown({ key: secretKey, saved: stored });
-    return { password: "", save: stored };
-  });
-  return { ...value, saved };
-}
-
 function FtpRows({
   ftp,
   secret,
   update,
 }: {
   ftp: FtpConnectionValid;
-  secret: ReturnType<typeof useFtpPassword>;
+  secret: ReturnType<typeof useSavedPassword>;
   update: (patch: Partial<FtpConnectionValid>) => void;
 }) {
   const hostId = useId();
@@ -424,7 +392,7 @@ function ConnectionTab({
   const [result, setTest] = useState<TestState | null>(null);
   const connection = deploymentConnection(server);
   const ftp = server.kind === "ftp" || server.kind === "ftps";
-  const secret = useFtpPassword(deploymentSecretKey(server), ftp);
+  const secret = useSavedPassword("ftpPassword", deploymentSecretKey(server), ftp);
   // A password typed but not applied yet is what Test Connection logs in with.
   const typedPassword = (ftp && secret.value.password) || null;
   const testKey = JSON.stringify([server.kind, server.sshConfig, server.ftp, server.rootPath, typedPassword]);
@@ -769,6 +737,7 @@ export function DeploymentServersEditor() {
   const current = selected?.kind === "server" ? (list.find((s) => s.id === selected.id) ?? null) : null;
   const currentGroup = selected?.kind === "group" ? (groupList.find((g) => g.id === selected.id) ?? null) : null;
   const effectiveDefault = fixDefaultServer(list, defaultServer ?? "", groupList);
+  const selectedIsDefault = !!effectiveDefault && (current ?? currentGroup)?.id === effectiveDefault;
 
   const commit = (next: DeploymentServerValid[]) => {
     setServers(next);
@@ -780,7 +749,7 @@ export function DeploymentServersEditor() {
   const update = (patch: Partial<DeploymentServerValid>) => {
     if (current) commit(list.map((s) => (s.id === current.id ? { ...s, ...patch } : s)));
   };
-  /** Removing the default group makes the first server the default again. */
+  /** Removing the default group leaves no default. */
   const removeGroups = (rest: DeploymentGroupValid[]) => {
     setGroups(rest);
     const d = fixDefaultServer(list, defaultServer ?? "", rest);
@@ -793,6 +762,8 @@ export function DeploymentServersEditor() {
     const server = newServer(list, base);
     const next = [...list, server];
     commit(next);
+    // Only the first server becomes the default by itself.
+    if (!list.length && !effectiveDefault) setDefaultServer(server.id);
     if (groupId) {
       setGroups(groupList.map((g) => (g.id === groupId ? toggleGroupServer(g, server.id, next) : g)));
     }
@@ -854,12 +825,10 @@ export function DeploymentServersEditor() {
     e.stopPropagation();
     setSelected(target);
     const server = target?.kind === "server" ? list.find((s) => s.id === target.id) : undefined;
-    const defaultItem = (id: string): MenuItem => ({
-      label: "Use as Default",
-      icon: "check",
-      disabled: id === effectiveDefault,
-      run: () => setDefaultServer(id),
-    });
+    const defaultItem = (id: string): MenuItem =>
+      id === effectiveDefault
+        ? { label: "Stop Using as Default", run: () => setDefaultServer("") }
+        : { label: "Use as Default", icon: "check", run: () => setDefaultServer(id) };
     showContextMenu(e, [
       { label: "Add", icon: "plus", submenu: target?.kind === "group" ? addItemsFor(target.id) : addItems },
       ...(server
@@ -895,12 +864,12 @@ export function DeploymentServersEditor() {
           />
           <IconButton
             icon="check"
-            title="Use as Default"
+            title={selectedIsDefault ? "Stop Using as Default" : "Use as Default"}
             size="small"
-            disabled={(current ?? currentGroup)?.id === effectiveDefault || (!current && !currentGroup)}
+            disabled={!current && !currentGroup}
             onClick={() => {
               const id = (current ?? currentGroup)?.id;
-              if (id) setDefaultServer(id);
+              if (id) setDefaultServer(selectedIsDefault ? "" : id);
             }}
           />
         </div>

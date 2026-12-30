@@ -1,0 +1,64 @@
+/** What the commit, rollback and add actions apply to; their operations load when one runs. */
+import type { CommitApplyKind, FileStatus } from "@/bindings";
+import { groupOf } from "./changes";
+import { currentPlan } from "./commitSelection";
+import { effectiveKind, stripSlash } from "./model";
+import { useVcs } from "./store";
+
+export function firstLine(message: string): string {
+  return (
+    message
+      .split("\n")
+      .find((l) => l.trim())
+      ?.trim() ?? ""
+  );
+}
+
+export const KEEP_AMEND_COMMIT = "vcs.keepAmendCommit";
+
+export function selectedApplyOperations(repositories: readonly (string | null)[]) {
+  const { root, roots, operations } = useVcs.getState();
+  return repositories.flatMap<{ repo: string; op: CommitApplyKind }>((target) => {
+    const repo = target ?? roots[0] ?? root;
+    const op = repo ? operations[repo] : null;
+    return repo && (op === "cherry-pick" || op === "revert") ? [{ repo, op }] : [];
+  });
+}
+
+export function hasSelectedApplyOperation(): boolean {
+  return selectedApplyOperations(currentPlan().repositories).length > 0;
+}
+
+/** Files the Rollback action applies to by default. */
+export function rollbackCandidates(
+  paths?: readonly string[],
+  status: readonly FileStatus[] = useVcs.getState().status,
+): FileStatus[] {
+  const changed = status.filter((f) => {
+    const g = groupOf(f);
+    return g === "changes" || g === "conflicts";
+  });
+  if (!paths?.length) return changed;
+  const set = new Set(paths.map(stripSlash));
+  // A selected change is just that change; other paths are folders and take the changes below them.
+  const entries = new Set(status.map((f) => stripSlash(f.path)));
+  const folders = [...set].filter((s) => !entries.has(s));
+  return changed.filter((f) => {
+    const p = stripSlash(f.path);
+    return set.has(p) || folders.some((s) => p.startsWith(s + "/"));
+  });
+}
+
+/**
+ * Add to VCS targets: the unversioned files among `paths` or below a selected
+ * directory. Tracked changes inside a directory are not staged (unlike `git add -A dir`).
+ */
+export function addToVcsTargets(paths: readonly string[], status: readonly FileStatus[]): string[] {
+  const untracked = status.filter((f) => effectiveKind(f) === "untracked").map((f) => stripSlash(f.path));
+  const out = new Set<string>();
+  for (const raw of paths) {
+    const p = stripSlash(raw);
+    for (const u of untracked) if (u === p || u.startsWith(`${p}/`)) out.add(u);
+  }
+  return [...out];
+}

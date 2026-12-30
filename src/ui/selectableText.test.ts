@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerUrlHandler } from "@/platform/openUrl";
 import { usePlatform } from "@/platform/platformInfo";
 import { copyMenuFor, copySelectionOnKeyDown, copyText, selectableText, textFieldMenuFor } from "./selectableText";
 
@@ -50,11 +51,29 @@ describe("copyMenuFor", () => {
     if (selection !== "none") select(document.getElementById(selection)!);
     const node = target === "text" ? document.getElementById("nested")!.firstChild : document.getElementById(target);
     const items = copyMenuFor(node)!;
-    expect(items.map((i) => ("label" in i ? i.label : null))).toEqual(["Copy", "Copy Link Address"]);
+    expect(items.map((i) => ("label" in i ? i.label : null))).toEqual(["Copy", "Copy Link Address", "Open in Browser"]);
     const link = items[1]!;
     if ("run" in link) link.run?.();
     await Promise.resolve();
     expect(writeText).toHaveBeenCalledWith(url);
+  });
+
+  it("opens Open in Browser directly in the browser, bypassing registered plugin URL handlers", async () => {
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const handler = vi.fn(async () => true);
+    const off = registerUrlHandler({ id: "slack", hosts: ["acme.slack.com"], open: handler });
+    try {
+      const url = "https://acme.slack.com/archives/C01/p1";
+      mount(`<div class="${selectableText}"><a id="link" href="${url}">Thread</a></div>`);
+      const items = copyMenuFor(document.getElementById("link"))!;
+      const openInBrowser = items.find((i) => "label" in i && i.label === "Open in Browser")!;
+      if ("run" in openInBrowser) openInBrowser.run?.();
+      await Promise.resolve();
+      expect(handler).not.toHaveBeenCalled();
+      expect(windowOpen).toHaveBeenCalledWith(url, "_blank", "noopener");
+    } finally {
+      off();
+    }
   });
 
   it("keeps Copy on a link copying the selected text", async () => {
@@ -222,5 +241,27 @@ describe("textFieldMenuFor shortcuts", () => {
   it("labels them with ⌘ on macOS", () => {
     usePlatform.setState({ os: "macos" });
     expect(shortcuts()).toEqual(["⌘X", "⌘C", "⌘V", "⌘A"]);
+  });
+});
+
+describe("textFieldMenuFor on a link in editable text", () => {
+  const labels = (html: string, target: string) =>
+    (textFieldMenuFor(mount(html).querySelector(target)) ?? []).flatMap((i) => ("label" in i ? [i.label] : []));
+  const text = (href: string) => `<div contenteditable="true"><a href="${href}"><code>x</code></a></div>`;
+  const edit = ["Cut", "Copy", "Paste"];
+
+  it("offers the link's items next to the edit items", () => {
+    expect(labels(text("https://example.org/"), "code")).toEqual([
+      ...edit,
+      "Copy Link Address",
+      "Open in Browser",
+      "Select All",
+    ]);
+    expect(labels(text("docs/setup.md"), "code")).toEqual([...edit, "Copy Link Address", "Select All"]);
+    expect(labels(text("#top"), "code")).toEqual([...edit, "Select All"]);
+  });
+
+  it("leaves a text field inside a link to its own text", () => {
+    expect(labels(`<a href="https://example.org/"><input></a>`, "input")).toEqual([...edit, "Select All"]);
   });
 });

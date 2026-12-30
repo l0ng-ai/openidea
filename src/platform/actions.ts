@@ -18,6 +18,7 @@
 import { create } from "zustand";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { formatMessage, lookup, tx, useI18n } from "./i18n";
+import { registrationsHeld, registryStore, whenRegistrationsNotify } from "./registryStore";
 
 export interface ActionContext {
   ctx: ContextKeys;
@@ -81,14 +82,36 @@ export interface Action {
    * by themselves, not ones that wait on the user (a dialog).
    */
   indicatesRunning?: boolean;
-  run: (c: ActionContext) => void | Promise<void>;
+  /** What a promise resolves to is ignored; actions that finish later return it so callers can wait. */
+  run: (c: ActionContext) => void | Promise<unknown>;
 }
 
 interface ActionStore {
   actions: Map<string, Action>;
 }
 
-export const useActions = create<ActionStore>(() => ({ actions: new Map() }));
+export const useActions = create<ActionStore>(registryStore<ActionStore>(() => ({ actions: new Map() })));
+
+/** The map being filled while registrations are held, so that not each copies a thousand actions. */
+let draft: Map<string, Action> | null = null;
+
+/** Subscribers get a map of their own: the draft may have been read, and memoised, half filled. */
+function publishDraft() {
+  if (!draft) return;
+  draft = null;
+  useActions.setState((s) => ({ actions: new Map(s.actions) }));
+}
+
+function updateActions(update: (actions: Map<string, Action>) => void) {
+  if (draft) return update(draft);
+  const actions = new Map(useActions.getState().actions);
+  update(actions);
+  if (registrationsHeld()) {
+    draft = actions;
+    whenRegistrationsNotify(publishDraft);
+  }
+  useActions.setState({ actions });
+}
 
 /** Ids of `indicatesRunning` actions with a run in flight, with how many. */
 export const useRunningActions = create<{ running: ReadonlyMap<string, number> }>(() => ({ running: new Map() }));
@@ -140,7 +163,7 @@ function localize(source: Action): Action {
 
 useI18n.subscribe((s, prev) => {
   if ((s.messages === prev.messages && s.texts === prev.texts) || !sources.size) return;
-  useActions.setState({ actions: new Map([...sources].map(([id, a]) => [id, localize(a)])) });
+  updateActions((actions) => sources.forEach((a, id) => actions.set(id, localize(a))));
 });
 
 /**
@@ -153,7 +176,7 @@ export function retitleAction(id: string, title: string | undefined) {
   if (title) titleOverrides.set(id, title);
   else titleOverrides.delete(id);
   const source = sources.get(id);
-  if (source) useActions.setState((s) => ({ actions: new Map(s.actions).set(id, localize(source)) }));
+  if (source) updateActions((actions) => actions.set(id, localize(source)));
 }
 
 /** Adds `action` to the written sources; returns a disposer that removes it. */
@@ -162,18 +185,14 @@ function addSource(action: Action): () => void {
   return () => {
     if (sources.get(action.id) !== action) return;
     sources.delete(action.id);
-    useActions.setState((s) => {
-      const actions = new Map(s.actions);
-      actions.delete(action.id);
-      return { actions };
-    });
+    updateActions((actions) => actions.delete(action.id));
   };
 }
 
 /** Registers an action; returns a disposer. Re-registering an id replaces it. */
 export function registerAction(action: Action): () => void {
   const dispose = addSource(action);
-  useActions.setState((s) => ({ actions: new Map(s.actions).set(action.id, localize(action)) }));
+  updateActions((actions) => actions.set(action.id, localize(action)));
   return dispose;
 }
 
@@ -185,13 +204,7 @@ export function registerActions(actions: Action[]): () => void {
   }
   // One state update for the batch: features register dozens of actions at start-up,
   // and cloning the whole map per action made that O(n²).
-  if (owned.size) {
-    useActions.setState((s) => {
-      const next = new Map(s.actions);
-      for (const [id, action] of owned) next.set(id, localize(action));
-      return { actions: next };
-    });
-  }
+  if (owned.size) updateActions((actions) => owned.forEach((action, id) => actions.set(id, localize(action))));
   return () => {
     const removed: string[] = [];
     for (const [id, action] of owned) {
@@ -200,11 +213,7 @@ export function registerActions(actions: Action[]): () => void {
       removed.push(id);
     }
     if (!removed.length) return;
-    useActions.setState((s) => {
-      const next = new Map(s.actions);
-      for (const id of removed) next.delete(id);
-      return { actions: next };
-    });
+    updateActions((actions) => removed.forEach((id) => actions.delete(id)));
   };
 }
 
@@ -222,11 +231,7 @@ export function overrideActions(actions: Action[]): () => void {
     dispose();
     if (!restore.length) return;
     for (const action of restore) sources.set(action.id, action);
-    useActions.setState((s) => {
-      const next = new Map(s.actions);
-      for (const action of restore) next.set(action.id, localize(action));
-      return { actions: next };
-    });
+    updateActions((actions) => restore.forEach((action) => actions.set(action.id, localize(action))));
   };
 }
 
@@ -343,7 +348,7 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
       }
   if (action.indicatesRunning) trackRun(id, 1);
   try {
-    let pending: void | Promise<void>;
+    let pending: void | Promise<unknown>;
     nesting++;
     try {
       pending = action.run({ ctx, arg });

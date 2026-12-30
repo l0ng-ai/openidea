@@ -791,7 +791,7 @@ fn extract_preview_model_locked(
         if per_project {
             args.push(gradle::ISOLATED_PROJECTS_ARG.into());
         } else {
-            args.push("-Dorg.gradle.configuration-cache=false".into());
+            args.extend(gradle::NO_CONFIGURATION_CACHE.map(String::from));
             args.extend(gradle::no_isolated_projects(req.build_dir, req.env));
         }
         args.extend([

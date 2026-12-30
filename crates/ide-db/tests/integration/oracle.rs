@@ -1,0 +1,104 @@
+//! Live Oracle checks, skipped unless OPENIDEA_ORACLE_TEST=user/password@host:port/service names a
+//! throwaway server; the user needs the DBA role.
+
+use ide_core::CancellationToken;
+use ide_db::{DataSource, DbDriver, DbManager, DbPersistence, TableDetails};
+
+async fn manager(tmp: &tempfile::TempDir) -> Option<DbManager> {
+    let spec = std::env::var("OPENIDEA_ORACLE_TEST").ok().filter(|s| !s.is_empty())?;
+    let (auth, addr) = spec.split_once('@').expect("user/password@host:port/service");
+    let (user, password) = auth.split_once('/').expect("user/password");
+    let (host, service) = addr.split_once('/').expect("host:port/service");
+    let (host, port) = host.split_once(':').expect("host:port");
+    let root = tmp.path().to_path_buf();
+    let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
+    let db = DbManager::new(root.clone(), root.join("passwords.json"), root.join("history.json"), ssh);
+    db.save_sources(vec![DataSource {
+        id: "o".into(),
+        name: "oracle".into(),
+        driver: DbDriver::Oracle,
+        host: host.into(),
+        port: Some(port.parse().unwrap()),
+        database: service.into(),
+        user: user.into(),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    db.set_password("o", Some(password.into()), false).await.unwrap();
+    Some(db)
+}
+
+/// Modify Table's properties: tablespace, partition key, attributes and compression are read, and the
+/// statements the dialog generates change them, keep the rows and leave the indexes usable.
+#[tokio::test]
+async fn oracle_table_properties_are_read_and_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let name = format!("OI_PROPS_{}", std::process::id());
+    let run = async |statement: String| {
+        db.execute("o", &statement, 10, &c).await.unwrap_or_else(|e| panic!("{statement}: {}", e.message))
+    };
+    let read = async |table: &str| db.table_details("o", &name, table).await.unwrap();
+    let options = |d: &TableDetails| {
+        let all: Vec<_> = d.storage_options.iter().flatten().map(|(name, value)| format!("{name}={value}")).collect();
+        all.join(",")
+    };
+    for statement in [
+        format!(
+            "create user {name} no authentication default tablespace users quota unlimited on users quota unlimited on sysaux"
+        ),
+        format!("create table {name}.orders (id number primary key, state varchar2(10)) pctfree 20"),
+        format!("comment on table {name}.orders is 'Orders'"),
+        format!("create index {name}.orders_state on {name}.orders (state)"),
+        format!("insert into {name}.orders values (1, 'new')"),
+        format!(
+            "create table {name}.events (id number, y number, z number) \
+             partition by list (y, z) (partition p values (default))"
+        ),
+        format!("create global temporary table {name}.scratch (id number)"),
+        format!("create table {name}.lookup (id number primary key) organization index"),
+        format!("comment on table {name}.lookup is 'Lookup'"),
+        format!("create view {name}.seen as select id from {name}.orders"),
+        format!("comment on table {name}.seen is 'Seen'"),
+    ] {
+        run(statement).await;
+    }
+
+    let orders = read("ORDERS").await;
+    assert_eq!((orders.tablespace.as_deref(), orders.comment.as_deref()), (Some("USERS"), Some("Orders")));
+    assert_eq!(options(&orders), "pctfree=20,initrans=1,data_compression=none");
+    let tablespaces = orders.tablespaces.unwrap();
+    assert!(tablespaces.iter().any(|t| t == "USERS") && !tablespaces.iter().any(|t| t == "TEMP"), "{tablespaces:?}");
+    let events = read("EVENTS").await;
+    assert_eq!((events.tablespace, events.partitioning.as_deref()), (None, Some("LIST (Y, Z)")));
+    assert_eq!(events.storage_options, None);
+    let scratch = read("SCRATCH").await;
+    assert_eq!((scratch.persistence, scratch.storage_options), (Some(DbPersistence::Temporary), None));
+    // Neither can be moved, but their comments are read.
+    for (table, comment) in [("LOOKUP", "Lookup"), ("SEEN", "Seen")] {
+        let d = read(table).await;
+        assert_eq!((d.comment.as_deref(), d.tablespace, d.storage_options), (Some(comment), None, None));
+    }
+
+    for (change, tablespace, expected) in [
+        ("pctfree 5 initrans 2", "USERS", "pctfree=5,initrans=2,data_compression=none"),
+        (
+            "move tablespace SYSAUX pctfree 5 row store compress basic update indexes",
+            "SYSAUX",
+            "pctfree=5,initrans=2,data_compression=basic",
+        ),
+        ("move row store compress advanced update indexes", "SYSAUX", "pctfree=5,initrans=2,data_compression=advanced"),
+        ("move tablespace USERS nocompress update indexes", "USERS", "pctfree=5,initrans=2,data_compression=none"),
+    ] {
+        run(format!("alter table {name}.ORDERS {change}")).await;
+        let d = read("ORDERS").await;
+        assert_eq!(options(&d), expected);
+        assert_eq!(d.tablespace.as_deref(), Some(tablespace));
+    }
+    let unusable = format!("select count(*) from all_indexes where owner = '{name}' and status = 'UNUSABLE'");
+    assert_eq!(run(unusable).await.rows[0][0].as_deref(), Some("0"));
+    assert_eq!(run(format!("select count(*) from {name}.orders")).await.rows[0][0].as_deref(), Some("1"));
+    run(format!("drop user {name} cascade")).await;
+}

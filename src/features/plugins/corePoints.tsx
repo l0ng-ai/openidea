@@ -23,7 +23,7 @@ import { Badge, Button, Kbd, T } from "@/ui";
 import { addIconTheme, iconThemeKey, selectIconTheme, useSelectedIconTheme } from "./iconThemes";
 import { defineUiPoint, type UiItem } from "./projection";
 import { projectMergeEditor, type MergeEditorDecl } from "./mergeEditors";
-import { SecretsDetails, type SecretDecl } from "./secrets";
+import { SecretGroupDetails, SecretsDetails, type SecretDecl, type SecretGroupDecl } from "./secrets";
 import { pluginSettingsPageId } from "./settings";
 import { pluginsBackend } from "./backend";
 import { isLive, runPluginCommand, usePlugins } from "./store";
@@ -375,6 +375,8 @@ export function defineCoreUiPoints(): () => void {
     }),
     // Stored by the backend; listed here with a field per secret.
     defineUiPoint<SecretDecl>("secrets", { title: "Secrets", Details: SecretsDetails }),
+    // Groups the plugin fills at runtime with `<group>/<id>` entries.
+    defineUiPoint<SecretGroupDecl>("secretGroups", { title: "Secret Groups", Details: SecretGroupDetails }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

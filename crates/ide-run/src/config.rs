@@ -132,6 +132,8 @@ struct FileConfig {
     focus_tool_window: bool,
     #[serde(default, alias = "emulateTerminal")]
     emulate_terminal: bool,
+    #[serde(default)]
+    elevated: bool,
     #[serde(alias = "stopCommand")]
     stop_command: Option<String>,
     target: Option<String>,
@@ -208,6 +210,7 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 open_tool_window: c.open_tool_window,
                 focus_tool_window: c.focus_tool_window,
                 emulate_terminal: c.emulate_terminal,
+                elevated: c.elevated,
                 stop_command: non_empty(c.stop_command),
                 // Only the exact empty string explicitly selects Local machine.
                 target: c.target.filter(|s| s.is_empty() || !s.trim().is_empty()),
@@ -322,6 +325,7 @@ fn to_table(c: &RunConfig) -> Table {
         ("show-on-stderr", x.show_on_stderr),
         ("focus-tool-window", x.focus_tool_window),
         ("emulate-terminal", x.emulate_terminal),
+        ("elevated", x.elevated),
         ("watch", x.watch),
     ] {
         if on {
@@ -385,11 +389,8 @@ fn write_array(path: &Path, key: &str, configs: &[&RunConfig], suppressed: Optio
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
+    // The project watcher skips this writer's temporary file, which Git doesn't ignore.
+    ide_vfs::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 

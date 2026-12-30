@@ -24,7 +24,6 @@ import {
 } from "./CommitView";
 import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
-import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
@@ -61,9 +60,13 @@ export function showCommitDialog(preferredList: string | null = null) {
   // or else at the active list.
   useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
+  let closed = false;
   openDialog((close) => (
     <CommitDialog
       onClose={() => {
+        // A commit still running at Cancel closes again when it ends, maybe under a newer dialog.
+        if (closed) return;
+        closed = true;
         open = false;
         useCommit.setState({ dialogList: null });
         close();
@@ -103,11 +106,14 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const legend = commitLegend(includedFiles);
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
   const [initialSize] = useState(loadCommitDialogSize);
+  // Not cleared in the store: Local Changes shares it, and its Commit… starts from it.
+  const list = useCommit((s) => s.dialogList);
+  const [left, setLeft] = useState({ list, selection: null as readonly string[] | null });
+  if (left.list !== list) setLeft({ list, selection: useCommit.getState().selection });
   return (
     <Dialog
       open
@@ -134,7 +140,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               {
                 label: commitAndPushLabel(amend),
                 role: "extra" as const,
-                disabled: !runner.canCommit || !!remoteBusy,
+                disabled: !runner.canPush,
                 title: formatBinding(hostBinding("Alt+Meta+Enter")),
                 onClick: () => void runner.run(true),
               },
@@ -162,7 +168,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                   <div className={styles.changes}>
                     <ChangelistChooser />
                     <div className={styles.tree}>
-                      <ChangesTree mode="dialog" />
+                      <ChangesTree mode="dialog" runner={runner} />
                     </div>
                     {legend.length > 0 && (
                       <div className={styles.legend} role="status" aria-label={tx("Included changes")}>
@@ -192,7 +198,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               <SplitHandle />
               <SplitPanel id="diff" defaultSize="40%" minSize="120px">
                 <div className={styles.diff} role="region" aria-label={tx("Diff")}>
-                  <DialogDiffPreview />
+                  <DialogDiffPreview left={left.selection} />
                 </div>
               </SplitPanel>
             </>

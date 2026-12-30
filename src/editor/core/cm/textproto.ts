@@ -13,14 +13,18 @@ import {
 import type { EditorState } from "@codemirror/state";
 
 interface TextprotoState {
-  /** The next token is a value: after `:` or inside a `[...]` list. */
+  /** The next token is a value: after `:`. */
   value: boolean;
-  /** Open `[` brackets of value lists (`tags: ["a", "b"]`). */
-  lists: number;
+  /** A field name was just read, so `[` opens its list (`items [{ … }]`), not an extension name. */
+  named: boolean;
+  /** Closing brackets of the open messages and value lists, innermost last. */
+  closers: string;
 }
 
+const CLOSE: Record<string, string> = { "{": "}", "<": ">", "[": "]" };
+
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*/;
-const NUMBER = /^-?(?:0[xX][0-9a-fA-F]+|0[0-7]*(?![0-9.eE])|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?)/;
+const NUMBER = /^-?(?:0[xX][0-9a-fA-F]+|0[0-7]*(?![0-9.eEfF])|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?)/;
 const ATOMS = /^(?:-?(?:inf|infinity|nan)|true|false|True|False|t|f)$/i;
 
 function string(stream: StringStream, quote: string): string {
@@ -35,7 +39,7 @@ function string(stream: StringStream, quote: string): string {
 
 const parser: StreamParser<TextprotoState> = {
   name: "textproto",
-  startState: () => ({ value: false, lists: 0 }),
+  startState: () => ({ value: false, named: false, closers: "" }),
   copyState: (s) => ({ ...s }),
   token(stream, state) {
     if (stream.eatSpace()) return null;
@@ -44,61 +48,55 @@ const parser: StreamParser<TextprotoState> = {
       return "comment";
     }
     const ch = stream.peek()!;
-    if (ch === '"' || ch === "'") {
-      stream.next();
-      if (state.lists === 0) state.value = false;
-      return string(stream, ch);
-    }
-    if (!state.value && state.lists === 0 && ch === "[") {
+    const named = state.named;
+    state.named = false;
+    // Inside a list everything is a value, up to the fields of a message in it.
+    const value = state.value || state.closers.endsWith("]");
+    if (ch === "[" && !value && !named) {
       // A field name in brackets: an extension or an `Any` type URL.
       stream.next();
       stream.match(/^[^\]\n]*/);
       stream.eat("]");
+      state.named = true;
       return "propertyName";
-    }
-    if (ch === "[") {
-      stream.next();
-      state.lists++;
-      return "bracket";
-    }
-    if (ch === "]") {
-      stream.next();
-      state.lists = Math.max(0, state.lists - 1);
-      if (state.lists === 0) state.value = false;
-      return "bracket";
-    }
-    if (ch === "{" || ch === "<" || ch === "}" || ch === ">") {
-      stream.next();
-      state.value = false;
-      return "bracket";
     }
     if (ch === ":") {
       stream.next();
       state.value = true;
       return "punctuation";
     }
+    if (!value && stream.match(IDENT)) {
+      state.named = true;
+      return "propertyName";
+    }
+    state.value = false;
+    if (ch === '"' || ch === "'") {
+      stream.next();
+      return string(stream, ch);
+    }
+    if (CLOSE[ch]) {
+      stream.next();
+      state.closers += CLOSE[ch];
+      return "bracket";
+    }
+    if (ch === "]" || ch === "}" || ch === ">") {
+      stream.next();
+      // Closes what is still open inside it too; a stray bracket closes nothing.
+      const open = state.closers.lastIndexOf(ch);
+      if (open >= 0) state.closers = state.closers.slice(0, open);
+      return "bracket";
+    }
     if (ch === "," || ch === ";") {
       stream.next();
-      if (state.lists === 0) state.value = false;
       return "punctuation";
     }
-    if (state.value || state.lists > 0) {
-      const number = stream.match(NUMBER);
-      if (number) {
-        if (state.lists === 0) state.value = false;
-        return "number";
-      }
+    if (value) {
+      if (stream.match(NUMBER)) return "number";
       const word = stream.match(IDENT) as RegExpMatchArray | null;
-      if (word) {
-        if (state.lists === 0) state.value = false;
-        return ATOMS.test(word[0]) ? "atom" : "variableName.special";
-      }
-      if (stream.match(/^-\s*(?:inf|infinity|nan)\b/i)) {
-        if (state.lists === 0) state.value = false;
-        return "atom";
-      }
-    } else if (stream.match(IDENT)) {
-      return "propertyName";
+      if (word) return ATOMS.test(word[0]) ? "atom" : "variableName.special";
+      if (stream.match(/^-\s*(?:inf|infinity|nan)\b/i)) return "atom";
+      // `- 5`: the number is still to come.
+      state.value = true;
     }
     stream.next();
     return null;
@@ -111,11 +109,12 @@ const parser: StreamParser<TextprotoState> = {
 
 export const textprotoLanguage = StreamLanguage.define(parser);
 
-const CLOSE: Record<string, string> = { "{": "}", "<": ">", "[": "]" };
-
 /** A message or list that opens at the end of a line folds to its closing bracket. */
 export function textprotoFold(state: EditorState, lineStart: number, lineEnd: number) {
-  const text = state.doc.sliceString(lineStart, lineEnd).replace(/\s*#.*$/, "");
+  // Blank out strings, then drop the comment: a `#` or a bracket in a string is text.
+  const text = state.doc
+    .sliceString(lineStart, lineEnd)
+    .replace(/"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|#.*$/g, (m) => (m[0] === "#" ? "" : "_".repeat(m.length)));
   const open = /[{<[]\s*$/.exec(text);
   if (!open) return null;
   const opener = open[0][0]!;

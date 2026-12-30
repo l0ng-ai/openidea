@@ -121,8 +121,9 @@ fn settings_folders(ides: &[IdeDir]) -> Vec<InstalledIdeSettings> {
 
 fn settings_modified(config: &Path) -> Option<std::time::SystemTime> {
     let options = config.join("options");
-    // Match the folder reader: never count links or walk below the settings directories.
-    if !config.symlink_metadata().ok()?.is_dir() || !options.symlink_metadata().ok()?.is_dir() {
+    // Match the folder reader: the settings folder can be a link (moved to another drive), but never
+    // count links in it or walk below the settings directories.
+    if !config.is_dir() || !options.symlink_metadata().ok()?.is_dir() {
         return None;
     }
     let mut modified = None;
@@ -538,8 +539,62 @@ fn ide_dirs(layout: Layout, home: &Path, env: impl Fn(&str) -> Option<OsString>)
             });
         }
     }
+    for (variable, product) in PROPERTIES_VARIABLES {
+        let Some(moved) = var(variable).and_then(|file| moved_ide_dir(&file, product, home)) else { continue };
+        let real = |dir: &Path| ide_core::canonicalize(dir).ok();
+        if !out.iter().any(|ide| real(&ide.config) == real(&moved.config)) {
+            out.push(moved);
+        }
+    }
     out.sort_by(|a, b| b.version.cmp(&a.version).then_with(|| a.label.cmp(&b.label)));
     out
+}
+
+/// The variables naming an IDE's `idea.properties` file, with the IDE's product name.
+const PROPERTIES_VARIABLES: [(&str, &str); 11] = [
+    ("IDEA_PROPERTIES", "IntelliJIdea"),
+    ("PYCHARM_PROPERTIES", "PyCharm"),
+    ("WEBIDE_PROPERTIES", "WebStorm"),
+    ("PHPSTORM_PROPERTIES", "PhpStorm"),
+    ("GOLAND_PROPERTIES", "GoLand"),
+    ("CLION_PROPERTIES", "CLion"),
+    ("RIDER_PROPERTIES", "Rider"),
+    ("RUBYMINE_PROPERTIES", "RubyMine"),
+    ("RUSTROVER_PROPERTIES", "RustRover"),
+    ("DATAGRIP_PROPERTIES", "DataGrip"),
+    ("STUDIO_PROPERTIES", "AndroidStudio"),
+];
+
+/// The folders the properties file `file` moves the settings and plugins of `product` to.
+fn moved_ide_dir(file: &Path, product: &str, home: &Path) -> Option<IdeDir> {
+    let properties = text(&read_file(file).ok()?);
+    let config = moved_folder(&properties, "idea.config.path", home).filter(|dir| dir.is_dir())?;
+    let plugins = moved_folder(&properties, "idea.plugins.path", home).unwrap_or_else(|| config.join("plugins"));
+    // The folder's name often says the version: `IntelliJIdea2025.3`, or `idea2025.3.4/config`.
+    let version = config.ancestors().take(2).find_map(|dir| {
+        let name = dir.file_name()?.to_string_lossy().into_owned();
+        let mut numbers = name[name.find(|c: char| c.is_ascii_digit())?..].split(|c: char| !c.is_ascii_digit());
+        let year: u32 = numbers.next()?.parse().ok().filter(|year| (2020..2100).contains(year))?;
+        Some((year, numbers.next()?.parse().ok()?))
+    });
+    let label = product_label(product);
+    Some(IdeDir {
+        label: version.map_or_else(|| label.to_owned(), |(year, minor)| format!("{label} {year}.{minor}")),
+        product: product.to_owned(),
+        version: version.unwrap_or_default(),
+        config,
+        plugins,
+    })
+}
+
+/// The absolute folder `key` is set to in a properties file.
+fn moved_folder(properties: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    let value = properties.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == key).then(|| value.trim())
+    })?;
+    let value = value.replace("${user.home}", &home.to_string_lossy()).replace(r"\\", r"\").replace(r"\:", ":");
+    Some(PathBuf::from(value)).filter(|path| path.is_absolute())
 }
 
 /// Theme discovery only uses the newest version of each product.
@@ -983,6 +1038,43 @@ mod tests {
             write(&fresh.join("options/early-access-registry.xml"), b"<application/>");
             assert_eq!(settings_folders(&ide_dirs(layout, tmp.path(), |_| None)), expected);
         }
+    }
+
+    #[test]
+    fn finds_settings_moved_with_a_properties_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let moved = tmp.path().join("idea2025.3.4/config");
+        write(&moved.join("options/editor.xml"), b"<application/>");
+        let properties = tmp.path().join("idea.properties");
+        write(
+            &properties,
+            b"# idea.config.path=/elsewhere\nidea.config.path = ${user.home}/idea2025.3.4/config\nidea.plugins.path=${user.home}/p\n",
+        );
+        let env = |key: &str| (key == "IDEA_PROPERTIES").then(|| properties.clone().into_os_string());
+        let dirs = ide_dirs(Layout::Mac, tmp.path(), env);
+        assert_eq!(dirs.len(), 1);
+        assert_eq!((dirs[0].label.as_str(), dirs[0].version), ("IntelliJ IDEA 2025.3", (2025, 3)));
+        assert_eq!(dirs[0].plugins, tmp.path().join("p"));
+        assert_eq!(settings_folders(&dirs)[0].path, moved);
+        assert!(ide_dirs(Layout::Mac, tmp.path(), |_| Some("/missing/idea.properties".into())).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_folder_is_listed_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let moved = tmp.path().join("moved/config");
+        write(&moved.join("options/editor.xml"), b"<application/>");
+        let root = tmp.path().join("Library/Application Support/JetBrains");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&moved, root.join("IntelliJIdea2025.3")).unwrap();
+        let properties = tmp.path().join("idea.properties");
+        write(&properties, format!("idea.config.path={}\n", moved.display()).as_bytes());
+        let env = |key: &str| (key == "IDEA_PROPERTIES").then(|| properties.clone().into_os_string());
+        let found = settings_folders(&ide_dirs(Layout::Mac, tmp.path(), env));
+        let expected =
+            InstalledIdeSettings { ide: "IntelliJ IDEA 2025.3".into(), path: root.join("IntelliJIdea2025.3").into() };
+        assert_eq!(found, [expected]);
     }
 
     #[test]

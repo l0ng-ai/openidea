@@ -8,13 +8,13 @@ import { useContributions } from "@/workbench/contributions";
 import { usePlugins } from "../store";
 import { startViewUi } from "../uiPoints";
 import { registerContentActions } from "../views/contentActions";
+import { PluginContentEditor } from "../views/contentEditor";
 import {
-  PluginContentEditor,
   closeContentSession,
   pluginContentEditorDocument,
   pluginContentEditorIcon,
   pluginContentEditorTitle,
-} from "../views/contentEditor";
+} from "../views/contentSession";
 import {
   PLUGIN_CONTENT_EDITOR_KIND,
   contentTabData,

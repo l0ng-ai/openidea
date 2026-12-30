@@ -3,7 +3,7 @@
  * toolchain: name it and offer the one-click install / reinstall (ide-tools) followed
  * by the same launch again, instead of a bare error.
  */
-import { IpcError } from "@/platform/ipc";
+import { IpcError, type LaunchConfig } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 
 /** Adapters the tools installer can provide (adapter id → tool name). */
@@ -26,6 +26,15 @@ const INSTALLABLE: Record<string, { tool: string; title: string }> = {
  * `go install github.com/go-delve/delve/cmd/dlv@latest`, so reinstalling updates it.
  */
 const DELVE_TOO_OLD = /Version of Delve is too old for Go version go([\d.]+)/;
+
+export function delveRejectedGo(launch: LaunchConfig, error: unknown): boolean {
+  return (
+    launch.adapter === "delve" &&
+    launch.request === "launch" &&
+    error instanceof IpcError &&
+    (DELVE_TOO_OLD.test(error.message) || error.message.includes("is too old for this version of Delve"))
+  );
+}
 
 /**
  * A C/C++ launch found neither lldb-dap, CodeLLDB nor a GDB with DAP on its host (ide-dap

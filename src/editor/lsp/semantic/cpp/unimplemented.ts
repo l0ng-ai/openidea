@@ -30,7 +30,7 @@ import {
 } from "@/platform/inspections";
 import { call, commands, nextRequestId, type Diagnostic, type Location, type RequestId } from "@/platform/ipc";
 import { onServerSettled, serverBusy } from "../../availability";
-import { setFileDiagnostics } from "../../diagnostics";
+import { holdFileDiagnostics, setFileDiagnostics } from "../../diagnostics";
 import { showHint } from "../../hint";
 import { debounce, docOf, lspRequest } from "../../lsp";
 import { offsetToPos } from "../../positions";
@@ -241,8 +241,8 @@ export function onlyItself(locations: readonly Location[], path: string, line: n
 
 // ------------------------------------------------------------------ fixes
 
-const isHeader = (path: string) => /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp)$/i.test(path);
-const isSource = (path: string) => /\.(c|cc|cpp|cxx|c\+\+|m|mm)$/i.test(path);
+const isHeader = (path: string) => /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i.test(path);
+const isSource = (path: string) => /\.(c|cc|cpp|cxx|c\+\+|cu|m|mm)$/i.test(path);
 
 /** `[from, to)` of each top-level comma-separated part of `masked[from, to)`. */
 function topLevelParts(masked: string, from: number, to: number): Array<[number, number]> {
@@ -425,9 +425,11 @@ class UnimplementedPlugin {
   private path: string | null;
   private offSettled: () => void;
   private offProfile: () => void;
+  private release: (() => void) | undefined;
 
   constructor(private view: EditorView) {
     this.path = docOf(view)?.path ?? null;
+    if (this.path) this.release = holdFileDiagnostics(this.path, CPP_UNIMPLEMENTED_PRODUCER);
     this.schedule();
     // Definitions found by indexing that was still running.
     this.offSettled = onServerSettled(() => {
@@ -447,7 +449,7 @@ class UnimplementedPlugin {
     this.offSettled();
     this.offProfile();
     this.cancel();
-    if (this.path) setFileDiagnostics(this.path, CPP_UNIMPLEMENTED_PRODUCER, []);
+    this.release?.();
   }
 
   private cancel() {

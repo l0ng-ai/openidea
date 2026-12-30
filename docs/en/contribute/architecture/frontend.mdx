@@ -41,7 +41,22 @@ export function activate(): () => void {
 }
 ```
 
-Load heavy views lazily (`lazyComponent`) so they don't weigh on startup; `pnpm perf` budgets the initial bundle.
+## Loading on demand
+
+Every feature's `index.ts` runs in every session, so whatever it imports statically is parsed and kept in memory even if nobody uses it. Register everything at activation, but load what it does on first use:
+
+| What                                                         | How                                                                                            |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| A tool window, editor kind or settings page                  | `lazyComponent(() => import("./View").then((m) => m.View))`                                    |
+| A dialog or popup registered as an overlay                   | `lazyWhen(() => useStore((s) => s.open), () => import("./Dialog").then((m) => m.Dialog))`      |
+| What an action does                                          | `lazyFunction(() => import("./operations"), "showOperation")` (`src/platform/lazyFunction.ts`) |
+| Editor support for some languages, or for editors in general | `activateForLanguages` / `activateWithEditor` (`src/editor/languageActivation.ts`)             |
+
+The entry still needs some things at once: a store another part opens the view through, a header menu, an action's `enabled`. Keep those in a small module next to the view (`todoViewState.ts` beside `TodoView.tsx`); importing them from the view file loads the view. Code activated late reads the current state itself, since the change it would react to may have happened already.
+
+`{ prefetch: true }` loads a chunk after startup in every session. It is for small popups opened by a shortcut and typed into at once; a tool window's view already loads when the pointer reaches its button.
+
+`pnpm check:bundle` measures what each window and all features load at start against `perf/bundle-budgets.json`, and names the import chain of a module that must not be there. Raise a budget only for code needed at start.
 
 ## Feature isolation
 
@@ -138,6 +153,7 @@ Grammar: `||`, `&&`, `!`, parentheses, and `key`, `key == value`, `key != value`
 | `registerEditorKind`, `registerFileEditorProvider`                                       | Editor tab types other than text files (diff viewer, settings, welcome…) and which files open in them. |
 | `registerTitleItem`                                                                      | A title bar widget (VCS branch, run configuration, run/debug buttons…).                                |
 | `registerServiceView`, `registerServiceProvider`                                         | Content of the Services tool window.                                                                   |
+| `registerBookmarkGroup`                                                                  | Extra node groups in the Bookmarks tool window (the debugger's Breakpoints).                           |
 | `registerWorkbenchBanner`                                                                | A banner component in the workbench.                                                                   |
 | `registerCommitCheckProvider`, `registerEditorDropHandler`, `registerTextEditorWrapper`… | Narrower points used by specific features.                                                             |
 

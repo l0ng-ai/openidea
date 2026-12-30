@@ -637,7 +637,7 @@ describe("commit details", () => {
     let signature = "E";
     api.details.mockImplementation(async () => ({
       status: "ok",
-      data: { signature, signer: "", fingerprint: "" },
+      data: { containingBranches: [], signature, signer: "", fingerprint: "" },
     }));
     api.invalidate.mockImplementation(async () => {
       signature = "G";
@@ -657,6 +657,7 @@ describe("commit details", () => {
     api.details.mockImplementation(async (id: string) => ({
       status: "ok",
       data: {
+        containingBranches: [],
         signature: id === "verified-tip" ? "G" : "N",
         signer: id === "verified-tip" ? "Test Signer" : "",
         fingerprint: id === "verified-tip" ? "test-fingerprint" : "",

@@ -4,15 +4,26 @@
  * (folder contents, file / symbol members); Enter on a child opens it (a
  * folder becomes the next segment), Escape closes the list, then the bar.
  */
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
+import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { projectFolder, useProject } from "@/platform/project";
 import { useProjectViewLead } from "@/workbench/contributions";
-import { HighlightedText, Icon, listNavigate, Popup, revealHorizontally, revealVertically, T } from "@/ui";
+import {
+  HighlightedText,
+  Icon,
+  listNavigate,
+  pointerRests,
+  Popup,
+  revealHorizontally,
+  revealVertically,
+  T,
+} from "@/ui";
+import { useWidestItems, type TextWidth } from "@/ui/useWidestItems";
 import { editorController, useEditorStatus } from "../controller";
 import { useOutline } from "../model/document";
 import { symbolChain } from "./outline";
@@ -108,7 +119,59 @@ function deleteTargets(matches: readonly NavChildMatch[], marked: ReadonlySet<nu
   return rows.flatMap((i) => (matches[i] ? [matches[i].child] : []));
 }
 
-const FOLDER_CLICK_DELAY_MS = 500;
+const DOUBLE_CLICK_MS = 500;
+
+/**
+ * Runs `reveal` when the press after a click on a folder makes it a double-click. The folder's
+ * children already replaced its row by then, so that press may land on any of them or outside the popup.
+ */
+function onDoublePress(reveal: () => void): void {
+  const stop = () => {
+    clearTimeout(timer);
+    window.removeEventListener("mousedown", press, true);
+  };
+  const press = (e: MouseEvent) => {
+    stop();
+    if (e.button !== 0 || e.detail !== 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+    reveal();
+  };
+  const timer = setTimeout(stop, DOUBLE_CLICK_MS);
+  window.addEventListener("mousedown", press, true);
+}
+
+/** A longer list renders only the rows in view; up to here, scrolling rows in costs more than rendering them all. */
+const RENDER_ALL = 200;
+/** Height of a row at the default font size, until a long list measures its own. */
+const ROW_HEIGHT = 18;
+/** Rows the list shows without scrolling, as `max-height` in `NavBarPopup.module.css`. */
+const PAGE = 20;
+
+function widestRows(items: readonly NavChildMatch[], textWidth: TextWidth): NavChildMatch[] {
+  return items
+    .map((item) => {
+      // Rows collapse spaces, which the canvas keeps; a folder's row also has the chevron.
+      const label = item.child.label.replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "");
+      return { item, width: textWidth(label) + (item.child.kind === "dir" ? 16 : 0) };
+    })
+    .sort((a, b) => b.width - a.width)
+    .slice(0, 16)
+    .map(({ item }) => item);
+}
+
+/** Memoized: every key press and scroll renders the list again. */
+const NavChildRow = memo(function NavChildRow({ child, indices }: NavChildMatch) {
+  return (
+    <>
+      <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />
+      <span className={styles.rowLabel} title={child.label}>
+        <HighlightedText text={child.label} indices={indices} />
+      </span>
+      {child.kind === "dir" && <Icon name="chevron-right" size={12} className={styles.rowChevron} />}
+    </>
+  );
+});
 
 function NavChildList({
   label,
@@ -136,8 +199,46 @@ function NavChildList({
   marked?: ReadonlySet<number>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const folderClick = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(folderClick.current), []);
+  const sizer = useRef<HTMLDivElement>(null);
+  const rowHeight = useRef(ROW_HEIGHT);
+  const long = !!items && items.length > RENDER_ALL;
+  const fontProbe = useRef<HTMLSpanElement>(null);
+  const widest = useWidestItems(fontProbe, long ? items : null, widestRows);
+  const virtualizer = useVirtualizer({
+    enabled: long,
+    count: items?.length ?? 0,
+    getScrollElement: () => ref.current,
+    estimateSize: () => rowHeight.current,
+    overscan: 8,
+    initialRect: { width: 0, height: PAGE * ROW_HEIGHT },
+    // Both ends stay rendered, so Home and End only scroll, and so does the active row, which
+    // `aria-activedescendant` names.
+    rangeExtractor: (range: Range) => {
+      const rows = new Set([...defaultRangeExtractor(range), active]);
+      for (let i = 0; i < PAGE + range.overscan; i++) rows.add(i).add(range.count - 1 - i);
+      return [...rows].sort((a, b) => a - b);
+    },
+  });
+  const totalSize = virtualizer.getTotalSize();
+  // Rows grow with the UI font.
+  useLayoutEffect(() => {
+    const row = widest.length > 0 ? sizer.current?.lastElementChild : null;
+    if (!row) return;
+    const measure = () => {
+      const height = parseFloat(getComputedStyle(row).height);
+      if (!height || height === rowHeight.current) return;
+      rowHeight.current = height;
+      virtualizer.measure();
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(row);
+    return () => resize.disconnect();
+  }, [widest, virtualizer]);
+  // Another folder or search starts at the top; the effect below then reveals the active row.
+  useLayoutEffect(() => {
+    if (long && ref.current) ref.current.scrollTop = 0;
+  }, [items, long]);
   useLayoutEffect(() => {
     const scroller = ref.current;
     const row = scroller?.querySelector<HTMLElement>(`[id="${id}-${active}"]`);
@@ -148,7 +249,32 @@ function NavChildList({
     const resize = new ResizeObserver(reveal);
     resize.observe(scroller);
     return () => resize.disconnect();
-  }, [active, items, id]);
+  }, [active, items, id, totalSize]);
+
+  const renderRow = (item: NavChildMatch, i: number, top?: number) => {
+    const { child } = item;
+    return (
+      <div
+        // Overloaded methods share their label.
+        key={`${i}:${child.path}:${child.label}`}
+        id={`${id}-${i}`}
+        role="option"
+        aria-selected={i === active || !!marked?.has(i)}
+        aria-posinset={i + 1}
+        aria-setsize={items?.length}
+        className={clsx(styles.row, (i === active || marked?.has(i)) && styles.rowActive)}
+        style={{ top }}
+        onMouseEnter={(e) => !pointerRests(e) && onSelect(i)}
+        onMouseMove={(e) => i !== active && !pointerRests(e) && onSelect(i)}
+        onClick={(e) => {
+          if (child.kind === "dir" && e.detail === 1) onDoublePress(() => onRevealFolder(child.path));
+          onChoose(child);
+        }}
+      >
+        <NavChildRow {...item} />
+      </div>
+    );
+  };
 
   return (
     <>
@@ -168,48 +294,32 @@ function NavChildList({
         aria-activedescendant={items?.[active] ? `${id}-${active}` : undefined}
         tabIndex={0}
         data-autofocus
-        onKeyDown={(e) => {
-          clearTimeout(folderClick.current);
-          onKeyDown?.(e);
-        }}
+        onKeyDown={onKeyDown}
       >
         {items?.length === 0 && (
           <div className={styles.empty}>
             <T>Nothing here</T>
           </div>
         )}
-        {items?.map(({ child, indices }, i) => (
-          <div
-            key={`${child.kind}:${child.path}:${child.label}`}
-            id={`${id}-${i}`}
-            role="option"
-            aria-selected={i === active || !!marked?.has(i)}
-            className={clsx(styles.row, (i === active || marked?.has(i)) && styles.rowActive)}
-            onMouseEnter={() => onSelect(i)}
-            onClick={(e) => {
-              clearTimeout(folderClick.current);
-              if (child.kind !== "dir" || e.detail === 0) onChoose(child);
-              // Keep the row mounted long enough for a second click on the folder.
-              else if (e.detail % 2 === 1) {
-                const row = e.currentTarget;
-                folderClick.current = setTimeout(() => {
-                  if (row.isConnected) onChoose(child);
-                }, FOLDER_CLICK_DELAY_MS);
-              }
-            }}
-            onDoubleClick={() => {
-              if (child.kind !== "dir") return;
-              clearTimeout(folderClick.current);
-              onRevealFolder(child.path);
-            }}
-          >
-            <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />
-            <span className={styles.rowLabel} title={child.label}>
-              <HighlightedText text={child.label} indices={indices} />
-            </span>
-            {child.kind === "dir" && <Icon name="chevron-right" size={12} className={styles.rowChevron} />}
-          </div>
-        ))}
+        {long ? (
+          <>
+            {/* The rows in view don't size the popup: the widest ones do, hidden. */}
+            <div ref={sizer} aria-hidden className={styles.sizer}>
+              <span ref={fontProbe} className={styles.fontProbe} />
+              {widest.map((item, i) => (
+                // oxlint-disable-next-line react/no-array-index-key -- overloaded methods share path and label
+                <div key={`${i}:${item.child.path}`} className={styles.row}>
+                  <NavChildRow {...item} />
+                </div>
+              ))}
+            </div>
+            <div className={styles.rows} style={{ height: totalSize }}>
+              {virtualizer.getVirtualItems().map(({ index, start }) => renderRow(items[index]!, index, start))}
+            </div>
+          </>
+        ) : (
+          items?.map((item, i) => renderRow(item, i))
+        )}
       </div>
     </>
   );
@@ -242,7 +352,9 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const request = useRef(0);
   const listSegment = list?.seg;
-  const matches = useMemo(() => (list ? filterNavChildren(list.items, list.query) : []), [list]);
+  const listItems = list?.items;
+  const query = list?.query ?? "";
+  const matches = useMemo(() => filterNavChildren(listItems ?? [], query), [listItems, query]);
   const listActive = list ? Math.min(list.active, Math.max(0, matches.length - 1)) : 0;
 
   const editQuery = (edit: (query: string) => string) => {

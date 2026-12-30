@@ -276,6 +276,15 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(k.unknownActions).toEqual([]);
   });
 
+  it("maps Next / Previous Emmet Edit Point", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="E" parent="$default"><action id="EmmetNextEditPoint"><keyboard-shortcut first-keystroke="control alt RIGHT"/></action><action id="EmmetPreviousEditPoint"><keyboard-shortcut first-keystroke="control alt LEFT"/></action></keymap>`,
+    );
+    expect(k.overrides["emmet.nextEditPoint"]).toEqual([normalizeBinding("Ctrl+Alt+Right")]);
+    expect(k.overrides["emmet.previousEditPoint"]).toEqual([normalizeBinding("Ctrl+Alt+Left")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
   it("maps Swap Selection Boundaries", () => {
     const k = parseIdeaKeymap(
       `<keymap name="S" parent="$default"><action id="EditorSwapSelectionBoundaries"><keyboard-shortcut first-keystroke="control X" second-keystroke="control X"/></action></keymap>`,

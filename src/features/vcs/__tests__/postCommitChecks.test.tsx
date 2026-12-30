@@ -35,7 +35,7 @@ it("checks consecutive commits together and shows the result only for the select
     .mockReturnValueOnce(new Promise((resolve) => (finishEarlier = resolve)))
     .mockResolvedValueOnce({ severity: "error", text: "An error remains", fix: { label: "Review", run: review } })
     .mockResolvedValueOnce(null);
-  vi.spyOn(commands, "vcsLog").mockImplementation(async (_repo, query) => ({
+  const log = vi.spyOn(commands, "vcsLog").mockImplementation(async (_repo, query) => ({
     status: "ok",
     data: [
       {
@@ -57,6 +57,7 @@ it("checks consecutive commits together and shows the result only for the select
   await act(() => startPostCommitChecks("/p", "second", settings));
   expect(analyze.mock.calls[0]?.[1].aborted).toBe(true);
   expect(load).toHaveBeenLastCalledWith("/p", ["first", "second"], expect.anything());
+  expect(log).toHaveBeenLastCalledWith("/p", expect.objectContaining({ branch: "second", limit: 1, listOnly: true }));
   finishEarlier(null);
   await earlier;
   expect(screen.getByText("An error remains", { exact: false })).toBeVisible();

@@ -12,7 +12,7 @@ mod common;
 
 use ide_core::{ChangeSet, DocId, IdeEvent, Pos, Range, RequestId, TextChange};
 use ide_host::{Host, HostConfig, ops};
-use ide_lsp::types::{FormatOptions, GotoKind};
+use ide_lsp::types::{FormatOptions, GotoKind, ReferenceAccess, References};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -407,6 +407,45 @@ impl Smoke {
         .await;
     }
 
+    async fn usage_access(&self, of: At, expected: &[(At, ReferenceAccess)]) {
+        let (doc, pos) = self.locate(of).await;
+        let mut want = Vec::new();
+        for (usage, access) in expected {
+            let (_, start) = self.locate(*usage).await;
+            want.push((self.path(usage.file), start, access));
+        }
+        self.retry("usage access", self.warm_up, || async {
+            let found = ops::lsp::lsp_references(
+                &self.host,
+                WINDOW,
+                RequestId(1),
+                doc,
+                pos,
+                true,
+                true,
+                false,
+                ops::Channel::new(|_| {}),
+            )
+            .await;
+            let matches = |refs: &References| {
+                want.iter().all(|(path, start, access)| {
+                    refs.classified.iter().any(|r| {
+                        *r.location.path == **path
+                            && r.location.range.start == *start
+                            && r.access
+                                .as_ref()
+                                .is_some_and(|a| std::mem::discriminant(a) == std::mem::discriminant(access))
+                    })
+                })
+            };
+            match &found {
+                Ok(refs) if matches(refs) => Ok(()),
+                _ => Err(found),
+            }
+        })
+        .await;
+    }
+
     async fn hover(&self, over: At, shows: &str) {
         let (doc, pos) = self.locate(over).await;
         self.retry("hover", self.warm_up, || async {
@@ -423,7 +462,16 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(line).await;
         let trigger = line.text.ends_with('.').then(|| ".".to_string());
         self.retry("completion", self.warm_up, || async {
-            let found = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(3), doc, pos, trigger.clone()).await;
+            let found = ops::lsp::lsp_completion(
+                &self.host,
+                WINDOW,
+                RequestId(3),
+                doc,
+                pos,
+                trigger.clone(),
+                ops::Channel::new(|_| {}),
+            )
+            .await;
             match &found {
                 Ok(list)
                     if list.items.iter().any(|i| i.label == offers || i.filter_text.as_deref() == Some(offers)) =>
@@ -622,7 +670,9 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(a.typed).await;
         assert!(!before.contains(a.result), "{a:?}: the file already contains the result");
         self.retry("auto-import completion", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let items = match &list {
                 Ok(l) => l.items.iter().filter(|i| i.label == a.label).cloned().collect::<Vec<_>>(),
                 Err(e) => return Err(format!("{e}")),
@@ -662,7 +712,9 @@ impl Smoke {
     async fn not_offered(&self, typed: Typed, label: &str, control: &str) {
         let (doc, pos, before) = self.type_line(typed).await;
         self.retry("completion without the item", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let labels: Vec<String> = match list {
                 Ok(l) => l.items.into_iter().map(|i| i.label).collect(),
                 Err(e) => vec![e.to_string()],
@@ -1057,6 +1109,63 @@ async fn typescript_import_style() {
     smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
 }
 
+/// Rename changes only the renamed side of an object shorthand (#14874), and still renames an
+/// imported name where it is declared (#1301).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_shorthand_rename() {
+    const PROPS: &str = "export interface Props { title: string }
+
+export function show(props: Props) {
+  const { title = '' } = props;
+  return { title };
+}
+
+export function login(username: string) {
+  return JSON.stringify({ username });
+}
+";
+    const PAGE: &str = "import { login, type Props } from \"./props.ts\";
+
+export const page = ({ title }: Props): Props => {
+  console.log(title);
+  return { title };
+};
+export const actions = { login };
+";
+    let checks = Checks { files: &[("src/props.ts", PROPS), ("src/page.ts", PAGE)], ..TYPESCRIPT };
+    let smoke = Smoke::start("typescript", &checks).await.named("typescript_shorthand_rename");
+    let title = PROPS.replace("Props { title", "Props { label").replace("{ title = ''", "{ label: title = ''");
+    let page = PAGE.replace("({ title }", "({ label: title }").replace("return { title }", "return { label: title }");
+    let login = PAGE.replace("import { login", "import { signIn").replace("{ login }", "{ login: signIn }");
+    let cases = [
+        (at("src/props.ts", "interface Props { title", "title"), "label", title, page),
+        (
+            at("src/props.ts", "login(username: string)", "username"),
+            "userId",
+            PROPS.replace("username:", "userId:").replace("{ username }", "{ username: userId }"),
+            PAGE.to_owned(),
+        ),
+        // From the shorthand in another file.
+        (at("src/page.ts", "actions = { login }", "login"), "signIn", PROPS.replace("login(", "signIn("), login),
+    ];
+    for (symbol, to, props, page) in cases {
+        let (doc, pos) = smoke.locate(symbol).await;
+        let (page_doc, _) = smoke.doc("src/page.ts").await;
+        let (props_doc, _) = smoke.doc("src/props.ts").await;
+        let renamed = ops::lsp::lsp_rename(&smoke.host, WINDOW, RequestId(5), doc, pos, to.into())
+            .await
+            .unwrap_or_else(|e| smoke.fail("rename", e));
+        assert!(!renamed.preview, "{symbol:?}: {:?}", renamed.edit);
+        ops::lsp::apply_workspace_edit(&smoke.host, WINDOW, renamed.edit).await.unwrap();
+        assert_eq!(smoke.doc("src/props.ts").await.1, props, "{symbol:?}");
+        assert_eq!(smoke.doc("src/page.ts").await.1, page, "{symbol:?}");
+        smoke.restore(props_doc, PROPS).await;
+        smoke.restore(page_doc, PAGE).await;
+    }
+    smoke.shutdown().await;
+}
+
 /// The latest `tsc` diagnostics of `path` (Problems › TypeScript Project Errors), `None` before any.
 #[cfg(unix)]
 fn tsc_errors(events: &Events, path: &Path) -> Option<Vec<String>> {
@@ -1340,6 +1449,19 @@ const GO: Checks = Checks {
 #[ignore = "language smoke: needs gopls"]
 async fn go() {
     smoke("go", GO).await;
+    // Find Usages tells the reads of a field from the writes.
+    let smoke = Smoke::start("go", &GO).await.named("go_usage_access");
+    let next_id = |line| at("internal/store/store.go", line, "nextID");
+    smoke
+        .usage_access(
+            next_id("nextID int"),
+            &[
+                (next_id("return &Store{nextID: 1"), ReferenceAccess::Write),
+                (next_id("n := &Note{ID: s.nextID"), ReferenceAccess::Read),
+                (next_id("s.nextID++"), ReferenceAccess::Write),
+            ],
+        )
+        .await;
 }
 
 const JAVA: Checks = Checks {
@@ -1575,6 +1697,31 @@ const PHP: Checks = Checks {
 #[ignore = "language smoke: needs intelephense"]
 async fn php() {
     smoke("php", PHP).await;
+}
+
+/// fish has no imports to complete, so this runs the checks that apply instead of a `Checks` list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs fish and fish-lsp"]
+async fn fish() {
+    const NOTE: &str = "functions/note.fish";
+    const NOTES_PATH: &str = "functions/notes_path.fish";
+    const CALL: &str = "set -l file (notes_path";
+    let call = at(NOTE, CALL, "notes_path");
+    let declaration = at(NOTES_PATH, "function notes_path", "notes_path");
+    let number = at(NOTE, "set -l number 1", "number");
+    let smoke = Smoke::open("fish", "fish-app", &[], Duration::from_secs(60)).await;
+    smoke.definition(call, declaration).await;
+    // fish-lsp 1.1.5 finds the usages of a function only in its own file.
+    smoke.references(number, &[NOTE]).await;
+    smoke.hover(call, "Print the file of a notebook").await;
+    smoke.completion(typed(NOTE, CALL, "    cont"), "contains").await;
+    smoke
+        .quick_fix(QuickFix { typed: typed(NOTE, CALL, "    if true"), diagnostic: "missing closing token", fix: None })
+        .await;
+    smoke.format(typed(NOTE, CALL, "    set   -l  pair a   b"), Indent::Spaces(4), "    set -l pair a b").await;
+    smoke.outline(NOTE, &["note"]).await;
+    smoke.rename(number, "index", &[NOTE]).await;
+    smoke.shutdown().await;
 }
 
 // ---- Restart, external changes and multi-module projects (the required `Real servers` legs) ----

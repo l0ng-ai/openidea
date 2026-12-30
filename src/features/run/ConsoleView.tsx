@@ -18,6 +18,8 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
+import { segmentSpans } from "@/ui/spanSegments";
+import { DOTNET_MESSAGE_INDENT, opensDotnetEntry } from "@/platform/logLevels";
 import { detectLogLevel, logLineColor, type LogLevel } from "@/ui/logColors";
 import {
   compileConsoleLinks,
@@ -28,17 +30,20 @@ import {
   type ConsoleRuleMatch,
   type PluginConsoleLinkMatch,
 } from "@/ui/consoleRules";
+import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
-import type { ConsoleLine, ConsoleModel } from "./console";
+import { CONSOLE_LEVELS, type ChunkKind, type ConsoleLine, type ConsoleModel, type TestDiff } from "./console";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
-import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
+import { openTestDiff } from "./testConsole";
+import { useLoggerLinks } from "./useLoggerLinks";
+import { mergeSegmentLinks, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleVirtualizer } from "@/ui/useConsoleVirtualizer";
 import { useConsoleCaret } from "./useConsoleCaret";
 import { caretFromDom, rowElement, type CaretPosition, type CaretRows } from "@/ui/consoleCaret";
-import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";
+import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import { WidestColumns } from "@/platform/consoleColumns";
 import { tx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
@@ -55,6 +60,32 @@ export function consoleLineLevel(line: ConsoleLine): LogLevel | null {
   if (line.level) return line.level;
   return line.kind === "system" ? null : detectLogLevel(line.text);
 }
+
+/** The level-dependent facts about a line, reused while the line's text, kind and level stay the same. */
+interface FilterInfo {
+  text: string;
+  kind: ChunkKind;
+  level: LogLevel | undefined;
+  lineLevel: LogLevel | null;
+  dotnet: boolean;
+}
+
+// Open lines mutate in place as output arrives. Reuse level detection across filtered passes.
+const filterInfo = new WeakMap<ConsoleLine, FilterInfo>();
+function filterInfoOf(line: ConsoleLine): FilterInfo {
+  const cached = filterInfo.get(line);
+  if (cached && cached.text === line.text && cached.kind === line.kind && cached.level === line.level) return cached;
+  const info: FilterInfo = {
+    text: line.text,
+    kind: line.kind,
+    level: line.level,
+    lineLevel: consoleLineLevel(line),
+    dotnet: line.kind !== "system" && opensDotnetEntry(line.text),
+  };
+  filterInfo.set(line, info);
+  return info;
+}
+
 const MARK_COLOR = "var(--bg-search-match)";
 const CURRENT_MARK_COLOR = "var(--bg-search-match-current)";
 /** A wheel gesture's events arrive closer together than this; a pause starts a new one. */
@@ -70,6 +101,15 @@ function lineLinks(line: ConsoleLine) {
   const result = { text: line.text, links, frame: frame?.kind === "file" ? frame.target : undefined };
   parsed.set(line, result);
   return result;
+}
+
+type RunLink = SegmentLink | { kind: "diff"; start: number; end: number; diff: TestDiff };
+
+function openDiffOnEnter(e: KeyboardEvent, diff: TestDiff) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  e.stopPropagation();
+  openTestDiff(diff);
 }
 
 const Line = memo(
@@ -89,6 +129,7 @@ const Line = memo(
     rules?: ConsoleRuleMatch;
     pluginLinks: readonly PluginConsoleLinkMatch[];
     library: boolean;
+    text: string;
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -98,28 +139,35 @@ const Line = memo(
     /** Start of the link Previous / Next Occurrence stepped to on this line. */
     currentLink?: number;
   }) {
-    // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
+    // Not memoised: the open (last) line mutates in place; `memo` below re-renders when the text or its length changes.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
     const { links: outputLinks, frame } = lineLinks(line);
-    const links = line.kind === "system" ? [] : mergeSegmentLinks(outputLinks, pluginLinks);
-    const segments = segmentLine(spans, links, marks);
-    const activate = (e: MouseEvent, link: SegmentLink) => {
+    const { links: allLinks, hover } = useLoggerLinks(line.text, outputLinks, module);
+    const links: readonly RunLink[] = line.diff
+      ? [{ kind: "diff", start: 0, end: line.text.length, diff: line.diff }]
+      : line.kind === "system"
+        ? []
+        : mergeSegmentLinks(allLinks, pluginLinks);
+    const segments = segmentSpans(spans, links, marks);
+    const activate = (e: MouseEvent, link: RunLink) => {
       e.preventDefault();
       if (e.currentTarget.ownerDocument.getSelection()?.toString()) return;
-      if (link.kind === "plugin") {
+      if (link.kind === "diff") openTestDiff(link.diff);
+      else if (link.kind === "plugin") {
         const text = line.text.slice(link.start, link.end);
         void executeAction(
           `plugin.${link.pluginId}.${link.command}`,
           JSON.stringify({ text, line: line.text, argument: link.argument ?? null }),
         );
       } else if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
-      else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url);
+      else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url, true);
     };
     // A blank line is an empty row: its height comes from CSS, never from a character in the text.
     if (segments.length === 0) return null;
     return (
       <>
         {segments.map((seg, i) => {
+          const diff = seg.link?.kind === "diff" ? seg.link.diff : undefined;
           const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           // A match keeps the span's colours but takes the search background (as IDEA does).
           const style = seg.mark
@@ -148,19 +196,21 @@ const Line = memo(
               }
               onClick={(e) => activate(e, seg.link!)}
               role="link"
-              tabIndex={-1}
+              tabIndex={diff && i === 0 ? 0 : -1}
+              onKeyDown={diff && ((e) => openDiffOnEnter(e, diff))}
+              {...hover}
               {...marked}
             >
               {seg.text}
             </a>
           ) : seg.mark ? (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <mark key={i} className={styles.match} style={style} {...marked}>
+            <mark key={i} className={styles.match} style={style} {...hover} {...marked}>
               {seg.text}
             </mark>
           ) : (
             // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
-            <span key={i} style={style}>
+            <span key={i} style={style} {...hover}>
               {seg.text}
             </span>
           );
@@ -171,6 +221,8 @@ const Line = memo(
   (a, b) =>
     a.line === b.line &&
     a.length === b.length &&
+    // Equal-length \r overwrites mutate the open line without changing length (#12648).
+    a.text === b.text &&
     a.cwd === b.cwd &&
     a.module === b.module &&
     a.library === b.library &&
@@ -268,6 +320,16 @@ export type DisplayRow =
       foldEnd?: Fold;
     }
   | { kind: "fold"; fold: Fold };
+
+/** Row index of each line row in `rows`: fold rows hide their lines. */
+export function lineRows(rows: readonly DisplayRow[]): Map<number, number> {
+  const rowsByLine = new Map<number, number>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.kind === "line") rowsByLine.set(row.index, i);
+  }
+  return rowsByLine;
+}
 
 /**
  * IDEA's Fold Lines Like This: the selection when it stays on one line, else the clicked line;
@@ -400,6 +462,78 @@ export class FoldedRows {
   }
 }
 
+/** The levels in `levels` as a bit mask, so equal selections compare without the Set identity. */
+const levelMask = (levels: ReadonlySet<LogLevel>) =>
+  CONSOLE_LEVELS.reduce((mask, level, i) => mask | (levels.has(level) ? 1 << i : 0), 0);
+
+/** Per stream (stdout and stderr interleave) the open .NET entry and whether the last line was cut. */
+type StreamCarry = Map<ConsoleLine["kind"], { header: ConsoleLine | null; cut: boolean }>;
+
+/**
+ * `levelFilter` kept up to date as a console's output streams in, mirroring `FoldedRows`. Keeps the
+ * lines of the chosen levels and those without one; a .NET message goes with its header line.
+ * `ConsoleModel` only appends lines and changes its last one, so a resumed pass re-reads just that
+ * line; anything else (trimmed, cleared or paused output, other levels) filters all again.
+ */
+export class FilteredLines {
+  private last: {
+    source: readonly ConsoleLine[];
+    first: ConsoleLine | undefined;
+    length: number;
+    mask: number;
+    lines: ConsoleLine[];
+    resumeLine: number;
+    resumeOut: number;
+    carry: StreamCarry;
+  } | null = null;
+
+  filter(source: readonly ConsoleLine[], levels: ReadonlySet<LogLevel>): readonly ConsoleLine[] {
+    const mask = levelMask(levels);
+    const last = this.last;
+    let out: ConsoleLine[];
+    let from: number;
+    let streams: StreamCarry;
+    if (
+      last &&
+      last.source === source &&
+      last.first === source[0] &&
+      source.length >= last.length &&
+      last.mask === mask
+    ) {
+      if (source.length === 0 && last.length === 0) return last.lines;
+      out = last.lines;
+      // Drop what the previous last line emitted: it may have changed since.
+      out.length = last.resumeOut;
+      from = last.resumeLine;
+      streams = new Map(last.carry);
+    } else {
+      out = [];
+      from = 0;
+      streams = new Map();
+    }
+    let resumeLine = 0;
+    let resumeOut = 0;
+    let carry: StreamCarry = new Map(streams);
+    for (let i = from; i < source.length; i++) {
+      if (i === source.length - 1) {
+        resumeLine = i;
+        resumeOut = out.length;
+        carry = new Map(streams);
+      }
+      const line = source[i]!;
+      const info = filterInfoOf(line);
+      const prev = streams.get(line.kind);
+      let header = prev && (prev.cut || line.text.startsWith(DOTNET_MESSAGE_INDENT)) ? prev.header : null;
+      if (!header && info.dotnet) header = line;
+      streams.set(line.kind, { header, cut: cut(line) });
+      const level = header ? filterInfoOf(header).lineLevel : info.lineLevel;
+      if (!level || levels.has(level)) out.push(line);
+    }
+    this.last = { source, first: source[0], length: source.length, mask, lines: out, resumeLine, resumeOut, carry };
+    return out;
+  }
+}
+
 /**
  * The output between two caret positions over `rows`, folded lines included, joined as
  * `ConsoleModel.text` joins them. A fold row is an empty stop before the lines it hides.
@@ -415,7 +549,8 @@ export function selectionText(
     const row = rows[p.row];
     if (row?.kind === "line") return { line: row.index, offset: p.offset };
     if (row) return { line: row.fold.start, offset: 0 };
-    return { line: lines.length - 1, offset: lines[lines.length - 1]?.text.length ?? 0 };
+    // The empty line after the output's last line break.
+    return { line: lines.length, offset: 0 };
   };
   const start = at(from);
   const end = at(to);
@@ -486,6 +621,7 @@ export function ConsoleView({
   ...aria
 }: ConsoleViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  useClearableConsole(scrollRef, onClear);
   const innerRef = useRef<HTMLDivElement>(null);
   // Typed input goes through a hidden textarea at the input caret: an input method composes only
   // in an editable element (Chinese, Japanese, Korean input, dictation, dead keys).
@@ -499,15 +635,12 @@ export function ConsoleView({
   const [, setPauseChanged] = useState(0);
   const paused = model.paused;
   const allLines = paused ?? model.lines;
+  // Every level selected is the default and keeps every line, including those without a level.
+  const [filteredLines] = useState(() => new FilteredLines());
   const lines = useMemo(
-    () =>
-      levels
-        ? allLines.filter((line) => {
-            const level = consoleLineLevel(line);
-            return !level || levels.has(level);
-          })
-        : allLines,
-    [allLines, levels, version], // eslint-disable-line react-hooks/exhaustive-deps -- `version` marks in-place appends
+    () => (levels && levels.size < CONSOLE_LEVELS.length ? filteredLines.filter(allLines, levels) : allLines),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
+    [filteredLines, allLines, levels, version],
   );
   const setPaused = (snapshot: readonly ConsoleLine[] | null) => {
     model.paused = snapshot;
@@ -557,14 +690,15 @@ export function ConsoleView({
   );
   // Pending input continues the open line (a prompt), or starts a row of its own.
   const lastRow = folded[folded.length - 1];
-  const inputInline =
-    !!input && !!model.openLine && lastRow?.kind === "line" && lines[lastRow.index] === model.openLine;
-  const inputRow = !!input && !inputInline;
+  const lineOpen = !!model.openLine && lastRow?.kind === "line" && lines[lastRow.index] === model.openLine;
+  const inputInline = !!input && lineOpen;
+  // Output that ends with a line break has an empty line after it, where the caret goes at the end.
+  const endRow = !lineOpen && (!!input || folded.length > 0);
   const [widest] = useState(() => new WidestColumns());
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` marks in-place appends to `lines`
   const columns = useMemo(() => widest.measure(lines), [widest, lines, version]);
   const rows = folded;
-  const count = rows.length + (inputRow ? 1 : 0);
+  const count = rows.length + (endRow ? 1 : 0);
   const toggleFold = (id: number) =>
     setExpanded((s) => {
       const next = new Set(s);
@@ -586,7 +720,7 @@ export function ConsoleView({
     overscan: 10,
     getItemKey: (i) => {
       const r = rows[i];
-      if (!r) return "input";
+      if (!r) return "end";
       return r.kind === "fold" ? r.fold.id : (lines[r.index]?.id ?? i);
     },
   });
@@ -656,7 +790,7 @@ export function ConsoleView({
   };
 
   const caretRows: CaretRows = {
-    count: rows.length,
+    count,
     text: (i) => {
       const row = rows[i];
       return row?.kind === "line" ? (lines[row.index]?.text ?? "") : "";
@@ -702,13 +836,7 @@ export function ConsoleView({
   const activeIndex = found.matches.length ? Math.min(Math.max(active, 0), found.matches.length - 1) : -1;
   const activeMatch = activeIndex >= 0 ? found.matches[activeIndex] : undefined;
   const marksByLine = useMemo(() => marksByRow(found.matches, activeIndex, lines, cut), [found, activeIndex, lines]);
-  const rowOfLine = useMemo(() => {
-    const rowsByLine = new Map<number, number>();
-    rows.forEach((row, i) => {
-      if (row.kind === "line") rowsByLine.set(row.index, i);
-    });
-    return rowsByLine;
-  }, [rows]);
+  const findRowOfLine = useMemo(() => (findOpen ? lineRows(rows) : null), [findOpen, rows]);
 
   /** The line at the top of the viewport: typing searches from there, as IDEA does. */
   const topLine = () => {
@@ -794,10 +922,10 @@ export function ConsoleView({
 
   // Bring the current match into view; expand a collapsed fold that hides it.
   useEffect(() => {
-    if (!findOpen || !activeMatch) return;
+    if (!findOpen || !activeMatch || !findRowOfLine) return;
     const key = `${activeMatch.lineId}:${activeMatch.start}`;
     if (scrolledMatch.current === key) return;
-    const rowIndex = rowOfLine.get(activeMatch.line);
+    const rowIndex = findRowOfLine.get(activeMatch.line);
     if (rowIndex === undefined) {
       for (const row of rows) {
         const fold = row.fold;
@@ -815,7 +943,7 @@ export function ConsoleView({
     virtualizer.scrollToIndex(rowIndex, { align: "center" });
     scrolledMatch.current = key;
     revealRow.current = rowIndex;
-  }, [findOpen, activeMatch, rowOfLine, rows, virtualizer]);
+  }, [findOpen, activeMatch, findRowOfLine, rows, virtualizer]);
   // A virtualized row may mount a render after the scroll above; then bring the match on a wide line into view.
   useEffect(() => {
     if (revealRow.current === null) return;
@@ -830,11 +958,19 @@ export function ConsoleView({
   const [currentLink, setCurrentLink] = useState<LinkPosition | null>(null);
   // Read by key repeat before the next render; the links are found on demand, once per output change.
   const stepFrom = useRef<LinkPosition | null>(null);
-  const linksCache = useRef<{ rows: Map<number, number>; links: FileLink[] } | null>(null);
+  const linksCache = useRef<{
+    rows: readonly DisplayRow[];
+    rowOfLine: Map<number, number>;
+    links: FileLink[];
+  } | null>(null);
   useOccurrenceNavigator(occurrences ?? null, (dir, focus) => {
-    if (linksCache.current?.rows !== rowOfLine)
-      linksCache.current = { rows: rowOfLine, links: fileLinks(lines, (i) => rowOfLine.has(i)) };
-    const { links } = linksCache.current;
+    let cache = linksCache.current;
+    if (!cache || cache.rows !== rows) {
+      const rowOfLine = lineRows(rows);
+      cache = { rows, rowOfLine, links: fileLinks(lines, (i) => rowOfLine.has(i)) };
+      linksCache.current = cache;
+    }
+    const { rowOfLine, links } = cache;
     const index = stepFileLink(links, stepFrom.current, dir);
     if (index === null) return null;
     const hit = links[index]!;
@@ -887,7 +1023,7 @@ export function ConsoleView({
     if (!extra || !range.isPointInRange(extra, 0)) return text;
     const tail = range.cloneRange();
     tail.setStart(extra, 0);
-    return text + (end.row === rows.length ? "\n" : "") + tail.toString();
+    return text + tail.toString();
   };
   const selectedOutput = () =>
     selectedBufferText() ?? scrollRef.current?.ownerDocument.getSelection()?.toString() ?? "";
@@ -955,6 +1091,7 @@ export function ConsoleView({
       {
         label: "Clear All",
         icon: "trash",
+        shortcut: shortcutLabel("console.clearAll"),
         disabled: !onClear,
         run: () => {
           onClear?.();
@@ -1044,7 +1181,7 @@ export function ConsoleView({
     const el = node instanceof Element ? node : node?.parentElement;
     const row = el?.closest<HTMLElement>("[data-index]");
     if (!row || !innerRef.current?.contains(row)) return true;
-    return Number(row.dataset.index) === rows.length - 1;
+    return Number(row.dataset.index) >= rows.length - 1;
   };
 
   /** Appends what the input method committed to the textarea. */
@@ -1338,6 +1475,7 @@ export function ConsoleView({
                   rules={ruled}
                   pluginLinks={pluginLinks}
                   library={cache.classes.get(lineLinks(line).frame?.className ?? "") === true}
+                  text={line.text}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}

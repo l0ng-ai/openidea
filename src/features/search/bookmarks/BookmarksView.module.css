@@ -35,6 +35,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The file or folder is not on disk. */
+.missing {
+  color: var(--fg-subtle);
+}
+.missing .icon,
+.missing .mnemonic {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+/* Read out by screen readers only. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
 .defaultList {
   font-weight: 600;
 }

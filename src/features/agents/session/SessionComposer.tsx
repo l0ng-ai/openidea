@@ -33,7 +33,7 @@ import {
 } from "@/ui";
 import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { PhoneSession, isOpenRequest } from "../phoneTasks";
 import { Composer } from "../Composer";
 import { ComposerConfigPickers } from "../ConfigPickers";
@@ -70,6 +70,7 @@ import {
 } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
+import { hideEdits, useEditsHidden } from "../hiddenEdits";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerLogo } from "../model";
 import { deriveRecordedChangesFromEntries, recordedPathKey } from "../recordedChanges";
 import { asksInCard, type PermissionEntry } from "../permission";
@@ -77,7 +78,7 @@ import { ClaudeStatusline } from "../statusline/ClaudeStatusline";
 import {
   agentIcon,
   cancelQueuedEdit,
-  clearQueuedEdit,
+  clearConsumedDraft,
   dismissInterruptedTask,
   stopTask,
   editQueued,
@@ -103,6 +104,7 @@ import {
   useAgents,
 } from "../store";
 import { acceptTaskFile, openChangeDiff, openRecordedChangeDiff, rollbackTaskFile } from "./ChangesTab";
+import { BackgroundOutput } from "./BackgroundOutput";
 import { ContextMeter } from "./ContextMeter";
 import { PermissionLine } from "./QuestionForm";
 import { Elapsed } from "./WorkingRow";
@@ -110,6 +112,7 @@ import { useNow } from "./shared";
 import { useSwarmMentions } from "../swarmMentions";
 import { stripSwarmCommand } from "../swarm";
 import { SwarmToggle, useSwarmAvailable } from "../SwarmToggle";
+import { isReadOnlyChange } from "../worktreePath";
 import { PlanList, WorkingSubagents } from "./toolEntries";
 
 const SWARM_HINT = "<task>";
@@ -261,13 +264,25 @@ function WaitingForNetworkBanner({ task }: { task: AgentTask }) {
   const retry = task.retry!;
   const { wait } = retryParts(retry, now);
   const remaining = formatDuration(Math.max(0, (retry.deadlineMs ?? now) - now));
+  const probing = wait > 0;
+  const text = probing
+    ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
+    : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`;
+  const [announced, setAnnounced] = useState(text);
+  const announcedProbing = useRef(probing);
+  useEffect(() => {
+    if (announcedProbing.current === probing) return;
+    announcedProbing.current = probing;
+    setAnnounced(text);
+  }, [probing, text]);
   return (
-    <div className={styles.banner} role="status">
+    <div className={styles.banner}>
       <Icon name="clock" size={14} className={styles.bannerIcon} />
-      <span className={styles.bannerText} title={retry.error ?? undefined}>
-        {wait > 0
-          ? tx`Connection lost — probing in ${wait}s (auto-retry window: ${remaining})`
-          : tx`Connection lost — checking connectivity (auto-retry window: ${remaining})`}
+      <span className={styles.srOnly} role="status">
+        {announced}
+      </span>
+      <span className={styles.bannerText} title={retry.error ?? undefined} aria-hidden="true">
+        {text}
       </span>
       <div className={styles.bannerActions}>
         <RecoveryWindowPicker task={task} />
@@ -323,16 +338,23 @@ function ActivityBar({
   sendQueuedKey?: string;
 }) {
   const tx = useTx();
+  const projectRoot = useProject((s) => s.project?.root ?? null);
   const phone = useContext(PhoneSession);
   const pending =
     !phone && entries?.find((e): e is PermissionEntry => e.type === "permission" && !e.chosen && !asksInCard(e));
   const plan = entries?.findLast((e): e is Extract<AgentEntry, { type: "plan" }> => e.type === "plan");
   const [drawer, setDrawer] = useState<"plan" | "edits" | "recorded" | null>(null);
+  /** The background task whose output is open; it stays listed when it ends, until it is closed. */
+  const [openOutput, setOpenOutput] = useState<{ task: string; background: AgentBackgroundTask } | null>(null);
   const done = plan?.items.filter((i) => i.status === "completed").length ?? 0;
   const planShown = !!plan && plan.items.length > 0 && done < plan.items.length;
   const activeStep = plan?.items.find((i) => i.status === "in_progress")?.content ?? null;
 
   const changeCount = changes?.length ?? 0;
+  const rollbackableChanges = useMemo(
+    () => (changes ?? []).filter((c) => !isReadOnlyChange(task, c, projectRoot)),
+    [changes, task, projectRoot],
+  );
   const commitCount = commits.length;
   const extraRecorded = useMemo(() => {
     if (changes === null) return [];
@@ -352,13 +374,18 @@ function ActivityBar({
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;
   const recordedAdded = extraRecorded.reduce((n, c) => n + c.added, 0);
   const recordedRemoved = extraRecorded.reduce((n, c) => n + c.removed, 0);
+  const editsHidden = useEditsHidden(task.id, entries) && task.isolation !== "worktree";
   const hasEdits =
-    (changeCount > 0 || commitCount > 0 || recordedCount > 0) && !(phone && entries?.some(isOpenRequest));
+    (changeCount > 0 || commitCount > 0 || recordedCount > 0) &&
+    !editsHidden &&
+    !(phone && entries?.some(isOpenRequest));
 
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
   );
-  const background = (task.background ?? []).filter((b) => b.kind !== "local_agent");
+  const running = (task.background ?? []).filter((b) => b.kind !== "local_agent");
+  const open = openOutput?.task === task.id ? openOutput.background : null;
+  const background = open && !running.some((b) => b.id === open.id) ? [open, ...running] : running;
   const hasSummaryRow = planShown || hasEdits;
   const hasAnything =
     !!pending ||
@@ -373,8 +400,8 @@ function ActivityBar({
 
   const openDrawer =
     (drawer === "plan" && planShown) ||
-    (drawer === "edits" && changeCount > 0) ||
-    (drawer === "recorded" && recordedCount > 0)
+    (drawer === "edits" && hasEdits && changeCount > 0) ||
+    (drawer === "recorded" && hasEdits && recordedCount > 0)
       ? drawer
       : null;
   const filesLabel =
@@ -458,7 +485,7 @@ function ActivityBar({
                 {recordedRemoved > 0 && <span className={styles.removed}>−{recordedRemoved}</span>}
               </button>
             )}
-            {commitCount > 0 && (
+            {hasEdits && commitCount > 0 && (
               <button type="button" className={styles.activityChip} title={commitsLabel} onClick={onOpenChanges}>
                 <Icon name="commit" size={12} />
                 <span className={styles.activityChipText}>{commitsLabel}</span>
@@ -482,22 +509,24 @@ function ActivityBar({
                       }
                     />
                   )}
-                  <IconButton
-                    size="small"
-                    icon="revert"
-                    title={
-                      task.expiredCheckpoints?.baseline
-                        ? "File rollback is unavailable because this checkpoint expired."
-                        : "Rollback All Changes…"
-                    }
-                    disabled={task.expiredCheckpoints?.baseline}
-                    onClick={() =>
-                      void rollbackTaskFile(
-                        task,
-                        changes.map((c) => c.relPath),
-                      )
-                    }
-                  />
+                  {rollbackableChanges.length > 0 && (
+                    <IconButton
+                      size="small"
+                      icon="revert"
+                      title={
+                        task.expiredCheckpoints?.baseline
+                          ? "File rollback is unavailable because this checkpoint expired."
+                          : "Rollback All Changes…"
+                      }
+                      disabled={task.expiredCheckpoints?.baseline}
+                      onClick={() =>
+                        void rollbackTaskFile(
+                          task,
+                          rollbackableChanges.map((c) => c.relPath),
+                        )
+                      }
+                    />
+                  )}
                 </>
               )}
               {recordedOnly && task.expiredCheckpoints?.baseline && (
@@ -511,6 +540,18 @@ function ActivityBar({
               <button type="button" className={styles.activityAction} onClick={onOpenChanges}>
                 <T>Review</T>
               </button>
+              {task.isolation !== "worktree" && entries && !isBusy(task.status) && (
+                <IconButton
+                  size="small"
+                  icon="close"
+                  title="Hide Until the Next Message"
+                  onClick={(e) => {
+                    const composer = e.currentTarget.closest(`.${styles.composerArea}`);
+                    hideEdits(task.id, entries);
+                    composer?.querySelector<HTMLElement>(".cm-content")?.focus({ preventScroll: true });
+                  }}
+                />
+              )}
             </div>
           )}
         </div>
@@ -601,25 +642,35 @@ function ActivityBar({
                       onClick={() => void acceptTaskFile(task, c.relPath)}
                     />
                   )}
-                  <IconButton
-                    size="small"
-                    icon="revert"
-                    title={
-                      task.expiredCheckpoints?.baseline
-                        ? "File rollback is unavailable because this checkpoint expired."
-                        : "Rollback Changes"
-                    }
-                    disabled={task.expiredCheckpoints?.baseline}
-                    onClick={() => void rollbackTaskFile(task, c.relPath)}
-                  />
+                  {!isReadOnlyChange(task, c, projectRoot) && (
+                    <IconButton
+                      size="small"
+                      icon="revert"
+                      title={
+                        task.expiredCheckpoints?.baseline
+                          ? "File rollback is unavailable because this checkpoint expired."
+                          : "Rollback Changes"
+                      }
+                      disabled={task.expiredCheckpoints?.baseline}
+                      onClick={() => void rollbackTaskFile(task, c.relPath)}
+                    />
+                  )}
                 </span>
               </div>
             );
           })}
         </div>
       )}
-      <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
-      {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
+      <WorkingSubagents taskId={task.id} entries={entries} onOpen={onOpenSubagent} />
+      {background.length > 0 && (
+        <BackgroundTasks
+          key={task.id}
+          task={task}
+          listed={background}
+          open={open}
+          setOpen={(next) => setOpenOutput(next && { task: task.id, background: next })}
+        />
+      )}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
       {(task.queue.length > 0 || !!task.steering?.length) && <Queue task={task} sendKey={sendQueuedKey} />}
     </div>
@@ -712,8 +763,9 @@ export function SessionComposer({
   const mentions = useSwarmMentions(coordinates || swarmOn, task.swarm?.swarmId);
   const { recipient: replyProvider, handoff: changingAgent, choices } = replySettings(task, composer);
   const provider = providers.find((p) => p.id === replyProvider);
+  const hidden = useAgents((s) => s.hiddenProviders);
   const agentOptions = providers
-    .filter((p) => p.installed || p.id === task.provider)
+    .filter((p) => p.id === task.provider || (p.installed && !hidden.includes(p.id)))
     .map((p) => ({
       value: p.id,
       label: p.name,
@@ -813,6 +865,8 @@ export function SessionComposer({
   }, [rawAgentCommands, canStartSwarm, t]);
   const phone = useContext(PhoneSession);
   const busy = isBusy(task.status);
+  // While only subagents still work, a message starts a turn at once.
+  const queues = busy && !task.turnEnded;
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
   const queuedEdit = useAgents((s) => s.queuedEdits.get(task.id) ?? null);
   const canStop = busy || shellRunning;
@@ -840,13 +894,13 @@ export function SessionComposer({
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
   const steers = canSteer && whileRunning === "steer";
-  const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
+  const canAlternate = queues && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
-  const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
+  const effectiveNow = canAlternate ? defaultNow !== altHeld : false;
   // Sending now steers whenever the agent can take the message mid-turn (the backend tries
   // that first), so the alternate action of queue mode is named after what it does.
-  const submitLabel = !busy
+  const submitLabel = !queues
     ? swarmOn
       ? "Start Swarm"
       : "Send"
@@ -859,7 +913,7 @@ export function SessionComposer({
   const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
   // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
   const altShortcut = altHeld ? primaryKey : alternateKey;
-  const submitTooltip = !busy
+  const submitTooltip = !queues
     ? swarmOn
       ? t("Start Swarm")
       : t("Send")
@@ -900,8 +954,7 @@ export function SessionComposer({
       composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
     if (parsedSchedule) {
       if (parsedSchedule.kind === "automate") {
-        clearQueuedEdit(task.id);
-        updateComposer(task.id, emptyDraft());
+        clearConsumedDraft(task.id, composer);
         openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillSettings: task });
         return;
       }
@@ -917,8 +970,7 @@ export function SessionComposer({
           kind,
         })
         .then(async () => {
-          clearQueuedEdit(task.id);
-          updateComposer(task.id, emptyDraft());
+          clearConsumedDraft(task.id, composer);
           await refreshAutomations();
         })
         .catch((e: unknown) =>
@@ -1034,7 +1086,6 @@ export function SessionComposer({
       )}
       <Composer
         id={task.id}
-        showDraft={!!phone && hasDraft}
         optimization={
           !task.remote &&
           !queuedEdit &&
@@ -1051,7 +1102,7 @@ export function SessionComposer({
         placeholder={
           queuedEdit
             ? "Edit queued message"
-            : !busy
+            : !queues
               ? "Reply to the agent"
               : steers
                 ? "Send into the agent's turn"
@@ -1289,10 +1340,22 @@ const BACKGROUND_ICON: Record<string, IconName> = {
 };
 
 /** What the agent runs in the background; its subagents show as chips of their own. */
-function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBackgroundTask[] }) {
+function BackgroundTasks({
+  task,
+  listed,
+  open,
+  setOpen,
+}: {
+  task: AgentTask;
+  /** The running ones, and the one whose output is open when it ended. */
+  listed: AgentBackgroundTask[];
+  open: AgentBackgroundTask | null;
+  setOpen: (background: AgentBackgroundTask | null) => void;
+}) {
   const tx = useTx();
   const [expanded, setExpanded] = useState(false);
-  const grouped = running.length > 1;
+  const isRunning = (id: string) => (task.background ?? []).some((background) => background.id === id);
+  const grouped = listed.length > 1;
   const fail = (e: unknown) =>
     notifications().notify({
       level: "error",
@@ -1301,23 +1364,55 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
     });
   const rows =
     (!grouped || expanded) &&
-    running.map((background) => (
-      <div key={background.id} className={styles.backgroundTask}>
-        <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
-        <span className={styles.backgroundText} title={background.description}>
-          {background.description || background.kind}
-        </span>
-        {background.startedMs != null && <Elapsed since={background.startedMs} />}
-        {task.capabilities?.backgroundTasks && (
-          <IconButton
-            icon="stop"
-            title="Stop"
-            size="small"
-            onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
-          />
-        )}
-      </div>
-    ));
+    listed.map((background) => {
+      const ended = !isRunning(background.id);
+      const opened = open?.id === background.id;
+      const text = (
+        <>
+          <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
+          <span className={styles.backgroundText} title={background.description}>
+            {background.description || background.kind}
+          </span>
+        </>
+      );
+      return (
+        <Fragment key={background.id}>
+          <div className={styles.backgroundTask}>
+            {background.hasOutput ? (
+              <button
+                type="button"
+                className={styles.backgroundToggle}
+                aria-expanded={opened}
+                onClick={() => {
+                  setOpen(opened ? null : background);
+                  // Another task that starts would otherwise fold the list over the output.
+                  setExpanded(true);
+                }}
+              >
+                <Icon
+                  name="chevron-right"
+                  size={11}
+                  className={clsx(styles.activityChevron, opened && styles.activityChevronOpen)}
+                />
+                {text}
+              </button>
+            ) : (
+              text
+            )}
+            {ended ? <T>Finished</T> : background.startedMs != null && <Elapsed since={background.startedMs} />}
+            {!ended && task.capabilities?.backgroundTasks && (
+              <IconButton
+                icon="stop"
+                title="Stop"
+                size="small"
+                onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
+              />
+            )}
+          </div>
+          {opened && <BackgroundOutput key={background.id} task={task.id} id={background.id} running={!ended} />}
+        </Fragment>
+      );
+    });
   if (!grouped)
     return (
       <div className={styles.backgroundList} aria-label={tx("Running in the background")}>
@@ -1325,7 +1420,10 @@ function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBac
       </div>
     );
 
-  const label = tx("Background tasks · {count} running").replace("{count}", String(running.length));
+  const label = tx("Background tasks · {count} running").replace(
+    "{count}",
+    String(listed.filter((b) => isRunning(b.id)).length),
+  );
   return (
     <div className={styles.background}>
       <div className={styles.activityStrip}>
@@ -1625,7 +1723,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
         prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
       });
-      updateComposer(task.id, emptyDraft());
+      clearConsumedDraft(task.id, composer);
       await refreshAutomations();
     } catch (e: unknown) {
       notifications().notify({
@@ -1645,7 +1743,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
         prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "loop", intervalSecs },
       });
-      updateComposer(task.id, emptyDraft());
+      clearConsumedDraft(task.id, composer);
       await refreshAutomations();
     } catch (e: unknown) {
       notifications().notify({
@@ -1712,7 +1810,7 @@ function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[]
       icon: "plus",
       run: () => {
         const prefill = draftText.trim();
-        if (prefill) updateComposer(task.id, emptyDraft());
+        if (prefill) clearConsumedDraft(task.id, composer);
         openAutomationDialog({ prefillPrompt: prefill, prefillSettings: task });
       },
     },

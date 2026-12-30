@@ -15,7 +15,10 @@ use ide_db::{
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashSet};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 #[command(trust = trusted)]
 pub async fn db_workspace_join(
@@ -110,14 +113,29 @@ pub fn db_remove_jdbc_driver(host: &Host, window: &str, id: String) -> IdeResult
 #[command(trust = trusted)]
 pub fn db_sources(host: &Host, window: &str) -> IdeResult<Vec<DataSource>> {
     // The data sources configured for the project (the tree's roots).
-    host.project(window)?.db.sources()
+    let sources = host.project(window)?.db.sources()?;
+    schedule_jetbrains_console_import(host, &sources);
+    Ok(sources)
+}
+
+#[command(trust = trusted)]
+pub fn db_skipped_sources(host: &Host, window: &str) -> IdeResult<Vec<ide_db::source::DbSkippedSource>> {
+    // Data sources in the files that this version has no driver for (`db_sources` leaves them out).
+    Ok(host.project(window)?.db.skipped_sources())
 }
 
 #[command(trust = trusted)]
 pub async fn db_save_sources(host: &Host, window: &str, sources: Vec<DataSource>) -> IdeResult<()> {
     // Replaces the project's data sources with `sources`.
     let db = host.project(window)?.db.clone();
+    let ids: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
     db.save_sources(sources).await?;
+    if ids.iter().any(|id| jetbrains_uuid(id).is_some()) {
+        let data_dir = host.data_dir.clone();
+        if let Ok(imported) = host.blocking(move || Ok(import_jetbrains_consoles_best_effort(&data_dir, &ids))).await {
+            emit_imported_consoles(host, imported);
+        }
+    }
     sources_changed(host, window)
 }
 
@@ -512,16 +530,18 @@ pub async fn db_statements(
     #[default] request: Option<RequestId>,
 ) -> IdeResult<Vec<SqlStatement>> {
     // Statements a console runs: the selection's (`from < to`) or the one at the caret (`from`).
-    let driver = host.project(window)?.db.source(&id)?.driver;
+    let source = host.project(window)?.db.source(&id)?;
+    let driver = source.driver;
+    let duckdb = ide_db::is_duckdb(&source);
     let cancel = request.map(|request| host.begin_project_read_request(window, request));
     let result = blocking(move || {
         if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
             return Err(IdeError::cancelled());
         }
         Ok(if from < to {
-            ide_db::split::statements_in_until(&text, from, to, driver, cancel.as_ref())?
+            ide_db::split::statements_in_until_for(&text, from, to, driver, duckdb, cancel.as_ref())?
         } else {
-            ide_db::split::statement_at_until(&text, from, driver, cancel.as_ref())?.into_iter().collect()
+            ide_db::split::statement_at_until_for(&text, from, driver, duckdb, cancel.as_ref())?.into_iter().collect()
         })
     })
     .await;
@@ -549,7 +569,7 @@ pub async fn db_execute(
     #[default] console_manual: Option<bool>,
 ) -> IdeResult<Vec<StatementOutcome>> {
     let mut outcomes = Vec::new();
-    let limits = Limits { skip, max_rows, cell_limit };
+    let limits = Limits { skip, max_rows, cell_limit, cursor: false };
     execute_statements(
         host,
         window,
@@ -560,6 +580,60 @@ pub async fn db_execute(
         schema.as_deref(),
         console.as_deref(),
         console_manual,
+        None,
+        |event| {
+            if let ExecutionEvent::Completed { outcome, .. } = event {
+                outcomes.push(outcome);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(outcomes)
+}
+
+/// An All-rows page read in one cursor snapshot. The first chunk starts the cursor for `cursor`
+/// (the load's first request id, unique within the window); later chunks continue it.
+#[derive(Clone, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DbExecuteCursorRequest {
+    pub request: RequestId,
+    pub id: String,
+    pub statements: Vec<SqlStatement>,
+    #[serde(default)]
+    pub skip: u32,
+    pub max_rows: u32,
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub cell_limit: Option<u32>,
+    #[serde(default)]
+    pub console: Option<String>,
+    #[serde(default)]
+    pub console_manual: Option<bool>,
+    pub cursor: String,
+}
+
+/// Executes one All-rows chunk, holding its read-only result in a cursor across chunks.
+#[command(trust = trusted)]
+pub async fn db_execute_cursor(
+    host: &Host,
+    window: &str,
+    input: DbExecuteCursorRequest,
+) -> IdeResult<Vec<StatementOutcome>> {
+    let mut outcomes = Vec::new();
+    let limits = Limits { skip: input.skip, max_rows: input.max_rows, cell_limit: input.cell_limit, cursor: true };
+    let cursor_load = format!("{window}:{}", input.cursor);
+    execute_statements(
+        host,
+        window,
+        input.request,
+        &input.id,
+        input.statements,
+        limits,
+        input.schema.as_deref(),
+        input.console.as_deref(),
+        input.console_manual,
+        Some(&cursor_load),
         |event| {
             if let ExecutionEvent::Completed { outcome, .. } = event {
                 outcomes.push(outcome);
@@ -602,9 +676,25 @@ pub fn db_release_result(
     statement: String,
     schema: Option<String>,
     #[default] console: Option<String>,
+    #[default] cursor_load: Option<String>,
 ) -> IdeResult<()> {
     let console = console.as_deref().map(|path| ConsoleId::new(window, path));
-    host.project(window)?.db.release_console_result(&id, &statement, schema.as_deref(), console);
+    let cursor_load = cursor_load.map(|load| format!("{window}:{load}"));
+    host.project(window)?.db.release_console_result(
+        &id,
+        &statement,
+        schema.as_deref(),
+        console,
+        cursor_load.as_deref(),
+    );
+    Ok(())
+}
+
+/// Closes the cursor of one All-rows load (a cancelled/closed result or table view).
+#[command(trust = trusted)]
+pub fn db_release_cursor(host: &Host, window: &str, load: String) -> IdeResult<()> {
+    let load = format!("{window}:{load}");
+    host.project(window)?.db.release_load(&load);
     Ok(())
 }
 
@@ -633,7 +723,7 @@ pub async fn db_execute_stream(
     #[default] console: Option<String>,
     #[default] console_manual: Option<bool>,
 ) -> IdeResult<()> {
-    let limits = Limits { skip: 0, max_rows, cell_limit };
+    let limits = Limits { skip: 0, max_rows, cell_limit, cursor: false };
     let result = execute_statements(
         host,
         window,
@@ -644,6 +734,7 @@ pub async fn db_execute_stream(
         schema.as_deref(),
         console.as_deref(),
         console_manual,
+        None,
         |event| on_progress.send(event),
     )
     .await;
@@ -665,10 +756,12 @@ pub async fn db_execute_file_stream(
     on_progress: Channel<ExecutionEvent>,
 ) -> IdeResult<()> {
     let cancel = host.begin_request(request);
-    let limits = Limits { skip: 0, max_rows, cell_limit };
+    let limits = Limits { skip: 0, max_rows, cell_limit, cursor: false };
     let result = async {
         let project = host.project(window)?;
-        let driver = project.db.source(&id)?.driver;
+        let source = project.db.source(&id)?;
+        let driver = source.driver;
+        let duckdb = ide_db::is_duckdb(&source);
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
@@ -677,7 +770,7 @@ pub async fn db_execute_file_stream(
             let path = path.clone();
             host.blocking(move || {
                 let text = project.text_of(&path)?;
-                Ok(ide_db::split::split(&text, driver))
+                Ok(ide_db::split::split_for(&text, driver, duckdb))
             })
             .await?
         };
@@ -696,6 +789,7 @@ pub async fn db_execute_file_stream(
             schema.as_deref(),
             None,
             script,
+            None,
             |mut event| {
                 if let ExecutionEvent::Completed { ref mut outcome, .. } = event {
                     cap_outcome_sql(outcome);
@@ -716,6 +810,7 @@ struct Limits {
     skip: u32,
     max_rows: u32,
     cell_limit: Option<u32>,
+    cursor: bool,
 }
 
 fn script_console<'a>(window: &'a str, run: &'a str, active: bool) -> Option<ConsoleId<'a>> {
@@ -734,6 +829,7 @@ async fn execute_statements(
     schema: Option<&str>,
     console: Option<&str>,
     console_manual: Option<bool>,
+    cursor_load: Option<&str>,
     emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let db = host.project(window)?.db.clone();
@@ -742,8 +838,19 @@ async fn execute_statements(
     // sets, locks or begins holds for the next, and none of it is left on the pool afterwards.
     let run = format!("\0script {request}");
     let script = script_console(window, &run, console.is_none() && statements.len() > 1);
-    let result =
-        execute_statements_with_cancel(&db, &cancel, id, statements, limits, schema, console, script, emit).await;
+    let result = execute_statements_with_cancel(
+        &db,
+        &cancel,
+        id,
+        statements,
+        limits,
+        schema,
+        console,
+        script,
+        cursor_load,
+        emit,
+    )
+    .await;
     host.end_request(request);
     result
 }
@@ -754,10 +861,11 @@ async fn execute_statements_with_cancel(
     cancel: &CancellationToken,
     id: &str,
     statements: Vec<SqlStatement>,
-    Limits { skip, max_rows, cell_limit }: Limits,
+    Limits { skip, max_rows, cell_limit, cursor }: Limits,
     schema: Option<&str>,
     console: Option<ConsoleId<'_>>,
     script: Option<ConsoleId<'_>>,
+    cursor_load: Option<&str>,
     mut emit: impl FnMut(ExecutionEvent) -> IdeResult<()>,
 ) -> IdeResult<()> {
     let result = async {
@@ -768,7 +876,7 @@ async fn execute_statements_with_cancel(
             }
             emit(ExecutionEvent::Started { index: index as u32 })?;
             let outcome = match db
-                .execute_in_console(
+                .execute_in_console_cursor(
                     id,
                     &statement.text,
                     skip as usize,
@@ -776,6 +884,8 @@ async fn execute_statements_with_cancel(
                     cancel,
                     schema,
                     console.or(script),
+                    cursor,
+                    cursor_load,
                 )
                 .await
             {
@@ -821,13 +931,29 @@ pub async fn db_table_page(
     sort: Vec<SortKey>,
     offset: u32,
     limit: u32,
+    // Read chunks from one cursor snapshot for this All-rows load id (first request id).
+    #[default] cursor: Option<String>,
 ) -> IdeResult<TablePage> {
     // One page of the rows of `table` (the table editor).
     let db = host.project(window)?.db.clone();
     let cancel = host.begin_request(request);
-    let result = db
-        .table_page(&id, &schema, &table, filter.as_deref(), &sort, offset.into(), limit.max(1).into(), &cancel)
-        .await;
+    let cursor_load = cursor.map(|load| format!("{window}:{load}"));
+    let result = if cursor_load.is_some() {
+        db.table_cursor_page(
+            &id,
+            &schema,
+            &table,
+            filter.as_deref(),
+            &sort,
+            offset.into(),
+            limit.max(1).into(),
+            &cancel,
+            cursor_load.as_deref(),
+        )
+        .await
+    } else {
+        db.table_page(&id, &schema, &table, filter.as_deref(), &sort, offset.into(), limit.max(1).into(), &cancel).await
+    };
     host.end_request(request);
     result
 }
@@ -882,62 +1008,277 @@ pub async fn db_apply_edits(
 }
 
 #[command(trust = always)]
-pub fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
+pub async fn db_console_path(host: &Host, id: String) -> IdeResult<IpcPath> {
     // The query console file of data source `id` (`<dataDir>/consoles/db/<id>/console.sql`),
     // created on first use. Consoles are files of the project, so a remote
     // window resolves it on the host the project runs on.
-    let file = console_dir(host, &id)?.join("console.sql");
-    if !file.exists() {
-        std::fs::write(&file, "")?;
-    }
-    Ok(file.into())
+    let data_dir = host.data_dir.clone();
+    host.blocking(move || {
+        let file = console_dir(&data_dir, &id)?.join("console.sql");
+        create_empty(&file)?;
+        Ok(file.into())
+    })
+    .await
 }
 
 /// The query consoles of data source `id`; `create` adds the next one first.
 #[command(trust = always)]
-pub fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
-    // The default `console.sql`, then `console_1.sql`, `console_2.sql`… in order
+pub async fn db_consoles(host: &Host, id: String, create: bool) -> IdeResult<Vec<IpcPath>> {
+    // The default `console.sql`, then `console_1.sql`, `console_2.sql`… in order, followed by
+    // any custom-named `.sql` files (renamed or imported from JetBrains).
     // (`create`: DataGrip's New › Query Console).
-    let dir = console_dir(host, &id)?;
-    let default = dir.join("console.sql");
-    let mut numbered: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?
-        .filter_map(|e| {
-            let path = e.ok()?.path();
-            let n = path.file_name()?.to_str()?.strip_prefix("console_")?.strip_suffix(".sql")?.parse().ok()?;
-            Some((n, path))
-        })
-        .collect();
-    numbered.sort();
-    if create {
+    let data_dir = host.data_dir.clone();
+    host.blocking(move || {
+        let dir = console_dir(&data_dir, &id)?;
+        let default = dir.join("console.sql");
+        let mut numbered: Vec<(u32, PathBuf)> = Vec::new();
+        let mut named: Vec<(String, String, PathBuf)> = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if name.eq_ignore_ascii_case("console.sql") {
+                continue;
+            }
+            if let Some(n) =
+                name.strip_prefix("console_").and_then(|rest| rest.strip_suffix(".sql")).and_then(|s| s.parse().ok())
+            {
+                numbered.push((n, path));
+            } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+                && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            {
+                named.push((name.to_ascii_lowercase(), name.to_owned(), path));
+            }
+        }
+        numbered.sort();
+        named.sort();
         // The default console comes first; once it exists, the next number.
-        if !default.exists() {
-            std::fs::write(&default, "")?;
-        } else {
-            let n = numbered.last().map_or(1, |(n, _)| n + 1);
-            let file = dir.join(format!("console_{n}.sql"));
-            std::fs::write(&file, "")?;
-            numbered.push((n, file));
+        if create && !create_empty(&default)? {
+            let mut n = numbered.last().map_or(1, |(n, _)| n + 1);
+            loop {
+                let file = dir.join(format!("console_{n}.sql"));
+                // Another call may have taken the number since the directory was read.
+                if create_empty(&file)? {
+                    numbered.push((n, file));
+                    break;
+                }
+                n += 1;
+            }
+        }
+        let mut out: Vec<IpcPath> = Vec::new();
+        if default.exists() {
+            out.push(default.into());
+        }
+        out.extend(numbered.into_iter().map(|(_, p)| p.into()));
+        out.extend(named.into_iter().map(|(_, _, p)| p.into()));
+        Ok(out)
+    })
+    .await
+}
+
+const JETBRAINS_IMPORTED_FILE: &str = "jetbrains-imported.json";
+const MAX_IMPORTED_CONSOLE_BYTES: u64 = 16 * 1024 * 1024;
+static JETBRAINS_IMPORT_LOCK: LazyLock<parking_lot::Mutex<()>> = LazyLock::new(|| parking_lot::Mutex::new(()));
+static CHECKED_JETBRAINS_CONSOLES: LazyLock<parking_lot::Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
+
+/// Files created or populated while importing JetBrains database consoles.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct JetBrainsConsoleImport {
+    pub created: Vec<PathBuf>,
+    pub modified: Vec<PathBuf>,
+}
+
+fn jetbrains_uuid(id: &str) -> Option<String> {
+    let raw = id.strip_prefix("jetbrains-")?;
+    Some(uuid::Uuid::parse_str(raw).ok()?.hyphenated().to_string())
+}
+
+/// Copies existing `.sql` consoles from the user's most recently used JetBrains IDE config folder
+/// for each `jetbrains-<uuid>` data source that has not yet been imported.
+pub fn import_jetbrains_consoles(data_dir: &Path, ids: &[String]) -> IdeResult<JetBrainsConsoleImport> {
+    if !ids.iter().any(|id| jetbrains_uuid(id).is_some()) {
+        return Ok(JetBrainsConsoleImport::default());
+    }
+    let ide_dirs: Vec<PathBuf> =
+        crate::plugins::intellij::installed_ide_settings().into_iter().map(|ide| ide.path.0).collect();
+    import_jetbrains_consoles_from(data_dir, &ide_dirs, ids)
+}
+
+/// Best-effort wrapper around [`import_jetbrains_consoles`] that logs failures instead of blocking
+/// data-source saves or loads.
+pub fn import_jetbrains_consoles_best_effort(data_dir: &Path, ids: &[String]) -> JetBrainsConsoleImport {
+    import_jetbrains_consoles(data_dir, ids).unwrap_or_else(|error| {
+        tracing::warn!("JetBrains database console import failed: {error}");
+        JetBrainsConsoleImport::default()
+    })
+}
+
+/// Imports JetBrains database consoles for `ids` from `ide_dirs` (newest / most recently used first).
+/// Each UUID is recorded in `<data_dir>/consoles/jetbrains-imported.json` once copied so deleted
+/// files are never recreated; existing non-empty files are never overwritten.
+pub fn import_jetbrains_consoles_from(
+    data_dir: &Path,
+    ide_dirs: &[PathBuf],
+    ids: &[String],
+) -> IdeResult<JetBrainsConsoleImport> {
+    let mut uuids = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        if let Some(uuid) = jetbrains_uuid(id)
+            && seen.insert(uuid.clone())
+        {
+            uuids.push(uuid);
         }
     }
-    let mut out: Vec<IpcPath> = Vec::new();
-    if default.exists() {
-        out.push(default.into());
+    if uuids.is_empty() || ide_dirs.is_empty() {
+        return Ok(JetBrainsConsoleImport::default());
     }
-    out.extend(numbered.into_iter().map(|(_, p)| p.into()));
-    Ok(out)
+
+    let _guard = JETBRAINS_IMPORT_LOCK.lock();
+    let consoles_root = data_dir.join("consoles");
+    let marker = consoles_root.join(JETBRAINS_IMPORTED_FILE);
+    let mut imported: BTreeSet<String> =
+        std::fs::read(&marker).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let mut imported_changed = false;
+    let mut result = JetBrainsConsoleImport::default();
+
+    for uuid in uuids {
+        if imported.contains(&uuid) {
+            continue;
+        }
+        for ide_dir in ide_dirs {
+            let src_dir = ide_dir.join("consoles").join("db").join(&uuid);
+            if !std::fs::symlink_metadata(&src_dir).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            let mut files = Vec::new();
+            let Ok(entries) = std::fs::read_dir(&src_dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("sql")) {
+                    continue;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+                if !meta.is_file() || meta.len() > MAX_IMPORTED_CONSOLE_BYTES {
+                    continue;
+                }
+                files.push((entry.file_name(), path, meta.len()));
+            }
+            if files.is_empty() {
+                continue;
+            }
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let dest_dir = consoles_root.join("db").join(format!("jetbrains-{uuid}"));
+            let dir_existed = match std::fs::symlink_metadata(&dest_dir) {
+                Ok(meta) if meta.is_dir() => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Ok(_) | Err(_) => break,
+            };
+            std::fs::create_dir_all(&dest_dir)?;
+
+            let mut any_in_dir = false;
+            for (file_name, src_path, src_len) in files {
+                let dest = dest_dir.join(&file_name);
+                match std::fs::symlink_metadata(&dest) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Ok(bytes) = std::fs::read(&src_path)
+                            && let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&dest)
+                            && file.write_all(&bytes).is_ok()
+                        {
+                            result.created.push(dest);
+                            any_in_dir = true;
+                        }
+                    }
+                    Ok(meta) if meta.is_file() && meta.len() == 0 && src_len > 0 => {
+                        if let Ok(bytes) = std::fs::read(&src_path)
+                            && std::fs::write(&dest, &bytes).is_ok()
+                        {
+                            result.modified.push(dest);
+                            any_in_dir = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !dir_existed && any_in_dir {
+                result.created.push(dest_dir);
+            }
+            imported.insert(uuid.clone());
+            imported_changed = true;
+            break;
+        }
+    }
+
+    if imported_changed {
+        std::fs::create_dir_all(&consoles_root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&consoles_root)?;
+        serde_json::to_writer(&mut tmp, &imported).map_err(|e| IdeError::internal(e.to_string()))?;
+        ide_core::replace::persist(tmp, &marker).map_err(|e| IdeError::internal(e.to_string()))?;
+    }
+    Ok(result)
+}
+
+/// Emits `FsChanged` events to open projects when JetBrains console files were copied.
+pub fn emit_imported_consoles(host: &Host, imported: JetBrainsConsoleImport) {
+    emit_imported_consoles_to(&host.projects().into_iter().map(|p| p.sink.clone()).collect::<Vec<_>>(), imported);
+}
+
+fn emit_imported_consoles_to(sinks: &[ide_core::SharedSink], imported: JetBrainsConsoleImport) {
+    if imported.created.is_empty() && imported.modified.is_empty() {
+        return;
+    }
+    let created: Vec<IpcPath> = imported.created.into_iter().map(Into::into).collect();
+    let modified: Vec<IpcPath> = imported.modified.into_iter().map(Into::into).collect();
+    for sink in sinks {
+        sink.emit(ide_core::IdeEvent::FsChanged {
+            created: created.clone(),
+            modified: modified.clone(),
+            removed: Vec::new(),
+            ignore_rules: Vec::new(),
+        });
+    }
+}
+
+fn schedule_jetbrains_console_import(host: &Host, sources: &[DataSource]) {
+    let mut ids = Vec::new();
+    {
+        let mut checked = CHECKED_JETBRAINS_CONSOLES.lock();
+        for source in sources {
+            if let Some(uuid) = jetbrains_uuid(&source.id)
+                && checked.insert((host.data_dir.clone(), uuid))
+            {
+                ids.push(source.id.clone());
+            }
+        }
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+    let data_dir = host.data_dir.clone();
+    let sinks: Vec<ide_core::SharedSink> = host.projects().into_iter().map(|p| p.sink.clone()).collect();
+    handle.spawn_blocking(move || {
+        let imported = import_jetbrains_consoles_best_effort(&data_dir, &ids);
+        emit_imported_consoles_to(&sinks, imported);
+    });
 }
 
 /// The project view root for every data source's query consoles (`<dataDir>/consoles/db`).
 #[command(trust = always)]
-pub fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
+pub async fn db_consoles_dir(host: &Host) -> IdeResult<IpcPath> {
     let dir = host.data_dir.join("consoles").join("db");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir.into())
+    host.blocking(move || {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.into())
+    })
+    .await
 }
 
 /// `<dataDir>/consoles/db/<id>`: `<id>` for the default database,
 /// `<id>.<database>` for the others.
-fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
+fn console_dir(data_dir: &Path, id: &str) -> IdeResult<PathBuf> {
     let (source, database) = ide_db::split_target(id);
     if source.is_empty() || !source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(IdeError::invalid("invalid data source id"));
@@ -950,9 +1291,19 @@ fn console_dir(host: &Host, id: &str) -> IdeResult<PathBuf> {
         }
         None => source.to_owned(),
     };
-    let dir = host.data_dir.join("consoles").join("db").join(&name);
+    let dir = data_dir.join("consoles").join("db").join(&name);
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+/// Creates `path` empty unless it exists; whether it did. Two calls can run at once, and a
+/// console that already has text must not be truncated.
+fn create_empty(path: &Path) -> std::io::Result<bool> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Runs a client tool against target `id` until it exits or the request is cancelled.
@@ -1007,6 +1358,7 @@ ide_command::domain!(
     db_disconnect,
     db_drop_database,
     db_execute,
+    db_execute_cursor,
     db_execute_file_stream,
     db_execute_stream,
     db_explain,
@@ -1021,6 +1373,7 @@ ide_command::domain!(
     db_remove_jdbc_driver,
     db_object_ddl,
     db_release_result,
+    db_release_cursor,
     db_release_console,
     db_result_row,
     db_remove_history,
@@ -1037,6 +1390,7 @@ ide_command::domain!(
     db_set_password,
     db_set_ssh_secret,
     db_source_folders,
+    db_skipped_sources,
     db_sources,
     db_statements,
     db_table_details,
@@ -1286,7 +1640,8 @@ mod tests {
             request,
             id,
             statements,
-            Limits { skip: 0, max_rows: 10, cell_limit: None },
+            Limits { skip: 0, max_rows: 10, cell_limit: None, cursor: false },
+            None,
             None,
             None,
             None,
@@ -1314,6 +1669,78 @@ mod tests {
         let outcomes =
             db_execute(&host, window, RequestId(2), id.into(), query, 1, 10, None, None, None, None).await.unwrap();
         assert_eq!(outcomes[0].result.as_ref().unwrap().rows, vec![vec![Some("0".into())]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn db_execute_cursor_reads_one_snapshot_and_rejects_non_queries() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with_sqlite(&temp).await;
+        let setup = ide_db::split::split(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); \
+             INSERT INTO items VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'),(6,'f'),(7,'g');",
+            DbDriver::Sqlite,
+        );
+        db_execute(&host, "main", RequestId(1), "test".into(), setup, 0, 10, None, None, None, None).await.unwrap();
+        let query = || ide_db::split::split("SELECT id, name FROM items ORDER BY id", DbDriver::Sqlite);
+        let first = db_execute_cursor(
+            &host,
+            "main",
+            DbExecuteCursorRequest {
+                request: RequestId(2),
+                id: "test".into(),
+                statements: query(),
+                skip: 0,
+                max_rows: 3,
+                schema: None,
+                cell_limit: None,
+                console: None,
+                console_manual: None,
+                cursor: "host-all".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(first[0].result.as_ref().unwrap().rows[0][0].as_deref(), Some("1"));
+        assert!(first[0].result.as_ref().unwrap().has_more);
+        let second = db_execute_cursor(
+            &host,
+            "main",
+            DbExecuteCursorRequest {
+                request: RequestId(3),
+                id: "test".into(),
+                statements: query(),
+                skip: 3,
+                max_rows: 3,
+                schema: None,
+                cell_limit: None,
+                console: None,
+                console_manual: None,
+                cursor: "host-all".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(second[0].result.as_ref().unwrap().rows[0][0].as_deref(), Some("4"));
+        let write = ide_db::split::split("DELETE FROM items WHERE id = 7", DbDriver::Sqlite);
+        let outcomes = db_execute_cursor(
+            &host,
+            "main",
+            DbExecuteCursorRequest {
+                request: RequestId(4),
+                id: "test".into(),
+                statements: write,
+                skip: 0,
+                max_rows: 10,
+                schema: None,
+                cell_limit: None,
+                console: None,
+                console_manual: None,
+                cursor: "host-write".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(outcomes[0].error.as_deref().is_some_and(|e| e.contains("All rows is only available")));
     }
 
     /// What Run SQL Script sends: every statement of `script` in one run, without a console.

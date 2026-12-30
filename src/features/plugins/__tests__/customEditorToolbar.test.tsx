@@ -62,6 +62,46 @@ afterEach(async () => {
   await setLocale("en");
 });
 
+describe("custom editor layout", () => {
+  it("opens new tabs in the layout chosen last for that custom editor", async () => {
+    localStorage.clear();
+    setPluginsBackend(createMemoryPluginsBackend([]));
+    const editor = (id: string, layout: string): UiContribution => ({
+      pluginId: "leetcode",
+      point: "customEditors",
+      key: id,
+      decl: { id, title: id, patterns: [`*.${id}`], priority: "default", layout, web: "web/index.html" },
+    });
+    const contributions = [editor("axaml", "split"), editor("other", "preview")];
+    const plugins = [basePlugin()];
+    usePlugins.setState({ plugins, ui: contributions });
+    syncUiContributions(contributions, plugins);
+    const open = (path: string, tabId: string) => {
+      const Wrapper = textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path)!.component;
+      const { container } = render(
+        <Wrapper path={path} tabId={tabId}>
+          <textarea aria-label="Text editor" />
+        </Wrapper>,
+      );
+      const button = (name: string) =>
+        [...container.querySelectorAll("button")].find(
+          (b) => b.title === name || b.getAttribute("aria-label") === name,
+        )!;
+      return { button, pressed: (name: string) => button(name).getAttribute("aria-pressed") === "true" };
+    };
+
+    const first = open("/ws/a.axaml", "layout-1");
+    const second = open("/ws/b.axaml", "layout-2");
+    expect(first.pressed("Editor and axaml")).toBe(true);
+    fireEvent.click(first.button("Editor Only"));
+    expect(first.pressed("Editor Only")).toBe(true);
+    expect(second.pressed("Editor and axaml")).toBe(true);
+    expect(open("/ws/c.axaml", "layout-3").pressed("Editor Only")).toBe(true);
+    expect(open("/ws/d.other", "layout-4").pressed("other Only")).toBe(true);
+    expect(localStorage.getItem("openidea.plugins.customEditorLayout.leetcode/axaml")).toBe("editor");
+  });
+});
+
 describe("customEditor.toolbar", () => {
   it("renders buttons above the text half, loads SVG/fallback icons, honors when, and runs with editor context", async () => {
     const editor: PluginEditor = {

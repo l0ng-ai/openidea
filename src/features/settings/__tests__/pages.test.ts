@@ -76,7 +76,7 @@ describe("page tree", () => {
     );
     const completion = EDITOR_PAGES.find((p) => p.id === "editor.general.codeCompletion")!;
     expect(completion.dynamicLabels!()).toEqual(
-      expect.arrayContaining(["Show suggestions as you type", "First letter only"]),
+      expect.arrayContaining(["Show suggestions as you type", "First letter only", "Show full method signatures"]),
     );
     const appearance = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!;
     expect(specLabels(appearance)).toEqual(

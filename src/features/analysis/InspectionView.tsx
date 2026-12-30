@@ -4,10 +4,10 @@
  */
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
+import { AtResult, ResultLine, currentRange, resultAt } from "@/editor/resultPositions";
 import { tx } from "@/platform/i18n";
 import { diagnosticInspection, producerOf, type InspectionRef } from "@/platform/inspections";
 import { problemControls } from "@/platform/inspectionControls";
@@ -42,6 +42,7 @@ import {
   type InspectionProblem,
   type SeverityKey,
 } from "./inspect";
+import { useInspectionOptions } from "./inspectionOptions";
 import styles from "./Analysis.module.css";
 
 type Node =
@@ -56,58 +57,6 @@ const SEVERITY_LABEL: Record<SeverityKey, string> = {
   info: "Weak warnings and hints",
 };
 
-// ---------------------------------------------------------------------------
-// View options (persisted), in the tool window's ⋮ menu. IDEA's defaults:
-// grouped by inspection, no autoscroll.
-
-const OPTIONS_KEY = "openidea.inspection.view.v1";
-
-interface InspectionOptions {
-  groupBySeverity: boolean;
-  autoscroll: boolean;
-}
-
-function loadOptions(): Partial<InspectionOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<InspectionOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useInspectionOptions = create<InspectionOptions>(() => ({
-  groupBySeverity: false,
-  autoscroll: false,
-  ...loadOptions(),
-}));
-
-useInspectionOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-/** The Inspection Results tool window's ⋮ menu entries. */
-export function useInspectionHeaderMenu(): MenuItem[] {
-  const o = useInspectionOptions();
-  return [
-    {
-      id: "groupBySeverity",
-      label: "Group by Severity",
-      checked: o.groupBySeverity,
-      run: () => useInspectionOptions.setState({ groupBySeverity: !o.groupBySeverity }),
-    },
-    {
-      id: "autoscroll",
-      label: "Autoscroll to Source",
-      checked: o.autoscroll,
-      run: () => useInspectionOptions.setState({ autoscroll: !o.autoscroll }),
-    },
-  ];
-}
-
 const SEVERITY_RANK: Record<SeverityKey, number> = { error: 0, warning: 1, info: 2 };
 
 /** Inspections across severities, merged by name (the same check may report errors and warnings). */
@@ -115,22 +64,26 @@ function mergeKinds(
   groups: ReturnType<typeof groupInspection>,
 ): Array<InspectionKindGroup & { severity: SeverityKey }> {
   const byKind = new Map<string, InspectionKindGroup & { severity: SeverityKey }>();
+  const filesByKind = new Map<string, Map<string, InspectionKindGroup["files"][number]>>();
   for (const g of groups) {
     for (const k of g.kinds) {
       const prev = byKind.get(k.kind);
       if (!prev) {
-        byKind.set(k.kind, {
-          ...k,
-          files: k.files.map((f) => ({ ...f, problems: [...f.problems] })),
-          severity: g.severity,
-        });
+        const files = k.files.map((f) => ({ ...f, problems: [...f.problems] }));
+        byKind.set(k.kind, { ...k, files, severity: g.severity });
+        filesByKind.set(k.kind, new Map(files.map((f) => [f.path, f])));
         continue;
       }
       prev.count += k.count;
+      const byPath = filesByKind.get(k.kind)!;
       for (const f of k.files) {
-        const same = prev.files.find((x) => x.path === f.path);
+        const same = byPath.get(f.path);
         if (same) same.problems.push(...f.problems);
-        else prev.files.push({ ...f, problems: [...f.problems] });
+        else {
+          const copy = { ...f, problems: [...f.problems] };
+          prev.files.push(copy);
+          byPath.set(f.path, copy);
+        }
       }
     }
   }
@@ -196,8 +149,9 @@ const inspectionMenu = (inspection: InspectionRef | null): MenuItem[] =>
   inspection ? [{ kind: "separator" }, ...problemControls(inspection)] : [];
 
 function open(p: InspectionProblem, focus = true): Promise<void> {
+  const { line, col } = currentRange(resultAt(p.d.range));
   return editorService().openFile(p.path, {
-    selection: { line: p.d.range.start.line, col: p.d.range.start.col },
+    selection: { line, col },
     focus,
     preview: !focus,
   });
@@ -246,8 +200,48 @@ export function InspectionHeaderActions() {
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
+/** Progress and the run summary; subscribes to `done` so the results tree does not. */
+function InspectionStatus() {
+  const running = useInspection((s) => s.running);
+  const total = useInspection((s) => s.total);
+  const done = useInspection((s) => s.done);
+  const summary = useInspection((s) => s.summary);
+  const scopeLabel = useInspection((s) => s.scopeLabel);
+  const maskFallback = useInspection((s) => s.maskFallback);
+  const excluded = useInspection((s) => s.excluded);
+  const status = running
+    ? total
+      ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total} files`
+      : `Inspecting ${scopeLabel ?? ""}… ${plural(done, "file")}`
+    : summary
+      ? `${scopeLabel}: ${plural(summary.problems, "problem")}` +
+        (maskFallback
+          ? ` (${tx("file mask applied to results only")})`
+          : ` in ${plural(summary.files, "file")}` +
+            (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
+            (summary.failed ? `, ${summary.failed} failed` : "")) +
+        (summary.cancelled ? " (stopped)" : "") +
+        (excluded.size ? `, ${excluded.size} excluded` : "")
+      : null;
+  if (!status) return null;
+  return (
+    <div className={styles.status} role="status">
+      <span className={styles.statusText}>{status}</span>
+      {running && (
+        <ProgressBar value={total ? done / total : null} className={styles.progress} aria-label="Inspection progress" />
+      )}
+    </div>
+  );
+}
+
 export function InspectionView() {
-  const { files, running, total, done, summary, scopeLabel, error, excluded, toggled, expandAll } = useInspection();
+  const files = useInspection((s) => s.files);
+  const running = useInspection((s) => s.running);
+  const summary = useInspection((s) => s.summary);
+  const error = useInspection((s) => s.error);
+  const excluded = useInspection((s) => s.excluded);
+  const toggled = useInspection((s) => s.toggled);
+  const expandAll = useInspection((s) => s.expandAll);
   const bySeverity = useInspectionOptions((o) => o.groupBySeverity);
   const root = useProject((s) => s.project?.root ?? "");
   const roots = useMemo(() => buildInspectionNodes(groupInspection(files.values()), bySeverity), [files, bySeverity]);
@@ -329,36 +323,17 @@ export function InspectionView() {
         return (
           <span className={clsx(styles.row, off)} title={n.p.d.message}>
             <span className={styles.message}>{n.p.d.message.split("\n")[0]}</span>
-            <span className={styles.resultMeta}>:{n.p.d.range.start.line + 1}</span>
+            <span className={styles.resultMeta}>
+              :<ResultLine path={n.p.path} result={resultAt(n.p.d.range)} />
+            </span>
           </span>
         );
     }
   };
 
-  const status = running
-    ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total || "?"} files`
-    : summary
-      ? `${scopeLabel}: ${plural(summary.problems, "problem")} in ${plural(summary.files, "file")}` +
-        (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
-        (summary.failed ? `, ${summary.failed} failed` : "") +
-        (summary.cancelled ? " (stopped)" : "") +
-        (excluded.size ? `, ${excluded.size} excluded` : "")
-      : null;
-
   return (
     <div className={styles.view}>
-      {status && (
-        <div className={styles.status} role="status">
-          <span className={styles.statusText}>{status}</span>
-          {running && (
-            <ProgressBar
-              value={total ? done / total : null}
-              className={styles.progress}
-              aria-label="Inspection progress"
-            />
-          )}
-        </div>
-      )}
+      <InspectionStatus />
       <div className={styles.body} onKeyDown={onKeyDown}>
         <SplitGroup
           orientation="horizontal"
@@ -504,7 +479,9 @@ function ProblemDetails({ node, root }: { node: Node | null; root: string }) {
           ))}
           {pathParts.at(-1)}
           <span className={styles.detailsCoordinates}>
-            :{p.d.range.start.line + 1}:{p.d.range.start.col + 1}
+            <AtResult path={p.path} result={resultAt(p.d.range)}>
+              {({ line, col }) => `:${line + 1}:${col + 1}`}
+            </AtResult>
           </span>
         </div>
         <p className={clsx(styles.detailsMessage, selectableText)}>{p.d.message}</p>

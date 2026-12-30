@@ -12,6 +12,7 @@ import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { editorService, notifications, usePaneShown } from "@/workbench/contributions";
 import { Icon, IconButton, Popup, copyText, fileIconName, type IconName } from "@/ui";
+import { branchPrRefresh, concernsRepo } from "./branchPrRefresh";
 import { mentionOf, type FileRef } from "./composerModel";
 import { useAgentsHomeDir } from "./home";
 import {
@@ -22,6 +23,7 @@ import {
   type GitVcsRoot,
 } from "./originRemote";
 import { branchLabel, isBusy } from "./model";
+import { isWorktreeSession } from "./worktreePath";
 import {
   collectGhCdDirs,
   extractSessionAssets,
@@ -194,26 +196,24 @@ export function SessionAssets({
   }, [windowRoot]);
 
   const rootPaths = useMemo(() => (gitRoots ? gitRoots.map((r) => r.root) : null), [gitRoots]);
+  const isWorktree = isWorktreeSession(task, windowRoot);
   const taskRepoRoot = useMemo(() => {
     if (gitRoots === undefined) return undefined;
     if (gitRoots === null) return legacyRepoRoot;
     if (rootPaths!.length === 0) return null;
     if (rootPaths!.length === 1) return rootPaths![0]!;
-    return (
-      ownerRepoRoot(task.cwd, rootPaths!) ??
-      (task.isolation === "worktree" ? ownerRepoRoot(task.projectRoot, rootPaths!) : null)
-    );
-  }, [gitRoots, legacyRepoRoot, rootPaths, task.cwd, task.isolation, task.projectRoot]);
+    return ownerRepoRoot(task.cwd, rootPaths!) ?? (isWorktree ? ownerRepoRoot(task.projectRoot, rootPaths!) : null);
+  }, [gitRoots, isWorktree, legacyRepoRoot, rootPaths, task.cwd, task.projectRoot]);
 
   const canQueryTaskRepo = gitRoots === null || (gitRoots !== undefined && taskRepoRoot !== null);
   const activeBranch = useMemo(() => {
-    if (task.isolation === "worktree") return branchLabel(task.branch) || task.branch;
+    if (isWorktree) return branchLabel(task.branch) || task.branch;
     if (gitRoots === undefined) return null;
     if (gitRoots === null) return head;
     if (!taskRepoRoot) return null;
     const matched = gitRoots.find((r) => r.root === taskRepoRoot);
     return matched && matched.head !== undefined ? matched.head : head;
-  }, [gitRoots, head, task.branch, task.isolation, taskRepoRoot]);
+  }, [gitRoots, head, isWorktree, task.branch, taskRepoRoot]);
 
   const cdDirs = useMemo(
     () => collectGhCdDirs(entries, task.cwd, home),
@@ -277,13 +277,20 @@ export function SessionAssets({
           ? (effectiveRepoRemotes?.get(taskRepoRoot) ?? null)
           : null;
 
+  // Read through a ref: `rootPaths` is rebuilt on every `vcsChanged`, and as a dependency of
+  // the effect below it would restart it, and so read at once, on each event.
+  const knownRoots = useRef(rootPaths);
+  useEffect(() => {
+    knownRoots.current = rootPaths;
+  }, [rootPaths]);
+
   // Discover PRs opened from the session's current feature branch (`head:<branch>`).
   useEffect(() => {
     if (!isTauri() || !canQueryTaskRepo || !isFeatureBranch(activeBranch)) return;
     const repo = taskRepoRoot ?? null;
     let alive = true;
-    const loadBranchPrs = () => {
-      void call(
+    const loadBranchPrs = () =>
+      call(
         commands.ghPrList(repo, {
           state: "all",
           authorMe: false,
@@ -299,14 +306,20 @@ export function SessionAssets({
         .catch(() => {
           if (alive) setBranchPrs([]);
         });
-    };
-    loadBranchPrs();
-    const off = typeof onIdeEvent === "function" ? onIdeEvent("vcsChanged", loadBranchPrs) : () => {};
+    const refresh = branchPrRefresh(loadBranchPrs);
+    refresh.now();
+    const off =
+      typeof onIdeEvent === "function"
+        ? onIdeEvent("vcsChanged", (e) => {
+            if (concernsRepo(e.root, repo, knownRoots.current, windowRoot)) refresh.schedule();
+          })
+        : () => {};
     return () => {
       alive = false;
       off();
+      refresh.dispose();
     };
-  }, [canQueryTaskRepo, taskRepoRoot, activeBranch, busy]);
+  }, [canQueryTaskRepo, taskRepoRoot, activeBranch, busy, windowRoot]);
 
   const effectiveBranchPrs = canQueryTaskRepo && isFeatureBranch(activeBranch) ? branchPrs : NO_BRANCH_PRS;
 
@@ -346,24 +359,39 @@ export function SessionAssets({
     return map;
   }, [effectiveRepoRemotes]);
 
-  // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
+  const prCount = assets.pullRequests.length;
+  const resourceCount = assets.createdIssues.length + assets.artifacts.length;
+  const activeCategory =
+    (openCategory === "prs" && prCount > 0) || (openCategory === "resources" && resourceCount > 0)
+      ? openCategory
+      : null;
+
+  // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text,
+  // only when their popup is open or a single PR's state/title is shown directly on the pill.
   useEffect(() => {
     if (!isTauri() || gitRoots === undefined) return;
+    const enrichPrs = activeCategory === "prs" || assets.pullRequests.length === 1;
+    const enrichIssues = activeCategory === "resources";
+    if (!enrichPrs && !enrichIssues) return;
     let alive = true;
     const targets: Array<{ key: string; repo: string; kind: "pr" | "issue"; number: number }> = [];
-    for (const pr of assets.pullRequests) {
-      if (pr.githubRepo && (!pr.hasExplicitTitle || !pr.hasExplicitState) && getResolvedMeta(pr.key) === undefined) {
-        targets.push({ key: pr.key, repo: pr.githubRepo, kind: "pr", number: pr.number });
+    if (enrichPrs) {
+      for (const pr of assets.pullRequests) {
+        if (pr.githubRepo && (!pr.hasExplicitTitle || !pr.hasExplicitState) && getResolvedMeta(pr.key) === undefined) {
+          targets.push({ key: pr.key, repo: pr.githubRepo, kind: "pr", number: pr.number });
+        }
       }
     }
-    for (const issue of assets.createdIssues) {
-      if (
-        issue.githubRepo &&
-        issue.number !== null &&
-        (!issue.hasExplicitTitle || !issue.hasExplicitState) &&
-        getResolvedMeta(issue.key) === undefined
-      ) {
-        targets.push({ key: issue.key, repo: issue.githubRepo, kind: "issue", number: issue.number });
+    if (enrichIssues) {
+      for (const issue of assets.createdIssues) {
+        if (
+          issue.githubRepo &&
+          issue.number !== null &&
+          (!issue.hasExplicitTitle || !issue.hasExplicitState) &&
+          getResolvedMeta(issue.key) === undefined
+        ) {
+          targets.push({ key: issue.key, repo: issue.githubRepo, kind: "issue", number: issue.number });
+        }
       }
     }
     const batch = targets.slice(0, MAX_REMOTE_FETCHES);
@@ -381,7 +409,7 @@ export function SessionAssets({
     return () => {
       alive = false;
     };
-  }, [assets.pullRequests, assets.createdIssues, gitRoots, githubRepoToRoot, taskRepoRoot]);
+  }, [activeCategory, assets.pullRequests, assets.createdIssues, gitRoots, githubRepoToRoot, taskRepoRoot]);
 
   const dismissItem = useCallback(
     (key: string) => {
@@ -476,32 +504,28 @@ export function SessionAssets({
     };
   };
 
+  if (prCount === 0 && resourceCount === 0) return null;
+
   const prSections: PopupSection[] =
-    assets.pullRequests.length > 0
+    activeCategory === "prs"
       ? [{ id: "prs", header: tx("Pull Requests"), items: assets.pullRequests.map(prItem) }]
       : [];
 
-  const createdIssueItems = assets.createdIssues.map(issueItem);
-  const websites = assets.artifacts
-    .filter((a): a is Extract<SessionArtifact, { kind: "website" }> => a.kind === "website")
-    .map(artifactItem);
-  const files = assets.artifacts
-    .filter((a): a is Extract<SessionArtifact, { kind: "file" }> => a.kind === "file")
-    .map(artifactItem);
-  const resourceSections: PopupSection[] = [
-    ...(createdIssueItems.length > 0 ? [{ id: "issues", header: tx("Issues"), items: createdIssueItems }] : []),
-    ...(websites.length > 0 ? [{ id: "websites", header: tx("Websites"), items: websites }] : []),
-    ...(files.length > 0 ? [{ id: "files", header: tx("Files"), items: files }] : []),
-  ];
-
-  const resourceCount = createdIssueItems.length + websites.length + files.length;
-  const prCount = assets.pullRequests.length;
-  if (prCount === 0 && resourceCount === 0) return null;
-
-  const activeCategory =
-    (openCategory === "prs" && prSections.length > 0) || (openCategory === "resources" && resourceSections.length > 0)
-      ? openCategory
-      : null;
+  let resourceSections: PopupSection[] = [];
+  if (activeCategory === "resources") {
+    const createdIssueItems = assets.createdIssues.map(issueItem);
+    const websites = assets.artifacts
+      .filter((a): a is Extract<SessionArtifact, { kind: "website" }> => a.kind === "website")
+      .map(artifactItem);
+    const files = assets.artifacts
+      .filter((a): a is Extract<SessionArtifact, { kind: "file" }> => a.kind === "file")
+      .map(artifactItem);
+    resourceSections = [
+      ...(createdIssueItems.length > 0 ? [{ id: "issues", header: tx("Issues"), items: createdIssueItems }] : []),
+      ...(websites.length > 0 ? [{ id: "websites", header: tx("Websites"), items: websites }] : []),
+      ...(files.length > 0 ? [{ id: "files", header: tx("Files"), items: files }] : []),
+    ];
+  }
 
   const toggle = (cat: CategoryId) => setOpenCategory((prev) => (prev === cat ? null : cat));
 
@@ -532,15 +556,17 @@ export function SessionAssets({
             <span className={styles.pillLabel}>{prPillLabel}</span>
             <Icon name="chevron-down" size={11} className={styles.chevron} />
           </button>
-          <AssetPopup
-            open={activeCategory === "prs"}
-            anchor={prsAnchor}
-            placement={placement}
-            label={tx("Pull Requests")}
-            sections={prSections}
-            onDismiss={dismissItem}
-            onClose={() => setOpenCategory(null)}
-          />
+          {activeCategory === "prs" && (
+            <AssetPopup
+              open
+              anchor={prsAnchor}
+              placement={placement}
+              label={tx("Pull Requests")}
+              sections={prSections}
+              onDismiss={dismissItem}
+              onClose={() => setOpenCategory(null)}
+            />
+          )}
         </>
       )}
 
@@ -560,15 +586,17 @@ export function SessionAssets({
             <span className={styles.pillLabel}>{tx("Resources")}</span>
             <span className={styles.pillCount}>{resourceCount}</span>
           </button>
-          <AssetPopup
-            open={activeCategory === "resources"}
-            anchor={resourcesAnchor}
-            placement={placement}
-            label={tx("Resources")}
-            sections={resourceSections}
-            onDismiss={dismissItem}
-            onClose={() => setOpenCategory(null)}
-          />
+          {activeCategory === "resources" && (
+            <AssetPopup
+              open
+              anchor={resourcesAnchor}
+              placement={placement}
+              label={tx("Resources")}
+              sections={resourceSections}
+              onDismiss={dismissItem}
+              onClose={() => setOpenCategory(null)}
+            />
+          )}
         </>
       )}
     </div>

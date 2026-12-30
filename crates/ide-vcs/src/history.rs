@@ -474,6 +474,10 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
+    if q.list_only {
+        // Its own index: a list neither waits for a Log that is loading nor changes its caches.
+        return log_indexed(r, q, cancel, &Default::default());
+    }
     let result = if q.summary_only {
         let mut all = q.clone();
         all.skip = 0;
@@ -556,10 +560,10 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
                 break;
             }
         }
-        // Which branches contain each row, so the graph can colour a shared stretch by the branch
-        // that outranks the others even when that branch's own commits are outside the page.
+        // The branch that colours each row, so a shared stretch takes the colour of the branch that
+        // outranks the others even when that branch's own commits are outside the page.
         let ids: Vec<ObjectId> = view.rows.iter().skip(start).take(result.len()).map(|row| row.id).collect();
-        let containing = index.mainline_branches_batch(&repo, &ids, &shallow, cancel)?;
+        let containing = index.colour_branches_batch(&repo, &ids, &shallow, cancel)?;
         for (commit, branches) in result.iter_mut().zip(containing) {
             commit.containing_branches = branches;
         }
@@ -670,7 +674,11 @@ fn log_indexed(
     shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<Commit>> {
     let repo = r.gix()?;
-    lock(shared).mailmap(&repo, r);
+    if q.list_only {
+        lock(shared).load_mailmap(&repo, r, true);
+    } else {
+        lock(shared).mailmap(&repo, r);
+    }
     let shallow: HashSet<ObjectId> =
         repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect()).unwrap_or_default();
     let (decorations, head, _) = r.ref_decorations(&repo)?;
@@ -704,10 +712,20 @@ fn log_indexed(
         && q.since_ms.is_none()
         && q.until_ms.is_none()
     {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let mut guard = lock(shared);
         let index = &mut *guard;
-        update_head_reachable(&repo, index, head, cancel)?;
         let id = tips[0];
+        if q.list_only {
+            let mut commit = (*index.get(&repo, id)?).clone();
+            commit.refs = decorations.get(&id).cloned().unwrap_or_default();
+            commit.message = index.message(&repo, id)?;
+            commit.message_truncated = false;
+            return Ok(vec![commit]);
+        }
+        update_head_reachable(&repo, index, head, cancel)?;
         let record = index.get(&repo, id)?;
         let mut commit = (*record).clone();
         let shown_parents: Vec<String> = if shallow.contains(&id) {
@@ -735,9 +753,9 @@ fn log_indexed(
         commit.message = index.message(&repo, id)?;
         commit.message_truncated = false;
         // The same projection the paged path applies, so a single-commit query carries the
-        // branches that colour it too.
+        // branch that colours it too.
         commit.containing_branches =
-            index.mainline_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
+            index.colour_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
         return Ok(vec![commit]);
     }
     let rows = log_indexed_rows(r, q, head, cancel, shared)?;
@@ -753,10 +771,18 @@ fn log_indexed(
         }
         out.push(materialize_row(&repo, index, table.as_ref(), row, &shallow, &decorations, q.summary_only, None)?);
     }
-    // Which branches contain each row, so the graph can colour a shared stretch by the branch that
+    if q.list_only {
+        for commit in &mut out {
+            commit.graph_parents = None;
+            commit.graph_boundary_parents.clear();
+            commit.on_current_branch = None;
+        }
+        return Ok(out);
+    }
+    // The branch that colours each row, so a shared stretch takes the colour of the branch that
     // outranks the others even when that branch's own commits are outside the visible page.
     let ids: Vec<ObjectId> = rows.iter().map(|row| row.id).collect();
-    let containing = index.mainline_branches_batch(&repo, &ids, &shallow, cancel)?;
+    let containing = index.colour_branches_batch(&repo, &ids, &shallow, cancel)?;
     for (commit, branches) in out.iter_mut().zip(containing) {
         commit.containing_branches = branches;
     }
@@ -938,9 +964,11 @@ fn log_indexed_rows(
     let index = &mut *guard;
     // Under the guard that builds the rows: a query run meanwhile (after a branch switch)
     // may have moved the shared set to another HEAD.
-    update_head_reachable(&repo, index, head, cancel)?;
+    if !q.list_only {
+        update_head_reachable(&repo, index, head, cancel)?;
+    }
     // A query started before a shallow change may have reset `nodes` to its older set.
-    if index.shallow != shallow {
+    if !q.list_only && index.shallow != shallow {
         index.ensure_nodes(&repo, &tips, &shallow, cancel)?;
     }
     let db = index.db().cloned();
@@ -989,7 +1017,7 @@ fn log_indexed_rows(
                 .collect::<IdeResult<Vec<_>>>()?;
             (parents, (record.commit_time_ms / 1000.0) as i64)
         };
-        let shown_parents = if shallow.contains(&id) {
+        let shown_parents = if q.list_only || shallow.contains(&id) {
             Vec::new()
         } else if unfiltered {
             parents
@@ -1946,7 +1974,7 @@ fn merge_commit_changes(
 
 #[cfg(test)]
 mod tests {
-    use super::{LogSignature, LogSignatureCache, SIGNATURE_TTL, revision_args};
+    use super::{LogSignature, LogSignatureCache, SIGNATURE_TTL, log_indexed, revision_args};
     use gix::ObjectId;
     use std::time::{Duration, Instant};
 
@@ -1978,6 +2006,23 @@ mod tests {
         cache.store(before_refresh, refreshed, entry("E"));
         cache.store(cache.generation, now, entry("E"));
         assert_eq!(cache.get(&id, refreshed).unwrap().code, "G");
+    }
+
+    #[test]
+    fn the_single_commit_path_checks_for_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m one";
+        for args in ["init -q", args] {
+            let status = std::process::Command::new("git").args(args.split(' ')).current_dir(tmp.path()).status();
+            assert!(status.unwrap().success());
+        }
+        let repo = crate::Repo::discover(tmp.path()).unwrap().unwrap();
+        let query = crate::LogQuery { limit: 1, list_only: true, ..Default::default() };
+        let cancel = ide_core::CancellationToken::new();
+        assert_eq!(log_indexed(&repo, &query, &cancel, &Default::default()).unwrap().len(), 1);
+        cancel.cancel();
+        let error = log_indexed(&repo, &query, &cancel, &Default::default()).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
     #[test]

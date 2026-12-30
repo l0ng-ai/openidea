@@ -265,6 +265,7 @@ describe("Kill to Word Start / End", () => {
     ["the whole identifier without CamelHumps", "x fooBar|", false, "x |", "fooBar"],
     ["one hump with CamelHumps", "x fooBar|", true, "x foo|", "Bar"],
     ["a snake_case hump with CamelHumps", "x foo_bar|", true, "x foo_|", "bar"],
+    ["a word with a combining mark", "un cafe\u0301s|", false, "un |", "cafe\u0301s"],
   ])("Kill to Word Start cuts %s", (_, text, camelHumps, after, cut) => {
     expect(run(killToWordStart(camelHumps), text)).toBe(after);
     expect(writeClipboardText).toHaveBeenLastCalledWith(cut);

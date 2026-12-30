@@ -11,14 +11,14 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 /// An instance that stayed up this long ran fine: earlier crashes no longer count.
 const STABLE_UPTIME: Duration = Duration::from_secs(180);
 const MAX_RESTARTS: usize = 3;
 const STDERR_LINES: usize = 50;
-/// Diagnostics a server publishes for a transiently opened file shortly after
-/// its `didClose` (analysis that was already running) are dropped too.
+/// Diagnostics a server publishes for a transiently opened file, or one that moved to another
+/// instance, shortly after its `didClose` (analysis that was already running) are dropped too.
 const TRANSIENT_GRACE: Duration = Duration::from_secs(3);
 
 /// A live, initialized instance.
@@ -33,6 +33,13 @@ pub struct Running {
     pub documents: Arc<RwLock<crate::doc_selectors::DocumentSelectors>>,
     /// Roslyn projects opened after startup or started with missing references.
     pub opened_projects: Arc<Mutex<std::collections::BTreeSet<PathBuf>>>,
+    /// Whether Roslyn has workspace solutions/projects (`.sln`/`.slnx`/`.csproj`/`.vbproj`)
+    /// under its root, detected off the async runtime at startup or when projects are created.
+    pub workspace_projects: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether Roslyn has reported `workspace/projectInitializationComplete` for this run.
+    /// Until it arrives (and while Roslyn is actively reporting `$/progress`), passive background
+    /// queries and usage probes avoid contending with solution load.
+    pub roslyn_projects_loaded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Running {
@@ -70,6 +77,36 @@ pub(crate) struct State {
 }
 
 pub(crate) const REQUEST_PROGRESS_PREFIX: &str = "openidea/request/";
+pub(crate) const PARTIAL_RESULT_PREFIX: &str = "openidea/partial/";
+
+static NEXT_PARTIAL_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Active LSP 3.17 `partialResultToken` stream; unregisters its token on drop.
+pub(crate) struct PartialResultStream<'a> {
+    server: &'a Server,
+    token: String,
+    rx: mpsc::UnboundedReceiver<serde_json::Value>,
+}
+
+impl PartialResultStream<'_> {
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<serde_json::Value> {
+        self.rx.recv().await
+    }
+
+    pub(crate) fn try_recv(&mut self) -> Option<serde_json::Value> {
+        self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for PartialResultStream<'_> {
+    fn drop(&mut self) {
+        self.server.partial_results.lock().remove(&self.token);
+    }
+}
 
 struct RequestProgressState {
     title: Option<String>,
@@ -182,18 +219,23 @@ pub struct Server {
     started: Mutex<Option<Instant>>,
     /// Why the current instance's `initialize` failed, for the crash report.
     start_error: Mutex<Option<(u64, String)>>,
+    /// The instance whose outbound write made no progress, so it stopped reading stdin.
+    stopped_reading: Mutex<Option<u64>>,
     stderr: Mutex<VecDeque<String>>,
     /// The instance whose JetBrains preview build reported, while running, that its license
     /// ran out: it stops serving after a short grace period, and only an update helps.
     expired_while_running: Mutex<Option<u64>>,
     pub progress: Mutex<HashMap<String, Progress>>,
+    /// Active LSP 3.17 `partialResultToken` channels keyed by token string.
+    partial_results: Mutex<HashMap<String, mpsc::UnboundedSender<serde_json::Value>>>,
     /// What the editor shows per path: the pushed and the pulled diagnostics together.
     diagnostics: Mutex<HashMap<PathBuf, Vec<lsp::Diagnostic>>>,
     /// `publishDiagnostics` per path.
     pushed: Mutex<HashMap<PathBuf, Vec<lsp::Diagnostic>>>,
     /// `textDocument/diagnostic` reports per path, and the latest pull asked for each.
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
-    pulls: Mutex<HashMap<PathBuf, u64>>,
+    /// Latest pull-diagnostics request per file; a newer pull or close cancels the previous one.
+    pulls: Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
     /// The latest edit that asked for the other open files to be pulled once typing pauses.
     pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
     /// Per path, the pull whose request is waiting for an answer.
@@ -230,6 +272,7 @@ pub struct Server {
     java_ready: std::sync::atomic::AtomicBool,
     /// kotlin-lsp's project import as the current instance last reported it.
     pub(crate) import_state: watch::Sender<Option<crate::kotlin_lsp::ImportState>>,
+    pub(crate) import_cause: Mutex<crate::kotlin_lsp::ImportCause>,
     /// Test-only: delay this generation's notifications until the gate opens.
     notify_hold: Mutex<Option<(u64, Arc<NotificationHold>)>>,
     /// Cancels the previous Java diagnostics refresh when a newer one starts.
@@ -309,9 +352,11 @@ impl Server {
             crashes: Mutex::new(0),
             started: Mutex::new(None),
             start_error: Mutex::new(None),
+            stopped_reading: Mutex::new(None),
             stderr: Mutex::new(VecDeque::new()),
             expired_while_running: Mutex::new(None),
             progress: Mutex::new(HashMap::new()),
+            partial_results: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(HashMap::new()),
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
@@ -336,6 +381,7 @@ impl Server {
             external_loading: std::sync::atomic::AtomicU64::new(0),
             java_ready: std::sync::atomic::AtomicBool::new(false),
             import_state: watch::channel(None).0,
+            import_cause: Mutex::default(),
             notify_hold: Mutex::new(None),
             java_diagnostics_refresh: Mutex::new(CancellationToken::new()),
         }
@@ -353,6 +399,22 @@ impl Server {
     /// Generation of the current (or last) instance.
     pub fn generation(&self) -> u64 {
         self.state.lock().generation
+    }
+
+    /// Registers a unique LSP 3.17 `partialResultToken` stream on this server.
+    pub(crate) fn begin_partial_results(&self) -> PartialResultStream<'_> {
+        let id = NEXT_PARTIAL_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = format!("{PARTIAL_RESULT_PREFIX}{id}");
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.partial_results.lock().insert(token.clone(), tx);
+        PartialResultStream { server: self, token, rx }
+    }
+
+    /// Delivers an LSP 3.17 `$/progress` partial result payload to its active request.
+    pub(crate) fn deliver_partial_result(&self, token: &str, value: serde_json::Value) {
+        if let Some(tx) = self.partial_results.lock().get(token) {
+            let _ = tx.send(value);
+        }
     }
 
     /// Delay notifications of the current generation until [`NotificationHold::open`].
@@ -543,6 +605,11 @@ impl Server {
         *self.start_error.lock() = Some((generation, reason));
     }
 
+    /// Records that instance `generation` stopped reading its input.
+    pub fn set_stopped_reading(&self, generation: u64) {
+        *self.stopped_reading.lock() = Some(generation);
+    }
+
     /// Wakes requests waiting for the instance (after status and documents are in place).
     pub fn announce_ready(&self, generation: u64) {
         let st = self.state.lock();
@@ -642,6 +709,11 @@ impl Server {
         .flatten()
     }
 
+    /// Whether a start or a planned restart is under way, which [`Server::wait_ready`] waits for.
+    pub fn is_coming_up(&self) -> bool {
+        *self.phase.borrow() == Phase::Starting
+    }
+
     /// Ready → Stopping, returning the instance to shut down. An in-flight
     /// start is abandoned instead.
     pub fn begin_stop(&self, sink: &SharedSink, final_stop: bool) -> Option<Running> {
@@ -708,11 +780,13 @@ impl Server {
         let tail = self.stderr_tail(5);
         let cfg = self.effective_config();
         let start_error = self.start_error.lock().take().filter(|(g, _)| *g == generation).map(|(_, r)| r);
-        let mut message = match (&start_error, code, &cfg.connect) {
-            (Some(reason), _, _) => format!("{} failed to start: {reason}", self.name),
-            (None, Some(c), _) => format!("{} exited with code {c}", self.name),
-            (None, None, Some(addr)) => format!("{}: the connection to the server ({addr}) closed", self.name),
-            (None, None, None) => format!("{} terminated unexpectedly", self.name),
+        let stopped_reading = self.stopped_reading.lock().take().is_some_and(|g| g == generation);
+        let mut message = match (&start_error, stopped_reading, code, &cfg.connect) {
+            (Some(reason), _, _, _) => format!("{} failed to start: {reason}", self.name),
+            (None, true, _, _) => format!("{} stopped reading its input", self.name),
+            (None, false, Some(c), _) => format!("{} exited with code {c}", self.name),
+            (None, false, None, Some(addr)) => format!("{}: the connection to the server ({addr}) closed", self.name),
+            (None, false, None, None) => format!("{} terminated unexpectedly", self.name),
         };
         if !tail.is_empty() {
             message.push_str(":\n");
@@ -799,6 +873,7 @@ impl Server {
 
     fn queue_cleanup(&self, st: &mut State) {
         *self.initializing.lock() = None;
+        self.partial_results.lock().clear();
         for (id, progress) in st.request_progress.drain() {
             st.events.extend(progress.event(id, true));
         }
@@ -1011,6 +1086,19 @@ impl Server {
         }
     }
 
+    /// Whether Roslyn is actively loading workspace projects (`$/progress` before
+    /// `workspace/projectInitializationComplete`), so passive background pulls, hints, lenses,
+    /// semantic tokens, and usage probes should wait or fast-fallback.
+    ///
+    /// Gated on `is_busy()` so a server that never sends `projectInitializationComplete`
+    /// unlocks automatically once progress finishes or goes stale (`PROGRESS_STALE`).
+    pub(crate) fn roslyn_loading_workspace(&self, run: &Running) -> bool {
+        self.name == crate::roslyn::NAME
+            && run.workspace_projects.load(std::sync::atomic::Ordering::Acquire)
+            && !run.roslyn_projects_loaded.load(std::sync::atomic::Ordering::Acquire)
+            && self.is_busy()
+    }
+
     /// Whether an empty search answer may only mean the server has not indexed the project
     /// yet. jdtls' searches wait for its index themselves, and the progress it reports once
     /// the project is imported is background work (builds, validation): only the import counts.
@@ -1019,6 +1107,14 @@ impl Server {
             return self.is_busy() && !self.java_ready.load(std::sync::atomic::Ordering::Acquire);
         }
         self.is_busy()
+    }
+
+    /// Whether an empty answer may only mean the server has not loaded the project yet. Its
+    /// `serverStatus` decides when it sends one: its `$/progress` then also covers work that
+    /// changes no answer (rust-analyzer's `cargo check`).
+    pub fn is_unsettled(&self) -> bool {
+        let reports_loading = self.loading.lock().is_some();
+        self.is_loading() || (!reports_loading && self.indexing())
     }
 
     /// Records jdtls' `ServiceReady`.
@@ -1120,6 +1216,31 @@ impl Server {
         }
     }
 
+    /// Waits until [`Server::is_loading`] ends, with `settled` until [`Server::is_unsettled`]
+    /// does, and until Roslyn has loaded the projects; false when it still lasts at `deadline`. A server that is down is not waited for.
+    pub async fn wait_loaded(&self, settled: bool, deadline: tokio::time::Instant) -> bool {
+        /// For phases that end without a notification (a stalled task).
+        const POLL: Duration = Duration::from_secs(3);
+        let waiting = || {
+            let unsettled = if settled { self.is_unsettled() } else { self.is_loading() };
+            unsettled || self.running().is_some_and(|run| self.roslyn_loading_workspace(&run))
+        };
+        loop {
+            let notified = self.phase_notify.notified();
+            if !waiting() || self.running().is_none() {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep_until(deadline.min(now + POLL)) => {}
+            }
+        }
+    }
+
     // ---- transiently opened files ----
 
     /// Registers a holder of the transient file `path` on instance `generation`;
@@ -1171,6 +1292,13 @@ impl Server {
             map.remove(path);
         }
         close
+    }
+
+    /// The user's `path` closes on instance `generation` because another instance serves it now.
+    pub fn drop_late_diagnostics(&self, path: &Path, generation: u64) {
+        let closed_at = Some(Instant::now());
+        let closed = Transient { holders: 0, generation, taken: false, closed_at, diagnostics: None };
+        self.transient.lock().insert(path.to_owned(), closed);
     }
 
     /// The user opens `path` on instance `generation`: true when a transient
@@ -1245,6 +1373,11 @@ impl Server {
         crash_excerpt(&lines, n)
     }
 
+    /// Whether the current instance's stderr (ANSI-stripped as it was pushed) contains `needle`.
+    pub fn stderr_contains(&self, needle: &str) -> bool {
+        self.stderr.lock().iter().any(|l| l.contains(needle))
+    }
+
     /// JetBrains preview builds (kotlin-lsp) refuse to run past their expiry date and
     /// exit with "This build of kotlin-server has expired".
     fn reported_expired_build(&self) -> bool {
@@ -1299,7 +1432,9 @@ impl Server {
 
     /// Forgets the pulled report of a closed file; `None` when there was none.
     pub fn clear_pulled(&self, path: &Path) -> Option<Vec<lsp::Diagnostic>> {
-        self.pulls.lock().remove(path);
+        if let Some((_, prev)) = self.pulls.lock().remove(path) {
+            prev.cancel();
+        }
         self.pulled.lock().remove(path)?;
         Some(self.combine(path.to_owned()))
     }
@@ -1309,16 +1444,19 @@ impl Server {
         self.pulled.lock().get(path).and_then(|p| p.result_id.clone())
     }
 
-    /// Starts a pull for `path`, superseding earlier ones; see [`Server::is_latest_pull`].
-    pub fn next_pull(&self, path: &Path) -> u64 {
+    /// Starts a pull for `path`, cancelling and superseding any earlier one; see [`Server::is_latest_pull`].
+    pub fn next_pull(&self, path: &Path) -> (u64, CancellationToken) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.pulls.lock().insert(path.to_owned(), id);
-        id
+        let cancel = CancellationToken::new();
+        if let Some((_, prev)) = self.pulls.lock().insert(path.to_owned(), (id, cancel.clone())) {
+            prev.cancel();
+        }
+        (id, cancel)
     }
 
     pub fn is_latest_pull(&self, path: &Path, id: u64) -> bool {
-        self.pulls.lock().get(path) == Some(&id)
+        self.pulls.lock().get(path).is_some_and(|(cur, _)| *cur == id)
     }
 
     fn combine(&self, path: PathBuf) -> Vec<lsp::Diagnostic> {
@@ -1348,6 +1486,12 @@ impl Server {
         self.diagnostics.lock().get(path).cloned().unwrap_or_default()
     }
 
+    /// The stored diagnostics of `path` that `keep` accepts, cloned in their stored order.
+    pub fn diagnostics_matching(&self, path: &Path, keep: impl Fn(&lsp::Diagnostic) -> bool) -> Vec<lsp::Diagnostic> {
+        let d = self.diagnostics.lock();
+        d.get(path).map(|items| items.iter().filter(|d| keep(d)).cloned().collect()).unwrap_or_default()
+    }
+
     /// Every published diagnostic, by file.
     pub fn diagnostics_snapshot(&self) -> Vec<(PathBuf, lsp::Diagnostic)> {
         let d = self.diagnostics.lock();
@@ -1359,11 +1503,22 @@ impl Server {
         self.diagnostics.lock().iter().map(|(p, d)| (p.clone(), d.clone())).collect()
     }
 
+    /// Forgets what was reported for a file that left this server, with no new report in its place.
+    pub fn forget_diagnostics(&self, path: &Path) {
+        self.published.lock().remove(path);
+        self.pushed.lock().remove(path);
+        self.pulled.lock().remove(path);
+        self.pulls.lock().remove(path);
+        self.diagnostics.lock().remove(path);
+    }
+
     pub fn take_diagnostic_paths(&self) -> Vec<PathBuf> {
         self.published.lock().clear();
         self.pushed.lock().clear();
         self.pulled.lock().clear();
-        self.pulls.lock().clear();
+        for (_, (_, cancel)) in self.pulls.lock().drain() {
+            cancel.cancel();
+        }
         self.diagnostics.lock().drain().map(|(p, _)| p).collect()
     }
 }
@@ -1660,6 +1815,18 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_stopped_reading_its_input_says_so_and_restarts() {
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let s = server();
+        let generation = s.begin_start().unwrap();
+        s.set_stopped_reading(generation);
+        assert_eq!(s.on_closed(generation, &sink, None), Some(Some(Duration::from_millis(500))));
+        let message = s.status_message().unwrap();
+        assert!(message.starts_with("s stopped reading its input"), "{message}");
+        assert!(message.contains("Restarting…"), "{message}");
+    }
+
+    #[test]
     fn a_superseded_start_is_not_announced() {
         let s = server();
         let generation = s.begin_start().unwrap();
@@ -1826,6 +1993,24 @@ mod tests {
     }
 
     #[test]
+    fn stderr_contains_sees_only_the_current_instance() {
+        let s = server();
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let first = s.begin_start().unwrap();
+        s.push_stderr(
+            first,
+            "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory".into(),
+        );
+        assert!(s.stderr_contains("JavaScript heap out of memory"));
+        assert!(s.on_closed(first, &sink, Some(134)).is_some());
+        let second = s.begin_start().unwrap();
+        s.push_stderr(first, "old generation JavaScript heap out of memory".into());
+        assert!(!s.stderr_contains("JavaScript heap out of memory"));
+        s.push_stderr(second, "JavaScript heap out of memory".into());
+        assert!(s.stderr_contains("JavaScript heap out of memory"));
+    }
+
+    #[test]
     fn intentional_close_is_retired_only_by_the_stop_owner() {
         let s = server();
         let generation = s.begin_start().unwrap();
@@ -1906,5 +2091,20 @@ mod tests {
         assert!(!s.release_transient(&path, 1));
         assert!(s.holds_transient(&path), "the current generation still holds the file");
         assert!(s.release_transient(&path, 2));
+    }
+
+    #[test]
+    fn diagnostics_matching_keeps_only_the_accepted_diagnostics_in_stored_order() {
+        let s = server();
+        let path = PathBuf::from("/p/a.mk");
+        let diag = |line: u32| lsp::Diagnostic {
+            range: lsp::Range::new(lsp::Position::new(line, 0), lsp::Position::new(line, 5)),
+            ..Default::default()
+        };
+        s.set_diagnostics(path.clone(), vec![diag(1), diag(5), diag(10)]);
+        let kept = s.diagnostics_matching(&path, |d| d.range.start.line >= 5);
+        let lines: Vec<u32> = kept.iter().map(|d| d.range.start.line).collect();
+        assert_eq!(lines, [5, 10], "the matching diagnostics keep their stored order");
+        assert!(s.diagnostics_matching(Path::new("/p/missing.mk"), |_| true).is_empty());
     }
 }

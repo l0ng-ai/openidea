@@ -160,7 +160,14 @@ export function solutionPaths(text: string, xml: boolean, dir: string): string[]
   return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => dotnetAbsolutePath(dir, p)))];
 }
 
-const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+/**
+ * Whether a solution lists native C++ projects only, as CMake's Visual Studio generator writes. One
+ * without projects stays: a new solution is empty until a project is added.
+ */
+export const isNativeSolution = (projects: readonly string[]) =>
+  projects.length > 0 && projects.every((p) => /\.vcx?proj$/i.test(p));
+
+export const SOLUTION_FOLDER_TYPE = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
 
 /**
  * The solution folders of a `.sln` (folder-type projects, their `NestedProjects` parents and
@@ -243,6 +250,14 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
     if (path) folders.get(JSON.stringify(path))?.projects.push(dotnetAbsolutePath(dir, e.path));
   }
   return [...folders.values()].sort((a, b) => a.path.length - b.path.length);
+}
+
+export const isXmlSolution = (path: string) => /\.slnx$/i.test(path);
+
+export function parseSolution(path: string, text: string): DotnetSolution {
+  const xml = isXmlSolution(path);
+  const folders = solutionFolders(text, xml, dirname(path));
+  return { path, projects: solutionPaths(text, xml, dirname(path)), ...(folders.length && { folders }) };
 }
 
 export function globalRunner(text: string): DotnetRunner {
@@ -407,11 +422,10 @@ export async function dotnetWorkspace(
       else if (LANGUAGE_PROJECT.test(entry.name)) paths.add(entry.path);
       else if (/\.slnx?$/i.test(entry.name)) {
         // oxlint-disable-next-line no-await-in-loop -- solution projects feed the shared `paths` set in traversal order
-        const text = await call(commands.fsReadText(entry.path));
-        const xml = /\.slnx$/i.test(entry.name);
-        const projects = solutionPaths(text, xml, dirname(entry.path));
-        const folders = solutionFolders(text, xml, dirname(entry.path));
-        solutions.push({ path: entry.path, projects, ...(folders.length && { folders }) });
+        const solution = parseSolution(entry.path, await call(commands.fsReadText(entry.path)));
+        const { projects } = solution;
+        if (isNativeSolution(projects)) continue;
+        solutions.push(solution);
         projects.filter((p) => LANGUAGE_PROJECT.test(p)).forEach((p) => paths.add(p));
       }
     }

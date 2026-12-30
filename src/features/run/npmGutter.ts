@@ -366,7 +366,7 @@ export function npmGutter(ctx: EditorDocContext): Extension {
 export function entryGutter(
   ctx: EditorDocContext,
   file: RegExp,
-  entries: (text: string) => ScriptEntry[],
+  entries: (text: string) => ScriptEntry[] | Promise<ScriptEntry[]>,
   menu: EntryMenu,
   title: (entry: ScriptEntry) => string = (entry) => tx`Run '${entry.name}'`,
 ): Extension {
@@ -383,6 +383,7 @@ export function entryGutter(
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
+      destroyed = false;
       constructor(readonly view: EditorView) {
         this.schedule(0);
       }
@@ -392,14 +393,22 @@ export function entryGutter(
       schedule(delay: number) {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
-          const view = this.view;
-          const found = entries(view.state.doc.toString())
-            .filter((e) => e.line < view.state.doc.lines)
-            .map((e) => ({ ...e, pos: view.state.doc.line(e.line + 1).from }));
-          view.dispatch({ effects: setEntries.of(found) });
+          const found = entries(this.view.state.doc.toString());
+          if (Array.isArray(found)) this.show(found);
+          else {
+            const { doc } = this.view.state;
+            // An edit made meanwhile has scheduled its own search.
+            void found.then((later) => !this.destroyed && this.view.state.doc === doc && this.show(later));
+          }
         }, delay);
       }
+      show(found: ScriptEntry[]) {
+        const { doc } = this.view.state;
+        const placed = found.filter((e) => e.line < doc.lines).map((e) => ({ ...e, pos: doc.line(e.line + 1).from }));
+        this.view.dispatch({ effects: setEntries.of(placed) });
+      }
       destroy() {
+        this.destroyed = true;
         clearTimeout(this.timer);
       }
     },

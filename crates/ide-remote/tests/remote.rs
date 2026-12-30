@@ -44,7 +44,7 @@ async fn env_throttled(
         port: Some(port),
         user: "dev".into(),
         auth: SshAuth::Password,
-        key_file: String::new(),
+        ..Default::default()
     };
     let session = match Session::connect(&target, Some("secret"), &files).await {
         Err(ide_ssh::ConnectError::UnknownHostKey(k)) => {
@@ -373,7 +373,15 @@ async fn uploads_compares_syncs_and_downloads() {
     let settings = DeploymentSettings::default();
     let map = Mappings::new(&server, &env.project, "/srv");
     let exclude = Excludes::new(&settings, &server, "/srv");
-    let d = Deployment { fs: &fs, map: &map, exclude: &exclude, preserve_time: true, cancel: CancellationToken::new() };
+    let d = Deployment {
+        fs: &fs,
+        map: &map,
+        exclude: &exclude,
+        preserve_time: true,
+        writes: None,
+        versions: None,
+        cancel: CancellationToken::new(),
+    };
 
     let report = d.upload(std::slice::from_ref(&env.project), &mut no_progress()).await;
     assert_eq!((report.files, report.errors.len()), (2, 0), "{report:?}");
@@ -471,8 +479,15 @@ async fn compares_with_one_find_over_ssh_and_falls_back_to_listing_folders() {
     for shell in [true, false] {
         let fs = RemoteFs::new(env.session.sftp().await.unwrap());
         let fs = if shell { fs.with_shell(env.session.clone()) } else { fs };
-        let d =
-            Deployment { fs: &fs, map: &map, exclude: &exclude, preserve_time: true, cancel: CancellationToken::new() };
+        let d = Deployment {
+            fs: &fs,
+            map: &map,
+            exclude: &exclude,
+            preserve_time: true,
+            writes: None,
+            versions: None,
+            cancel: CancellationToken::new(),
+        };
         let before = calls.load(std::sync::atomic::Ordering::SeqCst);
         if shell {
             assert_eq!(d.push_changes(&env.project, &mut no_progress()).await.unwrap().files, 2);
@@ -573,7 +588,15 @@ impl Mapped {
     }
 
     fn deployment<'a>(&'a self, fs: &'a RemoteFs, cancel: CancellationToken) -> Deployment<'a> {
-        Deployment { fs, map: &self.map, exclude: &self.exclude, preserve_time: true, cancel }
+        Deployment {
+            fs,
+            map: &self.map,
+            exclude: &self.exclude,
+            preserve_time: true,
+            writes: None,
+            versions: None,
+            cancel,
+        }
     }
 }
 

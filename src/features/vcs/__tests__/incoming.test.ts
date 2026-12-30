@@ -166,6 +166,27 @@ describe("fetchIncoming", () => {
 });
 
 describe("installIncomingCheck", () => {
+  it("only looks up the remote branches by default", async () => {
+    vi.useFakeTimers();
+    const root = ROOTS[0]!;
+    observed[root] = [
+      {
+        branch: "main",
+        trackedTip: { tracking: { remote: "fork", branch: "main" }, commit: "old" },
+        advertisedCommit: "new",
+      },
+    ];
+    useProject.setState({ settings: {} } as never);
+    const dispose = installIncomingCheck();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls).toEqual([]);
+      expect(useVcs.getState().unfetched.has(root)).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
   it("publishes only matching observations in check-only mode and clears them when disabled", async () => {
     vi.useFakeTimers();
     const root = ROOTS[0]!;
@@ -217,6 +238,7 @@ describe("installIncomingCheck", () => {
     vi.useFakeTimers();
     let finish!: () => void;
     pending = new Promise((resolve) => (finish = resolve));
+    useProject.setState({ settings: { vcs: { git: { incomingCheck: "auto" } } } } as never);
     const dispose = installIncomingCheck();
     try {
       await vi.advanceTimersByTimeAsync(20_000);
@@ -226,6 +248,25 @@ describe("installIncomingCheck", () => {
       finish();
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(calls).toHaveLength(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("checks nothing while background network requests are blocked, and starts again once they aren't", async () => {
+    vi.useFakeTimers();
+    const settings = (blockBackgroundRequests: boolean) =>
+      useProject.setState({
+        settings: { general: { blockBackgroundRequests }, vcs: { git: { incomingCheck: "always" } } },
+      } as never);
+    settings(true);
+    const dispose = installIncomingCheck();
+    try {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(calls).toEqual([]);
+      settings(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls.map(({ root }) => root)).toEqual(ROOTS);
     } finally {
       dispose();
     }

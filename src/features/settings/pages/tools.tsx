@@ -11,6 +11,7 @@ import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
 import { choosePath } from "@/platform/choosePath";
 import { commands, isTauri } from "@/platform/ipc";
+import { hostOs, useRemote } from "@/platform/remote";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
@@ -34,6 +35,12 @@ import { DEFAULT_SETTINGS } from "../model/schema";
 import { updateWebSettings, useWebSettings } from "@/features/web/settings";
 
 export const TOOLS_GROUP = "Tools";
+
+const COMPLETION_POPUP_OPTIONS = [
+  { value: "parameters", label: "Only for parameters" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
 
 const SEND_KEY_OPTIONS = [
   { value: "enter", label: "Enter" },
@@ -125,6 +132,12 @@ function StartDirectoryRow() {
   );
 }
 
+/** The placeholder is the name an empty field gives new tabs (`defaultTabBase` of the terminal). */
+function TabNameRow() {
+  const host = useRemote((s) => s.session?.host);
+  return <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder={host || "Local"} />;
+}
+
 const ENV_COLUMNS = [
   { key: "name", title: "Name", placeholder: "NAME", mono: true },
   { key: "value", title: "Value", placeholder: "value", mono: true },
@@ -152,6 +165,7 @@ function ShellPathRow() {
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const id = useId();
+  const windows = hostOs() === "windows";
   useEffect(() => {
     if (!isTauri()) return;
     void commands.termDefaultShell().then(setDetected, () => undefined);
@@ -159,7 +173,7 @@ function ShellPathRow() {
   }, []);
   const browse = async () => {
     const path = await choosePath({ directory: false, title: "Shell Path" });
-    if (path) set(quotePath(path));
+    if (path) set(quotePath(path, windows));
   };
   return (
     <Row
@@ -205,8 +219,8 @@ function ShellPathRow() {
           id: p,
           verbatim: true,
           label: p,
-          checked: quotePath(p) === value,
-          run: () => set(quotePath(p)),
+          checked: quotePath(p, windows) === value,
+          run: () => set(quotePath(p, windows)),
         }))}
       />
     </Row>
@@ -294,6 +308,12 @@ function TerminalOptions() {
           }
         />
       </div>
+      <SettingSelect
+        k="terminal.completionPopup"
+        label="Show completion popup automatically"
+        hint="In bash, zsh and fish with shell integration. The Basic Completion shortcut opens it at any time."
+        options={COMPLETION_POPUP_OPTIONS}
+      />
       <SettingSelect
         k="terminal.maxFps"
         label="Maximum refresh rate"
@@ -955,11 +975,7 @@ export const TOOLS_PAGES: PageSpec[] = [
         title: "Application Settings",
         options: [
           { kind: "custom", label: "Shell path", component: ShellPathRow },
-          {
-            kind: "custom",
-            label: "Default Tab name",
-            component: () => <TerminalTextSetting k="terminal.tabName" label="Default Tab name" placeholder="Local" />,
-          },
+          { kind: "custom", label: "Default Tab name", component: TabNameRow },
           {
             kind: "select",
             key: "terminal.appTitleAsTabName",
@@ -1112,6 +1128,17 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+        ],
+      },
+      {
+        title: "Review",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.reviewEdits",
+            label: "Review edits in the editor",
+            hint: "Highlights the agent's edits so you can keep or undo each one; the agent doesn't wait for you. Works in modes that approve everything, and in Accept edits in Claude Code and Auto Edit in Gemini CLI. Modes that ask before each write are left out: you have already approved the edit.",
           },
         ],
       },

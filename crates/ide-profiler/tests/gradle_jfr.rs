@@ -43,7 +43,8 @@ fn write(root: &Path, files: &[(&str, &str)]) {
 }
 
 fn config(gradle: &Path, root: &Path, tasks: &[&str]) -> RunConfig {
-    let mut args = vec!["--console=plain".to_owned(), "--configuration-cache".to_owned()];
+    // A daemon inherits the output pipes on Windows, where reading them to the end waits for it to exit.
+    let mut args = vec!["--no-daemon".to_owned(), "--console=plain".to_owned(), "--configuration-cache".to_owned()];
     args.extend(tasks.iter().map(|t| t.to_string()));
     RunConfig {
         id: "gradle:task".into(),

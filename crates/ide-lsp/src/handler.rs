@@ -151,7 +151,7 @@ impl ClientHandler {
         })
     }
 
-    fn progress(&self, mgr: &LspManager, params: Value) {
+    fn progress(&self, mgr: &LspManager, mut params: Value) {
         if let Some(token) = params["token"].as_str() {
             if token == "java-analyzer/load"
                 && params["value"]["kind"] == "end"
@@ -164,6 +164,12 @@ impl ClientHandler {
                     .is_some()
             {
                 mgr.refresh_java_libraries(&self.server);
+            }
+            if token.starts_with(crate::server::PARTIAL_RESULT_PREFIX) {
+                let token = token.to_owned();
+                let value = params.get_mut("value").map(Value::take).unwrap_or(Value::Null);
+                self.server.deliver_partial_result(&token, value);
+                return;
             }
             if let Some(id) = token.strip_prefix(crate::server::REQUEST_PROGRESS_PREFIX) {
                 if let (Ok(id), Ok(update)) = (id.parse::<u32>(), serde_json::from_value(params["value"].clone())) {
@@ -350,6 +356,7 @@ impl ClientHandler {
     fn kotlin_import_log(&self, mgr: &LspManager, params: &Value) {
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
         tracing::debug!(server = ?self.server.id, generation = self.generation, "[{}] import: {text}", self.server.name);
+        self.server.import_cause.lock().read(params);
         let step = crate::kotlin_lsp::import_step(text);
         // The reader thread is outside the runtime: read the clock `watch_progress` compares with.
         let _clock = mgr.runtime.enter();
@@ -378,6 +385,22 @@ impl ClientHandler {
                 body: Some(body),
             });
         }
+    }
+
+    /// Says once per server start why kotlin-lsp could not import the project.
+    fn kotlin_import_failure(&self, mgr: &LspManager, params: &Value) {
+        let Some(body) = crate::kotlin_lsp::import_failure(params, &self.server.import_cause.lock()) else { return };
+        if self.server.initialized_gen(self.generation).is_none()
+            || !mgr.first_message(&self.server.name, &format!("import failure {}: {body}", self.generation))
+        {
+            return;
+        }
+        tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {body}", self.server.name);
+        mgr.sink().emit(IdeEvent::Notify {
+            level: NotifyLevel::Warning,
+            title: "Kotlin project import failed".into(),
+            body: Some(body),
+        });
     }
 
     /// Ends every running task of a tsserver that died at its heap limit: the process
@@ -422,12 +445,14 @@ impl ClientHandler {
             return;
         }
         let mut params = params;
-        crate::virtual_doc::normalize_uris(&mut params);
         // One malformed diagnostic must not take the others of the file with it.
         let raw = params.get_mut("diagnostics").map(Value::take);
         if let Some(fields) = params.as_object_mut() {
             fields.insert("diagnostics".into(), json!([]));
         }
+        // Normalize the remaining fields (the document URI and the like) only: the diagnostics
+        // were taken out, and `lenient_diagnostics` normalizes each of them once.
+        crate::virtual_doc::normalize_uris(&mut params);
         let mut params: lsp::PublishDiagnosticsParams = match serde_json::from_value(params) {
             Ok(p) => p,
             Err(e) => {
@@ -487,6 +512,16 @@ impl ClientHandler {
         // A late answer for an older version of the text is shown, but isn't fresh (`check_files`).
         let obsolete =
             params.version.is_some_and(|v| mgr.docs.lock().values().any(|d| d.path == path && d.version > v));
+        let enc = self.encoding();
+        if self.server.name == crate::dockerfile::LEGACY_SERVER {
+            let doc_text = mgr.text_for_path(&path);
+            crate::dockerfile::sanitize_diagnostics(
+                &self.server.name,
+                doc_text.as_deref(),
+                enc,
+                &mut params.diagnostics,
+            );
+        }
         let Some(shown) = self.server.with_live_generation(self.generation, |_| {
             if obsolete {
                 self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
@@ -496,7 +531,7 @@ impl ClientHandler {
         }) else {
             return;
         };
-        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, self.encoding()) else {
+        let Some(event) = mgr.diagnostics_event(&self.server, path, shown, enc) else {
             return;
         };
         if self
@@ -695,11 +730,17 @@ impl ClientHandler {
                         .unwrap_or(&options)
                         .clone(),
                     // Servers that take settings under `initializationOptions.settings`
-                    // (jdtls) ask for the same sections later.
-                    Some(section) => [&options, options.get("settings").unwrap_or(&Value::Null)]
+                    // (jdtls) ask for the same sections later. A section can be in both places:
+                    // Pyright asks only for `python`, whose interpreter is at the top and whose
+                    // `analysis` is under `settings` (#11280).
+                    Some(section) => [options.get("settings").unwrap_or(&Value::Null), &options]
                         .into_iter()
-                        .find_map(|base| section.split('.').try_fold(base, |v, key| v.get(key)))
+                        .filter_map(|base| section.split('.').try_fold(base, |v, key| v.get(key)))
                         .cloned()
+                        .reduce(|mut under, top| {
+                            merge(&mut under, top);
+                            under
+                        })
                         .unwrap_or(Value::Null),
                     None if self.server.name == "eslint" => {
                         let mut settings = options.clone();
@@ -944,7 +985,11 @@ impl Handler for ClientHandler {
                 self.kotlin_import_log(&mgr, &params)
             }
             "intellij/workspaceImportState" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
-                crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params)
+                crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params);
+                self.kotlin_import_failure(&mgr, &params);
+            }
+            "workspace/projectInitializationComplete" if self.server.name == crate::roslyn::NAME => {
+                mgr.on_roslyn_projects_loaded(self.server.clone(), self.generation);
             }
             "language/status" if self.server.name == "jdtls" && params["type"] == "ServiceReady" => {
                 if self.server.initialized_gen(self.generation).is_some()
@@ -1265,5 +1310,73 @@ mod tests {
         assert!(!server.is_loading());
         // A status event may be published, but no task events.
         assert!(server.progress.lock().is_empty());
+    }
+
+    #[test]
+    fn lenient_diagnostics_normalizes_uris_in_related_information() {
+        let uri = "file:///C:/项目/my app/a.py";
+        let encoded = "file:///C:/%E9%A1%B9%E7%9B%AE/my%20app/a.py";
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        let items = json!([{
+            "range": range,
+            "message": "x",
+            "relatedInformation": [{
+                "location": { "uri": uri, "range": range },
+                "message": "see",
+            }],
+        }]);
+        let parsed = lenient_diagnostics("pyright", items);
+        assert_eq!(parsed.len(), 1);
+        let related = parsed[0].related_information.as_ref().expect("related information is kept");
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].location.uri.as_str(), encoded);
+        assert_eq!(related[0].message, "see");
+        assert!(lenient_diagnostics("pyright", Value::Null).is_empty());
+    }
+
+    /// `publish_diagnostics` takes the diagnostics out before normalizing the remaining
+    /// parameters: the top-level `uri` is still escaped, and each diagnostic's own subtree
+    /// (its `relatedInformation` URI here) is escaped once by `lenient_diagnostics`.
+    #[test]
+    fn publish_diagnostics_normalizes_the_uri_and_every_valid_diagnostic() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink: SharedSink = {
+            let events = events.clone();
+            Arc::new(move |event: IdeEvent| events.lock().unwrap().push(event))
+        };
+        let languages = Arc::new(ide_language::LanguageRegistry::from_configs(vec![]));
+        let mgr = LspManager::new(PathBuf::from("/p"), languages, sink);
+        let cfg: ide_language::LanguageServerConfig =
+            toml::from_str("name = \"basedpyright\"\ncommand = \"basedpyright\"").unwrap();
+        let server = Arc::new(crate::server::Server::new(cfg, PathBuf::from("/p"), LanguageId::new("python")));
+        let generation = server.begin_start().unwrap();
+        let handler = ClientHandler::new(Arc::downgrade(&mgr), server, generation);
+        let uri = "file:///C:/项目/my app/a.py";
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        handler.on_notification(
+            "textDocument/publishDiagnostics",
+            json!({
+                "uri": uri,
+                "diagnostics": [
+                    {
+                        "range": range,
+                        "message": "kept",
+                        "relatedInformation": [{
+                            "location": { "uri": uri, "range": range },
+                            "message": "see",
+                        }],
+                    },
+                    { "message": "malformed: no range" },
+                ],
+            }),
+        );
+        let events = events.lock().unwrap();
+        let Some(IdeEvent::Diagnostics { path, items, .. }) = events.first() else {
+            panic!("expected a diagnostics event, got {events:?}");
+        };
+        let expected = crate::uri::uri_to_path("file:///C:/%E9%A1%B9%E7%9B%AE/my%20app/a.py").unwrap();
+        assert_eq!(*path, expected);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].message, "kept");
     }
 }

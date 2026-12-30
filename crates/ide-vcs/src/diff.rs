@@ -17,7 +17,7 @@ fn split_lines(text: &str) -> Vec<&str> {
 }
 
 /// Raw hunks (`before` = old line range, `after` = new line range) between two texts.
-pub(crate) fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u32>)> {
+fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u32>)> {
     let mut input: InternedInput<&str> = InternedInput::default();
     input.reserve(old.len() as u32, new.len() as u32);
     input.update_before(old.iter().copied());
@@ -25,12 +25,6 @@ pub(crate) fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<u32>, Range<u3
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     diff.hunks().map(|h| (h.before, h.after)).collect()
-}
-
-/// A file full of newlines alone can cost hundreds of megabytes in line
-/// slices even within the byte cap. Check before building the diff inputs.
-pub(crate) fn too_many_comparison_lines(old: &[u8], new: &[u8]) -> bool {
-    old.iter().chain(new).filter(|&&byte| byte == b'\n').nth(250_000).is_some()
 }
 
 /// Lines added and removed from `old` to `new`, like `git diff --numstat`; binary content counts 0.
@@ -195,7 +189,6 @@ pub fn build_partial_patch(path: &str, old_text: &str, new_text: &str, selected:
     let hunks = raw_hunks(&old_lines, &new_lines);
 
     let path = path.replace('\\', "/");
-    let quoted = quote_path(&path);
     let mut body = String::new();
     // Net line delta of the hunks applied so far, to place the "+" ranges.
     let mut delta: i64 = 0;
@@ -232,7 +225,9 @@ pub fn build_partial_patch(path: &str, old_text: &str, new_text: &str, selected:
     if !any {
         return String::new();
     }
-    format!("diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n{body}", p = quoted)
+    let old = quote_path(&format!("a/{path}"));
+    let new = quote_path(&format!("b/{path}"));
+    format!("diff --git {old} {new}\n--- {old}\n+++ {new}\n{body}")
 }
 
 fn split_raw_lines(text: &str) -> Vec<&str> {

@@ -17,7 +17,7 @@ import {
   remoteJavaAgentNote,
   type JavaPreparation,
 } from "@/platform/javaLaunch";
-import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { maybeEditorService, notifications, type AttachedModule } from "@/workbench/contributions";
 import { withEnvFiles } from "./launch";
 
 export const JAVA_ADAPTER = "java-debug";
@@ -135,7 +135,7 @@ export async function jvmAttachDebuggerReady(
   reason?: string,
 ): Promise<boolean> {
   if (!reason && !(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
-  const tools = await call(commands.toolsList()).catch(() => []);
+  const tools = await call(commands.toolsList([KOTLIN_ADAPTER, KOTLIN_LSP])).catch(() => []);
   const missing = (name: string) => tools.find((t) => t.name === name)?.status === "missing";
   if (!missing(KOTLIN_ADAPTER) || !missing(KOTLIN_LSP)) return true;
   notifications().notify({
@@ -187,16 +187,16 @@ export async function javaLaunchConfig(
   const parsed = parseJavaArgs(rc.args);
   if (!parsed.mainClass) throw new Error(`No main class in '${rc.name}'`);
   preparation?.signal.throwIfAborted();
-  const { module, info, resolved } = await prepareJavaLaunch(rc, {
-    ...(preparation ?? {
+  const { module, info, resolved } = await prepareJavaLaunch(
+    rc,
+    preparation ?? {
       request: nextRequestId(),
       signal: new AbortController().signal,
       saveAll: async () => {
         await maybeEditorService()?.saveAll();
       },
-    }),
-    debug: true,
-  });
+    },
+  );
   const cwd = resolved.cwd ? join(root, resolved.cwd) : root;
   if (info.errorCount > 0 && !preparation?.report)
     notifications().notify({
@@ -295,6 +295,9 @@ export async function javaLaunchConfig(
     extraJson: JSON.stringify({
       __launchEcho,
       debugServer: port,
+      // HotSwap builds this module again and reloads what changed in these outputs.
+      projectRoot: join(root, module),
+      outputDirs: info.outputDirs,
       mainClass: parsed.mainClass,
       classPaths,
       modulePaths: info.modulePaths,
@@ -321,7 +324,7 @@ export interface JavaAttachTarget {
 
 export function isJavaAttachTarget(
   arg: unknown,
-): arg is JavaAttachTarget & { process?: number | null; runConfig?: RunConfig } {
+): arg is JavaAttachTarget & { process?: number | null; runConfig?: RunConfig; attached?: () => AttachedModule } {
   return !!arg && typeof arg === "object" && "port" in arg && typeof (arg as { port: unknown }).port === "number";
 }
 

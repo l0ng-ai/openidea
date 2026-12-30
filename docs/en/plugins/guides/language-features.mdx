@@ -100,6 +100,8 @@ Editor providers run on the editing path:
 - A result later than about **50 ms** is dropped; a call still running at **500 ms** is
   interrupted. Every plugin providing a kind is asked at the same time, so each has the
   whole budget.
+- Navigation the user asked for (`definition`, `implementation`, `type-definition`) has
+  **500 ms** and **2 s** instead, enough to load an index from disk on first use.
 - Providers share the plugin's single instance with its commands, events and views. They
   see the same memory but also wait behind them: a provider call queued behind a long
   command is dropped at 50 ms like a slow one. Keep commands and event handlers short.

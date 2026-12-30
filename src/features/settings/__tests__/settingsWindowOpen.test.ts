@@ -59,6 +59,8 @@ const { disableRemote } = await import("@/platform/remote");
 const { useProject } = await import("@/platform/project");
 const { editorService } = await import("@/workbench/contributions");
 const { stage, useSettingsDialog } = await import("../model/staging");
+const { DEFAULT_DOCUMENTATION_SETTINGS, DOCUMENTATION_SETTINGS_KEY, useDocumentationSettings } =
+  await import("@/platform/documentationSettings");
 
 describe("the native Settings window", () => {
   it("opens even when a page fails to register, and logs why", async () => {
@@ -183,6 +185,25 @@ describe("the native Settings window", () => {
     disableRemote();
     useProject.setState({ project: null, settings: null });
     dispose();
+  });
+
+  it("picks up documentation settings saved by the parent window", async () => {
+    loadBuiltinPages.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce(null);
+    windowTakeSettingsInit.mockResolvedValueOnce(defaultInit());
+    useDocumentationSettings.setState(DEFAULT_DOCUMENTATION_SETTINGS, true);
+
+    const dispose = activateSettingsWindow("main");
+    try {
+      await vi.waitFor(() => expect(useSettingsDialog.getState().pagesLoading).toBe(false));
+      localStorage.setItem(DOCUMENTATION_SETTINGS_KEY, JSON.stringify({ openInPopup: true, autoUpdate: false }));
+      window.dispatchEvent(new StorageEvent("storage", { key: DOCUMENTATION_SETTINGS_KEY }));
+      expect(useDocumentationSettings.getState()).toEqual({ openInPopup: true, autoUpdate: false });
+    } finally {
+      dispose();
+      localStorage.clear();
+      useDocumentationSettings.setState(DEFAULT_DOCUMENTATION_SETTINGS, true);
+    }
   });
 
   it("provides an editorService proxy that forwards openFile to the parent window", async () => {

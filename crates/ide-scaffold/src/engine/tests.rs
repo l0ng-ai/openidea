@@ -215,6 +215,22 @@ fn hono_and_elysia_run_without_prompting() {
     assert!(!elysia.after[0].applies(&values));
 }
 
+/// `gleam new` writes either target with Gleam alone: neither Erlang nor Node.js is required.
+#[test]
+fn gleam_creates_either_target_with_gleam_alone() {
+    let def = def("gleam").unwrap();
+    let mut values = with_defaults(&def, "web-demo", &Values::new());
+    values.insert("target".into(), "javascript".into());
+    values.insert("package".into(), "web_app".into());
+    assert_eq!(argv(&def.steps[0], &values), ["gleam", "new", ".", "--name", "web_app", "--template", "javascript"]);
+    for target in ["erlang", "javascript"] {
+        values.insert("target".into(), target.into());
+        let required: Vec<&str> =
+            def.requires.iter().filter(|r| matches(&r.when, &values)).map(|r| r.program.as_str()).collect();
+        assert_eq!(required, ["gleam"], "{target}");
+    }
+}
+
 #[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();
@@ -255,6 +271,11 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert_eq!(pin, None);
     assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#", "dotnet new gitignore"]);
 
+    // A project for an open solution: no solution, pin or .gitignore of its own.
+    let (pin, lines) = render(&[("solution", "existing"), ("sdk", "8.0.404")]);
+    assert_eq!(pin, None);
+    assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#"]);
+
     // With the installed templates listed, the chosen template's options follow, and the fixed
     // language field (hidden then, so it renders empty) is replaced by the template's own.
     let (_, lines) = render(&[
@@ -283,6 +304,7 @@ fn dotnet_pins_the_sdk_and_creates_a_solution() {
     assert_eq!(folder(&[("solution-name", "Store")]), "Store");
     assert_eq!(folder(&[]), "Shop");
     assert_eq!(folder(&[("solution", "false")]), "Shop");
+    assert_eq!(folder(&[("solution", "existing")]), "Shop");
     assert_eq!(folder(&[("solution-name", " ")]), "Shop");
 }
 
@@ -439,6 +461,28 @@ fn versions_and_ansi() {
     assert!(version_at_least("0.15.1", "0.14"));
     assert_eq!(strip_ansi("\u{1b}[32m✔\u{1b}[0m done\r"), "✔ done");
     assert_eq!(strip_ansi("\u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}"), "link");
+}
+
+#[test]
+fn a_new_project_never_replaces_a_folder_even_if_it_fills_during_generation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target = tmp.path().join("site");
+    let req = request("html", tmp.path(), "site", &[]);
+    let cancel = CancellationToken::new();
+    let race = |_: ScaffoldEvent| {
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("notes.txt"), "mine").unwrap();
+    };
+    assert!(create_new(&req, None, &cancel, &race).is_err());
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+    assert_eq!(std::fs::read_to_string(target.join("notes.txt")).unwrap(), "mine");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+
+    std::fs::remove_file(target.join("notes.txt")).unwrap();
+    assert!(create_new(&req, None, &cancel, &|_| panic!("generator started")).is_err());
+    // The local wizard can still use an existing empty folder.
+    create(&req, None, &cancel, &|_| {}).unwrap();
+    assert!(target.join("index.html").is_file());
 }
 
 #[test]

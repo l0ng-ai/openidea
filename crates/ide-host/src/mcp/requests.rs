@@ -241,12 +241,14 @@ mod tests {
         /// A call from the background project at `inventory`.
         fn background_call(&self) -> Call {
             let window = BackgroundProjects::key(&self.inventory);
+            let project = self.host.open_project(&window, &self.inventory).unwrap();
             Call {
                 client: "test-client".into(),
                 caller_session: None,
                 tool: "build_project".into(),
                 host: self.host.clone(),
-                project: self.host.open_project(&window, &self.inventory).unwrap(),
+                root: project.root.clone(),
+                project,
                 window,
                 args: serde_json::Value::Null,
                 cancel: CancellationToken::new(),

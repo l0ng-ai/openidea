@@ -25,10 +25,11 @@ import {
 } from "@/workbench/contributions";
 import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
-import { completionExtension } from "./completion";
+import { registerKeyClaim } from "@/platform/keymap";
+import { completionExtension, lookupTabClaim } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
-import { hoverExtension } from "./hover";
+import { hoverExtension, installDocumentationAutoUpdate } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
 import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
@@ -38,12 +39,35 @@ import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
+import { unnecessaryBlockStatementExtension } from "./semantic/java/unnecessaryBlockStatement";
+import { multipleVariablesInDeclarationExtension } from "./semantic/java/multipleVariablesInDeclaration";
+import { defaultNotLastCaseInSwitchExtension } from "./semantic/java/defaultNotLastCaseInSwitch";
+import { missortedModifiersExtension } from "./semantic/java/missortedModifiers";
+import { textLabelInSwitchStatementExtension } from "./semantic/java/textLabelInSwitchStatement";
+import { unnecessaryLabelOnBreakStatementExtension } from "./semantic/java/unnecessaryLabelOnBreakStatement";
+import { arrowFunctionBracesExtension } from "./semantic/javascript/arrowFunctionBraces";
+import { forLoopReplaceableByWhileExtension } from "./semantic/java/forLoopReplaceableByWhile";
+import { operatorAssignmentExtension } from "./semantic/javascript/operatorAssignment";
+import { shorthandPropertyExtension } from "./semantic/javascript/shorthandProperty";
+import { stringConcatenationExtension } from "./semantic/javascript/stringConcatenation";
+import { traditionalArrayLiteralExtension } from "./semantic/php/traditionalArrayLiteral";
+import { phpUnnecessaryDoubleQuotesExtension } from "./semantic/php/unnecessaryDoubleQuotes";
+import { phpUnnecessaryElseBranchExtension } from "./semantic/php/unnecessaryElseBranch";
+import { phpSwitchMatchExtension } from "./semantic/php/switchMatch";
+import { phpIssetNestedAccessExtension } from "./semantic/php/issetNestedAccess";
+import { arrayPushSingleElementExtension } from "./semantic/php/arrayPushSingleElement";
+import { phpVoidReturnValueExtension } from "./semantic/php/voidReturnValue";
+import { phpModernCallsExtension } from "./semantic/php/modernCalls";
+import { phpUnnecessaryStopStatementExtension } from "./semantic/php/unnecessaryStopStatement";
 import { autoImportExtension } from "./autoImport";
+import { importPopupExtension } from "./importPopup";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { docCommentStubExtension } from "./docCommentStub";
+import { pythonDocstringCompletionExtension } from "./semantic/python/docstringCompletion";
 import { formatBlockRange } from "./format";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
+import { installJavaModuleNavigationEvents } from "./javaModuleNavigation";
 import { installAvailabilityEvents } from "./availability";
 import { registerActionsOnSave, registerFormatOnSave, registerLspActions } from "./actions";
 import { lspTheme } from "./theme";
@@ -51,8 +75,9 @@ import { inspectionWidgetExtension } from "./inspectionWidget";
 import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
-import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
-import { MemberChooserDialog } from "./MemberChooserDialog";
+import { UsagesStatus } from "./UsagesStatus";
+import { lazyComponent, lazyWhen } from "@/ui";
+import { useTypeFromJson } from "./semantic/go/generateFromJson";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
@@ -64,19 +89,63 @@ import {
   springEventGutter,
   recursionGutter,
   lambdaGutter,
+  phpInheritDoc,
   springBeanGutter,
+  PYTHON_CREATE_TEST_DIALOG_ID,
 } from "@/editor/navigation";
 import {
-  ChangeSignatureDialog,
-  ExtractInterfaceDialog,
-  HierarchyDialog,
-  PythonMoveDialog,
-  JAVA_REFACTORING_COMMAND,
-  runJavaRefactoringCommand,
-} from "@/editor/refactor";
+  useExtractInterfaceDialog,
+  useHierarchyDialog,
+  usePythonMoveDialog,
+  useSignatureDialog,
+} from "@/editor/refactor/dialogStores";
+import { usePythonCreateTestDialog } from "@/editor/navigation/pythonTestDialogStore";
+import { lazyFunction } from "@/platform/lazyFunction";
+import { useMemberChooser } from "./memberChooser";
+import { useLspPopup } from "./popupStore";
+
+const LspPopups = lazyWhen(
+  () => useLspPopup((s) => s.popup !== null),
+  () => import("./Popups").then((m) => m.LspPopups),
+  { prefetch: true },
+);
+const DocumentationWindow = lazyComponent(() => import("./Popups").then((m) => m.DocumentationWindow));
 
 /** Languages clangd serves: their prototypes without a definition are greyed out. */
 const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+/** Languages the JavaScript grammar reads: their built-in JavaScript inspections run. */
+const JS_FAMILY = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"]);
+
+/** `java.action.applyRefactoringCommand`: the refactorings JDT LS offers as code actions. */
+const JAVA_REFACTORING_COMMAND = "java.action.applyRefactoringCommand";
+const runJavaRefactoringCommand = lazyFunction(() => import("@/editor/refactor"), "runJavaRefactoringCommand");
+
+const HierarchyDialog = lazyWhen(
+  () => useHierarchyDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.HierarchyDialog),
+);
+const ChangeSignatureDialog = lazyWhen(
+  () => useSignatureDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.ChangeSignatureDialog),
+);
+const ExtractInterfaceDialog = lazyWhen(
+  () => useExtractInterfaceDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.ExtractInterfaceDialog),
+);
+const PythonMoveDialog = lazyWhen(
+  () => usePythonMoveDialog((s) => s.request !== null),
+  () => import("@/editor/refactor").then((m) => m.PythonMoveDialog),
+);
+const MemberChooserDialog = lazyWhen(
+  () => useMemberChooser((s) => s.request !== null),
+  () => import("./MemberChooserDialog").then((m) => m.MemberChooserDialog),
+);
+const PythonCreateTestDialog = lazyWhen(
+  () => usePythonCreateTestDialog((s) => s.request !== null),
+  () => import("@/editor/navigation/PythonCreateTestDialog").then((m) => m.PythonCreateTestDialog),
+);
+
+const useTypeFromJsonOpen = () => useTypeFromJson((s) => s.request !== null);
 
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -99,9 +168,43 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     usagesLensExtension(),
     implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
+    ...(JS_FAMILY.has(ctx.language ?? "")
+      ? [
+          shorthandPropertyExtension(),
+          operatorAssignmentExtension(),
+          arrowFunctionBracesExtension(),
+          stringConcatenationExtension(),
+        ]
+      : []),
+    ...(ctx.language === "java"
+      ? [
+          unnecessaryLabelOnBreakStatementExtension(),
+          unnecessaryBlockStatementExtension(),
+          multipleVariablesInDeclarationExtension(),
+          defaultNotLastCaseInSwitchExtension(),
+          missortedModifiersExtension(),
+          textLabelInSwitchStatementExtension(),
+        ]
+      : []),
+    ...(ctx.language === "php"
+      ? [
+          phpUnnecessaryStopStatementExtension(),
+          traditionalArrayLiteralExtension(),
+          phpUnnecessaryDoubleQuotesExtension(),
+          phpUnnecessaryElseBranchExtension(),
+          phpSwitchMatchExtension(),
+          phpIssetNestedAccessExtension(),
+          arrayPushSingleElementExtension(),
+          phpVoidReturnValueExtension(),
+          phpModernCallsExtension(),
+        ]
+      : []),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
+    ...(ctx.language === "java" ? [forLoopReplaceableByWhileExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
     blockRangeFormatter.of(formatBlockRange),
     importsOnPasteExtension(),
     unresolvedReferences(),
@@ -127,6 +230,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
     completionExtension(),
     navigationExtension(),
     intentionsExtension(),
+    ...(ctx.language === "python" ? [pythonDocstringCompletionExtension()] : []),
   ];
 }
 
@@ -157,6 +261,7 @@ function editableDiffLspExtensions(ctx: EditorDocContext): Extension[] {
     signatureExtension(),
     completionExtension(),
     autoImportExtension(),
+    ...(ctx.language === "python" ? [importPopupExtension()] : []),
     jsxAttrValueExtension(ctx.language),
     ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     importsOnPasteExtension(),
@@ -199,6 +304,8 @@ export function activate(): () => void {
     installDiagnosticsEvents(),
     installAvailabilityEvents(),
     installConfigurationNavigationEvents(),
+    installDocumentationAutoUpdate(),
+    installJavaModuleNavigationEvents(),
     registerEditorContribution({
       id: "lsp",
       order: 50,
@@ -217,6 +324,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "lsp.springEvents", order: 60, extensions: springEventGutter }),
     registerEditorContribution({ id: "lsp.recursiveCalls", order: 61, extensions: recursionGutter }),
     registerEditorContribution({ id: "lsp.lambdas", order: 62, extensions: lambdaGutter }),
+    registerEditorContribution({ id: "lsp.phpInheritDoc", order: 63, extensions: phpInheritDoc }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({
       id: "lsp.parameterTab",
@@ -230,6 +338,13 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
+    registerOverlay({ id: PYTHON_CREATE_TEST_DIALOG_ID, component: PythonCreateTestDialog }),
+    registerOverlay({
+      id: "editor-lsp.goTypeFromJson",
+      component: lazyWhen(useTypeFromJsonOpen, () =>
+        import("./GoTypeFromJsonDialog").then((m) => m.GoTypeFromJsonDialog),
+      ),
+    }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
     registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
@@ -247,6 +362,7 @@ export function activate(): () => void {
       component: DocumentationWindow,
     }),
     registerLspActions(),
+    registerKeyClaim(lookupTabClaim),
     registerImportsOnPasteActions(),
     registerInlineCompletionActions(),
     registerNavigationActions(),

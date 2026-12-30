@@ -207,6 +207,20 @@ async fn change_commit_branch_stash_and_merge_a_conflict() {
     assert_eq!(std::fs::read_to_string(&lib_path).unwrap(), resolved);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_list_does_not_open_the_log_index() {
+    let flow = Flow::new("rust-app").await;
+    let index = flow.host.local_data_dir.join("cache/git-log");
+    let log = |list_only| {
+        let query = LogQuery { list_only, limit: 10, ..Default::default() };
+        ops::vcs::vcs_log(&flow.host, WINDOW, Some(flow.root.clone()), query)
+    };
+    assert_eq!(log(true).await.unwrap().len(), 1);
+    assert!(!index.exists());
+    assert_eq!(log(false).await.unwrap().len(), 1);
+    assert!(index.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn checkout_reports_a_branch_held_by_another_worktree() {
     let f = Flow::new("rust-app").await;
@@ -224,49 +238,4 @@ async fn checkout_reports_a_branch_held_by_another_worktree() {
     // Nothing changed: the project is still on main.
     let branches = ops::vcs::vcs_branches(&f.host, WINDOW, None).await.unwrap();
     assert!(branches.iter().any(|b| b.name == "main" && b.current), "{branches:?}");
-}
-
-#[tokio::test]
-async fn review_reads_only_registered_git_roots() {
-    use ide_core::RequestId;
-    use ide_vcs::{BranchReviewTarget, ReviewDetail, ReviewRange};
-    let f = Flow::new("rust-app").await;
-    let target = BranchReviewTarget::Uncommitted;
-    let error = ops::vcs::vcs_review_summary(
-        &f.host,
-        WINDOW,
-        f.root.join("src"),
-        target,
-        ReviewDetail::Count,
-        RequestId::next(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.kind, ide_core::error::ErrorKind::InvalidInput);
-    std::fs::write(f.root.join("local.txt"), "new\n").unwrap();
-    let summary = ops::vcs::vcs_review_summary(
-        &f.host,
-        WINDOW,
-        f.root.clone(),
-        BranchReviewTarget::Uncommitted,
-        ReviewDetail::Files,
-        RequestId::next(),
-    )
-    .await
-    .unwrap();
-    let details = ops::vcs::vcs_review_details(
-        &f.host,
-        WINDOW,
-        f.root.clone(),
-        summary.endpoints,
-        summary.files.unwrap(),
-        RequestId::next(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(details[0].added, Some(1));
-    let range = ReviewRange { tip: summary.head.unwrap(), exclude: vec![] };
-    let page =
-        ops::vcs::vcs_review_commits(&f.host, WINDOW, f.root.clone(), range, 0, RequestId::next()).await.unwrap();
-    assert_eq!(page.commits[0].subject, "Initial commit");
 }

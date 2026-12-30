@@ -43,7 +43,7 @@ for (const kind of ["run", "debug", "services-run", "services-debug", "stacktrac
             props = kind === "debug" ? { session } : { sessionId: session.id };
           } else {
             const modelPath = "/src/features/run/console.ts";
-            const viewPath = "/src/features/run/stackTrace.tsx";
+            const viewPath = "/src/features/run/StackTraceViews.tsx";
             const { ConsoleModel } = await import(modelPath);
             const { StackTracePanel } = await import(viewPath);
             const model = new ConsoleModel();

@@ -69,3 +69,17 @@ it("rejects Git operations when a diff window cannot save", async () => {
   await expect(saveDiffWindows()).rejects.toThrow("Disk full");
   stop();
 });
+
+it("reports the paths the diff window wrote to the Git operation", async () => {
+  bus.label = "diff-main-1";
+  const stop = await installDiffWindowSave("main", async (written) => {
+    written?.add("/p/edited.ts");
+  });
+  bus.label = "main";
+  const written = new Set<string>();
+  await saveDiffWindows(written);
+  expect(written).toEqual(new Set(["/p/edited.ts"]));
+  // Without a set to fill, the save still succeeds.
+  await saveDiffWindows();
+  stop();
+});

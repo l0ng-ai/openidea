@@ -193,6 +193,7 @@ impl Repo {
         let Some(contents) = updated_text(&bytes, text, encoding)? else {
             return Ok(current);
         };
+        write::require_unfiltered(self, &rel)?;
 
         // Let Git update the complete index, including its extensions, while its usual
         // lock protects the input version and prevents a concurrent writer from losing edits.

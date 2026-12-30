@@ -8,7 +8,7 @@ use ide_workspace::{RecentProject, RecentProjectGroup};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::PathBuf;
-use tauri::{Manager, State, Window};
+use tauri::{AppHandle, Manager, State, Window};
 
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +23,8 @@ pub struct AppInfo {
     pub wayland: bool,
     /// Linux: the WebKitGTK release the app runs against (`major.minor.micro`).
     pub webkit_version: Option<String>,
+    /// Linux: the desktop shows a count on the app's launcher (`app_badge.rs`).
+    pub launcher_badge: bool,
     /// Caption buttons of the frameless title bar: the desktop's layout on Linux.
     pub window_buttons: ide_core::platform::WindowButtonLayout,
 }
@@ -39,13 +41,25 @@ fn webkit_version() -> Option<String> {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn launcher_badge(app: &AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::app_badge::supported(app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 use ide_host::ops::project::LightEditInfo;
 pub use ide_host::ops::project::ProjectInfo;
 
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     state.note_ipc();
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -58,6 +72,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         #[cfg(not(target_os = "linux"))]
         wayland: false,
         webkit_version: webkit_version(),
+        launcher_badge: launcher_badge(&app),
         #[cfg(target_os = "linux")]
         window_buttons: ide_core::platform::WindowButtonLayout::for_linux(
             crate::linux_window_state::decoration_layout().as_deref(),
@@ -481,6 +496,13 @@ pub(crate) fn project_current(window: Window) -> Option<ProjectInfo> {
     state.project(window.label()).ok().filter(|p| !p.light).map(|p| project_info(&p))
 }
 
+// Plugin tool discovery may call into Wasm, so keep it off the IPC thread.
+pub(crate) fn mcp_server_tools(window: Window) -> IdeResult<ide_agent::McpProbeResult> {
+    let state = window.state::<AppState>();
+    state.note_ipc();
+    ide_host::mcp::service::mcp_server_tools(&state.host, window.label())
+}
+
 // Off the IPC thread: Gradle source roots may walk the project for builds, slow on a network share.
 pub(crate) fn project_roots(window: Window) -> IdeResult<ide_workspace::ProjectRoots> {
     let state = window.state::<AppState>();
@@ -530,6 +552,10 @@ pub(crate) async fn project_trust_set(window: Window, path: PathBuf, trusted: bo
     state.host.set_project_trust(&path, trusted, folder).await?;
     if !trusted {
         state.plugins.restrict_project(&ide_core::canonicalize(&path).unwrap_or(path));
+        // Windows this project is a part of are restricted with it.
+        for project in state.host.projects().into_iter().filter(|p| !p.is_trusted()) {
+            state.plugins.restrict_project(&project.root);
+        }
     }
     Ok(())
 }

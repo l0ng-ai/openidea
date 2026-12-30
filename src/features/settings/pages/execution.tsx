@@ -276,6 +276,13 @@ export const EXECUTION_PAGES: PageSpec[] = [
             component: JavacHeapRow,
           },
           {
+            kind: "text",
+            key: "build.javacVmOptions",
+            label: "Java build process VM options",
+            placeholder: "-XX:ActiveProcessorCount=4",
+            hint: "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.",
+          },
+          {
             kind: "toggle",
             key: "build.xcodeIndexBuild",
             label: "Build Xcode projects in the background for code insight",
@@ -602,7 +609,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 362,
     projectScope: true,
-    keywords: ["debugpy", "python", "gevent", "subprocess"],
+    keywords: ["debugpy", "python", "gevent", "subprocess", "return values"],
     sections: [
       {
         options: [
@@ -616,6 +623,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.python.gevent",
             label: "Gevent compatible",
             hint: "Enable when debugging code that uses gevent monkey-patching.",
+          },
+          {
+            kind: "toggle",
+            key: "debugger.python.showReturnValues",
+            label: "Show return values",
+            hint: "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.",
           },
         ],
       },

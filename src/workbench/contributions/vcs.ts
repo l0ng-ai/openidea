@@ -116,6 +116,8 @@ export function localChangedPaths(
 export interface CloneSourceProps {
   /** The repository URL the dialog clones. */
   url: string;
+  /** The account displayed by this source, cleared while reloading or unmounted. */
+  onAccountChange?(login: string | null): void;
   /** Picks a repository: the dialog clones `url` (and derives its directory from it). */
   onUrl(url: string): void;
   /** Picks a repository and clones it right away (double-click, Enter). */

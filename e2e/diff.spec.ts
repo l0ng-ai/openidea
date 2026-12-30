@@ -415,8 +415,9 @@ test.describe("soft wrapping", () => {
         });
       await expect.poll(topLine).toBeGreaterThan(80);
       const before = await topLine();
-      await toolbar(page).getByRole("button", { name: "Settings", exact: true }).click();
-      const checkbox = page.getByRole("menuitemcheckbox", { name: "Use Soft Wraps", exact: true });
+      await toolbar(page).getByRole("button", { name: "Diff Options", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Appearance", exact: true }).click();
+      const checkbox = page.getByRole("menuitemcheckbox", { name: "Soft-Wrap", exact: true });
       await expect(checkbox).toHaveAttribute("aria-checked", "false");
       await checkbox.click();
       await expect(page.locator(".cm-lineWrapping")).toHaveCount(count);
@@ -500,4 +501,34 @@ test.describe("soft wrapping", () => {
       expect(persisted).toBe(count === 2);
     });
   }
+});
+
+test("each side of the diff has its own find bar over its pane", async ({ workbench: page }) => {
+  await openCase(page, "src/options.ts");
+  const bar = (side: string) => page.locator(`[data-side="${side}"]`).getByRole("search");
+  const marks = (side: string) => page.locator(`.cm-merge-${side} .cm-openidea-findMatch`);
+  const find = async (side: string, text: string) => {
+    await page.locator(`.cm-merge-${side} .cm-content`).focus();
+    await page.keyboard.press("Meta+f");
+    await bar(side).getByRole("textbox", { name: "Find", exact: true }).fill(text);
+    await expect(marks(side).first()).toBeVisible();
+  };
+  await find("a", "boolean");
+  await find("b", "mode");
+  await expect(bar("a").getByRole("textbox", { name: "Find", exact: true })).toHaveValue("boolean");
+  await expect(marks("a").first()).toHaveText("boolean");
+  await expect(marks("b").first()).toHaveText("mode");
+  for (const side of ["a", "b"]) {
+    const box = (await bar(side).boundingBox())!;
+    const pane = (await page.locator(`.cm-merge-${side}`).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(pane.x - 2);
+    expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width + 40);
+  }
+  await page.screenshot({ path: test.info().outputPath("find-both-sides.png") });
+  // Closing one leaves the other where it is.
+  await bar("a").getByRole("textbox", { name: "Find", exact: true }).press("Escape");
+  await expect(bar("a")).toHaveCount(0);
+  await expect(marks("a")).toHaveCount(0);
+  await expect(bar("b").getByRole("textbox", { name: "Find", exact: true })).toHaveValue("mode");
+  await shot(page, "find-right-side");
 });

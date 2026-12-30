@@ -165,6 +165,9 @@ function clickhouseFormatDataStart(tokens: readonly Token[], a: number, b: numbe
   return b;
 }
 
+/** Words the next word belongs to: `collate de`, `at zone`, `over w`. */
+const NOT_BEFORE_ALIAS = new Set(["COLLATE", "AT", "ZONE", "INTERVAL", "OVER"]);
+
 export class SqlResolver {
   readonly lexed: Lexed;
   private readonly words: Set<string>;
@@ -365,15 +368,17 @@ export class SqlResolver {
         (this.driver === "snowflake" && (SNOWFLAKE_NOT_COLUMNS.has(t.upper) || t.upper.startsWith("METADATA$"))))
     )
       return null;
-    // `count(*) n`, `x total`: an alias after an expression.
+    // `count(*) n`, `arr[1] n`, `{'a': 1} k`, `case … end grp`: an alias after an expression.
     if (
       prev &&
       (prev.kind === "quoted" ||
         prev.kind === "number" ||
         prev.kind === "string" ||
         isP(prev, ")") ||
+        isP(prev, "]") ||
+        isP(prev, "}") ||
         (prev.kind === "word" &&
-          !CLAUSE_WORDS.has(prev.upper) &&
+          (!CLAUSE_WORDS.has(prev.upper) || prev.upper === "END") &&
           !(this.driver === "duckdb" && prev.upper === "QUALIFY")))
     )
       return null;
@@ -427,6 +432,38 @@ export class SqlResolver {
         prev?.kind === "word" &&
         prev.upper === "AS" &&
         !(t.kind === "word" && (isReserved(t.text, this.driver) || this.words.has(t.upper)))
+      )
+        kind = "alias";
+      // An output alias defined without AS, after an expression (`id n`, `count(*) n`, `end grp`),
+      // as resolve() reads it — with the same guards that keep functions, types and keywords out.
+      // It ends an item of the output list: elsewhere two words in a row are DDL or options.
+      else if (
+        prev &&
+        a.context.kind === "column" &&
+        (a.context.clause === "select" || a.context.clause === "returning") &&
+        !(prev.kind === "word" && NOT_BEFORE_ALIAS.has(prev.upper)) &&
+        (!next ||
+          isP(next, ",") ||
+          isP(next, ")") ||
+          isP(next, ";") ||
+          (next.kind === "word" && CLAUSE_WORDS.has(next.upper))) &&
+        (isP(prev, ")") ||
+          isP(prev, "]") ||
+          isP(prev, "}") ||
+          prev.kind === "number" ||
+          prev.kind === "string" ||
+          prev.kind === "quoted" ||
+          (prev.kind === "word" &&
+            (!CLAUSE_WORDS.has(prev.upper) || prev.upper === "END") &&
+            !(this.driver === "duckdb" && prev.upper === "QUALIFY"))) &&
+        !(
+          t.kind === "word" &&
+          (isReserved(t.text, this.driver) ||
+            NOT_COLUMNS.has(t.upper) ||
+            this.words.has(t.upper) ||
+            (this.driver === "duckdb" && t.upper === "EXCLUDE" && isP(prev, "*")) ||
+            (this.driver === "snowflake" && (SNOWFLAKE_NOT_COLUMNS.has(t.upper) || t.upper.startsWith("METADATA$"))))
+        )
       )
         kind = "alias";
       else {
@@ -516,10 +553,16 @@ export class SqlResolver {
       if (!isName(t)) continue;
       const prev = toks[k - 1]!;
       if (
-        (prev.kind === "word" && prev.upper === "AS") ||
+        (prev.kind === "word" &&
+          (prev.upper === "AS" ||
+            prev.upper === "END" ||
+            (!CLAUSE_WORDS.has(prev.upper) && !(this.driver === "duckdb" && prev.upper === "QUALIFY")))) ||
         isP(prev, ")") ||
+        isP(prev, "]") ||
+        isP(prev, "}") ||
         prev.kind === "number" ||
-        prev.kind === "string"
+        prev.kind === "string" ||
+        prev.kind === "quoted"
       )
         out.add(identifierKey(identName(t), this.driver));
     }

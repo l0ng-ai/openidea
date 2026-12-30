@@ -124,6 +124,8 @@ const CLAUSES: Record<string, Clause> = {
   USING: "on",
   RETURNING: "returning",
   WINDOW: "other",
+  // The row-lock clause: its words (`FOR UPDATE OF … SKIP LOCKED`) are not names of the FROM list.
+  FOR: "other",
 };
 const SET_OPS = new Set(["UNION", "INTERSECT", "EXCEPT"]);
 const QUERY_START = new Set(["SELECT", "WITH", "VALUES", "TABLE"]);
@@ -292,6 +294,11 @@ export function analyze(
   // Snowflake `col:path`: the keys of a VARIANT are not in the model.
   const variantPath = driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < nb ? st[pi + 1]!.from : prefix.from);
 
+  // `extract(year from x)` and `a is distinct from b` own their `FROM`; `with d as (delete from t)` does not.
+  const isOperandFrom =
+    (parens.parent[pi] !== block && !isW(st[pi - 1], "DELETE")) ||
+    (isW(st[pi - 1], "DISTINCT") && isW(st[pi - 2], "IS", "NOT"));
+
   let context: SqlContext;
   if (literal) context = { kind: "none" };
   else if (starAt(excludedStar)) {
@@ -301,7 +308,10 @@ export function analyze(
   else if (
     p.kind === "word" &&
     TABLE_INTRO.has(p.upper) &&
-    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
+    !(p.upper === "FROM" && isOperandFrom) &&
+    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK")) &&
+    // A bare `UPDATE` is the verb only while no table of the block precedes it (`FOR UPDATE`).
+    !(p.upper === "UPDATE" && refs.some((r) => r.depth === 0 && r.from < p.from))
   )
     context = { kind: "table", join: p.upper === "JOIN" || p.upper === "STRAIGHT_JOIN" };
   else if (isW(p, "LATERAL", "ONLY") && isW(st[pi - 1], "JOIN", "FROM"))
@@ -596,7 +606,9 @@ function parseRefs(
   for (const i of level) {
     const t = st[i]!;
     if (t.kind === "word") {
-      if (TABLE_INTRO.has(t.upper) && t.upper !== "TABLE") {
+      // A bare `UPDATE` of the row-lock clause (`FOR UPDATE`, `SKIP LOCKED`) or of MySQL's
+      // `ON DUPLICATE KEY UPDATE col = …` is not the statement's verb, so no table follows it.
+      if (TABLE_INTRO.has(t.upper) && t.upper !== "TABLE" && (t.upper !== "UPDATE" || items === 0)) {
         // `INSERT INTO`, `DELETE FROM`, `SELECT … INTO var` (MySQL) — only tables matter here.
         clause = "from";
         item(i + 1, t.upper === "JOIN" || t.upper === "STRAIGHT_JOIN", t.upper === "INTO");

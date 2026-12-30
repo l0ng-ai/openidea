@@ -7,6 +7,24 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { arrowFunctionBracesFixes, arrowFunctionBracesIntentions } from "./arrowFunctionBraces";
+import { conditionalIntentions } from "./conditional";
+import { controlFlowBracesIntentions } from "./controlFlowBraces";
+import { deMorganIntentions } from "./deMorgan";
+import { elseIfBracesIntentions } from "./elseIfBraces";
+import { flipComparisonIntentions } from "./flipComparison";
+import { flipIfIntentions } from "./flipIf";
+import { joinDeclarationsIntentions } from "./joinDeclarations";
+import { nullishCoalescingIntentions } from "./nullishCoalescing";
+import { quotePropertyNamesIntentions } from "./quotePropertyNames";
+import { operatorAssignmentFixes, operatorAssignmentIntentions } from "./operatorAssignment";
+import { splitDeclarationIntentions } from "./splitDeclaration";
+import { splitIfIntentions } from "./splitIf";
+import { numberLiteralIntentions } from "../numberLiterals";
+import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
+import { stringQuotesIntentions } from "./stringQuotes";
+import { switchIfIntentions } from "./switchIf";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -47,7 +65,8 @@ function findDecorators(node: Tree | TreeBuffer, offset: number, out: number[], 
  */
 export function decoratorRanges(tree: Tree, probe?: { visited: number }): SemanticRange[] {
   const starts: number[] = [];
-  findDecorators(tree, 0, starts, probe);
+  // A component's scripts are parsed apart from its markup: their nodes aren't among the markup tree's children.
+  for (const script of scriptsOf(tree)) findDecorators(script.toTree(), script.from, starts, probe);
   const out: SemanticRange[] = [];
   for (const from of starts) {
     // The innermost node starting there is the `@` token.
@@ -90,7 +109,7 @@ const moduleBindings = new WeakMap<Tree, Set<string> | null>();
 
 const PATTERN_PARTS = new Set(["ObjectPattern", "ArrayPattern", "PatternProperty", "ImportGroup"]);
 
-/** The scripts of a file: the whole tree, or the `<script>` elements of a Svelte component. */
+/** The scripts of a file: the whole tree, or the `<script>` elements of a Svelte or Vue component. */
 function scriptsOf(tree: Tree): SyntaxNode[] {
   const top = tree.topNode;
   return top.name === "Script" ? [top] : top.getChildren("Element").flatMap((e) => e.getChildren("Script"));
@@ -155,7 +174,41 @@ function inTagName(tree: Tree, from: number): boolean {
   return false;
 }
 
-const javascriptSemantics: LanguageSemantics = {
+const METHOD = "cm-sem-function cm-sem-js-instance-method";
+const METHOD_DECLARATION = "cm-sem-function cm-sem-declaration cm-sem-js-instance-method";
+const STATIC_METHOD_DECLARATION = "cm-sem-function cm-sem-static cm-sem-declaration cm-sem-js-static-method";
+const FUNCTIONS = new Set(["FunctionExpression", "ArrowFunction"]);
+
+/**
+ * Method names in a component's scripts, coloured from the parse tree where the server sends no token: while it
+ * starts, when the Vue language server isn't installed, and for a call on `this` it can't type. The grammar tags
+ * an object literal's method as a property. The classes are those of the server's token.
+ */
+function componentMethodRanges(tree: Tree): SemanticRange[] {
+  const out: SemanticRange[] = [];
+  const add = (name: SyntaxNode | null, className: string) => {
+    if (name) out.push({ from: name.from, to: name.to, className, source: "fallback" });
+  };
+  for (const script of scriptsOf(tree))
+    script.cursor().iterate((cursor) => {
+      if (cursor.name === "Property" || cursor.name === "MethodDeclaration") {
+        const member = cursor.node;
+        const name = member.getChild("PropertyDefinition") ?? member.getChild("PrivatePropertyDefinition");
+        // Accessors are properties to the server.
+        if (member.getChild("get") || member.getChild("set")) return;
+        if (member.getChild("ParamList") || FUNCTIONS.has(member.lastChild?.name ?? ""))
+          add(name, member.getChild("static") ? STATIC_METHOD_DECLARATION : METHOD_DECLARATION);
+      } else if (cursor.name === "CallExpression") {
+        let callee = cursor.node.firstChild;
+        if (callee?.name === "InstantiationExpression") callee = callee.firstChild;
+        const name = callee?.name === "MemberExpression" ? callee.lastChild : null;
+        if (name?.name === "PropertyName" || name?.name === "PrivatePropertyName") add(name, METHOD);
+      }
+    });
+  return out;
+}
+
+const javascriptColours: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
   tokenClasses(token) {
     const { type, modifiers, classes, marksLocals, tree, doc } = token;
@@ -199,7 +252,39 @@ const javascriptSemantics: LanguageSemantics = {
   },
 };
 
+const javascriptSemantics: LanguageSemantics = {
+  ...javascriptColours,
+  intentions: (view) => [
+    ...flipIfIntentions(view),
+    ...deMorganIntentions(view),
+    ...flipComparisonIntentions(view),
+    ...conditionalIntentions(view),
+    ...controlFlowBracesIntentions(view),
+    ...elseIfBracesIntentions(view),
+    ...splitIfIntentions(view),
+    ...numberLiteralIntentions(view, "javascript"),
+    ...switchIfIntentions(view),
+    ...nullishCoalescingIntentions(view),
+    ...joinDeclarationsIntentions(view),
+    ...splitDeclarationIntentions(view),
+    ...shorthandPropertyIntentions(view),
+    ...stringQuotesIntentions(view),
+    ...stringConcatenationIntentions(view),
+    ...quotePropertyNamesIntentions(view),
+    ...operatorAssignmentIntentions(view),
+    ...arrowFunctionBracesIntentions(view),
+  ],
+  quickFixes: (view, from, to) => [
+    ...shorthandPropertyFixes(view, from, to),
+    ...operatorAssignmentFixes(view, from, to),
+    ...arrowFunctionBracesFixes(view, from, to),
+    ...stringConcatenationFixes(view, from, to),
+  ],
+};
+
 registerLanguageSemantics(
   ["javascript", "javascriptreact", "typescript", "typescriptreact", "svelte"],
   javascriptSemantics,
 );
+// A Vue component's `<script>` takes the colours only.
+registerLanguageSemantics("vue", { ...javascriptColours, fallbackRanges: componentMethodRanges });

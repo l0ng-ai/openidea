@@ -1,9 +1,12 @@
 //! HTTP Client commands shared by the desktop shell's IPC commands and the remote server: a remote
 //! window sends its requests from the project host and keeps their history there.
 use crate::Host;
+use crate::ops::Channel;
 use ide_command::command;
 use ide_core::{IdeResult, IpcPath, Location, RequestId};
-use ide_http::{EnvSearch, HistoryEntry, HttpEnvironmentSource, HttpExchange, HttpRequestBlock};
+use ide_http::{
+    EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock, HttpStreamEvent,
+};
 use std::path::{Path, PathBuf};
 
 use super::blocking;
@@ -98,6 +101,44 @@ pub async fn http_execute(
     overrides: Vec<(String, String)>,
     #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<HttpExchange> {
+    execute_http(host, window, request, path, text, index, env, env_path, overrides, env_dir, None).await
+}
+
+/// Sends request `index` of `text`, streaming response headers and body chunks over `on_event`
+/// as they arrive, and records the exchange in the response history. Cancelling after headers
+/// arrive keeps the partial response in history.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn http_execute_stream(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: Option<IpcPath>,
+    text: String,
+    index: u32,
+    env: Option<String>,
+    env_path: Option<IpcPath>,
+    overrides: Vec<(String, String)>,
+    #[default] env_dir: Option<IpcPath>,
+    on_event: Channel<HttpStreamEvent>,
+) -> IdeResult<HttpExchange> {
+    execute_http(host, window, request, path, text, index, env, env_path, overrides, env_dir, Some(on_event)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_http(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: Option<IpcPath>,
+    text: String,
+    index: u32,
+    env: Option<String>,
+    env_path: Option<IpcPath>,
+    overrides: Vec<(String, String)>,
+    env_dir: Option<IpcPath>,
+    on_event: Option<Channel<HttpStreamEvent>>,
+) -> IdeResult<HttpExchange> {
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
     let root = project.root.clone();
@@ -109,6 +150,10 @@ pub async fn http_execute(
     let overrides_prepare = overrides;
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
+    let cookies = project.http_cookies.clone();
+    let cookies_prepare = cookies.clone();
+    let history = project.http_history.clone();
+    let history_dir = history.dir().to_path_buf();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
     let result = async {
         let prepared = blocking(move || {
@@ -123,26 +168,58 @@ pub async fn http_execute(
                     env_file: env_path_prepare.as_deref(),
                     env_mount: ctx.mount_root.as_deref(),
                     env_dir: env_dir_prepare.as_deref(),
+                    cookies: Some(&cookies_prepare),
                 },
                 &globals_prepare,
                 &cancel_prepare,
             )
         })
         .await?;
-        ide_http::execute_prepared(prepared, path.as_deref(), &globals, &cancel).await
+        match on_event {
+            Some(channel) => {
+                ide_http::execute_prepared_stream(
+                    prepared,
+                    path.as_deref(),
+                    &globals,
+                    Some(cookies),
+                    Some(&history_dir),
+                    &cancel,
+                    move |e| {
+                        let _ = channel.send(e);
+                    },
+                )
+                .await
+            }
+            None => {
+                ide_http::execute_prepared_with_history(
+                    prepared,
+                    path.as_deref(),
+                    &globals,
+                    Some(cookies),
+                    &history_dir,
+                    &cancel,
+                )
+                .await
+            }
+        }
     }
     .await;
     host.end_request(request);
     let (exchange, delta) = result?;
     delta.apply(&mut project.http_globals.lock());
-    let history = project.http_history.clone();
     let saved = exchange.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = history.add(&saved) {
-            tracing::warn!("http history: {}", e.message);
-        }
-    });
+    if let Err(e) = blocking(move || history.add(&saved)).await {
+        tracing::warn!("http history: {}", e.message);
+    }
     Ok(exchange)
+}
+
+/// Saves the raw response body of history entry `id` to `target` (chosen via the save dialog).
+/// Returns the number of bytes written.
+#[command(trust = trusted)]
+pub async fn http_save_response(host: &Host, window: &str, id: String, target: IpcPath) -> IdeResult<f64> {
+    let history = host.project(window)?.http_history.clone();
+    blocking(move || history.save_response(&id, &target).map(|bytes| bytes as f64)).await
 }
 
 #[command(trust = trusted)]
@@ -163,6 +240,32 @@ pub async fn http_history_clear(host: &Host, window: &str) -> IdeResult<()> {
     blocking(move || history.clear()).await
 }
 
+/// The project's cookie jar: cookies kept between requests, oldest first.
+#[command(trust = trusted)]
+pub async fn http_cookies(host: &Host, window: &str) -> IdeResult<Vec<HttpCookie>> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || Ok(cookies.list())).await
+}
+
+/// Deletes the cookie `name` of `domain` and `path` from the project's cookie jar.
+#[command(trust = trusted)]
+pub async fn http_cookie_delete(
+    host: &Host,
+    window: &str,
+    name: String,
+    domain: String,
+    path: String,
+) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.remove(&name, &domain, &path)).await
+}
+
+#[command(trust = trusted)]
+pub async fn http_cookies_clear(host: &Host, window: &str) -> IdeResult<()> {
+    let cookies = host.project(window)?.http_cookies.clone();
+    blocking(move || cookies.clear()).await
+}
+
 /// Convert to cURL and Copy: request `index` of `text` (the editor buffer of `path`), with
 /// the variables of `env` substituted, as a cURL command.
 #[command(trust = trusted)]
@@ -176,7 +279,9 @@ pub async fn http_curl(
     #[default] env_dir: Option<IpcPath>,
 ) -> IdeResult<String> {
     let ctx = env_context(host, window, path.as_deref());
-    let globals = host.project(window).map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let project = host.project(window).ok();
+    let globals = project.as_ref().map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let cookies = project.map(|p| p.http_cookies.clone());
     blocking(move || {
         ide_http::curl(
             &ide_http::RunInput {
@@ -189,6 +294,7 @@ pub async fn http_curl(
                 env_file: None,
                 env_mount: ctx.mount_root.as_deref(),
                 env_dir: env_dir.as_deref(),
+                cookies: cookies.as_ref(),
             },
             &globals,
         )
@@ -541,6 +647,123 @@ mod tests {
         let labels: Vec<&str> = sources.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, vec!["requests/orders/http-client.env.json", "requests/http-client.env.json"]);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_save_response_downloads_binary_response_from_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let payload = b"%PDF-1.7\n\x00\x01\xffreport".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bytes = payload.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&bytes).await;
+        });
+
+        let text = format!("GET http://{addr}/report.pdf\n");
+        let file = root.join("api.http");
+        std::fs::write(&file, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+
+        let exchange = http_execute(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(file.as_path().into()),
+            text,
+            0,
+            None,
+            None,
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let response = exchange.response.as_ref().unwrap();
+        assert!(response.body.is_none());
+        assert!(response.raw_body_saved);
+
+        let dest = tmp.path().join("downloads/report.pdf");
+        let written = http_save_response(&host, "main", exchange.entry.id, dest.as_path().into()).await.unwrap();
+        assert_eq!(written as usize, payload.len());
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_execute_stream_emits_events_and_keeps_stopped_response_in_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n\
+                      b\r\ndata: hi\n\n\n\r\n",
+                )
+                .await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+
+        let text = format!("GET http://{addr}/stream\n");
+        let file = root.join("sse.http");
+        std::fs::write(&file, &text).unwrap();
+        let host = std::sync::Arc::new(Host::new(HostConfig::for_test(tmp.path())));
+        host.open_project("main", &root).unwrap();
+
+        let req_id = RequestId::next();
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<HttpStreamEvent>::new()));
+        let events_cb = events.clone();
+        let host_cancel = host.clone();
+        let channel = Channel::new(move |event: HttpStreamEvent| {
+            let stop = matches!(&event, HttpStreamEvent::Chunk { text: Some(t), .. } if t.contains("data: hi"));
+            events_cb.lock().push(event);
+            if stop {
+                host_cancel.cancel_request(req_id);
+            }
+        });
+
+        let exchange = http_execute_stream(
+            &host,
+            "main",
+            req_id,
+            Some(file.as_path().into()),
+            text,
+            0,
+            None,
+            None,
+            vec![],
+            None,
+            channel,
+        )
+        .await
+        .unwrap();
+
+        let response = exchange.response.as_ref().unwrap();
+        assert_eq!(response.status, 200);
+        assert!(response.stopped);
+        assert_eq!(response.body.as_deref(), Some("data: hi\n\n\n"));
+        let seen = events.lock();
+        assert!(matches!(seen.first(), Some(HttpStreamEvent::Head { status: 200, .. })));
+        assert!(
+            seen.iter().any(|e| matches!(e, HttpStreamEvent::Chunk { text: Some(t), .. } if t.contains("data: hi")))
+        );
+    }
 }
 
 /// Where `{{name}}` is defined in the environment files that apply to request file `path`
@@ -605,16 +828,21 @@ pub fn http_from_curl(command: String) -> Option<String> {
 }
 
 ide_command::domain!(
-    http: http_curl,
+    http: http_cookie_delete,
+    http_cookies,
+    http_cookies_clear,
+    http_curl,
     http_environment_file,
     http_environment_sources,
     http_environments,
     http_execute,
+    http_execute_stream,
     http_from_curl,
     http_history,
     http_history_clear,
     http_history_get,
     http_requests,
     http_run_steps,
+    http_save_response,
     http_variable_definitions,
 );

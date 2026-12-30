@@ -1,0 +1,44 @@
+.popup {
+  width: 420px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  font-size: var(--fs-ui);
+}
+.label {
+  color: var(--fg-secondary);
+}
+.expression {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+.source {
+  flex: 1;
+}
+.sample {
+  font-family: var(--font-mono);
+}
+/* Keeps its line while empty, so the popup does not jump at the first result. */
+.status {
+  grid-column: 2;
+  min-height: 1lh;
+  max-height: 6lh;
+  overflow: auto;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.match {
+  color: var(--success);
+}
+.warning {
+  color: var(--warning);
+}
+.error {
+  color: var(--danger);
+}

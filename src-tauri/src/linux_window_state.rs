@@ -134,32 +134,29 @@ mod runtime {
 
     pub fn prepare(app: &AppHandle, config: &mut WindowConfig) -> bool {
         let cache = app.state::<Mutex<Cache>>();
-        let mut cache = cache.lock();
-        let saved = cache.saved.get(key(&config.label)).cloned().unwrap_or_else(|| Geometry {
+        let saved = cache.lock().saved.get(key(&config.label)).cloned().unwrap_or_else(|| Geometry {
             maximized: config.maximized,
             fullscreen: config.fullscreen,
             ..Default::default()
         });
+        let limits = Limits {
+            min: (config.min_width.unwrap_or(1.0), config.min_height.unwrap_or(1.0)),
+            max: (config.max_width, config.max_height),
+        };
+        let normal = Size(saved.width, saved.height);
+        // The main thread answers the monitor query, and its window events wait for this lock:
+        // holding it here from another thread would block both.
+        let hint = (saved.width > 0 && saved.height > 0).then(|| first_map_hint(app, limits, normal)).flatten();
+        // This only reduces the first-frame jump; mapped geometry is authoritative.
+        if let Some((hint, scale)) = hint {
+            config.width = f64::from(hint.0) / scale;
+            config.height = f64::from(hint.1) / scale;
+        }
+        let mut cache = cache.lock();
         cache.next_request += 1;
         let presentation_request = cache.next_request;
-        let pending = Pending {
-            presentation_request,
-            limits: Limits {
-                min: (config.min_width.unwrap_or(1.0), config.min_height.unwrap_or(1.0)),
-                max: (config.max_width, config.max_height),
-            },
-            normal: Size(saved.width, saved.height),
-            saved,
-            restore_position: true,
-            ..Default::default()
-        };
-        if pending.saved.width > 0 && pending.saved.height > 0 {
-            // This only reduces the first-frame jump; mapped geometry is authoritative.
-            if let Some((hint, scale)) = first_map_hint(app, pending.limits, pending.normal) {
-                config.width = f64::from(hint.0) / scale;
-                config.height = f64::from(hint.1) / scale;
-            }
-        }
+        let pending =
+            Pending { presentation_request, limits, normal, saved, restore_position: true, ..Default::default() };
         cache.windows.insert(config.label.clone(), pending);
         // Establish a normal window before asking GTK to maximize or fullscreen it.
         config.maximized = false;

@@ -80,3 +80,27 @@ it("gives runs started together their own tabs", async () => {
   expect(tabs()).toEqual(["a:x", "b:y", expect.stringMatching(/^run\d+:z$/)]);
   expect(ipc.runStart).toHaveBeenCalledTimes(3);
 });
+
+it("keeps the output of every before launch task, and reuses their tabs the next time", async () => {
+  const finish = () =>
+    useRun.setState((s) => ({ sessions: s.sessions.map((x) => ({ ...x, status: "finished" as const })) }));
+  const launch = async () => {
+    for (const id of ["install", "package"]) {
+      // oxlint-disable-next-line no-await-in-loop -- before launch tasks run one after another
+      await startRun(config(id), undefined, undefined, { prepared: true, chain: ["app"] });
+      finish();
+    }
+    await startRun(config("app"), undefined, undefined, { prepared: true });
+    finish();
+  };
+  useRun.setState({ sessions: [finished("old")], activeSession: "old" });
+  await launch();
+  const names = () => useRun.getState().sessions.map((s) => s.config.id);
+  expect(names()).toEqual(["install", "package", "app"]);
+  await launch();
+  expect(names()).toEqual(["install", "package", "app"]);
+
+  // Another configuration takes a finished tab as before.
+  await startRun(config("other"), undefined, undefined, { prepared: true });
+  expect(useRun.getState().sessions).toHaveLength(3);
+});

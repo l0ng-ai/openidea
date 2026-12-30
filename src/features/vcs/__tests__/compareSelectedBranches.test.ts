@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch } from "@/bindings";
 
-const mocks = vi.hoisted(() => ({ execute: vi.fn(), openInput: vi.fn() }));
+const mocks = vi.hoisted(() => ({ execute: vi.fn(), openInput: vi.fn(), showCompareRevisions: vi.fn() }));
 vi.mock("@/platform/actions", async (original) => ({
   ...(await original<typeof import("@/platform/actions")>()),
   executeAction: mocks.execute,
@@ -13,6 +13,10 @@ vi.mock("@/workbench/contributions", async (original) => ({
 vi.mock("../ops", async (original) => ({
   ...(await original<typeof import("../ops")>()),
   saveAll: async () => {},
+}));
+vi.mock("../operations", async (original) => ({
+  ...(await original<typeof import("../operations")>()),
+  showCompareRevisions: mocks.showCompareRevisions,
 }));
 
 import type { MenuItem } from "@/ui";
@@ -47,6 +51,7 @@ const run = (item: MenuItem | undefined) => {
 beforeEach(() => {
   mocks.execute.mockReset();
   mocks.openInput.mockReset();
+  mocks.showCompareRevisions.mockReset();
   useVcs.setState({ root: "/p", roots: ["/p", "/p/lib"], repo: "/p", heads: {}, branches: [], branch: null });
 });
 
@@ -127,6 +132,58 @@ describe("Compare Branches in the Branches pane", () => {
       base: { name: "topic", rev: "refs/heads/topic" },
       repositories: ["/p/lib"],
     });
+  });
+});
+
+describe("Show File Differences in the Branches pane", () => {
+  const diffItem = (items: MenuItem[]) => find(items, "Show File Differences");
+
+  it("compares the second selected branch with the first in their repository", () => {
+    const selected = [target(topic, "/p"), target(release, "/p")];
+    run(diffItem(branchMenu(release, "main", undefined, { selected, repo: "/p" })));
+    expect(mocks.showCompareRevisions).toHaveBeenCalledWith(
+      "refs/heads/release",
+      "refs/heads/topic",
+      "release",
+      "topic",
+      "/p",
+    );
+  });
+
+  it("is disabled for branches picked in different repositories", () => {
+    const selected = [target(topic, "/p"), target(release, "/p/lib")];
+    const item = diffItem(branchMenu(release, "main", undefined, { selected, repo: "/p/lib" }));
+    expect(item).toMatchObject({ disabled: true, hint: "Select branches from the same repository" });
+  });
+});
+
+describe("multi-selection menu in the Branches pane", () => {
+  const labels = (items: MenuItem[]) => items.flatMap((i) => ("label" in i && i.label ? [i.label] : []));
+
+  it("offers only actions that apply to the whole selection, as IDEA does", () => {
+    const selected = [target(main, "/p"), target(topic, "/p")];
+    const items = labels(branchMenu(topic, "main", undefined, { selected, repo: "/p" }));
+    expect(items).toEqual(
+      expect.arrayContaining(["Compare Branches", "Show File Differences", "Update Selected", "Delete"]),
+    );
+    for (const single of ["Checkout", "Checkout and Update", "New Branch from 'topic'…", "Rename…", "Push…"]) {
+      expect(items).not.toContain(single);
+    }
+    expect(items.some((label) => label.startsWith("Merge '"))).toBe(false);
+    expect(items.some((label) => label.startsWith("Rebase "))).toBe(false);
+  });
+
+  it("disables Delete while the current branch is part of the selection", () => {
+    const selected = [target(main, "/p"), target(topic, "/p")];
+    const items = branchMenu(topic, "main", undefined, { selected, repo: "/p" });
+    expect(find(items, "Delete")).toMatchObject({ disabled: true });
+  });
+
+  it("keeps the single-branch menu when one branch is selected in several repositories", () => {
+    const selected = [target(topic, "/p"), target(topic, "/p/lib")];
+    const items = labels(branchMenu(topic, "main", undefined, { selected, repo: "/p" }));
+    expect(items).toContain("Checkout");
+    expect(items).not.toContain("Compare Branches");
   });
 });
 

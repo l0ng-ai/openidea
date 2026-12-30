@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
 import { SourceDialog } from "./SourceDialog";
 
-const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(), saveSource: vi.fn(), desktop: true }));
+const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(async () => {}), saveSource: vi.fn(), desktop: true }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   // The commands `call` receives must not reach Tauri's invoke, which jsdom lacks.
@@ -330,4 +330,22 @@ describe("External TCP tunnel", () => {
     expect(screen.queryByRole("button", { name: "Connection method" })).toBeNull();
     expect(screen.getByRole("checkbox", { name: "Use SSH tunnel" })).toBeVisible();
   });
+});
+
+it("keeps the virtual foreign keys of a data source whose settings are edited", async () => {
+  const virtualForeignKeys = [
+    {
+      schema: "public",
+      table: "audit",
+      columns: ["actor"],
+      refSchema: "public",
+      refTable: "users",
+      refColumns: ["id"],
+    },
+  ];
+  render(<SourceDialog initial={{ id: "pg", name: "Shop", driver: "postgres", host: "db", virtualForeignKeys }} />);
+  fireEvent.change(screen.getByLabelText("Host:"), { target: { value: "db2" } });
+  fireEvent.click(button("OK"));
+  const edited = expect.objectContaining({ host: "db2", virtualForeignKeys });
+  await waitFor(() => expect(ipc.saveSource).toHaveBeenCalledWith(edited, undefined, undefined));
 });

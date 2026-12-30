@@ -115,18 +115,26 @@ function literalValue(state: EditorState, node: SyntaxNode): string | null {
   }
 }
 
-/** A text block's value: incidental indentation and trailing spaces removed, escapes interpreted. */
-export function textBlockValue(text: string): string | null {
+/** What `String.stripIndent` takes for white space: also the ideographic space, but no no-break space. */
+const SPACE = "[\\t\\v\\f\\x1c-\\x20\\u1680\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]";
+const LEADING_SPACE = new RegExp(`^${SPACE}*`);
+const TRAILING_SPACE = new RegExp(`${SPACE}+$`);
+
+/** A text block's lines as written, escapes included, without incidental indentation and trailing spaces. */
+export function textBlockLines(text: string): string[] | null {
   const open = /^"""[ \t\f]*(\r\n|\r|\n)/.exec(text);
   if (!open || !text.endsWith('"""') || text.length < open[0].length + 3) return null;
   const lines = text.slice(open[0].length, -3).split(/\r\n|\r|\n/);
-  const blank = (line: string) => /^[ \t\f]*$/.test(line);
+  const indentOf = (line: string) => LEADING_SPACE.exec(line)![0].length;
   const last = lines.length - 1;
-  const indent = Math.min(
-    ...lines.filter((line, i) => i === last || !blank(line)).map((line) => /^[ \t\f]*/.exec(line)![0].length),
-  );
-  const stripped = lines.map((line) => (blank(line) ? "" : line.slice(indent).replace(/[ \t\f]+$/, "")));
-  return unescape(stripped.join("\n"));
+  const indent = Math.min(...lines.filter((line, i) => i === last || indentOf(line) < line.length).map(indentOf));
+  return lines.map((line) => line.slice(indent).replace(TRAILING_SPACE, ""));
+}
+
+/** A text block's value: its lines with the escapes interpreted. */
+export function textBlockValue(text: string): string | null {
+  const lines = textBlockLines(text);
+  return lines && unescape(lines.join("\n"));
 }
 
 const ESCAPES: Record<string, string> = {

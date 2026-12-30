@@ -1,7 +1,10 @@
 //! Upload, download, delete and synchronise project files with a deployment
 //! server through a shared filesystem interface.
 
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, posix};
+use crate::versions::{Versions, digest, snapshot};
+use ide_core::event::DeploymentConflict;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_ssh::RemoteFs;
 use ide_ssh::sftp::mtime_of;
@@ -62,6 +65,8 @@ pub struct TransferReport {
     /// Files left alone: excluded, or outside every mapping.
     pub skipped: u32,
     pub errors: Vec<TransferError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<DeploymentConflict>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -144,6 +149,9 @@ pub struct Deployment<'a> {
     pub map: &'a Mappings,
     pub exclude: &'a Excludes,
     pub preserve_time: bool,
+    /// Told of the local files a download writes.
+    pub writes: Option<&'a LocalWrites>,
+    pub versions: Option<Versions<'a>>,
     pub cancel: CancellationToken,
 }
 
@@ -255,8 +263,19 @@ impl Deployment<'_> {
         progress: &mut (dyn FnMut(&str, usize, usize) + Send),
     ) -> TransferReport {
         let mut report = TransferReport::default();
-        let files = self.local_files(paths, &mut report);
-        for (i, local) in files.iter().enumerate() {
+        let files = self.local_files(paths, &mut report).into_iter().map(|p| (p.clone(), p)).collect::<Vec<_>>();
+        self.upload_contents(&files, report, progress).await
+    }
+
+    /// Uploads files whose content is read from another place: `(project file, content)` pairs. The
+    /// project file decides where it goes, and doesn't have to exist.
+    pub async fn upload_contents(
+        &self,
+        files: &[(PathBuf, PathBuf)],
+        mut report: TransferReport,
+        progress: &mut (dyn FnMut(&str, usize, usize) + Send),
+    ) -> TransferReport {
+        for (i, (local, content)) in files.iter().enumerate() {
             if self.cancel.is_cancelled() {
                 break;
             }
@@ -266,8 +285,8 @@ impl Deployment<'_> {
                 continue;
             };
             progress(&rel, i, files.len());
-            match self.upload_one(local, &remote).await {
-                Ok(()) => report.files += 1,
+            match self.upload_one(local, content, &remote, None, &mut report).await {
+                Ok(()) => {}
                 Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),
             }
@@ -421,7 +440,10 @@ impl Deployment<'_> {
             };
             progress(&step.path, i, steps.len());
             let r = match step.action {
-                SyncAction::Upload => self.upload_one(&local, &remote).await,
+                SyncAction::Upload => match self.upload_one(&local, &local, &remote, None, &mut report).await {
+                    Ok(()) => continue,
+                    Err(e) => Err(e),
+                },
                 SyncAction::Download => match self.confined(&local).await {
                     Ok(()) => self.download_one(&remote, &local).await,
                     Err(e) => Err(e),
@@ -445,15 +467,73 @@ impl Deployment<'_> {
         e.kind == ide_core::error::ErrorKind::Cancelled
     }
 
-    async fn upload_one(&self, local: &Path, remote: &str) -> IdeResult<()> {
-        self.fs.upload_cancellable(local, remote, self.preserve_time, &self.cancel).await
+    pub(crate) async fn overwrite(&self, approval: &DeploymentConflict, content: &Path) -> IdeResult<TransferReport> {
+        let remote = mapped_path(self.map, self.exclude, &approval.path).map_err(IdeError::invalid)?;
+        if self.versions.is_none() || remote != approval.remote_path {
+            return Err(IdeError::invalid("Deployment settings changed. Upload the file again."));
+        }
+        let mut report = TransferReport::default();
+        self.upload_one(&approval.path, content, &remote, Some(approval), &mut report).await?;
+        Ok(report)
+    }
+
+    async fn upload_one(
+        &self,
+        local: &Path,
+        content: &Path,
+        remote: &str,
+        approval: Option<&DeploymentConflict>,
+        report: &mut TransferReport,
+    ) -> IdeResult<()> {
+        let baseline = if let Some(versions) = &self.versions {
+            let file = versions.lock(self.map.project_root(), remote).await;
+            if matches!(self.fs, RemoteFs::Local) {
+                ide_ssh::filesystem::reject_same_file(content, Path::new(remote)).await?;
+            }
+            let copy = snapshot(content, &self.cancel).await?;
+            if let Some(version) = file.conflict(self.fs, remote, copy.hash, approval, &self.cancel).await? {
+                report.skipped += 1;
+                report.conflicts.push(DeploymentConflict {
+                    server: versions.server.to_owned(),
+                    path: local.into(),
+                    remote_path: remote.to_owned(),
+                    version,
+                });
+                return Ok(());
+            }
+            Some((file, copy))
+        } else {
+            None
+        };
+        let source = baseline.as_ref().map_or(content, |(_, copy)| copy.path.as_path());
+        self.fs.upload_cancellable(source, remote, self.preserve_time, &self.cancel).await?;
+        if let Some((file, copy)) = baseline {
+            file.record(copy.hash).await?;
+        }
+        report.files += 1;
+        Ok(())
     }
 
     async fn download_one(&self, remote: &str, local: &Path) -> IdeResult<()> {
-        match self.fs {
+        let baseline = match &self.versions {
+            Some(versions) => Some(versions.lock(self.map.project_root(), remote).await),
+            None => None,
+        };
+        if let Some(writes) = self.writes {
+            writes.begin(local);
+        }
+        let result = match self.fs {
             RemoteFs::Sftp(_) | RemoteFs::Custom(_) => self.fs.download_cancellable(remote, local, &self.cancel).await,
             _ => self.fs.download(remote, local).await,
+        };
+        if let Some(writes) = self.writes {
+            writes.finish(local);
         }
+        result?;
+        if let Some(file) = baseline {
+            file.record(digest(local, None, &self.cancel).await?).await?;
+        }
+        Ok(())
     }
 
     /// Uploads what changed locally under `local` (new, newer or resized files): sync before a run.

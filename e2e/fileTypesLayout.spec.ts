@@ -59,4 +59,23 @@ test("File Types keeps association editors usable and opens ignored rules from s
   await ignored.press("ArrowLeft");
   await expect(recognized).toHaveAttribute("aria-selected", "true");
   await expect(patterns.getByRole("option", { name: "*.layout-demo", exact: true })).toBeVisible();
+
+  // A custom file type: added in a dialog, edited on a double click.
+  await settings.getByRole("button", { name: "Add File Type…" }).click();
+  const dialog = page.getByRole("dialog", { name: "New File Type" });
+  await expect(dialog.getByRole("textbox", { name: "Name" })).toBeFocused();
+  await page.keyboard.type("Acme Rules");
+  await dialog.getByRole("textbox", { name: "Keywords of group 1" }).fill("rule\nwhen");
+  await expect(dialog.getByRole("button", { name: "OK" })).toBeInViewport();
+  await expect.poll(() => dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog.getByRole("button", { name: "OK" }).click();
+  const added = types.getByRole("option", { name: "Acme Rules" });
+  await expect(added).toHaveAttribute("aria-selected", "true");
+  await expect(added).toBeInViewport();
+  await added.dblclick();
+  await expect(
+    page.getByRole("dialog", { name: "Edit File Type" }).getByRole("textbox", { name: "Keywords of group 1" }),
+  ).toHaveValue("rule\nwhen");
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeVisible();
 });

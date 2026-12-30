@@ -92,6 +92,8 @@ impl std::fmt::Debug for ResolvedModel {
 }
 
 impl AiService {
+    /// The base address of `protocol`. The version segment that Anthropic and Gemini clients add
+    /// themselves is dropped: a base URL entered for OpenAI (`…/v1`) would repeat it.
     pub fn endpoint(&self, protocol: AiProtocol) -> String {
         use AiProtocol::*;
         let path = match protocol {
@@ -101,7 +103,13 @@ impl AiService {
         }
         .trim_matches('/');
         let base = self.base_url.trim_end_matches('/');
-        if path.is_empty() { base.to_owned() } else { format!("{base}/{path}") }
+        let url = if path.is_empty() { base.to_owned() } else { format!("{base}/{path}") };
+        let version = match protocol {
+            Anthropic | AnthropicBearer => "/v1",
+            Gemini => "/v1beta",
+            Responses | ChatCompletions => return url,
+        };
+        url.strip_suffix(version).map(|url| url.trim_end_matches('/').to_owned()).unwrap_or(url)
     }
 
     fn validate(&self) -> IdeResult<()> {

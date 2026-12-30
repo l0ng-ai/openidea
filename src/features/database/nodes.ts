@@ -1,6 +1,7 @@
 /** Nodes of the Database tool window tree and the objects they stand for. */
 import type {
   DataSource,
+  DbCheckInfo,
   DbColumnInfo,
   DbForeignKey,
   DbIndexInfo,
@@ -17,11 +18,12 @@ import type {
 import type { DbObjectRef } from "./objects";
 import type { TableRef } from "./tableInput";
 
-export type Group = "columns" | "keys" | "foreignKeys" | "indexes" | "triggers";
+export type Group = "columns" | "partitions" | "keys" | "foreignKeys" | "indexes" | "checks" | "triggers";
 
 /** Schema folders; routines can optionally be separated into procedures and functions. */
 export type Folder =
   | "tables"
+  | "foreignTables"
   | "views"
   | "materializedViews"
   | "routines"
@@ -49,10 +51,44 @@ export const isOtherFolder = (folder: Folder): folder is OtherFolder =>
 export const otherFolder = (kind: string): OtherFolder | undefined =>
   (OTHER_FOLDERS as Record<string, OtherFolder | undefined>)[kind];
 
+export const FOLDER_LABELS: Record<Folder, string> = {
+  tables: "tables",
+  foreignTables: "foreign tables",
+  views: "views",
+  materializedViews: "materialized views",
+  routines: "routines",
+  procedures: "procedures",
+  functions: "functions",
+  packages: "packages",
+  sequences: "sequences",
+  stages: "stages",
+  streams: "streams",
+  tasks: "tasks",
+  pipes: "pipes",
+  fileFormats: "file formats",
+};
+
 /** The folder a table, view or materialized view is listed in. */
 export function tableFolder(kind: DbTableKind): Folder {
+  if (kind === "foreignTable") return "foreignTables";
   return kind === "view" ? "views" : kind === "materializedView" ? "materializedViews" : "tables";
 }
+
+export function tableIcon(kind: DbTableKind | undefined): string {
+  if (kind === "foreignTable") return "db-foreign-table";
+  return kind === "view" ? "db-view" : kind === "materializedView" ? "db-matview" : "db-table";
+}
+
+/** A table, a foreign one included, and not a view. */
+export const isTable = (kind: DbTableKind): boolean => kind === "table" || kind === "foreignTable";
+
+/** What SQL calls a table, view or materialized view. */
+export const TABLE_KIND_SQL: Record<DbTableKind, string> = {
+  table: "table",
+  foreignTable: "foreign table",
+  view: "view",
+  materializedView: "materialized view",
+};
 
 /** IDEA's *Separate Procedures and Functions* option: the folder a routine is listed in. */
 export function routineFolder(kind: DbRoutineInfo["kind"], separate = false): "routines" | "procedures" | "functions" {
@@ -81,6 +117,7 @@ export type DbNode =
   | ({ kind: "key"; key: string; columns: string[] } & TableRef)
   | ({ kind: "foreignKey"; key: string; fk: DbForeignKey } & TableRef)
   | ({ kind: "index"; key: string; index: DbIndexInfo } & TableRef)
+  | ({ kind: "check"; key: string; check: DbCheckInfo } & TableRef)
   | ({ kind: "trigger"; key: string; trigger: DbTriggerInfo } & TableRef)
   | { kind: "message"; key: string; text: string; error?: boolean };
 
@@ -106,7 +143,7 @@ export function tableOf(n: DbNode): (TableRef & { view: boolean; kind: DbTableKi
       catalog: n.catalog,
       schema: n.schema,
       table: n.table.name,
-      view: n.table.kind !== "table",
+      view: !isTable(n.table.kind),
       kind: n.table.kind,
     };
   if ("table" in n && typeof n.table === "string")
@@ -133,7 +170,13 @@ export function objectOf(n: DbNode): DbObjectRef | null {
     case "table":
       return { kind: n.table.kind, schema: n.schema, name: n.table.name };
     case "column":
-      return { kind: "column", schema: n.schema, name: n.table, column: n.column.name };
+      return {
+        kind: "column",
+        schema: n.schema,
+        name: n.table,
+        column: n.column.name,
+        ...(n.column.defaultConstraint ? { defaultConstraint: n.column.defaultConstraint } : {}),
+      };
     case "index":
       return { kind: "index", schema: n.schema, name: n.index.name, table: n.table };
     case "routine":

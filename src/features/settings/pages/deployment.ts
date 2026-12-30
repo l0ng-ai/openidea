@@ -81,6 +81,7 @@ export const DEPLOYMENT_PAGES: PageSpec[] = [
             kind: "select",
             key: "deployment.autoUpload",
             label: "Upload changed files automatically to the default server",
+            hint: "Needs a default server; without one, nothing is uploaded automatically.",
             options: [
               { value: "never", label: "Never" },
               { value: "onExplicitSave", label: "On explicit save action" },
@@ -88,6 +89,12 @@ export const DEPLOYMENT_PAGES: PageSpec[] = [
             ],
           },
           { kind: "toggle", key: "deployment.deleteRemote", label: "Delete remote files when local are deleted" },
+          {
+            kind: "toggle",
+            key: "deployment.warnOnOverwrite",
+            label: "Warn before overwriting a modified remote file",
+            hint: "After the first upload or download, check the remote contents before each upload, including automatic uploads.",
+          },
           { kind: "toggle", key: "deployment.preserveTimestamps", label: "Preserve files timestamps" },
         ],
       },

@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
@@ -5,6 +7,7 @@ import { useKeymap } from "@/platform/keymap";
 import * as ipc from "@/platform/ipc";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
+import { usePresentationMode } from "@/workbench/presentationMode";
 import { useFullscreen } from "@/workbench/zenMode";
 import { registerMenuSlotItem, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
@@ -21,6 +24,8 @@ import {
   returnFocusAfterMenu,
   routeMenuEvent,
 } from "../menuBridge";
+import { Dialog } from "@/ui/Dialog";
+import { acquirePopup } from "@/ui/popupState";
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
@@ -164,6 +169,99 @@ describe("menu state from the frontend", () => {
       expect(focusSettings).not.toHaveBeenCalled();
     } finally {
       clearContext("popupOpen");
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ["the focus never left it", () => {}, true],
+    ["nothing can take the focus back", () => document.querySelector("button")!.remove(), true],
+    ["the user clicked beside it", () => fireEvent.pointerDown(document.querySelector("button")!), false],
+    [
+      "the user clicked in a menu of its own",
+      () => {
+        const menu = document.body.appendChild(document.createElement("div"));
+        menu.dataset.popup = "";
+        fireEvent.pointerDown(menu);
+        menu.remove();
+      },
+      true,
+    ],
+    ["the user focused something beside it", () => document.querySelector("button")!.focus(), false],
+  ])("brings Settings back after a dialog beside the workbench closes: %s", async (_, meanwhile, returns) => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const focusSettings = vi.fn(async () => {});
+    const ui = (open: boolean) =>
+      createElement(Dialog, { open, title: "Evaluate", modeless: "window", onClose: () => {}, children: "x" });
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const { rerender } = render(ui(true));
+    try {
+      const evaluate = returnFocusAfterMenu(Promise.resolve(true), focusSettings);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(focusSettings).not.toHaveBeenCalled();
+      meanwhile();
+      rerender(ui(false));
+      await evaluate;
+      expect(focusSettings).toHaveBeenCalledTimes(returns ? 1 : 0);
+    } finally {
+      opener.remove();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("waits for a popup that is still open when the dialog closes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const focusSettings = vi.fn(async () => {});
+    const { unmount } = render(
+      createElement(Dialog, { open: true, title: "Evaluate", modeless: "window", onClose: () => {}, children: "x" }),
+    );
+    try {
+      const evaluate = returnFocusAfterMenu(Promise.resolve(true), focusSettings);
+      await vi.advanceTimersByTimeAsync(300);
+      const close = acquirePopup();
+      unmount();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(focusSettings).not.toHaveBeenCalled();
+      close();
+      await evaluate;
+      expect(focusSettings).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("leaves Settings behind when the dialog closes while another app is in front", async () => {
+    vi.useFakeTimers();
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const noFocusEvents = (e: Event) => e.stopImmediatePropagation();
+    const focusSettings = vi.fn(async () => {});
+    const ui = (open: boolean) =>
+      createElement(Dialog, { open, title: "Evaluate", modeless: "window", onClose: () => {}, children: "x" });
+    const opener = document.body.appendChild(document.createElement("button"));
+    opener.focus();
+    const { rerender } = render(ui(true));
+    try {
+      const evaluate = returnFocusAfterMenu(Promise.resolve(true), focusSettings);
+      await vi.advanceTimersByTimeAsync(300);
+      hasFocus.mockReturnValue(false);
+      window.addEventListener("focusin", noFocusEvents, true);
+      rerender(ui(false));
+      await vi.advanceTimersByTimeAsync(0);
+      window.removeEventListener("focusin", noFocusEvents, true);
+      // Back in this app.
+      hasFocus.mockReturnValue(true);
+      fireEvent.focusIn(opener);
+      await evaluate;
+      expect(focusSettings).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("focusin", noFocusEvents, true);
+      opener.remove();
       vi.useRealTimers();
       vi.restoreAllMocks();
     }
@@ -415,6 +513,14 @@ describe("window-scoped menu labels", () => {
     resetDistractionFree();
   });
 
+  it("flips Enter / Exit Presentation Mode with the window's mode", () => {
+    const label = () => buildMenuConfig("macos").labels["menu.view.togglePresentationMode"];
+    expect(label()).toBe("Enter Presentation Mode");
+    usePresentationMode.setState({ active: true });
+    expect(label()).toBe("Exit Presentation Mode");
+    usePresentationMode.setState({ active: false });
+  });
+
   it("flips Enter / Exit Zen Mode only while Distraction Free Mode and full screen are both on", () => {
     const label = () => buildMenuConfig("macos").labels["menu.view.toggleZenMode"];
     expect(label()).toBe("Enter Zen Mode");
@@ -484,6 +590,45 @@ describe("View › Appearance check marks", () => {
     ]);
     useProject.setState({ settings: null });
     offs.forEach((d) => d());
+  });
+
+  it("pushes a new menu config when Power Save Mode changes", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    vi.spyOn(ipc.commands, "appBuildInfo").mockRejectedValue(new Error("No build info in tests"));
+    vi.spyOn(ipc.commands, "menuModel").mockResolvedValue([]);
+    vi.spyOn(ipc.commands, "menuSetDisabled").mockResolvedValue();
+    const configure = vi.spyOn(ipc.commands, "menuConfigure").mockResolvedValue();
+    const offAction = registerAction({
+      id: "file.togglePowerSave",
+      title: "Power Save Mode",
+      toggled: () => useProject.getState().settings?.general?.powerSaveMode === true,
+      run: () => {},
+    });
+    const dispose = installMenuBridge();
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      expect(configure).toHaveBeenCalledTimes(1);
+      expect(configure.mock.lastCall?.[0].checked).not.toContain("file.togglePowerSave");
+      configure.mockClear();
+
+      useProject.setState({ settings: { general: { powerSaveMode: true } } as never });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).toHaveBeenCalledTimes(1);
+      expect(configure.mock.lastCall?.[0].checked).toContain("file.togglePowerSave");
+      configure.mockClear();
+
+      useProject.setState({ settings: { general: { powerSaveMode: false } } as never });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(configure).toHaveBeenCalledTimes(1);
+      expect(configure.mock.lastCall?.[0].checked).not.toContain("file.togglePowerSave");
+    } finally {
+      dispose();
+      offAction();
+      useProject.setState({ settings: null });
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   it("lists only the widgets a LightEdit window's status bar has", () => {

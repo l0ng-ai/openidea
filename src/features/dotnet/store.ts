@@ -6,12 +6,13 @@ import {
   evaluateProject,
   dotnetTestArgs,
   jsonOutput,
+  parseSolution,
   type DotnetProject,
   type DotnetSolution,
   type DotnetWorkspace,
 } from "@/platform/dotnet";
 import { dirname, useProject } from "@/platform/project";
-import type { RunConfig } from "@/platform/ipc";
+import { call, commands, type RunConfig } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { maybeEditorService, projectViewSelection } from "@/workbench/contributions";
 import { contextDotnetTarget, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
@@ -157,6 +158,16 @@ async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afte
     }
   }
 }
+/** Resolves when the running task ends. */
+function taskEnd() {
+  return new Promise<void>((resolve) => {
+    const off = useDotnet.subscribe((s) => {
+      if (s.busy) return;
+      off();
+      resolve();
+    });
+  });
+}
 export function cancelDotnet() {
   controller?.abort();
 }
@@ -199,6 +210,32 @@ export function reloadDotnet() {
     };
   });
 }
+/**
+ * Shows a solution's folders as its file has them now, without an MSBuild evaluation; other
+ * projects in it need a scan. One that is running may have read the file before the change.
+ */
+export async function rereadSolution(path: string) {
+  const root = useProject.getState().project?.root;
+  const reread = async () => {
+    const solution = parseSolution(path, await call(commands.fsReadText(path)));
+    if (useProject.getState().project?.root !== root) return;
+    const projects = JSON.stringify(solution.projects.toSorted());
+    useDotnet.setState(({ model }) => ({
+      model: {
+        ...model,
+        solutions: model.solutions.map((s) =>
+          s.path === path && JSON.stringify(s.projects.toSorted()) === projects ? solution : s,
+        ),
+      },
+    }));
+  };
+  const scanning = useDotnet.getState().busy;
+  await reread();
+  if (scanning && useDotnet.getState().busy) {
+    await taskEnd();
+    await reread();
+  }
+}
 export function selectDotnet(path: string, configuration?: string, framework?: string) {
   const state = useDotnet.getState();
   return task(async (signal) => {
@@ -233,6 +270,7 @@ export async function buildDotnet(
 ) {
   const target = await contextTarget(arg);
   if (!target) return;
+  const root = useProject.getState().project?.root;
   const solution = isDotnetSolutionPath(target);
   const { configuration, framework } = useDotnet.getState();
   const own = !solution && selectedProject()?.path === target;
@@ -241,8 +279,13 @@ export async function buildDotnet(
     operation === "restore"
       ? [`-p:Configuration=${chosen}`]
       : ["--configuration", chosen, ...(own && framework ? ["--framework", framework] : [])];
-  const onDone = (success: boolean) => {
+  const onDone = async (success: boolean) => {
     if (!success || solution) return;
+    // A build doesn't make the store busy, so a package change can be running: `task` would abort it.
+    // Checked here, not in an async helper: a second finished build must see the task the first one starts.
+    // oxlint-disable-next-line no-await-in-loop -- another task can start before this one resumes
+    while (useDotnet.getState().busy) await taskEnd();
+    if (useProject.getState().project?.root !== root) return;
     const afterSuccess = operation === "restore" && afterRestore ? () => afterRestore(target) : undefined;
     return task(async (signal) => {
       const model = useDotnet.getState().model;

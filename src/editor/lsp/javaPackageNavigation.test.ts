@@ -65,6 +65,39 @@ describe("Java package segments", () => {
     ]);
     expect(packageRoots("/p/src/A.java", "class A {}")).toEqual(["/p/src"]);
     expect(packageRoots("/p/elsewhere/A.java", text)).toEqual([]);
+    expect(packageRoots("/p/src/main/java/module-info.java", "module com.acme.app {}")).toEqual([
+      "/p/src/main/java",
+      "/p/src/test/java",
+    ]);
+  });
+
+  it("names package segments of module-info directives, leaving types and module names alone", () => {
+    const exports = "    exports com.acme.api to com.acme.client;";
+    expect(at(exports, exports.indexOf("acme"))).toBe("com.acme");
+    expect(at(exports, exports.indexOf("api") + 3)).toBe("com.acme.api");
+    expect(at(exports, exports.indexOf("client"))).toBeNull();
+    const opens = "    opens com.acme.internal;";
+    expect(at(opens, opens.indexOf("internal"))).toBe("com.acme.internal");
+    expect(at("    uses com.acme.api.Service;", "    uses com.acme.api.Service;".indexOf("api") + 1)).toBe(
+      "com.acme.api",
+    );
+    expect(at("    uses com.acme.api.Service;", "    uses com.acme.api.Service;".indexOf("Service"))).toBeNull();
+    const provides = "    provides com.acme.api.Service with com.acme.impl.FirstImpl, com.acme.alt.SecondImpl;";
+    expect(at(provides, provides.indexOf("api"))).toBe("com.acme.api");
+    expect(at(provides, provides.indexOf("impl") + 1)).toBe("com.acme.impl");
+    expect(at(provides, provides.indexOf("alt") + 1)).toBe("com.acme.alt");
+    expect(at(provides, provides.indexOf("FirstImpl"))).toBeNull();
+    expect(at(provides, provides.indexOf("SecondImpl"))).toBeNull();
+    expect(at("module com.acme.app {", 8)).toBeNull();
+    expect(at("    requires java.base;", 16)).toBeNull();
+  });
+
+  it("tells the whole package of a module-info directive", () => {
+    const exports = "    exports com.acme.api to com.acme.client;";
+    expect(packageSegmentAt(exports, exports.indexOf("com"))?.within).toBe("com.acme.api");
+    const provides = "    provides com.acme.api.Service with com.acme.impl.FirstImpl, com.acme.alt.SecondImpl;";
+    expect(packageSegmentAt(provides, provides.indexOf("impl"))?.within).toBe("com.acme.impl");
+    expect(packageSegmentAt(provides, provides.indexOf("alt"))?.within).toBe("com.acme.alt");
   });
 });
 
@@ -196,6 +229,129 @@ describe("Go to Declaration on a Java package", () => {
     view = open("/cache/com/acme/app/Main.java");
     await gotoTargets(view, "definition", offsetOf("import java", "util"));
     expect(fsFindPackageDir.mock.calls.flatMap(([roots]) => roots)).not.toContain("/cache");
+    expect(select).toHaveBeenCalledExactlyOnceWith(`${JDK}/java.base/java/util`);
+  });
+});
+
+describe("Go to Declaration in module-info.java", () => {
+  const JDK = "/jdk/lib/src.zip!";
+  const APP = "/p/app/src/main/java";
+  const DIRS: Record<string, { base: string; paths: string[] }> = {
+    [APP]: { base: "", paths: ["com/acme/api", "com/acme/internal", "com/acme/impl", "com/acme/alt"] },
+    [JDK]: { base: "java.base", paths: ["java/util"] },
+  };
+  const TEXT = [
+    "module com.acme.app {",
+    "    requires java.base;",
+    "    exports com.acme.api to com.acme.client;",
+    "    opens com.acme.internal;",
+    "    uses com.acme.api.Service;",
+    "    provides com.acme.api.Service with com.acme.impl.FirstImpl, com.acme.alt.SecondImpl;",
+    "}",
+  ].join("\n");
+  const select = vi.fn();
+  let view: EditorView;
+  let disposers: (() => void)[];
+
+  const open = (path = `${APP}/module-info.java`, doc = TEXT) =>
+    new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          lspDoc.of({ doc: 1, path, language: "java", uiMode: "Java", readOnly: false }),
+          navigationExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+  const offsetOf = (line: string, segment: string) => TEXT.indexOf(segment, TEXT.indexOf(line)) + 1;
+  const mouse = (type: string, offset: number) => {
+    vi.spyOn(view, "posAtCoords").mockReturnValue(offset);
+    view.contentDOM.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ctrlKey: true, clientX: offset }),
+    );
+  };
+  const underlined = () => view.dom.querySelector(".cm-lsp-link")?.textContent ?? null;
+
+  beforeEach(() => {
+    usePlatform.setState({ os: "windows" });
+    resetNavigationModifier();
+    invalidateConfigurationNavigation();
+    vi.clearAllMocks();
+    lspGoto.mockResolvedValue({ status: "ok", data: [] });
+    indexDefinitions.mockResolvedValue([]);
+    fsFindPackageDir.mockImplementation(async (roots, name) => {
+      const dir = name.replaceAll(".", "/");
+      for (const root of roots) {
+        const entry = DIRS[root];
+        if (!entry) continue;
+        const found = entry.paths.find((p) => p === dir || p.startsWith(`${dir}/`));
+        if (found) return { status: "ok", data: `${root}/${entry.base ? `${entry.base}/` : ""}${found}` };
+      }
+      return { status: "ok", data: null };
+    });
+    useProject.setState({ project: { root: "/p", name: "p" } as ProjectInfo });
+    useProjectRoots.setState({
+      root: "/p",
+      detected: [{ path: "app/src/main/java", kind: "source", detectedFrom: "app/pom.xml" }],
+    });
+    disposers = [
+      setLibraryRoots("test", [JDK], [JDK]),
+      registerAction({
+        id: "navigate.selectInProjectView",
+        title: "Select in Project View",
+        run: ({ arg }) => select(arg),
+      }),
+    ];
+    view = open();
+  });
+  afterEach(() => {
+    view.destroy();
+    for (const dispose of disposers) dispose();
+    document.body.replaceChildren();
+    useProject.setState({ project: null });
+    useProjectRoots.setState({ root: null, detected: [] });
+    resetNavigationModifier();
+    usePlatform.setState({ os: "macos" });
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["exports", "api", `${APP}/com/acme/api`],
+    ["opens", "internal", `${APP}/com/acme/internal`],
+    ["uses", "api", `${APP}/com/acme/api`],
+    ["provides", "impl", `${APP}/com/acme/impl`],
+    ["provides", "alt", `${APP}/com/acme/alt`],
+  ])("selects the package of %s's %s by ⌘-click and by keyboard", async (line, segment, dir) => {
+    const offset = offsetOf(`    ${line}`, segment);
+    mouse("mousemove", offset);
+    await vi.waitFor(() => expect(underlined()).toBe(segment));
+    expect(select).not.toHaveBeenCalled();
+
+    mouse("mousedown", offset);
+    await vi.waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith(dir));
+
+    select.mockClear();
+    view.dispatch({ selection: { anchor: offset } });
+    await gotoTargets(view, "definition");
+    expect(select).toHaveBeenCalledExactlyOnceWith(dir);
+  });
+
+  it.each([
+    ["requires", "base"],
+    ["exports", "client"],
+    ["uses", "Service"],
+    ["provides", "SecondImpl"],
+  ])("does not follow %s's %s as a package", async (line, segment) => {
+    await gotoTargets(view, "definition", offsetOf(`    ${line}`, segment));
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("finds a JDK package from its module-info.java", async () => {
+    view.destroy();
+    const jdkText = "module java.base {\n    exports java.util;\n}";
+    view = open(`${JDK}/java.base/module-info.java`, jdkText);
+    await gotoTargets(view, "definition", jdkText.indexOf("util", jdkText.indexOf("exports")) + 1);
     expect(select).toHaveBeenCalledExactlyOnceWith(`${JDK}/java.base/java/util`);
   });
 });

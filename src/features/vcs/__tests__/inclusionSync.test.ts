@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FileStatus } from "@/bindings";
+import type { ChangelistState, FileStatus } from "@/bindings";
+import type { InclusionMessage } from "../inclusionSync";
 
 // #9046: a diff window has its own commit store; inclusion travels between it and its project window.
 const { emitTo, listeners, label } = vi.hoisted(() => ({
@@ -26,6 +27,17 @@ vi.mock("@/platform/auxWindow", async (orig) => ({
 const { INCLUSION_EVENT, INCLUSION_REQUEST, changedEntries, installInclusionSync } = await import("../inclusionSync");
 const { useCommit } = await import("../commitStore");
 const { useVcs } = await import("../store");
+const { initialChangelists, useChangelists } = await import("../changelists");
+
+/** a.ts is in Changes, the active list; b.ts in Feature. */
+const twoLists: ChangelistState = {
+  lists: [
+    { id: "default", name: "Changes", comment: "" },
+    { id: "feature", name: "Feature", comment: "" },
+  ],
+  active: "default",
+  files: { "a.ts": "default", "b.ts": "feature" },
+};
 
 const file = (path: string): FileStatus => ({
   path,
@@ -39,7 +51,8 @@ let uninstall = () => {};
 beforeEach(() => {
   emitTo.mockClear();
   listeners.clear();
-  useCommit.setState({ checks: new Map(), excludedHunks: new Map(), excludedHunkLines: new Map() });
+  useCommit.setState({ checks: new Map(), excludedHunks: new Map(), excludedHunkLines: new Map(), dialogList: null });
+  useChangelists.setState({ state: initialChangelists() });
   useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], kinds: { "/p": "git" }, status: [file("/p/a.ts")] });
 });
 afterEach(() => uninstall());
@@ -81,6 +94,31 @@ describe("commit inclusion between a project window and its diff windows", () =>
     useCommit.setState({ checks: new Map([["/p/a.ts", "all"]]), excludedHunks: new Map() });
     await vi.waitFor(() => expect(emitTo).toHaveBeenCalledOnce());
     expect(emitTo.mock.calls[0]![0]).toBe("diff-main-1");
+  });
+
+  it("tells diff windows what the Commit dialog's changelist includes, when it is chosen or a window opens", async () => {
+    label.current = "main";
+    useChangelists.setState({ state: twoLists });
+    useVcs.setState({ status: [file("/p/a.ts"), file("/p/b.ts")] });
+    uninstall = installInclusionSync(null);
+    await vi.waitFor(() => expect(listeners.has(INCLUSION_REQUEST)).toBe(true));
+    const sent = () =>
+      emitTo.mock.lastCall && (emitTo.mock.lastCall[2] as InclusionMessage).entries.map((e) => [e.path, e.check]);
+    const changes = [
+      ["/p/a.ts", "all"],
+      ["/p/b.ts", "none"],
+    ];
+    const feature = [
+      ["/p/a.ts", "none"],
+      ["/p/b.ts", "all"],
+    ];
+    useCommit.setState({ dialogList: "feature" });
+    await vi.waitFor(() => expect(sent()).toEqual(feature));
+    emitTo.mockClear();
+    listeners.get(INCLUSION_REQUEST)!({ payload: { from: "diff-main-1" } });
+    expect(sent()).toEqual(feature);
+    useCommit.setState({ dialogList: null });
+    await vi.waitFor(() => expect(sent()).toEqual(changes));
   });
 
   it("asks its project window when a diff window opens and reports its own changes", async () => {

@@ -98,6 +98,7 @@ function RangeDialog({
             range: `${from}..${to}`,
             skip: 0,
             limit: 2000,
+            listOnly: true,
           }),
         );
         return entries.map((commit) => ({ ...commit, repo }));

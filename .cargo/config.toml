@@ -5,3 +5,6 @@
 # still wins: this is only the default for local builds and CI.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "11.0"
+# The system GSS framework: with Homebrew's krb5 installed, the build would link that instead,
+# and the app would not start on a Mac without it.
+LIBGSSAPI_IMPL = "apple"

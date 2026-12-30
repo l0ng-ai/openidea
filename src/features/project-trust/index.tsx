@@ -89,13 +89,20 @@ function TrustDialog() {
   );
 }
 
+/** The project that keeps the window restricted; null: the window's own folder, or there is none. */
 async function untrustedAttachment() {
   const project = useProject.getState().project;
-  if (!project?.workspace || project.workspace.projects[0] !== project.root) return null;
+  if (!project?.workspace) return null;
+  const attached = project.workspace.projects[0] === project.root;
+  if (!attached) {
+    // A workspace folder is trusted first; then only the projects restricted by the user are left.
+    const own = await call(commands.projectTrustStatus(project.root)).catch(() => null);
+    if (!own?.trusted) return null;
+  }
   for (const path of project.workspace.projects) {
     // oxlint-disable-next-line no-await-in-loop -- returns the first untrusted project in workspace order; later paths are intentionally not queried after a hit.
     const status = await call(commands.projectTrustStatus(path)).catch(() => null);
-    if (status && !status.trusted) return status;
+    if (status && !status.trusted && (attached || status.decided)) return status;
   }
   return null;
 }
@@ -409,6 +416,8 @@ export function activate(): () => void {
     onIdeEvent("projectTrustChanged", (e) => {
       const project = useProject.getState().project;
       if (project?.root === e.root) useProject.setState({ project: { ...project, trusted: e.trusted } });
+      // The banner names the project that keeps the workspace restricted.
+      else if (project?.workspace?.projects.includes(e.root)) useProject.setState({ project: { ...project } });
     }),
   ];
   return () => {

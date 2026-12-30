@@ -31,6 +31,8 @@ pub(crate) struct Key {
     statement: String,
     schema: Option<String>,
     console: Option<(String, String)>,
+    /// The All-rows load that owns this cursor; `None` for ordinary page cursors.
+    load: Option<String>,
 }
 
 impl Key {
@@ -40,7 +42,13 @@ impl Key {
             statement: statement.to_owned(),
             schema: schema.filter(|s| !s.is_empty()).map(str::to_owned),
             console: None,
+            load: None,
         }
+    }
+
+    pub(crate) fn with_load(mut self, load: Option<&str>) -> Self {
+        self.load = load.filter(|l| !l.is_empty()).map(str::to_owned);
+        self
     }
 
     pub(crate) fn with_console(mut self, console: Option<crate::ConsoleId<'_>>) -> Self {
@@ -193,6 +201,11 @@ impl Cursors {
         self.registry.lock().slots.retain(|s| s.key != *key);
     }
 
+    /// Closes only the cursor owned by one All-rows load.
+    pub(crate) fn release_load(&self, load: &str) {
+        self.registry.lock().slots.retain(|s| s.key.load.as_deref() != Some(load));
+    }
+
     pub(crate) fn release_console(&self, console: crate::ConsoleId<'_>, target: Option<&str>) {
         self.registry.lock().slots.retain(|slot| {
             let key = &slot.key;
@@ -301,7 +314,7 @@ async fn serve(mut held: Held, pool: Arc<Pool>, sql: String, mut reads: mpsc::Re
 #[cfg(test)]
 mod tests {
     use super::super::ROWS_PULLED;
-    use crate::{DataSource, DbDriver, DbManager};
+    use crate::{ConsoleId, DataSource, DbDriver, DbManager};
     use ide_core::{CancellationToken, error::ErrorKind};
 
     const PAGE: usize = 100;
@@ -309,6 +322,10 @@ mod tests {
 
     /// A SQLite data source `s1` with a table `t` of `ROWS` rows (`id` 1..=ROWS).
     async fn manager() -> (tempfile::TempDir, DbManager) {
+        manager_with_rows(ROWS).await
+    }
+
+    async fn manager_with_rows(rows: usize) -> (tempfile::TempDir, DbManager) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         std::fs::File::create(root.join("app.db")).unwrap();
@@ -328,7 +345,7 @@ mod tests {
         db.execute(
             "s1",
             &format!(
-                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {ROWS}) \
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) \
                  INSERT INTO t SELECT i, 'row ' || i FROM n"
             ),
             0,
@@ -337,6 +354,38 @@ mod tests {
         .await
         .unwrap();
         (tmp, db)
+    }
+
+    async fn second_manager(tmp: &tempfile::TempDir) -> DbManager {
+        let root = tmp.path().to_path_buf();
+        let ssh = std::sync::Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords-2.json")));
+        let db = DbManager::new(root.clone(), root.join("passwords-2.json"), root.join("history-2.json"), ssh);
+        db.save_sources(vec![DataSource {
+            id: "s1".into(),
+            name: "app".into(),
+            driver: DbDriver::Sqlite,
+            file: Some("app.db".into()),
+            ..Default::default()
+        }])
+        .await
+        .unwrap();
+        db
+    }
+
+    async fn all_page(db: &DbManager, statement: &str, skip: usize) -> crate::QueryResult {
+        db.execute_in_console_cursor(
+            "s1",
+            statement,
+            skip,
+            5000,
+            &CancellationToken::new(),
+            None,
+            None,
+            true,
+            Some("all"),
+        )
+        .await
+        .unwrap()
     }
 
     const QUERY: &str = "SELECT id, name FROM t ORDER BY id";
@@ -490,6 +539,340 @@ mod tests {
         assert!(resumed.await.unwrap(), "the page that was being read is still returned");
         assert!(cursors.registry.lock().slots.is_empty(), "the released cursor is not put back");
         assert!(server.await.unwrap(), "the statement's task sees its channel close");
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_all_pages_read_one_snapshot_from_the_first_chunk() {
+        let (_tmp, db) = manager_with_rows(11_000).await;
+        let before = pulled();
+        let first = all_page(&db, QUERY, 0).await;
+        assert_eq!(first.rows.len(), 5000);
+        assert_eq!(first.rows[0][0].as_deref(), Some("1"));
+        assert_eq!(first.rows[4999][0].as_deref(), Some("5000"));
+        assert!(first.has_more);
+        let second = all_page(&db, QUERY, 5000).await;
+        assert_eq!(second.rows.len(), 5000);
+        assert_eq!(second.rows[0][0].as_deref(), Some("5001"));
+        assert_eq!(second.rows[4999][0].as_deref(), Some("10000"));
+        assert!(second.has_more);
+        let third = all_page(&db, QUERY, 10_000).await;
+        assert_eq!(third.rows.len(), 1000);
+        assert_eq!(third.rows[0][0].as_deref(), Some("10001"));
+        assert_eq!(third.rows[999][0].as_deref(), Some("11000"));
+        assert!(!third.has_more);
+        // One pass reads about 11,000 rows, not 5,000 + 10,000 + 11,000 from re-running.
+        assert!(pulled() - before < 12_000, "read {} rows", pulled() - before);
+        assert!(db.cursors.registry.lock().slots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_all_keeps_its_snapshot_when_rows_change_elsewhere() {
+        let (tmp, db) = manager_with_rows(11_000).await;
+        let cancel = CancellationToken::new();
+        db.execute("s1", "PRAGMA journal_mode=WAL", 0, &cancel).await.unwrap();
+        let first = all_page(&db, QUERY, 0).await;
+        assert_eq!(first.rows.len(), 5000);
+
+        let other = second_manager(&tmp).await;
+        other.execute("s1", "UPDATE t SET name = 'changed' WHERE id = 5001", 0, &cancel).await.unwrap();
+        other.execute("s1", "INSERT INTO t (id, name) VALUES (12000, 'new')", 0, &cancel).await.unwrap();
+
+        let second = all_page(&db, QUERY, 5000).await;
+        assert_eq!(second.rows[0][0].as_deref(), Some("5001"));
+        assert_eq!(second.rows[0][1].as_deref(), Some("row 5001"));
+        let third = all_page(&db, QUERY, 10_000).await;
+        assert_eq!(third.rows.len(), 1000);
+        assert_eq!(third.rows[0][0].as_deref(), Some("10001"));
+        assert!(!third.has_more);
+        assert!(!third.rows.iter().any(|row| row[0].as_deref() == Some("12000")));
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_cancel_and_close_release_it_and_never_silently_restart() {
+        let (_tmp, db) = manager_with_rows(11_000).await;
+        let first = all_page(&db, QUERY, 0).await;
+        assert_eq!(first.rows.len(), 5000);
+        assert_eq!(db.cursors.registry.lock().slots.len(), 1);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let error = db
+            .execute_in_console_cursor("s1", QUERY, 5000, 5000, &cancel, None, None, true, Some("all"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert_eq!(db.cursors.registry.lock().slots.len(), 0);
+
+        all_page(&db, QUERY, 0).await;
+        db.release_console_result("s1", QUERY, None, None, Some("all"));
+        assert_eq!(db.cursors.registry.lock().slots.len(), 0);
+        let before = pulled();
+        let error = db
+            .execute_in_console_cursor(
+                "s1",
+                QUERY,
+                5000,
+                5000,
+                &CancellationToken::new(),
+                None,
+                None,
+                true,
+                Some("all"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(pulled() - before <= 5001, "it must not re-run the query: read {}", pulled() - before);
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_all_reads_commented_ctes_and_sqlite_metadata_pragmas() {
+        let (_tmp, db) = manager_with_rows(7).await;
+        let cancel = CancellationToken::new();
+        let commented = "-- lead\n/* block */ WITH x AS (SELECT id, name FROM t) SELECT * FROM x ORDER BY id";
+        let first = db
+            .execute_in_console_cursor("s1", commented, 0, 3, &cancel, None, None, true, Some("commented"))
+            .await
+            .unwrap();
+        assert_eq!(first.rows.len(), 3);
+        assert_eq!(first.rows[0][0].as_deref(), Some("1"));
+        assert!(first.has_more);
+        let second = db
+            .execute_in_console_cursor("s1", commented, 3, 3, &cancel, None, None, true, Some("commented"))
+            .await
+            .unwrap();
+        assert_eq!(second.rows[0][0].as_deref(), Some("4"));
+        assert!(second.has_more);
+        let info = db
+            .execute_in_console_cursor(
+                "s1",
+                "PRAGMA /* c */ table_info(t)",
+                0,
+                100,
+                &cancel,
+                None,
+                None,
+                true,
+                Some("pragma"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.columns.first().map(|c| c.name.as_str()), Some("cid"));
+        assert_eq!(info.rows.len(), 2);
+        assert_eq!(info.rows[0][1].as_deref(), Some("id"));
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_with_console_reads_sqlite_metadata_pragmas_from_the_pool() {
+        let (_tmp, db) = manager_with_rows(7).await;
+        let cancel = CancellationToken::new();
+        let console = ConsoleId::new("main", "pragma.sql");
+        let first = db
+            .execute_in_console_cursor(
+                "s1",
+                "PRAGMA /* c */ table_info(t)",
+                0,
+                1,
+                &cancel,
+                None,
+                Some(console),
+                true,
+                Some("pragma-console"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.columns.first().map(|c| c.name.as_str()), Some("cid"));
+        assert_eq!(first.rows.len(), 1);
+        assert_eq!(first.rows[0][1].as_deref(), Some("id"));
+        assert!(first.has_more);
+        assert_eq!(db.cursors.registry.lock().slots.len(), 1);
+        let second = db
+            .execute_in_console_cursor(
+                "s1",
+                "PRAGMA /* c */ table_info(t)",
+                1,
+                100,
+                &cancel,
+                None,
+                Some(console),
+                true,
+                Some("pragma-console"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.rows.len(), 1);
+        assert_eq!(second.rows[0][1].as_deref(), Some("name"));
+        assert!(!second.has_more);
+        assert_eq!(db.cursors.registry.lock().slots.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_with_console_reads_commented_cte_limit_across_chunks() {
+        let (_tmp, db) = manager_with_rows(7).await;
+        let cancel = CancellationToken::new();
+        let console = ConsoleId::new("main", "limit.sql");
+        let query = "-- lead\n/* block */ WITH x AS (SELECT id, name FROM t ORDER BY id LIMIT 7) SELECT * FROM x";
+        let first = db
+            .execute_in_console_cursor("s1", query, 0, 3, &cancel, None, Some(console), true, Some("commented-console"))
+            .await
+            .unwrap();
+        assert_eq!(
+            first.rows.iter().map(|row| row[0].as_deref()).collect::<Vec<_>>(),
+            [Some("1"), Some("2"), Some("3")]
+        );
+        assert!(first.has_more);
+        let second = db
+            .execute_in_console_cursor("s1", query, 3, 3, &cancel, None, Some(console), true, Some("commented-console"))
+            .await
+            .unwrap();
+        assert_eq!(
+            second.rows.iter().map(|row| row[0].as_deref()).collect::<Vec<_>>(),
+            [Some("4"), Some("5"), Some("6")]
+        );
+        assert!(second.has_more);
+        let third = db
+            .execute_in_console_cursor("s1", query, 6, 3, &cancel, None, Some(console), true, Some("commented-console"))
+            .await
+            .unwrap();
+        assert_eq!(third.rows.iter().map(|row| row[0].as_deref()).collect::<Vec<_>>(), [Some("7")]);
+        assert!(!third.has_more);
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_with_console_still_rejects_pinned_open_sessions_and_write_pragmas() {
+        let (_tmp, db) = manager_with_rows(7).await;
+        let cancel = CancellationToken::new();
+        let script = ConsoleId::script("main", "pinned.sql");
+        let pinned = db
+            .execute_in_console_cursor(
+                "s1",
+                "PRAGMA table_info(t)",
+                0,
+                100,
+                &cancel,
+                None,
+                Some(script),
+                true,
+                Some("pinned"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(pinned.kind, ErrorKind::InvalidInput);
+
+        let write_console = ConsoleId::new("main", "write.sql");
+        let write = db
+            .execute_in_console_cursor(
+                "s1",
+                "PRAGMA journal_mode = WAL",
+                0,
+                100,
+                &cancel,
+                None,
+                Some(write_console),
+                true,
+                Some("write"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(write.kind, ErrorKind::InvalidInput);
+
+        let finite_console = ConsoleId::new("main", "finite.sql");
+        let finite = db
+            .execute_in_console("s1", "PRAGMA table_info(t)", 0, 100, &cancel, None, Some(finite_console))
+            .await
+            .unwrap();
+        assert_eq!(finite.rows.len(), 2);
+        let open = db
+            .execute_in_console_cursor(
+                "s1",
+                "PRAGMA table_info(t)",
+                0,
+                100,
+                &cancel,
+                None,
+                Some(finite_console),
+                true,
+                Some("open"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(open.kind, ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn cursor_table_all_reads_one_snapshot_and_stays_stable() {
+        // No ORDER BY is requested: the contract is one snapshot across chunks, not primary-key order.
+        let (tmp, db) = manager_with_rows(11_000).await;
+        let cancel = CancellationToken::new();
+        db.execute("s1", "PRAGMA journal_mode=WAL", 0, &cancel).await.unwrap();
+        let sort = vec![];
+        let first =
+            db.table_cursor_page("s1", "main", "t", None, &sort, 0, 5000, &cancel, Some("table-all")).await.unwrap();
+        assert_eq!(first.result.rows.first().unwrap()[0].as_deref(), Some("1"));
+        assert_eq!(first.result.rows.last().unwrap()[0].as_deref(), Some("5000"));
+        assert!(first.result.has_more);
+
+        let other = second_manager(&tmp).await;
+        other.execute("s1", "INSERT INTO t (id, name) VALUES (12000, 'new')", 0, &cancel).await.unwrap();
+        let second =
+            db.table_cursor_page("s1", "main", "t", None, &sort, 5000, 5000, &cancel, Some("table-all")).await.unwrap();
+        assert_eq!(second.result.rows.first().unwrap()[0].as_deref(), Some("5001"));
+        assert_eq!(second.result.rows.last().unwrap()[0].as_deref(), Some("10000"));
+        let third = db
+            .table_cursor_page("s1", "main", "t", None, &sort, 10_000, 5000, &cancel, Some("table-all"))
+            .await
+            .unwrap();
+        assert_eq!(third.result.rows.len(), 1000);
+        assert_eq!(third.result.rows.last().unwrap()[0].as_deref(), Some("11000"));
+        assert!(!third.result.has_more);
+        assert!(!third.result.rows.iter().any(|row| row[0].as_deref() == Some("12000")));
+        assert_eq!(first.result.statement, "SELECT * FROM \"main\".\"t\"");
+    }
+
+    #[tokio::test]
+    async fn cursor_table_all_reads_a_table_without_a_primary_key() {
+        let (_tmp, db) = manager().await;
+        let cancel = CancellationToken::new();
+        db.execute("s1", "CREATE TABLE no_pk (v TEXT); INSERT INTO no_pk VALUES ('a'),('b'),('c')", 0, &cancel)
+            .await
+            .unwrap();
+        let first = db.table_cursor_page("s1", "main", "no_pk", None, &[], 0, 2, &cancel, None).await.unwrap();
+        assert_eq!(first.result.rows.len(), 2);
+        assert!(first.result.has_more);
+        let second = db.table_cursor_page("s1", "main", "no_pk", None, &[], 2, 2, &cancel, None).await.unwrap();
+        assert_eq!(second.result.rows.len(), 1);
+        assert!(!second.result.has_more);
+    }
+
+    #[tokio::test]
+    async fn forced_cursor_loads_of_the_same_statement_do_not_share_or_release_each_other() {
+        let (_tmp, db) = manager_with_rows(11_000).await;
+        let cancel = CancellationToken::new();
+        let first_a = db
+            .execute_in_console_cursor("s1", QUERY, 0, 5000, &cancel, None, None, true, Some("load-a"))
+            .await
+            .unwrap();
+        assert_eq!(first_a.rows[0][0].as_deref(), Some("1"));
+        let first_b = db
+            .execute_in_console_cursor("s1", QUERY, 0, 5000, &cancel, None, None, true, Some("load-b"))
+            .await
+            .unwrap();
+        assert_eq!(first_b.rows[0][0].as_deref(), Some("1"));
+        // A's cursor was replaced by B (one cursor per target); A must fail, never continue B's stream.
+        let before = pulled();
+        let stale_a = db
+            .execute_in_console_cursor("s1", QUERY, 5000, 5000, &cancel, None, None, true, Some("load-a"))
+            .await
+            .unwrap_err();
+        assert_eq!(stale_a.kind, ErrorKind::InvalidInput);
+        assert!(pulled() - before <= 5001, "A must not read B's rows");
+        // Releasing A's load does not release B's cursor.
+        db.release_console_result("s1", QUERY, None, None, Some("load-a"));
+        let second_b = db
+            .execute_in_console_cursor("s1", QUERY, 5000, 5000, &cancel, None, None, true, Some("load-b"))
+            .await
+            .unwrap();
+        assert_eq!(second_b.rows[0][0].as_deref(), Some("5001"));
+        assert_eq!(second_b.rows[4999][0].as_deref(), Some("10000"));
     }
 
     #[tokio::test]

@@ -619,6 +619,96 @@ describe("connection and metadata continuations", () => {
     },
   );
 
+  it("reveals a partition of a partition inside its parents' groups", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [
+            partition("orders"),
+            partition("orders_2026", "public.orders"),
+            partition("orders_2026_01", "public.orders_2026"),
+            partition("elsewhere", "archive.orders"),
+          ],
+        },
+      },
+    });
+    await revealInTree("pg", "public", "orders_2026_01", undefined);
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders");
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders_2026");
+    expect(useDatabase.getState().details[detailsKey("pg", "public", "orders")]?.status).toBe("ok");
+    expect(useDatabase.getState().details[detailsKey("pg", "public", "orders_2026")]?.status).toBe("ok");
+    const tail = () =>
+      useDatabase
+        .getState()
+        .treeReveal!.path.slice(-5)
+        .map((key) => key.replace(/^.*\/tables(?=\/|$)/, ""));
+    expect(tail()).toEqual([
+      "/orders",
+      "/orders/partitions",
+      "/orders/partitions/orders_2026",
+      "/orders/partitions/orders_2026/partitions",
+      "/orders/partitions/orders_2026/partitions/orders_2026_01",
+    ]);
+    await revealInTree("pg", "public", "elsewhere", undefined);
+    expect(tail().slice(-2)).toEqual(["", "/elsewhere"]);
+  });
+
+  it("stops revealing a partition when its parent's details become stale", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [partition("orders"), partition("orders_p0", "public.orders")],
+        },
+      },
+    });
+    const response = deferred();
+    backend.details.mockReturnValueOnce(response.promise);
+    const pending = revealInTree("pg", "public", "orders_p0", undefined);
+    await vi.waitFor(() => expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders"));
+    await disconnect("pg");
+    response.resolve(ok(details));
+    await pending;
+    expect(useDatabase.getState().treeReveal).toBeNull();
+    expect(useDatabase.getState().treeExpanded.size).toBe(0);
+    expect(ui.show).not.toHaveBeenCalled();
+  });
+
+  it("keeps a partition path flat when its parent is hidden by the object filter", async () => {
+    const partition = (name: string, parent?: string) => ({ name, kind: "table" as const, parent });
+    useDatabase.setState({
+      sources: [{ ...pg, introspection: { objectFilter: "orders_p*" } }],
+      databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
+      schemas: { pg: { status: "ok", value: ["public"] } },
+      tables: {
+        "pg\u0000public": {
+          status: "ok",
+          value: [
+            partition("orders"),
+            partition("orders_p0", "public.orders"),
+            partition("orders_p1", "public.orders"),
+            partition("orders_p1_a", "public.orders_p1"),
+          ],
+        },
+      },
+    });
+    await revealInTree("pg", "public", "orders_p0", undefined);
+    expect(backend.details).not.toHaveBeenCalled();
+    expect(useDatabase.getState().treeReveal?.path.at(-1)).toBe("pg/public/tables/orders_p0");
+
+    await revealInTree("pg", "public", "orders_p1_a", undefined);
+    expect(backend.details).toHaveBeenCalledTimes(1);
+    expect(backend.details).toHaveBeenCalledWith("pg", "public", "orders_p1");
+    expect(useDatabase.getState().treeReveal?.path.at(-1)).toBe("pg/public/tables/orders_p1/partitions/orders_p1_a");
+  });
+
   it("infers a view's folder while revealing a current table editor", async () => {
     useDatabase.setState({
       databases: { pg: { status: "ok", value: { current: "app", names: ["app"] } } },
@@ -822,6 +912,29 @@ describe("completion requests", () => {
     old.resolve(ok(completion));
     expect(await pending).toBeNull();
     expect(useDatabase.getState().completion.pg2).toEqual(completion);
+    expect(useDatabase.getState().connected.has("pg")).toBe(true);
+  });
+
+  it("keeps the connection and what is loaded when only virtual foreign keys change", async () => {
+    savedSources = [pg, other];
+    await loadSources();
+    await loadSchemas("pg");
+    await loadCompletion("pg");
+    const { schemas, completion: loaded } = useDatabase.getState();
+    const virtualForeignKeys = [
+      {
+        schema: "public",
+        table: "audit",
+        columns: ["actor"],
+        refSchema: "public",
+        refTable: "users",
+        refColumns: ["id"],
+      },
+    ];
+    await saveSource({ ...pg, virtualForeignKeys }, undefined);
+    expect(useDatabase.getState().sources[0]!.virtualForeignKeys).toEqual(virtualForeignKeys);
+    expect(useDatabase.getState().schemas.pg).toBe(schemas.pg);
+    expect(useDatabase.getState().completion.pg).toBe(loaded.pg);
     expect(useDatabase.getState().connected.has("pg")).toBe(true);
   });
 

@@ -60,6 +60,20 @@ impl ProjectViewProvider for Fixture {
         }));
         Some(nodes)
     }
+
+    fn inline_folders(
+        &mut self,
+        _view_id: &str,
+        _parent: &NativeNode,
+        children: &[NativeNode],
+        settings: &str,
+        _ctx: &Invocation<'_>,
+    ) -> Vec<String> {
+        while settings.contains("\"slow\":true") {
+            std::hint::spin_loop();
+        }
+        children.iter().filter(|node| node.label == "src").map(|node| node.path.clone()).collect()
+    }
 }
 
 register_plugin!(Fixture, project_view);

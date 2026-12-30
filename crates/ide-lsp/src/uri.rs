@@ -40,21 +40,28 @@ const LOOSE: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
-/// Fields of LSP messages whose value is a URI.
-const URI_FIELDS: [&str; 9] =
-    ["uri", "targetUri", "newUri", "oldUri", "baseUri", "scopeUri", "rootUri", "target", "href"];
-
 /// Percent-encodes the characters URIs don't allow in the `file:` URIs of `value`: the URI
 /// fields and the keys of a workspace edit's `changes`. Eclipse's jdtls sends a path as is
-/// (`file:///H:/项目/…`), which `lsp_types::Uri` rejects, failing the whole response. Other
+/// (`file:///H:/项目/…`), which `lsp_types::Uri` rejects, failing the whole response. Java's own
+/// `file:/a/b` (groovy-language-server) becomes `file:///a/b`, as the IDE writes it. Other
 /// strings stay as sent: an edit's `newText` may well start with `file:` (YAML, `.env`).
 pub fn encode_loose_file_uris(value: &mut Value) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(encode_loose_file_uris),
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                if item.is_object() || item.is_array() {
+                    encode_loose_file_uris(item);
+                }
+            }
+        }
         Value::Object(map) => {
             for (key, value) in map.iter_mut() {
+                // Opaque payloads must survive resolve/execute round trips unchanged.
+                if matches!(key.as_str(), "data" | "arguments") {
+                    continue;
+                }
                 match value {
-                    Value::String(s) if URI_FIELDS.contains(&key.as_str()) => {
+                    Value::String(s) if is_uri_field(key) => {
                         if let Some(encoded) = encode_loose(s) {
                             *s = encoded;
                         }
@@ -68,7 +75,8 @@ pub fn encode_loose_file_uris(value: &mut Value) {
                         }
                         changes.values_mut().for_each(encode_loose_file_uris);
                     }
-                    _ => encode_loose_file_uris(value),
+                    Value::Object(_) | Value::Array(_) => encode_loose_file_uris(value),
+                    _ => {}
                 }
             }
         }
@@ -76,14 +84,26 @@ pub fn encode_loose_file_uris(value: &mut Value) {
     }
 }
 
+/// Fields of LSP messages whose value is a URI.
+fn is_uri_field(key: &str) -> bool {
+    matches!(key, "uri" | "targetUri" | "newUri" | "oldUri" | "baseUri" | "scopeUri" | "rootUri" | "target" | "href")
+}
+
 fn encode_loose(s: &str) -> Option<String> {
     if !s.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:")) {
         return None;
     }
-    match Cow::from(utf8_percent_encode(s, LOOSE)) {
-        Cow::Owned(encoded) => Some(encoded),
-        Cow::Borrowed(_) => None,
+    match (Cow::from(utf8_percent_encode(s, LOOSE)), single_slash_path(s).is_some()) {
+        (encoded, true) => Some(format!("file://{}", &encoded[5..])),
+        (Cow::Owned(encoded), false) => Some(encoded),
+        (Cow::Borrowed(_), false) => None,
     }
+}
+
+/// `/a/b` of `file:/a/b`, the form without an authority that RFC 8089 also allows.
+fn single_slash_path(uri: &str) -> Option<&str> {
+    let scheme = uri.get(..5)?;
+    uri.get(5..).filter(|rest| scheme.eq_ignore_ascii_case("file:") && rest.starts_with('/') && !rest.starts_with("//"))
 }
 
 pub fn path_to_uri_string(path: &Path) -> String {
@@ -120,7 +140,8 @@ pub fn path_to_uri(path: &Path) -> lsp_types::Uri {
 /// host names a share (`file://server/share/p` → `\\server\share\p`) and the
 /// drive letter is upper-cased, as the rest of the IDE spells it.
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://").or_else(|| uri.strip_prefix("FILE://"))?;
+    let rest =
+        uri.strip_prefix("file://").or_else(|| uri.strip_prefix("FILE://")).or_else(|| single_slash_path(uri))?;
     let (host, path) = rest.split_at(rest.find('/')?);
     let local = host.is_empty() || host.eq_ignore_ascii_case("localhost");
     let path = path.split(['?', '#']).next().unwrap_or(path);
@@ -181,6 +202,19 @@ mod tests {
     }
 
     #[test]
+    fn file_uris_without_an_authority_get_the_usual_form() {
+        let mut v = serde_json::json!({ "result": [{ "uri": "file:/tmp/a%20b/Svc.groovy" }],
+            "edit": { "changes": { "file:/tmp/项目/B.groovy": [] } }, "documentation": "file:/tmp/x" });
+        encode_loose_file_uris(&mut v);
+        assert_eq!(v["result"][0]["uri"], "file:///tmp/a%20b/Svc.groovy");
+        assert!(v["edit"]["changes"].get("file:///tmp/%E9%A1%B9%E7%9B%AE/B.groovy").is_some(), "{v}");
+        assert_eq!(v["documentation"], "file:/tmp/x");
+        assert_eq!(uri_to_path("file:/tmp/a%20b/Svc.groovy"), uri_to_path("file:///tmp/a%20b/Svc.groovy"));
+        assert!(uri_to_path("file:/tmp/a").is_some());
+        assert_eq!(uri_to_path("file:tmp/a"), None);
+    }
+
+    #[test]
     fn text_that_starts_with_file_is_not_a_uri() {
         // A YAML formatting edit and a completion whose text begins with `file:`.
         let mut v = serde_json::json!({ "result": [
@@ -197,6 +231,23 @@ mod tests {
         let mut d = serde_json::json!({ "codeDescription": { "href": "file:///tmp/help files/rule.html" } });
         encode_loose_file_uris(&mut d);
         assert_eq!(d["codeDescription"]["href"], "file:///tmp/help%20files/rule.html");
+    }
+
+    #[test]
+    fn opaque_payloads_are_left_as_sent() {
+        // Semantic token `data` and command `arguments` are opaque; sibling URI fields and
+        // containers under other keys are still encoded.
+        let data = serde_json::json!([0, 0, 5, 1, "file:///待编码/data", { "uri": "file:///待编码/nested" }]);
+        let arguments = serde_json::json!({ "uri": "file:///待编码/x" });
+        let mut v = serde_json::json!({
+            "result": { "uri": "file:/tmp/a b/Svc.java", "data": data.clone(), "arguments": arguments.clone() },
+            "edit": { "documentChanges": [{ "textDocument": { "uri": "file:/tmp/a b/B.java" } }] }
+        });
+        encode_loose_file_uris(&mut v);
+        assert_eq!(v["result"]["uri"], "file:///tmp/a%20b/Svc.java");
+        assert_eq!(v["result"]["data"], data);
+        assert_eq!(v["result"]["arguments"], arguments);
+        assert_eq!(v["edit"]["documentChanges"][0]["textDocument"]["uri"], "file:///tmp/a%20b/B.java");
     }
 
     #[cfg(unix)]

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { indentUnit } from "@codemirror/language";
+import { ensureSyntaxTree, indentUnit, Language, syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { Parser } from "@lezer/common";
 import type { EditorDocContext } from "@/editor/api";
 import type { PythonDocFormat } from "@/editor/core/cm/docComment";
 import { useI18n } from "@/platform/i18n";
@@ -46,6 +47,42 @@ function marked(view: EditorView): string {
   return view.state.doc.sliceString(0, caret) + "|" + view.state.doc.sliceString(caret);
 }
 
+/** A view whose syntax tree is only parsed around the start and the caret, as during editing. */
+function mountPartial(doc: string, caret: number, language = python) {
+  const state = EditorState.create({
+    doc,
+    selection: { anchor: caret },
+    extensions: [language, indentUnit.of("    "), lspDoc.of(ctx)],
+  });
+  const view = new EditorView({ state });
+  views.push(view);
+  return view;
+}
+
+/** A Python language whose parser counts `advance()` calls, to observe how far a lookup parses. */
+function countedPython() {
+  let advances = 0;
+  const parser = new (class extends Parser {
+    createParse(...args: Parameters<Parser["createParse"]>) {
+      const parse = python.parser.createParse(...args);
+      return {
+        get parsedPos() {
+          return parse.parsedPos;
+        },
+        get stoppedAt() {
+          return parse.stoppedAt;
+        },
+        advance: () => {
+          advances++;
+          return parse.advance();
+        },
+        stopAt: (pos: number) => parse.stopAt(pos),
+      };
+    }
+  })();
+  return { language: new Language(python.data, parser), advances: () => advances };
+}
+
 function apply(view: EditorView): string {
   const found = pythonDocstringIntentions(view);
   expect(found).toHaveLength(1);
@@ -54,8 +91,10 @@ function apply(view: EditorView): string {
   return marked(view);
 }
 
-function useFormat(format: PythonDocFormat): void {
-  useProject.setState({ settings: { editor: { docstringFormat: format } } as never });
+function useFormat(format: PythonDocFormat, typePlaceholders = false): void {
+  useProject.setState({
+    settings: { editor: { docstringFormat: format, docstringTypePlaceholders: typePlaceholders } } as never,
+  });
 }
 
 const header = ["class Service:", "    async def fetch(", "        self,", "        key: str,", "    ) -> str:"];
@@ -68,7 +107,9 @@ const formats: Array<[PythonDocFormat, string[]]> = [
       '        """',
       "        |",
       "        :param key:",
+      "        :type key: str",
       "        :return:",
+      "        :rtype: str",
       "        :raises ValueError:",
       '        """',
     ],
@@ -80,9 +121,10 @@ const formats: Array<[PythonDocFormat, string[]]> = [
       "        |",
       "",
       "        Args:",
-      "            key:",
+      "            key (str):",
       "",
       "        Returns:",
+      "            str:",
       "",
       "        Raises:",
       "            ValueError:",
@@ -97,10 +139,11 @@ const formats: Array<[PythonDocFormat, string[]]> = [
       "",
       "        Parameters",
       "        ----------",
-      "        key",
+      "        key : str",
       "",
       "        Returns",
       "        -------",
+      "        str",
       "",
       "        Raises",
       "        ------",
@@ -111,10 +154,148 @@ const formats: Array<[PythonDocFormat, string[]]> = [
 ];
 
 describe("Python insert documentation string stub", () => {
+  const annotatedHeader = [
+    "class Service:",
+    '    def parse(self, raw: "RawInput", *args: str, strict: bool = True, **kwargs: Any) -> "Result":',
+  ];
+  const annotatedBody = ["        pass", ""];
+  const annotatedFormats: Array<[PythonDocFormat, string[]]> = [
+    [
+      "rest",
+      [
+        '        """',
+        "        |",
+        "        :param raw:",
+        '        :type raw: "RawInput"',
+        "        :param args:",
+        "        :type args: str",
+        "        :param strict:",
+        "        :type strict: bool",
+        "        :param kwargs:",
+        "        :type kwargs: Any",
+        "        :return:",
+        '        :rtype: "Result"',
+        '        """',
+      ],
+    ],
+    [
+      "epytext",
+      [
+        '        """',
+        "        |",
+        "        @param raw:",
+        '        @type raw: "RawInput"',
+        "        @param args:",
+        "        @type args: str",
+        "        @param strict:",
+        "        @type strict: bool",
+        "        @param kwargs:",
+        "        @type kwargs: Any",
+        "        @return:",
+        '        @rtype: "Result"',
+        '        """',
+      ],
+    ],
+    [
+      "google",
+      [
+        '        """',
+        "        |",
+        "",
+        "        Args:",
+        '            raw ("RawInput"):',
+        "            args (str):",
+        "            strict (bool):",
+        "            kwargs (Any):",
+        "",
+        "        Returns:",
+        '            "Result":',
+        '        """',
+      ],
+    ],
+    [
+      "numpy",
+      [
+        '        """',
+        "        |",
+        "",
+        "        Parameters",
+        "        ----------",
+        '        raw : "RawInput"',
+        "        args : str",
+        "        strict : bool",
+        "        kwargs : Any",
+        "",
+        "        Returns",
+        "        -------",
+        '        "Result"',
+        '        """',
+      ],
+    ],
+  ];
+
   it.each(formats)("inserts an async function's %s stub after its multiline header", (format, stub) => {
-    useFormat(format);
+    useFormat(format, true);
     const view = mount([...header, ...body].join("\n"), "fetch");
     expect(apply(view)).toBe([...header, ...stub, ...body].join("\n"));
+  });
+
+  it.each(annotatedFormats)("inserts annotation types in the %s stub", (format, stub) => {
+    useFormat(format, true);
+    const view = mount([...annotatedHeader, ...annotatedBody].join("\n"), "parse");
+    expect(apply(view)).toBe([...annotatedHeader, ...stub, ...annotatedBody].join("\n"));
+  });
+
+  it("writes the stub without annotation types while the setting is off", () => {
+    useFormat("rest");
+    const view = mount([...header, ...body].join("\n"), "fetch");
+    expect(apply(view)).toBe(
+      [
+        ...header,
+        '        """',
+        "        |",
+        "        :param key:",
+        "        :return:",
+        "        :raises ValueError:",
+        '        """',
+        ...body,
+      ].join("\n"),
+    );
+  });
+
+  it("omits the return section for __init__ and -> None and keeps unannotated parameters typeless", () => {
+    useFormat("rest", true);
+    const init = ["class Service:", "    def __init__(self, x, y: int) -> None:", "        pass", ""].join("\n");
+    expect(apply(mount(init, "__init__"))).toBe(
+      [
+        "class Service:",
+        "    def __init__(self, x, y: int) -> None:",
+        '        """',
+        "        |",
+        "        :param x:",
+        "        :param y:",
+        "        :type y: int",
+        '        """',
+        "        pass",
+        "",
+      ].join("\n"),
+    );
+    useFormat("google", true);
+    const none = ["def compute(a, b: str) -> None:", "    pass", ""].join("\n");
+    expect(apply(mount(none, "compute"))).toBe(
+      [
+        "def compute(a, b: str) -> None:",
+        '    """',
+        "    |",
+        "",
+        "    Args:",
+        "        a:",
+        "        b (str):",
+        '    """',
+        "    pass",
+        "",
+      ].join("\n"),
+    );
   });
 
   it("is registered among Python semantic intentions", () => {
@@ -122,6 +303,29 @@ describe("Python insert documentation string stub", () => {
     expect(languageSemantics("python")!.intentions!(view).map((intention) => intention.id)).toContain(
       "python.insertDocstring",
     );
+  });
+
+  it("offers the intention on a function name in a large document whose tree is not parsed to the end", () => {
+    useFormat("plain");
+    const filler = "# filler line for a large module\n".repeat(800);
+    const view = mountPartial(`def f():\n    pass\n${filler}`, 4);
+    expect(syntaxTree(view.state).length).toBeLessThan(view.state.doc.length);
+    expect(apply(view)).toBe(`def f():\n    """\n    |\n    """\n    pass\n${filler}`);
+  });
+
+  it.each([
+    ["a comment", "# comm¦ent\ndef f():\n    pass\n"],
+    ["a function body", "# comment\ndef f():\n    pa¦ss\n"],
+  ])("does not parse past the caret when the caret is in %s of a large document", (_where, markedDoc) => {
+    const filler = "# filler line for a large module\n".repeat(800);
+    const caret = markedDoc.indexOf("¦");
+    const { language, advances } = countedPython();
+    const view = mountPartial(markedDoc.replace("¦", "") + filler, caret, language);
+    expect(ensureSyntaxTree(view.state, caret + 1, 1000)).not.toBeNull();
+    const before = advances();
+    expect(pythonDocstringIntentions(view)).toEqual([]);
+    expect(advances()).toBe(before);
+    expect(syntaxTree(view.state).length).toBeLessThan(view.state.doc.length);
   });
 
   it.each([

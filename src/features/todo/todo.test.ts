@@ -10,7 +10,7 @@ import {
   itemsFromMatches,
   looksLikeComment,
   scanText,
-  todoRegexSource,
+  todoMatcher,
   type TodoItem,
   type TodoSettings,
 } from "@/platform/todo";
@@ -18,6 +18,10 @@ import { changedPaths, todoSearchScope, countItems, groupTodos, mergeLive } from
 import { todoDecorations } from "./highlight";
 
 const S = DEFAULT_TODO_SETTINGS;
+const withKeywords = (...keywords: string[]): TodoSettings => ({
+  ...S,
+  patterns: keywords.map((keyword) => ({ id: keyword, keyword, color: "var(--info)", enabled: true })),
+});
 
 describe("comment markers", () => {
   const keep = [
@@ -36,6 +40,29 @@ describe("comment markers", () => {
     "x = 1; // TODO", // marker after whitespace, not just line start
     "x (* TODO *)", // OCaml trailing comment
     "x {- TODO -}", // Haskell trailing comment
+    // Right after code, with no space between:
+    "{/* TODO */}", // JSX
+    "foo();//TODO",
+    "foo()//TODO",
+    "if (a) {// TODO",
+    "}//TODO",
+    "f(a,/*TODO*/ b)",
+    "f(/*TODO*/)",
+    "[/* TODO */]",
+    "{{/* TODO */}}", // Go template
+    "f(/* a */ b, /* TODO */ c)", // after a closed comment
+    "</div><!-- TODO -->",
+    // Template languages:
+    "<p>{# TODO #}</p>", // Jinja, Twig, Django
+    "{#- TODO -#}",
+    "{# a #}{# TODO #}", // after a closed comment
+    "<p>@* TODO *@</p>", // Razor
+    "<%-- TODO --%>", // JSP
+    "<p>%{-- TODO --}%</p>", // GSP
+    "<#-- TODO -->", // FreeMarker
+    "{{-- TODO --}}", // Blade
+    "<%# TODO %>", // ERB
+    "<%-# TODO -%>",
     // IDEA's default pattern matches anywhere inside a comment, so mentions count too:
     "/** 业务类别：WORK_NOTICE 工作通知，TODO 待办。 */", // documents an enum value
     "// fixed the TODO bug",
@@ -48,9 +75,36 @@ describe("comment markers", () => {
     'let s = "a#b"; TODO', // # inside a string, no preceding space
     "x = a--b; TODO", // -- with no preceding space
     "see http://example.com TODO", // // inside a URL
+    'get("https://example.com"); TODO',
+    'glob("src/**/*.ts"); TODO', // /* inside a glob
+    'glob("{src,test}/**/*.ts"); TODO',
+    'out=("${lines[@]//TODO/DONE}")', // shell substitution
+    "setState(/*status=*/Status.TODO)", // the comment is closed
+    "{/* label */}<Tab>TODO</Tab>",
+    "<p><!--label--><b>TODO</b></p>",
+    "new URL(`${scheme}//${host}/TODO`)",
+    "url(//cdn.example.com/TODO.png)",
+    "grep -E '(//|#)TODO'",
+    "/[/*#]+TODO/",
+    "n = len(rows)//2 if kind == 'TODO' else 0", // Python floor division
+    'html.startsWith("<!-- TODO")', // <!-- in a string
+    "color(#fff); TODO", // # after a bracket
     '"//"; TODO', // // inside a string
     "f(*) TODO", // OCaml-style wildcard
     "a * b; TODO", // infix multiplication
+    "{#if ready}TODO{/if}", // Svelte block
+    "echo ${#TODO}", // shell string length
+    "class A {#TODO = 1}", // private field
+    "{{# TODO}}x{{/TODO}}", // Handlebars section
+    "{{#TODO}}x{{/TODO}}",
+    "{#- label -#}TODO",
+    "<%-- label--%>TODO",
+    "<p>%{-- label--}%TODO",
+    "<#-- label-->TODO",
+    "{{-- label--}}TODO",
+    "@* label *@TODO",
+    "<%# label %>TODO",
+    'import x from "npm:pkg@*"; TODO',
   ];
 
   it.each(keep)("keeps %s", (line) => expect(looksLikeComment(`${line.slice(0, line.indexOf("TODO"))}`)).toBe(true));
@@ -67,7 +121,6 @@ describe("comment markers", () => {
 
 describe("query", () => {
   it("builds the keyword regex from enabled patterns", () => {
-    expect(todoRegexSource(S)).toBe("\\b(FIXME|TODO|HACK|XXX)\\b");
     const q = buildTodoQuery({ ...S, caseSensitive: false }, { kind: "files", paths: ["/a"] })!;
     expect(q.pattern).toBe(
       "((?-u:\\b)FIXME(?-u:\\b)|(?-u:\\b)TODO(?-u:\\b)|(?-u:\\b)HACK(?-u:\\b)|(?-u:\\b)XXX(?-u:\\b))",
@@ -75,6 +128,7 @@ describe("query", () => {
     expect(q).toMatchObject({ isRegex: true, caseSensitive: false, scope: { kind: "files", paths: ["/a"] } });
     const none: TodoSettings = { ...S, patterns: S.patterns.map((p) => ({ ...p, enabled: false })) };
     expect(buildTodoQuery(none)).toBeNull();
+    expect(todoMatcher(none)).toBeNull();
   });
 });
 
@@ -99,6 +153,23 @@ describe("matches → items", () => {
     ]);
   });
 
+  it("drops the end of a block comment and the brackets after it from the text", () => {
+    const text = "{/* TODO: a */}\n{{/* TODO: b */}}\nf(/* TODO: c */);\n// TODO: d(e)";
+    expect(scanText("/p/a.tsx", text, S).map((i) => i.text)).toEqual(["TODO: a", "TODO: b", "TODO: c", "TODO: d(e)"]);
+  });
+
+  it("drops the end of a template comment from the text", () => {
+    const text =
+      "{# TODO: a #}\n{#- TODO: b -#}\n@* TODO: c *@\n<%-- TODO: d --%>\n<#-- TODO: e -->\n{{-- TODO: f --}}\n<%# TODO: g %>\n<%-# TODO: h -%>\n%{-- TODO: i --}%";
+    const items = scanText("/p/a.html", text, S);
+    expect(items.map((i) => i.text)).toEqual("abcdefghi".split("").map((name) => `TODO: ${name}`));
+    // In any other comment those characters are its text.
+    const other = "// TODO: drop <%= name %>\n// TODO: match foo*@\n# TODO: strip ${v%%#}\n// TODO: close {{-- a --}}";
+    expect(scanText("/p/a.ts", other, S).map((i) => i.text)).toEqual(
+      other.split("\n").map((line) => line.slice(line.indexOf("TODO"))),
+    );
+  });
+
   it("includes non-comment matches when configured", () => {
     expect(itemsFromMatches(fm, { ...S, commentsOnly: false })).toHaveLength(4);
   });
@@ -112,9 +183,9 @@ describe("local scan", () => {
       ["FIXME", "FIXME now; TODO later"],
       ["TODO", "TODO later"],
     ]);
-    const ranges: [number, number][] = [...text.matchAll(new RegExp(todoRegexSource(S)!, "g"))].map((match) => [
-      match.index!,
-      match.index! + match[0].length,
+    const ranges: [number, number][] = todoMatcher(S)!(text).map((match) => [
+      match.index,
+      match.index + match[0].length,
     ]);
     expect(
       itemsFromMatches({ path: "/p/a.ts", relPath: "a.ts", matches: [{ line: 0, text, ranges, textOffset: 0 }] }, S),
@@ -142,12 +213,70 @@ describe("keyword boundaries", () => {
       [0, 3],
       [1, 5],
     ]);
-    const s: TodoSettings = {
-      ...S,
-      patterns: ["СДЕЛАТЬ", "TODO"].map((keyword) => ({ id: keyword, keyword, color: "var(--info)", enabled: true })),
-    };
     // A non-ASCII edge keeps the backend's Unicode `\b`.
-    expect(buildTodoQuery(s)!.pattern).toBe("(\\bСДЕЛАТЬ\\b|(?-u:\\b)TODO(?-u:\\b))");
+    expect(buildTodoQuery(withKeywords("СДЕЛАТЬ", "TODO"))!.pattern).toBe("(\\bСДЕЛАТЬ\\b|(?-u:\\b)TODO(?-u:\\b))");
+  });
+
+  it("leaves a keyword unbounded where it starts or ends with punctuation", () => {
+    const s = withKeywords("@todo", "TODO:", "!!", "🔥");
+    expect(buildTodoQuery(s)!.pattern).toBe("(@todo(?-u:\\b)|(?-u:\\b)TODO:|!!|🔥)");
+    const found = (text: string) => scanText("/a.ts", text, s).map(({ col, keyword }) => [col, keyword]);
+    expect(found("// @todo fix")).toEqual([[3, "@todo"]]);
+    expect(found(" * @todo")).toEqual([[3, "@todo"]]);
+    expect(found("// TODO: fix")).toEqual([[3, "TODO:"]]);
+    expect(found("// TODO:fix")).toEqual([[3, "TODO:"]]);
+    expect(found("// !! fix 🔥 now")).toEqual([
+      [3, "!!"],
+      [10, "🔥"],
+    ]);
+    // The variation selector that ends `⚠️` is not a letter.
+    expect(scanText("/a.ts", "// ⚠️fix", withKeywords("⚠️"))).toHaveLength(1);
+    // The other edge is still bounded.
+    expect(found("// @todos XTODO: TODO fix")).toEqual([]);
+  });
+
+  it("prefers the longer of two keywords that start together", () => {
+    const keywords = scanText("/a.ts", "// TODO: one, TODO two", withKeywords("TODO", "TODO:")).map((i) => i.keyword);
+    expect(keywords).toEqual(["TODO:", "TODO"]);
+  });
+
+  it("finds a shorter keyword inside a longer one that starts mid-word", () => {
+    const found = scanText("/a.ts", "// 已修复TODO: x", withKeywords("修复TODO", "TODO"));
+    expect(found.map(({ col, keyword }) => [col, keyword])).toEqual([[6, "TODO"]]);
+    // An astral first letter: resuming inside its surrogate pair would find the same match forever.
+    expect(scanText("/a.ts", "// 已𠀀待 𠀀待", withKeywords("𠀀待")).map(({ col }) => col)).toEqual([8]);
+  });
+
+  it("lists a keyword that brings its own comment marker", () => {
+    const s = withKeywords("#TODO", "//FIXME");
+    const text = '    #TODO a\nf() //FIXME b\nx = "#TODO c"\nhttp://FIXME';
+    const found = scanText("/a.py", text, s);
+    expect(found.map(({ line, col }) => [line, col])).toEqual([
+      [0, 4],
+      [1, 4],
+    ]);
+    const matches = text.split("\n").map((lineText, line) => ({
+      line,
+      text: lineText,
+      ranges: todoMatcher(s)!(lineText).map((m): [number, number] => [m.index, m.index + m[0].length]),
+      textOffset: 0,
+    }));
+    expect(itemsFromMatches({ path: "/a.py", relPath: "a.py", matches }, s)).toEqual(found);
+  });
+
+  it("lists a keyword that brings its marker and more punctuation right after code", () => {
+    expect(scanText("/a.ts", "foo();//@todo x", withKeywords("//@todo"))).toHaveLength(1);
+  });
+
+  it("bounds a non-ASCII keyword by letters of any script", () => {
+    const s = withKeywords("СДЕЛАТЬ", "待办");
+    const cols = (text: string, settings = s) => scanText("/a.ts", text, settings).map(({ col }) => col);
+    expect(cols("// СДЕЛАТЬ: x, СДЕЛАТЬ")).toEqual([3, 15]);
+    expect(cols("// 待办 x")).toEqual([3]);
+    expect(cols("//СДЕЛАТЬ")).toEqual([2]);
+    expect(cols("// ПЕРЕСДЕЛАТЬ СДЕЛАТЬСЯ xСДЕЛАТЬ _СДЕЛАТЬ 𠀀待办")).toEqual([]);
+    expect(cols("// сделать")).toEqual([]);
+    expect(cols("// сделать", { ...s, caseSensitive: false })).toEqual([3]);
   });
 });
 
@@ -204,6 +333,19 @@ describe("editor highlighting", () => {
       [fixme, fixme + "FIXME now".length, "cm-openidea-todo"],
       [fixme, fixme + 5, "cm-openidea-todo-keyword"],
     ]);
+    view.destroy();
+  });
+
+  it("colours keywords with a punctuation or non-ASCII edge", async () => {
+    const desc = languages.find((l) => l.name === "JavaScript")!;
+    const doc = "// @todo a\n// СДЕЛАТЬ b\n// ПЕРЕСДЕЛАТЬ c\n";
+    const state = completedSyntaxState(EditorState.create({ doc, extensions: [await desc.load()] }));
+    const view = new EditorView({ state, parent: document.body });
+    const coloured: string[] = [];
+    todoDecorations(view, withKeywords("@todo", "СДЕЛАТЬ")).between(0, doc.length, (from, to, d) => {
+      if (d.spec.class === "cm-openidea-todo-keyword") coloured.push(doc.slice(from, to));
+    });
+    expect(coloured).toEqual(["@todo", "СДЕЛАТЬ"]);
     view.destroy();
   });
 });

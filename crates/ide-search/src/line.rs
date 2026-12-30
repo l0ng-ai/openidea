@@ -3,6 +3,7 @@
 //! and the matches that fit with it, then one around each match left out.
 
 use crate::LineMatch;
+use crate::engine::checksum;
 
 /// Lines longer than this (in UTF-16 units) are truncated.
 pub(crate) const MAX_LINE_LEN: usize = 500;
@@ -73,11 +74,15 @@ fn in_window(
     let mut out = Vec::with_capacity(ranges.len());
     let (mut pos, mut col) = (start, 0usize);
     let mut used = 0;
+    let mut rest = None;
     for &(a, b) in ranges {
         if a > end || (a == end && b > a) || (used > 0 && b > end) {
             break;
         }
         used += 1;
+        if b > end {
+            rest = Some(checksum(None, &s.as_bytes()[end..b]));
+        }
         let (a, b) = (floor_boundary(s, a.max(start)), ceil_boundary(s, b.min(end)));
         if a < pos {
             continue;
@@ -88,7 +93,7 @@ fn in_window(
         pos = b;
         out.push((col_a as u32, col as u32));
     }
-    (LineMatch { line: line_no, text: text.to_owned(), ranges: out, text_offset: text_offset as u32 }, used)
+    (LineMatch { line: line_no, text: text.to_owned(), ranges: out, text_offset: text_offset as u32, rest }, used)
 }
 
 /// Byte window `[start, end)` of at most `MAX_LINE_LEN` UTF-16 units that

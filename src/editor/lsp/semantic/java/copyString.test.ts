@@ -64,6 +64,7 @@ describe("Java string values", () => {
     );
     expect(textBlockValue('"""\n    a\n  b"""')).toBe("  a\nb");
     expect(textBlockValue('"""\n  one \\\n  two\\s\n  """')).toBe("one two \n");
+    expect(textBlockValue('"""\n\u3000\u3000a\u3000\n\u3000\u3000b\u00a0"""')).toBe("a\nb\u00a0");
   });
 
   it("interprets escapes", () => {

@@ -9,6 +9,7 @@ import { visualStudioWindows } from "./visualstudio-windows";
 
 export const resharperWindows: Record<string, string[]> = {
   "editor.copyPathWithLineNumber": [],
+  "editor.copyJsonPointer": [],
   "editor.copyAbsolutePathWithLineNumber": [],
   ...visualStudioWindows,
   "code.cleanup": ["Ctrl+Alt+F"],

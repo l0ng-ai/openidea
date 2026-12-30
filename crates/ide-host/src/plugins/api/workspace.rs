@@ -49,6 +49,28 @@ impl HostWorkspace {
     fn open_document(&self, path: &Path) -> Option<(Arc<crate::project::Project>, ide_core::DocId)> {
         self.projects().into_iter().find_map(|p| p.documents.by_path(path).map(|doc| (p, doc)))
     }
+
+    fn read_effective_settings<R>(
+        &self,
+        root: Option<&Path>,
+        read: impl FnOnce(&ide_core::settings::Settings) -> R,
+    ) -> Option<R> {
+        let host = self.0.upgrade()?;
+        let Some(root) = root else {
+            return Some(host.global_settings.read_effective(read));
+        };
+        let projects = host.projects();
+        if let Some(project) = projects.iter().find(|project| project.root == root) {
+            return Some(project.settings.read_effective(read));
+        }
+        if let Some(project) = projects
+            .iter()
+            .find(|project| crate::project::workspace_member_roots(&project.root).iter().any(|member| member == root))
+        {
+            return Some(project.settings.read_effective(read));
+        }
+        Some(host.global_settings.read_effective(read))
+    }
 }
 
 impl PluginWorkspace for HostWorkspace {
@@ -483,6 +505,29 @@ impl PluginWorkspace for HostWorkspace {
         Ok(())
     }
 
+    fn set_script_libraries(
+        &self,
+        plugin: &str,
+        root: &Path,
+        libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        let project = self
+            .projects()
+            .into_iter()
+            .find(|p| p.root == root && !p.light)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        project.lsp.set_script_libraries(plugin, libraries);
+        Ok(())
+    }
+
+    fn retain_script_libraries(&self, plugin: &str, keep: &dyn Fn(&Path) -> bool) {
+        for project in self.projects() {
+            if !keep(&project.root) {
+                project.lsp.set_script_libraries(plugin, Default::default());
+            }
+        }
+    }
+
     fn clear_project_structure(&self, plugin: &str) {
         let Some(host) = self.0.upgrade() else { return };
         for project in self.projects() {
@@ -496,7 +541,7 @@ impl PluginWorkspace for HostWorkspace {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         Ok(crate::plugins::build_graph::discover_artifacts(&project.root, &model, &settings))
     }
 
@@ -555,6 +600,18 @@ impl PluginWorkspace for HostWorkspace {
             Some(project) => project.git_enabled(),
             None => self.0.upgrade().is_none_or(|host| host.global_settings.read_effective(|s| s.vcs.git.enabled)),
         }
+    }
+
+    fn vcs_backend_at(&self, client: Option<&str>, root: &Path) -> Option<Arc<dyn ide_vcs::Backend>> {
+        let host = self.0.upgrade()?;
+        let project = host.project(client?).ok()?;
+        if !project.is_trusted() {
+            return None;
+        }
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        // Only the invoking window's project: another project's exclusive working copy is not
+        // this window's to commit, and a nested backend does not guess a parent selection.
+        project.backend_at(Some(&root))
     }
 
     fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
@@ -632,16 +689,14 @@ impl PluginWorkspace for HostWorkspace {
     }
 
     fn plugin_settings(&self, plugin: &str, root: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
-        let Some(host) = self.0.upgrade() else { return serde_json::Map::new() };
-        // A member root reads the settings of the group's project, like the
-        // group's own root does.
-        let settings = match root.and_then(|r| host.projects().into_iter().find(|p| p.root == r)) {
-            Some(p) => p.settings.effective(),
-            None => match root.map(|r| HostWorkspace::project_covering(self, r)) {
-                Some(Some(p)) => p.settings.effective(),
-                _ => host.global_settings.effective(),
-            },
-        };
-        settings.plugins.get(plugin).cloned().unwrap_or_default()
+        self.read_effective_settings(root, |settings| settings.plugins.get(plugin).cloned().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    fn plugin_setting(&self, plugin: &str, root: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+        self.read_effective_settings(root, |settings| {
+            settings.plugins.get(plugin).and_then(|entries| entries.get(key)).cloned()
+        })
+        .flatten()
     }
 }

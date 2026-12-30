@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beginFeaturesReady, finishFeaturesReady } from "@/platform/startupReadiness";
 
 const projectTrustStatus = vi.fn();
 vi.mock("@/platform/projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
@@ -88,7 +89,6 @@ vi.mock("@/features/vcs/diffInput", () => ({ openVcsDiff: (data: unknown) => ope
 const {
   openProjectInWindow,
   consumeLaunch,
-  installHibernationGuard,
   installLaunchHandling,
   openFiles,
   openPaths,
@@ -96,6 +96,7 @@ const {
   openProjectWithPolicy,
   windowActions,
 } = await import("../windows");
+const { installHibernationGuard } = await import("../editorWindowGuards");
 const { useProject, startupLaunchHandled, startupLaunchedProject, _resetStartupLaunchForTests, confirmLeaveProject } =
   await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
@@ -161,6 +162,7 @@ beforeEach(() => {
   windowGroupHibernate.mockResolvedValue(ok(null));
   windowGroupSetHibernationBlocked.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
+  finishFeaturesReady();
   _resetStartupLaunchForTests();
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
   wslResolve.mockResolvedValue(null);
@@ -463,6 +465,26 @@ describe("Open Containing Folder as Project", () => {
 });
 
 describe("launch", () => {
+  it("waits for deferred features before opening a launched file", async () => {
+    listen.mockResolvedValueOnce(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ files: ["/p/early.cs"] });
+    beginFeaturesReady();
+    const dispose = installLaunchHandling();
+    try {
+      await vi.waitFor(() => expect(listen).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(windowTakeLaunch).not.toHaveBeenCalled();
+      expect(opened).toEqual([]);
+      finishFeaturesReady();
+      await startupLaunchHandled();
+      expect(opened).toEqual(["/p/early.cs (focus)"]);
+    } finally {
+      finishFeaturesReady();
+      await startupLaunchHandled();
+      dispose();
+    }
+  });
+
   it("subscribes before taking a launch received while the listener is registering", async () => {
     const registered = deferred();
     const unlisten = vi.fn();
@@ -981,6 +1003,7 @@ describe("Hibernate Tab action", () => {
       level: "error",
       title: "Cannot hibernate tab",
       body: "Project has an open terminal session",
+      userInitiated: true,
     });
   });
 });
@@ -1054,12 +1077,18 @@ describe("installHibernationGuard", () => {
       expect(blockedCalls().slice(-1)).toEqual([true]);
       clearContext("unsentAgentImages");
       expect(blockedCalls().slice(-1)).toEqual([false]);
+
+      setContext("unsentAgentComments", true);
+      expect(blockedCalls().slice(-1)).toEqual([true]);
+      clearContext("unsentAgentComments");
+      expect(blockedCalls().slice(-1)).toEqual([false]);
     } finally {
       dispose();
       dirtyDocuments.mockReturnValue([]);
       dirtyCustomDocuments.mockReturnValue(0);
       clearContext("unsavedAutomationPrompt");
       clearContext("unsentAgentImages");
+      clearContext("unsentAgentComments");
     }
   });
 

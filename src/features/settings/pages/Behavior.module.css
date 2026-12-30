@@ -233,10 +233,16 @@
   gap: var(--space-3);
 }
 .mutedNotificationId {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mutedNotificationScope {
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
 }
 @container settings-content (max-width: 440px) {
   .notificationGroups {

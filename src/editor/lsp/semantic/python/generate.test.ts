@@ -196,6 +196,56 @@ describe("python generate fixes", () => {
     expect(propertyAttributes(["class C(Enum):", "    A = 1"], 1)).toEqual([]);
   });
 
+  it("adds an underscore to a property named like a keyword", async () => {
+    const doc = "class Edge:\n    def __init__(self, start: str):\n        self._from: str = start";
+    expect(await run(doc, 1, generatePythonProperties)).toBe(
+      [
+        doc,
+        "",
+        "    @property",
+        "    def from_(self) -> str:",
+        "        return self._from",
+        "",
+        "    @from_.setter",
+        "    def from_(self, value: str) -> None:",
+        "        self._from = value",
+      ].join("\n"),
+    );
+    for (const [field, property] of [
+      ["__class", "class_"],
+      ["_None", "None_"],
+      ["_match", "match"],
+      ["_type", "type"],
+      ["_from_", "from_"],
+    ])
+      expect(propertyText({ name: field!, annotation: null, value: null }, "", "  ")).toContain(
+        `@property\ndef ${property}(self):\n  return self.${field}\n`,
+      );
+  });
+
+  it("does not offer an attribute whose property is already there under the keyword's name", async () => {
+    const doc = [
+      "class Edge:",
+      "    _from = None",
+      "",
+      "    @property",
+      "    def from_(self):",
+      "        return self._from",
+    ].join("\n");
+    expect(await run(doc, 1, generatePythonProperties)).toBe(doc);
+  });
+
+  it("does not offer an attribute whose property would take another attribute's name", async () => {
+    const doc = "class Edge:\n    def __init__(self, a, b):\n        self._from = a\n        self.from_ = b";
+    const out = await run(doc, 1, generatePythonProperties);
+    expect(out.match(/def from_\(self\):\n.*/g)).toEqual(["def from_(self):\n        return self._from_"]);
+  });
+
+  it("does not offer attributes that leave no name for a property", async () => {
+    const doc = "class Grid:\n    _ = 0\n    __ = 0\n    _2d = None";
+    expect(await run(doc, 1, generatePythonProperties)).toBe(doc);
+  });
+
   it("turns a public class attribute into the property's private field", async () => {
     const doc = [
       "class Counter:",

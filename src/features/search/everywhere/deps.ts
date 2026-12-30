@@ -1,4 +1,6 @@
+import { customFileTypes, withCustomFileTypes } from "@/platform/customFileTypes";
 import { libraryRootPaths } from "@/editor/api";
+import { actionsForAbbreviation } from "@/platform/actionAbbreviations";
 import { allActions, isActionEnabled } from "@/platform/actions";
 import type { ContextKeys } from "@/platform/context";
 import { call, commands, nextRequestId, type LanguageInfo } from "@/platform/ipc";
@@ -29,6 +31,7 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
   return {
     findFiles: (q, limit) => call(commands.findFiles(q, limit)),
     findDirs: (q, limit) => call(commands.findDirs(q, limit)),
+    fileAt: (path) => call(commands.findFileAt(path)),
     findLibraryFiles: async (q, limit) => {
       const roots = libraryRootPaths();
       return roots.length ? call(commands.findLibraryFiles(roots, q, limit)) : [];
@@ -44,6 +47,7 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
     cancel: cancelRequest,
     nextRequestId,
     actions: () => allActions(),
+    abbreviations: actionsForAbbreviation,
     isEnabled: (a) => {
       try {
         return isActionEnabled(a, ctx);
@@ -64,12 +68,13 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
 
 let languages: Promise<LanguageInfo[]> | null = null;
 
-/** The backend's language list (file types of the Files / Symbols filters), loaded once. */
-export function loadLanguages(): Promise<LanguageInfo[]> {
-  return (languages ??= commands.languages().catch(() => {
+/** The backend's language list, loaded once, and the custom file types (file types of the Files / Symbols filters). */
+export async function loadLanguages(): Promise<LanguageInfo[]> {
+  languages ??= commands.languages().catch(() => {
     languages = null;
     return [];
-  }));
+  });
+  return withCustomFileTypes(await languages, customFileTypes());
 }
 
 const MAX_OUTSIDE_FILES = 2000;

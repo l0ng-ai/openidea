@@ -170,6 +170,54 @@ describe("terminal link highlights", () => {
     expect(activated).toEqual(["https://github.com/settings/tokens/new"]);
   });
 
+  it("opens the line of a traceback the terminal wrapped after the path", async () => {
+    const term = createTerm(20, 4);
+    await write(term, '  File "/w/my dir/mod.py", line 12, in f');
+    const activated: unknown[] = [];
+    for (const y of [1, 2]) xtermLinksAt(term, y, (l) => activated.push(l))![0]!.activate(new MouseEvent("click"), "");
+    const link = expect.objectContaining({ kind: "file", path: "/w/my dir/mod.py", line: 12 });
+    expect(activated).toEqual([link, link]);
+  });
+
+  it("opens a row of results grouped under their file, which the terminal wrapped", async () => {
+    const term = createTerm(20, 12);
+    await write(
+      term,
+      "/w/src/components/app.js\r\n   1:7  error  'a' is never used\r\n  12:1  error  see b.ts:4\r\n\r\nb.js\r\n4:b.ts:9\r\n5",
+    );
+    const at = (y: number) => {
+      const activated: TerminalLink[] = [];
+      for (const l of xtermLinksAt(term, y, (link) => activated.push(link)) ?? [])
+        l.activate(new MouseEvent("click"), "");
+      return activated.map((l) => l.kind === "file" && [l.path, l.line, l.col]);
+    };
+    expect(at(3)).toEqual([["/w/src/components/app.js", 1, 7]]);
+    expect(at(4)).toEqual([]);
+    // `b.ts:4` runs over both rows.
+    expect(at(5)).toEqual([
+      ["/w/src/components/app.js", 12, 1],
+      ["b.ts", 4, undefined],
+    ]);
+    expect(at(6)).toEqual([["b.ts", 4, undefined]]);
+    expect(at(9)).toEqual([
+      ["b.js", 4, undefined],
+      ["b.ts", 9, undefined],
+    ]);
+    expect(at(10)).toEqual([]);
+    expect(xtermLinksAt(term, 3, () => {})![0]!.range).toEqual({ start: { x: 4, y: 3 }, end: { x: 6, y: 3 } });
+  });
+
+  it("does not take the end of a path for the path once the scrollback has dropped its start", async () => {
+    const term = createTerm(20, 4);
+    term.options.scrollback = 1;
+    await write(term, "/w/src/components/app/a.js\r\n3:x\r\n4:x\r\n5:x");
+    expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe("/w/src/components/ap");
+    expect(xtermLinksAt(term, 3, () => {})![0]!.text).toBe("3");
+    await write(term, "\r\n6:x");
+    expect(term.buffer.active.getLine(0)!.translateToString(true)).toBe("p/a.js");
+    expect(xtermLinksAt(term, 2, () => {})).toBeUndefined();
+  });
+
   it("does not join a URL with the text after a hard line break", async () => {
     const term = createTerm(20, 4);
     await write(term, "https://a.dev/x\r\nyz/more");

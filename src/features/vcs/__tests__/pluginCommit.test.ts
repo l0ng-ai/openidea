@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const commit = vi.hoisted(() => vi.fn());
 const createPatch = vi.hoisted(() => vi.fn());
-const diffText = vi.hoisted(() => vi.fn());
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -16,7 +15,6 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       vcsCommit: commit.mockImplementation(() => ok("commit1")),
       vcsConfigGet: () => ok("configured"),
       vcsPendingPatch: createPatch.mockImplementation(() => ok("diff --git a/p b/p\n")),
-      vcsDiffText: diffText.mockImplementation((path: string) => ok(`diff --git a${path} b${path}\n`)),
     },
   };
 });
@@ -183,7 +181,7 @@ describe("the commit plugins see", () => {
     expect(changes.patch).toBe("diff --git a/p b/p\n\ndiff --git a/p b/p\n");
   });
 
-  it("reads a Subversion working copy's chosen files from their diffs, not Git's index (Review #2 P1 13)", async () => {
+  it("reads a Subversion working copy's changes from its own backend in one call, as a Git root's", async () => {
     const svn: FileStatus = { ...files[0]!, path: "/w/wc/notes.txt", relPath: "notes.txt" };
     const git: FileStatus = { ...files[0]!, path: "/w/a/Foo.java", relPath: "Foo.java" };
     useVcs.setState({
@@ -196,13 +194,13 @@ describe("the commit plugins see", () => {
     useCommit.setState({ checks: new Map() });
     try {
       const changes = (await maybeCommitService()!.changes())!;
-      expect(createPatch.mock.calls.map((c) => c[0])).toEqual(["/w/a"]);
-      expect(diffText).toHaveBeenCalledExactlyOnceWith("/w/wc/notes.txt", false);
-      expect(changes.patch).toContain("diff --git a/w/wc/notes.txt b/w/wc/notes.txt\n");
-      expect(changes.patch).toContain("diff --git a/p b/p\n");
+      expect(createPatch.mock.calls).toEqual([
+        ["/w/wc", expect.objectContaining({ stage: ["/w/wc/notes.txt"] })],
+        ["/w/a", expect.objectContaining({ stage: ["/w/a/Foo.java"] })],
+      ]);
+      expect(changes.roots).toEqual(["/w/wc", "/w/a"]);
     } finally {
       useVcs.setState({ kinds: {} });
-      diffText.mockClear();
     }
   });
 

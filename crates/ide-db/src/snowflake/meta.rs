@@ -117,6 +117,7 @@ pub(crate) async fn tables(pool: &SnowflakePool, schema: &str) -> IdeResult<Vec<
                 name: r.get("name")?.to_owned(),
                 kind: table_kind(r.get("kind").unwrap_or("TABLE")),
                 comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
+                parent: None,
             })
         })
         .collect())
@@ -137,6 +138,7 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
                 default: r.get("default").filter(|d| !d.is_empty()).map(str::to_owned),
                 primary_key: yes(r.get("primary key")),
                 comment: r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned),
+                default_constraint: None,
             })
         })
         .collect();
@@ -174,6 +176,9 @@ fn foreign_keys(shown: &Shown) -> Vec<ForeignKey> {
                     ref_schema: r.text("pk_schema_name"),
                     ref_table: r.text("pk_table_name"),
                     ref_columns: Vec::new(),
+                    name: None,
+                    on_delete: None,
+                    on_update: None,
                 },
             ));
         }
@@ -246,6 +251,7 @@ pub(crate) async fn catalog(pool: &SnowflakePool, database: &str) -> IdeResult<V
             name: name.to_owned(),
             kind: table_kind(r.get("kind").unwrap_or("TABLE")),
             comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
+            parent: None,
         });
     }
     for schema in &mut out {

@@ -8,8 +8,6 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-mod review;
-
 struct Fixture {
     _tmp: tempfile::TempDir,
     dir: PathBuf,
@@ -969,6 +967,48 @@ fn changed_files_classify_symbolic_links_in_the_revision_tree() {
         assert!(files.contains(&("link1".into(), Some(LinkTarget::Dir))), "{files:?}");
         assert!(files.contains(&("file_link".into(), Some(LinkTarget::File))), "{files:?}");
     }
+}
+
+#[test]
+fn diff_numstat_disambiguates_revisions_without_path_filters() {
+    let fx = Fixture::new();
+    fx.write("docs/index.md", "intro\n");
+    let base = fx.commit_all("base");
+    fx.git(&["branch", "docs"]);
+    fx.write("other.txt", "one\ntwo\n");
+    let head = fx.commit_all("change outside docs");
+    fx.write(&base, "untracked file named after the commit\n");
+
+    let repo = fx.repo();
+    // Both an empty filter and a list too long for the command line use the full diff.
+    for (from, paths) in [(base.as_str(), vec![]), ("docs", vec!["other.txt".to_owned(); 2000])] {
+        let stats = repo.diff_numstat(from, &head, &paths).unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].path.as_str(), stats[0].added), ("other.txt", 2));
+    }
+}
+
+#[test]
+fn diff_numstat_treats_selected_paths_literally() {
+    let fx = Fixture::new();
+    let path = "src/[id]/page.ts";
+    fx.write(path, "one\n");
+    let root = fx.commit_all("root");
+    fx.write(path, "one\ntwo\n");
+    fx.write("src/i/page.ts", "other\n");
+    #[cfg(unix)]
+    fx.write(":notes", "notes\n");
+    let head = fx.commit_all("routes");
+
+    let repo = fx.repo();
+    let check = |path: &str| {
+        let stats = repo.diff_numstat(&root, &head, &[path.into()]).unwrap();
+        assert_eq!(stats.len(), 1, "{path}: {stats:#?}");
+        assert_eq!((stats[0].path.as_str(), stats[0].added), (path, 1));
+    };
+    #[cfg(unix)]
+    check(":notes");
+    check(path);
 }
 
 /// Line counts follow the same first-parent diff as the commit's file list, including renames.
@@ -2244,6 +2284,31 @@ fn pending_changes_show_what_the_commit_would_hold_without_touching_the_index() 
 }
 
 #[test]
+fn partial_staging_quotes_the_whole_prefixed_path() {
+    let fx = Fixture::new();
+    let names = [
+        "my dir/file name.txt",
+        #[cfg(unix)]
+        "quoted\t\"file\".txt",
+    ];
+    let base = "one\ntwo\nthree\n";
+    let edited = "ONE\ntwo\nTHREE\n";
+    for name in names {
+        fx.write(name, base);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    for name in names {
+        fx.write(name, edited);
+        let patch = build_partial_patch(name, base, edited, &[0]);
+        repo.stage_patch(&patch, &|_| Ok(encoding_rs::UTF_8)).unwrap();
+        let staged = repo.file_at(&fx.path(name), Some(":0"), encoding_rs::UTF_8).unwrap().unwrap();
+        assert_eq!(staged, "ONE\ntwo\nthree\n");
+        assert_eq!(std::fs::read_to_string(fx.path(name)).unwrap(), edited);
+    }
+}
+
+#[test]
 fn partial_staging_with_built_patch() {
     let fx = Fixture::new();
     let base = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n";
@@ -2676,6 +2741,53 @@ fn utf16_and_utf8_boms_survive_partial_staging() {
         repo.stage_hunks(&path, &changed, &[0], encoding).unwrap();
         assert_eq!(repo.file_bytes_at(&path, Some(":0")).unwrap().unwrap(), bytes(&changed));
     }
+}
+
+#[test]
+fn a_part_of_a_file_with_a_clean_filter_is_not_staged_unfiltered() {
+    let fx = Fixture::new();
+    fx.write(".gitattributes", "*.secret filter=mask\n*.off filter=missing\n");
+    fx.git(&["config", "filter.mask.clean", "tr a-y b-z"]);
+    let (old, new) = ("one\ntwo\n", "one\nchanged\n");
+    for name in ["a.secret", "a.off"] {
+        fx.write(name, old);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let staged = |name: &str| fx.git(&["show", &format!(":{name}")]);
+    let masked = staged("a.secret");
+    assert_ne!(masked.trim(), old.trim(), "the filter ran");
+    let utf8 = |_: &Path| Ok(encoding_rs::UTF_8);
+    for name in ["a.secret", "new.secret"] {
+        let path = fx.path(name);
+        fx.write(name, new);
+        let patch = build_partial_patch(name, "", new, &[0]);
+        let options = CommitOptions {
+            partial: vec![PartialCommitFile {
+                path: path.clone().into(),
+                hunks: vec![range(&diff_hunks(old, new)[0])],
+                line_hunks: Vec::new(),
+                prepared: None,
+            }],
+            ..Default::default()
+        };
+        for refused in [
+            repo.stage_hunks(&path, new, &[0], encoding_rs::UTF_8).unwrap_err(),
+            repo.stage_patch(&patch, &utf8).unwrap_err(),
+            repo.commit_with("partial", &options, &utf8).unwrap_err(),
+        ] {
+            assert!(refused.message.contains("Git filter `mask`"), "{name}: {}", refused.message);
+        }
+    }
+    assert_eq!(staged("a.secret"), masked);
+    assert_eq!(fx.git(&["ls-files", "new.secret"]), "");
+    assert_eq!(fx.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    // The whole file goes through the filter, and a filter that isn't set up doesn't count.
+    repo.stage(&[fx.path("a.secret")]).unwrap();
+    assert!(!staged("a.secret").contains("changed"));
+    fx.write("a.off", new);
+    repo.stage_hunks(&fx.path("a.off"), new, &[0], encoding_rs::UTF_8).unwrap();
+    assert_eq!(staged("a.off").trim(), new.trim());
 }
 
 #[test]

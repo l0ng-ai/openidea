@@ -6,6 +6,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { MainToolbarSettings } from "@/bindings";
 import { getAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
 import { isAbsolutePath } from "@/platform/paths";
 import { isRemoteWindow } from "@/platform/remote";
@@ -35,15 +36,43 @@ export const TOOLBAR_SIDES: readonly ToolbarSide[] = ["left", "center", "right"]
 /** The entries shown, per group. */
 export type ShownToolbar = Omit<ToolbarLayout, "hidden">;
 
+/** `separator:1`, `separator:2`…: a line between two entries. */
+const SEPARATOR_PREFIX = "separator:";
+export const isSeparatorEntry = (id: string) => id.startsWith(SEPARATOR_PREFIX);
+
 export const isActionEntry = (id: string) => id.startsWith(ACTION_PREFIX);
 export const entryAction = (id: string) => id.slice(ACTION_PREFIX.length);
+
+/** A separator entry `layout` doesn't have yet. */
+export function newSeparator(layout: ToolbarLayout): string {
+  const used = new Set(TOOLBAR_SIDES.flatMap((side) => layout[side]));
+  let n = 1;
+  while (used.has(`${SEPARATOR_PREFIX}${n}`)) n++;
+  return `${SEPARATOR_PREFIX}${n}`;
+}
+
+/** The entries of a side without separators that separate nothing: at its ends and next to another one. */
+export function withoutLooseSeparators(entries: readonly string[], shows: (id: string) => boolean): string[] {
+  const out: string[] = [];
+  let pending: string | undefined;
+  for (const id of entries) {
+    if (isSeparatorEntry(id)) {
+      if (out.length) pending ??= id;
+    } else if (shows(id)) {
+      if (pending !== undefined) out.push(pending);
+      pending = undefined;
+      out.push(id);
+    }
+  }
+  return out;
+}
 
 const byPriority = (a: TitleItemContribution, b: TitleItemContribution) =>
   a.priority - b.priority || a.id.localeCompare(b.id);
 
 /** Widgets in their default place (built-ins included), by side. */
 function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[]; right: string[] } {
-  const all = [...items];
+  const all = [...items].filter((i) => i.defaultVisible !== false);
   const left = all
     .filter((i) => i.align === "left")
     .sort(byPriority)
@@ -56,9 +85,17 @@ function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[
 }
 
 export function defaultToolbar(items: Iterable<TitleItemContribution>): ToolbarLayout {
-  const { left, right } = defaultWidgets(items);
-  return { left, center: [], right: [...right, SEARCH_ENTRY], hidden: [] };
+  const list = [...items];
+  const { left, right } = defaultWidgets(list);
+  return { left, center: [], right: [...right, SEARCH_ENTRY], hidden: defaultHidden(list) };
 }
+
+/** Widgets that are only added by hand (`defaultVisible: false`). */
+const defaultHidden = (items: readonly TitleItemContribution[]) =>
+  items
+    .filter((i) => i.defaultVisible === false)
+    .sort(byPriority)
+    .map((i) => i.id);
 
 /**
  * The entries to show per side: the saved order, plus widgets registered since
@@ -102,14 +139,31 @@ export function editableToolbar(
   items: Iterable<TitleItemContribution>,
 ): ToolbarLayout {
   const list = [...items];
-  return { ...resolveToolbar(saved, list), hidden: saved ? [...(saved.hidden ?? [])] : [] };
+  const shown = resolveToolbar(saved, list);
+  if (!saved) return { ...shown, hidden: defaultHidden(list) };
+  const hidden = [...(saved.hidden ?? [])];
+  // Hand-added widgets registered since the layout was saved are not shown, so they are hidden.
+  const placed = new Set([...TOOLBAR_SIDES.flatMap((side) => shown[side]), ...hidden]);
+  for (const id of defaultHidden(list)) if (!placed.has(id)) hidden.push(id);
+  return { ...shown, hidden };
 }
 
 export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemContribution>): string {
   if (id === PROJECT_WIDGET) return "Project Widget";
+  if (isSeparatorEntry(id)) return "Separator";
   if (id === VCS_WIDGET && !items.has(id)) return "VCS Widget";
   if (isActionEntry(id)) return getAction(entryAction(id))?.title ?? entryAction(id);
   return items.get(id)?.title ?? id;
+}
+
+/** Localised display label of a toolbar entry; action titles are already localised (or verbatim). */
+export function widgetLabel(
+  id: string,
+  items: ReadonlyMap<string, TitleItemContribution>,
+  translate: (text: string) => string = tx,
+): string {
+  const title = widgetTitle(id, items);
+  return isActionEntry(id) ? title : translate(title);
 }
 
 /** A widget's icon in Customize Main Toolbar. */

@@ -4,6 +4,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 vi.mock(import("@/platform/ipc"), async (importOriginal) => ({
   ...(await importOriginal()),
   commands: { fsReadText: (path: string) => path } as never,
+  isTauri: () => true,
   call: (async () => "/**\n * Uses foo()\n */\n  const x = foo();\n") as never,
 }));
 vi.mock(import("@/editor/api"), async (importOriginal) => ({ ...(await importOriginal()), editorsFor: () => [] }));

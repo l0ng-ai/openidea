@@ -224,6 +224,12 @@
   flex-direction: column;
   min-width: 0;
 }
+.newer {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-1) var(--space-2);
+}
 .speedSearch {
   position: absolute;
   top: 4px;
@@ -447,8 +453,6 @@
 }
 .graph {
   flex: none;
-  /* Leave room for the subject when the graph has many lanes: the lanes past it are cut off, not squeezed. */
-  max-width: calc(100% - min(120px, 50%));
   fill: none;
   stroke-width: 1.6;
   overflow: visible;

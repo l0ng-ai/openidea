@@ -4,7 +4,7 @@ import { registerAction } from "@/platform/actions";
 import type { GradleModel, MavenModel } from "@/platform/ipc";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { goalCompletions } from "./model";
-import { pushHistory, useBuild } from "./store";
+import { pushHistory, readHistory, useBuild } from "./store";
 
 beforeEach(() => {
   localStorage.clear();
@@ -19,6 +19,7 @@ it.each([
   { line: "mvn install", profiles: ["-Pprod"] },
   { line: "mvn install -P test", profiles: ["-P", "test"] },
   { line: "mvn install --activate-profiles=test", profiles: ["--activate-profiles=test"] },
+  { line: "mvnd install", profiles: ["-Pprod"] },
 ])("runs a typed Maven goal with its intended profiles: $line", async ({ line, profiles }) => {
   const started: unknown[] = [];
   const off = registerAction({
@@ -71,6 +72,7 @@ it.each([
         config: expect.objectContaining({ args: ["install", ...profiles], cwd: "shop" }),
       }),
     ]);
+    expect(readHistory("maven")).toEqual([line.replace(/^mvnd? /, "")]);
   } finally {
     off();
     useBuild.setState({ settings });

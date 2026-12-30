@@ -67,6 +67,24 @@ it("announces the app's web server port once it appears on the console", () => {
   expect(useDebugRunSessions.getState().serviceSessions).toBe(withPort);
 });
 
+it("tracks Spring Boot startup readiness, failure, and exit code on debug service summaries", () => {
+  const boot: RunConfig = { ...config, id: "boot:app", name: "App", kind: "spring-boot" };
+  adoptSession(1, { runConfig: boot });
+  expect(useDebugRunSessions.getState().serviceSessions).toMatchObject([{ id: 1, startupState: "starting" }]);
+
+  appendConsole(1, "stdout", "Started DemoApplication in 1.2 seconds\n");
+  expect(useDebugRunSessions.getState().serviceSessions).toMatchObject([{ id: 1, startupState: "ready" }]);
+
+  appendConsole(1, "stderr", "o.s.boot.SpringApplication : Application run failed\n");
+  expect(useDebugRunSessions.getState().serviceSessions).toMatchObject([{ id: 1, startupState: "failed" }]);
+
+  handleDebugEvent(1, { kind: "exited", code: 1, signal: null });
+  handleDebugEvent(1, { kind: "terminated" });
+  expect(useDebugRunSessions.getState().serviceSessions).toMatchObject([
+    { id: 1, status: "terminated", startupState: "failed", exitCode: 1 },
+  ]);
+});
+
 it("stops shared-process debugger roots without stopping their process until requested", async () => {
   adoptSession(1, { runConfig: config, process: 7 });
   await stopSession(1, { stopProcess: false });

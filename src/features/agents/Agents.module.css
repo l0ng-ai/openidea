@@ -396,6 +396,20 @@
   white-space: nowrap;
   color: var(--fg-subtle);
 }
+.chooserBranch {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  min-width: 0;
+  max-width: 35%;
+  color: var(--fg-subtle);
+}
+.chooserBranch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .chooserHint {
   color: var(--fg-muted);
   font-size: var(--fs-small);

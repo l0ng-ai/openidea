@@ -46,6 +46,14 @@ pub struct PickAtCall {
     pub keys: Vec<String>,
 }
 
+/// An anchored `reveal-at` call recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealViewAtCall {
+    pub view: String,
+    pub path: String,
+    pub range: Range,
+}
+
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
@@ -126,8 +134,38 @@ struct Editor {
 
 type DatabaseSchemaKey = (String, String, Option<String>, String, String);
 
+/// A [`crate::host::start_fetch`] request in the mock.
+enum StartedFetch {
+    /// Answered at start; the outcome waits for [`MockHost::finish_fetches`].
+    Running {
+        outcome: Result<HttpResponse, Error>,
+        timer: Option<String>,
+    },
+    Finished(Result<HttpResponse, Error>),
+    /// Taken or cancelled: what later polls return.
+    Gone(Error),
+}
+
+struct ExternalFile {
+    bytes: Vec<u8>,
+    revision: u64,
+}
+
+impl State {
+    fn put_external(&mut self, path: String, bytes: Vec<u8>) {
+        self.next_revision += 1;
+        self.external.insert(path, Rc::new(ExternalFile { bytes, revision: self.next_revision }));
+    }
+
+    fn external_text(&self, path: &str) -> Result<String, Error> {
+        let file = self.external.get(path).ok_or_else(|| Error::NotFound(path.into()))?;
+        String::from_utf8(file.bytes.clone()).map_err(|_| Error::Invalid(format!("{path}: not valid UTF-8 text")))
+    }
+}
+
 #[derive(Default)]
 struct State {
+    input_method: Option<InputMethodSnapshot>,
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
@@ -137,9 +175,8 @@ struct State {
     file_bytes: BTreeMap<String, Vec<u8>>,
 
     /// Files outside every project, for `fs.read` (absolute paths).
-    external: BTreeMap<String, String>,
-    /// The same, for what `fs::write_bytes` put there.
-    external_bytes: BTreeMap<String, Vec<u8>>,
+    external: BTreeMap<String, Rc<ExternalFile>>,
+    next_revision: u64,
     dirs: BTreeSet<String>,
     editor: Option<Editor>,
     selected_paths: Vec<String>,
@@ -149,6 +186,7 @@ struct State {
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
     pick_at_calls: Vec<PickAtCall>,
+    reveal_view_at_calls: Vec<RevealViewAtCall>,
     message_calls: Vec<MessageCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
@@ -160,6 +198,9 @@ struct State {
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
     streams: BTreeMap<u64, VecDeque<u8>>,
     next_stream: u64,
+    /// [`crate::host::start_fetch`] requests by id, until their handle is dropped.
+    started: BTreeMap<u64, StartedFetch>,
+    next_started: u64,
     loopbacks: BTreeSet<u64>,
     next_loopback: u64,
     output: BTreeMap<String, String>,
@@ -214,6 +255,7 @@ struct State {
     maven_reloads: u32,
     maven_runs: Vec<MavenRunRequest>,
     project_structure: Option<ProjectStructure>,
+    script_libraries: Option<ScriptLibraries>,
     sdks: Vec<SdkInfo>,
     artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
@@ -224,7 +266,10 @@ struct State {
     styled_decorations: BTreeMap<(String, String), Vec<StyledDecoration>>,
     actionable_decorations: BTreeMap<(String, String), Vec<ActionableDecoration>>,
     inline_labels: BTreeMap<(String, String), Vec<InlineLabel>>,
+    font_decorations: BTreeMap<(String, String), Vec<FontDecoration>>,
+    font_labels: BTreeMap<(String, String), Vec<FontInlineLabel>>,
     file_decorations: BTreeMap<(String, String), FileDecoration>,
+    editor_notices: BTreeMap<(String, String), EditorNotice>,
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
     revealed_ranges: Vec<Range>,
@@ -233,6 +278,7 @@ struct State {
     requests: Vec<HttpRequest>,
     websockets: BTreeMap<u64, WebSocketState>,
     next_websocket: u64,
+    program_states: BTreeMap<String, ProgramState>,
     processes: BTreeMap<String, ProcessHandler>,
     runs: Vec<ProcessRun>,
     /// The programs `start`ed, by handle id.
@@ -240,6 +286,8 @@ struct State {
     next_child: u64,
     refreshed: Vec<String>,
     line_marker_refreshes: Vec<(String, Option<String>)>,
+    tab_title_refreshes: Vec<(String, Option<String>)>,
+    inlay_hint_refreshes: Vec<(String, Option<String>)>,
     rendered_doc_refreshes: Vec<(String, Option<String>)>,
     project_view_refreshes: Vec<(String, Option<String>)>,
     project_view_selections: Vec<(String, String, bool)>,
@@ -283,8 +331,11 @@ struct State {
     lsp_references: BTreeMap<(String, String, u32, u32), Vec<Location>>,
     lsp_hovers: BTreeMap<(String, String, u32, u32), String>,
     lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
+    mcp_tools_changes: usize,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
+    plugin_apis: BTreeMap<(String, String), Result<String, Error>>,
+    plugin_api_calls: Vec<MockApiCall>,
     run_targets: BTreeMap<(String, String), crate::PluginRunTargetWithOverrides>,
     run_configurations: BTreeMap<String, crate::PluginRunConfiguration>,
     execution_configurations: BTreeMap<String, crate::PluginExecutionConfiguration>,
@@ -309,6 +360,15 @@ struct State {
     locale: Option<String>,
     appearance: Appearance,
     http_environments: BTreeMap<String, String>,
+}
+
+/// A call the plugin made to another plugin's API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MockApiCall {
+    pub api: String,
+    pub method: String,
+    /// JSON, as the plugin passed it.
+    pub params: Option<String>,
 }
 
 /// What the plugin sent a language server.
@@ -338,6 +398,10 @@ pub struct MockLogTab {
 
 /// At most 8 programs a plugin may keep running, as the host allows.
 const MAX_CHILDREN: usize = 8;
+/// Most paths one `Project::read_files` call accepts (as the host enforces).
+const MAX_BATCH_READ_FILES: usize = 512;
+/// Most total text one `Project::read_files` call returns (as the host enforces).
+const MAX_BATCH_READ_BYTES: usize = 16 << 20;
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
@@ -500,6 +564,11 @@ impl MockHost {
     pub fn project_structure(&self) -> Option<ProjectStructure> {
         self.state.borrow().project_structure.clone()
     }
+    /// The script libraries last set with [`crate::Project::set_script_libraries`]; `None` before
+    /// the first call or after an empty one.
+    pub fn script_libraries(&self) -> Option<ScriptLibraries> {
+        self.state.borrow().script_libraries.clone()
+    }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
         self.state.borrow_mut().restricted = restricted;
@@ -522,9 +591,21 @@ impl MockHost {
     pub fn actionable_decorations(&self) -> BTreeMap<(String, String), Vec<ActionableDecoration>> {
         self.state.borrow().actionable_decorations.clone()
     }
+    /// Font decoration snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_decorations(&self) -> BTreeMap<(String, String), Vec<FontDecoration>> {
+        self.state.borrow().font_decorations.clone()
+    }
+    /// Font inline label snapshots (API 1.26) keyed by (set id, absolute path).
+    pub fn font_labels(&self) -> BTreeMap<(String, String), Vec<FontInlineLabel>> {
+        self.state.borrow().font_labels.clone()
+    }
     /// Tree decoration snapshots keyed by (set id, absolute path).
     pub fn file_decorations(&self) -> BTreeMap<(String, String), FileDecoration> {
         self.state.borrow().file_decorations.clone()
+    }
+    /// Current editor notices by (notice id, absolute path).
+    pub fn editor_notices(&self) -> BTreeMap<(String, String), EditorNotice> {
+        self.state.borrow().editor_notices.clone()
     }
     /// `(set, path)` → `(note, tooltip)` set with `set_file_note`.
     pub fn file_notes(&self) -> BTreeMap<(String, String), (String, Option<String>)> {
@@ -618,7 +699,7 @@ impl MockHost {
     /// once an `fs.read:<a directory above it>` capability is granted, writable
     /// with `fs.write:`. Directories are inferred from the paths it holds.
     pub fn add_external_file(&self, path: &str, text: &str) {
-        self.state.borrow_mut().external.insert(path.to_owned(), text.to_owned());
+        self.state.borrow_mut().put_external(path.into(), text.as_bytes().to_vec());
     }
 
     /// Focuses an editor on `text` with selections `(line, col, line, col)`.
@@ -794,6 +875,21 @@ impl MockHost {
         self.state.borrow().timers.clone()
     }
 
+    /// Finishes every request started with [`crate::host::start_fetch`] (the `on_fetch`
+    /// handler answered it when it started) and returns the completion timer events to
+    /// hand to the plugin's handler, as the IDE fires them.
+    pub fn finish_fetches(&self) -> Vec<crate::Event> {
+        let mut s = self.state.borrow_mut();
+        let mut events = Vec::new();
+        for started in s.started.values_mut() {
+            if let StartedFetch::Running { outcome, timer } = started {
+                events.extend(timer.take().map(crate::Event::Timer));
+                *started = StartedFetch::Finished(outcome.clone());
+            }
+        }
+        events
+    }
+
     /// Fires timer `id` as the IDE would: it is no longer pending, and the event to hand
     /// to the plugin's handler is returned (`None` when no such timer is pending).
     pub fn fire_timer(&self, id: &str) -> Option<crate::Event> {
@@ -861,8 +957,9 @@ impl MockHost {
     }
 
     /// The answer the next [`crate::host::pick`], [`crate::host::input`],
-    /// [`crate::host::confirm`] or [`crate::host::message`] gets: the chosen keys,
-    /// the text (one element), anything for OK, or `None` for dismissed.
+    /// [`crate::host::confirm`], [`crate::host::message`] or
+    /// [`crate::host::read_key`] gets: the chosen keys, the text (one element),
+    /// the pressed key (one element), anything for OK, or `None` for dismissed.
     /// Unscripted prompts are dismissed.
     pub fn answer_next_prompt(&self, answer: Option<&[&str]>) {
         let answer = answer.map(|a| a.iter().map(|&s| s.to_owned()).collect());
@@ -879,6 +976,11 @@ impl MockHost {
         self.state.borrow().revealed_views.clone()
     }
 
+    /// Anchored `reveal-at` calls recorded by [`crate::host::reveal_view_at`], in order.
+    pub fn reveal_view_at_calls(&self) -> Vec<RevealViewAtCall> {
+        self.state.borrow().reveal_view_at_calls.clone()
+    }
+
     /// Active stripe badges set with [`crate::host::set_view_badge`], by view id.
     pub fn view_badges(&self) -> BTreeMap<String, String> {
         self.state.borrow().view_badges.clone()
@@ -887,6 +989,16 @@ impl MockHost {
     /// Project roots and optional paths passed to [`crate::Project::refresh_line_markers`], in order.
     pub fn line_marker_refreshes(&self) -> Vec<(String, Option<String>)> {
         self.state.borrow().line_marker_refreshes.clone()
+    }
+
+    /// Project roots and optional paths passed to [`crate::Project::refresh_inlay_hints`], in order.
+    pub fn inlay_hint_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().inlay_hint_refreshes.clone()
+    }
+
+    /// Refresh requests recorded for editor tab titles.
+    pub fn tab_title_refreshes(&self) -> Vec<(String, Option<String>)> {
+        self.state.borrow().tab_title_refreshes.clone()
     }
 
     /// Project roots and optional paths passed to [`crate::Project::refresh_rendered_docs`], in order.
@@ -1175,6 +1287,24 @@ impl MockHost {
     pub fn language_server_notifications(&self) -> Vec<MockServerMessage> {
         self.state.borrow().lsp_notifications.clone()
     }
+    /// Makes another plugin answer `method` of its `api` with `answer` (JSON, or its error).
+    /// An API with no answer set is not installed: calls to it are not-found.
+    pub fn set_plugin_api(&self, api: &str, method: &str, answer: Result<&str, Error>) {
+        self.state.borrow_mut().plugin_apis.insert((api.into(), method.into()), answer.map(str::to_owned));
+    }
+    /// The calls the plugin made to other plugins' APIs, in order.
+    pub fn plugin_api_calls(&self) -> Vec<MockApiCall> {
+        self.state.borrow().plugin_api_calls.clone()
+    }
+    /// The open project, to call an [`ApiProvider`](crate::ApiProvider) as the IDE does.
+    pub fn project(&self) -> crate::Project {
+        self.invocation().project().expect("the mock has a project")
+    }
+    /// Number of runtime tool list changes sent to the host.
+    pub fn mcp_tools_changes(&self) -> usize {
+        self.state.borrow().mcp_tools_changes
+    }
+
     /// Configures only argv discovery; the mock has no token or URL.
     pub fn set_mcp_stdio_command(&self, command: Option<Vec<String>>) {
         self.state.borrow_mut().mcp_stdio = command;
@@ -1289,6 +1419,11 @@ impl MockHost {
         self.state.borrow_mut().locale = Some(tag.into());
     }
 
+    /// Input source returned by the mock desktop; `None` by default.
+    pub fn set_input_method(&self, snapshot: Option<InputMethodSnapshot>) {
+        self.state.borrow_mut().input_method = snapshot;
+    }
+
     /// The appearance [`crate::host::appearance`] reports ([`Appearance::Light`] by default).
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.borrow_mut().appearance = appearance;
@@ -1328,6 +1463,19 @@ impl MockHost {
     /// Requests the plugin made, as sent (secrets filled in).
     pub fn requests(&self) -> Vec<HttpRequest> {
         self.state.borrow().requests.clone()
+    }
+
+    /// Sets a process grant for tests. A granted program defaults to Ready.
+    /// Register it with [`Self::on_process`] to simulate installation, then
+    /// queue the user's decision with [`Self::answer_next_prompt`].
+    pub fn set_program_state(&self, program: &str, state: ProgramState) {
+        let mut s = self.state.borrow_mut();
+        let cap = format!("process:{program}");
+        s.capabilities.retain(|c| c != &cap);
+        if state != ProgramState::NotGranted {
+            s.capabilities.push(cap);
+        }
+        s.program_states.insert(program.into(), state);
     }
 
     /// What running `process:<program>` does: `(args, stdin) → output`.
@@ -1485,7 +1633,7 @@ pub mod current {
     fn has_children(s: &State, dir: &str) -> bool {
         let under =
             |p: &String| matches!(p.strip_prefix(dir), Some(rest) if rest.starts_with('/') || rest.starts_with('\\'));
-        s.external.keys().any(under) || s.external_bytes.keys().any(under)
+        s.external.keys().any(under)
     }
 
     /// The mock holds no file system, so a directory exists when a grant names
@@ -1508,8 +1656,11 @@ pub mod current {
     /// directory, and a parent directory that exists.
     fn check_writable(s: &State, path: &str) -> Result<(), Error> {
         check_external(s, "fs.write", path)?;
-        if has_children(s, path) {
+        if path == PLUGIN_DIR || has_children(s, path) {
             return Err(Error::Invalid(format!("{path}: is a directory")));
+        }
+        if s.editor.as_ref().is_some_and(|e| e.path == path && e.version > 1) {
+            return Err(Error::Invalid(format!("{path}: unsaved changes")));
         }
         match parent_dir(path) {
             Some(dir) if dir_exists(s, dir) => Ok(()),
@@ -1851,6 +2002,11 @@ pub mod current {
         Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        with(|s| require(s, "events.input"))?;
+        Ok(with(|s| s.answers.pop_front().flatten()).and_then(|a| a.into_iter().next()))
+    }
+
     pub fn confirm(_title: &str, _body: &str) -> Result<bool, Error> {
         Ok(with(|s| s.answers.pop_front().flatten()).is_some())
     }
@@ -1865,6 +2021,22 @@ pub mod current {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         with(|s| s.revealed_views.push(view.to_owned()));
+        Ok(())
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        let b = path.as_bytes();
+        let absolute = path.starts_with('/')
+            || path.starts_with("\\\\")
+            || (b.first().is_some_and(u8::is_ascii_alphabetic)
+                && b.get(1) == Some(&b':')
+                && matches!(b.get(2), Some(b'/' | b'\\')));
+        if !absolute || path.len() > 8192 || path.chars().any(char::is_control) {
+            return Err(Error::Invalid("expected an absolute UI path of at most 8192 bytes".into()));
+        }
+        with(|s| {
+            s.reveal_view_at_calls.push(RevealViewAtCall { view: view.to_owned(), path: path.to_owned(), range });
+        });
         Ok(())
     }
 
@@ -2013,6 +2185,44 @@ pub mod current {
         })
     }
 
+    pub fn project_read_files(p: &ProjectRes, paths: &[&str]) -> Result<Vec<Option<String>>, Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            if paths.len() > MAX_BATCH_READ_FILES {
+                return Err(Error::Invalid(format!(
+                    "read-files accepts at most {MAX_BATCH_READ_FILES} paths per call; split into smaller batches"
+                )));
+            }
+            let root = p.root.as_str();
+            let mut out = Vec::with_capacity(paths.len());
+            let mut total = 0usize;
+            for path in paths {
+                let text = match rel_in_root(p, path) {
+                    Ok(rel) => {
+                        let open = s.editor.as_ref().filter(|e| e.path == *path || e.path == format!("{root}/{rel}"));
+                        if let Some(editor) = open {
+                            Some(editor.text.clone())
+                        } else {
+                            s.files.get(rel).or_else(|| s.files.get(*path)).cloned()
+                        }
+                    }
+                    Err(_) => None,
+                };
+                if let Some(text) = &text {
+                    total = total.saturating_add(text.len());
+                }
+                out.push(text);
+            }
+            if total > MAX_BATCH_READ_BYTES {
+                return Err(Error::Invalid(format!(
+                    "read-files returns at most {} MiB of text per call; split into smaller batches",
+                    MAX_BATCH_READ_BYTES >> 20
+                )));
+            }
+            Ok(out)
+        })
+    }
+
     pub fn project_read_bytes(p: &ProjectRes, path: &str) -> Result<Vec<u8>, Error> {
         with(|s| {
             require(s, "project.read")?;
@@ -2106,40 +2316,31 @@ pub mod current {
             if let Some(e) = s.editor.as_ref().filter(|e| e.path == path) {
                 return Ok(e.text.clone());
             }
-            if let Some(text) = s.external.get(path) {
-                return Ok(text.clone());
-            }
-            match s.external_bytes.get(path) {
-                Some(bytes) => String::from_utf8(bytes.clone())
-                    .map_err(|_| Error::Invalid(format!("{path}: not valid UTF-8 text"))),
-                None => Err(Error::NotFound(path.into())),
-            }
+            s.external_text(path)
         })
     }
 
     pub fn fs_read_bytes(path: &str) -> Result<Vec<u8>, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
-            if let Some(bytes) = s.external_bytes.get(path) {
-                return Ok(bytes.clone());
+            s.external.get(path).map(|file| file.bytes.clone()).ok_or_else(|| Error::NotFound(path.into()))
+        })
+    }
+
+    fn source_file<'a>(s: &'a State, path: &str) -> Result<&'a Rc<ExternalFile>, Error> {
+        check_external(s, "fs.read", path)?;
+        s.external.get(path).ok_or_else(|| {
+            if path == PLUGIN_DIR || has_children(s, path) {
+                Error::Invalid(format!("{path}: not a file"))
+            } else {
+                Error::NotFound(path.into())
             }
-            let text = s.external.get(path).ok_or_else(|| Error::NotFound(path.into()))?;
-            Ok(text.clone().into_bytes())
         })
     }
 
     pub fn fs_read_range(path: &str, offset: u64, max: u32) -> Result<crate::host::fs::ByteRange, Error> {
         with(|s| {
-            check_external(s, "fs.read", path)?;
-            let bytes =
-                s.external_bytes.get(path).map(Vec::as_slice).or_else(|| s.external.get(path).map(String::as_bytes));
-            let Some(bytes) = bytes else {
-                return if path == PLUGIN_DIR || has_children(s, path) {
-                    Err(Error::Invalid(format!("{path}: not a file")))
-                } else {
-                    Err(Error::NotFound(path.into()))
-                };
-            };
+            let bytes = &source_file(s, path)?.bytes;
             let size = bytes.len() as u64;
             let offset = offset.min(size);
             let len = u64::from(max).min(16 << 20).min(size - offset);
@@ -2148,14 +2349,87 @@ pub mod current {
         })
     }
 
+    pub fn fs_source_version_of(path: &str) -> Result<crate::host::fs::SourceVersion, Error> {
+        with(|s| {
+            let file = source_file(s, path)?;
+            Ok(crate::host::fs::SourceVersion { size: file.bytes.len() as u64, revision: file.revision.to_string() })
+        })
+    }
+
+    pub struct WriteSessionRes {
+        owner: Rc<RefCell<State>>,
+        source: String,
+        original: Rc<ExternalFile>,
+        target: String,
+        target_revision: Option<u64>,
+        output: RefCell<Option<Vec<u8>>>,
+    }
+
+    pub fn fs_begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSessionRes, Error> {
+        with(|s| {
+            let original = source_file(s, source)?;
+            check_writable(s, target)?;
+            if original.revision.to_string() != expected_revision {
+                return Err(Error::Stale);
+            }
+            Ok(WriteSessionRes {
+                owner: CURRENT.with(|c| c.borrow().as_ref().unwrap().clone()),
+                source: source.into(),
+                original: original.clone(),
+                target: target.into(),
+                target_revision: s.external.get(target).map(|file| file.revision),
+                output: RefCell::new(Some(Vec::new())),
+            })
+        })
+    }
+
+    impl WriteSessionRes {
+        fn take_output(&self) -> Result<Vec<u8>, Error> {
+            self.output.take().ok_or_else(|| Error::Invalid("write session has failed".into()))
+        }
+    }
+
+    pub fn fs_copy_range(session: &WriteSessionRes, offset: u64, length: u64) -> Result<(), Error> {
+        let mut output = session.take_output()?;
+        let bytes = &session.original.bytes;
+        let end = offset
+            .checked_add(length)
+            .filter(|&end| end <= bytes.len() as u64)
+            .ok_or_else(|| Error::Invalid("range outside the source file".into()))?;
+        output.extend_from_slice(&bytes[offset as usize..end as usize]);
+        session.output.replace(Some(output));
+        Ok(())
+    }
+
+    pub fn fs_append(session: &WriteSessionRes, data: &[u8]) -> Result<(), Error> {
+        let mut output = session.take_output()?;
+        if data.len() > 16 << 20 {
+            return Err(Error::Invalid("append exceeds 16 MiB".into()));
+        }
+        output.extend_from_slice(data);
+        session.output.replace(Some(output));
+        Ok(())
+    }
+
+    pub fn fs_commit(session: WriteSessionRes) -> Result<(), Error> {
+        let output = session.take_output()?;
+        let mut s = session.owner.borrow_mut();
+        check_external(&s, "fs.read", &session.source)?;
+        check_writable(&s, &session.target)?;
+        if s.external.get(&session.source).map(|file| file.revision) != Some(session.original.revision)
+            || s.external.get(&session.target).map(|file| file.revision) != session.target_revision
+        {
+            return Err(Error::Stale);
+        }
+        s.put_external(session.target, output);
+        Ok(())
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
-            if let Some(text) = s.external.get(path) {
-                return Ok(FileStat { kind: FileKind::File, size: text.len() as u64, modified: None });
-            }
-            if let Some(bytes) = s.external_bytes.get(path) {
-                return Ok(FileStat { kind: FileKind::File, size: bytes.len() as u64, modified: None });
+            if let Some(file) = s.external.get(path) {
+                return Ok(FileStat { kind: FileKind::File, size: file.bytes.len() as u64, modified: None });
             }
             // A directory is a prefix of the files the mock holds.
             if path == PLUGIN_DIR || has_children(s, path) {
@@ -2167,19 +2441,13 @@ pub mod current {
     }
 
     pub fn fs_write_file(path: &str, text: &str) -> Result<(), Error> {
-        with(|s| {
-            check_writable(s, path)?;
-            s.external_bytes.remove(path);
-            s.external.insert(path.to_owned(), text.to_owned());
-            Ok(())
-        })
+        fs_write_bytes(path, text.as_bytes())
     }
 
     pub fn fs_write_bytes(path: &str, bytes: &[u8]) -> Result<(), Error> {
         with(|s| {
             check_writable(s, path)?;
-            s.external.remove(path);
-            s.external_bytes.insert(path.to_owned(), bytes.to_vec());
+            s.put_external(path.into(), bytes.to_vec());
             Ok(())
         })
     }
@@ -2187,11 +2455,11 @@ pub mod current {
     pub fn fs_read_dir(path: &str) -> Result<Vec<crate::host::fs::DirEntry>, Error> {
         with(|s| {
             check_external(s, "fs.read", path)?;
-            if s.external.contains_key(path) || s.external_bytes.contains_key(path) {
+            if s.external.contains_key(path) {
                 return Err(Error::Invalid(format!("{path}: not a directory")));
             }
             let mut entries: BTreeMap<String, FileKind> = BTreeMap::new();
-            for file in s.external.keys().chain(s.external_bytes.keys()) {
+            for file in s.external.keys() {
                 let rest = match file.strip_prefix(path) {
                     Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => &rest[1..],
                     _ => continue,
@@ -2323,8 +2591,18 @@ pub mod current {
         Ok(())
     }
 
+    pub fn project_refresh_tab_titles(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.tab_title_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
     pub fn project_refresh_rendered_docs(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
         with(|s| s.rendered_doc_refreshes.push((p.root.clone(), path.map(str::to_owned))));
+        Ok(())
+    }
+
+    pub fn project_refresh_inlay_hints(p: &ProjectRes, path: Option<&str>) -> Result<(), Error> {
+        with(|s| s.inlay_hint_refreshes.push((p.root.clone(), path.map(str::to_owned))));
         Ok(())
     }
 
@@ -2381,7 +2659,7 @@ pub mod current {
     pub fn editor_open(path: &str, selection: Option<Range>) -> Result<(), Error> {
         let text = with(|s| {
             if is_private_path(path) {
-                return s.external.get(path).cloned().ok_or_else(|| Error::NotFound(path.into()));
+                return s.external_text(path);
             }
             require(s, "project.read")?;
             let p = make_mock_project(s, s.root.clone().ok_or_else(|| Error::Invalid("no project".into()))?);
@@ -2499,18 +2777,24 @@ pub mod current {
             s.styled_decorations.clone(),
             s.actionable_decorations.clone(),
             s.inline_labels.clone(),
+            s.font_decorations.clone(),
+            s.font_labels.clone(),
         );
         s.decorations.remove(&key);
         s.markdown_decorations.remove(&key);
         s.styled_decorations.remove(&key);
         s.actionable_decorations.remove(&key);
         s.inline_labels.remove(&key);
+        s.font_decorations.remove(&key);
+        s.font_labels.remove(&key);
         insert(s, key);
         let names = (s.decorations.keys())
             .chain(s.markdown_decorations.keys())
             .chain(s.styled_decorations.keys())
             .chain(s.actionable_decorations.keys())
             .chain(s.inline_labels.keys())
+            .chain(s.font_decorations.keys())
+            .chain(s.font_labels.keys())
             .map(|(set, _)| set)
             .collect::<BTreeSet<_>>()
             .len();
@@ -2518,10 +2802,19 @@ pub mod current {
             + per_file(&s.markdown_decorations, path)
             + per_file(&s.styled_decorations, path)
             + per_file(&s.actionable_decorations, path)
-            + per_file(&s.inline_labels, path);
+            + per_file(&s.inline_labels, path)
+            + per_file(&s.font_decorations, path)
+            + per_file(&s.font_labels, path);
         if set.is_empty() || set.len() > 128 || names > 50 || count > 10_000 {
-            (s.decorations, s.markdown_decorations, s.styled_decorations, s.actionable_decorations, s.inline_labels) =
-                saved;
+            (
+                s.decorations,
+                s.markdown_decorations,
+                s.styled_decorations,
+                s.actionable_decorations,
+                s.inline_labels,
+                s.font_decorations,
+                s.font_labels,
+            ) = saved;
             return Err(Error::Invalid("decoration limit".into()));
         }
         Ok(())
@@ -2626,9 +2919,72 @@ pub mod current {
             })
         })
     }
+    fn font(font: &mut Option<DecorationFont>) -> Result<(), Error> {
+        if let Some(f) = font {
+            if let Some(size) = f.size_percent
+                && !(50..=200).contains(&size)
+            {
+                return Err(Error::Invalid("decoration font size must be 50-200 percent".into()));
+            }
+            if f.family.is_none() && f.size_percent.is_none() && f.weight.is_none() && f.style.is_none() {
+                *font = None;
+            }
+        }
+        Ok(())
+    }
+    pub fn set_font_decorations(path: &str, set: &str, items: &[FontDecoration]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                check_card_actions(&item.actions)?;
+                font(&mut item.font)?;
+                if style(&item.style) || (item.style.is_empty() && (item.colors.is_some() || item.font.is_some())) {
+                    kept.push(item);
+                }
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_decorations.insert(key, kept);
+            })
+        })
+    }
+    pub fn set_font_labels(path: &str, set: &str, items: &[FontInlineLabel]) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.read")?;
+            let path = decoration_path(s, path)?;
+            let mut kept = Vec::new();
+            for item in items {
+                let mut item = item.clone();
+                let n = item.text.chars().count();
+                if !(1..=8).contains(&n)
+                    || item.text.trim().is_empty()
+                    || item.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(Error::Invalid("a label is 1-8 characters on one line".into()));
+                }
+                if let Some(c) = &mut item.colors {
+                    c.foreground = c.foreground.as_deref().map(color).transpose()?;
+                    c.background = c.background.as_deref().map(color).transpose()?;
+                }
+                item.colors = item.colors.filter(|c| c.foreground.is_some() || c.background.is_some());
+                font(&mut item.font)?;
+                kept.push(item);
+            }
+            replace_decorations(s, set, &path, |s, key| {
+                s.font_labels.insert(key, kept);
+            })
+        })
+    }
     fn check_card_actions(actions: &[CardAction]) -> Result<(), Error> {
-        if actions.len() > 4 {
-            return Err(Error::Invalid("at most 4 actions per decoration".into()));
+        if actions.len() > 8 {
+            return Err(Error::Invalid("at most 8 actions per decoration".into()));
         }
         for a in actions {
             if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
@@ -2651,6 +3007,8 @@ pub mod current {
             s.styled_decorations.retain(|(id, _), _| id != set);
             s.actionable_decorations.retain(|(id, _), _| id != set);
             s.inline_labels.retain(|(id, _), _| id != set);
+            s.font_decorations.retain(|(id, _), _| id != set);
+            s.font_labels.retain(|(id, _), _| id != set);
             Ok(())
         })
     }
@@ -2684,6 +3042,45 @@ pub mod current {
             s.file_decorations.retain(|(id, _), _| id != set);
             s.file_notes.retain(|(id, _), _| id != set);
             s.file_icons.retain(|(id, _), _| id != set);
+            Ok(())
+        })
+    }
+    fn check_notice_id(s: &State, id: &str) -> Result<(), Error> {
+        require(s, "project.read")?;
+        if id.is_empty() || id.len() > 128 {
+            return Err(Error::Invalid("notice id must be 1-128 bytes".into()));
+        }
+        Ok(())
+    }
+    pub fn set_editor_notice(path: &str, id: &str, notice: &EditorNotice) -> Result<(), Error> {
+        with(|s| {
+            check_notice_id(s, id)?;
+            let path = decoration_path(s, path)?;
+            if notice.text.trim().is_empty()
+                || notice.text.chars().count() > 256
+                || notice.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(Error::Invalid("a notice is one non-empty line of at most 256 characters".into()));
+            }
+            check_card_actions(&notice.actions)?;
+            if notice.actions.len() > 3 || notice.actions.iter().any(|a| !s.declared_commands.contains(&a.command)) {
+                return Err(Error::Invalid("at most 3 actions with declared commands per notice".into()));
+            }
+            let key = (id.to_owned(), path);
+            let keys = s.editor_notices.keys().filter(|k| **k != key);
+            let ids: BTreeSet<_> = keys.clone().map(|(i, _)| i.as_str()).chain([id]).collect();
+            if ids.len() > 16 || keys.filter(|(_, p)| *p == key.1).count() >= 3 {
+                return Err(Error::Invalid("at most 16 notice ids and 3 notices per file".into()));
+            }
+            s.editor_notices.insert(key, notice.clone());
+            Ok(())
+        })
+    }
+    pub fn clear_editor_notice(path: Option<&str>, id: &str) -> Result<(), Error> {
+        with(|s| {
+            check_notice_id(s, id)?;
+            let path = path.map(|p| decoration_path(s, p)).transpose()?;
+            s.editor_notices.retain(|(i, p), _| i != id || path.as_ref().is_some_and(|file| p != file));
             Ok(())
         })
     }
@@ -2972,9 +3369,7 @@ pub mod current {
             for path in paths {
                 check_external(s, "fs.read", path)?;
                 let dir = format!("{}/", path.trim_end_matches('/'));
-                let exists = s.external.contains_key(*path)
-                    || s.external_bytes.contains_key(*path)
-                    || s.external.keys().chain(s.external_bytes.keys()).any(|p| p.starts_with(&dir));
+                let exists = s.external.contains_key(*path) || s.external.keys().any(|p| p.starts_with(&dir));
                 if !exists {
                     return Err(Error::Invalid(format!("{path}: no such file")));
                 }
@@ -3000,6 +3395,13 @@ pub mod current {
                 s.debounce_ms.insert(kind.to_owned(), ms);
             }
             Ok(())
+        })
+    }
+
+    pub fn current_input_method() -> Result<Option<InputMethodSnapshot>, Error> {
+        with(|s| {
+            require(s, "events.input")?;
+            Ok(s.input_method.clone())
         })
     }
 
@@ -3270,6 +3672,71 @@ pub mod current {
             }
             Ok(response)
         })
+    }
+
+    pub struct PendingResponseRes {
+        id: u64,
+        owner: Rc<RefCell<State>>,
+    }
+    impl Drop for PendingResponseRes {
+        fn drop(&mut self) {
+            self.owner.borrow_mut().started.remove(&self.id);
+        }
+    }
+    /// Checked and answered like `fetch` when it starts; the outcome waits for
+    /// `MockHost::finish_fetches`.
+    pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        let pending = with(|s| s.started.values().filter(|f| !matches!(f, StartedFetch::Gone(_))).count());
+        if pending >= 8 {
+            return Err(Error::Invalid(
+                "at most eight started requests may be pending per plugin: poll or cancel one first".into(),
+            ));
+        }
+        if timer.is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
+            return Err(Error::Invalid("timer id must be 1-128 bytes without control characters".into()));
+        }
+        let sent = with(|s| s.requests.len());
+        let outcome = fetch(req);
+        // Refused before anything was sent: fails at start, like the IDE.
+        if with(|s| s.requests.len()) == sent
+            && let Err(error) = outcome
+        {
+            return Err(error);
+        }
+        with(|s| {
+            s.next_started += 1;
+            let id = s.next_started;
+            s.started.insert(id, StartedFetch::Running { outcome, timer: timer.map(str::to_owned) });
+            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
+            Ok(PendingResponseRes { id, owner })
+        })
+    }
+    pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
+        p.id
+    }
+    pub fn pending_response_poll(p: &PendingResponseRes) -> Option<Result<HttpResponse, Error>> {
+        let mut s = p.owner.borrow_mut();
+        let started = s.started.get_mut(&p.id)?;
+        match started {
+            StartedFetch::Running { .. } => None,
+            StartedFetch::Finished(_) => {
+                let StartedFetch::Finished(outcome) = std::mem::replace(
+                    started,
+                    StartedFetch::Gone(Error::Invalid("the outcome of this request was already taken".into())),
+                ) else {
+                    unreachable!()
+                };
+                Some(outcome)
+            }
+            StartedFetch::Gone(error) => Some(Err(error.clone())),
+        }
+    }
+    pub fn pending_response_cancel(p: &PendingResponseRes) {
+        if let Some(started @ (StartedFetch::Running { .. } | StartedFetch::Finished(_))) =
+            p.owner.borrow_mut().started.get_mut(&p.id)
+        {
+            *started = StartedFetch::Gone(Error::Cancelled);
+        }
     }
 
     pub struct ResponseStreamRes {
@@ -3754,6 +4221,33 @@ pub mod current {
             answer.ok_or_else(|| Error::Failed(format!("{server}: method not found: {method}")))
         })
     }
+    pub fn plugin_api_call(
+        _project: &ProjectRes,
+        api: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        with(|s| {
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            if !s.plugin_apis.keys().any(|(known, _)| known == api) {
+                return Err(Error::NotFound(format!("{api} is not available")));
+            }
+            require(s, &format!("plugin:{api}"))?;
+            let answer = s
+                .plugin_apis
+                .get(&(api.to_owned(), method.to_owned()))
+                .cloned()
+                .ok_or_else(|| Error::NotFound(format!("{api} has no method {method}")))?;
+            s.plugin_api_calls.push(MockApiCall {
+                api: api.into(),
+                method: method.into(),
+                params: params.map(str::to_owned),
+            });
+            answer
+        })
+    }
     pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
         with(|s| {
             require(s, "code.semantics")?;
@@ -3903,6 +4397,23 @@ pub mod current {
             Ok(())
         })
     }
+    /// Checks the names only: the host also refuses files that are missing or not readable.
+    pub fn set_script_libraries(_project: &ProjectRes, libraries: &ScriptLibraries) -> Result<(), Error> {
+        with(|s| {
+            require(s, "project.structure")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            for file in &libraries.files {
+                check_absolute(file)?;
+                if !(file.ends_with(".d.ts") || file.ends_with(".js")) {
+                    return Err(Error::Invalid(format!("{file}: not a .d.ts or .js file")));
+                }
+            }
+            s.script_libraries = (*libraries != ScriptLibraries::default()).then(|| libraries.clone());
+            Ok(())
+        })
+    }
     pub fn build_artifacts(_project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
         with(|s| {
             require(s, "build.read")?;
@@ -3963,6 +4474,10 @@ pub mod current {
             Ok(())
         })
     }
+    pub fn mcp_tools_changed() {
+        with(|s| s.mcp_tools_changes += 1);
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         with(|s| s.mcp_stdio.clone())
     }
@@ -4557,6 +5072,44 @@ pub mod current {
         Ok(())
     }
 
+    fn approval(s: &State, program: &str) -> ProgramState {
+        if require(s, &format!("process:{program}")).is_err() {
+            return ProgramState::NotGranted;
+        }
+        s.program_states.get(program).copied().unwrap_or(ProgramState::Ready)
+    }
+
+    pub fn program_state(program: &str, _cwd: Option<&ProjectRes>) -> Result<ProgramState, Error> {
+        Ok(with(|s| approval(s, program)))
+    }
+
+    pub fn approve_program(program: &str) -> Result<ProgramState, Error> {
+        with(|s| {
+            require(s, &format!("process:{program}"))?;
+            if approval(s, program) != ProgramState::NotApproved {
+                return Err(Error::Invalid(format!("process:{program} already has an approved executable")));
+            }
+            if !s.processes.contains_key(program) {
+                return Err(Error::NotFound(program.into()));
+            }
+            if s.answers.pop_front().flatten().is_none() {
+                return Err(Error::Cancelled);
+            }
+            s.program_states.insert(program.into(), ProgramState::Ready);
+            Ok(ProgramState::Ready)
+        })
+    }
+
+    fn require_program(s: &State, program: &str) -> Result<(), Error> {
+        match approval(s, program) {
+            ProgramState::Ready => Ok(()),
+            ProgramState::NotGranted | ProgramState::Changed => Err(Error::Denied(format!("process:{program}"))),
+            ProgramState::NotApproved => {
+                Err(Error::Failed(format!("process:{program}: use Reset executable in Settings › Plugins")))
+            }
+        }
+    }
+
     pub fn run_process(
         program: &str,
         args: &[String],
@@ -4564,7 +5117,7 @@ pub mod current {
         stdin: Option<&str>,
     ) -> Result<ProcessOutput, Error> {
         with(|s| {
-            require(s, &format!("process:{program}"))?;
+            require_program(s, program)?;
             s.runs.push(ProcessRun {
                 program: program.into(),
                 args: args.to_vec(),
@@ -4620,7 +5173,7 @@ pub mod current {
         stdin: Option<&str>,
     ) -> Result<ProcessOutput, Error> {
         with(|s| {
-            require(s, &format!("process:{}", cmd.program))?;
+            require_program(s, &cmd.program)?;
             command_env(cmd)?;
             s.runs.push(ProcessRun {
                 program: cmd.program.clone(),
@@ -4660,7 +5213,7 @@ pub mod current {
     /// Starts a [`Command`] and returns its handle (at most 8, as the host allows).
     pub fn start(cmd: &crate::host::Command, cwd: Option<&ProjectRes>) -> Result<ChildRes, Error> {
         with(|s| {
-            require(s, &format!("process:{}", cmd.program))?;
+            require_program(s, &cmd.program)?;
             command_env(cmd)?;
             if s.children.len() >= MAX_CHILDREN {
                 return Err(Error::Invalid(format!(
@@ -5000,6 +5553,10 @@ mod tests {
         assert_eq!(host::input_multiline("Notes", None).unwrap().as_deref(), Some("a\nb"));
         mock.answer_next_prompt(None);
         assert_eq!(host::input_multiline("Notes", None).unwrap(), None);
+        mock.answer_next_prompt(Some(&["ArrowUp"]));
+        assert_eq!(host::read_key().unwrap().as_deref(), Some("ArrowUp"));
+        mock.answer_next_prompt(None);
+        assert_eq!(host::read_key().unwrap(), None);
         mock.answer_next_prompt(Some(&[]));
         assert!(host::confirm("Sure?", "Really").unwrap());
         mock.answer_next_prompt(None);
@@ -5019,6 +5576,38 @@ mod tests {
             assert!(task.is_cancelled());
         }
         assert!(mock.tasks()[0].ended);
+    }
+
+    #[test]
+    fn project_read_files_matches_read_file_in_order() {
+        let mock = MockHost::install();
+        mock.add_file("src/a.txt", "alpha");
+        mock.add_file("src/b.txt", "beta\n");
+        mock.open_editor("/project/src/b.txt", "text", "unsaved beta", &[]);
+        let project = mock.invocation().project().unwrap();
+        let paths = ["src/a.txt", "/project/src/a.txt", "src/b.txt", "src/missing.txt", "../outside.txt", "src"];
+        assert_eq!(
+            project.read_files(&paths).unwrap(),
+            vec![Some("alpha".to_owned()), Some("alpha".to_owned()), Some("unsaved beta".to_owned()), None, None, None,]
+        );
+        let single: Vec<Option<String>> = paths.iter().map(|path| project.read_file(path).ok()).collect();
+        assert_eq!(project.read_files(&paths).unwrap(), single);
+        assert_eq!(project.read_files(&[]).unwrap(), Vec::<Option<String>>::new());
+
+        let many = vec!["src/a.txt"; 513];
+        let err = project.read_files(&many).unwrap_err();
+        assert!(matches!(&err, Error::Invalid(message) if message.contains("split")), "{err:?}");
+
+        let big = MockHost::install();
+        big.add_file("a.txt", &"a".repeat(9 << 20));
+        big.add_file("b.txt", &"b".repeat(9 << 20));
+        let project = big.invocation().project().unwrap();
+        let err = project.read_files(&["a.txt", "b.txt"]).unwrap_err();
+        assert!(matches!(&err, Error::Invalid(message) if message.contains("split")), "{err:?}");
+
+        let denied = MockHost::install().with_capabilities(&[]);
+        let project = denied.invocation().project().unwrap();
+        assert!(matches!(project.read_files(&["src/a.txt"]), Err(Error::Denied(_))));
     }
 
     #[test]
@@ -5193,8 +5782,32 @@ mod tests {
         assert_eq!(editor.apply_edits(1, &[]), Err(Error::Denied("editor.write".into())));
         assert_eq!(host::storage::get("k"), Err(Error::Denied("storage".into())));
         assert_eq!(host::subscribe(EventKind::ActionPerformed), Err(Error::Denied("events.input".into())));
+        assert_eq!(host::read_key(), Err(Error::Denied("events.input".into())));
         assert_eq!(mock.invocation().project().unwrap().vcs_remotes(), Err(Error::Denied("vcs.read".into())));
         assert_eq!(host::copy_to_clipboard("x"), Err(Error::Denied("clipboard".into())));
+    }
+
+    #[test]
+    fn only_a_missing_pin_can_be_approved() {
+        let mock = MockHost::install().with_capabilities(&[]);
+        let cmd = host::Command::new("lint");
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::NotGranted));
+        assert!(matches!(host::approve_program("lint"), Err(Error::Denied(_))));
+        mock.set_program_state("lint", ProgramState::NotApproved);
+        assert!(matches!(host::approve_program("lint"), Err(Error::NotFound(_))));
+        mock.on_process("lint", |_, _| Ok(ProcessOutput::default()));
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::NotApproved));
+        assert!(matches!(host::start(&cmd, None), Err(Error::Failed(_))));
+        mock.answer_next_prompt(None);
+        assert_eq!(host::approve_program("lint"), Err(Error::Cancelled));
+        mock.answer_next_prompt(Some(&[]));
+        assert_eq!(host::approve_program("lint"), Ok(ProgramState::Ready));
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::Ready));
+        host::start(&cmd, None).unwrap();
+        mock.set_program_state("lint", ProgramState::Changed);
+        assert_eq!(host::program_state("lint", None), Ok(ProgramState::Changed));
+        assert!(matches!(host::approve_program("lint"), Err(Error::Invalid(_))));
+        assert!(matches!(host::run_command(&cmd, None, None), Err(Error::Denied(_))));
     }
 
     #[test]
@@ -5546,6 +6159,28 @@ mod project_ui_tests {
         assert_eq!(mock.project_structure(), Some(structure));
         proj.set_structure(&Default::default()).unwrap();
         assert_eq!(mock.project_structure(), None);
+    }
+
+    #[test]
+    fn script_libraries_are_recorded_and_need_their_capability() {
+        let libraries = crate::ScriptLibraries {
+            files: vec!["/types/host.d.ts".into()],
+            lib: vec!["ES2020".into()],
+            shared_globals: true,
+        };
+        let mock = MockHost::install().with_capabilities(&["project.read"]);
+        let proj = mock.invocation().project().unwrap();
+        assert!(matches!(proj.set_script_libraries(&libraries), Err(Error::Denied(c)) if c == "project.structure"));
+        let mock = MockHost::install().with_capabilities(&["project.structure"]);
+        let proj = mock.invocation().project().unwrap();
+        for file in ["types/host.d.ts", "/types/host.css"] {
+            let bad = crate::ScriptLibraries { files: vec![file.into()], ..Default::default() };
+            assert!(matches!(proj.set_script_libraries(&bad), Err(Error::Invalid(_))), "{file}");
+        }
+        proj.set_script_libraries(&libraries).unwrap();
+        assert_eq!(mock.script_libraries(), Some(libraries));
+        proj.set_script_libraries(&Default::default()).unwrap();
+        assert_eq!(mock.script_libraries(), None);
     }
 
     #[test]

@@ -9,6 +9,7 @@ const err = (kind: IdeError["kind"]) =>
   Promise.resolve({ status: "error" as const, error: { kind, message: kind } as IdeError });
 
 const cmd = {
+  cancelRequest: vi.fn(() => Promise.resolve()),
   lspReferences: vi.fn((): R<unknown> => err("unavailable")),
   syntaxSupport: vi.fn(() => ok({ tree: true, locals: true })),
   syntaxLocals: vi.fn((): R<Locals> => ok({ status: "noIdentifier" })),
@@ -16,13 +17,19 @@ const cmd = {
   syntaxIdentifiersInFiles: vi.fn((): R<unknown> => ok([])),
   fsReadText: vi.fn(() => ok("a\nb\nc")),
 };
-const filesMentioning = vi.fn(async () => ({ paths: ["/p/b.ts"], limitHit: false }));
+const filesMentioning = vi.fn(async (_request?: unknown, _word?: unknown, _exclude?: unknown, _signal?: unknown) => ({
+  paths: ["/p/b.ts"],
+  limitHit: false,
+}));
 
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return { ...actual, isTauri: () => true, commands: { ...actual.commands, ...cmd } };
 });
-vi.mock("./candidates", () => ({ filesMentioning: () => filesMentioning() }));
+vi.mock("./candidates", () => ({
+  filesMentioning: (request: unknown, word: unknown, exclude: unknown, signal: unknown) =>
+    filesMentioning(request, word, exclude, signal),
+}));
 vi.mock("@tauri-apps/api/core", async (orig) => ({
   ...(await orig<object>()),
   Channel: class {
@@ -31,6 +38,9 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
 }));
 
 const { _addEditor } = await import("@/editor/api");
+const { dataFileMasks } = await import("@/editor/core/cm/languages");
+const { _resetLanguages, loadLanguageInfos } = await import("@/editor/core/cm/languages");
+const { useProject } = await import("@/platform/project");
 const { fetchUsages } = await import("./usages");
 const { incompleteNote } = await import("@/editor/lsp/lsp");
 const { LOCAL_NOTE, TEXT_NOTE } = await import("./syntaxUsages");
@@ -114,6 +124,73 @@ describe("Find Usages fallback", () => {
     expect(res.note).toBe(TEXT_NOTE);
     expect(cmd.syntaxIdentifiersInFiles.mock.calls[0]).toEqual(expect.arrayContaining([["/p/b.ts", "/p/a.ts"], "y"]));
     expect(res.groups.map((g) => g.path)).toEqual(["/p/a.ts", "/p/b.ts"]);
+  });
+
+  it("forwards the caller request id and skips data files, not other languages", async () => {
+    const lang = (id: string, extensions: string[]) => ({
+      id,
+      name: id,
+      extensions,
+      uiMode: id,
+      lineComment: null,
+      blockComment: null,
+      indent: null,
+      languageServers: [],
+    });
+    _resetLanguages();
+    await loadLanguageInfos({
+      languages: async () => [
+        lang("csharp", ["cs"]),
+        lang("vue", ["vue"]),
+        lang("json", ["json"]),
+        lang("yaml", ["yaml", "yml"]),
+        lang("unity-yaml", ["asset", "prefab"]),
+      ],
+    } as never);
+    const prevSettings = useProject.getState().settings;
+    useProject.setState({
+      settings: {
+        files: {
+          fileTypes: {
+            json: { patterns: ["*.data", "!bad", "a,b", "bad\\"], removedPatterns: [], hashbangs: [] },
+            yaml: { patterns: [], removedPatterns: ["*.yml"], hashbangs: [] },
+            vue: { patterns: ["*.yml"], removedPatterns: [], hashbangs: [] },
+          },
+        },
+      } as never,
+    });
+    try {
+      cmd.lspReferences.mockReturnValueOnce(err("protocol"));
+      cmd.syntaxLocals.mockReturnValueOnce(
+        ok({ status: "notLocal", name: "y", range: r(1, 4, 5), reason: "unresolved" }),
+      );
+      await fetchUsages(caret, 77 as never);
+      expect(cmd.syntaxLocals).toHaveBeenCalledWith(caret.doc, { line: caret.line, col: caret.col }, 77);
+      const masks = ["*.meta", "*.json", "*.data", "*.yaml", "*.asset", "*.prefab"];
+      expect(filesMentioning).toHaveBeenCalledWith(77, "y", masks, undefined);
+      expect(cmd.syntaxIdentifiersInFiles).toHaveBeenCalledWith(["/p/b.ts", caret.path], "y", 77);
+      // A user's own language for `.meta` files makes them code.
+      expect(dataFileMasks({ vue: { patterns: ["*.meta"], removedPatterns: [], hashbangs: [] } })).not.toContain(
+        "*.meta",
+      );
+    } finally {
+      useProject.setState({ settings: prevSettings });
+      _resetLanguages();
+    }
+  });
+
+  it("stops before starting fallback stages when the abort signal fires", async () => {
+    const abort = new AbortController();
+    cmd.lspReferences.mockReturnValueOnce(err("protocol"));
+    cmd.syntaxLocals.mockImplementationOnce(async () => {
+      abort.abort();
+      return { status: "ok", data: { status: "notLocal", name: "y", range: r(1, 4, 5), reason: "unresolved" } };
+    });
+    await expect(fetchUsages(caret, 88 as never, undefined, false, abort.signal)).rejects.toMatchObject({
+      kind: "cancelled",
+    });
+    expect(filesMentioning).not.toHaveBeenCalled();
+    expect(cmd.syntaxIdentifiersInFiles).not.toHaveBeenCalled();
   });
 
   it("keeps the server error when the language has no grammar", async () => {

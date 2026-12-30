@@ -10,6 +10,7 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     resized = (_size: { cols: number; rows: number }) => {};
     loadAddon() {}
+    onWriteParsed() {}
     attachCustomKeyEventHandler() {}
     open() {}
     resize(cols: number, rows: number) {
@@ -40,7 +41,13 @@ vi.mock("@xterm/addon-fit", () => ({
     }
   },
 }));
-vi.mock("./session", () => ({ fontFor: () => ({}), LINK_HANDLER: {}, openExternal: vi.fn(), openFileLink: vi.fn() }));
+vi.mock("./session", () => ({
+  fontFor: () => ({}),
+  LINK_HANDLER: {},
+  createLinkHandler: vi.fn(() => ({})),
+  openExternal: vi.fn(),
+  openFileLink: vi.fn(),
+}));
 vi.mock("./theme", () => ({
   readTerminalTheme: () => ({}),
   readLinkColor: () => "#000000",

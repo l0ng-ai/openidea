@@ -39,9 +39,14 @@ export function MacrosDialogHost() {
 
 function EditMacrosDialog({ onClose }: { onClose: () => void }) {
   const saved = useMacros((s) => s.saved);
-  const [active, setActive] = useState(0);
+  // By name: another window may add or delete macros meanwhile.
+  const [selected, setSelected] = useState(saved[0]?.name);
   const [activeStep, setActiveStep] = useState(0);
-  const macro = saved[Math.min(active, saved.length - 1)];
+  const active = Math.max(
+    0,
+    saved.findIndex((m) => m.name === selected),
+  );
+  const macro = saved[active];
   const steps = macro?.steps ?? [];
   const step = Math.min(activeStep, steps.length - 1);
 
@@ -59,7 +64,7 @@ function EditMacrosDialog({ onClose }: { onClose: () => void }) {
             ? "A macro with this name exists"
             : null,
     });
-    if (name) renameMacro(macro.name, name);
+    if (name && renameMacro(macro.name, name)) setSelected(name.trim());
   };
   const remove = async () => {
     if (!macro) return;
@@ -72,6 +77,7 @@ function EditMacrosDialog({ onClose }: { onClose: () => void }) {
       })
     ) {
       deleteMacro(macro.name);
+      setSelected((saved[active + 1] ?? saved[active - 1])?.name);
       setActiveStep(0);
     }
   };
@@ -106,9 +112,9 @@ function EditMacrosDialog({ onClose }: { onClose: () => void }) {
             <List
               items={saved}
               getKey={(m) => m.name}
-              activeIndex={Math.min(active, saved.length - 1)}
+              activeIndex={active}
               onActiveChange={(i) => {
-                setActive(i);
+                setSelected(saved[i]?.name);
                 setActiveStep(0);
               }}
               autoFocus

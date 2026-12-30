@@ -104,6 +104,29 @@ describe("Spring mappings (Java)", () => {
     expect(JAVA.slice(ctrl!.offset).startsWith("UserController {")).toBe(true);
   });
 
+  it("preserves explicit trailing slashes on Spring request mappings", () => {
+    const [items, docs] = springControllers(`
+@RestController
+@RequestMapping("/api")
+class ItemController {
+    @GetMapping("items/") String list() { return ""; }
+    @GetMapping("/") String root() { return ""; }
+    @GetMapping String index() { return ""; }
+    @GetMapping("items") String plain() { return ""; }
+}
+@RestController
+@RequestMapping("/docs/")
+class DocsController {
+    @GetMapping String docs() { return ""; }
+}`);
+    expect(items!.endpoints.map((e) => e.paths[0])).toEqual(["/api/items/", "/api/", "/api", "/api/items"]);
+    expect(docs!.paths).toEqual(["/docs/"]);
+    expect(docs!.endpoints[0]!.paths).toEqual(["/docs/"]);
+    expect(renderRequest(byMethod(items!.endpoints, "list"), { host: "http://localhost" })).toContain(
+      "GET http://localhost/api/items/\n",
+    );
+  });
+
   it("combines class and method paths, resolving constants of the file", () => {
     expect(byMethod(eps, "list").paths).toEqual(["/api/users"]);
     expect(byMethod(eps, "get").paths).toEqual(["/api/users/{id}"]);
@@ -211,6 +234,52 @@ describe("Spring mappings (Kotlin)", () => {
 });
 
 describe("mapping conditions", () => {
+  it("omits bound parameters and headers that the mapping requires to be absent", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "!debug")
+class ItemController {
+    @GetMapping(path = "/items", headers = "!X-Legacy")
+    String list(@RequestParam(name = "debug", defaultValue = "false") boolean debug,
+                @RequestParam(name = "page", defaultValue = "1") int page,
+                @RequestHeader(name = "x-legacy", required = false) String legacy,
+                @RequestHeader(name = "X-Mode", defaultValue = "brief") String mode) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?page=1\nX-Mode: brief\n",
+    );
+  });
+
+  it("keeps differently cased query parameters and allowed defaults for unequal values", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(headers = {"!X-Old", "X-Mode!=test", "!Accept"})
+class ReportController {
+    @GetMapping(params = {"!debug", "mode!=test"})
+    String list(@RequestParam(name = "Debug", defaultValue = "no") String debug,
+                @RequestParam(defaultValue = "live") String mode,
+                @RequestHeader(name = "X-Old", defaultValue = "1") int old,
+                @RequestHeader(name = "X-Mode", defaultValue = "live") String header,
+                @RequestHeader(name = "Accept", defaultValue = "text/plain") String accept) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ReportController.list\nGET http://localhost/?Debug=no&mode=live\nX-Mode: live\nAccept: text/plain\n",
+    );
+  });
+
+  it("keeps literal exclamation marks in required values and skips negated conditions", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = {"tag=go!", "!debug", "type!=test"})
+class ItemController {
+    @GetMapping(path = "/items", headers = {"X-Mode=!live", "!X-Skip", "X-Id!=bad"})
+    String list() { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items?tag=go!\nX-Mode: !live\n",
+    );
+  });
+
   it("includes headers required by name while keeping bound defaults", () => {
     const [controller] = springControllers(`
 @RestController
@@ -251,6 +320,21 @@ class FormController {
     expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost", body: { name: "" } })).toBe(
       "### FormController.submit\nPOST http://localhost/form\ncontent-type: application/x-www-form-urlencoded\n\nname=\n",
     );
+  });
+
+  it("keeps form media parameters in the header and renders form fields for a mixed-case type", () => {
+    const [controller] = springControllers(`
+@RestController
+class FormController {
+    @PostMapping(path = "/form", consumes = "Application/X-WWW-Form-Urlencoded; charset=UTF-8")
+    void submit(@RequestBody MultiValueMap<String, String> form) {}
+}`);
+    const endpoint = controller!.endpoints[0]!;
+    const host = "http://localhost";
+    const header =
+      "### FormController.submit\nPOST http://localhost/form\nContent-Type: Application/X-WWW-Form-Urlencoded; charset=UTF-8\n\n";
+    expect(renderRequest(endpoint, { host, body: { name: "", age: 0 } })).toBe(header + "name=&age=\n");
+    expect(renderRequest(endpoint, { host })).toBe(header + "\n");
   });
 
   it("emits consumes and produces once when the method also binds those headers", () => {
@@ -320,6 +404,18 @@ describe("server address", () => {
     expect(hostFromConfig([props])).toBe("http://localhost:9090/shop");
   });
 
+  it("only continues a properties line after an unescaped trailing backslash", () => {
+    const host = (suffix: string) => {
+      const text = [`workspace=cache${suffix}`, "server.port=9191", "server.servlet.context-path=/sto\\", "  re"].join(
+        "\r\n",
+      );
+      return hostFromConfig([parseProperties(text)]);
+    };
+    for (const n of [2, 4]) expect(host("\\".repeat(n))).toBe("http://localhost:9191/store");
+    for (const n of [1, 3]) expect(host("\\".repeat(n))).toBe("http://localhost:8080/store");
+    expect(host("\\ ")).toBe("http://localhost:9191/store");
+  });
+
   it("reads nested and flattened keys from YAML's first document", () => {
     const yml = parseYaml(
       'spring:\n  application:\n    name: demo # x\nserver:\n  port: ${PORT:8181}\n  servlet:\n    context-path: "/api"\n---\nserver:\n  port: 1\n',
@@ -336,6 +432,41 @@ describe("server address", () => {
       "https://localhost:8443",
     );
     expect(hostFromConfig([parseYaml("spring:\n  webflux:\n    base-path: /rx\n")])).toBe("http://localhost:8080/rx");
+  });
+
+  it("takes the default of nested placeholders", () => {
+    const host = (port: string, path = "") =>
+      hostFromConfig([parseProperties(`server.port=${port}\nserver.servlet.context-path=${path}\n`)]);
+    expect(host("${PORT:${SERVER_PORT:8181}}")).toBe("http://localhost:8181");
+    expect(host("${A:${B:${C:8181}}}", "${BASE:/${NAME:shop}/v1}")).toBe("http://localhost:8181/shop/v1");
+    expect(host("${PORT_${ENV:dev}:8181}")).toBe("http://localhost:8181");
+    expect(host("8181", "${BASE:/{tenant}}/${VERSION:v1}")).toBe("http://localhost:8181/{tenant}/v1");
+    expect(host("8181", "${BASE:/{id:[0-9]{3}}}")).toBe("http://localhost:8181/{id:[0-9]{3}}");
+    // The innermost placeholder has no default.
+    expect(host("${PORT:${SERVER_PORT}}", "${BASE:/${NAME}}")).toBe("http://localhost:8080");
+  });
+
+  it("reads relaxed Spring Boot names before falling back to a lower-priority file", () => {
+    const base = parseProperties("server.port=8443\nserver.servlet.context-path=/base\n");
+    const profile = parseYaml(
+      "server:\n  servlet:\n    contextPath: /shop\n  ssl:\n    key_store: classpath:shop.p12\n",
+    );
+    expect(hostFromConfig([profile, base])).toBe("https://localhost:8443/shop");
+    expect(hostFromConfig([parseProperties("server.servlet.context_path=/api")])).toBe("http://localhost:8080/api");
+    expect(hostFromConfig([parseProperties("spring.webflux.basepath=/rx")])).toBe("http://localhost:8080/rx");
+    expect(hostFromConfig([parseProperties("server.servlet.context.path=/extra")])).toBe("http://localhost:8080");
+  });
+
+  it("binds Spring boolean values for server.ssl.enabled before inferring TLS from a key store", () => {
+    const keyStore = parseProperties("server.port=8443\nserver.ssl.key-store=classpath:server.p12");
+    for (const value of ["off", "No", "0"]) {
+      const profile = parseProperties(`server.ssl.enabled=${value}`);
+      expect(hostFromConfig([profile, keyStore])).toBe("http://localhost:8443");
+    }
+    for (const value of ["ON", "yes", "1"]) {
+      const config = parseYaml(`server:\n  ssl:\n    enabled: "${value}"`);
+      expect(hostFromConfig([config])).toBe("https://localhost:8080");
+    }
   });
 
   it("uses https for a key store unless server.ssl.enabled is false", () => {
@@ -372,6 +503,25 @@ describe("server address", () => {
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:9100/api");
     delete files["/ws/api/src/main/resources/application-dev.yml"];
     expect(await findHost("/ws/api/src/main/java/a/A.java", "/ws", fs)).toBe("http://localhost:7000/api");
+  });
+
+  it("uses configured default profiles only when no profile is active", async () => {
+    const base = "/ws/src/main/resources/application";
+    const files: Record<string, string> = {
+      [`${base}.properties`]:
+        "server.port=7000\nserver.servlet.context-path=/api\nspring.profiles.default=local,team\n",
+      [`${base}-local.properties`]: "server.port=9000",
+      [`${base}-team.properties`]: "server.port=9100",
+      [`${base}-default.properties`]: "server.port=8000",
+      [`${base}-prod.properties`]: "server.port=9200",
+    };
+    const fs: SourceReader = { read: async (p) => files[p] ?? null };
+    const host = () => findHost("/ws/src/main/java/a/A.java", "/ws", fs);
+    expect(await host()).toBe("http://localhost:9100/api");
+    files[`${base}.properties`] += "spring.profiles.active=prod\n";
+    expect(await host()).toBe("http://localhost:9200/api");
+    delete files[`${base}-prod.properties`];
+    expect(await host()).toBe("http://localhost:7000/api");
   });
 });
 

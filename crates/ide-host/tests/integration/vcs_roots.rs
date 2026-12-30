@@ -765,3 +765,50 @@ async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
     assert_eq!(only_first.get(&first), Some(&vec!["tag: v1".to_string()]));
     host.close_project("main");
 }
+
+/// A merge leaves every file it changed in the status. Resolving one conflict keeps the text of
+/// that file in Local History, not of the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepting_a_side_records_only_the_resolved_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(&root, &["config", key, value]);
+    }
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let names: Vec<String> = (0..20).map(|i| format!("clean{i}.txt")).collect();
+    names.iter().for_each(|name| write(name, "old\n"));
+    write("conflict.txt", "old\n");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "initial"]);
+    git(&root, &["switch", "-c", "topic"]);
+    names.iter().for_each(|name| write(name, "topic\n"));
+    write("conflict.txt", "topic\n");
+    git(&root, &["commit", "-am", "topic"]);
+    git(&root, &["switch", "main"]);
+    write("conflict.txt", "main\n");
+    git(&root, &["commit", "-am", "main"]);
+    assert!(!Command::new("git").current_dir(&root).args(["merge", "topic"]).output().unwrap().status.success());
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    let conflict = root.join("conflict.txt");
+    let marked = std::fs::read_to_string(&conflict).unwrap();
+    assert!(marked.contains("<<<<<<<"), "{marked}");
+    vcs::vcs_accept_conflict_side(&host, "main", vec![conflict.clone()], ide_vcs::ConflictSide::Theirs).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "topic\n");
+    assert_eq!(git(&root, &["diff", "--name-only", "--diff-filter=U"]), "");
+
+    let kept = |path: &Path| -> Vec<String> {
+        let entries = project.history.list(path).unwrap();
+        entries.iter().filter_map(|entry| project.history.content(&entry.id).ok()).collect()
+    };
+    assert!(kept(&conflict).contains(&marked));
+    for name in &names {
+        assert_eq!(kept(&root.join(name)), Vec::<String>::new(), "{name}");
+    }
+}

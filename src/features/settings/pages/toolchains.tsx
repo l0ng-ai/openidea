@@ -3,7 +3,8 @@ import type { ToolCheck } from "@/bindings";
 import { DEFAULT_TOOLCHAIN, type ToolchainValid } from "@/platform/cmakeSettings";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
-import { Button, IconButton, Input, Select, T } from "@/ui";
+import { Button, Checkbox, IconButton, Input, Select, T } from "@/ui";
+import { DockerConnectionSelect } from "../components/DockerConnectionSelect";
 import { Row, Section } from "../components/Form";
 import { useSetting } from "../components/context";
 import styles from "./Workflow.module.css";
@@ -23,6 +24,8 @@ type ToolKey = (typeof TOOLS)[number][0];
 const MINGW = "MinGW";
 const MINGW_EXAMPLE = String.raw`C:\msys64\ucrt64`;
 const VISUAL_STUDIO = "Visual Studio";
+const DOCKER = "Docker";
+const DOCKER_EXAMPLE = "ubuntu:24.04";
 const VS_EXAMPLE = String.raw`C:\Program Files\Microsoft Visual Studio\2022\Community`;
 const VS_ARCHITECTURES = ["x64", "x86", "arm64", "x64_x86", "x64_arm64", "x86_x64", "arm64_x64"];
 
@@ -201,10 +204,55 @@ export function Toolchains() {
                 { value: "system", label: tx("System") },
                 { value: "mingw", label: MINGW, verbatim: true },
                 { value: "visualStudio", label: VISUAL_STUDIO, verbatim: true },
+                { value: "docker", label: DOCKER, verbatim: true },
               ]}
               onChange={(kind) => update({ kind })}
             />
           </Row>
+          {current.kind === "docker" && (
+            <>
+              <Row label="Image" htmlFor={`${id}-image`} className={styles.alignedRow}>
+                <Input
+                  id={`${id}-image`}
+                  className={styles.wide}
+                  value={current.image}
+                  placeholder={DOCKER_EXAMPLE}
+                  onChange={(e) => update({ image: e.target.value })}
+                />
+              </Row>
+              <Row
+                label="Docker connection"
+                className={styles.alignedRow}
+                hint="Only daemons on this machine can mount the project."
+              >
+                <DockerConnectionSelect
+                  value={current.dockerConnection}
+                  onChange={(dockerConnection) => update({ dockerConnection })}
+                />
+              </Row>
+              <Row
+                label="Run options"
+                htmlFor={`${id}-runOptions`}
+                className={styles.alignedRow}
+                hint="Extra `docker run` options, such as --network host or a mount."
+              >
+                <Input
+                  id={`${id}-runOptions`}
+                  className={styles.wide}
+                  value={current.runOptions}
+                  placeholder="--network host"
+                  onChange={(e) => update({ runOptions: e.target.value })}
+                />
+              </Row>
+              <Row label="User" className={styles.alignedRow}>
+                <Checkbox
+                  checked={current.imageUser}
+                  onChange={(imageUser) => update({ imageUser })}
+                  label="Run as the image's user, not the project folder's owner (Linux)"
+                />
+              </Row>
+            </>
+          )}
           {(current.kind === "mingw" || current.kind === "visualStudio") && (
             <Row
               label={current.kind === "mingw" ? "Toolset" : "Installation"}
@@ -237,7 +285,12 @@ export function Toolchains() {
               </datalist>
             </Row>
           )}
-          <Row label="Environment file" htmlFor={`${id}-environmentFile`} className={styles.alignedRow}>
+          <Row
+            label="Environment file"
+            htmlFor={`${id}-environmentFile`}
+            className={styles.alignedRow}
+            hint={current.kind === "docker" ? "Its variables are passed to the container." : undefined}
+          >
             <Input
               id={`${id}-environmentFile`}
               className={styles.wide}
@@ -246,7 +299,7 @@ export function Toolchains() {
               onChange={(e) => update({ environmentFile: e.target.value })}
             />
           </Row>
-          {TOOLS.map(([key, label]) => (
+          {TOOLS.filter(([key]) => current.kind !== "docker" || key !== "debugger").map(([key, label]) => (
             <Row key={key} label={label} htmlFor={`${id}-${key}`} className={styles.alignedRow}>
               <div>
                 <Input
@@ -261,12 +314,19 @@ export function Toolchains() {
             </Row>
           ))}
           <div className={styles.note}>
-            <T>
-              For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall
-              for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as
-              CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM. The environment file is a script (sh, or a
-              batch file on Windows) whose variables CMake, the build and the programs it runs get.
-            </T>
+            {current.kind === "docker" ? (
+              <T>
+                Configure, build and run happen in a container of the image, with the project folder mounted at the path
+                it has here. The tools are the image's own: leave a field empty to use the name it resolves.
+              </T>
+            ) : (
+              <T>
+                For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall
+                for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as
+                CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM. The environment file is a script (sh, or a
+                batch file on Windows) whose variables CMake, the build and the programs it runs get.
+              </T>
+            )}
           </div>
         </Section>
       )}

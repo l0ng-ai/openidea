@@ -1,30 +1,14 @@
 /** Dialog stack of the analysis feature and the shared "Specify Scope" fields. */
-import { Fragment, type ReactNode } from "react";
+import { Fragment } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { choosePath } from "@/platform/choosePath";
 import { EDIT_SCOPES_ACTION, useCustomScopeList } from "@/platform/search";
 import { Button, IconButton, Input, Radio, Select, T } from "@/ui";
 import { SCOPE_LABELS, currentFile, type ScopeChoice, type ScopeKind } from "./scope";
+import { useDialogs } from "./dialogStack";
 import styles from "./Analysis.module.css";
-
-interface Entry {
-  id: number;
-  render: (close: () => void) => ReactNode;
-}
-
-const useDialogs = create<{ stack: Entry[] }>(() => ({ stack: [] }));
-let seq = 0;
-
-/** Shows a dialog; `render` receives the function that closes it. */
-export function openDialog(render: (close: () => void) => ReactNode): () => void {
-  const id = ++seq;
-  const close = () => useDialogs.setState((s) => ({ stack: s.stack.filter((e) => e.id !== id) }));
-  useDialogs.setState((s) => ({ stack: [...s.stack, { id, render }] }));
-  return close;
-}
 
 export function AnalysisDialogHost() {
   const stack = useDialogs((s) => s.stack);

@@ -183,6 +183,13 @@ pub(crate) fn serving_root(host: &Host, path: &Path, within: Option<&Path>) -> O
     Policy::current(host)?.resolve(path, within)
 }
 
+/// Why [`serving_root`] serves nothing for the existing `path`, and what to ask the user for.
+pub(crate) fn refusal(host: &Host, path: &Path) -> &'static str {
+    let policy = Policy::current(host);
+    let (mode, decisions) = policy.map_or_else(Default::default, |p| (Some(p.mode), p.decisions));
+    policy::refusal(mode.unwrap_or(McpBackgroundProjects::Off), &decisions, path)
+}
+
 /// How long a project may stay idle; `None` when `minutes` is 0 (never unloaded).
 fn idle_limit(minutes: u32) -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(u64::from(minutes.min(MAX_IDLE_MINUTES)) * 60))

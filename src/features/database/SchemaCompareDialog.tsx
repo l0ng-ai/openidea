@@ -10,6 +10,7 @@ import { tx, txPart } from "@/platform/i18n";
 import { Button, Checkbox, Dialog, EmptyState, Icon, Select, Spinner, T, Tree, type SelectOption } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { CodePreview } from "./CodePreview";
+import { tableIcon } from "./nodes";
 import {
   diffSchemas,
   differenceKeys,
@@ -314,7 +315,7 @@ export function SchemaCompareDialog({ initial }: { initial: Side | null }) {
                       <Icon
                         name={
                           r.kind === "table"
-                            ? "db-table"
+                            ? tableIcon((r.diff.target ?? r.diff.source)?.kind)
                             : r.kind === "group"
                               ? "db-folder"
                               : r.what === "column"

@@ -1,7 +1,7 @@
 /**
- * Go to Declaration on a package segment of a Java `package` or `import` line: the language
- * server has no declaration there, and IntelliJ IDEA selects the package in the Project view,
- * among the project's sources or under External Libraries.
+ * Go to Declaration on a package segment of a Java `package` / `import` line or a
+ * `module-info.java` directive: the language server has no declaration there, and IntelliJ IDEA
+ * selects the package in the Project view, among the project's sources or under External Libraries.
  */
 import type { EditorView } from "@codemirror/view";
 import { packageLibraryRoots } from "@/editor/api";
@@ -9,6 +9,7 @@ import { call, commands, type RootKind } from "@/platform/ipc";
 import type { RootFolder } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { attachedProjectOf, currentRoots, projectRelative } from "@/platform/projectRoots";
+import { moduleDirectiveAt } from "./javaModuleNavigation";
 
 export interface PackageSegment {
   /** The package named up to the segment: `java` on the first one of `java.util.List`. */
@@ -27,26 +28,57 @@ export function firstTypeSegment(segments: readonly string[], lastIsType: boolea
   return type >= 0 ? type : lastIsType ? segments.length - 1 : -1;
 }
 
-/** The package segment at `col` of a `package` / `import` line; null on a type. */
-export function packageSegmentAt(line: string, col: number): PackageSegment | null {
-  const m = /^\s*(package|import)(\s+static)?\s+([\w.]+)/.exec(line);
-  if (!m) return null;
-  const name = m[3]!;
+/** The package segment of the dotted name starting at `at` in `line`, or null on a type. */
+function dottedPackageSegment(name: string, at: number, col: number, lastIsType: boolean): PackageSegment | null {
   const all = name.split(".");
-  // An import's last segment, and everything from a capitalised one on, name a type or its
-  // member: the server's to answer. `a.b.*` and an unfinished `a.b.` end with an empty segment.
-  const type = firstTypeSegment(all, m[1] === "import");
+  // A capitalised segment (or an import's last one) starts a type: the server's to answer.
+  // `a.b.*` and an unfinished `a.b.` end with an empty segment.
+  const type = firstTypeSegment(all, lastIsType);
   const parts = all.slice(0, type >= 0 ? type : undefined);
-  let at = m[0].length - name.length;
-  for (let i = 0; i < parts.length; i++) {
-    const end = at + parts[i]!.length;
-    if (col >= at && col <= end) return { name: parts.slice(0, i + 1).join("."), within: parts.join(".") };
-    at = end + 1;
+  for (let i = 0, cursor = at; i < parts.length; i++) {
+    const end = cursor + parts[i]!.length;
+    if (col >= cursor && col <= end) return { name: parts.slice(0, i + 1).join("."), within: parts.join(".") };
+    cursor = end + 1;
   }
   return null;
 }
 
-/** Source roots to look for a package in: the file's own (from its `package` line), then main ↔ test. */
+/**
+ * The package segment at `col` of a `package` / `import` line or a `module-info.java` directive;
+ * null on a type, module name or any other line. `exports ... to` module names are not packages.
+ */
+export function packageSegmentAt(line: string, col: number): PackageSegment | null {
+  const simple = /^\s*(package|import)(\s+static)?\s+([\w.]+)/.exec(line);
+  if (simple) {
+    return dottedPackageSegment(simple[3]!, simple[0].length - simple[3]!.length, col, simple[1] === "import");
+  }
+  const directive = /^\s*(exports|opens|uses|provides)\s+([\w.]+)/.exec(line);
+  if (!directive) return null;
+  const kind = directive[1]!;
+  const first = directive[2]!;
+  const segment = dottedPackageSegment(
+    first,
+    directive[0].length - first.length,
+    col,
+    kind === "uses" || kind === "provides",
+  );
+  if (segment || kind !== "provides") return segment;
+  // `provides Service with Impl1, Impl2`: every implementation has its own package path.
+  const rest = line.slice(directive[0].length);
+  const withClause = /^\s*with\s+/.exec(rest);
+  if (!withClause) return null;
+  const start = directive[0].length + withClause[0].length;
+  for (const name of rest.slice(withClause[0].length).matchAll(/[\w.]+/g)) {
+    const found = dottedPackageSegment(name[0], start + name.index, col, true);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Source roots to look for a package in: the file's own (from its `package` line), then main ↔
+ * test. A `module-info.java` sits at its source root, so its directory is the own root.
+ */
 export function packageRoots(path: string, text: string): string[] {
   const dir = path.slice(0, path.lastIndexOf("/"));
   const own = /^\s*package\s+([\w.]+)\s*;/m.exec(text)?.[1];
@@ -78,6 +110,8 @@ export function projectSourceRoots(
 
 /** The package segment of a Java file at `offset`, if any. */
 export function javaPackageAt(view: EditorView, offset: number): PackageSegment | null {
+  const directive = moduleDirectiveAt(view, offset);
+  if (directive) return packageSegmentAt(directive.text, directive.col);
   const line = view.state.doc.lineAt(offset);
   return packageSegmentAt(line.text, offset - line.from);
 }

@@ -24,7 +24,7 @@ import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
 import { isDialogOpen, openDialog } from "./dialogs";
-import { useBranches } from "./gitMenuDialogs";
+import { useBranches } from "./branchQueries";
 import { saveVcsSetting } from "./settingsUi";
 import { formatTime } from "./model";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
@@ -59,6 +59,7 @@ import { formatPushOutcomes, partialPushReport, type RepoPushOutcome } from "./p
 import {
   currentRepo,
   currentRepoRoot,
+  logOf,
   notifySvnProjectUpdated,
   refreshNow,
   repoName,
@@ -241,9 +242,6 @@ function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
     </Dialog>
   );
 }
-
-const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
-  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit }));
 
 type PushSource = Pick<BranchInfo, "head" | "headCommit" | "upstream" | "outgoing">;
 
@@ -495,6 +493,8 @@ const PUSH_DIALOG_MIN_WIDTH = 420;
 const PUSH_DIALOG_MIN_HEIGHT = 340;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
 
+const protectedForceTitle = (branch: string) => tx`Force push to protected branch '${branch}' is prohibited`;
+
 const pushDialogSizeKey = (multi: boolean) =>
   multi ? "openidea.vcs.multiPushDialogSize" : "openidea.vcs.pushDialogSize";
 
@@ -657,7 +657,8 @@ function MultiPushDialog({
       if (!alive) return;
       const fulfilled = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
       const loaded = fulfilled.map((r) => r.repo);
-      setRemotesOf(Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes])));
+      const remotes = Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes]));
+      setRemotesOf(remotes);
       setLoadErrors(
         selectedBranch || review || !loaded.length
           ? results.flatMap((r, index) =>
@@ -669,20 +670,18 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      setChecked(
-        new Set(
-          list
-            .filter((r) => {
-              if (repositories) return true;
-              if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
-              if (only !== undefined) return !hasNothingToPush(r);
-              const destination = r.choices?.destination?.selection;
-              const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
-              return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
-            })
-            .map((r) => r.root),
-        ),
-      );
+      const initial = list.filter((r) => {
+        if (repositories) return true;
+        if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
+        if (only !== undefined) return !hasNothingToPush(r);
+        const destination = r.choices?.destination?.selection;
+        const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
+        return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
+      });
+      // Push all: a current repository without a remote would block pushing the others.
+      const withRemote = initial.filter((r) => remotes[r.root]?.length);
+      const pushAll = !repositories && !selected && only === undefined;
+      setChecked(new Set((pushAll && withRemote.length ? withRemote : initial).map((r) => r.root)));
     });
     return () => {
       alive = false;
@@ -746,8 +745,9 @@ function MultiPushDialog({
       ]);
     }
   };
+  const forceable = (r: RepoPush) => !isProtectedBranch(targetNameOf(r)) && !specialTarget(r);
   const optionsOf = (r: RepoPush, tags: PushTags | null) => ({
-    forceWithLease: force && !isProtectedBranch(targetNameOf(r)) && !specialTarget(r),
+    forceWithLease: force && forceable(r),
     setUpstream:
       !!r.branch.head &&
       !specialTarget(r) &&
@@ -828,7 +828,11 @@ function MultiPushDialog({
     (outgoing?.key === outgoingKey ? outgoing.commits[r.root] : undefined) ??
     ((only !== undefined || checked.has(r.root)) && retargetedRepo(r) ? EMPTY_PUSH_COMMITS : r.commits);
   const reviewReady = picked.every((r) => !r.review || hasReviewedRemoteTip(inspection.resultOf(selectionOf(r))));
-  const forceAvailable = canPush && reviewReady && !inspection.missing.length && picked.some((r) => !specialTarget(r));
+  const forceAvailable = canPush && reviewReady && !inspection.missing.length && picked.some(forceable);
+  const protectedRepo =
+    canPush && !picked.some(forceable)
+      ? picked.find((r) => !specialTarget(r) && isProtectedBranch(targetNameOf(r)))
+      : undefined;
   const push = async () => {
     if (!canPush || inspection.fetching || useProject.getState().project !== project) return;
     if (inspection.needsFetch) return inspection.fetch();
@@ -838,8 +842,7 @@ function MultiPushDialog({
     for (const r of force && forceAvailable ? picked : []) {
       const target = targetNameOf(r);
       const remote = shownRemoteOf(r) ?? "";
-      if (!isProtectedBranch(target) && !specialTarget(r))
-        forced.set(JSON.stringify([remote, target]), [remote, target]);
+      if (forceable(r)) forced.set(JSON.stringify([remote, target]), [remote, target]);
     }
     for (const [remote, target] of forced.values())
       if (!(await confirmForcePush(remote, target)) || useProject.getState().project !== project) return;
@@ -916,12 +919,17 @@ function MultiPushDialog({
       onResized={(size) => savePushDialogSize(true, size)}
       footerStart={
         <div className={styles.pushOptions}>
-          <Checkbox
-            checked={force && forceAvailable}
-            disabled={!forceAvailable || inspection.fetching}
-            onChange={setForce}
-            label="Force (with lease)"
-          />
+          <span
+            className={styles.pushOptionWrap}
+            title={protectedRepo && protectedForceTitle(targetNameOf(protectedRepo))}
+          >
+            <Checkbox
+              checked={force && forceAvailable}
+              disabled={!forceAvailable || inspection.fetching}
+              onChange={setForce}
+              label="Force (with lease)"
+            />
+          </span>
           {hasHook && <Checkbox checked={runHooks} onChange={setRunHooks} label="Run Git hooks" />}
           <PushTagOptions {...tagOptions} />
         </div>
@@ -1012,7 +1020,7 @@ function MultiPushDialog({
                 }
                 handleRef={tree}
                 rowHeight={rowHeight}
-                aria-label="Outgoing commits"
+                aria-label={tx("Outgoing commits")}
                 className={styles.boxList}
                 empty={
                   <span>
@@ -1442,7 +1450,7 @@ function PushDialog({
           activeIndex={shownCommit}
           onActiveChange={setShownCommit}
           rowHeight={rowHeight}
-          aria-label="Outgoing commits"
+          aria-label={tx("Outgoing commits")}
           className={styles.boxList}
           empty={<span>{upstream ? tx("Everything is up to date") : tx("No commits")}</span>}
           renderItem={(c) => <PushCommitSubject commit={c} />}
@@ -1468,10 +1476,7 @@ function PushDialog({
       onResized={(size) => savePushDialogSize(false, size)}
       footerStart={
         <div className={styles.pushOptions}>
-          <span
-            className={styles.pushOptionWrap}
-            title={protectedTarget ? `Force push to protected branch '${target}' is prohibited` : undefined}
-          >
+          <span className={styles.pushOptionWrap} title={protectedTarget ? protectedForceTitle(target) : undefined}>
             <Checkbox
               checked={force && forceAvailable}
               disabled={!forceAvailable || inspection.fetching}

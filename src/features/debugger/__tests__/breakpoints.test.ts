@@ -203,6 +203,23 @@ describe("breakpoint store", () => {
   });
 });
 
+it("ignores a stored description that is not text and never sends one to the debugger", () => {
+  localStorage.setItem(
+    "openidea.debugger.breakpoints:/described",
+    JSON.stringify({
+      files: {
+        "/y": [
+          { line: 3, description: 5 },
+          { line: 4, description: "note" },
+        ],
+      },
+    }),
+  );
+  loadBreakpoints("/described");
+  expect(breakpointsOf("/y").map((b) => b.description)).toEqual([undefined, "note"]);
+  expect(toBackend(breakpointsOf("/y"), false)[1]).not.toHaveProperty("description");
+});
+
 describe("Evaluate and log (#10818)", () => {
   it("sends a non-suspending breakpoint's expression as one {expression} of the logpoint", () => {
     const list = [makeBreakpoint(1, { suspend: false, logHit: true, logExpression: "count = 5" })];

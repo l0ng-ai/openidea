@@ -295,9 +295,13 @@ impl Cx<'_> {
             args.extend(["-m".to_owned(), module]);
         } else if let Some(program) = self.string(obj, "program")? {
             let mut program = self.path_from(program, &dir);
-            // Only `manage.py` in the working directory (`./manage.py` too): the Django tests form writes `manage.py`.
-            if normalize(Path::new(&program)) == Path::new("manage.py") && rest.first().is_some_and(|a| a == "test") {
+            // Only `manage.py` in the working directory (`./manage.py` too): the Django forms write `manage.py`.
+            let manage = normalize(Path::new(&program)) == Path::new("manage.py");
+            if manage && rest.first().is_some_and(|a| a == "test") {
                 kind = "django-test";
+                program = "manage.py".into();
+            } else if manage && rest.first().is_some_and(|a| a == "runserver") {
+                kind = "django";
                 program = "manage.py".into();
             }
             args.push(program);
@@ -306,7 +310,7 @@ impl Cx<'_> {
         }
         args.extend(rest.into_iter().map(|a| self.path_from(a, &dir)));
         let mut c = config(name, kind, command, args, Some("debugpy"));
-        c.is_test = kind != "python";
+        c.is_test = kind != "python" && kind != "django";
         Ok(c)
     }
 
@@ -571,6 +575,8 @@ mod tests {
             ["next", "dev", "--port", "3 000", "a b", "c d"]
         );
         assert_eq!(split_args(r#"x "" y"#), ["x", "", "y"]);
+        assert_eq!(split_args("--a 1 \\\n  --na\\\nme \"b \\\nc\" \\\n"), ["--a", "1", "--name", "b c"]);
+        assert_eq!(split_args("'a\\\nb' c\\\\\nd"), ["a\\\nb", "c\\", "d"]);
     }
 
     fn cx_expand(env: &[(&str, &str)], text: &str) -> String {

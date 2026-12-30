@@ -112,7 +112,7 @@ static JAVA_PROBES: Mutex<BTreeMap<PathBuf, JavaProbe>> = Mutex::new(BTreeMap::n
 /// run of a JDK can be slow: Rosetta translates an x86_64 JDK on Apple silicon, and
 /// malware scans check a freshly downloaded one. Excluded, a project's JDK 8 leaves its
 /// `JavaSE-1.8` to a newer JDK, and APIs JDK 8 has (`jdk.nashorn`) stop resolving.
-const JAVA_PROBE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(8) } else { Duration::from_secs(30) };
+const JAVA_PROBE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(15) } else { Duration::from_secs(30) };
 
 /// Metadata can describe a JDK built for another architecture. Probe the executable
 /// before giving it to JDT, with a short cache shared by server and project selection.
@@ -744,10 +744,14 @@ pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     None
 }
 
+fn read_pom(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(if text.contains("<!--") { crate::lombok::strip_xml_comments(&text) } else { text })
+}
+
 /// The directory of the local build `module` takes its settings from.
 fn parent_build(module: &Path) -> Option<PathBuf> {
-    let read = |file: &Path| std::fs::read_to_string(file).ok();
-    if let Some(pom) = read(&module.join("pom.xml")) {
+    if let Some(pom) = read_pom(&module.join("pom.xml")) {
         let block = |text: &str| Some(text.split_once("<parent>")?.1.split_once("</parent>")?.0.to_owned());
         let declared = block(&pom)?;
         let mut file = match xml_value(&declared, "relativePath") {
@@ -762,7 +766,7 @@ fn parent_build(module: &Path) -> Option<PathBuf> {
         }
         let file = ide_core::canonicalize(&file).ok()?;
         // `spring-boot-starter-parent` from the repository isn't the pom that happens to be there.
-        let found = read(&file)?;
+        let found = read_pom(&file)?;
         let own = found.replacen(&block(&found).unwrap_or_default(), "", 1);
         return (xml_value(&own, "artifactId") == xml_value(&declared, "artifactId"))
             .then(|| file.parent().map(Path::to_path_buf))
@@ -776,8 +780,7 @@ fn parent_build(module: &Path) -> Option<PathBuf> {
 }
 
 fn own_java_version(module_dir: &Path) -> Option<u32> {
-    let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
-    if let Some(pom) = read("pom.xml") {
+    if let Some(pom) = read_pom(&module_dir.join("pom.xml")) {
         for tag in
             ["release", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target", "java.version"]
         {
@@ -787,7 +790,8 @@ fn own_java_version(module_dir: &Path) -> Option<u32> {
         }
     }
     for name in ["build.gradle.kts", "build.gradle"] {
-        let Some(text) = read(name) else { continue };
+        let Ok(text) = std::fs::read_to_string(module_dir.join(name)) else { continue };
+        let text = ide_core::gradle::strip_comments(&text);
         for key in ["JavaLanguageVersion.of(", "jvmToolchain("] {
             if let Some(i) = text.find(key) {
                 let rest = &text[i + key.len()..];
@@ -801,7 +805,7 @@ fn own_java_version(module_dir: &Path) -> Option<u32> {
                 let rest = text[i + key.len()..].trim_start_matches([' ', '=', '\t']);
                 let token: String = rest
                     .chars()
-                    .take_while(|c| !c.is_whitespace() && *c != '\n')
+                    .take_while(|&c| !c.is_whitespace() && !matches!(c, ';' | '}'))
                     .collect::<String>()
                     .trim_matches(['\'', '"'])
                     .replace("JavaVersion.VERSION_", "");
@@ -1160,7 +1164,7 @@ mod tests {
                 "not-executable" => std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o644)).unwrap(),
                 "missing-javac" => std::fs::remove_file(bad.home.join("bin/javac")).unwrap(),
                 "jre" => std::fs::write(bad.home.join("release"), "JAVA_VERSION=\"25\"\nIMAGE_TYPE=\"JRE\"\n").unwrap(),
-                "timeout" => std::fs::write(&java, "#!/bin/sh\nexec /bin/sleep 10\n").unwrap(),
+                "timeout" => std::fs::write(&java, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap(),
                 _ => unreachable!(),
             }
             let installed = [bad.clone(), server.clone()];
@@ -1199,7 +1203,7 @@ mod tests {
         std::fs::write(
             &java,
             format!(
-                "#!/bin/sh\necho >> '{}'\n[ -f '{}' ] && exec /bin/sleep 10\nexit 0\n",
+                "#!/bin/sh\necho >> '{}'\n[ -f '{}' ] && exec /bin/sleep 30\nexit 0\n",
                 probes.display(),
                 busy.display()
             ),
@@ -1851,6 +1855,35 @@ echo 'openjdk version 1.8'
     }
 
     #[test]
+    fn project_java_version_ignores_commented_out_pom_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join("app");
+        std::fs::create_dir(&module).unwrap();
+        let pom = module.join("pom.xml");
+        std::fs::write(
+            &pom,
+            "<project><!-- <release>8</release> -->
+              <properties><maven.compiler.release>21</maven.compiler.release></properties></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(21));
+
+        std::fs::write(
+            tmp.path().join("pom.xml"),
+            "<project><!-- <artifactId>old</artifactId> --><artifactId>base</artifactId>
+              <properties><java.version>17</java.version></properties></project>",
+        )
+        .unwrap();
+        std::fs::write(
+            &pom,
+            "<project><parent><artifactId>base</artifactId><!-- <relativePath/> --></parent>
+              <artifactId>app</artifactId></project>",
+        )
+        .unwrap();
+        assert_eq!(project_java_version(&module), Some(17));
+    }
+
+    #[test]
     fn project_java_versions() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1893,6 +1926,37 @@ echo 'openjdk version 1.8'
         ] {
             std::fs::write(dir.join("build.gradle.kts"), script).unwrap();
             assert_eq!(project_java_version(dir), version);
+        }
+    }
+
+    #[test]
+    fn project_java_version_ignores_commented_out_gradle_settings() {
+        for (file, script, version) in [
+            ("build.gradle", "// sourceCompatibility = 8\nsourceCompatibility = '17'", Some(17)),
+            (
+                "build.gradle.kts",
+                "/* java { toolchain { languageVersion.set(JavaLanguageVersion.of(11)) } } */\nkotlin { jvmToolchain(21) }",
+                Some(21),
+            ),
+            ("build.gradle.kts", "// kotlin { jvmToolchain(17) }", None),
+            ("build.gradle", "def url = 'https://example.org'; targetCompatibility = '1.8'", Some(8)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), script).unwrap();
+            assert_eq!(project_java_version(dir.path()), version, "{script}");
+        }
+    }
+
+    #[test]
+    fn project_java_version_stops_at_gradle_statement_boundaries() {
+        for (file, script, version) in [
+            ("build.gradle", "java { sourceCompatibility = JavaVersion.VERSION_11; }", 11),
+            ("build.gradle", "java { targetCompatibility = '1.8'}", 8),
+            ("build.gradle.kts", "java { sourceCompatibility = JavaVersion.VERSION_17}", 17),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(file), script).unwrap();
+            assert_eq!(project_java_version(dir.path()), Some(version), "{script}");
         }
     }
 }
@@ -1945,7 +2009,7 @@ pub fn usages_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "java-usages",
-        "1.21.0",
+        "1.23.2",
         include_bytes!("../../../java/java-usages/openidea-java-usages.jar"),
     )
 }
@@ -2083,7 +2147,7 @@ pub fn jvm_inspect_bundle(data_dir: &Path) -> Option<PathBuf> {
     install_bundle(
         data_dir,
         "jvm-inspect",
-        "1.2.0",
+        "1.3.0",
         include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"),
     )
 }
@@ -2179,7 +2243,7 @@ mod usages_bundle_tests {
             std::fs::write(dir.path().join(name), b"old").unwrap();
         }
         let jar = super::jvm_inspect_bundle(dir.path()).unwrap();
-        assert_eq!(jar, dir.path().join("jvm-inspect-1.2.0.jar"));
+        assert_eq!(jar, dir.path().join("jvm-inspect-1.3.0.jar"));
         assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/jvm-inspect/openidea-jvm-inspect.jar"));
         assert!(!dir.path().join("jvm-inspect-0.9.0.jar").exists());
         assert_eq!(std::fs::read(dir.path().join("java-usages-1.7.0.jar")).unwrap(), b"old");

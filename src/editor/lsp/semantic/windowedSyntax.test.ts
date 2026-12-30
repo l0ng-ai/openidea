@@ -8,6 +8,7 @@ import { findLanguageDescription, loadSupport } from "../../core/cm/languages";
 import type { SemanticTokens } from "@/platform/ipc";
 import type { EditorDocContext } from "@/editor/api";
 import { lspDoc } from "../lsp";
+import "./java";
 import { languageSemantics, semanticExtension, semanticHighlights } from "./index";
 
 const server = vi.hoisted(() => ({ tokens: null as SemanticTokens | null }));
@@ -20,16 +21,25 @@ vi.mock("../lsp", async (importOriginal) => ({
     return tokens ? Promise.resolve(tokens) : new Promise<SemanticTokens>(() => {});
   },
 }));
+const { settles } = vi.hoisted(() => ({ settles: [] as Array<() => void> }));
 vi.mock("../availability", () => ({
   featureBackoff: () => ({ active: () => false, mark: () => {} }),
   onLspRefresh: () => () => {},
-  onServerSettled: () => () => {},
+  // Collected so tests can pretend the server ended a long busy spell.
+  onServerSettled: (fn: () => void) => {
+    settles.push(fn);
+    return () => {
+      const i = settles.indexOf(fn);
+      if (i >= 0) settles.splice(i, 1);
+    };
+  },
 }));
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   server.tokens = null;
+  settles.length = 0;
 });
 
 /** About `lines` lines of Java with every kind of parse-tree colour: contextual keywords, escapes, unterminated literals, declarations. */
@@ -315,6 +325,68 @@ describe("parse-tree colours of a large Java file while editing", () => {
     await vi.advanceTimersByTimeAsync(300);
     const at = view.state.doc.toString().indexOf("yield()");
     expect(marks(view, at, at + 5).map((m) => m[2])).toEqual(["cm-sem-function cm-sem-declaration"]);
+    view.destroy();
+  });
+});
+
+describe("the settled whole-file pass of a long file", () => {
+  it("runs in slices through rangesIn and ends as a whole-file pass would", async () => {
+    const view = await javaView(javaSource(3_000), false);
+    const java = languageSemantics("java")!;
+    const windowed = vi.spyOn(java, "rangesIn");
+    const whole = vi.spyOn(java, "syntaxRanges");
+    const mid = view.state.doc.line(1_500).from;
+    view.dispatch({
+      selection: { anchor: mid },
+      effects: EditorView.scrollIntoView(mid, { y: "center" }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    view.dispatch({ changes: { from: mid, insert: "/* settle */" } });
+    await vi.advanceTimersByTimeAsync(0);
+    const afterEdit = windowed.mock.calls.length;
+    expect(afterEdit).toBeGreaterThan(0);
+    // The pause walks the file in slices, so typing stays free between them; the whole-tree passes never run.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(whole).not.toHaveBeenCalled();
+    expect(windowed.mock.calls.length).toBeGreaterThan(afterEdit + 1);
+    const settled = marks(view);
+    const fresh = await javaView(view.state.doc.toString(), false);
+    expect(settled).toEqual(marks(fresh));
+    fresh.destroy();
+    view.destroy();
+  });
+
+  it("cancels the pending slices when the text changes", async () => {
+    const view = await javaView(javaSource(3_000), false);
+    const java = languageSemantics("java")!;
+    const windowed = vi.spyOn(java, "rangesIn");
+    const at = (n: number) => view.state.doc.line(n).from;
+    view.dispatch({ changes: { from: at(1_500), insert: "/* a */" } });
+    await vi.advanceTimersByTimeAsync(300);
+    const withSlice = windowed.mock.calls.length;
+    expect(withSlice).toBeGreaterThan(1);
+    // A second edit while later slices are queued: only its own windowed recomputation runs first.
+    view.dispatch({ changes: { from: at(1_600), insert: "/* b */" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(windowed.mock.calls.length).toBe(withSlice + 1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const settled = marks(view);
+    const fresh = await javaView(view.state.doc.toString(), false);
+    expect(settled).toEqual(marks(fresh));
+    fresh.destroy();
+    view.destroy();
+  });
+
+  it("reuses the whole-file answer when the server reports the same tokens again", async () => {
+    const view = await javaView(javaSource(500), true);
+    const java = languageSemantics("java")!;
+    const whole = vi.spyOn(java, "syntaxRanges");
+    const fallback = vi.spyOn(java, "fallbackRanges");
+    server.tokens = tokensFor(view.state.doc.toString());
+    for (const settle of settles) settle();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(whole).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
     view.destroy();
   });
 });

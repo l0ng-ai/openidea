@@ -5,7 +5,9 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
-import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
+import { recordClipboard } from "@/editor/core/clipboardHistory";
+import { openToolPasteHistory, registerToolPasteHistory } from "@/editor/core/view/PasteHistoryDialog";
+import type { Terminal, IDecoration, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
@@ -20,6 +22,7 @@ import {
   type TerminalId,
   type TerminalSessionInfo,
 } from "@/platform/ipc";
+import type { TerminalSuggestion } from "@/bindings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import {
@@ -47,6 +50,15 @@ import {
   type PromptEnd,
   type SmartCommandController,
 } from "./smartCommands";
+import { CommandCompletion } from "./commandCompletion";
+import {
+  parsePowerShellCompletion,
+  POWERSHELL_COMPLETION_KEYS,
+  POWERSHELL_COMPLETION_MARK,
+  type ShellCompletion,
+} from "./powershellCompletion";
+import type { TypedWord } from "./commandLine";
+import { dialectOf } from "./quote";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from "./paste";
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
@@ -57,7 +69,7 @@ import { useProject } from "@/platform/project";
 import { commandSession } from "@/platform/hostCommands";
 import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
-import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
+import { workflowSettings, type CompletionPopupMode, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
 import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
@@ -184,6 +196,10 @@ const CLEAR_SCROLLBACK_MARKER = "\x1b]133;OpenIDEA;ClearScrollback\x07";
 const CLEAR_LINE_KEY = "\x1b[9999~";
 /** `OSC 133;OpenIDEA;Env;NAME=value` at each prompt: the shell's `PATH` and Python environment. */
 const ENV_MARK = "OpenIDEA;Env;";
+/** `OSC 133;OpenIDEA;History;<shell>;<file>` at each prompt; no file when the shell keeps no history. */
+const HISTORY_MARK = "OpenIDEA;History;";
+/** Windows PowerShell 5.1 takes most of a second to list its commands the first time. */
+const POWERSHELL_REPLY_MS = 3000;
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
@@ -205,25 +221,30 @@ const CURSOR: Record<TerminalSettingsValid["cursorShape"], "block" | "underline"
 
 const RESTART_HINT = "\x1b[2mPress Enter to restart\x1b[0m";
 
-export async function openExternal(url: string) {
+export async function openExternal(url: string, allowHandlers = false) {
   try {
-    await openExternalUrl(url);
+    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
   } catch (e) {
     notifications().notify({ level: "error", title: "Cannot open link", body: String(e) });
   }
 }
 
 /**
- * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser.
+ * OSC 8 hyperlinks (`claude` / `gh` login links…): open in the system browser by default so
+ * sign-in links never reach plugin URL handlers.
  * xterm's default confirms with `window.confirm` and then calls `window.open`,
  * which does nothing in the app's webview.
  */
-export const LINK_HANDLER: ILinkHandler = {
-  activate: (event, uri) => {
-    event.preventDefault();
-    if (/^https?:\/\//i.test(uri)) void openExternal(uri);
-  },
-};
+export function createLinkHandler(allowHandlers = false): ILinkHandler {
+  return {
+    activate: (event, uri) => {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(uri)) void openExternal(uri, allowHandlers);
+    },
+  };
+}
+
+export const LINK_HANDLER: ILinkHandler = createLinkHandler(false);
 
 export async function openFileLink(link: Extract<TerminalLink, { kind: "file" }>, cwd: string) {
   const selection = link.line ? { line: link.line - 1, col: Math.max(0, (link.col ?? 1) - 1) } : undefined;
@@ -276,9 +297,42 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
-/** The part of xterm's internal decoration list used to flush pending deletions. */
-interface SortedDecorations {
-  _flushCleanupDeleted?(): void;
+/** The parts of xterm's internal decoration service {@link removeDecorationsByReference} relies on. */
+interface DecorationService {
+  _decorations: { _array: IDecoration[]; delete(decoration: IDecoration): boolean; _flushCleanupDeleted(): void };
+  _lineCache: { _decorationsByLine: Map<number, IDecoration[]> };
+}
+
+/**
+ * Makes xterm find a disposed decoration by reference when its lookup by marker line misses. The list is
+ * sorted by that line, but a disposed marker's line turns -1: erasing the screen (`clear`) disposes the
+ * markers first, and the search addon disposes one while its decoration's deletion is still pending
+ * (#8547). The missed decoration kept colouring whatever was printed on its row next (#12283).
+ */
+function removeDecorationsByReference(term: Terminal) {
+  const service = (term as unknown as { _core?: { _decorationService?: Partial<DecorationService> } })._core
+    ?._decorationService;
+  const list = service?._decorations;
+  const byLine = service?._lineCache?._decorationsByLine;
+  if (!list?._flushCleanupDeleted || !list._array || !byLine) return;
+  const remove = list.delete.bind(list);
+  list.delete = (decoration) => {
+    let removed = remove(decoration);
+    // Flush each deletion while its marker still has its line.
+    list._flushCleanupDeleted();
+    const index = removed ? -1 : list._array.indexOf(decoration);
+    if (index >= 0) {
+      list._array.splice(index, 1);
+      removed = true;
+    }
+    // The row xterm filed it under can be out of date too, after lines were inserted or deleted.
+    for (const [line, row] of byLine) {
+      const at = row.indexOf(decoration);
+      if (at >= 0) row.splice(at, 1);
+      if (!row.length) byLine.delete(line);
+    }
+    return removed;
+  };
 }
 
 /**
@@ -318,14 +372,21 @@ export class TerminalSession {
   private readonly linkHighlights: LinkHighlightController;
   private readonly pathLinks: ModifierPathLinksController;
   private readonly smartCommands: SmartCommandController;
+  readonly completion: CommandCompletion;
   /** Where the command being typed starts (OSC 133 B), until it runs (C). */
   private promptEnd: PromptEnd | null = null;
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
+  private historySource = "";
+  private powershellReply: ((data: string) => void) | null = null;
   private opts: SessionOptions;
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
   get desktopPty() {
     return this.opts.command?.desktopPty === true || this.opts.attachDesktopPty === true;
+  }
+  /** The tab stays when the program ends (`command.keepOpen`). */
+  get keepOpen() {
+    return this.opts.command?.keepOpen === true;
   }
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
@@ -439,19 +500,12 @@ export class TerminalSession {
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
-    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
-    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
-    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
-    // the search is closed (#8547). Flush each deletion while its marker still has its line.
-    const decorations = (
-      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
-    )._core?._decorationService?._decorations;
+    removeDecorationsByReference(this.term);
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
-      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
@@ -502,6 +556,10 @@ export class TerminalSession {
             const value = assignment.slice(eq + 1);
             this.shellEnv = value ? { ...rest, [name]: value } : rest;
           }
+        } else if (data.startsWith(HISTORY_MARK)) {
+          this.historySource = data.slice(HISTORY_MARK.length);
+        } else if (data.startsWith(POWERSHELL_COMPLETION_MARK)) {
+          this.powershellReply?.(data.slice(POWERSHELL_COMPLETION_MARK.length));
         } else if (data === "B") {
           this.setPromptEnd(this.term.registerMarker(0));
         } else if (data === "C") {
@@ -581,13 +639,29 @@ export class TerminalSession {
     });
     this.smartCommands = installSmartCommands(
       this.term,
-      () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      () => (this.snapshot.commandRunning || this.powershell ? null : this.promptEnd),
       () => this.commandContext(),
     );
-    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, {
+    this.completion = new CommandCompletion(this.term, {
+      prompt: () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      syntax: () => (dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
+      mode: () => workflowSettings().terminal.completionPopup,
+      suggest: (word, line) => this.suggestions(word, line),
+      ask: (line, mode) => (this.powershell ? this.askPowerShell(line, mode) : null),
+      history: (line) => this.pastCommands(line),
+      send: (data) => this.send(data),
+    });
+    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, this.completion, {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
+      {
+        dispose: registerToolPasteHistory(
+          this.host,
+          () => this.pasteFromHistory(),
+          () => !!this.clipboardTarget() && this.host.isConnected,
+        ),
+      },
       { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
     );
@@ -630,6 +704,18 @@ export class TerminalSession {
   pasteClipboard() {
     if (this.clipboardTarget()) this.focus();
     return pasteTerminalClipboard((text) => this.paste(text), this.clipboardTarget);
+  }
+  pasteFromHistory() {
+    const target = this.clipboardTarget();
+    if (!target) return;
+    openToolPasteHistory(
+      {
+        element: this.host,
+        canPaste: () => this.host.isConnected && target.current(),
+        focus: () => this.focus(),
+      },
+      (text) => this.paste(text),
+    );
   }
   /** Applies Settings › Tools › Terminal changes to a live session. */
   applySettings(t: TerminalSettingsValid) {
@@ -870,7 +956,8 @@ export class TerminalSession {
     if (!textarea) return;
     // WKWebView: xterm drops commits IMEs without composition events inject (Doubao) and
     // misses text that lands after its textarea snapshot. Deliver those here.
-    if (usePlatform.getState().os === "macos") {
+    const os = usePlatform.getState().os;
+    if (os === "macos") {
       this.disposables.push({
         dispose: ownTerminalInput({ host: this.host, textarea, send: (data) => this.send(data) }),
       });
@@ -878,16 +965,37 @@ export class TerminalSession {
     }
     // WebKitGTK (Linux) and WebView2 keep the fcitx5 deduplication gate.
     const onKeyDown = (e: KeyboardEvent) => {
+      // Doubao sends VK_NONAME before revising its transcript. Keep xterm from committing
+      // the draft until xtermjs/xterm.js#6398 is fixed in the bundled version.
+      if (os === "windows" && e.isComposing && e.keyCode === 252) return e.stopPropagation();
+      // A voice shortcut's Meta would make xterm send the unconverted text.
+      if (os === "windows" && this.ime.isComposing && e.key === "Meta") return e.stopPropagation();
       if (e.keyCode === 229) this.ime.begin();
       else this.ime.keystroke();
     };
+    // Keep xterm's start offset valid if the next composition begins before its timer runs.
+    const takeSuffix = (text: string | null) => {
+      if (!text || !textarea.value.endsWith(text)) return false;
+      textarea.value = textarea.value.slice(0, -text.length);
+      return true;
+    };
     const onInput = (e: InputEvent) => {
       if (e.inputType === "insertFromComposition" || e.inputType === "insertCompositionText") this.ime.input();
+      // xterm already sent direct input. Leaving it in a later keyCode-229 snapshot
+      // makes xterm send DEL when Enter clears the textarea before the diff runs.
+      if (os === "windows" && e.inputType === "insertText" && !e.isComposing && !this.ime.hasPendingInput) {
+        takeSuffix(e.data);
+      }
     };
     const onCompositionStart = () => this.ime.compositionStart();
-    // Bubble phase, i.e. after xterm's own listener: the rebase must land behind the emissions
-    // that xterm's composition and textarea-diff paths already scheduled.
-    const onCompositionEnd = () => this.ime.finish();
+    // Bubble phase, after xterm queued its read of the textarea.
+    const onCompositionEnd = (e: CompositionEvent) => {
+      const composed = this.ime.isComposing;
+      this.ime.finish();
+      // Enter can beat xterm's deferred selection update and flush an empty range.
+      // When WebView2 already applied the commit, send it now and leave its timer nothing to read.
+      if (os === "windows" && composed && takeSuffix(e.data)) this.term.input(e.data);
+    };
     this.host.addEventListener("keydown", onKeyDown, true);
     textarea.addEventListener("input", onInput, true);
     textarea.addEventListener("compositionstart", onCompositionStart, true);
@@ -905,7 +1013,11 @@ export class TerminalSession {
 
   /** xterm's data event, with one IME commit's repeated emissions collapsed. */
   private fromTerminal(data: string) {
-    if (this.ime.accept(data)) this.input(data);
+    const text = this.ime.remaining(data);
+    if (text && this.ime.accept(text)) {
+      this.completion.input(text);
+      this.input(text);
+    }
   }
 
   private writePtyOutput(chunk: string) {
@@ -1078,6 +1190,10 @@ export class TerminalSession {
     return this.ptyId;
   }
 
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
   /** Backend PTY id for session persistence, including tabs waiting to attach. */
   get persistedTerminalId(): TerminalId | null {
     return this.ptyId ?? this.opts.attachTerminalId ?? null;
@@ -1176,6 +1292,8 @@ export class TerminalSession {
     void (this.desktopPty ? callDesktop("term_write", { id: pty, data }) : call(commands.termWrite(pty, data)))
       .catch((error) => {
         notifications().notify({
+          // Every further keystroke fails too: replace this terminal's error instead of stacking them.
+          key: `terminal-write-${this.key}`,
           level: "error",
           title: tx("Cannot write to terminal"),
           body: error instanceof Error ? tx(error.message) : String(error),
@@ -1231,6 +1349,7 @@ export class TerminalSession {
   copySelection(): boolean {
     const text = this.term.getSelection();
     if (!text) return false;
+    recordClipboard(text);
     noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
     void writeClipboardText(text).catch(() => undefined);
     return true;
@@ -1247,6 +1366,7 @@ export class TerminalSession {
   private setPromptEnd(marker: IMarker | undefined, x = this.term.buffer.active.cursorX) {
     this.promptEnd?.marker.dispose();
     this.promptEnd = marker ? { marker, x } : null;
+    if (!marker) this.completion.close();
     this.smartCommands.refresh();
   }
 
@@ -1254,9 +1374,49 @@ export class TerminalSession {
     return { cwd: this.snapshot.cwd, env: this.shellEnv };
   }
 
+  /** Its integration is running: it answers the completion keys. Smart commands only read POSIX shells and fish. */
+  private get powershell(): boolean {
+    return this.historySource.startsWith("powershell;");
+  }
+
+  /** Nothing when no reply comes: the profile may have changed PowerShell's key bindings since. */
+  private askPowerShell(line: string, mode: CompletionPopupMode | "shortcut"): Promise<ShellCompletion> {
+    const nothing = { line, typed: 0, items: [] };
+    if (mode === "never") return Promise.resolve(nothing);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(nothing), POWERSHELL_REPLY_MS);
+      this.powershellReply = (data) => {
+        const answer = parsePowerShellCompletion(data);
+        // The answer to a key sent before more was typed.
+        if (answer.line !== line) return;
+        clearTimeout(timer);
+        this.powershellReply = null;
+        resolve(answer);
+      };
+      this.input(POWERSHELL_COMPLETION_KEYS[mode]);
+    });
+  }
+
+  private async pastCommands(line: string): Promise<string[] | null> {
+    const source = this.historySource;
+    return !source || source.endsWith(";") ? null : call(commands.termHistory(source, line));
+  }
+
+  private async suggestions(word: TypedWord, line: string): Promise<TerminalSuggestion[]> {
+    const remote = commandSession();
+    // An older server.
+    if (remote && !remote.commands.includes("term_completions")) return [];
+    const { value, command, directoriesOnly } = word;
+    const { cwd } = this.snapshot;
+    const path = this.shellEnv.PATH ?? null;
+    const fish =
+      this.ptyId !== null && dialectOf(this.snapshot.title, false) === "fish" ? { terminal: this.ptyId, line } : null;
+    return call(commands.termCompletions({ cwd, path, word: value, command, directoriesOnly, fish }));
+  }
+
   /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */
   private recognisedCommand(): { prompt: PromptEnd; text: string } | null {
-    const prompt = this.snapshot.commandRunning ? null : this.promptEnd;
+    const prompt = this.snapshot.commandRunning || this.powershell ? null : this.promptEnd;
     const typed = smartCommandsEnabled() && prompt ? typedCommand(this.term, prompt) : null;
     return prompt && typed && recognised(typed.text, this.commandContext()) ? { prompt, text: typed.text } : null;
   }
@@ -1314,6 +1474,13 @@ export class TerminalSession {
     }
     this.pendingFocus = false;
     this.term.focus();
+  }
+
+  /** The box on screen of a cell of the visible rows. */
+  cellRect(x: number, y: number): DOMRect {
+    const screen = this.term.element?.querySelector(".xterm-screen")?.getBoundingClientRect() ?? new DOMRect();
+    const [width, height] = [screen.width / this.term.cols, screen.height / this.term.rows];
+    return new DOMRect(screen.left + x * width, screen.top + y * height, width, height);
   }
 
   /** Fits again after the tool window is shown or its box changes. */

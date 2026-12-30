@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ToolInfo } from "@/bindings";
 import { useFormFactor } from "@/platform/formFactor";
 import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import {
   provideNotificationService,
   SettingsPageFocusContext,
@@ -505,6 +507,26 @@ describe("missing language server prompt", () => {
     expect(notes.map((n) => n.key)).toEqual([missingKey("vue-language-server")]);
   });
 
+  it("counts a server the user added for a main server without fallbacks, unless it is off", async () => {
+    const yaml = { ...backend.tools.find((t) => t.name === "vtsls")!, languages: ["YAML"] };
+    backend.tools = [
+      { ...yaml, name: "yaml-language-server", alternatives: ["yaml-language-server"] },
+      { ...yaml, name: "my-yaml", alternatives: [], status: "onPath" },
+    ];
+    const settings = (enabled: boolean) =>
+      useProject.setState({
+        settings: { languageServers: { "my-yaml": { command: "my-yaml", languages: ["yaml"], enabled } } } as never,
+      });
+    try {
+      settings(true);
+      expect(await promptInstall("yaml-language-server")).toBe(false);
+      settings(false);
+      expect(await promptInstall("yaml-language-server")).toBe(true);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("stays silent when an installed alternative serves the same languages", async () => {
     const alternatives = ["vtsls", "typescript-language-server"];
     backend.tools = backend.tools.map((t) => (alternatives.includes(t.name) ? { ...t, alternatives } : t));
@@ -869,6 +891,48 @@ describe("LanguageServersPage", () => {
     vi.spyOn(backend, "list").mockRejectedValueOnce(new Error("boom"));
     renderPage();
     expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+  });
+
+  it("shows the language list before the tool status list finishes, then loads details", async () => {
+    let resolveList!: (tools: ToolInfo[]) => void;
+    vi.spyOn(backend, "list").mockImplementationOnce(
+      () =>
+        new Promise<ToolInfo[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(language("Go")).not.toBeNull());
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show Only Languages Missing Tools" })).toBeDisabled();
+    await user.click(language("Go")!);
+    expect(language("Go")).toHaveAttribute("aria-current", "true");
+    await act(async () => {
+      resolveList(sampleTools());
+    });
+    await waitFor(() => expect(toolItem("gopls")).toHaveAttribute("aria-current", "true"));
+    expect(screen.getByLabelText("Go tools")).toContainElement(toolItem("gopls"));
+  });
+
+  it("shows the selected language's tools without waiting for the whole list", async () => {
+    const real = backend.list.bind(backend);
+    let finish!: () => void;
+    const whole = new Promise<ToolInfo[]>((resolve) => (finish = () => resolve(sampleTools())));
+    const list = vi.spyOn(backend, "list").mockImplementation((names) => (names ? real(names) : whole));
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(language("Go")).not.toBeNull());
+    await user.click(language("Go")!);
+    await waitFor(() => expect(toolItem("gopls")).toBeInTheDocument());
+    expect(screen.queryByText("Loading…")).toBeNull();
+    const named = list.mock.calls.map(([names]) => names).filter((names) => names !== undefined);
+    expect(named.at(-1)).toContain("gopls");
+    expect(named.flat()).not.toContain("zls");
+    const missingOnly = screen.getByRole("button", { name: "Show Only Languages Missing Tools" });
+    expect(missingOnly).toBeDisabled();
+    await act(async () => finish());
+    await waitFor(() => expect(missingOnly).toBeEnabled());
   });
 });
 

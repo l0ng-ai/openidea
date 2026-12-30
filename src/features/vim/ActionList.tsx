@@ -1,6 +1,5 @@
 /** IdeaVim's `:actionlist [pattern]`: browse registered action IDs and mapped IDEA IDs. */
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { create } from "zustand";
 import { executeAction, useActions, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
@@ -19,6 +18,7 @@ import {
 } from "@/ui";
 import { showStatusInfo } from "@/workbench/contributions";
 import styles from "./ActionList.module.css";
+import { closeVimActionList, useVimActionList } from "./actionListState";
 
 const ROW_HEIGHT = 44;
 
@@ -40,20 +40,6 @@ const IDEA_IDS_BY_ACTION: ReadonlyMap<string, readonly string[]> = (() => {
   for (const list of map.values()) list.sort((a, b) => a.localeCompare(b));
   return map;
 })();
-
-export const useVimActionList = create<{ open: boolean; query: string; nonce: number }>(() => ({
-  open: false,
-  query: "",
-  nonce: 0,
-}));
-
-export function showVimActionList(query = "") {
-  useVimActionList.setState((s) => ({ open: true, query, nonce: s.nonce + 1 }));
-}
-
-export function closeVimActionList() {
-  useVimActionList.setState({ open: false });
-}
 
 /**
  * All user-facing actions sorted by OpenIDEA id, paired with any mapped IDEA

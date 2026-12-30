@@ -2,6 +2,7 @@
 import {
   PINNED_SECTION,
   canReorderTask,
+  clearSortAffectedOrder,
   compactOrder,
   customSection,
   removeFromOrder,
@@ -13,6 +14,7 @@ import {
 import { changeOrganize } from "./organizationSync";
 import { useAgents } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
+import { setTaskListOptions, useTaskListOptions, type TaskSortBy } from "./taskListOptions";
 
 function withOrder(base: Omit<TaskOrganize, "order">, order: Record<string, string[]> | undefined): TaskOrganize {
   return order ? { ...base, order } : base;
@@ -34,19 +36,15 @@ export function pinTasks(tasks: readonly string[], pinned: boolean) {
 /** The user's groups, in the order the tool window shows them. */
 export const taskGroups = (): OrganizeGroup[] => useAgents.getState().organize.groups;
 
-/** Adds a group and puts `tasks` in it; returns the new group. */
+/** Adds a group and puts `tasks` in it, out of the pinned section; returns the new group. */
 export function newTaskGroup(name: string, tasks: readonly string[] = []): OrganizeGroup {
   const group: OrganizeGroup = {
     id: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     name: name.trim(),
   };
-  changeOrganize((organize) => ({
-    ...organize,
-    groups: [...organize.groups, group],
-    groupOf: tasks.length
-      ? { ...organize.groupOf, ...Object.fromEntries(tasks.map((task) => [task, group.id])) }
-      : organize.groupOf,
-  }));
+  changeOrganize((organize) =>
+    assignTasksToGroup({ ...organize, groups: [...organize.groups, group] }, tasks, group.id),
+  );
   return group;
 }
 
@@ -78,29 +76,26 @@ export function deleteTaskGroup(group: string) {
   });
 }
 
+function assignTasksToGroup(organize: TaskOrganize, tasks: readonly string[], group: string | null): TaskOrganize {
+  if (!tasks.length) return organize;
+  const groupOf = { ...organize.groupOf };
+  const leftSections = new Set<string>();
+  for (const task of tasks) {
+    const prev = organize.groupOf[task];
+    if (prev && prev !== group) leftSections.add(customSection(prev));
+    if (group) groupOf[task] = group;
+    else delete groupOf[task];
+  }
+  if (group) leftSections.add(PINNED_SECTION);
+  const moved = new Set(tasks);
+  const order = removeFromOrder(organize.order, leftSections, moved);
+  const pinned = group ? organize.pinned.filter((id) => !moved.has(id)) : organize.pinned;
+  return withOrder({ groups: organize.groups, groupOf, pinned }, order);
+}
+
 /** Moves the tasks into `group`, out of the pinned section; `null` puts them back among the status groups. */
 export function moveTasksToGroup(tasks: readonly string[], group: string | null) {
-  changeOrganize((organize) => {
-    const groupOf = { ...organize.groupOf };
-    const leftSections = new Set<string>();
-    for (const task of tasks) {
-      const prev = organize.groupOf[task];
-      if (prev && prev !== group) leftSections.add(customSection(prev));
-      if (group) groupOf[task] = group;
-      else delete groupOf[task];
-    }
-    if (group) leftSections.add(PINNED_SECTION);
-    const moved = new Set(tasks);
-    const order = removeFromOrder(organize.order, leftSections, moved);
-    return withOrder(
-      {
-        groups: organize.groups,
-        groupOf,
-        pinned: group ? organize.pinned.filter((id) => !moved.has(id)) : organize.pinned,
-      },
-      order,
-    );
-  });
+  changeOrganize((organize) => assignTasksToGroup(organize, tasks, group));
 }
 
 /** Returns tasks to their status group (unpinned and out of any custom group). */
@@ -132,6 +127,7 @@ export function moveTasksToStatusGroup(tasks: readonly string[]) {
  */
 export function reorderTasks(sourceIds: readonly string[], targetId: string, position: "before" | "after") {
   const tasks = [...swarmListTasks(useAgents.getState().tasks, useSwarms.getState().swarms).values()];
+  const sortBy = useTaskListOptions.getState().sortBy;
   changeOrganize((organize) => {
     let next = organize;
     // Before: each goes right before the target. After: each goes after the one placed last.
@@ -142,11 +138,17 @@ export function reorderTasks(sourceIds: readonly string[], targetId: string, pos
       const source = byId.get(id);
       const target = byId.get(anchor);
       if (!source || !target || !canReorderTask(source, target, next)) continue;
-      next = reorderTaskInOrganize(next, tasks, id, anchor, position);
+      next = reorderTaskInOrganize(next, tasks, id, anchor, position, sortBy);
       if (position === "after") anchor = id;
     }
     return next;
   });
+}
+
+/** Sets the active task sort order and clears manual drag orders in sort-governed sections. */
+export function sortTasksBy(sortBy: TaskSortBy) {
+  setTaskListOptions({ sortBy });
+  changeOrganize(clearSortAffectedOrder);
 }
 
 /** Reorders a custom group before or after another custom group. */

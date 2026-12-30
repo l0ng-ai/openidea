@@ -361,7 +361,7 @@ test("Show Usages splits preview at 40%, preserves its pixel height on window re
   await expect.poll(async () => (await preview.boundingBox())!.height).toBeCloseTo(minimum, 0);
 });
 
-test("Show Usages restores the initial window, then smart-sizes results and resets dimensions on preview changes", async ({
+test("Show Usages keeps saved dimensions across streaming batches and never persists automatic size", async ({
   workbench: page,
 }) => {
   await page.evaluate(async () => {
@@ -395,9 +395,8 @@ test("Show Usages restores the initial window, then smart-sizes results and rese
       groups: [{ path, usages: [0, 1].map((line) => ({ path, line, col: 0, endCol: 3, text: "run();" })) }],
     });
   });
-  await expect.poll(async () => (await popup.boundingBox())!.width).toBeLessThan(900);
+  await expect.poll(async () => (await popup.boundingBox())!.width).toBeCloseTo(900, 0);
   await expect.poll(async () => (await popup.boundingBox())!.height).toBeCloseTo(700, 0);
-  const shortWidth = (await popup.boundingBox())!.width;
 
   await page.evaluate(async () => {
     const usages = "/src/features/code-insight/usages.ts";
@@ -418,9 +417,15 @@ test("Show Usages restores the initial window, then smart-sizes results and rese
       ],
     });
   });
-  await expect.poll(async () => (await popup.boundingBox())!.width).toBeGreaterThan(shortWidth);
-  // The natural sum of measured columns can exceed the restored size.
-  expect((await popup.boundingBox())!.width).toBeGreaterThan(900);
+  // Saved dimensions win across streaming batches and after the search ends.
+  await expect.poll(async () => (await popup.boundingBox())!.width).toBeCloseTo(900, 0);
+  await expect.poll(async () => (await popup.boundingBox())!.height).toBeCloseTo(700, 0);
+  await page.evaluate(async () => {
+    const usages = "/src/features/code-insight/usages.ts";
+    const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
+    useUsagesPopup.setState({ loading: false });
+  });
+  await expect.poll(async () => (await popup.boundingBox())!.width).toBeCloseTo(900, 0);
   await expect.poll(async () => (await popup.boundingBox())!.height).toBeCloseTo(700, 0);
   await page.screenshot({ path: test.info().outputPath("usages-smart-size.png"), animations: "disabled" });
   await popup.getByRole("button", { name: "Show Preview", exact: true }).click();
@@ -434,19 +439,60 @@ test("Show Usages restores the initial window, then smart-sizes results and rese
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   await popup.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
-  const finalSize = (await popup.boundingBox())!;
   await page.keyboard.press("Escape");
   await expect(popup).toHaveCount(0);
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("openidea.usages.popupSize.v1")!));
-  expect(saved.w).toBeCloseTo(finalSize.width, 0);
-  expect(saved.h).toBeCloseTo(finalSize.height, 0);
+  // An automatic size is never written back as the user's saved size.
+  expect(await page.evaluate(() => localStorage.getItem("openidea.usages.popupSize.v1"))).toBeNull();
 });
 
-test("Show Usages sizes to arriving content and fits the screen without flipping away from the caret", async ({
+test("Show Usages smart-sizes a search that opens loading and answers all at once", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    localStorage.removeItem("openidea.usages.popupSize.v1");
+    const preview = "/src/features/code-insight/UsagesPopup.tsx";
+    (await import(/* @vite-ignore */ preview)).setUsagesPopupPreview(false);
+    const usages = "/src/features/code-insight/usages.ts";
+    const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
+    useUsagesPopup.setState({
+      open: true,
+      anchor: { x: 40, y: 50 },
+      symbol: "run",
+      loading: true,
+      groups: [],
+      note: null,
+      scope: null,
+    });
+  });
+  const popup = page.getByRole("dialog", { name: "Usages", exact: true });
+  await expect(popup.getByText("Searching for usages…", { exact: true })).toBeVisible();
+
+  await page.evaluate(async () => {
+    const usages = "/src/features/code-insight/usages.ts";
+    const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
+    const path = "/dev/app/A.ts";
+    useUsagesPopup.setState({
+      loading: false,
+      groups: [{ path, usages: [0, 1].map((line) => ({ path, line, col: 0, endCol: 3, text: "run();" })) }],
+    });
+  });
+  await expect(popup.getByText("2 found", { exact: true })).toBeVisible();
+  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const box = (await popup.boundingBox())!;
+  expect(box.width).toBeGreaterThanOrEqual(360);
+  expect(box.width).toBeLessThan(680);
+  expect(box.height).toBeCloseTo(160, 0);
+  await page.keyboard.press("Escape");
+  await expect(popup).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("openidea.usages.popupSize.v1"))).toBeNull();
+});
+
+test("Show Usages locks width and columns during streaming while growing height downward", async ({
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
   await page.evaluate(async () => {
+    localStorage.removeItem("openidea.usages.popupSize.v1");
+    const preview = "/src/features/code-insight/UsagesPopup.tsx";
+    (await import(/* @vite-ignore */ preview)).setUsagesPopupPreview(false);
     const usages = "/src/features/code-insight/usages.ts";
     const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
     const path = "/dev/app/A.ts";
@@ -459,12 +505,14 @@ test("Show Usages sizes to arriving content and fits the screen without flipping
     });
   });
   const popup = page.getByRole("dialog", { name: "Usages", exact: true });
+  const fileCell = popup.getByTestId("usage-row").first().locator(":scope > span:first-child");
   await expect(popup).toBeVisible();
   await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   const short = (await popup.boundingBox())!;
-  expect(short.width).toBeLessThan(680);
+  const initialFileWidth = (await fileCell.boundingBox())!.width;
   expect(short.x).toBeCloseTo(40, 0);
   expect(short.y).toBeCloseTo(50, 0);
+  expect(short.height).toBeCloseTo(160, 0);
 
   await page.evaluate(async () => {
     const usages = "/src/features/code-insight/usages.ts";
@@ -486,14 +534,20 @@ test("Show Usages sizes to arriving content and fits the screen without flipping
       ],
     });
   });
-  await expect.poll(async () => (await popup.boundingBox())!.width).toBeGreaterThan(short.width + 100);
+  // Width, horizontal position and filename column stay fixed while height grows to the row cap.
   const list = popup.getByRole("listbox", { name: "Usages" });
   await expect.poll(async () => (await list.boundingBox())!.height).toBeCloseTo(30 * 24 + 8, 0);
-  const wide = (await popup.boundingBox())!.width;
+  const grown = (await popup.boundingBox())!;
+  expect(grown.width).toBeCloseTo(short.width, 0);
+  expect(grown.x).toBeCloseTo(short.x, 0);
+  expect(grown.y).toBeCloseTo(short.y, 0);
+  expect((await fileCell.boundingBox())!.width).toBeCloseTo(initialFileWidth, 0);
+
   await popup.getByTestId("usages-popup").focus();
   await page.keyboard.type("zzzz");
   await expect(popup.getByText("Nothing matches 'zzzz'", { exact: true })).toBeVisible();
-  expect((await popup.boundingBox())!.width).toBeCloseTo(wide, 0);
+  expect((await popup.boundingBox())!.width).toBeCloseTo(grown.width, 0);
+  expect((await popup.boundingBox())!.height).toBeCloseTo(grown.height, 0);
   await page.keyboard.press("Escape");
   await popup.getByRole("button", { name: "Show Preview", exact: true }).click();
   const preview = popup.getByRole("region", { name: "Preview", exact: true });

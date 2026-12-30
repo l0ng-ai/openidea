@@ -1,8 +1,8 @@
 //! Folds ACP `session/update` notifications into a task's entries.
 
 use crate::model::{
-    AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentTokens, AgentToolAttribution, AgentToolCategory,
-    AgentToolDiff, AgentToolStatus, AttributionConfidence,
+    AgentCompaction, AgentEntry, AgentImage, AgentPlanItem, AgentSubagentStatus, AgentTokens, AgentToolAttribution,
+    AgentToolCategory, AgentToolDiff, AgentToolStatus, AttributionConfidence,
 };
 use ide_core::IpcPath;
 use serde_json::Value;
@@ -94,8 +94,15 @@ impl Timeline {
         self.cards.insert(id, index);
     }
 
-    /// Applies one `session/update` `update` object.
+    /// Applies one `session/update` `update` object, stamping new entries with the current clock.
+    #[cfg(test)]
     pub fn apply(&mut self, update: &Value) -> Applied {
+        self.apply_at(update, Some(crate::now_ms()))
+    }
+
+    /// Applies one `session/update` `update` object, stamping new text/reasoning entries with `stamp_ms`
+    /// (`None` while adopting replayed history so old messages aren't stamped with "now").
+    pub fn apply_at(&mut self, update: &Value, stamp_ms: Option<f64>) -> Applied {
         let mut out = Applied::default();
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         match kind {
@@ -118,13 +125,19 @@ impl Timeline {
             }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let Some(text) = content_text(update.get("content")) else { return out };
-                out.changed.push(self.append_text(kind == "agent_thought_chunk", &text));
+                out.changed.push(self.append_text(kind == "agent_thought_chunk", &text, stamp_ms));
             }
             "tool_call" => {
                 let id = str_field(update, "toolCallId");
                 if self.launch_tools.contains_key(&id) {
                     return out;
                 }
+                // A compaction first heard of when it was over: nobody saw it start.
+                let unseen = compaction_meta(update).is_some()
+                    && matches!(
+                        tool_status(update.get("status")),
+                        Some(AgentToolStatus::Completed | AgentToolStatus::Failed)
+                    );
                 let entry = AgentEntry::Tool {
                     id: id.clone(),
                     title: str_field(update, "title"),
@@ -134,12 +147,13 @@ impl Timeline {
                     output: None,
                     images: Vec::new(),
                     diffs: Vec::new(),
-                    started_ms: Some(crate::now_ms()),
+                    started_ms: (!unseen).then(crate::now_ms),
                     ended_ms: None,
                     command: None,
                     raw_command: None,
                     description: None,
                     attribution: None,
+                    compaction: None,
                 };
                 let index = match self.tools.get(&id) {
                     Some(&i) => {
@@ -152,12 +166,12 @@ impl Timeline {
                         i
                     }
                 };
-                self.merge_tool(index, update);
+                Self::merge_tool(&mut self.entries[index], update);
                 out.changed.push(index);
             }
             "tool_call_update" => {
                 let Some(&index) = self.tools.get(&str_field(update, "toolCallId")) else { return out };
-                self.merge_tool(index, update);
+                Self::merge_tool(&mut self.entries[index], update);
                 out.changed.push(index);
             }
             "plan" => {
@@ -210,24 +224,24 @@ impl Timeline {
         self.sealed = true;
     }
 
-    fn append_text(&mut self, thought: bool, text: &str) -> usize {
+    fn append_text(&mut self, thought: bool, text: &str, stamp_ms: Option<f64>) -> usize {
         let sealed = std::mem::take(&mut self.sealed);
         match self.entries.last_mut() {
-            Some(AgentEntry::Agent { text: t }) if !thought && !sealed => t.push_str(text),
+            Some(AgentEntry::Agent { text: t, .. }) if !thought && !sealed => t.push_str(text),
             Some(AgentEntry::Thought { text: t, .. }) if thought && !sealed => t.push_str(text),
             _ => {
                 let text = text.to_owned();
                 return self.push(if thought {
-                    AgentEntry::Thought { text, started_ms: Some(crate::now_ms()) }
+                    AgentEntry::Thought { text, started_ms: stamp_ms }
                 } else {
-                    AgentEntry::Agent { text }
+                    AgentEntry::Agent { text, sent_ms: stamp_ms }
                 });
             }
         }
         self.entries.len() - 1
     }
 
-    fn merge_tool(&mut self, index: usize, update: &Value) {
+    pub(crate) fn merge_tool(entry: &mut AgentEntry, update: &Value) {
         let AgentEntry::Tool {
             title,
             kind,
@@ -236,13 +250,15 @@ impl Timeline {
             output,
             images,
             diffs,
+            started_ms,
             ended_ms,
             command,
             raw_command,
             description,
             attribution,
+            compaction,
             ..
-        } = &mut self.entries[index]
+        } = entry
         else {
             return;
         };
@@ -289,6 +305,25 @@ impl Timeline {
             *status = s;
             if matches!(s, AgentToolStatus::Completed | AgentToolStatus::Failed) && ended_ms.is_none() {
                 *ended_ms = Some(crate::now_ms());
+            }
+        }
+        if let Some(meta) = compaction_meta(update) {
+            let tokens = |key: &str| {
+                meta.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+            };
+            let known = compaction.get_or_insert_with(Box::<AgentCompaction>::default);
+            known.pre_tokens = tokens("preTokens").or(known.pre_tokens);
+            known.post_tokens = tokens("postTokens").or(known.post_tokens);
+            if update.get("status").is_some() {
+                known.stopped = meta.get("stopped").and_then(Value::as_bool) == Some(true);
+            }
+            if update.get("status").and_then(Value::as_str) == Some("completed") {
+                // Its completion can come after the turn it was thought to be cut off with.
+                let now = crate::now_ms();
+                *ended_ms = Some(now);
+                if started_ms.is_none() {
+                    *started_ms = meta.get("durationMs").and_then(Value::as_f64).map(|took| now - took);
+                }
             }
         }
         let purpose = update
@@ -351,8 +386,8 @@ impl Timeline {
     }
 
     /// Adds or updates the card of subagent `id` from its `subagent_update`; returns the
-    /// card's index and whether the subagent just stopped working.
-    pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool) {
+    /// card's index and whether the subagent stopped or resumed working, respectively.
+    pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool, bool) {
         let existing = self.cards.get(id).copied();
         let announce = is_announcement(update);
         let index = match existing {
@@ -368,6 +403,8 @@ impl Timeline {
                     reply: None,
                     tools: 0,
                     activity: None,
+                    model: None,
+                    context: None,
                     started_ms: now,
                     ended_ms: None,
                     cancellable: false,
@@ -390,10 +427,10 @@ impl Timeline {
                 i
             }
         };
-        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, .. } =
+        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, model, context, .. } =
             &mut self.entries[index]
         else {
-            return (index, false);
+            return (index, false, false);
         };
         // A replayed announcement may supply missing details after the child has stopped.
         if announce && existing.is_some() {
@@ -404,7 +441,7 @@ impl Timeline {
                     *field = Some(value.to_owned());
                 }
             }
-            return (index, false);
+            return (index, false, false);
         }
         // Patch semantics: an omitted field is unchanged, `null` clears it.
         if let Some(v) = update.get("title") {
@@ -416,15 +453,34 @@ impl Timeline {
         if let Some(v) = update.get("capabilities") {
             *cancellable = v.get("cancel").is_some_and(Value::is_object);
         }
+        if let Some(v) = update.get("model") {
+            *model = v.as_str().map(str::to_owned);
+        }
+        if let Some(v) = update.get("context") {
+            *context = if v.is_null() {
+                None
+            } else {
+                match serde_json::from_value(v.clone()) {
+                    Ok(parsed) => Some(parsed),
+                    // 1.1 Keep the last known context when the agent sends a malformed one.
+                    Err(error) => {
+                        tracing::warn!("subagent {id}: ignoring malformed context {v}: {error}");
+                        *context
+                    }
+                }
+            };
+        }
         let mut stopped = false;
+        let mut resumed = false;
         if let Some((next, message)) = update.get("state").and_then(subagent_status) {
             let working = matches!(next, AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput);
+            resumed = working && ended_ms.is_some();
             stopped = !working && ended_ms.is_none();
             *ended_ms = if working { None } else { ended_ms.or(Some(now)) };
             *status = next;
             *error = message;
         }
-        (index, stopped)
+        (index, stopped, resumed)
     }
 
     /// Sets (or with `append`, extends) what subagent `id` was asked or answered, on its card.
@@ -461,18 +517,23 @@ impl Timeline {
     pub fn card_activity(&mut self, id: &str, of: &Timeline) -> Option<usize> {
         let &index = self.cards.get(id)?;
         let AgentEntry::Subagent { tools, activity, .. } = &mut self.entries[index] else { return None };
-        let calls = of.entries.iter().filter_map(|e| match e {
-            AgentEntry::Tool { title, kind, .. } => Some(if title.is_empty() { kind } else { title }),
-            _ => None,
-        });
-        let count = calls.clone().count() as u32;
-        let latest = calls.clone().next_back().cloned();
+        let (count, latest) = of.tool_activity();
         if *tools == count && *activity == latest {
             return None;
         }
         *tools = count;
         *activity = latest;
         Some(index)
+    }
+
+    pub fn tool_activity(&self) -> (u32, Option<String>) {
+        let calls = self.entries.iter().filter_map(|e| match e {
+            AgentEntry::Tool { title, kind, .. } => Some(if title.is_empty() { kind } else { title }),
+            _ => None,
+        });
+        let count = calls.clone().count() as u32;
+        let latest = calls.clone().next_back().cloned();
+        (count, latest)
     }
 
     /// Marks the subagents still working as stopped (their agent is gone).
@@ -511,6 +572,26 @@ impl Timeline {
         None
     }
 
+    pub fn last_turn_tokens(&self) -> Option<AgentTokens> {
+        self.entries.iter().rev().find_map(|e| match e {
+            AgentEntry::User { steered: false, turn_tokens, .. } => Some(turn_tokens.clone()),
+            _ => None,
+        })?
+    }
+
+    /// Adds `used` to the counts of the turn it belongs to: the last one, also for what the
+    /// agent does on its own after it. Returns the turn's entry and its new counts.
+    pub fn add_turn_tokens(&mut self, used: &AgentTokens) -> Option<(usize, AgentTokens)> {
+        self.entries.iter_mut().enumerate().rev().find_map(|(index, e)| match e {
+            AgentEntry::User { steered: false, turn_tokens, .. } => {
+                let tokens = turn_tokens.get_or_insert_default();
+                tokens.add(used);
+                Some((index, tokens.clone()))
+            }
+            _ => None,
+        })
+    }
+
     /// Settles what an ended turn left open: running tools and pending permissions (but the
     /// requests in `open`), and records when the turn ended (`done`) on the message that started it.
     pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<usize> {
@@ -523,10 +604,13 @@ impl Timeline {
                     *done_ms = done;
                     changed.push(i);
                 }
-                AgentEntry::Tool { status, .. }
+                AgentEntry::Tool { status, compaction, .. }
                     if matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running) =>
                 {
                     *status = AgentToolStatus::Failed;
+                    if let Some(compaction) = compaction {
+                        compaction.stopped = true;
+                    }
                     changed.push(i);
                 }
                 AgentEntry::Permission { id, chosen, .. } if chosen.is_none() && !open.contains(id) => {
@@ -605,6 +689,12 @@ fn merge_content(
     *diffs = new_diffs;
     *images = new_images;
     bytes
+}
+
+/// What an update says of the compaction its call stands for; present (even empty) on every
+/// such call.
+fn compaction_meta(update: &Value) -> Option<&Value> {
+    update.pointer("/_meta/openidea/compaction").filter(|m| m.is_object())
 }
 
 fn parse_explicit_attribution(update: &Value) -> Option<AgentToolAttribution> {
@@ -740,8 +830,41 @@ fn tail(mut text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AgentImage;
+    use crate::model::{AgentImage, AgentSubagentContext};
     use serde_json::json;
+
+    #[test]
+    fn subagent_updates_patch_model_and_context_and_keep_the_last_on_malformed_input() {
+        let mut t = Timeline::default();
+        let card = |t: &Timeline| match &t.entries[0] {
+            AgentEntry::Subagent { model, context, .. } => (model.clone(), *context),
+            _ => panic!(),
+        };
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child",
+                "model": "claude-sonnet-5-5", "context": {"used": 100, "size": 200_000}}),
+            1.0,
+        );
+        assert_eq!(
+            card(&t),
+            (Some("claude-sonnet-5-5".into()), Some(AgentSubagentContext { used: 100, size: Some(200_000) }))
+        );
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": {"used": 150}}),
+            1.0,
+        );
+        assert_eq!(card(&t).1, Some(AgentSubagentContext { used: 150, size: None }));
+        t.subagent(
+            "child",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": {"used": "broken"}}),
+            1.0,
+        );
+        assert_eq!(card(&t).1, Some(AgentSubagentContext { used: 150, size: None }));
+        t.subagent("child", &json!({"sessionUpdate": "subagent_update", "sessionId": "child", "context": null}), 1.0);
+        assert_eq!(card(&t).1, None);
+    }
 
     #[test]
     fn asynchronous_questions_survive_turn_end_restart_and_duplicate_notifications() {
@@ -995,17 +1118,38 @@ mod tests {
         assert_eq!(t.apply(&chunk("lo")).changed, vec![0]);
         t.apply(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}));
         t.apply(&chunk("again"));
-        // The thought's start is the clock's: it is there, and the rest compares exactly.
+        // Message and thought starts come from the clock: verify they are stamped, then compare the rest.
+        let AgentEntry::Agent { sent_ms: first_sent, .. } = &mut t.entries[0] else { panic!("{:?}", t.entries) };
+        assert!(first_sent.take().is_some());
         let AgentEntry::Thought { started_ms, .. } = &mut t.entries[1] else { panic!("{:?}", t.entries) };
         assert!(started_ms.take().is_some());
+        let AgentEntry::Agent { sent_ms: second_sent, .. } = &mut t.entries[2] else { panic!("{:?}", t.entries) };
+        assert!(second_sent.take().is_some());
         assert_eq!(
             t.entries,
             vec![
-                AgentEntry::Agent { text: "Hello".into() },
+                AgentEntry::Agent { text: "Hello".into(), sent_ms: None },
                 AgentEntry::Thought { text: "hmm".into(), started_ms: None },
-                AgentEntry::Agent { text: "again".into() },
+                AgentEntry::Agent { text: "again".into(), sent_ms: None },
             ]
         );
+    }
+
+    #[test]
+    fn agent_message_keeps_first_chunk_timestamp_and_replays_without_one() {
+        let mut t = Timeline::default();
+        let chunk = |s: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": s}});
+        t.apply_at(&chunk("Part 1"), Some(1_000.0));
+        t.apply_at(&chunk(" + Part 2"), Some(2_500.0));
+        assert_eq!(t.entries, vec![AgentEntry::Agent { text: "Part 1 + Part 2".into(), sent_ms: Some(1_000.0) }]);
+
+        let mut replayed = Timeline::default();
+        replayed.apply_at(&chunk("Old history"), None);
+        assert_eq!(replayed.entries, vec![AgentEntry::Agent { text: "Old history".into(), sent_ms: None }]);
+
+        // Persisted entries saved before `sentMs` existed still deserialize cleanly.
+        let legacy: AgentEntry = serde_json::from_value(json!({"type": "agent", "text": "legacy"})).unwrap();
+        assert_eq!(legacy, AgentEntry::Agent { text: "legacy".into(), sent_ms: None });
     }
 
     #[test]
@@ -1031,6 +1175,23 @@ mod tests {
         assert_eq!(locations, &vec![IpcPath("/p/a.rs".into())]);
         // Unknown calls are ignored.
         assert!(t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "zz"})).changed.is_empty());
+    }
+
+    #[test]
+    fn a_compaction_its_turn_leaves_running_is_stopped() {
+        let mut t = Timeline::default();
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "k", "title": "Compact conversation",
+            "status": "in_progress", "_meta": {"openidea": {"compaction": {}}}}));
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "r", "title": "Read", "status": "in_progress"}));
+        t.end_turn(Some(1.0), &HashSet::new());
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { status: AgentToolStatus::Failed, compaction: Some(c), .. }
+            if c.stopped));
+        assert!(matches!(&t.entries[1], AgentEntry::Tool { compaction: None, .. }));
+        // Conversations saved before compactions were told apart.
+        let mut saved = serde_json::to_value(&t.entries[0]).unwrap();
+        saved.as_object_mut().unwrap().remove("compaction");
+        let entry: AgentEntry = serde_json::from_value(saved).unwrap();
+        assert!(matches!(entry, AgentEntry::Tool { compaction: None, .. }));
     }
 
     #[test]
@@ -1075,13 +1236,14 @@ mod tests {
         let plan =
             |s: &str| json!({"sessionUpdate": "plan", "entries": [{"content": "x", "priority": "high", "status": s}]});
         t.apply(&plan("pending"));
-        t.push(AgentEntry::Agent { text: "between".into() });
+        t.push(AgentEntry::Agent { text: "between".into(), sent_ms: None });
         assert_eq!(t.apply(&plan("completed")).changed, vec![0]);
         t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Run", "status": "in_progress"}));
         let permission = |id| AgentEntry::Permission {
             id,
             title: "Run?".into(),
             command: None,
+            reason: None,
             options: vec![],
             questions: vec![],
             form: None,
@@ -1137,7 +1299,7 @@ mod tests {
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
-        t.push(AgentEntry::Agent { text: "a".into() });
+        t.push(AgentEntry::Agent { text: "a".into(), sent_ms: None });
         t.push(user(2.0));
         assert_eq!(t.end_turn(Some(5.0), &HashSet::new()), vec![2]);
         assert!(matches!(t.entries[0], AgentEntry::User { done_ms: None, .. }));
@@ -1163,7 +1325,7 @@ mod tests {
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
-        t.push(AgentEntry::Agent { text: "a".into() });
+        t.push(AgentEntry::Agent { text: "a".into(), sent_ms: None });
         t.push(user(2.0, true));
         // The steered message rides along in the turn: the reply's time belongs to the
         // message that started it.
@@ -1255,6 +1417,10 @@ mod tests {
         };
         assert_eq!(tok.input, 1000);
         assert_eq!(tok.output, 300);
+        let more = AgentTokens { input: 5, cached: 1, output: 2 };
+        assert_eq!(t.add_turn_tokens(&more), Some((0, AgentTokens { input: 1005, cached: 201, output: 302 })));
+        assert_eq!(t.last_turn_tokens(), Some(AgentTokens { input: 1005, cached: 201, output: 302 }));
+        assert_eq!(Timeline::default().add_turn_tokens(&more), None);
     }
 
     #[test]

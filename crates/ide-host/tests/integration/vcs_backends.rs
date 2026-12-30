@@ -224,7 +224,13 @@ impl Backend for Fake {
         _: usize,
         _: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     ) -> IdeResult<Vec<PendingChange>> {
-        Ok(Vec::new())
+        Ok(vec![PendingChange {
+            path: self.root.join("a.txt"),
+            old_path: None,
+            status: "modified",
+            diff: Some("pending\n".into()),
+            truncated: false,
+        }])
     }
     fn open_for_edit(&self, paths: &[PathBuf]) -> IdeResult<bool> {
         self.opened.lock().extend_from_slice(paths);
@@ -395,19 +401,23 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     assert!(vcs::vcs_log_refs(&host, "main", Some(root.clone())).await.unwrap().is_empty());
     assert!(vcs::vcs_stashes(&host, "main", None).await.unwrap().is_empty());
 
+    // The commit message's changes come from the working copy too, not from Git.
+    let patch = vcs::vcs_pending_patch(&host, "main", Some(root.clone()), CommitOptions::default()).await.unwrap();
+    assert_eq!(patch, "pending\n");
+
     vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(*fake.staged.lock(), std::slice::from_ref(&file));
     fs::fs_set_writable(&host, "main", file.clone(), true).await.unwrap();
     assert_eq!(*fake.opened.lock(), std::slice::from_ref(&file));
 
-    // Rollback rewrites the file: Local History keeps the text from before, between labels.
+    // Rollback rewrites the file: Local History keeps the text from before, and both labels.
     vcs::vcs_discard(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "depot\n");
     let history = project.history.list(&file).unwrap();
     let labels: Vec<&str> = history.iter().map(|e| e.label.as_str()).collect();
     assert!(labels.contains(&"After Rollback") && labels.contains(&"Before Rollback"), "{labels:?}");
-    let snapshot = history.iter().find(|e| !e.id.is_empty() && e.label == "Before Rollback").expect("a snapshot");
-    assert_eq!(project.history.content(&snapshot.id).unwrap(), "edited\n");
+    // Kept once: under "External change" when the file watcher recorded that text first.
+    assert!(history.iter().any(|e| project.history.content(&e.id).is_ok_and(|s| s == "edited\n")), "{labels:?}");
 
     // Update Project and the branch widget use the shared commands too.
     let output = Arc::new(Mutex::new(Vec::new()));

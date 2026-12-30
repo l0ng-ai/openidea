@@ -16,12 +16,15 @@ import {
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { vscodeMacos } from "@/platform/keymaps/vscode-macos";
 import {
+  actionHasAbbreviation,
+  addAbbreviation,
   addBinding,
   bindingMatches,
   parseShortcutQuery,
   shortcutQueryMatches,
   findConflicts,
   isModified,
+  removeAbbreviation,
   removeBinding,
   removeConflicts,
   resetBindings,
@@ -458,6 +461,60 @@ describe("shortcut search", () => {
     expect(byKeys).toHaveLength(1);
     const file = byKeys[0]!.kind === "group" ? byKeys[0]!.children[0] : undefined;
     expect(file?.kind === "group" && file.children[0]!.key).toBe("file.save");
+  });
+});
+
+describe("action abbreviations", () => {
+  it("adds trimmed abbreviations, allows shared ones, and removes them", () => {
+    const base = {};
+    expect(actionHasAbbreviation(base, "a.one", "cp")).toBe(false);
+    const one = addAbbreviation(base, "a.one", "  cp  ");
+    expect(one).toEqual({ "a.one": ["cp"] });
+    expect(base).toEqual({});
+    const two = addAbbreviation(one, "a.one", "picker");
+    expect(two).toEqual({ "a.one": ["cp", "picker"] });
+    expect(addAbbreviation(two, "a.one", " cp ")).toBe(two);
+    expect(addAbbreviation(two, "a.one", "   ")).toBe(two);
+    expect(actionHasAbbreviation(two, "a.one", "cp")).toBe(true);
+    expect(actionHasAbbreviation(two, "a.one", "CP")).toBe(false);
+    expect(actionHasAbbreviation(two, "a.two", "cp")).toBe(false);
+    const shared = addAbbreviation(two, "a.two", "cp");
+    expect(shared).toEqual({ "a.one": ["cp", "picker"], "a.two": ["cp"] });
+    const removed = removeAbbreviation(shared, "a.one", "cp");
+    expect(removed).toEqual({ "a.one": ["picker"], "a.two": ["cp"] });
+    expect(removeAbbreviation(removed, "a.one", "picker")).toEqual({ "a.two": ["cp"] });
+    expect(removeAbbreviation(shared, "a.one", "missing")).toBe(shared);
+    expect(removeAbbreviation(shared, "a.missing", "cp")).toBe(shared);
+  });
+
+  it("matches abbreviations case-insensitively as substrings when filtering the keymap tree", () => {
+    const run = () => {};
+    const actions = [
+      { id: "a.alpha", title: "Alpha", run },
+      { id: "file.save", title: "Save All", category: "File", run },
+      { id: "a.other", title: "Other Action", run },
+    ];
+    const draft = { preset: "intellij-macos", overrides: {} };
+    const abbreviations = { "a.alpha": ["cp", "PickColor"], "stale.action": ["cp"] };
+    const keys = (nodes: ReturnType<typeof buildKeymapTree>): string[] =>
+      nodes.flatMap((n) => (n.kind === "group" ? keys(n.children) : [n.key]));
+    expect(keys(buildKeymapTree(actions, draft, "cp", "", abbreviations))).toEqual(["a.alpha"]);
+    expect(keys(buildKeymapTree(actions, draft, "PICKC", "", abbreviations))).toEqual(["a.alpha"]);
+    expect(keys(buildKeymapTree(actions, draft, "save", "", abbreviations))).toEqual(["file.save"]);
+    const [group] = buildKeymapTree(actions, draft, "cp", "", abbreviations);
+    expect(group?.kind === "group" && group.children[0]).toMatchObject({
+      kind: "action",
+      abbreviations: ["cp", "PickColor"],
+    });
+
+    type KNode = ReturnType<typeof buildKeymapTree>[number];
+    const actionsOf = (nodes: ReturnType<typeof buildKeymapTree>): KNode[] =>
+      nodes.flatMap((n) => (n.kind === "group" ? actionsOf(n.children) : [n]));
+    const all = actionsOf(buildKeymapTree(actions, draft, "", "", abbreviations));
+    const alpha = all.find((n) => n.kind === "action" && n.key === "a.alpha");
+    expect(alpha?.kind === "action" && alpha.abbreviations).toEqual(["cp", "PickColor"]);
+    const save = all.find((n) => n.kind === "action" && n.key === "file.save");
+    expect(save?.kind === "action" && save.abbreviations).toEqual([]);
   });
 });
 

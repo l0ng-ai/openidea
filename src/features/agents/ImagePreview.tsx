@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { executeAction } from "@/platform/actions";
-import { IconButton, Icon, Spinner, showContextMenu } from "@/ui";
+import { Button, IconButton, Icon, Spinner, showContextMenu } from "@/ui";
 import { copyImageAction, imageSrc, type CopyImage } from "./imageActions";
 import { mobileImage, originalImage } from "./mobileImages";
 import { chipStyles } from "./ReferenceChip";
@@ -31,18 +31,24 @@ export function ImagePreview({
   /** The image just copied, if any; comparing identities, a new image is never "copied". */
   const [copied, setCopied] = useState<AgentImage | null>(null);
   const [loaded, setLoaded] = useState<{ image: AgentImage; src?: string; error?: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!image || !mobileImage(image)) return;
     let active = true;
     void originalImage(image).then(
       (original) => active && setLoaded({ image, src: imageSrc(original) }),
-      (error) => active && setLoaded({ image, error: String(error) }),
+      (error) =>
+        active &&
+        setLoaded({
+          image,
+          error: (error instanceof Error ? error.message : String(error)).trim(),
+        }),
     );
     return () => {
       active = false;
       setLoaded(null);
     };
-  }, [image]);
+  }, [image, attempt]);
   const card = useRef<HTMLDivElement>(null);
   const reposition = useRef<(() => void) | null>(null);
   // The latest `onClose`: a re-render of the session passes a new one, which must not re-run
@@ -157,8 +163,15 @@ export function ImagePreview({
             showContextMenu(event, [{ kind: "action", action: copyImageAction.id, arg: target }]);
           }}
         />
-      ) : full?.error ? (
-        <span role="alert">{formatMessage(tx("Cannot load the image: {error}"), { error: full.error })}</span>
+      ) : full?.error !== undefined ? (
+        <div className={styles.error}>
+          <span role="alert">
+            {formatMessage(tx("Cannot load the image: {error}"), { error: full.error || tx("Unknown error") })}
+          </span>
+          <Button size="small" icon="refresh" onClick={() => setAttempt((n) => n + 1)}>
+            Retry
+          </Button>
+        </div>
       ) : (
         <Spinner />
       )}

@@ -19,4 +19,15 @@ describe("pathInTitle", () => {
     expect(pathInTitle("Search for foo", "/repo/src/a.ts")).toBeNull();
     expect(pathInTitle("Read", "/")).toBeNull();
   });
+  it("matches compacted Claude worktree roots in titles", () => {
+    expect(span('grep "foo" wt:agent-ae25bd87', "/repo/.claude/worktrees/agent-ae25bd8706bde6c50")).toBe(
+      "wt:agent-ae25bd87",
+    );
+    expect(
+      span(
+        "Read wt:agent-ae25bd87/tests/test_web_x.py",
+        "/repo/.claude/worktrees/agent-ae25bd8706bde6c50/tests/test_web_x.py",
+      ),
+    ).toBe("wt:agent-ae25bd87/tests/test_web_x.py");
+  });
 });

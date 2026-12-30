@@ -36,6 +36,7 @@ export function TerminalConsole({
     let cleanup = () => {};
     void factory(el, {
       cwd,
+      allowUrlHandlers: true,
       "aria-label": ariaLabel,
       onData: (d) => handlers.current.onData(d),
       onResize: (c, r) => handlers.current.onResize(c, r),

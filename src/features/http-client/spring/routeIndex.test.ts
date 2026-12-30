@@ -271,7 +271,7 @@ describe("the Spring index after a change", () => {
     libraryConstants.mockResolvedValue(jar("/v1"));
     dispose = registerSpringEndpointProvider();
     expect(await urls()).toEqual(["/v1/a/list /p/src/AController.java"]);
-    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths");
+    expect(libraryConstants).toHaveBeenCalledWith("com.lib.ApiPaths", expect.any(Number));
 
     libraryConstants.mockResolvedValue(jar("/v2"));
     notifyBuildSynced(tool, false);
@@ -430,6 +430,23 @@ import com.lib.ApiPaths;
     changed(api("").path);
     expect(await urls()).toEqual(["/people /p/src/OwnerRestController.java"]);
     expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a controller that names no mapping itself when it is saved", async () => {
+    const api = {
+      path: "/p/src/OwnersApi.java",
+      text: `package com.acme;\npublic interface OwnersApi { @GetMapping("/owners") String list(); }`,
+    };
+    const rest = {
+      path: "/p/src/OwnerRestController.java",
+      text: `package com.acme;\n@RestController class OwnerRestController implements OwnersApi { public String list() { return ""; } }`,
+    };
+    scanSources.mockResolvedValue({ status: "ok", data: [api, rest] });
+    dispose = registerSpringEndpointProvider();
+    await urls();
+    onDisk({ [rest.path]: rest.text.replace('""', '"saved"') });
+    changed(rest.path);
+    expect(await urls()).toEqual(["/owners /p/src/OwnerRestController.java"]);
   });
 
   it("keeps a change made while the last one is still being read", async () => {

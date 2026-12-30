@@ -21,6 +21,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseInsertPaste } from "./pasteInsert";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -32,13 +33,17 @@ import { CELL_PREVIEW_LIMIT, cellPreview, hasLineBreak } from "./cellPreview";
 import {
   booleanLiterals,
   defaultLiteralOf,
+  displayedBoolean,
   enumValuesOfType,
   isBooleanType,
   NULL_INPUT,
+  toBooleanLiteral,
+  writtenBoolean,
   type BooleanLiterals,
 } from "./cellEditors";
-import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
+import { copyAggregate, registerCellGrid, type CellActions, type CopyReferenceTarget } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
+import { useEditorFontSize } from "@/workbench/presentationMode";
 import { useProject } from "@/platform/project";
 import { booleanPosition, heatAt, heatPosition, heatRanges, type Heat } from "./heatmap";
 import { alternateRowColors, colorBooleanColumns, tableColorMapping, tableColorMappingScope } from "./store";
@@ -103,10 +108,16 @@ export interface GridProps {
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** A value started (`true`) or stopped (`false`) being typed, before `onEdit` gets it. */
+  onEditingChange?: (editing: boolean) => void;
   /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
   plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
   driver?: DbDriver;
+  /** Target table of Copy as SQL INSERT; a pasted single-row INSERT of it fills an added row by column name. */
+  pasteInsertTarget?: string;
+  /** Columns a pasted Copy as INSERT may fill (default every grid column). */
+  pasteInsertColumns?: readonly string[];
   /** Omit an inserted cell from the INSERT, so its database default applies. */
   onResetCell?: (row: number, col: number) => void;
   sort?: ReadonlyArray<{ column: string; descending: boolean }>;
@@ -116,6 +127,8 @@ export interface GridProps {
   rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
   copyAs?: (rows: number[]) => MenuItem[];
+  /** Copy Reference of the selected cell's column; absent on grids without table columns. */
+  columnReference?: (column: string) => string | null;
   /** Row number shown for row 0 (paging). */
   firstRowNumber?: number;
   /** Row number shown for a row (local sort / filter reorder them); `firstRowNumber + row` otherwise. */
@@ -147,7 +160,18 @@ export interface GridProps {
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
   onHorizontalScroll?: (left: number) => void;
+  /** Fired when the user scrolls near the bottom of the grid (partial preview auto-loading). */
+  onReachEnd?: () => void;
   "aria-label"?: string;
+}
+
+/** Reports a value as being typed until `editing` ends or its field unmounts. */
+export function useEditingReport(editing: boolean, report: GridProps["onEditingChange"]) {
+  useEffect(() => {
+    if (!editing || !report) return;
+    report(true);
+    return () => report(false);
+  }, [editing, report]);
 }
 
 /** A selected block of cells, inclusive; `lead` is the cell last moved to. */
@@ -168,6 +192,8 @@ interface Sel {
   c1: number;
   /** Whole rows added with ⌘/Ctrl-click on their numbers, besides the block above. */
   rows?: number[];
+  /** Whole rows selected by their numbers or Select All have no active cell column. */
+  wholeRows?: boolean;
 }
 
 const ROW_H = 24;
@@ -180,11 +206,22 @@ export function gridRowHeight(fontSize: number | undefined): number {
   return fontSize ? Math.max(ROW_H, Math.round(fontSize * 1.6)) : ROW_H;
 }
 
-/** Wide enough for the whole header (icon, name, filter, sort) and the longest sampled value. */
-function initialWidth(c: GridColumn, sample: Cell[], decorations: number): number {
-  const header = c.name.length * 8 + 32 + decorations;
-  const longest = Math.max(...sample.map((v) => Math.min((v ?? "<null>").length, 60)), 0) * 7.5 + 20;
-  return Math.max(64, Math.min(360, Math.max(header, longest)));
+let measureContext: CanvasRenderingContext2D | null | undefined;
+/** The width of a text in the font `el` shows it in. */
+function textMeasurer(el: Element | null): (text: string) => number {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const context = measureContext;
+  if (!context || !el) return (text) => text.length * 8;
+  const { fontSize, fontFamily } = getComputedStyle(el);
+  context.font = `${fontSize} ${fontFamily}`;
+  return (text) => context.measureText(text).width;
+}
+
+/** Wide enough for the whole header (icon, name, filter, sort) and the widest sampled value. */
+function initialWidth(c: GridColumn, sample: Cell[], decorations: number, measure: (text: string) => number): number {
+  const header = measure(c.name) + 36 + decorations;
+  const widest = Math.max(...sample.map((v) => measure((v ?? "<null>").slice(0, 60))), 0) + 20;
+  return Math.max(64, Math.min(360, Math.ceil(Math.max(header, widest))));
 }
 
 /** SQLite renders whole REALs as `3108.0`; IDEA shows `3108`. */
@@ -217,17 +254,17 @@ export function rowNumberClick(
   last: number,
   mods: { shift: boolean; add: boolean },
 ): Sel | null {
-  if (mods.shift && sel) return { ...sel, r1: r, c1: last };
-  if (!mods.add || !sel) return { r0: r, c0: 0, r1: r, c1: last };
+  if (mods.shift && sel) return { ...sel, r1: r, c1: last, wholeRows: true };
+  if (!mods.add || !sel) return { r0: r, c0: 0, r1: r, c1: last, wholeRows: true };
   const n = norm(sel);
   const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
   const rows = [...new Set([...(sel.rows ?? []), ...block])];
-  if (!rows.includes(r)) return { r0: r, c0: 0, r1: r, c1: last, rows };
+  if (!rows.includes(r)) return { r0: r, c0: 0, r1: r, c1: last, rows, wholeRows: true };
   // ⌘-click on a selected row deselects it; the last remaining row leads.
   const rest = rows.filter((x) => x !== r);
   const lead = rest.at(-1);
   if (lead === undefined) return null;
-  return { r0: lead, c0: 0, r1: lead, c1: last, rows: rest.slice(0, -1) };
+  return { r0: lead, c0: 0, r1: lead, c1: last, rows: rest.slice(0, -1), wholeRows: true };
 }
 
 function norm(s: Sel) {
@@ -253,12 +290,26 @@ function boundSelection(sel: Sel | null, rowCount: number, colCount: number): Se
     const c0 = Math.max(0, Math.min(sel.c0, lastCol));
     const c1 = Math.max(0, Math.min(sel.c1, lastCol));
     if (!rowsChanged && r0 === sel.r0 && r1 === sel.r1 && c0 === sel.c0 && c1 === sel.c1) return sel;
-    return { r0, c0, r1, c1, ...(keptRows?.length ? { rows: keptRows } : {}) };
+    return {
+      r0,
+      c0,
+      r1,
+      c1,
+      ...(sel.wholeRows ? { wholeRows: true } : {}),
+      ...(keptRows?.length ? { rows: keptRows } : {}),
+    };
   }
   if (!keptRows?.length) return null;
   const lead = keptRows.at(-1)!;
   const rest = keptRows.slice(0, -1);
-  return { r0: lead, c0: 0, r1: lead, c1: lastCol, ...(rest.length ? { rows: rest } : {}) };
+  return {
+    r0: lead,
+    c0: 0,
+    r1: lead,
+    c1: lastCol,
+    wholeRows: true,
+    ...(rest.length ? { rows: rest } : {}),
+  };
 }
 
 /** The rows of a selection, top to bottom: its block's rows and the whole rows ⌘/Ctrl-click added. */
@@ -328,7 +379,7 @@ export function Grid(props: GridProps) {
     copyFormat = "tsv",
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
+  const rowH = gridRowHeight(useEditorFontSize());
   const striped = useProject((s) => alternateRowColors(s.settings));
   const colorMapping = useProject((s) => tableColorMapping(s.settings));
   const colorMappingScope = useProject((s) => tableColorMappingScope(s.settings));
@@ -373,6 +424,7 @@ export function Grid(props: GridProps) {
     rawEditing.col < columns.length
       ? rawEditing
       : null;
+  useEditingReport(!!editing && !editing.readOnly, props.onEditingChange);
   /** The inline editor is being replaced or closed: its blur must not commit again. */
   const skipBlurCommit = useRef(false);
   useEffect(() => {
@@ -405,11 +457,14 @@ export function Grid(props: GridProps) {
     [colorMapping, numeric, columns, props.driver, heatRowCount, heatValue],
   );
   const booleanText = booleanLiterals(props.driver);
+  /** The text shown for a value of column `c` (its stored value is what edits and SQL use). */
+  const shownValue = <T extends Cell>(c: number, v: T) => displayedBoolean(v, columns[c]!.type, props.driver);
   useEffect(() => {
     const sampleRows = Math.min(rowCount, 50);
-    const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => value(r, ci)));
+    const samples = columns.map((_, ci) => Array.from({ length: sampleRows }, (_, r) => shownValue(ci, value(r, ci))));
     const decorations = (props.onFilter ? 20 : 0) + (onSort ? 20 : 0);
-    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations)));
+    const measure = textMeasurer(scrollRef.current);
+    setWidths(columns.map((c, ci) => initialWidth(c, samples[ci]!, decorations, measure)));
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);
@@ -560,11 +615,13 @@ export function Grid(props: GridProps) {
     const n = norm(sel);
     return Array.from({ length: n.right - n.left + 1 }, (_, i) => n.left + i);
   };
-  /** The selected cells, row by row: the block's columns of every selected row (as the Aggregates panel). */
+  /** The selected cells as shown, row by row: the block's columns of every selected row (as the Aggregates panel). */
   const selectedCells = (): Cell[] => {
     if (!sel) return [];
     const n = norm(sel);
-    return selectedRows().flatMap((r) => Array.from({ length: n.right - n.left + 1 }, (_, i) => value(r, n.left + i)));
+    return selectedRows().flatMap((r) =>
+      Array.from({ length: n.right - n.left + 1 }, (_, i) => shownValue(n.left + i, value(r, n.left + i))),
+    );
   };
   const rowSelected = (() => {
     const rows = new Set(selectedRows());
@@ -590,14 +647,16 @@ export function Grid(props: GridProps) {
       cut.forEach(({ i, j }, k) => (rows[i]![j] = full[k]!));
     }
     const head = header ? cols.map((c) => columns[c]!.name) : null;
+    // One-Row lists SQL literals, so it keeps the stored values.
+    const shownRows = () => rows.map((row) => row.map((v, j) => shownValue(cols[j]!, v)));
     const text =
       format === "onerow"
         ? toOneRow(rows, (v, c) =>
             sqlLiteral(v, props.driver, literalKind(props.driver, columns[cols[c]!]!.type, !!numeric[cols[c]!])),
           )
         : format === "tsv"
-          ? toTsv(head, rows)
-          : toCsv(head, rows);
+          ? toTsv(head, shownRows())
+          : toCsv(head, shownRows());
     void writeClipboardText(text);
   };
 
@@ -618,7 +677,7 @@ export function Grid(props: GridProps) {
     const text =
       prev && prev.includes("\r\n") && !/(^|[^\r])\n/.test(prev)
         ? editing.text.replace(/\r?\n/g, "\r\n")
-        : editing.text;
+        : writtenBoolean(editing.text, columns[editing.col]!.type, props.driver);
     if (text !== (prev ?? "") || prev === null) {
       if (!(prev === null && text === "")) onEdit?.(editing.row, editing.col, text);
     }
@@ -665,7 +724,7 @@ export function Grid(props: GridProps) {
     } = liveEditRef.current;
     if (row < 0 || row >= liveRows || col < 0 || col >= liveCols.length || liveRowState?.(row) === "deleted") return;
     if (!liveEditable && cell === null) return;
-    const text = cell ?? "";
+    const text = displayedBoolean(cell, liveCols[col]!.type, props.driver) ?? "";
     // JSON cells (type or content) edit in the JSON value editor when the dialog opens (#2333).
     const json = isJsonValue(liveCols[col]?.type ?? "", cell);
     setEditing({
@@ -737,16 +796,7 @@ export function Grid(props: GridProps) {
         }
         const d = columns[c]!.default;
         const literal = d != null ? defaultLiteralOf(d) : null;
-        if (literal !== null) {
-          const lit = booleanLiterals(props.driver);
-          const text =
-            bools[c] && /^(true|false|t|f|1|0)$/i.test(literal)
-              ? /^(true|t|1)$/i.test(literal)
-                ? lit.t
-                : lit.f
-              : literal;
-          onEdit(r, c, text);
-        }
+        if (literal !== null) onEdit(r, c, bools[c] ? toBooleanLiteral(literal, props.driver) : literal);
       }
     }
   };
@@ -792,6 +842,20 @@ export function Grid(props: GridProps) {
         else if (kind === "rowsCsv") copy("csv", true, true);
         else copy(kind, false);
       },
+      canCopyReference: (column) => {
+        if (!props.columnReference || !sel || editing) return false;
+        const col = column ?? (sel.wholeRows ? null : sel.c1);
+        return col !== null && col >= 0 && col < columns.length;
+      },
+      copyReference: (column) => {
+        if (!actions.canCopyReference(column) || !props.columnReference || !sel) return;
+        const col = column ?? (sel.wholeRows ? null : sel.c1);
+        if (col === null) return;
+        const info = columns[col];
+        if (!info) return;
+        const text = props.columnReference(info.name);
+        if (text) void writeClipboardText(text);
+      },
       selectedRows: () => (props.loadedRow ? selectedRows().map(props.loadedRow) : selectedRows()),
       aggregates: () => (sel && !editing ? aggregates(selectedCells()) : null),
     };
@@ -808,7 +872,7 @@ export function Grid(props: GridProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (editing) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === "c") {
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
       copySelection();
       return;
@@ -820,7 +884,8 @@ export function Grid(props: GridProps) {
     }
     if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+      if (rowCount && columns.length)
+        setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1, wholeRows: true });
       return;
     }
     if (!sel) return;
@@ -860,7 +925,7 @@ export function Grid(props: GridProps) {
   };
 
   const moveTo = (r: number, c: number, extend: boolean) => {
-    setSel(extend && sel ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c });
+    setSel(extend && sel ? { ...sel, r1: r, c1: c, wholeRows: false } : { r0: r, c0: c, r1: r, c1: c });
     virtualizer.scrollToIndex(r, { align: "auto" });
     scrollColumnIntoView(c);
   };
@@ -881,7 +946,7 @@ export function Grid(props: GridProps) {
     e.preventDefault();
     scrollRef.current?.focus();
     dragging.current = "cells";
-    setSel(e.shiftKey && sel ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c });
+    setSel(e.shiftKey && sel ? { ...sel, r1: r, c1: c, wholeRows: false } : { r0: r, c0: c, r1: r, c1: c });
   };
 
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -889,7 +954,27 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const { top, left, right: selectionRight } = norm(sel);
+    const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
+    if (
+      props.pasteInsertTarget &&
+      top === selectionBottom &&
+      !sel.rows?.some((row) => row !== top) &&
+      props.rowState?.(top) === "inserted"
+    ) {
+      const insert = parseInsertPaste(
+        text,
+        props.driver ?? "sqlite",
+        props.pasteInsertTarget,
+        props.pasteInsertColumns ?? columns.map((c) => c.name),
+      );
+      if (insert.kind === "row") {
+        columns.forEach((column, col) => {
+          if (insert.values.has(column.name))
+            onEdit(top, col, writtenBoolean(insert.values.get(column.name)!, column.type, props.driver));
+        });
+        return;
+      }
+    }
     const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
@@ -898,7 +983,7 @@ export function Grid(props: GridProps) {
         const row = top + dr,
           col = left + dc;
         if (row >= rowCount || col >= columns.length || props.rowState?.(row) === "deleted") return;
-        onEdit(row, col, cell);
+        onEdit(row, col, writtenBoolean(cell, columns[col]!.type, props.driver));
         bottom = Math.max(bottom, row);
         right = Math.max(right, col);
       }),
@@ -908,7 +993,7 @@ export function Grid(props: GridProps) {
 
   const onRowNumberMouseDown = (e: MouseEvent, r: number) => {
     if (e.button !== 0) {
-      if (!sel || !selected(r, 0)) setSel({ r0: r, c0: 0, r1: r, c1: columns.length - 1 });
+      if (!sel || !selected(r, 0)) setSel({ r0: r, c0: 0, r1: r, c1: columns.length - 1, wholeRows: true });
       return;
     }
     if (editing) commit();
@@ -918,9 +1003,17 @@ export function Grid(props: GridProps) {
     setSel(rowNumberClick(sel, r, columns.length - 1, { shift: e.shiftKey, add: hasPrimaryModifier(e) }));
   };
 
+  const referenceTarget = (column: number): CopyReferenceTarget => ({
+    canCopyReference: () => cellActions.current.canCopyReference(column),
+    copyReference: () => cellActions.current.copyReference(column),
+  });
+
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     if (!sel) return;
+    const cell = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-cell-col]") : null;
+    const hitCol = cell ? Number(cell.dataset.cellCol) : NaN;
+    const target = Number.isInteger(hitCol) ? referenceTarget(hitCol) : cellActions.current;
     const items: MenuItem[] = [
       { label: "Copy", shortcut: formatBinding(hostBinding("Meta+C")), run: copySelection },
       {
@@ -935,6 +1028,7 @@ export function Grid(props: GridProps) {
           })(),
         ],
       },
+      ...(props.columnReference ? [{ kind: "action" as const, action: "db.copyReference", arg: target }] : []),
       { kind: "action", action: "db.copyWithHeader", arg: cellActions.current },
       { kind: "action", action: "db.copyRowsAsTsv", arg: cellActions.current },
       { kind: "action", action: "db.copyRowsAsCsv", arg: cellActions.current },
@@ -1030,7 +1124,13 @@ export function Grid(props: GridProps) {
         pointerFocus.current = true;
         setTimeout(() => (pointerFocus.current = false));
       }}
-      onScroll={(e) => props.onHorizontalScroll?.(e.currentTarget.scrollLeft)}
+      onScroll={(e) => {
+        props.onHorizontalScroll?.(e.currentTarget.scrollLeft);
+        if (props.onReachEnd) {
+          const { scrollTop, clientHeight, scrollHeight } = e.currentTarget;
+          if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 160) props.onReachEnd();
+        }
+      }}
       onPaste={onPaste}
       onContextMenu={onContextMenu}
     >
@@ -1104,7 +1204,8 @@ export function Grid(props: GridProps) {
               if (e.button !== 0) return;
               e.preventDefault();
               scrollRef.current?.focus();
-              if (rowCount && columns.length) setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1 });
+              if (rowCount && columns.length)
+                setSel({ r0: 0, c0: 0, r1: rowCount - 1, c1: columns.length - 1, wholeRows: true });
             }}
           />
           {columns.map((c, ci) => {
@@ -1286,6 +1387,7 @@ export function Grid(props: GridProps) {
                     // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                     key={c}
                     role="gridcell"
+                    data-cell-col={c}
                     aria-selected={isSelected}
                     className={clsx(
                       styles.cell,
@@ -1350,13 +1452,13 @@ export function Grid(props: GridProps) {
                         {val === null ? (
                           <span className={styles.null}>&lt;null&gt;</span>
                         ) : (
-                          cellText(displayed(val, !!numeric[c]))
+                          cellText(displayed(shownValue(c, val), !!numeric[c]))
                         )}
                       </>
                     ) : val === null ? (
                       <span className={styles.null}>&lt;null&gt;</span>
                     ) : (
-                      cellText(displayed(val, !!numeric[c]))
+                      cellText(displayed(shownValue(c, val), !!numeric[c]))
                     )}
                   </div>
                 );

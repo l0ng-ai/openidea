@@ -9,6 +9,7 @@ mod angular;
 pub mod apply;
 pub mod arduino;
 mod astro;
+mod cargo_features;
 pub mod container_python;
 mod css_modules;
 mod discover;
@@ -47,7 +48,7 @@ use std::path::{Path, PathBuf};
 pub use discover::{detect, detect_node, inspect_sdk, jdk_sdk, node_version, python_interpreter_sdk};
 
 /// What [`detect`] looks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SdkKind {
     Python,

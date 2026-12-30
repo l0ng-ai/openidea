@@ -13,7 +13,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The PAC lookup of the system proxy settings; none outside macOS.
 #[cfg(target_os = "macos")]
-const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = crate::system_pac_route;
+const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = crate::system_route;
 #[cfg(not(target_os = "macos"))]
 const SYSTEM_PAC: fn(&str) -> Option<ProxyRoute> = |_| None;
 
@@ -31,7 +31,7 @@ pub async fn connect_best_effort(url: &reqwest::Url, settings: &ProxySettings) -
 }
 
 /// `host:port`; `host_str` already brackets an IPv6 address (the same rule as `pac.rs`'s `authority`).
-fn authority(host: &str, port: u16) -> String {
+pub(crate) fn authority(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
@@ -42,6 +42,18 @@ fn system_uri(url: &reqwest::Url) -> IdeResult<http::Uri> {
     let target = authority(host, port);
     let scheme = if url.scheme() == "wss" || url.scheme() == "https" { "https" } else { "http" };
     format!("{scheme}://{target}/").parse().map_err(|_| IdeError::invalid("invalid host"))
+}
+
+/// The proxy `matcher` sends `uri` through, as a URL with its credentials.
+pub(crate) fn matcher_via(matcher: &Matcher, uri: &http::Uri) -> Option<String> {
+    let intercept = matcher.intercept(uri)?;
+    let auth = intercept.raw_auth().map(|(user, password)| format!("{user}:{password}@")).unwrap_or_default();
+    let uri = intercept.uri();
+    Some(format!(
+        "{}://{auth}{}",
+        uri.scheme_str().unwrap_or("http"),
+        uri.authority().map(|a| a.as_str()).unwrap_or_default()
+    ))
 }
 
 /// `connect` with the proxy settings' `route`, the PAC lookup and the system matcher injected;
@@ -75,16 +87,7 @@ async fn connect_with(
                 Some(ProxyRoute::Via(via)) if via.starts_with("http://") => Some(via),
                 Some(ProxyRoute::Direct) => None,
                 // No PAC applies, or it names a proxy this tunnel cannot speak to (SOCKS): the matcher's route.
-                _ => matcher().intercept(&uri).map(|intercept| {
-                    let auth =
-                        intercept.raw_auth().map(|(user, password)| format!("{user}:{password}@")).unwrap_or_default();
-                    let uri = intercept.uri();
-                    format!(
-                        "{}://{auth}{}",
-                        uri.scheme_str().unwrap_or("http"),
-                        uri.authority().map(|a| a.as_str()).unwrap_or_default()
-                    )
-                }),
+                _ => matcher_via(&matcher(), &uri),
             }
         }
     };

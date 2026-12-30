@@ -6,14 +6,18 @@ import { commands, type ProjectDiscovery } from "@/platform/ipc";
 import { provideProjectTrustPrompt } from "@/platform/projectTrust";
 import { useProject } from "@/platform/project";
 import { MessagesHost } from "@/workbench/messages";
-import { WorkspaceDialogHost, showWorkspaceDialog } from "../WorkspaceDialog";
+import { WorkspaceDialogHost } from "../WorkspaceDialog";
+import { showWorkspaceDialog } from "../workspaceDialogState";
 import { openProjectWithPolicy } from "../windows";
 import { openRemoteProject } from "@/workbench/projectWindow";
 
 vi.mock("../windows", () => ({ openProjectWithPolicy: vi.fn(async () => {}) }));
 const remote = vi.hoisted(() => ({ session: null as null | { target: { kind: "ssh"; config: string } } }));
 vi.mock("@/platform/remote", () => ({ isRemoteWindow: () => !!remote.session, useRemote: { getState: () => remote } }));
-vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: vi.fn(async () => true) }));
+vi.mock("@/workbench/projectWindow", async (original) => ({
+  ...(await original<typeof import("@/workbench/projectWindow")>()),
+  openRemoteProject: vi.fn(async () => true),
+}));
 // The folder chooser of the host the window's commands run on (the remote machine in a remote window).
 vi.mock("@/platform/choosePath", () => ({ choosePaths: vi.fn(async () => []), choosePath: vi.fn(async () => null) }));
 

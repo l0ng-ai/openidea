@@ -6,6 +6,7 @@
  * dialect functions and the keywords that may follow.
  */
 import type { DbCompletion, DbCompletionColumn, DbCompletionTable } from "@/platform/ipc";
+import { isTable, TABLE_KIND_SQL } from "../nodes";
 import type { Analysis, Clause, TableRef } from "./analyze";
 import {
   DATA_TYPES,
@@ -215,7 +216,7 @@ export function sqlCandidates({
     eq(t.schema, defaultSchema) || driver === "sqlite" ? qn(t.name) : `${qn(t.schema)}.${qn(t.name)}`;
   const tableCandidate = (t: DbCompletionTable, boost: number, qualified = false): SqlCandidate => ({
     label: t.name,
-    kind: t.kind !== "table" ? "view" : "table",
+    kind: isTable(t.kind) ? "table" : "view",
     tail: t.schema ? `(${t.schema})` : undefined,
     type: sourceName,
     insert: qualified ? `${qn(t.schema)}.${qn(t.name)}` : tableText(t),
@@ -320,7 +321,7 @@ export function sqlCandidates({
       for (const t of tables) {
         schemas.add(t.schema);
         const local = eq(t.schema, defaultSchema) || driver === "sqlite";
-        out.push(tableCandidate(t, local ? (t.kind !== "table" ? 28 : 30) : 0, !local));
+        out.push(tableCandidate(t, local ? (isTable(t.kind) ? 30 : 28) : 0, !local));
       }
       for (const s of schemas) if (!eq(s, defaultSchema) || schemas.size > 1) out.push(schemaCandidate(s, 5));
       for (const d of catalog?.databases ?? []) out.push(schemaCandidate(d, 3, "(database)"));
@@ -531,9 +532,31 @@ function clauseKeywords(clause: Clause, driver: SqlDriver, a: Analysis): string[
 
 type Kw = (k: string) => string;
 
+/** Match orders.user_id or orders.userId to users.id only for a single-column primary key. */
+function inferredIdColumn(child: DbCompletionTable, parent: DbCompletionTable): [string, string] | undefined {
+  const pk = parent.columns.filter((c) => c.primaryKey);
+  if (pk.length !== 1 || pk[0]!.name.toLowerCase() !== "id") return;
+  const table = parent.name.toLowerCase();
+  const base = table.endsWith("ies") ? table.slice(0, -3) + "y" : table.replace(/([^su])s$/, "$1");
+  const column = child.columns.find((c) => {
+    const name = c.name.toLowerCase();
+    return name === base + "_id" || name === base + "id" || name === table + "_id" || name === table + "id";
+  });
+  if (column) return [column.name, pk[0]!.name];
+}
+
+function inferredPairs(a: DbCompletionTable, b: DbCompletionTable): [string, string][] {
+  const ab = inferredIdColumn(a, b);
+  const ba = inferredIdColumn(b, a);
+  const pairs: [string, string][] = [];
+  if (ab) pairs.push(ab);
+  if (ba) pairs.push([ba[1], ba[0]]);
+  return pairs;
+}
+
 /**
  * `JOIN |` → whole join clauses to tables related to the ones in scope: by
- * foreign key either way, else by equal column names (IDEA does both).
+ * foreign key either way, then by a table name and id or matching key names.
  */
 function joinCandidates(
   a: Analysis,
@@ -555,7 +578,8 @@ function joinCandidates(
     const rt = model.tables.find((t) => eq(t.name, r.name) && (r.schema ? eq(t.schema, r.schema) : true));
     if (!rt) continue;
     const ra = r.alias ?? r.name;
-    const add = (schema: string, name: string, pairs: Array<[string, string]>, boost: number) => {
+    const declared = new Set<string>();
+    const add = (schema: string, name: string, pairs: Array<[string, string]>, boost = 60) => {
       const key = `${schema}.${name}:${pairs.join()}`;
       if (seen.has(key)) return;
       seen.add(key);
@@ -570,28 +594,31 @@ function joinCandidates(
         doc: `Join ${name} on ${pairs.map(([m, t]) => `${ra}.${m} = ${t}`).join(", ")}`,
       });
     };
+    const fromKey = (schema: string, name: string, pairs: Array<[string, string]>) => {
+      if (local(schema)) declared.add(identifierKey(name, driver));
+      add(schema, name, pairs);
+    };
     for (const fk of model.foreignKeys) {
       // r references it: `orders o JOIN users u ON u.id = o.user_id`.
       if (eq(fk.schema, rt.schema) && eq(fk.table, rt.name))
-        add(
+        fromKey(
           fk.refSchema,
           fk.refTable,
           fk.columns.map((c, i) => [c, fk.refColumns[i]!]),
-          60,
         );
       // It references r: `users u JOIN orders o ON o.user_id = u.id`.
       if (eq(fk.refSchema, rt.schema) && eq(fk.refTable, rt.name))
-        add(
+        fromKey(
           fk.schema,
           fk.table,
           fk.refColumns.map((c, i) => [c, fk.columns[i]!]),
-          60,
         );
     }
     // Same-named key-ish columns (`user_id` ↔ `user_id`) with no declared key.
     const keyish = rt.columns.filter((c) => c.primaryKey || /_id$/i.test(c.name));
     for (const t of model.tables) {
-      if (t === rt || !local(t.schema)) continue;
+      if (t === rt || !local(t.schema) || declared.has(identifierKey(t.name, driver))) continue;
+      for (const pair of inferredPairs(rt, t)) add(t.schema, t.name, [pair], 50);
       for (const c of keyish) {
         if (c.primaryKey && eq(c.name, "id")) continue;
         if (t.columns.some((x) => eq(x.name, c.name))) add(t.schema, t.name, [[c.name, c.name]], 45);
@@ -621,7 +648,8 @@ function conditionCandidates(
   const ma = ref.alias ?? ref.name;
   const seen = new Set<string>();
   const add = (pairs: Array<[string, string]>, other: string, boost: number) => {
-    const text = pairs.map(([m, o]) => `${other}.${o} = ${ma}.${m}`).join(` ${kw("AND")} `);
+    const q = (name: string) => quoteIdent(name, driver);
+    const text = pairs.map(([m, o]) => `${q(other)}.${q(o)} = ${q(ma)}.${q(m)}`).join(` ${kw("AND")} `);
     if (seen.has(text)) return;
     seen.add(text);
     out.push({ label: text, kind: "join", boost });
@@ -631,6 +659,7 @@ function conditionCandidates(
     const t = r.kind === "table" ? find(r) : undefined;
     const oa = r.alias ?? r.name;
     if (t) {
+      const count = out.length;
       for (const fk of model.foreignKeys) {
         if (
           eq(fk.table, mine.name) &&
@@ -655,6 +684,9 @@ function conditionCandidates(
             60,
           );
       }
+      // A partial match on one column of a composite foreign key changes the result.
+      if (out.length > count) continue;
+      if (mine !== t) for (const pair of inferredPairs(mine, t)) add([pair], oa, 50);
     }
     const theirs = t?.columns.map((c) => c.name) ?? r.columns ?? [];
     for (const c of mine.columns)
@@ -669,5 +701,5 @@ function tableDoc(t: DbCompletionTable): string {
   const cols = t.columns.map(
     (c) => `  ${c.name.padEnd(width)}  ${c.dataType}${c.nullable ? "" : " NOT NULL"}${c.primaryKey ? " PK" : ""}`,
   );
-  return `${t.kind === "materializedView" ? "MATERIALIZED VIEW" : t.kind === "view" ? "VIEW" : "TABLE"} ${t.schema}.${t.name}\n${cols.join("\n")}`;
+  return `${TABLE_KIND_SQL[t.kind].toUpperCase()} ${t.schema}.${t.name}\n${cols.join("\n")}`;
 }

@@ -177,6 +177,8 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let env_prepare = env.clone();
             let globals_prepare = globals.clone();
             let cancel_prepare = call.cancel.clone();
+            let jar = call.project().http_cookies.clone();
+            let cookies_prepare = jar.clone();
             let (prepared, includes) = call
                 .host()
                 .blocking(move || {
@@ -185,13 +187,16 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                         return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
                     }
                     ide_http::prepare_run(
-                        &ide_http::RunInput::new(
-                            &text,
-                            index,
-                            Some(&path_prepare),
-                            Some(&root),
-                            env_prepare.as_deref(),
-                        ),
+                        &ide_http::RunInput {
+                            cookies: Some(&cookies_prepare),
+                            ..ide_http::RunInput::new(
+                                &text,
+                                index,
+                                Some(&path_prepare),
+                                Some(&root),
+                                env_prepare.as_deref(),
+                            )
+                        },
                         &globals_prepare,
                         &cancel_prepare,
                     )
@@ -217,14 +222,28 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             if let Some(env) = &env {
                 detail.push_str(&format!("\nEnvironment: {env}"));
             }
+            if !prepared.verify_certificate {
+                detail.push_str("\nServer certificate: not verified");
+            }
             if !headers.is_empty() {
                 detail.push_str(&format!("\nHeaders: {}", headers.join(", ")));
+            }
+            let saved_cookies = {
+                let (jar, url) = (jar.clone(), prepared.request.url.clone());
+                call.host().blocking(move || Ok(jar.names_for(&url))).await?
+            };
+            if !saved_cookies.is_empty() {
+                detail.push_str(&format!("\nSaved cookies: {}", saved_cookies.join(", ")));
             }
             if prepared.request.body.is_some() {
                 detail.push_str("\nBody: present");
             }
             if !includes.is_empty() {
                 detail.push_str(&format!("\nBody files: {}", includes.join(", ")));
+            }
+            if let Some(redirect) = &prepared.response_redirect {
+                let mode = if redirect.overwrite { " (overwrite)" } else { "" };
+                detail.push_str(&format!("\nSave response: {}{mode}", redirect.path.display()));
             }
             if has_pre_script {
                 call.confirm_always(&subject, Some(detail)).await?;
@@ -236,7 +255,8 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             // Exactly the request the user approved: preparing it again would read the
             // environment files again, which may name another destination by now.
             let redact_url = prepared.request.url.clone();
-            let (exchange, delta) = ide_http::execute_prepared(prepared, Some(&path), &globals, &call.cancel).await?;
+            let (exchange, delta) =
+                ide_http::execute_prepared(prepared, Some(&path), &globals, Some(jar), &call.cancel).await?;
             delta.apply(&mut call.project().http_globals.lock());
             let history = call.project().http_history.clone();
             let saved = exchange.clone();
@@ -261,6 +281,7 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 "error": redact_transport_error(exchange.entry.error.clone(), &redact_url),
                 "body": body,
                 "bodyTruncated": body_truncated,
+                "savedTo": response.and_then(|r| r.saved_to.as_ref()),
                 "preScript": exchange.pre_script.as_ref().map(|pre| json!({ "logs": &pre.logs })),
             }))
         },

@@ -25,7 +25,6 @@ const files: StructuralFile[] = ["a.ts", "b.ts"].map((name) => ({
     {
       range: { start: { line: 0, col: 0 }, end: { line: 0, col: 3 } },
       text: "old",
-      lineText: "old",
       replacement: "new",
     },
   ],

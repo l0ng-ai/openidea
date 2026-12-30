@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DbDriver, DbQueryResult, DbTableDetails } from "@/platform/ipc";
+import type { DbDriver, DbQueryResult, DbTableDetails, SqlStatement } from "@/platform/ipc";
 import { provideToolWindowService } from "@/workbench/contributions";
 import { cellOf, cutLength, hasCutCells, hashOf, loadCells, loadPage } from "./cutCells";
 import { ResultsView } from "./ResultsView";
+import { ALL_ROWS } from "./resultView";
 import { CELL_LIMIT, closeResult, executeConsole, useDatabase, type ResultTab } from "./store";
 
 const backend = vi.hoisted(() => ({
@@ -25,6 +26,30 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...actual.commands,
       dbTableDetails: backend.details,
       dbExecute: backend.execute,
+      dbExecuteCursor: (input: {
+        request: number;
+        id: string;
+        statements: SqlStatement[];
+        skip?: number;
+        maxRows: number;
+        schema: string | null;
+        cellLimit?: number | null;
+        console?: string | null;
+        consoleManual?: boolean | null;
+        cursor: string;
+      }) =>
+        backend.execute(
+          input.request,
+          input.id,
+          input.statements,
+          input.skip ?? 0,
+          input.maxRows,
+          input.schema,
+          input.cellLimit ?? null,
+          input.console ?? null,
+          input.consoleManual ?? null,
+          input.cursor,
+        ),
       dbResultRow: backend.resultRow,
       dbReleaseResult: backend.release,
       dbStatements: backend.statements,
@@ -260,6 +285,39 @@ describe("the grid", () => {
     expect(editor.value).toBe(whole);
   });
 
+  it("reads cut cells of an All result row by row instead of refetching the whole table", async () => {
+    const rows = Array.from({ length: 10 }, (_, i) => [String(i + 1), shown[0]!]);
+    const result: DbQueryResult = {
+      ...page(),
+      rows,
+      truncated: rows.map((_, row) => ({ row, column: 1, length, hash })),
+    };
+    const tab: ResultTab = {
+      id: 7,
+      title: "Result 7",
+      path: "console.sql",
+      sourceId: "pg",
+      outcome: { statement: { from: 0, to: text.length, text }, result, error: null },
+      page: 0,
+      pageSize: ALL_ROWS,
+    };
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver: "postgres" }],
+      results: [tab],
+      activeResult: tab.id,
+    });
+    backend.resultRow.mockImplementation((_r: unknown, _id: unknown, _statement: unknown, row: number) =>
+      Promise.resolve({
+        status: "ok",
+        data: { ...result, rows: [[String(row + 1), whole]], truncated: [] },
+      }),
+    );
+    await loadPage(tab);
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(backend.resultRow).toHaveBeenCalledTimes(10);
+    expect(cellOf(result, 9, 1)).toBe(whole);
+  });
+
   it("does not open the editor on the start of a value it could not read", async () => {
     show();
     backend.resultRow.mockImplementation(() => rowReply("x".repeat(length)));
@@ -293,6 +351,6 @@ describe("running queries", () => {
     // The other tab still shows the same statement.
     expect(backend.release).not.toHaveBeenCalled();
     closeResult(1);
-    expect(backend.release).toHaveBeenCalledExactlyOnceWith("pg", text, "public", "console.sql");
+    expect(backend.release).toHaveBeenCalledExactlyOnceWith("pg", text, "public", "console.sql", null);
   });
 });

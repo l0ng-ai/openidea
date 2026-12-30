@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { browserLaunch } from "../browser";
 import type { DebugSession } from "../state";
-import { sessionTabs } from "../ui/sessionTabs";
+import { sessionTabGroups, sessionTabOwner, sessionTabs } from "../ui/sessionTabs";
 
 const node = { ...browserLaunch("dev", "http://localhost:5173", "chrome", "/p"), extraJson: '{"type":"pwa-node"}' };
 const page = browserLaunch("localhost:5173", "http://localhost:5173", "chrome", "/p");
@@ -62,5 +62,23 @@ describe("debug session tabs", () => {
       [30, 30, false],
       [21, 20, false],
     ]);
+  });
+
+  it("groups every descendant of a root session under its tab", () => {
+    const sessions = [session(1, null, node), session(2, 1), session(3, 2), session(4, null)];
+    const groups = sessionTabGroups(sessions);
+    expect(groups.map((g) => [g.tab.session.id, g.children.map((c) => c.session.id)])).toEqual([
+      [1, [2, 3]],
+      [4, []],
+    ]);
+    expect(sessionTabOwner(sessions, 3)).toBe(1);
+    expect(sessionTabOwner(sessions, 4)).toBe(4);
+  });
+
+  it("groups a browser page's workers under the page tab", () => {
+    const sessions = [session(4, null, page), session(5, 4), session(6, 5)];
+    const groups = sessionTabGroups(sessions);
+    expect(groups.map((g) => [g.tab.session.id, g.children.map((c) => c.session.id)])).toEqual([[5, [6]]]);
+    expect(sessionTabOwner(sessions, 6)).toBe(4);
   });
 });

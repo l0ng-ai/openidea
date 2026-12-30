@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ComposeOp,
+  ComposeService,
   ContainerOp,
   DockerConnection,
   DockerEndpoint,
@@ -265,9 +266,13 @@ function saveConnectionDisconnected(id: string, disconnected: boolean): Promise<
 }
 
 /** Test login; resolves to docker's answer, rejects with its error. */
-export function testRegistryLogin(r: DockerRegistry, password: string | null): Promise<string> {
+export function testRegistryLogin(
+  r: DockerRegistry,
+  password: string | null,
+  request: RequestId = nextRequestId(),
+): Promise<string> {
   const endpoint = connections()[0]?.endpoint ?? { kind: "default" };
-  return call(commands.dockerRegistryLogin(endpoint, r, password));
+  return call(commands.dockerRegistryLogin(request, endpoint, r, password));
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +299,7 @@ export function refresh(id?: string): Promise<void> {
       if (!connections().some((c) => c.id === id) || connectionState(id).disconnected) return;
       const wasReady = connectionState(id).snapshot?.availability.kind === "ready";
       patchConn(id, { snapshot, error: null });
-      if (snapshot.availability.kind === "ready" && !wasReady) startEvents(id);
+      if (snapshot.availability.kind === "ready" && (!wasReady || !ended.has(id))) startEvents(id);
     })
     .catch((e) => {
       if (epoch !== sessionEpoch) return;
@@ -320,6 +325,8 @@ function refreshSoon(id: string) {
 }
 
 const events = new Map<string, RequestId>();
+/** Streams that ended on their own: the next poll reopens them, so a daemon that refuses events isn't asked in a loop. */
+const ended = new Set<string>();
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let watchers = 0;
 
@@ -337,12 +344,15 @@ function startEvents(id: string) {
     .finally(() => {
       if (epoch !== sessionEpoch || events.get(id) !== request) return;
       events.delete(id);
+      ended.add(id);
       // The stream ended on its own (daemon stopped): re-check the state.
       if (watchers > 0) refreshSoon(id);
     });
 }
 
 function stopEvents(id?: string) {
+  if (id === undefined) ended.clear();
+  else ended.delete(id);
   for (const [conn, r] of [...events]) {
     if (id !== undefined && conn !== id) continue;
     events.delete(conn);
@@ -356,6 +366,7 @@ function resetForHostChange() {
     void Promise.resolve(commands.cancelRequest?.(r)).catch(() => undefined);
   }
   events.clear();
+  ended.clear();
   for (const timer of debounces.values()) clearTimeout(timer);
   debounces.clear();
   inflight.clear();
@@ -392,7 +403,10 @@ export function watch(): () => void {
         const state = connectionState(c.id);
         if (state.disconnected) continue;
         const ready = state.snapshot?.availability.kind === "ready";
-        if (!ready || !events.has(c.id)) void refresh(c.id);
+        if (!ready || !events.has(c.id)) {
+          ended.delete(c.id);
+          void refresh(c.id);
+        }
       }
     }, 10_000);
   }
@@ -567,9 +581,10 @@ export function cancelTask() {
   if (t) void commands.cancelRequest(t.request);
 }
 
-export const pullImage = (connId: string, reference: string) =>
+/** `platform` (`linux/amd64`) asks for that variant instead of the daemon's own. */
+export const pullImage = (connId: string, reference: string, platform: string | null = null) =>
   task(connId, `Pulling ${reference}…`, tx`Could not pull ${reference}`, (r, out) =>
-    call(commands.dockerPull(r, endpointOf(connId), reference, out)),
+    call(commands.dockerPull(r, endpointOf(connId), reference, platform, out)),
   );
 
 /** IDEA's Push Image: `source` tagged as `target` when they differ, then pushed. */
@@ -609,3 +624,8 @@ export function composeOp(connId: string, project: string, files: string[], work
     call(commands.dockerComposeOp(r, endpointOf(connId), project, files, workingDir, op, out)),
   );
 }
+
+export const scaleService = (connId: string, service: ComposeService, replicas: number) =>
+  task(connId, tx`Scaling ${service.service}…`, tx`Could not scale ${service.service}`, (r, out) =>
+    call(commands.dockerComposeScale(r, endpointOf(connId), service, replicas, out)),
+  );

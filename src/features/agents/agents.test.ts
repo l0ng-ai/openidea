@@ -613,7 +613,7 @@ describe("agent composer", () => {
         "x",
         "https://agentclientprotocol.com/protocol/session-modes#agent",
         "https://agentclientprotocol.com/protocol/session-modes#autopilot",
-      ].map(modeIcon),
+      ].map((mode) => modeIcon(mode)),
     ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "toolwindow-inspection", "lock", "run", "run"]);
     expect(bypassDefaults([...config, permissions])).toEqual({
       allow_all: "on",
@@ -629,6 +629,19 @@ describe("agent composer", () => {
       name: "a.png",
     });
     expect(imageFromDataUrl("data:text/plain;base64,AAA")).toBeNull();
+  });
+
+  it("keeps the eye off Codex's Ask mode, which edits after asking", () => {
+    const modes = ["read-only", "ask", "auto", "auto-review", "full-access"];
+    expect(modes.map((mode) => modeIcon(mode, "codex"))).toEqual([
+      "eye",
+      "lock",
+      "run",
+      "toolwindow-inspection",
+      "unlock",
+    ]);
+    expect(modeIcon("ask")).toBe("eye");
+    expect(modeIcon("ask", "cursor")).toBe("eye");
   });
 
   it("renders an ACP boolean config option as a two-state setting", () => {
