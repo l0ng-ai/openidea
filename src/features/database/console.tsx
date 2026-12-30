@@ -5,6 +5,7 @@
  * from the introspected schema.
  */
 import {
+  autocompletion,
   hasNextSnippetField,
   hasPrevSnippetField,
   insertCompletionText,
@@ -1162,6 +1163,9 @@ export function consoleExtension(ctx: EditorDocContext): Extension {
     inlineField,
     syncInline,
     showPanel.of(consolePanel(ctx.path)),
+    // Shorten the SQL delay so continuous typing does not keep resetting the default 100 ms timer.
+    // Briefly batch rapid edits. The editor still controls completion sources and the auto-popup setting.
+    autocompletion({ activateOnTypingDelay: 35 }),
     EditorState.languageData.of(() => [
       { openideaCompletion: completionSource(ctx.path), [TEMPLATE_CONTEXT_KEY]: templateContextsAt(ctx.path) },
     ]),
