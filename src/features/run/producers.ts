@@ -40,7 +40,7 @@ import { dotnetProjectProduction, isDotnetProjectFile } from "./dotnetTypes";
 import { firstTopLevelType, scanJvmTargets, simpleClassName } from "./jvmTargets";
 import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
-import { withMavenTests } from "./mavenTests";
+import { mavenPackagePattern, withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
 import { pytestSelection } from "./testing/pytest";
 import { unittestSelection } from "./testing/pythonUnittest";
@@ -1616,7 +1616,7 @@ export function produceDirectory(input: ContextInput): Produced | null {
       const pkg = packagePath.replace(/\//g, ".");
       return base.kind === "gradle"
         ? make(moduleBase, `Tests in '${pkg}'`, [...moduleBase.args, "--tests", `${pkg}.*`])
-        : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, `${pkg}.**.*`));
+        : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, mavenPackagePattern(pkg)));
     }
   }
   const js = closest(["npm", "bun", "deno"]);
