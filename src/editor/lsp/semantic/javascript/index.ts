@@ -12,6 +12,7 @@ import { conditionalIntentions } from "./conditional";
 import { controlFlowBracesIntentions } from "./controlFlowBraces";
 import { deMorganIntentions } from "./deMorgan";
 import { duplicateAlternationBranchFixes, duplicateAlternationBranchIntentions } from "./duplicateAlternationBranch";
+import { duplicateClassCharacterFixes, duplicateClassCharacterIntentions } from "./duplicateClassCharacter";
 import { elseIfBracesIntentions } from "./elseIfBraces";
 import { flipComparisonIntentions } from "./flipComparison";
 import { flipIfIntentions } from "./flipIf";
@@ -275,6 +276,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...operatorAssignmentIntentions(view),
     ...arrowFunctionBracesIntentions(view),
     ...duplicateAlternationBranchIntentions(view),
+    ...duplicateClassCharacterIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
@@ -282,6 +284,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...arrowFunctionBracesFixes(view, from, to),
     ...stringConcatenationFixes(view, from, to),
     ...duplicateAlternationBranchFixes(view, from, to),
+    ...duplicateClassCharacterFixes(view, from, to),
   ],
 };
 
