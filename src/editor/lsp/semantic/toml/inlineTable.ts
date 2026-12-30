@@ -19,8 +19,8 @@ const STRING =
 const SCALAR = /\d{4}-\d\d-\d\d \d\d:[^\s,[\]{}#"'=]+|[^\s,[\]{}#"'=]+/y;
 const BLANK = /[ \t]*/y;
 /** Blanks, line breaks and comments. */
-const GAP = /(?:\s|#.*)*/y;
-const LINE_END = /[ \t]*(#.*)?(?:\n|$)/y;
+const GAP = /(?:\s|#[^\n]*)*/y;
+const LINE_END = /[ \t]*(#[^\n]*)?(?:\n|$)/y;
 
 interface Entry {
   key: string;
@@ -138,8 +138,13 @@ function expandEdit(state: EditorState): Edit | null {
     ...table.map((entry) => doc.sliceString(first.from, from) + entry),
   ].join("\n");
 
-  const after = entries.at(-1)!;
-  if (after === entries[index]) {
+  // A comment right below the last entry stays in the section, unless it is on top of the next header.
+  let bottom = doc.lineAt(entries.at(-1)!.to).number;
+  let below = bottom + 1;
+  while (below <= doc.lines && isComment(below)) below++;
+  if (isBlank(below)) bottom = below - 1;
+
+  if (bottom === last.number) {
     // Stays where it is, below its comment.
     const above = first.number - 1;
     const gap = isBlank(above) || isComment(above) ? "" : "\n";
@@ -159,11 +164,6 @@ function expandEdit(state: EditorState): Edit | null {
   // One of two blank lines around the entry goes too.
   const end = last.number + (isBlank(top - 1) && isBlank(last.number + 1) ? 2 : 1);
 
-  // A comment right below the last entry stays with it, unless it is on top of the next header.
-  let bottom = doc.lineAt(after.to).number;
-  let below = bottom + 1;
-  while (below <= doc.lines && isComment(below)) below++;
-  if (isBlank(below)) bottom = below - 1;
   const target = doc.line(bottom).to;
   const removed = { from: start, to: doc.line(end).from };
   const insert = `\n\n${doc.sliceString(start, first.from)}${lines}`;

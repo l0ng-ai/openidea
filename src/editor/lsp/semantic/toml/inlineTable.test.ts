@@ -81,6 +81,17 @@ describe("TOML Expand into separate table", () => {
     expect(expand('a = """\n# text"""\n^b = { x = 1 }\nc = 2\n')).toBe('a = """\n# text"""\nc = 2\n\n[b]\nx = 1^\n');
   });
 
+  it("leaves a key commented out below the entry in its section", () => {
+    expect(expand("[t]\n# about a\n^a = { x = 1 }\n# c = 3\n\n[n]\n")).toBe(
+      "[t]\n# c = 3\n\n# about a\n[t.a]\nx = 1^\n\n[n]\n",
+    );
+    expect(expand("[t]\n^a = { x = 1 }\n# next\n[n]\n")).toBe("[t]\n\n[t.a]\nx = 1^\n\n# next\n[n]\n");
+  });
+
+  it("reads past a line separator in a comment", () => {
+    expect(expand("# a\u2028b\n\n^a = { x = 1 } # c\u2028d")).toBe("# a\u2028b\n\n[a] # c\u2028d\nx = 1^");
+  });
+
   it("keeps the values as they are written", () => {
     const values = `d = 1979-05-27 07:32:00, s = "a, } # \\" b", l = '\\', m = """x\n"y" }""", n = { o.p = [1, {q = 2}] }`;
     expect(expand(`^t = { ${values} }`)).toBe(
