@@ -23,7 +23,7 @@ import { iconAreaSource, mapLineStart } from "@/editor/core/cm/iconArea";
 import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { editorsFor, isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
-import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
+import { anyServerBusy, featureBackoff, onServerSettled } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { readManyFileLines, withDocument } from "@/editor/lsp/files";
 import { locationItems, navigateTo, pinToFind, startGesture } from "@/editor/lsp/navigation";
@@ -199,16 +199,22 @@ export function watchChanges() {
     for (const plugin of live) if (viewStale(plugin.view)) plugin.refreshSoon();
   });
   // Answers (outlines too) given while a server was starting or importing may be incomplete.
-  const refreshCaches = () => {
+  const refreshMarkers = () => {
     docMarkers.clear();
-    forgetClosedFileAnswers();
     forgetInheritanceGraph();
     for (const plugin of live) plugin.refreshSoon();
   };
+  const refreshCaches = () => {
+    forgetClosedFileAnswers();
+    refreshMarkers();
+  };
   onServerSettled(refreshCaches);
   onIdeEvent("languageServerRemoved", refreshCaches);
+  // Asking about closed files opens and closes them on the server, which can make it send
+  // another `codeLens` refresh and loop: keep `closedFileAnswers` across those refreshes.
   onIdeEvent("lspRefresh", (e) => {
     if (e.kind === "inheritance") refreshCaches();
+    else if (e.kind === "codeLens" || e.kind === "javaClasspath") refreshMarkers();
   });
   // Requests the user waits for go first (Go to Declaration, ⌥↵, a refactoring): in-flight
   // marker requests are cancelled and asked again once the user's request is done.
@@ -218,6 +224,14 @@ export function watchChanges() {
       else plugin.resumeAfterNavigation();
     }
   });
+}
+
+/** Read-only lookup of a warm marker entry for `doc` at `path`, without mutating the LRU cache. */
+export function peekMarkersOf(path: string, doc: Text): DocMarkers | undefined {
+  const entry = docMarkers.get(path);
+  if (!entry || entry.doc !== doc || entry.changes !== changes || entry.cache.incomplete) return undefined;
+  if (entry.library !== isLibrarySource({ path, virtual: false })) return undefined;
+  return entry;
 }
 
 /** The cache for `doc` at `path`: kept while its text and other files are unchanged. */
@@ -355,6 +369,7 @@ export async function fillMarkers(
   deps: MarkerDeps,
   cache: MarkerCache,
 ): Promise<void> {
+  const busyAtStart = anyServerBusy();
   const entry = (c: MarkerCandidate) => {
     const key = candidateKey(c);
     let e = cache.entries.get(key);
@@ -577,6 +592,15 @@ export async function fillMarkers(
         : [],
     ),
   );
+  if (
+    (busyAtStart || anyServerBusy()) &&
+    (down.some((_, i) => !implementations[i]?.length) ||
+      up.some((_, i) => !supers[i]?.length) ||
+      implicit.some((_, i) => !satisfied[i]?.length) ||
+      viaGoto.some((c) => !gotoAnswers.get(c)?.length))
+  ) {
+    cache.incomplete = true;
+  }
   down.forEach(
     (c, i) =>
       (entry(c).inheritors = inheritorsMarker(c, implementations[i] ?? [], files, (t) => rustTypes.get(key(t)))),
@@ -720,7 +744,7 @@ async function fromHierarchy(
       if (methods.length < 2) return;
       const owner = methods[0]!.owner!;
       const subtypes = await allSubtypes(path, owner, supers, methods.length - 1);
-      if (!subtypes) return;
+      if (!subtypes || (!subtypes.length && anyServerBusy())) return;
       const type = down.find((c) => !c.method && c.line === owner.line && c.col === owner.col);
       if (type)
         known.set(

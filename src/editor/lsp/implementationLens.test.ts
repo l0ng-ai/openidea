@@ -276,6 +276,62 @@ describe("implementationsLens", () => {
       expect(popup.items.map((i) => i.location?.path)).toEqual(["/p/one.rs", "/p/two.rs"]);
     }
   });
+
+  it("refreshes implementations on codeLens and javaClasspath without reopening closed supertype files", async () => {
+    const superFile = "/p/Base.java";
+    const superRange = loc(superFile, 0).range;
+    ipc.docOpen.mockResolvedValue(ok({ id: 99 }));
+    ipc.lspTypeHierarchy.mockImplementation(async (_req: number, doc: number, _pos: Pos, direction: string) =>
+      direction === "incoming" && doc === ctx.doc
+        ? ok([{ name: "Base", kind: "interface", path: superFile, range: superRange, selectionRange: superRange }])
+        : ok([]),
+    );
+    ipc.lspImplementations.mockResolvedValueOnce(ok([]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx), implementationsLens()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(titles(view)).toEqual([]);
+    const closedOpens = ipc.docOpen.mock.calls.filter((c) => c[0] === superFile).length;
+    expect(closedOpens).toBeGreaterThan(0);
+
+    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
+      ok(positions.map(() => [loc("/p/impl.java", 0)])),
+    );
+    emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "codeLens" });
+    await settle();
+    expect(titles(view)).toContain("1 implementation");
+    expect(ipc.docOpen.mock.calls.filter((c) => c[0] === superFile)).toHaveLength(closedOpens);
+
+    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
+      ok(positions.map(() => [loc("/p/impl1.java", 0), loc("/p/impl2.java", 0)])),
+    );
+    emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
+    await settle();
+    expect(titles(view)).toContain("2 implementations");
+    expect(ipc.docOpen.mock.calls.filter((c) => c[0] === superFile)).toHaveLength(closedOpens);
+  });
+
+  it("does not freeze empty implementations computed while a server is busy indexing", async () => {
+    emitLocalIdeEvent({ type: "languageServer", server: 42, name: "java-analyzer", status: "busy", message: null });
+    ipc.lspImplementations.mockResolvedValueOnce(ok([]));
+    const view = editor();
+    await settle();
+    expect(titles(view)).toEqual([]);
+
+    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
+      ok(positions.map(() => [loc("/p/impl.java", 0)])),
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    emitLocalIdeEvent({ type: "languageServer", server: 42, name: "java-analyzer", status: "ready", message: null });
+    await settle();
+    expect(titles(view)).toContain("1 implementation");
+  });
 });
 
 describe("the lens and the gutter markers of one document", () => {
