@@ -1771,6 +1771,10 @@ struct DialogDecl {
     /// API 1.24: a persistent dialog that leaves the workbench interactive.
     #[serde(default, skip_serializing_if = "is_false")]
     modeless: bool,
+    /// API 1.28: closes the modal dialog when clicking outside it in the IDE window,
+    /// without closing when the application window loses focus (unlike `popup = true`).
+    #[serde(rename = "dismissOnOutsideClick", default, skip_serializing_if = "is_false")]
+    dismiss_on_outside_click: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
@@ -1792,6 +1796,12 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
         pkg.manifest.needs_api(&format!("{what}: `modeless`"), 24)?;
         if d.popup {
             return Err(format!("{what}: `modeless` cannot be combined with `popup`"));
+        }
+    }
+    if d.dismiss_on_outside_click {
+        pkg.manifest.needs_api(&format!("{what}: `dismissOnOutsideClick`"), 28)?;
+        if d.modeless {
+            return Err(format!("{what}: `dismissOnOutsideClick` cannot be combined with `modeless`"));
         }
     }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
@@ -3765,8 +3775,22 @@ height = 600
         // API 1.21: a popup dialog.
         let popup = source.replace("^1.18", "^1.21").replace("height = 600", "height = 600\npopup = true");
         assert_eq!(check(&popup).unwrap().json["popup"], true);
+        // API 1.28: modal dialog dismissed by clicking outside without closing on window blur.
+        let outside =
+            source.replace("^1.18", "^1.28").replace("height = 600", "height = 600\ndismissOnOutsideClick = true");
+        assert_eq!(check(&outside).unwrap().json["dismissOnOutsideClick"], true);
         for (bad, error) in [
             (source.replace("height = 600", "height = 600\npopup = true"), "1.21"),
+            (
+                source.replace("^1.18", "^1.27").replace("height = 600", "height = 600\ndismissOnOutsideClick = true"),
+                "1.28",
+            ),
+            (
+                source
+                    .replace("^1.18", "^1.28")
+                    .replace("height = 600", "height = 600\nmodeless = true\ndismissOnOutsideClick = true"),
+                "modeless",
+            ),
             (source.replace("^1.18", "^1.17"), "1.18"),
             (source.replace("width = 900", "width = 319"), "320–1600"),
             (source.replace("height = 600", "height = 1201"), "`height`"),

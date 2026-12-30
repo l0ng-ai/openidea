@@ -586,6 +586,10 @@ the block's primary editor: while `when` holds, Live Preview hides its built-in 
 source** button and double-clicking the rendered diagram (or unzoomed Mermaid diagram in
 Preview Only) invokes this command instead. No capability is needed for the menu itself.
 
+Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to let a modal
+dialog close when the user clicks outside it in the IDE window without closing when the
+application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
+
 ### API 1.27
 
 **Editor syntax context (API 1.27, `events`).** Subscribe to `editor-context-changed` to observe the focused file's primary insertion point entering code, a comment, a string, an unknown/unparsed region, or a different document language. The SDK delivers `Event::Other { kind, data }`; JSON example: `{"path":"src/main.rs","context":"comment","language":"rust","documentVersion":4}`. The path is relative to the invoking project, and the revision is the visible editor model's change counter, not a saved-file or server version. Do not compare revisions across document opens. A Markdown fence or other embedded language does not change the document language. No text, key, caret position or selection is included. No permissions for executing programs, changing input sources or observing keyboard input are required.
