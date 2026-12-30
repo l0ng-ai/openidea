@@ -503,7 +503,7 @@ fn reactor_inputs(
     settings.extend([root, &dir].iter().filter_map(|dir| maven::user_settings_file(dir, &options.maven_settings)));
     settings.extend(own_settings.clone());
     // On the command line this option wins; `maven.repo.local.tail` and `.head` add a repository to it.
-    let named = options.maven_options.iter().any(|option| option.starts_with("-Dmaven.repo.local="));
+    let named = ide_core::maven_config::local_repository_option(&options.maven_options).is_some();
     let unknown = if named { "maven.repo.local." } else { "maven.repo.local" };
     // A repository of its own is not the one the model is read with, and Maven versions differ in
     // how they split the options and what a relative path starts from.

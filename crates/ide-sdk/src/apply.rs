@@ -2555,9 +2555,10 @@ fn maven_option_groups(options: &[String]) -> Vec<&[String]> {
 /// Whether the configuration sets the same option, including attached and long forms.
 fn sets_maven_option(args: &[String], group: &[String]) -> bool {
     let Some(flag) = group.first().and_then(|a| maven_option_flag(a)) else { return true };
+    if flag == "-Dmaven.repo.local" {
+        return ide_core::maven_config::local_repository_option(args).is_some();
+    }
     args.iter().any(|a| maven_option_flag(a) == Some(flag))
-        || (flag == "-Dmaven.repo.local"
-            && args.windows(2).any(|a| a[0] == "-D" && a[1].starts_with("maven.repo.local=")))
 }
 
 /// Settings options precede the goals. Tool-window checkbox profiles are additive;
