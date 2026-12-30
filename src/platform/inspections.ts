@@ -664,6 +664,10 @@ export const HTML_MISSING_CLOSING_TAG_INSPECTION = "builtin:html-missing-closing
 export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
 export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
 
+/** JetBrains' "Misplaced @import" inspection (`features/analysis/cssMisplacedImport.ts`). */
+export const CSS_MISPLACED_IMPORT_PRODUCER = "css-misplaced-import";
+export const CSS_MISPLACED_IMPORT_INSPECTION = "builtin:css-misplaced-import";
+
 /** JetBrains' "Overwritten property" inspection (`features/analysis/cssOverwrittenProperty.ts`). */
 export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
 export const CSS_OVERWRITTEN_PROPERTY_INSPECTION = "builtin:css-overwritten-property";
@@ -2045,6 +2049,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "CSS",
     description:
       "Reports a 'font-family' or 'font' that names no generic font family, such as 'sans-serif', 'serif' or 'monospace', since the browser's default font shows where none of the listed fonts is installed. Values with variables or functions, '@font-face' and fonts of icons, symbols or emoji are left alone. There is no quick fix. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_MISPLACED_IMPORT_INSPECTION,
+    suppressId: "CssInvalidImport",
+    producer: CSS_MISPLACED_IMPORT_PRODUCER,
+    name: "Misplaced @import",
+    group: "CSS",
+    description:
+      "Reports an '@import' in CSS that comes after other rules, such as style rules, '@media' or '@font-face', since browsers ignore it there. Only '@charset' and '@layer' statements may come before the first '@import', and nothing between two of them. Alt+Enter offers 'Move '@import' to the top', which moves all misplaced ones of the style sheet, unless that would move them above an '@layer' rule, where it could change the order of the layers. Style sheets that import Tailwind CSS are left alone, since Tailwind takes '@import' anywhere, and so are Sass and Less. CSS files are checked, and the styles in HTML, Vue and Svelte files.",
     defaultLevel: "warning",
   },
   {

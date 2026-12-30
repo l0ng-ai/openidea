@@ -41,6 +41,18 @@ export function iterateStyles(tree: Tree, visit: (node: SyntaxNodeRef) => void) 
   tree.iterate({ enter });
 }
 
+/** The change that deletes a declaration or an at-rule, with its line when nothing else is on it. */
+export function removeStatement({ doc }: EditorState, { from, to }: { from: number; to: number }) {
+  const line = doc.lineAt(from);
+  const last = doc.lineAt(to);
+  const rest = doc.sliceString(to, last.to);
+  const tail = /^\s*;?[^\S\r\n]*/.exec(rest)![0];
+  if (tail.length < rest.length || doc.sliceString(line.from, from).trim()) return { from, to: to + tail.length };
+  return last.to < doc.length
+    ? { from: line.from, to: last.to + 1 }
+    : { from: Math.max(0, line.from - 1), to: last.to };
+}
+
 interface StyleInspection<Finding> {
   /** The inspection's id in the profile. */
   id: string;
@@ -50,6 +62,8 @@ interface StyleInspection<Finding> {
   quickFix?: {
     id: string;
     label: () => string;
+    /** Whether it is offered for a finding; always when left out. */
+    canFix?: (finding: Finding) => boolean;
     changes: (state: EditorState, finding: Finding) => ChangeSpec;
   };
 }
@@ -130,7 +144,13 @@ export function styleInspection<Finding extends { from: number; to: number }>({
       if (view.state.readOnly || current?.doc !== view.state.doc) return [];
       const { doc, findings } = current;
       return findings
-        .filter((finding) => from <= finding.to && to >= finding.from && reports(doc, finding.from))
+        .filter(
+          (finding) =>
+            from <= finding.to &&
+            to >= finding.from &&
+            (quickFix.canFix?.(finding) ?? true) &&
+            reports(doc, finding.from),
+        )
         .map((finding) => ({
           id: `${quickFix.id}:${finding.from}`,
           label: quickFix.label(),
