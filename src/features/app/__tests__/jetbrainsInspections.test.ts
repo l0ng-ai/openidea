@@ -702,6 +702,17 @@ it("carries the redundant measure unit inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the overwritten property inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="CssOverwrittenProperties" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toMatchObject({
+    "builtin:css-overwritten-property": { enabled: false },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the isset nested access inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +
