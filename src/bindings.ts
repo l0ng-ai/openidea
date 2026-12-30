@@ -760,6 +760,11 @@ export const commands = {
 	features: CargoPackageFeature[],
 } | null, IdeError>(__TAURI_INVOKE("cargo_dependency_features", { doc, offset, request })),
 	clearCaches: () => typedError<ClearCachesResult, IdeError>(__TAURI_INVOKE("clear_caches")),
+	/**
+	 *  A number that changes whenever the clipboard does, without requesting its contents: an owner
+	 *  that does not answer blocks a read on macOS (#10098). None on Linux, which has no such number.
+	 */
+	clipboardChangeCount: () => typedError<number | null, IdeError>(__TAURI_INVOKE("clipboard_change_count")),
 	/**  Absolute paths on the clipboard, empty when it holds no file list. */
 	clipboardFileList: () => typedError<string[], IdeError>(__TAURI_INVOKE("clipboard_file_list")),
 	/**  Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
