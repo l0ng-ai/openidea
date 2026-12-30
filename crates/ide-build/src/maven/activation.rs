@@ -187,6 +187,7 @@ impl Env<'_> {
                 .into_iter()
                 .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk)?)))
                 .collect();
+        props.insert("packaging".into(), self.packaging.to_owned());
         self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
         let basedir = self.basedir.to_string_lossy().into_owned();
