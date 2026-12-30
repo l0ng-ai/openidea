@@ -10,6 +10,7 @@ pub use external_tunnel::stop_external_tunnels_on_exit;
 mod jdbc;
 mod local_settings;
 mod manual_session;
+mod pgpass;
 mod route;
 mod tunnel_approval;
 pub use jdbc::{DbJdbcDriver, jdbc_driver_classes};
@@ -480,6 +481,7 @@ pub struct DbManager {
     root: PathBuf,
     pools: Mutex<HashMap<String, Arc<route::ConnectionSlot>>>,
     routes: route::Routes,
+    project_trust: Arc<std::sync::atomic::AtomicBool>,
     local_external_tunnels: bool,
     /// App-wide SSH connections and host-key trust.
     ssh: Arc<SshManager>,
@@ -803,6 +805,19 @@ async fn end_session(session: &Session) {
     let _ = session.rollback_and_release().await;
 }
 
+impl DbSsh {
+    fn target(&self) -> SshTarget {
+        SshTarget {
+            host: self.host.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            auth: self.auth,
+            key_file: self.key_file.clone(),
+            proxy: None,
+        }
+    }
+}
+
 impl DbManager {
     /// `passwords` / `history` are the app-wide files of saved passwords
     /// ([`SecretStore`]) and query history ([`HistoryStore`]).
@@ -834,6 +849,7 @@ impl DbManager {
             root,
             pools: Mutex::default(),
             routes: Mutex::default(),
+            project_trust: Arc::default(),
             local_external_tunnels: false,
             ssh,
             jdbc_jdks: Arc::new(|| ide_sdk::java::installed_jdks().to_vec()),
@@ -947,6 +963,9 @@ impl DbManager {
             .find(|s| s.id == id)
             .ok_or_else(|| IdeError::not_found(format!("no data source {id}")))?
             .resolved()?;
+        if source.auth == DbAuth::Pgpass && database.is_some_and(|db| db != source.database) {
+            return Err(IdeError::invalid("Choose the approved PostgreSQL database"));
+        }
         source.select_database(database);
         Ok(source)
     }
@@ -955,6 +974,7 @@ impl DbManager {
     /// Global ones (`global`) go to the app-wide list, the others to the project's.
     pub async fn save_sources(&self, mut sources: Vec<DataSource>) -> IdeResult<()> {
         for source in &sources {
+            source.validate_pgpass()?;
             source.validate_duck_lake()?;
         }
         if sources.iter().any(|s| s.global && s.plugin_owner.is_some()) {
@@ -1121,6 +1141,9 @@ impl DbManager {
         if source.as_ref().is_some_and(|s| s.duck_lake.is_some()) {
             return reject_duck_lake_password(password.as_deref());
         }
+        if source.as_ref().is_some_and(|s| s.auth == DbAuth::Pgpass) && password.is_some() {
+            return Err(IdeError::invalid("Enter passwords only with User & Password"));
+        }
         let (store, key) = match source.as_ref() {
             Some(source) => (self.store_of(source), self.password_key(source)),
             None => (&self.saved_passwords, id.to_owned()),
@@ -1180,7 +1203,10 @@ impl DbManager {
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
-        if source.duck_lake.is_some() || (source.driver == DbDriver::SqlServer && source.auth == DbAuth::Windows) {
+        if source.auth == DbAuth::Pgpass
+            || source.duck_lake.is_some()
+            || (source.driver == DbDriver::SqlServer && source.auth == DbAuth::Windows)
+        {
             return None;
         }
         match self
@@ -1224,6 +1250,7 @@ impl DbManager {
         source: &DataSource,
         ssh: &DbSsh,
         ssh_secret: Option<String>,
+        login: Option<&pgpass::PgLogin>,
     ) -> IdeResult<Arc<ide_ssh::Session>> {
         let config = ssh.config.trim();
         Ok(if config.is_empty() {
@@ -1231,15 +1258,16 @@ impl DbManager {
                 Some(s) => Some(s),
                 None => self.secret(source, secrets::ssh_key(&source.id), ssh.save_secret).await,
             };
-            let target = SshTarget {
-                host: ssh.host.clone(),
-                port: ssh.port,
-                user: ssh.user.clone(),
-                auth: ssh.auth,
-                key_file: ssh.key_file.clone(),
-                proxy: None,
-            };
-            Arc::new(self.ssh.connect(&self.host_key(&source.id), &target, secret.as_deref()).await?)
+            Arc::new(
+                self.ssh
+                    .connect_to(
+                        &self.host_key(&source.id),
+                        &ssh.target(),
+                        secret.as_deref(),
+                        login.map(|l| l as &dyn ide_ssh::session::DestinationReview),
+                    )
+                    .await?,
+            )
         } else {
             if let Some(s) = ssh_secret {
                 let save = self.ssh.config(config)?.save_secret;
@@ -1247,7 +1275,11 @@ impl DbManager {
                     tracing::warn!("could not save the SSH credential: {}", e.message);
                 }
             }
-            self.ssh.session(config).await?
+            if let Some(review) = login {
+                Arc::new(self.ssh.connect_reviewed_config(&self.ssh.config(config)?, review).await?)
+            } else {
+                self.ssh.session(config).await?
+            }
         })
     }
 
@@ -1255,13 +1287,17 @@ impl DbManager {
     /// the database host and port, without logging in to the database.
     pub async fn test_tunnel(&self, source: &DataSource, ssh_secret: Option<String>) -> IdeResult<String> {
         let source = &source.resolved()?;
+        let login = self.authorized_pgpass(source, None).await?;
         let ssh = source
             .ssh
             .as_ref()
             .filter(|s| s.enabled && tunneled(source.driver))
             .ok_or_else(|| IdeError::invalid("This data source does not use an SSH tunnel"))?;
-        let session = self.ssh_session(source, ssh, ssh_secret).await?;
+        let session = self.ssh_session(source, ssh, ssh_secret, login.as_deref()).await?;
         let (host, port) = tunnel_target(source);
+        if let Some(login) = login {
+            login.check().await?;
+        }
         drop(Tunnel::open(session.clone(), host, port).await?);
         Ok(format!("{} reaches {host}:{port}", session.label()))
     }
@@ -1292,6 +1328,10 @@ impl DbManager {
         purpose: route::RouteUse,
     ) -> IdeResult<String> {
         let source = &source.resolved()?;
+        let mut pgpass = self.authorized_pgpass(source, None).await?;
+        if pgpass.is_some() && password.is_some() {
+            return Err(IdeError::invalid("Enter passwords only with User & Password"));
+        }
         if source.duck_lake.is_some() {
             reject_duck_lake_password(password.as_deref())?;
             reject_duck_lake_password(ssh_secret.as_deref())?;
@@ -1300,9 +1340,10 @@ impl DbManager {
             Some(p) => Some(p),
             None => self.password(source).await,
         };
-        let (target, _tunnel) = self.endpoint(source, ssh_secret, purpose).await?;
+        let (target, tunnel) = self.endpoint(source, ssh_secret, purpose, pgpass.as_deref()).await?;
+        pgpass::PgLogin::bind_route(&mut pgpass, &tunnel);
         self.restore_sso(source).await;
-        let connected = self.open_pool(&target, password.as_deref(), true).await;
+        let connected = self.open_pool(&target, password.as_deref(), true, pgpass).await;
         self.keep_sso(source).await;
         let pool = connected.map_err(|e| self.connection_error(e, source))?;
         if let Pool::Jdbc(p) = &pool {
@@ -1362,6 +1403,38 @@ impl DbManager {
             return Err(IdeError::invalid(format!("{} is not {}", executable.display(), tool.program())));
         }
         let source = self.source(id)?;
+        if source.auth == DbAuth::Pgpass {
+            if !matches!(tool, tools::DbTool::PgDump | tools::DbTool::Psql) {
+                return Err(IdeError::invalid("Choose pg_dump or psql for PostgreSQL password file authentication"));
+            }
+            let reviewed = self
+                .authorized_pgpass(&source, None)
+                .await?
+                .ok_or_else(|| IdeError::invalid("Review the data source"))?;
+            if !executable.is_absolute() {
+                return Err(IdeError::invalid("Choose an installed PostgreSQL client by absolute path"));
+            }
+            let program = tokio::fs::canonicalize(executable).await?;
+            let project = tokio::fs::canonicalize(&self.root).await?;
+            if !tool.is_program(&program) || program.starts_with(project) {
+                return Err(IdeError::invalid("Choose a PostgreSQL client installed outside the project"));
+            }
+            let input = tools::pgpass_input(job).await?;
+            reviewed.check().await?;
+            let connection = self.connection(id).await?;
+            let login =
+                connection.pgpass.as_ref().ok_or_else(|| IdeError::invalid("Reconnect the edited data source"))?;
+            // A watcher or a second window can replace the source while the pool opens.
+            if !login.matches(&reviewed) {
+                return Err(IdeError::invalid("Review the edited PostgreSQL data source"));
+            }
+            let target = connection.target(&source);
+            let password = login.password().await?;
+            login.check().await?;
+            let prepared = tools::prepare(job, &program, &target, Some(&password))?;
+            drop(password);
+            return tools::run_pgpass(&program, prepared, input, cancel).await;
+        }
         if source.driver != tool.driver() {
             return Err(IdeError::invalid(format!("{} cannot connect to {}", tool.program(), source.name)));
         }
@@ -1382,7 +1455,7 @@ impl DbManager {
     pub fn tool_preview(&self, id: &str, executable: &std::path::Path, job: &tools::DbToolJob) -> IdeResult<String> {
         let source = self.source(id)?;
         let prepared = tools::prepare(job, executable, &source, None)?;
-        Ok(tools::command_line(executable, &prepared.args, job.input()))
+        Ok(tools::command_line(executable, &prepared.args, prepared.input.as_deref().and_then(std::path::Path::to_str)))
     }
 
     /// The PostgreSQL server's `server_version_num` (`150013` for 15.13).

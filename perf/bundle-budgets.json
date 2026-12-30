@@ -38,7 +38,8 @@
   },
   "editor": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/editorWindowBoot.ts"],
-    "maxKb": 7500
+    "maxKb": 7500,
+    "forbidden": ["src/editor/lsp/completion.ts", "src/editor/lsp/hover.ts"]
   },
   "diff": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/diffWindowBoot.ts"],
