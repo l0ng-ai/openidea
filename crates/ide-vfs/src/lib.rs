@@ -780,6 +780,22 @@ mod tests {
         delete_permanently(&dir).unwrap();
         assert!(!dir.exists());
     }
+
+    #[test]
+    fn what_is_in_a_trash_folder_is_not_trashed_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [".Trash-1000", ".Trash/1000"] {
+            let trash = tmp.path().join(name);
+            fs::create_dir_all(trash.join("files")).unwrap();
+            for path in [trash.join("files"), trash.clone()] {
+                let err = ops::delete(&path, true).unwrap_err();
+                assert_eq!(err.data, Some(ide_core::error::ErrorData::TrashUnavailable));
+                assert!(path.exists());
+            }
+            ops::delete(&trash, false).unwrap();
+            assert!(!trash.exists());
+        }
+    }
 }
 
 #[cfg(test)]
