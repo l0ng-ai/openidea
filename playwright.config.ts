@@ -38,6 +38,7 @@ export default defineConfig({
         "customEditorTabSplit.spec.ts",
         "markdownLazyImages.spec.ts",
         "markdownPreviewSelection.spec.ts",
+        "markdownMermaidLink.spec.ts",
         "selectionDomDuringDrag.spec.ts",
         "agentChipAlignment.spec.ts",
         "agentInlineReview.spec.ts",
