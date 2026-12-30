@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { java } from "@codemirror/lang-java";
+import { parsedState } from "@/test/parsedState";
 import { expressionAt } from "../editor/valueTooltip";
 
 /** The expression around the `|` in `line`. */
@@ -50,8 +50,7 @@ function inJava(statement: string, calls: boolean) {
   const prefix = "class A { void f() { ";
   const doc = `${prefix}${statement} } }`;
   const pos = doc.indexOf("|");
-  const view = new EditorView({ state: EditorState.create({ doc: doc.replace("|", ""), extensions: java() }) });
-  ensureSyntaxTree(view.state, view.state.doc.length, 1000);
+  const view = new EditorView({ state: parsedState({ doc: doc.replace("|", ""), extensions: java() }) });
   const text = expressionAt(view, pos, { calls })?.text ?? null;
   view.destroy();
   return text;

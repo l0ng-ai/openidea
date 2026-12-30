@@ -668,6 +668,40 @@ export function markVisible(task: string): () => void {
 let generation = 0;
 let draftGeneration = 0;
 const modelFlights = new Map<string, { launch: string; generation: number; draftGeneration: number | null }>();
+type OverrideKey = "mcpOverrides" | "skillOverrides" | "memoryOverrides";
+type OverrideFlight<K extends OverrideKey> = {
+  pending: number;
+  confirmed: AgentTask[K];
+  confirmedByRpc: boolean;
+  optimistic: AgentTask[K];
+  tail: Promise<void>;
+};
+const overrideFlights: { [K in OverrideKey]: Map<string, OverrideFlight<K>> } = {
+  mcpOverrides: new Map(),
+  skillOverrides: new Map(),
+  memoryOverrides: new Map(),
+};
+
+function clearOverrideFlights(taskId?: string) {
+  for (const map of Object.values(overrideFlights)) {
+    if (taskId === undefined) map.clear();
+    else map.delete(taskId);
+  }
+}
+
+function applyPendingOverrides(task: AgentTask): AgentTask {
+  let next = task;
+  const apply = <K extends OverrideKey>(field: K) => {
+    const flight = overrideFlights[field].get(task.id);
+    if (!flight) return;
+    if (!flight.confirmedByRpc) flight.confirmed = task[field];
+    next = { ...next, [field]: flight.optimistic };
+  };
+  apply("mcpOverrides");
+  apply("skillOverrides");
+  apply("memoryOverrides");
+  return next;
+}
 
 const selectedProvider = () => {
   const { providers, draft } = useAgents.getState();
@@ -849,6 +883,7 @@ export async function connect(resume?: AbortSignal): Promise<void> {
   }
   stopOrganizationSync();
   const gen = ++generation;
+  clearOverrideFlights();
   // A parked phone draft keeps its live worktree, but not another member's settings.
   const member = cached?.draft.projectRoot;
   const members = project?.workspace?.projects;
@@ -921,7 +956,8 @@ export async function connect(resume?: AbortSignal): Promise<void> {
     loaded: true,
     error: null,
     ...(key && !tasks.some((t) => t.id === useAgents.getState().docked) ? { docked: null } : {}),
-    tasks: new Map(tasks.map((t) => [t.id, t])),
+    // Preserve overrides started while a connect(resume) snapshot was in flight.
+    tasks: new Map(tasks.map((t) => [t.id, applyPendingOverrides(t)])),
     unread: initialUnread,
     entries,
     entryRevisions: new Map(),
@@ -1264,6 +1300,7 @@ export function disconnect() {
   arrivedWhileLoading.clear();
   clearMobileImages();
   modelFlights.clear();
+  clearOverrideFlights();
   closedTaskMru.length = 0;
   clearChangeRefreshes();
   resetAllAgentFontZoom();
@@ -1316,7 +1353,7 @@ function onEvent(e: AgentEvent) {
     case "task": {
       if (retiredTasks.has(e.task.id)) return;
       const prev = s.tasks.get(e.task.id);
-      useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, e.task) });
+      useAgents.setState({ tasks: new Map(s.tasks).set(e.task.id, applyPendingOverrides(e.task)) });
       if (
         prev &&
         (prev.title !== e.task.title ||
@@ -1350,6 +1387,9 @@ function onEvent(e: AgentEvent) {
     case "attention": {
       if (retiredTasks.has(e.task)) return;
       markUnread(e.task);
+      const current = s.tasks.get(e.task);
+      if (current && current.status !== "archived" && viewing(e.task) && !s.quietTasks.has(e.task) && isTauri())
+        void commands.agentMarkRead?.(e.task)?.catch(() => {});
       notifyAttention(e.task, e.eventId, e.reason);
       break;
     }
@@ -1371,6 +1411,7 @@ function onEvent(e: AgentEvent) {
     case "removed": {
       if (s.quietTasks.has(e.id) || s.tasks.get(e.id)?.imported) retiredTasks.add(e.id);
       clearTaskMaps(e.id);
+      clearOverrideFlights(e.id);
       clearAgentDiffComments(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
@@ -3125,45 +3166,61 @@ export function setDraftMemoryOverrides(memoryOverrides: AgentMemoryOverrides) {
   updateDraft({ memoryOverrides: isEmpty ? undefined : memoryOverrides });
 }
 
-export async function setTaskMcpOverrides(task: string, overrides: Record<string, boolean>): Promise<void> {
-  const prev = useAgents.getState().tasks.get(task);
-  if (prev) {
-    useAgents.setState((s) => ({
-      tasks: new Map(s.tasks).set(task, { ...prev, mcpOverrides: overrides }),
-    }));
+const patchTaskOverride = <K extends OverrideKey>(task: string, field: K, value: AgentTask[K]) =>
+  useAgents.setState((s) => {
+    const current = s.tasks.get(task);
+    return current ? { tasks: new Map(s.tasks).set(task, { ...current, [field]: value }) } : s;
+  });
+
+function setTaskOverride<K extends OverrideKey>(id: string, key: K, next: AgentTask[K], rpc: () => Promise<AgentTask>) {
+  const flights = overrideFlights[key];
+  const gen = generation;
+  let flight = flights.get(id);
+  if (flight) {
+    flight.pending += 1;
+    flight.optimistic = next;
+  } else {
+    const prev = useAgents.getState().tasks.get(id);
+    if (!prev) return Promise.resolve();
+    flight = {
+      pending: 1,
+      confirmed: prev[key],
+      confirmedByRpc: false,
+      optimistic: next,
+      tail: Promise.resolve(),
+    };
+    flights.set(id, flight);
   }
-  const updated = await call(commands.agentSetMcpOverrides(task, overrides));
-  useAgents.setState((s) => ({
-    tasks: new Map(s.tasks).set(task, updated),
-  }));
+  const live = () => gen === generation && flights.get(id) === flight;
+  patchTaskOverride(id, key, next);
+  const run = flight.tail.then(async () => {
+    try {
+      if (!live() || !useAgents.getState().tasks.has(id)) return;
+      const updated = await rpc();
+      if (!live()) return;
+      flight.confirmed = updated[key];
+      flight.confirmedByRpc = true;
+      if (flight.pending === 1) patchTaskOverride(id, key, updated[key]);
+    } catch (err) {
+      if (flight.pending === 1 && live()) patchTaskOverride(id, key, flight.confirmed);
+      throw err;
+    } finally {
+      flight.pending -= 1;
+      if (flight.pending === 0 && flights.get(id) === flight) flights.delete(id);
+    }
+  });
+  flight.tail = run.catch(() => {});
+  return run;
 }
 
-export async function setTaskSkillOverrides(task: string, overrides: Record<string, AgentSkillMode>): Promise<void> {
-  const prev = useAgents.getState().tasks.get(task);
-  if (prev) {
-    useAgents.setState((s) => ({
-      tasks: new Map(s.tasks).set(task, { ...prev, skillOverrides: overrides }),
-    }));
-  }
-  const updated = await call(commands.agentSetSkillOverrides(task, overrides));
-  useAgents.setState((s) => ({
-    tasks: new Map(s.tasks).set(task, updated),
-  }));
-}
-
-export async function setTaskMemoryOverrides(task: string, overrides: AgentMemoryOverrides): Promise<void> {
-  const isEmpty = overrides.autoMemory == null;
-  const prev = useAgents.getState().tasks.get(task);
-  if (prev) {
-    useAgents.setState((s) => ({
-      tasks: new Map(s.tasks).set(task, { ...prev, memoryOverrides: isEmpty ? null : overrides }),
-    }));
-  }
-  const updated = await call(commands.agentSetMemoryOverrides(task, overrides));
-  useAgents.setState((s) => ({
-    tasks: new Map(s.tasks).set(task, updated),
-  }));
-}
+export const setTaskMcpOverrides = (task: string, overrides: Record<string, boolean>) =>
+  setTaskOverride(task, "mcpOverrides", overrides, () => call(commands.agentSetMcpOverrides(task, overrides)));
+export const setTaskSkillOverrides = (task: string, overrides: Record<string, AgentSkillMode>) =>
+  setTaskOverride(task, "skillOverrides", overrides, () => call(commands.agentSetSkillOverrides(task, overrides)));
+export const setTaskMemoryOverrides = (task: string, overrides: AgentMemoryOverrides) =>
+  setTaskOverride(task, "memoryOverrides", overrides.autoMemory == null ? null : overrides, () =>
+    call(commands.agentSetMemoryOverrides(task, overrides)),
+  );
 
 /** The composer the user is looking at: the Agents surface on show, else the one typed in last. */
 function activeComposerKey(): string {
