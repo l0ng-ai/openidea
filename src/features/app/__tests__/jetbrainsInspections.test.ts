@@ -302,6 +302,17 @@ it("carries the single character alternation inspection over", () => {
   expect(result.unmapped).toEqual([]);
 });
 
+it("carries the unexpected anchor inspection over", () => {
+  const xml =
+    '<profile version="1.0"><option name="myName" value="Default" />' +
+    '<inspection_tool class="RegExpUnexpectedAnchor" enabled="false" level="WARNING" enabled_by_default="false" /></profile>';
+  const result = parseJetBrainsInspections({ "inspection/Default.xml": xml }, {});
+  expect(Object.fromEntries(result.writes)["inspections.default"]).toEqual({
+    "builtin:regexp-unexpected-anchor": { enabled: false, severity: "warning" },
+  });
+  expect(result.unmapped).toEqual([]);
+});
+
 it("carries the string concatenation template inspection over", () => {
   const xml =
     '<profile version="1.0"><option name="myName" value="Default" />' +

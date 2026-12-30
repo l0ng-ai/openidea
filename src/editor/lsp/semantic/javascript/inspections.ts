@@ -8,6 +8,7 @@ import { duplicateAlternationBranchExtension } from "./duplicateAlternationBranc
 import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
 import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
 import { singleCharAlternationExtension } from "./singleCharAlternation";
+import { unexpectedAnchorExtension } from "./unexpectedAnchor";
 
 export const javascriptInspections = (): Extension => [
   arrowFunctionBracesExtension(),
@@ -18,4 +19,5 @@ export const javascriptInspections = (): Extension => [
   duplicateClassCharacterExtension(),
   suspiciousBackReferenceExtension(),
   singleCharAlternationExtension(),
+  unexpectedAnchorExtension(),
 ];
