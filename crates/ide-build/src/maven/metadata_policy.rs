@@ -12,8 +12,29 @@ fn value<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(node, name)?.text().map(str::trim)
 }
 
+/// Hosts that serve only public artifacts: Central, its public mirrors and the well-known public
+/// repositories. A project that uses nothing else has nothing private to leak.
+const PUBLIC_HOSTS: &[&str] = &[
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "maven.aliyun.com",
+    "mirrors.cloud.tencent.com",
+    "mirrors.huaweicloud.com",
+    "repo.huaweicloud.com",
+    "central.sonatype.com",
+    "oss.sonatype.org",
+    "s01.oss.sonatype.org",
+    "repository.apache.org",
+    "maven.google.com",
+    "dl.google.com",
+    "plugins.gradle.org",
+    "repo.spring.io",
+    "jitpack.io",
+];
+
 fn public_url(url: &str) -> bool {
-    matches!(url.trim_end_matches('/'), "https://repo.maven.apache.org/maven2" | "https://repo1.maven.org/maven2")
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
+    PUBLIC_HOSTS.contains(&rest.split('/').next().unwrap_or_default())
 }
 
 fn public_routes(root: Node<'_, '_>) -> bool {
@@ -182,6 +203,15 @@ mod tests {
             "<settings><profiles><profile><repositories><repository><url>${repo}</url></repository></repositories></profile></profiles></settings>"
         ));
         assert!(!public_settings("<settings>"));
+        let mirror = |url: &str| {
+            format!(
+                "<settings><mirrors><mirror><id>m</id><mirrorOf>central</mirrorOf><url>{url}</url></mirror></mirrors></settings>"
+            )
+        };
+        assert!(public_settings(&mirror("https://maven.aliyun.com/repository/public")));
+        assert!(public_settings(&mirror("http://maven.aliyun.com/nexus/content/groups/public/")));
+        assert!(!public_settings(&mirror("https://maven.aliyun.com.invalid/repository/public")));
+        assert!(!public_settings(&mirror("https://user@example.invalid/maven.aliyun.com")));
         let check = |text| public_pom(Path::new("/project/pom.xml"), text, Path::new("/project"), None, &|_| None);
         assert!(check("<project/>"));
         assert!(check(
