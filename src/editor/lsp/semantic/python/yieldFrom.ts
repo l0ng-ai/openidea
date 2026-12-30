@@ -67,10 +67,7 @@ function inAsyncFunction(node: SyntaxNode): boolean {
 /** The change that turns the loop `node` into `yield from`, or null when it isn't a simple one. */
 function changesFor(state: EditorState, tree: Tree, node: SyntaxNode): ChangeSpec[] | null {
   // The rest of a long file may not be parsed yet.
-  if (hasError(node) || (node.to >= tree.length && tree.length < state.doc.length)) return null;
-  if (inAsyncFunction(node)) return null;
-  // Replacing the statement would drop comments inside the loop, so leave it alone.
-  if (hasComment(node)) return null;
+  if (node.to >= tree.length && tree.length < state.doc.length) return null;
 
   const children = childrenOf(node);
   // `async for` parses as a ForStatement with a leading `async` token.
@@ -85,13 +82,17 @@ function changesFor(state: EditorState, tree: Tree, node: SyntaxNode): ChangeSpe
   // `else:` adds an `else` token and a second Body after the first.
   if (bodyIndex < 0 || bodyIndex !== children.length - 1 || node.getChild("else")) return null;
   const body = children[bodyIndex]!;
-  const bodyChildren = childrenOf(body);
-  if (bodyChildren[0]?.name !== ":") return null;
-  const statements = bodyChildren.slice(1);
-  if (statements.length !== 1 || statements[0]!.name !== "YieldStatement") return null;
-  const yielded = childrenOf(statements[0]!);
+  const colon = body.firstChild;
+  if (!colon || colon.name !== ":") return null;
+  const statement = colon.nextSibling;
+  if (!statement || statement.name !== "YieldStatement" || statement.nextSibling) return null;
+  const yielded = childrenOf(statement);
   if (yielded.length !== 2 || yielded[0]!.name !== "yield" || yielded[1]!.name !== "VariableName") return null;
   if (state.sliceDoc(yielded[1]!.from, yielded[1]!.to) !== target) return null;
+
+  // Malformed code, `async def` (where `yield from` is a syntax error), or a comment
+  // inside the loop must still refuse the rewrite before any change is built.
+  if (hasError(node) || inAsyncFunction(node) || hasComment(node)) return null;
 
   const sources = children.slice(inIndex + 1, bodyIndex);
   if (!sources.length) return null;
