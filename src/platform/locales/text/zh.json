@@ -16952,6 +16952,8 @@
   "Redundant measure unit": "多余的度量单位",
   "Remove unit": "移除单位",
   "Reports a zero length written with its unit, such as 'margin: 0px', since a zero length needs none. Alt+Enter offers 'Remove unit', which writes '0'. Only units that can be removed without changing the result are reported: values of custom properties, Sass and Less variables, arithmetic, calc() and other math functions, 'flex' and 'line-height' (where a plain 0 is a number) and other kinds of units, such as '0%' or '0s', are left alone. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.": "报告带单位的零长度，例如 'margin: 0px'，因为零长度不需要单位。Alt+Enter 提供“移除单位”，将其写为 '0'。仅报告移除后不会改变结果的单位：自定义属性的值、Sass 和 Less 变量、算术运算、calc() 等数学函数、'flex' 和 'line-height'（其中单独的 0 是数字）以及 '0%'、'0s' 等其他类型的单位不作检查。检查 CSS、Sass 和 Less 文件，以及 HTML、Vue 和 Svelte 文件中的样式。",
+  "Missing generic font family name": "缺少通用字体族名称",
+  "Reports a 'font-family' or 'font' that names no generic font family, such as 'sans-serif', 'serif' or 'monospace', since the browser's default font shows where none of the listed fonts is installed. Values with variables or functions, '@font-face' and fonts of icons, symbols or emoji are left alone. There is no quick fix. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.": "报告未指定通用字体族（例如 'sans-serif'、'serif' 或 'monospace'）的 'font-family' 或 'font'，因为在未安装所列字体的系统上会显示浏览器的默认字体。包含变量或函数的值、'@font-face' 以及图标、符号和表情符号字体不作报告。没有快速修复。检查 CSS、Sass 和 Less 文件，以及 HTML、Vue 和 Svelte 文件中的样式。",
   "Overwritten property": "被覆盖的属性",
   "'{0}' is overwritten by '{1}' in the same rule": "'{0}' 被同一规则中的 '{1}' 覆盖",
   "Remove overwritten declaration": "移除被覆盖的声明",
