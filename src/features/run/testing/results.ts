@@ -74,24 +74,35 @@ function cut(n: TestNode) {
   n.output.splice(HEAD, end - TAIL + (omitted ? 1 : 0), omittedLine(n.omittedLines));
 }
 
-export function nodeStatus(node: TestNode): TestStatus | null {
-  if (node.children.length === 0) return node.own;
-  let any = false;
-  let running = false;
-  let failed = false;
-  let passed = false;
-  for (const c of node.children) {
-    const s = nodeStatus(c);
-    if (!s) continue;
-    any = true;
-    if (s === "failed") failed = true;
-    else if (s === "running") running = true;
-    else if (s === "passed") passed = true;
+/** Aggregated status; `memo` shares results within one call (a cached `null` is a hit). */
+export function nodeStatus(node: TestNode, memo?: Map<TestNode, TestStatus | null>): TestStatus | null {
+  if (memo) {
+    const hit = memo.get(node);
+    if (hit !== undefined) return hit;
   }
-  if (failed || node.own === "failed") return "failed";
-  if (running) return "running";
-  if (!any) return node.own;
-  return passed ? "passed" : "skipped";
+  let result: TestStatus | null;
+  if (node.children.length === 0) {
+    result = node.own;
+  } else {
+    let any = false;
+    let running = false;
+    let failed = false;
+    let passed = false;
+    for (const c of node.children) {
+      const s = nodeStatus(c, memo);
+      if (!s) continue;
+      any = true;
+      if (s === "failed") failed = true;
+      else if (s === "running") running = true;
+      else if (s === "passed") passed = true;
+    }
+    if (failed || node.own === "failed") result = "failed";
+    else if (running) result = "running";
+    else if (!any) result = node.own;
+    else result = passed ? "passed" : "skipped";
+  }
+  memo?.set(node, result);
+  return result;
 }
 
 export class TestResults {
@@ -110,6 +121,7 @@ export class TestResults {
     this.byId.set(id, node);
     if (path.length === 1) this.roots.push(node);
     else this.node(path.slice(0, -1)).children.push(node);
+    this.version++;
     return node;
   }
 

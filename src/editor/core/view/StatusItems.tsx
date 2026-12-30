@@ -350,11 +350,6 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const currentProject = useProject((s) => s.project);
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
-  const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
-  const isDir = !!lead && lead.path === path && lead.dir;
-  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
-  // file's code element (class, interface, …) once it resolves, the plain file icon before.
-  const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
@@ -362,7 +357,14 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   // `top` (its caller gates the same way).
   const shown = inStatusBar ? position !== "top" && position !== "hidden" : position === "top";
   const distractionFree = useDistractionFree((s) => s.active);
-  if (!shown || distractionFree) return null;
+  const visible = shown && !distractionFree;
+  // Hidden strips pass a null path so the selector returns before scanning the outline.
+  const chain = useCaretSymbols(visible ? path : null, visible ? outline : undefined) ?? NO_SYMBOLS;
+  const isDir = !!lead && lead.path === path && lead.dir;
+  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
+  // file's code element (class, interface, …) once it resolves, the plain file icon before.
+  const filePresentation = useFilePresentation(path && !isDir ? path : "");
+  if (!visible) return null;
   const segments: Crumb[] = [];
   if (!lead && trail && trail.inputKey === active?.key) {
     segments.push(...trail.segments.map((segment) => ({ ...segment, title: segment.label })));
@@ -438,15 +440,21 @@ export function CodeBreadcrumbs({
   const [outlinedPath, setOutlinedPath] = useState<string | null>(null);
   if (outline?.length && outlinedPath !== path) setOutlinedPath(path);
   const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
-  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
+  const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
+  const hasOutline = !!outline?.length || outlinedPath === path;
+  const visible = shown && prefs.placement === position && hasOutline;
+  // Hidden strips pass a null path so the selector returns before scanning the outline,
+  // and skip the slot-caret fallback below.
+  let chain = useCaretSymbols(
+    visible && !(activeTab && activeTab !== tabId) ? path : null,
+    visible ? outline : undefined,
+  );
+  if (!visible) return null;
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
-  const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
-  const hasOutline = !!outline?.length || outlinedPath === path;
-  if (!shown || prefs.placement !== position || !hasOutline) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()

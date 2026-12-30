@@ -129,6 +129,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const updating = useApplicationUpdates((s) => s.ids.has(session.id));
   const version = useRun((s) => s.versions[session.id] ?? 0);
   const rt = runtime(session.id);
+  const testsVersion = rt?.tests?.version ?? 0;
   const [follow, setFollow] = useState(true);
   // Settings › Console › Use soft wraps is shared by every run tab, so the toolbar toggle
   // writes it instead of keeping a per-tab override that a tab switch would drop.
@@ -204,10 +205,10 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
     () => runExecutors(executorMap).filter((e) => e.supports(baseConfig)),
     [executorMap, baseConfig],
   );
-  // Test results mutate in place; their version refreshes the selection.
+  // Test results mutate in place; their own version refreshes the selection.
   const failedSelection = useMemo(
     () => (running ? [] : rerunFailedConfigs(baseConfig, failedTests(session.id))),
-    [running, baseConfig, session.id, version], // eslint-disable-line react-hooks/exhaustive-deps
+    [running, baseConfig, session.id, testsVersion], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const [resolvedSelection, setResolvedSelection] = useState<{
     request: Promise<RunConfig[]>;
@@ -234,7 +235,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
     const node = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
     const model = node && testConsole([node]);
     return model?.size ? model : null;
-  }, [selectedTest, rt, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedTest, rt, testsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);
   const logOwner = useMemo(() => pluginOwnerFromConfig(session.config), [session.config]);
@@ -303,7 +304,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
         />
       ) : (
         <>
-          {rt.tests && <TestStatusBar results={rt.tests} version={version} running={testsRunning} />}
+          {rt.tests && <TestStatusBar results={rt.tests} version={testsVersion} running={testsRunning} />}
           {rt.console.dropped > 0 && !testModel && (
             <div
               className={styles.notice}
@@ -573,7 +574,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
             <SplitPanel id="tests" minSize={stackedTests ? "28%" : "140px"}>
               <TestTreeView
                 results={rt.tests}
-                version={version}
+                version={testsVersion}
                 cwd={cwd}
                 module={session.config.module}
                 container={container}

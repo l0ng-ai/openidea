@@ -2376,10 +2376,21 @@ export function debugSession(sessionId: string, options: { show?: boolean } = {}
   void executeAction("run.debugConfig", options.show === false ? { config, show: false } : config);
 }
 
-/** Paths of the failed tests of a session's last run. */
+/**
+ * Failed paths per results tree, recomputed once the tree's version changes. The cached paths
+ * share the tree's live node paths: callers only read or iterate them, never mutate them.
+ */
+const failedCache = new WeakMap<TestResults, { version: number; paths: string[][] }>();
+
+/** Paths of the failed tests of a session's last run. Treat the returned paths as readonly. */
 export function failedTests(sessionId: string): string[][] {
   const tests = runtimes.get(sessionId)?.tests;
-  return tests ? failedTestPaths(tests) : [];
+  if (!tests) return [];
+  const cached = failedCache.get(tests);
+  if (cached && cached.version === tests.version) return cached.paths;
+  const paths = failedTestPaths(tests);
+  failedCache.set(tests, { version: tests.version, paths });
+  return paths;
 }
 
 /** "Rerun Failed Tests": reruns only the failed tests in the same tab. Returns false when unsupported. */

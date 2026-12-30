@@ -271,6 +271,8 @@ class Coffee(models.Model):
 
   it("finds the keyword being typed in a query, Q() included", () => {
     expect(lookupAt(`qs = Coffee.objects.filter(`)).toEqual({ model: "Coffee", path: [], word: "" });
+    // The cheap `objects` gate tolerates whitespace before the dot, as queryModel does.
+    expect(lookupAt(`Coffee.objects . filter(`)).toEqual({ model: "Coffee", path: [], word: "" });
     expect(lookupAt(`Coffee.objects.exclude(Q(price__gt=1)).filter(name="x", category__na`)).toEqual({
       model: "Coffee",
       path: ["category"],
@@ -284,6 +286,7 @@ class Coffee(models.Model):
     expect(lookupAt(`Coffee.objects.filter(name="a, b`)).toBeNull();
     expect(lookupAt(`coffees.filter(name`)).toBeNull();
     expect(lookupAt(`print(Q(name`)).toBeNull();
+    expect(lookupAt(`Coffee.obj`)).toBeNull();
   });
 
   it("finds keywords in create() and update(), Q() inside them too", () => {

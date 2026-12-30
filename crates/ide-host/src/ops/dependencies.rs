@@ -857,9 +857,11 @@ pub async fn python_requirements(
             }
             // Running the interpreter runs project code (sitecustomize, .pth files).
             project.require_trust()?;
-            let Some(python) = crate::ops::sdk::effective_python(&config_dir, &project, snap.path.parent()) else {
+            let near = snap.path.parent().unwrap_or(std::path::Path::new(""));
+            let Some(environment) = super::python::recent_effective_python(&config_dir, &project, near) else {
                 return Ok(None);
             };
+            let python = environment.interpreter;
             let requirements: Vec<&str> =
                 manifest.requirements.iter().map(|r| r.dependency.requirement.as_str()).collect();
             let states = ide_sdk::python::unsatisfied_requirements(&python, &requirements, &cancel)?;
@@ -1026,6 +1028,17 @@ mod tests {
         assert_eq!(found.unsatisfied[0].installed, None);
         assert_eq!(found.unsatisfied[0].install.as_deref(), Some("openidea-missing-xyz>=1"));
         assert!(found.options.is_empty());
+        // A repeated check answers from the Python environment cache.
+        let again = python_requirements(&host, "main", info.id, RequestId(432)).await.unwrap().unwrap();
+        assert_eq!(again.python, found.python);
+        assert_eq!(again.unsatisfied.len(), 1);
+        // Another manifest in the same directory shares that cached interpreter.
+        let pyproject = root.join("pyproject.toml");
+        std::fs::write(&pyproject, "[project]\ndependencies = [\"openidea-missing-xyz>=1\"]\n").unwrap();
+        let info = project.documents.open(&pyproject).unwrap();
+        let shared = python_requirements(&host, "main", info.id, RequestId(433)).await.unwrap().unwrap();
+        assert_eq!(shared.python, found.python);
+        assert_eq!(shared.unsatisfied.len(), 1);
         let other = root.join("notes.txt");
         std::fs::write(&other, text).unwrap();
         let info = project.documents.open(&other).unwrap();

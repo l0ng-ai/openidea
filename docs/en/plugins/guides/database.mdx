@@ -108,7 +108,7 @@ calls every function from commands.
 ## Table menus and schema inspection (API 1.20)
 
 A code generator can contribute commands to `database.table.context`. The menu is
-available on table, view and materialized-view nodes. An optional `when` expression
+available on table, foreign table, view and materialized-view nodes. An optional `when` expression
 must match every selected table. Mixed selections containing folders or columns do
 not show these commands. Right-clicking outside the selection targets that table alone.
 
@@ -148,9 +148,11 @@ The command argument is a JSON string with `tables`, in selection order:
 
 `sourceId` is an opaque host identifier; pass it back unchanged. `catalog` is
 present for catalog-aware tables (for example, attached DuckDB databases).
-The menu provides `databaseDriver`, `databaseObjectKind` (`table`, `view`,
-`materializedView`), `databaseSchema`, `databaseTable`, and
-`databaseSelectionCount` to `when`. These keys are local to this menu.
+The menu provides `databaseDriver`, `databaseObjectKind` (`table`,
+`foreignTable`, `view`, `materializedView`), `databaseSchema`, `databaseTable`, and
+`databaseSelectionCount` to `when`. These keys are local to this menu. A PostgreSQL
+foreign table is a `foreignTable`, which `databaseObjectKind == table` does not match; for
+both, write `databaseObjectKind == table || databaseObjectKind == foreignTable`.
 
 Read each selected table with the Rust SDK:
 
