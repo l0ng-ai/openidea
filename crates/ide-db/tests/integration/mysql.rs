@@ -362,7 +362,7 @@ async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> Ide
     for sql in [
         "DROP DATABASE IF EXISTS oi_binary",
         "CREATE DATABASE oi_binary",
-        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20), data VARBINARY(8))",
+        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20) COLLATE utf8mb4_bin, data VARBINARY(8))",
         "INSERT INTO oi_binary.files VALUES (UUID_TO_BIN('3f06af63-a93c-11e4-9797-00505690773f'), 'a', 0xCAFE), \
          (0x01, 'b', NULL)",
     ] {
@@ -376,17 +376,26 @@ async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> Ide
     let edits = [
         DbRowEdit::Update {
             key: vec![cell("id", &ids[1])],
-            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+            values: vec![cell("name", "0xAB"), cell("data", "0xCAFF")],
         },
         DbRowEdit::Delete { key: vec![cell("id", &ids[0])] },
     ];
+    // Text in a binary collation has the result type of bytes; the declared type tells them apart.
+    assert_eq!(
+        db.edit_statements("m", "oi_binary", "files", &edits).await?,
+        [
+            "UPDATE `oi_binary`.`files` SET `name` = '0xAB', `data` = X'CAFF' \
+             WHERE `id` = X'3F06AF63A93C11E4979700505690773F'",
+            "DELETE FROM `oi_binary`.`files` WHERE `id` = X'01000000000000000000000000000000'",
+        ]
+    );
     assert_eq!(db.apply_edits("m", "oi_binary", "files", &edits).await?, 2);
     let r = db.execute("m", "SELECT HEX(id), name, HEX(data), LENGTH(data) FROM oi_binary.files", 10, &c).await?;
-    let row = ["3F06AF63A93C11E4979700505690773F", "renamed", "CAFF", "2"].map(|v| Some(v.to_owned()));
+    let row = ["3F06AF63A93C11E4979700505690773F", "0xAB", "CAFF", "2"].map(|v| Some(v.to_owned()));
     assert_eq!(r.rows, [row]);
     // The connection counts matched rows: an edit that leaves the row as it is counts it, and a
     // key that matches no row fails instead of reporting 0 rows changed.
-    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "renamed")] };
+    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "0xAB")] };
     assert_eq!(db.apply_edits("m", "oi_binary", "files", &[same]).await?, 1);
     let missed = DbRowEdit::Update { key: vec![cell("id", "0x02")], values: vec![cell("name", "lost")] };
     let error = db.apply_edits("m", "oi_binary", "files", &[missed]).await.unwrap_err();

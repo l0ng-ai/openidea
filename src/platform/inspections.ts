@@ -619,6 +619,10 @@ export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-c
 export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
 export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
 
+/** JetBrains' "Obsolete tag" inspection (`features/analysis/htmlDeprecatedTag.ts`). */
+export const HTML_DEPRECATED_TAG_PRODUCER = "html-deprecated-tag";
+export const HTML_DEPRECATED_TAG_INSPECTION = "builtin:html-deprecated-tag";
+
 /** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
 export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
 export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
@@ -1910,6 +1914,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports each id that more than one element of an HTML file has. The content of a <template> or <noscript> element and of a Thymeleaf fragment is checked on its own. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}}, ids filled in by a template, and elements shown on a condition (v-if, *ngIf, th:if) with their content are left alone.",
     defaultLevel: "error",
+  },
+  {
+    id: HTML_DEPRECATED_TAG_INSPECTION,
+    suppressId: "HtmlDeprecatedTag",
+    producer: HTML_DEPRECATED_TAG_PRODUCER,
+    name: "Obsolete tag",
+    group: "HTML",
+    description:
+      "Reports elements that the HTML standard no longer has, such as <center>, <font>, <strike> or <marquee>. Alt+Enter replaces an element with a tag that looks the same, such as <s> for <strike>, or with CSS, where that keeps the look. Files with an HTML 4 or XHTML 1 doctype and the content of SVG and MathML are left alone.",
+    defaultLevel: "warning",
   },
   {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,

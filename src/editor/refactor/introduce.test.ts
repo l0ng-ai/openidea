@@ -306,6 +306,35 @@ describe("Introduce Variable fallback", () => {
     ["csharp", "{ 1, 2 }", "initializer_expression"],
     ["go", "nil", "nil"],
     ["cpp", "NULL", "null"],
+    ["kotlin", "{ x -> x }", "lambda_literal"],
+    ["kotlin", "{ acc, x -> acc + x }", "lambda_literal"],
+    ["kotlin", "{ (a, b) -> a }", "lambda_literal"],
+    ["kotlin", "{ _ -> 1 }", "lambda_literal"],
+    ["kotlin", "{ acc: Int, x -> acc + x }", "lambda_literal"],
+    ["kotlin", "{ f: (Int, Int) -> Int, x -> f(x, 1) }", "lambda_literal"],
+    ["kotlin", "fun(x) = x", "anonymous_function"],
+    ["swift", "{ a, b in a < b }", "lambda_literal"],
+    ["swift", "{ (a, b) in a }", "lambda_literal"],
+    ["swift", "{ x -> Int in x }", "lambda_literal"],
+    ["swift", "{ [weak self] x in x }", "lambda_literal"],
+    ["swift", "{ a, b throws -> Int in a }", "lambda_literal"],
+    ["swift", "nil", "nil_literal"],
+    ["swift", ".red", "prefix_expression"],
+    ["swift", ".init(x: 1)", "call_expression"],
+    ["swift", "\\.name", "navigation_expression"],
+    ["swift", "&x", "prefix_expression"],
+    ["swift", "[]", "array_literal"],
+    ["swift", "[:]", "dictionary_literal"],
+    ["swift", "[.red]", "array_literal"],
+    ["scala", "x => x", "lambda_expression"],
+    ["scala", "(a, b) => a", "lambda_expression"],
+    ["scala", "(f: (Int, Int) => Int, b) => b", "lambda_expression"],
+    ["scala", "implicit x => x", "lambda_expression"],
+    ["scala", "_ + 1", "infix_expression"],
+    ["scala", "_.name", "field_expression"],
+    ["scala", "f(1, _)", "call_expression"],
+    ["scala", "(_, _)", "tuple_expression"],
+    ["scala", "x + f(_)", "infix_expression"],
   ])("refuses an expression without a type of its own (%s: %s)", async (language, expr, kind) => {
     files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
     const { src, after } = await introduceArgument(language, expr, [kind, expr]);
@@ -347,6 +376,44 @@ describe("Introduce Variable fallback", () => {
     ["cpp", "nullptr", "null", "auto"],
     ["typescript", "null", "null", "const"],
     ["python", "None", "none", ""],
+    ["kotlin", "{ x: Int -> x }", "lambda_literal", "val"],
+    ["kotlin", "{ f: (Int) -> Int -> f(1) }", "lambda_literal", "val"],
+    ["kotlin", "{ save() }", "lambda_literal", "val"],
+    ["kotlin", "{ a: Int, b: Int -> max(a, b) }", "lambda_literal", "val"],
+    ["kotlin", "{ t: Triple<A, B, C> -> t }", "lambda_literal", "val"],
+    ["kotlin", "{ m: Map<String, List<Int>>, n: Int -> m }", "lambda_literal", "val"],
+    ["kotlin", "fun(m: Map<String, List<Int>>) = m", "anonymous_function", "val"],
+    ["kotlin", "{ -> 1 }", "lambda_literal", "val"],
+    ["kotlin", "{ Foo::bar }", "lambda_literal", "val"],
+    ["kotlin", '{ log("it") }', "lambda_literal", "val"],
+    ["kotlin", "{ p.it + edit }", "lambda_literal", "val"],
+    ["kotlin", "fun(x: Int) = x", "anonymous_function", "val"],
+    ["kotlin", "null", "identifier", "val"],
+    ["swift", "{ (x: Int) -> Int in x }", "lambda_literal", "let"],
+    ["swift", "{ (m: [Int: Int], n: Int) in n }", "lambda_literal", "let"],
+    ["swift", "{ () in 1 }", "lambda_literal", "let"],
+    ["swift", "{ save() }", "lambda_literal", "let"],
+    ["swift", "{ begin }", "lambda_literal", "let"],
+    ["swift", "{ @MainActor in save() }", "lambda_literal", "let"],
+    ["swift", "{ for i in a { } }", "lambda_literal", "let"],
+    ["swift", "-x", "prefix_expression", "let"],
+    ["swift", '["a"]', "array_literal", "let"],
+    ["swift", "a.map(.red)", "call_expression", "let"],
+    ["scala", "(x: Int) => x", "lambda_expression", "val"],
+    ["scala", "(m: Map[Int, Int], f: Int => Int) => f(1)", "lambda_expression", "val"],
+    ["scala", "() => 1", "lambda_expression", "val"],
+    ["scala", "(m: Map[String, List[Int]]) => m", "lambda_expression", "val"],
+    ["scala", "(f: (Int, (Int, Int)) => Int) => 1", "lambda_expression", "val"],
+    ["scala", "f _", "method_value", "val"],
+    ["scala", "f(_, _)", "call_expression", "val"],
+    ["scala", '"""a _ b""" + c', "infix_expression", "val"],
+    ["scala", "x match { case Some(_) => 1 }", "match_expression", "val"],
+    ["scala", "xs.map(_ + 1)", "call_expression", "val"],
+    ["scala", "xs.foldLeft(0)(_ + _)", "call_expression", "val"],
+    ["scala", "g(f(1, _))", "call_expression", "val"],
+    ["scala", "xs.asInstanceOf[List[_]]", "generic_function", "val"],
+    ["scala", "my_name + 1_000", "infix_expression", "val"],
+    ["scala", "(_: Int) + 1", "infix_expression", "val"],
   ])("still introduces a variable for %s: %s", async (language, expr, kind, keyword) => {
     files["/p/pom.xml"] = "<properties><maven.compiler.release>17</maven.compiler.release></properties>";
     const { after } = await introduceArgument(language, expr, [kind, expr]);
@@ -354,6 +421,118 @@ describe("Introduce Variable fallback", () => {
     expect(declaration!.trim().startsWith(keyword)).toBe(true);
     expect(declaration).toContain(`= ${expr}`);
     expect(after).toMatch(/sink\(\w+\);/);
+  });
+
+  /** Runs Introduce Variable on `expr`, the first node of kind `kind` in `src`, over the given tree. */
+  async function introduceIn(
+    language: string,
+    src: string,
+    kind: string,
+    statement: string,
+    specs: Parameters<typeof tree>[0],
+  ) {
+    const v = editor(src, language, `/p/a.${language}`, { anchor: 0 });
+    tree(specs);
+    const { from, to } = find(kind);
+    v.dispatch({ selection: { anchor: from, head: to } });
+    const e = syn(kind);
+    expressionAt = () => ({
+      expression: e,
+      exact: true,
+      candidates: [e],
+      statement: syn(statement),
+      block: syn("block"),
+      functionBoundary: null,
+      hasError: false,
+    });
+    expect(await introduceFallback(v, "variable", "notReady")).toBe(true);
+    return v;
+  }
+
+  const NO_TYPE = /the expression has no type of its own/;
+
+  it.each([
+    ["kotlin", "{ it + 1 }", "it", "identifier", true],
+    ["kotlin", '{ "$it" }', "it", "string_content", true],
+    ["kotlin", '{ "in it" }', "it", "string_content", false],
+    ["swift", "{ $0 + 1 }", "$0", "simple_identifier", true],
+    ["swift", '{ save("$0") }', "$0", "line_str_text", false],
+  ])("finds the implicit parameter of a lambda (%s: %s)", async (language, lambda, name, kind, refused) => {
+    const src = `{\n  sink(${lambda})\n}\n`;
+    const v = await introduceIn(language, src, "lambda_literal", "call_expression", [
+      ["source_file", src],
+      ["block", src.trimEnd()],
+      ["call_expression", `sink(${lambda})`],
+      ["value_argument", lambda],
+      ["lambda_literal", lambda],
+      [kind, name, src.split(name).length - 2],
+    ]);
+    expect(v.state.doc.toString() === src).toBe(refused);
+    if (refused) expect(showHint.mock.calls.at(-1)?.[1]).toMatch(NO_TYPE);
+  });
+
+  it.each([
+    ["xs.each { it }", false],
+    ["xs.each { x -> it }", true],
+    ["buildString { it }", true],
+    ["with(a) { it }", true],
+  ])("leaves the implicit parameter to the lambda it belongs to (%s)", async (body, refused) => {
+    const src = `{\n  sink({ ${body} })\n}\n`;
+    const v = await introduceIn("kotlin", src, "lambda_literal", "call_expression", [
+      ["source_file", src],
+      ["block", src.trimEnd()],
+      ["call_expression", `sink({ ${body} })`],
+      ["lambda_literal", `{ ${body} }`],
+      ["lambda_literal", body.slice(body.indexOf("{"))],
+      ["identifier", "it"],
+    ]);
+    expect(v.state.doc.toString() === src).toBe(refused);
+  });
+
+  it.each([
+    ["kotlin", "annotated_lambda"],
+    ["swift", "call_suffix"],
+    ["swift", "constructor_suffix"],
+  ])("keeps a lambda outside the parentheses of its call (%s)", async (language, wrapper) => {
+    const src = "{\n  run { save() }\n}\n";
+    const v = await introduceIn(language, src, "lambda_literal", "call_expression", [
+      ["source_file", src],
+      ["block", src.trimEnd()],
+      ["call_expression", "run { save() }"],
+      [wrapper, "{ save() }"],
+      ["lambda_literal", "{ save() }"],
+    ]);
+    expect(v.state.doc.toString()).toBe(src);
+    expect(showHint.mock.calls.at(-1)?.[1]).toMatch(/a name can't replace a lambda outside the parentheses/);
+  });
+
+  it("does not offer such a lambda as another occurrence", async () => {
+    const src = "{\n  sink({ save() })\n  run { save() }\n}\n";
+    const v = await introduceIn("swift", src, "lambda_literal", "call_expression", [
+      ["source_file", src],
+      ["block", src.trimEnd()],
+      ["call_expression", "sink({ save() })"],
+      ["value_argument", "{ save() }"],
+      ["lambda_literal", "{ save() }"],
+      ["call_expression", "run { save() }"],
+      ["call_suffix", "{ save() }", 1],
+      ["lambda_literal", "{ save() }", 1],
+    ]);
+    expect(popup()?.kind).toBe("rename");
+    expect(v.state.doc.toString()).toMatch(/let (\w+) = \{ save\(\) \}\n {2}sink\(\1\)\n {2}run \{ save\(\) \}/);
+  });
+
+  it("does not declare a variable before the parameters of a Scala lambda in braces", async () => {
+    const src = "{\n  xs.map { x => f(x).size }\n}\n";
+    const v = await introduceIn("scala", src, "call_expression", "lambda_expression", [
+      ["compilation_unit", src],
+      ["block", "{ x => f(x).size }"],
+      ["lambda_expression", "x => f(x).size"],
+      ["field_expression", "f(x).size"],
+      ["call_expression", "f(x)"],
+    ]);
+    expect(v.state.doc.toString()).toBe(src);
+    expect(showHint.mock.calls.at(-1)?.[1]).toMatch(/in a lambda with an expression body/);
   });
 
   const tsSrc = "function f(o) {\n  const a = o.getUser().name;\n  log(o.getUser());\n}\n";

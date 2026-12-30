@@ -27,6 +27,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.goToColumn": ["Meta+Shift+O"],
   "db.submitChanges": ["Meta+Enter"],
   "db.revertChanges": ["Meta+Alt+Z"],
+  "db.previewChanges": [],
   // Data editor commands: VS Code has no counterpart.
   "db.reloadPage": [],
   "db.autoRefresh": [],

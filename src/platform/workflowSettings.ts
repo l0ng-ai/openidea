@@ -187,6 +187,7 @@ export interface DebuggerSettingsValid {
   runToCursorInlay: boolean;
   inlineValues: boolean;
   sortValues: boolean;
+  hideNullElements: boolean;
   liveWatches: boolean;
   valueTooltip: boolean;
   valueTooltipOnSelection: boolean;
@@ -472,6 +473,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     runToCursorInlay: true,
     inlineValues: true,
     sortValues: false,
+    hideNullElements: false,
     liveWatches: false,
     valueTooltip: true,
     valueTooltipOnSelection: true,
@@ -731,6 +733,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     runToCursorInlay: bool(v.runToCursorInlay, d.runToCursorInlay),
     inlineValues: bool(v.inlineValues, d.inlineValues),
     sortValues: bool(v.sortValues, d.sortValues),
+    hideNullElements: bool(v.hideNullElements, d.hideNullElements),
     liveWatches: bool(v.liveWatches, d.liveWatches),
     valueTooltip: bool(v.valueTooltip, d.valueTooltip),
     valueTooltipOnSelection: bool(v.valueTooltipOnSelection, d.valueTooltipOnSelection),

@@ -561,6 +561,7 @@ const ICONS = {
   "db-plan": "openidea/database/plan",
   "db-chart": "openidea/database/chart",
   "db-in-editor-results": "openidea/database/inEditorResults",
+  "db-preview-changes": "openidea/database/previewChanges",
   "db-table-coloring": "grid/tableHeatmap",
   "db-sort": "openidea/database/sort",
   "db-sort-dropdown": "openidea/database/sortDropdown",

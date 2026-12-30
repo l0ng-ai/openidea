@@ -707,6 +707,8 @@ pub struct DebuggerSettings {
     pub inline_values: bool,
     /// Data Views: list variables by name instead of the adapter's order.
     pub sort_values: bool,
+    /// Data Views: leave null elements out of arrays and collections.
+    pub hide_null_elements: bool,
     /// Data Views: evaluate watches while the program runs, where the debugger can (JavaScript).
     pub live_watches: bool,
     pub value_tooltip: bool,
@@ -739,6 +741,7 @@ impl Default for DebuggerSettings {
             run_to_cursor_inlay: true,
             inline_values: true,
             sort_values: false,
+            hide_null_elements: false,
             live_watches: false,
             value_tooltip: true,
             value_tooltip_on_selection: true,

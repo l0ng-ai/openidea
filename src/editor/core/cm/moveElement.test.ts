@@ -480,5 +480,104 @@ describe("Move Element Left / Right", () => {
       const text = "for (let i = 0, |j = 1; i < j; i++) {}";
       expect(await move(language, text, moveElementLeft)).toBe(text);
     });
+
+    it.each([
+      ["(select |a, b from t)", "(select b, |a from t)"],
+      ["(SELECT |a, b FROM t)", "(SELECT b, |a FROM t)"],
+      ["(select a, |b from t)", null],
+      ["(select b from |t, u where c > 1)", "(select b from u, |t where c > 1)"],
+      ["f(x, (select |a, b from t))", "f(x, (select b, |a from t))"],
+      ["f((select |a from t), x)", "f(x, (select |a from t))"],
+      ["f((sel|ect a, b from t), x)", "f(x, (sel|ect a, b from t))"],
+      ["f((select a, b from t where |c = 1), x)", "f(x, (select a, b from t where |c = 1))"],
+      ["(select a from t group by |a, b having c > 1)", "(select a from t group by b, |a having c > 1)"],
+      ["(select a from t group by |a, b with rollup)", "(select a from t group by b, |a with rollup)"],
+      ["(select a from t order by |a desc, b limit 1)", "(select a from t order by b, |a desc limit 1)"],
+      ["(select a from t order by |a, b offset 5)", "(select a from t order by b, |a offset 5)"],
+      ["(select a from t limit |5, 10)", null],
+      ["(select a from t order by |a, b limit -1)", "(select a from t order by b, |a limit -1)"],
+      ["(select a from t order by |a, b limit :n)", "(select a from t order by b, |a limit :n)"],
+      ["(select a from |t, u union all select b from v)", "(select a from u, |t union all select b from v)"],
+      ["(select a from |t, u for update)", "(select a from u, |t for update)"],
+      ["(select |a, b, from t)", "(select b, |a, from t)"],
+      ["f() over (partition by |a, b order by c)", "f() over (partition by b, |a order by c)"],
+      ["f() over (partition by a, |b order by c, d)", null],
+      [
+        "f() over (order by |a, b rows between 1 preceding and 2 following)",
+        "f() over (order by b, |a rows between 1 preceding and 2 following)",
+      ],
+      ["string_agg(|x, ',' order by y)", "string_agg(',', |x order by y)"],
+      ["string_agg(x, ',' order by |y, z)", "string_agg(x, ',' order by z, |y)"],
+      [
+        "group_concat(distinct |a, b order by c separator ',')",
+        "group_concat(distinct b, |a order by c separator ',')",
+      ],
+      ["(select distinct |a, b from t)", "(select distinct b, |a from t)"],
+      ["(select distinct on (c) |a, b from t)", "(select distinct on (c) b, |a from t)"],
+      ["(select top 5 |a, b from t)", "(select top 5 b, |a from t)"],
+      ["(select /*+ FULL(t) */ |a, b from t)", "(select /*+ FULL(t) */ b, |a from t)"],
+      ["(select |a, b -- last\n from t)", "(select b, |a -- last\n from t)"],
+      ["(values |(1), (2) order by 1)", "(values (2), |(1) order by 1)"],
+      [
+        "(with |a as (select 1), b as (select 2) select * from a)",
+        "(with b as (select 2), |a as (select 1) select * from a)",
+      ],
+      ["(update t set |a = 1, b = 2 where c = 3 returning a)", "(update t set b = 2, |a = 1 where c = 3 returning a)"],
+      ["(delete from t returning |a, b)", "(delete from t returning b, |a)"],
+      [
+        "(insert into t values |(1), (2) on conflict do nothing)",
+        "(insert into t values (2), |(1) on conflict do nothing)",
+      ],
+      [
+        "(select |a, b from t union all select /*+ X */ c from u)",
+        "(select b, |a from t union all select /*+ X */ c from u)",
+      ],
+      ["(select a from t, u for update of |t, u skip locked)", "(select a from t, u for update of u, |t skip locked)"],
+      ["(select a from t for xml |path(''), type)", null],
+      ["(select a from t for xml path(''), |type, root)", "(select a from t for xml path(''), root, |type)"],
+      [
+        "(insert into t with |a as (select 1), b as (select 2) select 3)",
+        "(insert into t with b as (select 2), |a as (select 1) select 3)",
+      ],
+    ])("keeps the clauses of an SQL query in place: %s", async (before, after) => {
+      expect(await move("SQL", before, moveElementRight)).toBe(after ?? before);
+    });
+
+    it.each([
+      ["(select |a, limit, b from t)", "(select limit, |a, b from t)"],
+      ["(select |a as offset, b from t)", "(select b, |a as offset from t)"],
+      ["(select |a limit, b from t)", "(select b, |a limit from t)"],
+      ["(select |t.from, b from t)", "(select b, |t.from from t)"],
+      ["(select |a is distinct from b, c from t)", "(select c, |a is distinct from b from t)"],
+      ["(select |* except (a, b), c from t)", "(select c, |* except (a, b) from t)"],
+      ["(select |a::timestamp with time zone, b from t)", "(select b, |a::timestamp with time zone from t)"],
+      ["(select a from |t join u on t.a = u.a, v)", "(select a from v, |t join u on t.a = u.a)"],
+      ['(select |"from", b from t)', '(select b, |"from" from t)'],
+      ["(select |a /* from */, b from t)", "(select b, |a /* from */ from t)"],
+      ["(select a from t order by |offset, b)", "(select a from t order by b, |offset)"],
+      ["greatest(|values(a), values(b))", "greatest(values(b), |values(a))"],
+      ["insert into t (|offset, limit, values)", "insert into t (limit, |offset, values)"],
+      ["create table t (|values text, range int not null)", "create table t (range int not null, |values text)"],
+      [
+        "create table t (|a int generated by default as identity, b int)",
+        "create table t (b int, |a int generated by default as identity)",
+      ],
+      [
+        "create table t (|a int references u on delete cascade, b int)",
+        "create table t (b int, |a int references u on delete cascade)",
+      ],
+      ["generate_series(|:from, :to, 1)", "generate_series(:to, |:from, 1)"],
+      ["(select |a, :limit + 1, b from t)", "(select :limit + 1, |a, b from t)"],
+      ["(select |sql_id as x, b from t)", "(select b, |sql_id as x from t)"],
+      ["(select a from |f() with ordinality as x, t)", "(select a from t, |f() with ordinality as x)"],
+    ])("does not take a name or a part of an expression for an SQL clause: %s", async (before, after) => {
+      expect(await move("SQL", before, moveElementRight)).toBe(after);
+    });
+
+    it("keeps the clauses of a query injected into Java in place", async () => {
+      const text = (list: string) =>
+        `import org.springframework.data.jpa.repository.Query;\ninterface R { @Query("select a from A a where a.b in (select ${list} from C c)") void f(); }`;
+      expect(await move("Java", text("|c.d, c.e"), moveElementRight)).toBe(text("c.e, |c.d"));
+    });
   });
 });

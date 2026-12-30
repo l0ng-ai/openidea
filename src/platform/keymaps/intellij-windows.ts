@@ -566,6 +566,7 @@ export const intellijWindows: Record<string, string[]> = {
   "db.goToColumn": ["Ctrl+F12"],
   "db.submitChanges": ["Ctrl+Enter"],
   "db.revertChanges": ["Ctrl+Alt+Z"],
+  "db.previewChanges": [],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Ctrl+F5"],
   "db.autoRefresh": [],

@@ -642,6 +642,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
       {
         options: [
           { kind: "toggle", key: "debugger.sortValues", label: "Sort values alphabetically" },
+          { kind: "toggle", key: "debugger.hideNullElements", label: "Hide null elements in arrays and collections" },
           {
             kind: "toggle",
             key: "debugger.liveWatches",

@@ -343,6 +343,8 @@ export type DialogState =
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
   | { kind: "ddlPreview"; text: string }
+  /** Preview Pending Changes: the statements Submit would run. */
+  | { kind: "pendingChanges"; statements: string[] }
   /** Browse Query History of target `id`; Paste goes to console `path`. */
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
@@ -2992,6 +2994,15 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
     await editorService().openFile(path, { focus: true });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${name}`, body: message(e) });
+  }
+}
+
+/** Shows the statements of pending changes, which `read` gets. */
+export async function previewChanges(read: () => Promise<string[]>): Promise<void> {
+  try {
+    openDialog({ kind: "pendingChanges", statements: await read() });
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot preview the changes", body: message(e), key: "db-submit" });
   }
 }
 
