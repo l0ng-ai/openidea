@@ -104,7 +104,7 @@ describe("SSH configuration import from ~/.ssh/config", () => {
     ...over,
   });
 
-  it("lists hosts, skips already imported ones by default and prefills imported fields", async () => {
+  it("lists hosts, skips already imported ones by default and imports aliases through OpenSSH", async () => {
     mocks.loadHosts.mockResolvedValueOnce([host("prod"), host("127.0.0.1", { hostname: "127.0.0.1", port: null })]);
     mount("openSsh");
     fireEvent.click(screen.getByRole("button", { name: "Import from ~/.ssh/config" }));
@@ -115,11 +115,11 @@ describe("SSH configuration import from ~/.ssh/config", () => {
     const configs = stagedValue(useSettingsDialog.getState(), "global", "ssh.configs") as SshConfigValid[];
     expect(configs).toHaveLength(2);
     expect(configs.find((config) => config.name === "prod")).toMatchObject({
-      host: "prod.example.com",
-      port: 2222,
-      user: "alice",
-      auth: "keyPair",
-      keyFile: "~/.ssh/id_ed25519",
+      host: "prod",
+      port: null,
+      user: "",
+      auth: "openSsh",
+      keyFile: "",
     });
     expect(configs.some((config) => config.id === "ssh-test")).toBe(true);
     expect(screen.queryByRole("dialog", { name: "Import SSH hosts" })).toBeNull();
@@ -134,7 +134,26 @@ describe("SSH configuration import from ~/.ssh/config", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Import selected" }));
     const configs = stagedValue(useSettingsDialog.getState(), "global", "ssh.configs") as SshConfigValid[];
     expect(configs).toHaveLength(1);
-    expect(configs[0]).toMatchObject({ id: "ssh-test", name: "Test host", host: "changed.example.com", port: 2200 });
+    expect(configs[0]).toMatchObject({
+      id: "ssh-test",
+      name: "Test host",
+      host: "127.0.0.1",
+      port: null,
+      user: "",
+      auth: "openSsh",
+      keyFile: "",
+    });
+  });
+
+  it("says when ~/.ssh/config could not be read", async () => {
+    mocks.loadHosts.mockRejectedValueOnce(new Error("Access is denied"));
+    mount("openSsh");
+    fireEvent.click(screen.getByRole("button", { name: "Import from ~/.ssh/config" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import SSH hosts" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't read ~/.ssh/config.");
+    expect(alert).toHaveTextContent("Access is denied");
+    expect(within(dialog).getByRole("button", { name: "Import selected" })).toBeDisabled();
   });
 });
 

@@ -223,6 +223,11 @@ export async function loadSshConfigHosts(io?: SshConfigIo): Promise<SshConfigHos
   return [...state.hosts.values()].sort((left, right) => left.alias.localeCompare(right.alias));
 }
 
+function isMissingFile(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such file|os error 2|system cannot find|cannot find the file|找不到/i.test(message);
+}
+
 async function defaultSshConfigIo(): Promise<SshConfigIo> {
   const home = (await homeDir()).replace(/[\\/]+$/, "");
   const textCommand = isRemoteWindow() ? null : commands.fsReadText;
@@ -233,8 +238,9 @@ async function defaultSshConfigIo(): Promise<SshConfigIo> {
       try {
         if (textCommand) return await call(textCommand(path));
         return (await callDesktop("fs_read_text", { path })) as string;
-      } catch {
-        return null;
+      } catch (error) {
+        if (isMissingFile(error)) return null;
+        throw error;
       }
     },
     async readDir(path: string): Promise<string[]> {
@@ -243,24 +249,23 @@ async function defaultSshConfigIo(): Promise<SshConfigIo> {
           ? await call(dirCommand(path))
           : ((await callDesktop("fs_read_dir", { path })) as { path: string }[]);
         return entries.map((entry) => entry.path);
-      } catch {
-        return [];
+      } catch (error) {
+        if (isMissingFile(error)) return [];
+        throw error;
       }
     },
   };
 }
 
-/** The SSH configuration an imported host starts from; Name is the alias. */
+/** The SSH configuration an imported host starts from: the alias via OpenSSH, so ProxyJump,
+ *  Match blocks and edits to `~/.ssh/config` keep working; the resolved fields are only detail text. */
 export function sshConfigFromHost(host: SshConfigHost): SshConfigValid {
   return {
     ...DEFAULT_SSH_CONFIG,
     id: newRemoteId("ssh"),
     name: host.alias,
-    host: host.hostname || host.alias,
-    port: host.port,
-    user: host.user,
-    auth: host.identityFile ? "keyPair" : "openSsh",
-    keyFile: host.identityFile,
+    host: host.alias,
+    auth: "openSsh",
   };
 }
 
@@ -272,15 +277,15 @@ export function existingSshConfig(configs: readonly SshConfigValid[], alias: str
   );
 }
 
-/** Updates the imported fields of an existing configuration, keeping its id, name and connection options. */
+/** Updates an existing configuration to the imported alias, keeping its id, name and connection options. */
 export function updatedSshConfig(existing: SshConfigValid, host: SshConfigHost): SshConfigValid {
   return {
     ...existing,
-    host: host.hostname || host.alias,
-    port: host.port,
-    user: host.user,
-    auth: host.identityFile ? "keyPair" : "openSsh",
-    keyFile: host.identityFile,
+    host: host.alias,
+    auth: "openSsh",
+    user: "",
+    port: null,
+    keyFile: "",
   };
 }
 

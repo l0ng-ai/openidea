@@ -17,7 +17,7 @@ import {
   type SshProxyValid,
 } from "@/platform/remoteSettings";
 import { PROXY_DEFAULT_PORT } from "@/platform/proxySettings";
-import { Button, Checkbox, IconButton, Input, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, Dialog, IconButton, Input, type SelectOption, T } from "@/ui";
 import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
 import { useSavedPassword } from "../components/savedPassword";
@@ -477,6 +477,7 @@ export function SshConfigsEditor() {
   const [selected, setSelected] = useState<string | null>(configs[0]?.id ?? null);
   const [importOpen, setImportOpen] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [importHosts, setImportHosts] = useState<SshConfigHost[]>([]);
   const [importSelected, setImportSelected] = useState<Set<string>>(new Set());
   const current = configs.find((c) => c.id === selected) ?? null;
@@ -504,6 +505,7 @@ export function SshConfigsEditor() {
   const startImport = async () => {
     setImportOpen(true);
     setImportLoading(true);
+    setImportError(null);
     setImportHosts([]);
     setImportSelected(new Set());
     try {
@@ -512,8 +514,8 @@ export function SshConfigsEditor() {
       setImportSelected(
         new Set(hosts.filter((host) => !existingSshConfig(configs, host.alias)).map((host) => host.alias)),
       );
-    } catch {
-      setImportHosts([]);
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : String(error));
     } finally {
       setImportLoading(false);
     }
@@ -590,20 +592,31 @@ export function SshConfigsEditor() {
         </div>
       </div>
       {current && <SshConfigForm key={`${current.id}:${current.auth}`} config={current} update={update} />}
-      {importOpen && (
-        <div className={styles.importPanel} role="dialog" aria-label={tx("Import SSH hosts")}>
-          <div className={styles.importHeader}>
-            <strong>
-              <T>Import from ~/.ssh/config</T>
-            </strong>
-            <Button size="small" onClick={() => setImportOpen(false)}>
-              <T>Cancel</T>
-            </Button>
-          </div>
+      <Dialog
+        open={importOpen}
+        title={tx("Import SSH hosts")}
+        onClose={() => setImportOpen(false)}
+        width={560}
+        buttons={[
+          {
+            label: "Import selected",
+            role: "default",
+            disabled: !importSelected.size || importLoading,
+            onClick: applyImport,
+          },
+          { label: "Cancel", role: "cancel" },
+        ]}
+      >
+        <div className={styles.importBody}>
           {importLoading ? (
             <p className={styles.note}>
               <T>Loading…</T>
             </p>
+          ) : importError ? (
+            <div className={styles.importError} role="alert">
+              <T>Couldn't read ~/.ssh/config.</T>
+              <span>{importError}</span>
+            </div>
           ) : importHosts.length === 0 ? (
             <p className={styles.note}>
               <T>No hosts found in ~/.ssh/config.</T>
@@ -632,13 +645,8 @@ export function SshConfigsEditor() {
               })}
             </div>
           )}
-          <div className={styles.importFooter}>
-            <Button size="small" variant="primary" disabled={!importSelected.size} onClick={applyImport}>
-              <T>Import selected</T>
-            </Button>
-          </div>
         </div>
-      )}
+      </Dialog>
       <div className={styles.note}>
         <T>
           {

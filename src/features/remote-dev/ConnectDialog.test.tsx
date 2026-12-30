@@ -91,14 +91,17 @@ it("lists local ~/.ssh/config aliases and imports the chosen one when connecting
   globalSettings.mockResolvedValue({ ssh: { configs: [] } } as Settings);
   openRemote.mockResolvedValue(true);
   render(<ConnectHost />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Browse" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Open" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "SSH configuration" }));
   expect(screen.getByRole("option", { name: /devbox/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("option", { name: /devbox/ }));
+  expect(screen.getByRole("button", { name: "Browse" })).toBeDisabled();
+  expect(setSetting).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
-  await waitFor(() =>
-    expect(setSetting).toHaveBeenCalledWith("global", "ssh.configs", expect.stringContaining("devbox")),
-  );
+  await waitFor(() => expect(setSetting).toHaveBeenCalledTimes(1));
+  expect(setSetting).toHaveBeenCalledWith("global", "ssh.configs", expect.stringContaining("devbox"));
+  const saved = JSON.parse(setSetting.mock.calls[0]![2] as string) as Array<Record<string, unknown>>;
+  expect(saved[0]).toMatchObject({ host: "devbox", auth: "openSsh", user: "", port: null, keyFile: "" });
   await waitFor(() => expect(openRemote).toHaveBeenCalledWith({ kind: "ssh", config: expect.any(String) }, "~"));
 });
 

@@ -115,15 +115,15 @@ describe("import mapping", () => {
     proxyJump: "",
   };
 
-  it("prefills a new configuration from a host", () => {
+  it("imports the alias through OpenSSH, leaving resolved fields as detail text", () => {
     const config = sshConfigFromHost(host);
     expect(config).toMatchObject({
       name: "dev",
-      host: "10.0.0.2",
-      port: 2222,
-      user: "alice",
-      auth: "keyPair",
-      keyFile: "~/.ssh/id_ed25519",
+      host: "dev",
+      port: null,
+      user: "",
+      auth: "openSsh",
+      keyFile: "",
       startDirectory: "",
     });
     expect(config.id).not.toBe("");
@@ -135,6 +135,9 @@ describe("import mapping", () => {
       id: "ssh-existing",
       name: "dev",
       host: "old.example.com",
+      port: 2200,
+      user: "old",
+      keyFile: "~/.ssh/old",
       startDirectory: "/srv",
       proxy: { kind: "http" as const, host: "proxy", port: 8080, login: "me" },
     };
@@ -143,14 +146,25 @@ describe("import mapping", () => {
     expect(updatedSshConfig(existing, host)).toMatchObject({
       id: "ssh-existing",
       name: "dev",
-      host: "10.0.0.2",
-      port: 2222,
-      user: "alice",
-      auth: "keyPair",
-      keyFile: "~/.ssh/id_ed25519",
+      host: "dev",
+      port: null,
+      user: "",
+      auth: "openSsh",
+      keyFile: "",
       startDirectory: "/srv",
       proxy: existing.proxy,
     });
+  });
+
+  it("propagates read failures other than a missing file", async () => {
+    const io: SshConfigIo = {
+      home: "/home/me",
+      readText: async () => {
+        throw new Error("Access is denied");
+      },
+      readDir: async () => [],
+    };
+    await expect(loadSshConfigHosts(io)).rejects.toThrow("Access is denied");
   });
 
   it("summarizes the host for import lists", () => {

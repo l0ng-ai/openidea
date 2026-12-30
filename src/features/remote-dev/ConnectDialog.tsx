@@ -261,9 +261,7 @@ export function ConnectDialog({
     try {
       const entries = iroh
         ? await call(commands.irohBootstrapList(irohHost, dir))
-        : ssh.startsWith(LOCAL_SSH_PREFIX)
-          ? await call(commands.remoteBootstrapList(await ensureSshConfig(), dir))
-          : await call(commands.remoteBootstrapList(ssh, dir));
+        : await call(commands.remoteBootstrapList(ssh, dir));
       if (run !== listingRun.current) return;
       if (from !== currentTarget.current) {
         setPath((p) => (p === dir ? before : p));
@@ -536,7 +534,10 @@ export function ConnectDialog({
           />
           {/* SSH and P2P list over RPC; local and WSL folders open the desktop folder dialog. */}
           <Button
-            disabled={busy || (!container && !name)}
+            disabled={busy || (!container && !name) || (!iroh && ssh.startsWith(LOCAL_SSH_PREFIX))}
+            title={
+              !iroh && ssh.startsWith(LOCAL_SSH_PREFIX) ? tx("Open the project once to import this host.") : undefined
+            }
             onClick={() => void (container ? browseLocal() : wsl ? browseWsl() : list(path.trim() || "~"))}
           >
             {tx("Browse")}

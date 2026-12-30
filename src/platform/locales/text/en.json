@@ -10237,5 +10237,7 @@
   "Hosts in ~/.ssh/config": "Hosts in ~/.ssh/config",
   "Already imported": "Already imported",
   "Import selected": "Import selected",
+  "Couldn't read ~/.ssh/config.": "Couldn't read ~/.ssh/config.",
+  "Open the project once to import this host.": "Open the project once to import this host.",
   "SSH host {alias} is no longer available.": "SSH host {alias} is no longer available."
 }

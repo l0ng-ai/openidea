@@ -80,27 +80,23 @@
   font-size: var(--fs-small);
   line-height: 1.4;
 }
-.importPanel {
+.importBody {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-row);
-}
-.importHeader,
-.importFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
 }
 .importList {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  max-height: 220px;
+  max-height: 320px;
   overflow: auto;
+}
+.importError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--error);
 }
 .importRow {
   display: grid;

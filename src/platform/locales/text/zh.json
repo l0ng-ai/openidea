@@ -16957,5 +16957,7 @@
   "Hosts in ~/.ssh/config": "~/.ssh/config 中的主机",
   "Already imported": "已导入",
   "Import selected": "导入所选",
+  "Couldn't read ~/.ssh/config.": "无法读取 ~/.ssh/config。",
+  "Open the project once to import this host.": "请先打开一次项目以导入此主机。",
   "SSH host {alias} is no longer available.": "SSH 主机 {alias} 已不可用。"
 }
