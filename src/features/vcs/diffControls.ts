@@ -17,9 +17,10 @@ import {
 } from "@codemirror/view";
 import { getChunks, getOriginalDoc, type Chunk, type MergeView } from "@codemirror/merge";
 import { tx } from "@/platform/i18n";
+import { hasPrimaryModifier, isMacHost } from "@/platform/keymap";
 import { iconMarkup, type IconName } from "@/ui";
 import { ChunkRows } from "./chunkRows";
-import { transferChunk } from "./diffOptions";
+import { appendedChunk, isAppendable, transferChunk } from "./diffOptions";
 import styles from "./DiffEditor.module.css";
 
 export function diffDocument(text: string | null): Text {
@@ -34,6 +35,17 @@ export function applyChunk(mv: MergeView, index: number, source: "a" | "b") {
   dst.dispatch({ changes: transferChunk(chunk, source, src.state.doc, dst.state.doc), userEvent: "revert" });
 }
 
+/** Adds chunk `index` of `mv` from `source` after the other side's lines; false if it has none. */
+export function appendChunk(mv: MergeView, index: number, source: "a" | "b"): boolean {
+  const chunk = mv.chunks[index];
+  if (!chunk) return false;
+  const [src, dst] = source === "a" ? [mv.a, mv.b] : [mv.b, mv.a];
+  const changes = appendedChunk(chunk, source, src.state.doc, dst.state.doc);
+  // Not "revert": the result is new text, which is cleaned up on save like any edit.
+  if (changes) dst.dispatch({ changes, userEvent: "input.append" });
+  return !!changes;
+}
+
 /** Reverts a unified change with the same line-boundary handling as the split viewer. */
 export function revertUnifiedChunk(view: EditorView, chunk: Chunk) {
   view.dispatch({
@@ -42,7 +54,7 @@ export function revertUnifiedChunk(view: EditorView, chunk: Chunk) {
   });
 }
 
-export function onHunkButtonClick(button: HTMLButtonElement, apply: () => void) {
+export function onHunkButtonClick(button: HTMLButtonElement, apply: (event: MouseEvent) => void) {
   button.addEventListener("mousedown", (event) => {
     // Keep editor focus and suppress MergeView's delegated one-directional revert.
     event.preventDefault();
@@ -50,14 +62,61 @@ export function onHunkButtonClick(button: HTMLButtonElement, apply: () => void) 
   });
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    apply();
+    // The second click of a double click would replace what the first one appended.
+    if (!hasPrimaryModifier(event) || event.detail < 2) apply(event);
   });
+}
+
+/**
+ * An arrow between two sides. `run` is told whether the platform's modifier key is held, which
+ * appends a change; under the pointer the arrow then shows `appendIcon`, if `canAppend`.
+ */
+function onArrowClick(
+  button: HTMLButtonElement,
+  { icon, appendIcon, canAppend }: { icon: IconName; appendIcon: IconName; canAppend: () => boolean },
+  run: (append: boolean) => void,
+) {
+  const label = button.title;
+  // The window the arrow is in now: a tool window can move to its own.
+  let win: Window | null = null;
+  const show = (append: boolean) => {
+    if (button.hasAttribute("data-appending") === append) return;
+    button.toggleAttribute("data-appending", append);
+    button.innerHTML = iconMarkup(append ? appendIcon : icon, 14) ?? "";
+  };
+  const track = (event: MouseEvent | KeyboardEvent) => {
+    if (button.isConnected) show(hasPrimaryModifier(event) && canAppend());
+    else leave();
+  };
+  const release = () => show(false);
+  const leave = () => {
+    win?.removeEventListener("keydown", track, true);
+    win?.removeEventListener("keyup", track, true);
+    win?.removeEventListener("blur", release);
+    win = null;
+    release();
+  };
+  button.addEventListener("mouseenter", (event) => {
+    leave();
+    win = button.ownerDocument.defaultView;
+    win?.addEventListener("keydown", track, true);
+    win?.addEventListener("keyup", track, true);
+    win?.addEventListener("blur", release);
+    const modifier = isMacHost() ? "⌘" : "Ctrl";
+    button.title = canAppend() ? `${label}\n${tx`${modifier}+Click to append`}` : label;
+    track(event);
+  });
+  button.addEventListener("mousemove", track);
+  button.addEventListener("mouseleave", leave);
+  onHunkButtonClick(button, (event) => run(hasPrimaryModifier(event)));
 }
 
 export interface HunkButton {
   label: string;
   icon: IconName;
-  run(): void;
+  run(append?: boolean): void;
+  /** The icon shown while the platform's modifier key is held, if a click then appends the change. */
+  appendIcon?: IconName;
 }
 
 export class HunkButtons extends GutterMarker {
@@ -68,13 +127,14 @@ export class HunkButtons extends GutterMarker {
   toDOM() {
     const container = document.createElement("span");
     container.className = styles.hunkButtons!;
-    for (const { icon, label, run } of this.buttons) {
+    for (const { icon, label, run, appendIcon } of this.buttons) {
       const button = document.createElement("button");
       button.type = "button";
       button.title = tx(label);
       button.setAttribute("aria-label", button.title);
       button.innerHTML = iconMarkup(icon, 14) ?? "";
-      onHunkButtonClick(button, run);
+      if (appendIcon) onArrowClick(button, { icon, appendIcon, canAppend: () => true }, run);
+      else onHunkButtonClick(button, () => run());
       container.append(button);
     }
     return container;
@@ -215,39 +275,49 @@ export const APPLY_RIGHT = "Apply change to the right (Replace ›››)";
 export const APPLY_LEFT = "Apply change to the left (‹‹‹ Replace)";
 
 /** A ">>" / "<<" button; the chunk index comes from the nearest `data-chunk` (itself included). */
-function arrowButton(dir: "a-to-b" | "b-to-a", run: (chunkIndex: number) => void): HTMLButtonElement {
+function arrowButton(
+  dir: "a-to-b" | "b-to-a",
+  canAppend: (chunkIndex: number) => boolean,
+  run: (chunkIndex: number, append: boolean) => void,
+): HTMLButtonElement {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = `cm-diffArrow cm-diffArrow-${dir}`;
   const label = tx(dir === "a-to-b" ? APPLY_RIGHT : APPLY_LEFT);
   btn.setAttribute("aria-label", label);
   btn.title = label;
-  btn.innerHTML = iconMarkup(dir === "a-to-b" ? "diff-arrow-right" : "diff-arrow-left", 14) ?? "";
-  onHunkButtonClick(btn, () => {
-    const holder = btn.closest<HTMLElement>("[data-chunk]");
-    const index = Number(holder?.dataset.chunk);
-    if (Number.isInteger(index)) run(index);
+  const icon = dir === "a-to-b" ? "diff-arrow-right" : "diff-arrow-left";
+  btn.innerHTML = iconMarkup(icon, 14) ?? "";
+  const index = () => Number(btn.closest<HTMLElement>("[data-chunk]")?.dataset.chunk);
+  onArrowClick(btn, { icon, appendIcon: `${icon}-down`, canAppend: () => canAppend(index()) }, (append) => {
+    const i = index();
+    if (Number.isInteger(i)) run(i, append);
   });
   return btn;
 }
 
 /**
  * `renderRevertControl` for MergeView: one or two arrows per chunk. `toB`:
- * the right side is editable (">>"); `toA`: the left side is (">>" / "<<").
+ * the right side is editable (">>"); `toA`: the left side is (">>" / "<<"). `appends`:
+ * a click with the platform's modifier key held adds the lines below the other side's.
  */
 export function arrowControls(
   getView: () => MergeView | null,
-  sides: { toA: boolean; toB: boolean },
-  apply = (index: number, source: "a" | "b") => {
+  { toA, toB, appends }: { toA: boolean; toB: boolean; appends: boolean },
+  apply = (index: number, source: "a" | "b", append: boolean) => {
     const view = getView();
-    if (view) applyChunk(view, index, source);
+    if (view && !(append && appendChunk(view, index, source))) applyChunk(view, index, source);
   },
 ): () => HTMLElement {
+  const canAppend = (index: number) => {
+    const chunk = getView()?.chunks[index];
+    return appends && !!chunk && isAppendable(chunk);
+  };
   return () => {
     const box = document.createElement("div");
     box.className = "cm-diffArrows";
-    if (sides.toB) box.appendChild(arrowButton("a-to-b", (i) => apply(i, "a")));
-    if (sides.toA) box.appendChild(arrowButton("b-to-a", (i) => apply(i, "b")));
+    if (toB) box.appendChild(arrowButton("a-to-b", canAppend, (i, append) => apply(i, "a", append)));
+    if (toA) box.appendChild(arrowButton("b-to-a", canAppend, (i, append) => apply(i, "b", append)));
     return box;
   };
 }
