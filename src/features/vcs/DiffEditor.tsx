@@ -1174,7 +1174,7 @@ function TwoPaneDiff({
           return false;
         },
       });
-    const collapseUnchanged = opts.collapse ? { margin: 3, minSize: 6 } : undefined;
+    const collapseUnchanged = opts.collapse ? { margin: 4, minSize: 6 } : undefined;
     const diffConfig = ideaDiffConfig(opts.ignore, opts.highlight);
     // One side alone has no words to compare: IDEA tints its lines, without fragments.
     const highlightChanges = opts.highlight !== "lines" && opts.highlight !== "none" && !single;
