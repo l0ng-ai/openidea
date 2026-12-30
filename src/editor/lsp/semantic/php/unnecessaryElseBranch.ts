@@ -16,7 +16,8 @@
  * to the `else` keyword and the `if` is left alone; an `else` body containing comments is reported
  * but gets no fix. The fix removes `else`, unwraps an `else` block to follow the `if` at the `else`
  * line's indentation, or moves a single-statement body the same way, keeping surrounding comments
- * and line endings.
+ * and line endings. Lines inside a string, heredoc or HTML stay as they are: there the indentation is
+ * part of the text.
  */
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
@@ -40,6 +41,8 @@ import { offsetsToRange } from "../../positions";
 const INTENTION_ID = "php.removeElse";
 /** Parents whose children are a statement list, so the `else` body can follow the `if` as a statement of its own. */
 const STATEMENT_LISTS = new Set(["Template", "Block", "ColonBlock", "CaseStatement", "DefaultStatement"]);
+/** Nodes whose text may go over several lines, where blanks count. */
+const LITERALS = new Set(["String", "HeredocString", "ShellExpression", "TextInterpolation"]);
 const INSPECT_DELAY = 300;
 
 /** An `else` branch that is redundant because every preceding branch terminates; offsets are in the document. */
@@ -207,57 +210,56 @@ function partsOf(ifNode: SyntaxNode): IfParts | null {
   return { branches, elseKeyword: kids[elseIndex]!, elseBody };
 }
 
+/** Tells whether a line starts or ends (at the given position) inside a string, heredoc or HTML in `node`. */
+function insideLiteral(node: SyntaxNode, doc: Text): (pos: number) => boolean {
+  const literals: Array<{ from: number; to: number }> = [];
+  node.cursor().iterate(({ name, from, to }) => {
+    if (LITERALS.has(name) && doc.lineAt(from).to < to) literals.push({ from, to });
+  });
+  return (pos) => literals.some(({ from, to }) => from < pos && pos < to);
+}
+
 /** The statements of an `else` block unwrapped at `base` indentation, first line without indentation. */
 function unwrapBlock(state: EditorState, block: SyntaxNode, base: string): string | null {
   if (!isCompleteBlock(block, state) || hasComment(block)) return null;
-  const inner = state.sliceDoc(block.from + 1, block.to - 1);
-  if (inner.trim() === "") return "";
-  const eol = state.lineBreak;
-  if (!inner.includes(eol)) return inner.trim();
-  const raw = inner.split(eol);
-  let openFragment: string | null = null;
-  if (raw[0]!.trim() !== "") openFragment = raw[0]!.trim();
-  const rest = raw.slice(1);
-  while (rest.length && rest.at(-1)!.trim() === "") rest.pop();
-  if (openFragment === null) while (rest.length && rest[0]!.trim() === "") rest.shift();
-  if (!rest.length && openFragment === null) return "";
-  const nonBlank = rest.filter((line) => line.trim() !== "");
-  const indent = nonBlank.length ? Math.min(...nonBlank.map((line) => leadingWhitespace(line).length)) : 0;
-  const stripped = rest.map((line) => (line.trim() === "" ? "" : line.slice(indent).trimEnd()));
-  const out: string[] = [];
-  if (openFragment !== null) {
-    out.push(openFragment);
-    for (const line of stripped) out.push(line === "" ? "" : base + line);
-  } else {
-    let first = true;
-    for (const line of stripped) {
-      if (line === "") {
-        out.push("");
-      } else if (first) {
-        out.push(line);
-        first = false;
-      } else {
-        out.push(base + line);
-      }
-    }
+  const { doc } = state;
+  const inLiteral = insideLiteral(block, doc);
+  const [from, to] = [block.from + 1, block.to - 1];
+  const first = doc.lineAt(from);
+  if (to <= first.to) return doc.sliceString(from, to).trim();
+  const trimmedEnd = (text: string, end: number) => (inLiteral(end) ? text : text.trimEnd());
+  const opening = trimmedEnd(doc.sliceString(from, first.to).trimStart(), first.to);
+  const lines: Array<{ text: string; literal: boolean }> = [];
+  for (let n = first.number + 1; n <= doc.lineAt(to).number; n++) {
+    const line = doc.line(n);
+    const end = Math.min(line.to, to);
+    lines.push({ text: trimmedEnd(doc.sliceString(line.from, end), end), literal: inLiteral(line.from) });
   }
-  while (out.length && out[0] === "") out.shift();
-  while (out.length && out.at(-1) === "") out.pop();
-  return out.join(eol);
+  const indents = lines
+    .filter(({ text, literal }) => text && !literal)
+    .map(({ text }) => leadingWhitespace(text).length);
+  const indent = indents.length ? Math.min(...indents) : 0;
+  const out = lines.map(({ text, literal }) => (literal || !text ? text : base + text.slice(indent)));
+  if (opening) out.unshift(opening);
+  while (out[0] === "") out.shift();
+  while (out.at(-1) === "") out.pop();
+  if (!opening && out.length) out[0] = out[0]!.slice(base.length);
+  return out.join(state.lineBreak);
 }
 
-/** A statement's source with its later lines moved from `from` indentation to `to`. */
-function reindent(text: string, from: string, to: string, eol: string): string {
-  if (from === to || !text.includes(eol)) return text;
-  const lines = text.split(eol);
-  const out = [lines[0]!];
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim() === "") out.push(line);
-    else if (line.startsWith(from)) out.push(to + line.slice(from.length));
-    else out.push(line);
-  }
-  return out.join(eol);
+/** The source of `statement` with its later lines moved from `from` indentation to `to`. */
+function reindent(state: EditorState, statement: SyntaxNode, from: string, to: string): string {
+  const inLiteral = insideLiteral(statement, state.doc);
+  let pos = statement.from;
+  return state
+    .sliceDoc(statement.from, statement.to)
+    .split(state.lineBreak)
+    .map((line, i) => {
+      const start = pos;
+      pos += line.length + 1;
+      return i && line.trim() && !inLiteral(start) && line.startsWith(from) ? to + line.slice(from.length) : line;
+    })
+    .join(state.lineBreak);
 }
 
 function changeOf(
@@ -270,6 +272,9 @@ function changeOf(
   const elseFrom = elseKeyword.from;
   const bodyFrom = elseBody.from;
   const bodyTo = elseBody.to;
+  // The blank that `<?php` needs after it went with the `}`.
+  const spaced = (text: string) =>
+    /<\?php$/i.test(text) && /\S/.test(doc.sliceString(bodyTo, bodyTo + 1)) ? `${text} ` : text;
   const eol = state.lineBreak;
   const base = lineIndentAt(doc, elseFrom);
   const sameLineAsPrev = doc.lineAt(prevEnd).number === doc.lineAt(elseFrom).number;
@@ -285,13 +290,13 @@ function changeOf(
     }
     const multiline = state.sliceDoc(elseBody.from + 1, elseBody.to - 1).includes(eol);
     const separator = !sameLineAsPrev ? gapBeforeElse : multiline ? eol + base : " ";
-    const change = { from: prevEnd, to: bodyTo, insert: separator + unwrapped };
+    const change = { from: prevEnd, to: bodyTo, insert: separator + spaced(unwrapped) };
     return { change, caret: prevEnd + separator.length };
   }
 
   if (hasComment(elseBody)) return null;
   const bodyText = state.sliceDoc(bodyFrom, bodyTo);
-  const formatted = bodyOnElseLine ? bodyText : reindent(bodyText, lineIndentAt(doc, bodyFrom), base, eol);
+  const formatted = bodyOnElseLine ? bodyText : reindent(state, elseBody, lineIndentAt(doc, bodyFrom), base);
   const separator = !sameLineAsPrev ? gapBeforeElse : bodyOnElseLine ? " " : eol + base;
   if (formatted === bodyText) {
     const change = { from: prevEnd, to: bodyFrom, insert: separator };
