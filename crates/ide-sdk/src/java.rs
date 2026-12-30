@@ -819,7 +819,7 @@ fn own_java_version(module_dir: &Path, pom: Option<&str>) -> Option<u32> {
             }
         }
         for key in ["sourceCompatibility", "targetCompatibility"] {
-            if let Some(i) = text.find(key) {
+            for (i, _) in text.match_indices(key) {
                 let rest = text[i + key.len()..].trim_start_matches([' ', '\t']);
                 let rest = rest.strip_prefix('=').map_or(rest, str::trim_start);
                 let token: String = rest
@@ -2021,6 +2021,14 @@ echo 'openjdk version 1.8'
             std::fs::write(dir.path().join(file), script).unwrap();
             assert_eq!(project_java_version(dir.path()), version, "{script}");
         }
+    }
+
+    #[test]
+    fn java_version_after_a_gradle_property_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "val previous = java.sourceCompatibility\njava { sourceCompatibility = JavaVersion.VERSION_17 }";
+        std::fs::write(dir.path().join("build.gradle.kts"), script).unwrap();
+        assert_eq!(project_java_version(dir.path()), Some(17));
     }
 
     #[test]
