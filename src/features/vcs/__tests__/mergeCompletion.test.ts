@@ -9,7 +9,8 @@ import { VcsDialogHost } from "../dialogs";
 import { trackMergeCompletion } from "../mergeCompletion";
 import { applyStatus, useVcs } from "../store";
 
-const { mergeBase, log, operation, cancelled, notify } = vi.hoisted(() => ({
+const { mergeBase, log, operation, cancelled, notify, refresh } = vi.hoisted(() => ({
+  refresh: vi.fn(),
   mergeBase: vi.fn(),
   log: vi.fn(),
   operation: vi.fn(),
@@ -29,6 +30,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
+
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  refreshNow: async () => void refresh(),
+}));
 
 vi.mock("../ops", async (importOriginal) => {
   const ops = await importOriginal<typeof import("../ops")>();
@@ -60,6 +66,7 @@ describe("the completion of a conflicted branch merge", () => {
   beforeEach(() => {
     useProject.setState({ project });
     notify.mockClear();
+    refresh.mockReset();
     provideNotificationService({ notify, expire: vi.fn() } as never);
     useVcs.setState({
       root: "/project",
@@ -186,6 +193,18 @@ describe("the completion of a conflicted branch merge", () => {
     await vi.waitFor(() => expect(success).toHaveBeenCalledExactlyOnceWith());
     expect(operation.mock.calls.map(([root]) => root)).toEqual(["/a"]);
     expect(useVcs.getState().operations["/b"]).toBe("merge");
+  });
+
+  it("still commits itself when the status was behind at the start", async () => {
+    const success = vi.fn();
+    applyStatus([], null);
+    refresh.mockImplementationOnce(() => applyStatus([conflict("/a/a.txt")], null));
+    await trackMergeCompletion(["/a"], project, success);
+    await vi.waitFor(() => expect(useVcs.getState().status).toHaveLength(1));
+    expect(operation).not.toHaveBeenCalled();
+    applyStatus([], null);
+    await vi.waitFor(() => expect(success).toHaveBeenCalledExactlyOnceWith());
+    expect(operation.mock.calls.map(([root]) => root)).toEqual(["/a"]);
   });
 
   it("does not finish an untracked external, --no-commit or --squash merge", () => {

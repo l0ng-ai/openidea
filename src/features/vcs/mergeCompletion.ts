@@ -60,7 +60,12 @@ export async function trackMergeCompletion(
     if (finishing) return finishing;
     finishing = (async () => {
       await refreshNow();
-      if (!active || hasConflictsInRoots()) return;
+      if (!active) return;
+      if (hasConflictsInRoots()) {
+        // The status was behind: the merge still commits itself after its last conflict.
+        autoAttempted = false;
+        return;
+      }
       const done = await runGitOperationWith(
         "merge --continue",
         { progress: "Continuing merge", success: null, failure: "Continue Merge failed" },
@@ -103,10 +108,7 @@ export async function trackMergeCompletion(
       const repo = repoOf(file.path, next.roots);
       return repo !== null && roots.includes(repo);
     });
-    if (conflicted) {
-      autoAttempted = false;
-      return;
-    }
+    if (conflicted) return;
     autoAttempted = true;
     void runFinish(true);
   };
