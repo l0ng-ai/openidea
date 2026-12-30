@@ -10,7 +10,7 @@
  * variables and calls such as `className()`, `capitalize(fileNameWithoutExtension())`,
  * `date("yyyy-MM-dd")`, `suggestVariableName()` or `complete()`.
  */
-import { escapeFieldBraces } from "@/editor/core/cm/snippetBraces";
+import { escapeFieldBraces, escapeSnippetText, VERBATIM_BREAK } from "@/editor/core/cm/snippetBraces";
 
 export interface TemplateVariable {
   name: string;
@@ -421,11 +421,14 @@ export function calledFunctions(src: string): string[] {
 
 export interface ExpansionEnv {
   fns?: TemplateFunctions;
-  /** Text for `$SELECTION$`; its first line is expected to start at its indentation. */
+  /**
+   * Text for `$SELECTION$`; its first line is expected to start at its indentation.
+   * What follows a `VERBATIM_BREAK` is not re-indented.
+   */
   selection?: string;
   /** Indentation of the selection's first line in the document (stripped from later lines). */
   selectionIndent?: string;
-  /** Variables with fixed values (e.g. postfix `$EXPR$`); inserted as plain text. */
+  /** Variables with fixed values (e.g. postfix `$EXPR$`); inserted as plain text, `VERBATIM_BREAK`s as above. */
   predefined?: Record<string, string>;
 }
 
@@ -442,7 +445,6 @@ export interface Expansion {
   preview: string;
 }
 
-const escapeText = (s: string) => s.replace(/[{}]/g, (m) => `\\${m}`);
 /** Field defaults cannot contain line breaks in CodeMirror snippets: the first line stays, without braces. */
 const fieldDefault = (s: string) => {
   const line = s.replace(/\r?\n[\s\S]*$/, "");
@@ -488,7 +490,10 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
   for (const v of t.variables ?? []) if (segments.some((s) => s.t === "var" && s.name === v.name)) order.push(v.name);
   for (const s of segments) if (s.t === "var" && !order.includes(s.name)) order.push(s.name);
 
-  const values: Record<string, string> = { ...predefined };
+  // Expressions see the text itself.
+  const values = Object.fromEntries(
+    Object.entries(predefined).map(([name, value]) => [name, value.replaceAll(VERBATIM_BREAK, "\n")]),
+  );
   const stops = new Map<string, number>();
   const completing: boolean[] = [];
   for (const name of order) {
@@ -510,7 +515,7 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
   let bodyLine = "";
   for (const s of segments) {
     if (s.t === "text") {
-      snippet += escapeText(s.v);
+      snippet += escapeSnippetText(s.v);
       preview += s.v;
     } else if (s.t === "end") {
       if (!hasEnd) snippet += "${0}";
@@ -520,13 +525,13 @@ export function expandTemplate(t: Pick<LiveTemplate, "body" | "variables">, env:
       const indent = /^[ \t]*/.exec(bodyLine)![0];
       const lines = dedentSelection(sel, env.selectionIndent);
       const joined = lines.map((l, i) => (i === 0 ? l : indent + l)).join("\n");
-      snippet += escapeText(joined);
+      snippet += escapeSnippetText(joined);
       preview += joined;
     } else {
-      const value = values[s.name] ?? "";
+      const value = predefined[s.name] ?? values[s.name] ?? "";
       const stop = stops.get(s.name);
       if (stop === undefined) {
-        snippet += escapeText(value);
+        snippet += escapeSnippetText(value);
       } else {
         const d = fieldDefault(value);
         snippet += d ? `\${${stop}:${d}}` : `\${${stop}}`;

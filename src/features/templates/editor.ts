@@ -18,6 +18,7 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import {
   EditorSelection,
   EditorState,
@@ -29,6 +30,7 @@ import {
   type Text,
 } from "@codemirror/state";
 import { EditorView, keymap, type Command } from "@codemirror/view";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { executeAction, executeActionQuietly, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
@@ -81,6 +83,8 @@ import {
   nextLiveSnippetField,
   snippetFieldMoved,
 } from "@/editor/core/cm/linkedSnippet";
+import { VERBATIM_BREAK } from "@/editor/core/cm/snippetBraces";
+import { stringContinuationLines } from "@/editor/core/cm/reformatOnBrace";
 import { charAround } from "@/platform/codePoints";
 import { tx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
@@ -501,23 +505,78 @@ export async function surroundTarget(
   }
 }
 
-/** The end of the Ruby heredocs opened on `line` (their text follows the statement), or the line's end. */
-function heredocsEnd(doc: Text, line: Line): number {
-  let end = line;
+/** The Ruby heredocs opened on `line`: the numbers of their first and last lines. `<<~` ones are `dedented`. */
+function heredocs(doc: Text, line: Line): { first: number; last: number; dedented: boolean }[] {
+  const out: { first: number; last: number; dedented: boolean }[] = [];
+  let end = line.number;
   // Strings and comments are matched first, so that a `<<` in them doesn't count.
   const tokens =
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:^|\s)#.*|<<([~-]?)(?:(["'`])(.+?)\2|([\p{L}_][\p{L}\p{N}_]*))/gu;
   for (const [, dash, , quoted, bare] of line.text.matchAll(tokens)) {
     const id = quoted ?? bare;
     if (!id) continue;
-    for (let n = end.number + 1; n <= doc.lines; n++) {
-      const next = doc.line(n);
-      if ((dash ? next.text.trimStart() : next.text) !== id) continue;
-      end = next;
+    for (let n = end + 1; n <= doc.lines; n++) {
+      const next = doc.line(n).text;
+      if ((dash ? next.trimStart() : next) !== id) continue;
+      out.push({ first: end + 1, last: n, dedented: dash === "~" });
+      end = n;
       break;
     }
   }
-  return end.to;
+  return out;
+}
+
+/** Languages that leave the indentation of a multi-line string out of its value, so it moves with the code. */
+const DEDENTED_STRINGS = new Set(["java", "swift", "yaml"]);
+
+/** The brackets that end a Ruby `%w[…]`; other delimiters end it themselves. */
+const CLOSING: Record<string, string> = { "[": "]", "(": ")", "{": "}", "<": ">" };
+
+/** Whether the line break at `pos`, inside a string, is followed by space that isn't part of the string's value. */
+function skipsIndent(state: EditorState, tree: Tree, pos: number, language: string): boolean {
+  const { name } = tree.resolveInner(pos, 1);
+  if (language === "rust" && name !== "RawString") return /\\*$/.exec(state.doc.lineAt(pos).text)![0].length % 2 === 1;
+  if (!/AttributeValue$/.test(name)) return false;
+  // Markup embedded in a string is its text.
+  for (let node: SyntaxNode | null = tree.resolve(pos, 1); node; node = node.parent)
+    if (/String|Heredoc/.test(node.name)) return false;
+  return true;
+}
+
+/**
+ * `from..to` for a template that re-indents it, where the lines that start inside a multi-line string
+ * stay as they are: their indentation is part of the value.
+ */
+function reindentableText(state: EditorState, from: number, to: number): string {
+  const { doc } = state;
+  const text = doc.sliceString(from, to);
+  const { language } = state.facet(templateDoc);
+  const first = doc.lineAt(from);
+  const last = doc.lineAt(to).number;
+  if (first.number === last || DEDENTED_STRINGS.has(language)) return text;
+  const kept = new Set(stringContinuationLines(state, Math.max(0, first.from - 1), to));
+  // Lines of the string's own text are what is being changed.
+  if (kept.has(first.number) && !doc.sliceString(first.from, from).trim()) return text;
+  const tree = ensureSyntaxTree(state, to, 50) ?? syntaxTree(state);
+  for (const n of kept) if (skipsIndent(state, tree, doc.line(n).from - 1, language)) kept.delete(n);
+  if (language === "ruby") {
+    for (let n = first.number; n <= last; n++) {
+      if (kept.has(n)) continue;
+      const words = /%[wi]([[({<|!/])[^\])}>|!/]*$/i.exec(doc.line(n).text);
+      if (words) {
+        const close = CLOSING[words[1]!] ?? words[1]!;
+        for (let i = n + 1; kept.delete(i) && !doc.line(i).text.includes(close); i++);
+      }
+      for (const heredoc of heredocs(doc, doc.line(n))) {
+        for (let i = heredoc.first; i <= heredoc.last; i++) kept[heredoc.dedented ? "delete" : "add"](i);
+        n = heredoc.last;
+      }
+    }
+  }
+  return text
+    .split("\n")
+    .map((line, i) => (i === 0 ? "" : kept.has(first.number + i) ? VERBATIM_BREAK : "\n") + line)
+    .join("");
 }
 
 export const CONFIGURE_TEMPLATES_KEY = "\u0000configure";
@@ -526,7 +585,7 @@ const EMMET_KEY = "\u0000emmet";
 /** Wraps `from..to` with the abbreviation the user enters. */
 async function surroundWithEmmet(view: EditorView, from: number, to: number, indent: string, syntax: EmmetSyntax) {
   const { doc } = view.state;
-  const text = dedentSelection(view.state.sliceDoc(from, to), indent).join("\n");
+  const text = dedentSelection(reindentableText(view.state, from, to), indent).join("\n");
   // The prompt checks what is typed with the engine.
   await loadEmmet();
   const abbreviation = await promptAbbreviation({
@@ -573,8 +632,8 @@ export function surroundWith(
   let last = state.doc.lineAt(to);
   const lines = !selected || (from === first.from + indent.length && !state.sliceDoc(to, last.to).trim());
   if (lines && language === "ruby") {
-    const end = heredocsEnd(state.doc, last);
-    if (end > last.to) to = end;
+    const heredoc = heredocs(state.doc, last).at(-1);
+    if (heredoc) to = state.doc.line(heredoc.last).to;
     last = state.doc.lineAt(to);
   }
   const selection = state.sliceDoc(from, to);
@@ -658,7 +717,10 @@ export function surroundWith(
         return;
       }
       view.dispatch({ selection: EditorSelection.range(from, to) });
-      void expandInto(view, t, from, to, { selection, selectionIndent: indent });
+      void expandInto(view, t, from, to, {
+        selection: reindentableText(view.state, from, to),
+        selectionIndent: indent,
+      });
     },
     onCancel: () => view.focus(),
   });
@@ -700,7 +762,8 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
   const run = (c: PostfixTarget["candidates"][number]) => {
     // The snippet indents every line after the first, but not to the level `$EXPR$` has in the body.
     const indent = /^[ \t]*/.exec(view.state.doc.lineAt(c.from).text)![0];
-    const text = c.text.replaceAll(`\n${indent}`, `\n${/^([ \t]*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
+    const source = reindentableText(view.state, c.from, c.from + c.text.length);
+    const text = source.replaceAll(`\n${indent}`, `\n${/^([ \t]*).*\$EXPR\$/m.exec(t.body)?.[1] ?? ""}`);
     const expr = needsParentheses(t, c.text, view.state.facet(templateDoc).language) ? `(${text})` : text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
