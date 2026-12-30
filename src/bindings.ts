@@ -19006,7 +19006,12 @@ export type NotebookCellDoc = {
 	uri: string,
 };
 
-export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
+export type NotebookEdit = { type: "setSource"; cell: string; source: string } | { type: "insertCell"; after: string | null; cellType: string } | 
+/**
+ *  Adds a copy of a cell, of this notebook or another one, with its outputs. It gets an
+ *  identity of its own: `copy.id` is not used.
+ */
+{ type: "pasteCell"; after: string | null; copy: NotebookCell } | { type: "deleteCell"; cell: string } | { type: "moveCell"; cell: string; before: string | null } | { type: "setCellType"; cell: string; cellType: string } | 
 /**
  *  Moves the start of a cell, `above`, into a new cell above it. The cell keeps `below`, its
  *  identity and its outputs: a code cell shows the result of its last lines.
