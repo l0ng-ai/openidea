@@ -5,7 +5,12 @@ import { executeAction, registerAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { registerBuildNodeMenuProvider, registerMenuSlotItem, type BuildNodeContext } from "@/workbench/contributions";
+import {
+  provideNotificationService,
+  registerBuildNodeMenuProvider,
+  registerMenuSlotItem,
+  type BuildNodeContext,
+} from "@/workbench/contributions";
 import { MavenView, GradleView } from "./BuildToolView";
 import { activate } from "./index";
 import {
@@ -467,6 +472,8 @@ it("reads the model again, without Maven, when the Java classpath changes while 
   const classpathChanged = () => emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
   const settle = () => act(() => vi.advanceTimersByTimeAsync(1000));
   const missingPoms = [{ dependency: "x:lib:9", modules: ["first"] }];
+  const expire = vi.fn();
+  provideNotificationService({ notify: vi.fn(), expire });
   vi.useFakeTimers();
   await settle();
   mocks.model.mockClear();
@@ -483,9 +490,11 @@ it("reads the model again, without Maven, when the Java classpath changes while 
   await settle();
   expect(mocks.model).toHaveBeenCalledTimes(1);
   expect(useBuild.getState().model?.maven?.missingPoms).toEqual(missingPoms);
+  expect(expire).not.toHaveBeenCalled();
   classpathChanged();
   await settle();
   expect(useBuild.getState().model?.maven?.missingPoms).toBeUndefined();
+  expect(expire).toHaveBeenCalledExactlyOnceWith("build-missing-poms");
   classpathChanged();
   await settle();
   expect(mocks.model).toHaveBeenCalledTimes(2);

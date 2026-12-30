@@ -369,6 +369,9 @@ async function readModel(recheck: boolean, suppressMavenAutoReload = false): Pro
       error: null,
       pendingBuildSaves: prunePendingSaves(s.pendingBuildSaves, checkedSaveSeq),
     }));
+    // An artifact in the balloon is there now; the banner keeps the others.
+    if ((model.maven?.missingPoms?.length ?? 0) < (previous?.maven?.missingPoms?.length ?? 0))
+      notifications().expire?.("build-missing-poms");
     if (external || followUp) {
       // Changes after this read began belong to the next debounced load.
       if (external === externalChange) externalChange = 0;

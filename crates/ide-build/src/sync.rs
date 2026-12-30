@@ -498,19 +498,28 @@ fn installed_settings(program: &Path) -> Vec<PathBuf> {
 /// The local repository of the Maven run `command` in `dir`, as Maven chooses it. `None` when that
 /// can't be told.
 fn run_repository(root: &Path, dir: &Path, command: &str, options: &SyncOptions) -> Option<PathBuf> {
-    if let Some(repo) = options.maven_options.iter().find_map(|a| a.strip_prefix("-Dmaven.repo.local=")) {
-        return Some(PathBuf::from(repo));
-    }
     let home = dirs::home_dir()?;
     let var =
         |name: &str| options.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(dir, name));
+    let config = MavenConfig::file(dir);
+    let files = [&config, &config.with_file_name("jvm.config")].map(|f| std::fs::read_to_string(f).unwrap_or_default());
+    let [opts, args] = ["MAVEN_OPTS", "MAVEN_ARGS"].map(|v| var(v).unwrap_or_default().to_string_lossy().into_owned());
+    let written = [files.join("\n"), opts, args.clone()].join("\n");
+    // `maven.repo.local.tail` and `.head` add a repository.
+    if written.contains("maven.repo.local.") {
+        return None;
+    }
+    if let Some(repo) = options.maven_options.iter().find_map(|a| a.strip_prefix("-Dmaven.repo.local=")) {
+        return Some(PathBuf::from(repo));
+    }
     if let Some(repo) = MavenConfig::local_repository_in(dir, &home, var) {
         return Some(repo);
     }
-    let config = MavenConfig::file(dir);
-    let files = [&config, &config.with_file_name("jvm.config")].map(|f| std::fs::read_to_string(f).unwrap_or_default());
-    let vars = ["MAVEN_OPTS", "MAVEN_ARGS"].map(|v| var(v).unwrap_or_default().to_string_lossy().into_owned());
-    if files.iter().chain(&vars).any(|text| text.contains("maven.repo.local")) {
+    let has = |text: &str, names: [&str; 2]| text.split_whitespace().any(|w| names.iter().any(|n| w.starts_with(n)));
+    if written.contains("maven.repo.local")
+        || has(&written, ["-gs", "--global-settings"])
+        || has(&args, ["-s", "--settings"])
+    {
         return None;
     }
     // A relative file in Settings is in the folder that is open.
@@ -675,13 +684,14 @@ fn check_run(
 }
 
 /// The dependencies the projects in `trees` use whose POM a run that printed `text` didn't find.
-/// `name` names a project by its key. Maven notes a failed lookup in the local repository it uses:
-/// without that note `repo` can be another one, and the artifact can be in the one it used.
+/// `name` names a project by its key, `None` for one that is left out. Maven notes a failed lookup in
+/// the local repository it uses: without that note `repo` can be another one, and the artifact can be
+/// in the one it used.
 fn missing_poms(
     text: &str,
     trees: &[(String, Vec<MavenDependency>)],
     repo: &Path,
-    name: impl Fn(&str) -> String,
+    name: impl Fn(&str) -> Option<String>,
 ) -> Vec<CachedMissingPom> {
     // `[WARNING] The POM for g:a:jar:1 is missing, no dependency information available`
     let warned: HashSet<String> = text
@@ -700,6 +710,7 @@ fn missing_poms(
         maven::artifact_file(repo, &dep.group_id, &dep.artifact_id, dep.version.as_deref()?, kind, classifier)
     };
     for (key, tree) in trees {
+        let Some(module) = name(key) else { continue };
         let mut pending: Vec<_> = tree.iter().rev().collect();
         while let Some(dep) = pending.pop() {
             pending.extend(dep.children.iter().rev());
@@ -710,29 +721,36 @@ fn missing_poms(
             if !file(dep, "pom.lastUpdated", None).is_some_and(|note| note.is_file()) {
                 continue;
             }
+            // Their files have another extension than `artifact_file` gives.
+            if matches!(dep.kind.as_str(), "ejb-client" | "java-source" | "javadoc") {
+                continue;
+            }
             let Some(file) = file(dep, &dep.kind, dep.classifier.as_deref()) else { continue };
-            let module = name(key);
             // Artifacts of one POM (`jar`, `tests`) are downloaded one by one.
             if let Some(known) = missing.iter_mut().find(|m| m.pom.dependency == dependency && m.file == file) {
                 if !known.pom.modules.contains(&module) {
-                    known.pom.modules.push(module);
+                    known.pom.modules.push(module.clone());
                 }
                 continue;
             }
-            missing.push(CachedMissingPom { pom: MissingPom { dependency, modules: vec![module] }, file });
+            missing.push(CachedMissingPom { pom: MissingPom { dependency, modules: vec![module.clone()] }, file });
         }
     }
     missing
 }
 
 /// Leaves out the missing POMs of the model's own projects: one that was never installed is read
-/// from its sources.
+/// from its sources. A version with an unknown `${…}` can be any.
 pub fn drop_own_missing_poms(model: &mut MavenModel) {
-    if model.missing_poms.is_empty() {
-        return;
-    }
-    let own: HashSet<String> = model.projects.iter().map(|p| format!("{}:{}", p.key(), p.version)).collect();
-    model.missing_poms.retain(|missing| !own.contains(&missing.dependency));
+    let projects = &model.projects;
+    model.missing_poms.retain(|missing| {
+        !projects.iter().any(|p| {
+            missing
+                .dependency
+                .rsplit_once(':')
+                .is_some_and(|(key, version)| key == p.key() && (version == p.version || p.version.contains("${")))
+        })
+    });
 }
 
 /// `text` without the user names and passwords of its URLs.
@@ -1384,7 +1402,7 @@ pub fn sync_maven_skipping(
         };
         if let Some(repo) = run_repository(root, &root.join(&top.dir), command, options) {
             cache.missing_poms.extend(missing_poms(&out.text, &trees, &repo, |key| {
-                own.iter().find(|p| p.key() == key).map_or_else(|| key.to_owned(), |p| p.display_name.clone())
+                own.iter().find(|p| p.key() == key).map(|p| p.display_name.clone())
             }));
         }
         let mut unlinked_trees = Vec::new();
@@ -3114,13 +3132,37 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         side.write("p/a/hook", &no_pom(&side.tmp.path().join("repo"), "g", "b", "1"));
         side.sync();
         assert!(side.check().missing_poms.is_empty());
+        // Its version is only known to Maven.
+        side.write(
+            "p/b/pom.xml",
+            "<project><groupId>g</groupId><artifactId>b</artifactId><version>${revision}</version></project>",
+        );
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
+        // A module that is unlinked in the IDE.
+        let mut side = SideBySide::new(&["a"]);
+        side.pom("a", "<packaging>pom</packaging><modules><module>x</module></modules>");
+        side.write(
+            "p/a/x/pom.xml",
+            "<project><groupId>g</groupId><artifactId>x</artifactId><version>1</version></project>",
+        );
+        let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ x ---' '[INFO] g:x:jar:1' '[INFO] \\- x:lib:jar:9:compile";
+        let hook = no_pom(&side.tmp.path().join("repo"), "x", "lib", "9");
+        side.write("p/a/hook", &format!("{hook}\nprintf '%s\\n' '{tree}'"));
+        side.sync();
+        assert_eq!(side.check().missing_poms.len(), 1);
+        side.options.maven_settings.unlinked_projects = vec!["a/x/pom.xml".into()];
+        side.sync();
+        let mut model = maven::load_with_repo(&side.root(), None);
+        apply_maven_cache(&side.root(), &side.cache(), &mut model);
+        assert!(model.missing_poms.is_empty());
     }
 
     #[cfg(unix)]
     #[test]
     fn an_artifact_without_a_pom_is_looked_up_where_maven_keeps_it() {
         let named = |repo: &Path| format!("-Dmaven.repo.local={}", repo.display());
-        for source in ["installation", "VM options", "maven.config", "MAVEN_ARGS", "shim"] {
+        for source in ["installation", "VM options", "maven.config", "MAVEN_ARGS", "shim", "tail", "-gs", "-s"] {
             let mut side = SideBySide::new(&["a"]);
             side.write("p/a/dep", "x:lib:jar:9:compile");
             let own = side.tmp.path().join("own");
@@ -3130,7 +3172,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             side.options.maven_settings.user_settings = side.tmp.path().join("user.xml").display().to_string();
             side.options.env = ["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.to_owned(), String::new())).into();
             match source {
-                "installation" | "shim" => {
+                "installation" | "shim" | "-gs" | "-s" => {
                     let maven = side.tmp.path().join("maven/bin/mvn");
                     std::fs::create_dir_all(maven.parent().unwrap()).unwrap();
                     std::fs::copy(side.root().join("a/mvnw"), &maven).unwrap();
@@ -3139,9 +3181,17 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
                     // A version manager's `mvn` is somewhere else than the installation it starts.
                     let dir = if source == "shim" { "other" } else { "maven" };
                     side.write(&format!("{dir}/conf/settings.xml"), &text);
+                    match source {
+                        "-gs" => side.write("p/a/.mvn/maven.config", "-gs other.xml"),
+                        "-s" => drop(side.options.env.insert("MAVEN_ARGS".into(), "-s other.xml".into())),
+                        _ => {}
+                    }
                 }
                 "VM options" => drop(side.options.env.insert("MAVEN_OPTS".into(), named(&own))),
                 "maven.config" => side.write("p/a/.mvn/maven.config", &named(&own)),
+                "tail" => {
+                    side.write("p/a/.mvn/maven.config", &format!("{}\n-Dmaven.repo.local.tail=/shared", named(&own)))
+                }
                 _ => drop(side.options.env.insert("MAVEN_ARGS".into(), named(&own))),
             }
             side.write("own/x/lib/9/lib-9.jar", "");
@@ -3150,7 +3200,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             std::fs::remove_file(own.join("x/lib/9/lib-9.jar")).unwrap();
             assert_eq!(
                 side.check().missing_poms.len(),
-                usize::from(!matches!(source, "MAVEN_ARGS" | "shim")),
+                usize::from(matches!(source, "installation" | "VM options" | "maven.config")),
                 "{source}"
             );
         }
@@ -3171,10 +3221,10 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
                     [WARNING] The POM for x:lib:jar:1 is invalid, transitive dependencies (if any) will not be available\n";
         let repo = tempfile::tempdir().unwrap();
         // Maven looked for the POM in another repository.
-        assert!(missing_poms(text, &trees, repo.path(), str::to_owned).is_empty());
+        assert!(missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned())).is_empty());
         std::fs::create_dir_all(repo.path().join("x/lib/9")).unwrap();
         std::fs::write(repo.path().join("x/lib/9/lib-9.pom.lastUpdated"), "").unwrap();
-        let missing = missing_poms(text, &trees, repo.path(), str::to_owned);
+        let missing = missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned()));
         assert_eq!(missing.len(), 1);
         assert_eq!(
             missing[0].pom,
@@ -3183,9 +3233,14 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         // The artifact of one project can be there while the other's isn't.
         let tests = MavenDependency { classifier: Some("tests".into()), ..dep("9") };
         let trees = [("g:a".to_owned(), vec![dep("9")]), ("g:b".to_owned(), vec![tests])];
-        let missing = missing_poms(text, &trees, repo.path(), str::to_owned);
+        let missing = missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned()));
         let files: Vec<_> = missing.iter().map(|m| m.file.file_name().unwrap()).collect();
         assert_eq!(files, ["lib-9.jar", "lib-9-tests.jar"]);
+        // The name of its file isn't known here.
+        for kind in ["ejb-client", "java-source", "javadoc"] {
+            let trees = [("g:a".to_owned(), vec![MavenDependency { kind: kind.into(), ..dep("9") }])];
+            assert!(missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned())).is_empty(), "{kind}");
+        }
     }
 
     #[cfg(unix)]
