@@ -7,6 +7,7 @@ import { lazyComponent, lazyWhen } from "@/ui";
 import { onFilesMoved } from "@/platform/fileOps";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { validateWorkflow } from "@/platform/workflowSettings";
 import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
 import { quickEvaluateMouse } from "./editor/quickEvaluate";
 import { registerEditorContribution } from "@/editor/api";
@@ -226,7 +227,7 @@ export function activate(): () => void {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
         useOverlays.setState({ attach: null, evaluate: null, markObject: null });
-        resetSessions();
+        resetSessions(validateWorkflow(prev.settings));
         loadWatches(root);
         loadPinnedFields(root);
         loadInlineWatches(root);

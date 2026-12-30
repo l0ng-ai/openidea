@@ -11470,6 +11470,8 @@ export type DebuggerSettings = {
 	showOnBreakpoint?: boolean,
 	focusAppOnBreakpoint?: boolean,
 	hideOnTermination?: boolean,
+	/**  Mute Breakpoints goes off once the last debug session ends. */
+	unmuteOnFinish?: boolean,
 	/**  A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front. */
 	variablesOnBreakpoint?: boolean,
 	breakpointsAnyFile?: boolean,

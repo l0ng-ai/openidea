@@ -114,6 +114,8 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.dotnetHeapSnapshot", icon: "heap-snapshot" },
 ];
 
+const MORE_SETTINGS: MenuItem[] = [{ kind: "separator" }, { kind: "action", action: "debug.unmuteOnFinish" }];
+
 function MoreActions() {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -122,7 +124,10 @@ function MoreActions() {
     return a && isLive(a) && a.caps?.jsPage ? a.id : null;
   });
   const recording = useJsProfile((s) => page != null && !!s.recording[page]);
-  const items = useMemo(() => [...MORE_ITEMS, ...pageProfileItems(page != null, recording)], [page, recording]);
+  const items = useMemo(
+    () => [...MORE_ITEMS, ...pageProfileItems(page != null, recording), ...MORE_SETTINGS],
+    [page, recording],
+  );
   return (
     <>
       <IconButton

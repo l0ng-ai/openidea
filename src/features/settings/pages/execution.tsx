@@ -522,6 +522,11 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
           },
+          {
+            kind: "toggle",
+            key: "debugger.unmuteOnFinish",
+            label: "Unmute breakpoints on session finish",
+          },
         ],
       },
       {
