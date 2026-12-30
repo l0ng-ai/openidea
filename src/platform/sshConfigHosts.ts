@@ -3,7 +3,6 @@
  * Tools › SSH Configurations import and the remote development dialog. Read-only:
  * nothing is written back to the OpenSSH files.
  */
-import { homeDir } from "@tauri-apps/api/path";
 import { call, callDesktop, commands } from "@/platform/ipc";
 import { isRemoteWindow } from "@/platform/remote";
 import { DEFAULT_SSH_CONFIG, newRemoteId, type SshConfigValid } from "@/platform/remoteSettings";
@@ -229,6 +228,7 @@ function isMissingFile(error: unknown): boolean {
 }
 
 async function defaultSshConfigIo(): Promise<SshConfigIo> {
+  const { homeDir } = await import("@tauri-apps/api/path");
   const home = (await homeDir()).replace(/[\\/]+$/, "");
   const textCommand = isRemoteWindow() ? null : commands.fsReadText;
   const dirCommand = isRemoteWindow() ? null : commands.fsReadDir;
