@@ -1011,7 +1011,7 @@ impl DbManager {
                 let mut changed = false;
                 for folder in &mut folders {
                     let before = folder.sources.len();
-                    // Other projects' members are not in this project's sources: only remove deleted ones.
+                    // Only the deleted ones: a source that became this project's moves with the next save.
                     folder.sources.retain(|id| !removed.contains(id.as_str()));
                     changed |= folder.sources.len() != before;
                 }
@@ -3317,7 +3317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn global_folders_are_shared_and_keep_other_projects_members() {
+    async fn folders_of_global_sources_are_shared_and_keep_each_projects_members() {
         let tmp = tempfile::tempdir().unwrap();
         let (app, one, two) = (tmp.path().join("app"), tmp.path().join("one"), tmp.path().join("two"));
         let manager = |root: &std::path::Path| {
@@ -3342,13 +3342,17 @@ mod tests {
             ..Default::default()
         }];
         a.save_source_folders(&folders).unwrap();
-        assert_eq!(b.source_folders().unwrap(), folders);
-        // Saving another project's sources keeps the project-local member it can't see.
+        assert_eq!(a.source_folders().unwrap(), folders);
+        let members = |manager: &DbManager| manager.source_folders().unwrap()[0].sources.clone();
+        assert_eq!(members(&b), ["shared"]);
+        // Another project's save keeps this project's members.
         b.save_sources(vec![source("shared", true), source("other", false)]).await.unwrap();
-        assert_eq!(source::load_global_folders(&app).unwrap(), folders);
+        b.save_source_folders(&b.source_folders().unwrap()).unwrap();
+        assert_eq!(members(&a), ["shared", "local"]);
         // Removing the global source removes it from the shared folder.
         a.save_sources(vec![source("local", false)]).await.unwrap();
-        assert_eq!(source::load_global_folders(&app).unwrap()[0].sources, ["local"]);
+        assert_eq!(members(&a), ["local"]);
+        assert!(members(&b).is_empty());
     }
 
     #[tokio::test]

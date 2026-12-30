@@ -1113,82 +1113,102 @@ pub fn save_global_folders(dir: &Path, folders: &[DbSourceFolder]) -> IdeResult<
 }
 
 /// The ids of the global data sources in `dir`, including the ones this version can't read.
-fn global_source_ids(dir: &Path) -> HashSet<String> {
-    match load_global(dir) {
-        Ok(sources) => sources
-            .into_iter()
-            .map(|source| source.id)
-            .chain(skipped_global(dir).into_iter().map(|source| source.id))
-            .collect(),
-        Err(e) => {
-            tracing::warn!("global data sources: {}", e.message);
-            HashSet::new()
-        }
-    }
+fn global_source_ids(dir: &Path) -> IdeResult<HashSet<String>> {
+    let sources = load_global(dir)?.into_iter().map(|source| source.id);
+    Ok(sources.chain(skipped_global(dir).into_iter().map(|source| source.id)).collect())
 }
 
-/// The global and the project's data source folders. A project folder holding a global data
-/// source moves to the app-wide folder file, so every project sees it.
+/// Adds the parents of the folders in `ids`, and theirs, so that no folder is saved without its parent.
+fn with_parents(folders: &[DbSourceFolder], mut ids: HashSet<String>) -> HashSet<String> {
+    let mut next: Vec<String> = ids.iter().cloned().collect();
+    while let Some(id) = next.pop() {
+        let parent = folders.iter().find(|folder| folder.id == id).and_then(|folder| folder.parent.clone());
+        if let Some(parent) = parent
+            && ids.insert(parent.clone())
+        {
+            next.push(parent);
+        }
+    }
+    ids
+}
+
+/// The folders of the project at `root` and the app-wide ones in `global`. A folder can be in both
+/// files: each names the members of its own data sources. A project's file that puts a global data
+/// source in a folder is from an older version, or a colleague's: the folder is added to the app-wide
+/// file, and the project's, which may be under version control, stays as it is.
 pub fn load_all_folders(root: &Path, global: Option<&Path>) -> IdeResult<Vec<DbSourceFolder>> {
     let project = load_folders(root)?;
     let Some(dir) = global else { return Ok(project) };
-    let mut global_folders = load_global_folders(dir)?;
-    let global_ids = global_source_ids(dir);
-    let mut project_folders = Vec::new();
-    let mut migrated = false;
-    for folder in project {
-        if folder.sources.iter().any(|id| global_ids.contains(id))
-            || global_folders.iter().any(|existing| existing.id == folder.id)
-        {
-            migrated = true;
-            match global_folders.iter_mut().find(|existing| existing.id == folder.id) {
-                Some(existing) => {
-                    for source in folder.sources {
-                        if !existing.sources.contains(&source) {
-                            existing.sources.push(source);
+    let mut shared = load_global_folders(dir)?;
+    let mut folders = shared.clone();
+    // The app-wide file decides where a data source is when the two disagree.
+    let mut placed: HashSet<String> = shared.iter().flat_map(|folder| folder.sources.iter().cloned()).collect();
+    for mut folder in project {
+        folder.sources.retain(|id| placed.insert(id.clone()));
+        match folders.iter_mut().find(|existing| existing.id == folder.id) {
+            Some(existing) => existing.sources.extend(folder.sources),
+            None => folders.push(folder),
+        }
+    }
+    match global_source_ids(dir) {
+        Ok(ids) => {
+            let holding = folders.iter().filter(|folder| folder.sources.iter().any(|id| ids.contains(id)));
+            let holding = with_parents(&folders, holding.map(|folder| folder.id.clone()).collect());
+            let mut changed = false;
+            for folder in folders.iter().filter(|folder| holding.contains(&folder.id)) {
+                let sources = folder.sources.iter().filter(|id| ids.contains(*id));
+                match shared.iter_mut().find(|existing| existing.id == folder.id) {
+                    Some(existing) => {
+                        for id in sources {
+                            if !existing.sources.contains(id) {
+                                existing.sources.push(id.clone());
+                                changed = true;
+                            }
                         }
                     }
+                    None => {
+                        shared.push(DbSourceFolder { sources: sources.cloned().collect(), ..folder.clone() });
+                        changed = true;
+                    }
                 }
-                None => global_folders.push(folder),
             }
-        } else {
-            project_folders.push(folder);
+            if changed && let Err(e) = write_folders(&dir.join(FOLDERS_FILE), &shared) {
+                tracing::warn!("saving global data source folders: {}", e.message);
+            }
         }
+        Err(e) => tracing::warn!("global data sources: {}", e.message),
     }
-    // A source belongs to one folder: a global folder wins over a project folder.
-    let mut seen = HashSet::new();
-    let mut sanitized = false;
-    for folder in global_folders.iter_mut().chain(project_folders.iter_mut()) {
-        let before = folder.sources.len();
-        folder.sources.retain(|id| seen.insert(id.clone()));
-        sanitized |= folder.sources.len() != before;
-    }
-    if migrated || sanitized {
-        // Best effort: the caller gets the merged list even when a read-only directory can't be updated.
-        if let Err(e) = write_folders(&dir.join(FOLDERS_FILE), &global_folders) {
-            tracing::warn!("saving global data source folders: {}", e.message);
-        } else if let Err(e) = write_folders(&project_dir::path(root, FOLDERS_FILE), &project_folders) {
-            tracing::warn!("saving project data source folders: {}", e.message);
-        }
-    }
-    global_folders.extend(project_folders);
-    Ok(global_folders)
+    Ok(folders)
 }
 
-/// Replaces the data source folders: folders that are already global or hold a global data
-/// source go to the app-wide folder file, the rest to the project's.
+/// Replaces the data source folders: the app-wide file gets the folders that hold a global data source
+/// or were there before, with their global members; the project's file gets the others and those that
+/// hold data sources of the project, with these.
 pub fn save_all_folders(root: &Path, global: Option<&Path>, folders: &[DbSourceFolder]) -> IdeResult<()> {
     validate_folders(folders)?;
     let Some(dir) = global else { return save_folders(root, folders) };
     let existing: HashSet<String> = load_global_folders(dir)?.into_iter().map(|folder| folder.id).collect();
-    let global_ids = global_source_ids(dir);
-    let (global_folders, project_folders): (Vec<_>, Vec<_>) = folders
-        .iter()
-        .cloned()
-        .partition(|folder| existing.contains(&folder.id) || folder.sources.iter().any(|id| global_ids.contains(id)));
-    write_folders(&dir.join(FOLDERS_FILE), &global_folders)?;
-    write_folders(&project_dir::path(root, FOLDERS_FILE), &project_folders)?;
-    Ok(())
+    let ids = global_source_ids(dir)?;
+    let part = |chosen: &dyn Fn(&DbSourceFolder) -> bool, member: &dyn Fn(&String) -> bool| -> Vec<DbSourceFolder> {
+        let chosen = folders.iter().filter(|folder| chosen(folder)).map(|folder| folder.id.clone()).collect();
+        let chosen = with_parents(folders, chosen);
+        folders
+            .iter()
+            .filter(|folder| chosen.contains(&folder.id))
+            .map(|folder| DbSourceFolder {
+                sources: folder.sources.iter().filter(|id| member(id)).cloned().collect(),
+                ..folder.clone()
+            })
+            .collect()
+    };
+    let shared =
+        part(&|f| existing.contains(&f.id) || f.sources.iter().any(|id| ids.contains(id)), &|id| ids.contains(id));
+    let is_shared = |id: &str| shared.iter().any(|folder| folder.id == id);
+    let own = part(&|f| !is_shared(&f.id) || f.sources.iter().any(|id| !ids.contains(id)), &|id| !ids.contains(id));
+    write_folders(&dir.join(FOLDERS_FILE), &shared)?;
+    let path = project_dir::path(root, FOLDERS_FILE);
+    // A project that has no folders of its own gets no file for the shared ones.
+    if own.is_empty() && !path.exists() { Ok(()) } else { write_folders(&path, &own) }
 }
 
 fn validate_folders(folders: &[DbSourceFolder]) -> IdeResult<()> {
@@ -1316,57 +1336,63 @@ mod tests {
     }
 
     #[test]
-    fn global_folders_are_shared_and_project_folders_with_global_sources_migrate() {
+    fn folders_of_global_sources_are_shared_and_the_project_file_keeps_its_own() {
         let tmp = tempfile::tempdir().unwrap();
         let (project, other, app) = (tmp.path().join("project"), tmp.path().join("other"), tmp.path().join("app"));
         for dir in [&project, &other, &app] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        save_global(
-            &app,
-            &[DataSource {
-                id: "shared".into(),
-                name: "Shared".into(),
-                driver: DbDriver::Postgres,
-                global: true,
-                ..Default::default()
-            }],
-        )
-        .unwrap();
-        let folder = |id: &str, name: &str, sources: &[&str]| DbSourceFolder {
+        let shared = DataSource {
+            id: "shared".into(),
+            name: "Shared".into(),
+            driver: DbDriver::Postgres,
+            global: true,
+            ..Default::default()
+        };
+        save_global(&app, &[shared]).unwrap();
+        let folder = |id: &str, parent: Option<&str>, sources: &[&str]| DbSourceFolder {
             id: id.into(),
-            name: name.into(),
-            parent: None,
+            name: id.to_uppercase(),
+            parent: parent.map(Into::into),
             order: 0,
             sources: sources.iter().map(|id| (*id).into()).collect(),
         };
-        save_folders(
-            &project,
-            &[folder("local", "Local", &["only-local"]), folder("team", "Team", &["shared", "only-local-2"])],
-        )
-        .unwrap();
-        // Opening the project moves the folder holding a global source to the app-wide file.
-        let folders = load_all_folders(&project, Some(&app)).unwrap();
-        assert_eq!(folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team", "local"]);
-        assert_eq!(load_folders(&project).unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["local"]);
-        assert_eq!(load_global_folders(&app).unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team"]);
-        // Every other project sees the global folder.
-        let other_folders = load_all_folders(&other, Some(&app)).unwrap();
-        assert_eq!(other_folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team"]);
+        let saved = [
+            folder("local", None, &["one"]),
+            folder("company", None, &[]),
+            folder("team", Some("company"), &["shared", "two"]),
+        ];
+        save_folders(&project, &saved).unwrap();
+        let file = project_dir::path(&project, FOLDERS_FILE);
+        let text = std::fs::read_to_string(&file).unwrap();
 
-        // A folder holding a global source is saved app-wide; an existing global folder stays global when emptied.
-        let mut next = folders;
-        next.iter_mut().find(|f| f.id == "team").unwrap().sources.clear();
-        let mut created = next.iter().find(|f| f.id == "team").unwrap().clone();
-        created.id = "new-team".into();
-        created.name = "New Team".into();
-        created.sources = vec!["shared".into()];
-        next.push(created);
+        // Written by an older version: the folder is shared from now on, and loading leaves the project's file alone.
+        assert_eq!(load_all_folders(&project, Some(&app)).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let everywhere = [folder("team", Some("company"), &["shared"]), folder("company", None, &[])];
+        let mut elsewhere = load_all_folders(&other, Some(&app)).unwrap();
+        elsewhere.sort_by(|a, b| b.id.cmp(&a.id));
+        assert_eq!(elsewhere, everywhere, "without the first project's sources, and with the parent");
+
+        // What another project changes keeps the first project's members, and leaves no file for a project without its own.
+        elsewhere[0].name = "Renamed".into();
+        save_all_folders(&other, Some(&app), &elsewhere).unwrap();
+        assert!(!project_dir::path(&other, FOLDERS_FILE).exists());
+        let merged = load_all_folders(&project, Some(&app)).unwrap();
+        let team = merged.iter().find(|f| f.id == "team").unwrap();
+        assert_eq!(
+            (team.name.as_str(), team.sources.as_slice()),
+            ("Renamed", &["shared".to_owned(), "two".into()][..])
+        );
+
+        // Saving splits the members; an emptied shared folder stays shared.
+        let mut next = merged;
+        next.iter_mut().find(|f| f.id == "team").unwrap().sources = vec!["two".into()];
         save_all_folders(&project, Some(&app), &next).unwrap();
-        let global = load_global_folders(&app).unwrap();
-        assert_eq!(global.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team", "new-team"]);
-        assert!(global.iter().find(|f| f.id == "team").unwrap().sources.is_empty());
-        assert_eq!(load_folders(&project).unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["local"]);
+        let team = |folders: Vec<DbSourceFolder>| folders.into_iter().find(|f| f.id == "team").map(|f| f.sources);
+        assert_eq!(team(load_global_folders(&app).unwrap()), Some(vec![]));
+        assert_eq!(team(load_folders(&project).unwrap()), Some(vec!["two".into()]));
+        assert_eq!(load_folders(&project).unwrap().len(), 3, "with the parent");
     }
 
     #[test]
