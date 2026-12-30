@@ -110,8 +110,13 @@ impl ReportedFiles {
 
     /// Clears the problems of the files under `roots`.
     pub(crate) fn clear_under(&self, roots: &[PathBuf], source: &str, sink: &SharedSink) {
+        self.clear_where(|path| roots.iter().any(|root| path.starts_with(root)), source, sink);
+    }
+
+    /// Clears the problems of the files `stale` picks.
+    pub(crate) fn clear_where(&self, stale: impl Fn(&Path) -> bool, source: &str, sink: &SharedSink) {
         self.0.lock().retain(|path, _| {
-            let clears = roots.iter().any(|root| path.starts_with(root));
+            let clears = stale(path);
             if clears {
                 emit(sink, source, path, Vec::new());
             }

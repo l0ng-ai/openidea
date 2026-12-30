@@ -4240,7 +4240,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
         let force = BTreeSet::new();
         let cancel = CancellationToken::new();
         let mut messages = Vec::new();
-        let mut written_classes = Vec::new();
+        let mut compiled = Compiled::default();
         let failed = build
             .compile_projects_with_workers(
                 Reactor::Maven(&maven_project),
@@ -4252,13 +4252,13 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
                 &cancel,
                 &|_| {},
                 &mut messages,
-                &mut written_classes,
+                &mut compiled,
             )
             .unwrap();
         assert!(!failed, "{label} build failed: {messages:?}");
 
         let rel_written: Vec<PathBuf> =
-            written_classes.iter().map(|p| p.strip_prefix(&out_root).unwrap().to_path_buf()).collect();
+            compiled.classes.iter().map(|p| p.strip_prefix(&out_root).unwrap().to_path_buf()).collect();
         let mut class_bytes: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
         fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
