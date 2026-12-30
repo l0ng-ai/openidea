@@ -425,6 +425,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "run.run": ["Ctrl+F5"],
   "run.debug": ["F5"],
   "run.runContext": [],
+  "run.recentTests": [],
   "run.debugContext": [],
   "run.stop": ["Shift+F5"],
   "run.chooseConfig": [],

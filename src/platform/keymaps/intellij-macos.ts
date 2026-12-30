@@ -389,6 +389,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Run / debug
   "run.run": ["Ctrl+R"],
   "run.debug": ["Ctrl+D"],
+  "run.recentTests": ["Meta+Shift+;"],
   "run.runContext": ["Ctrl+Shift+R"],
   // In HTML editors (keyWhen) Run opens the browser; listed later, so it wins over run.runContext.
   "web.openInBrowser": ["Ctrl+Shift+R"],

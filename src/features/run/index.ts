@@ -190,6 +190,7 @@ import {
   whenStopped,
 } from "./store";
 import { rerunFailedConfigs } from "./testing/rerun";
+import { recentTests, useRecentTests } from "./recentTests";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
@@ -202,6 +203,11 @@ import { registerUnityTestActions } from "./unityActions";
 const ConfigChooserOverlay = lazyWhen(
   () => useRun((s) => s.chooserOpen),
   () => import("./ConfigChooser").then((m) => m.ConfigChooserOverlay),
+);
+
+const RecentTestsOverlay = lazyWhen(
+  () => useRecentTests((s) => s.open),
+  () => import("./RecentTestsPopup").then((m) => m.RecentTestsOverlay),
 );
 
 function trackFailedTestSelection(): () => void {
@@ -847,6 +853,7 @@ export function activate(): () => void {
     registerXcodeFiles(),
     registerPubspecCommands(),
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),
+    registerOverlay({ id: "run.recentTests", component: RecentTestsOverlay }),
     registerOverlay({
       id: "run.editConfigs",
       component: lazyWhen(useEditConfigsOpen, () => import("./EditConfigsDialog").then((m) => m.EditConfigsOverlay)),
@@ -1337,6 +1344,16 @@ export function activate(): () => void {
               key: "run-rerun-failed",
             });
         },
+      },
+      {
+        id: "run.recentTests",
+        title: "Recent Tests",
+        description: "Rerun a test that failed lately, or tests that passed",
+        category: "Run",
+        when: "projectOpen",
+        keywords: ["rerun", "failed tests"],
+        enabled: () => recentTests().length > 0,
+        run: () => useRecentTests.setState({ open: true }),
       },
       {
         id: "run.expandAllTests",
