@@ -5,6 +5,7 @@ import { tx } from "@/platform/i18n";
 import { useSettingsPages } from "@/workbench/contributions";
 import { breadcrumb, buildPageTree } from "./model/pages";
 import { useSettingsDialog } from "./model/staging";
+import { slideshow } from "./backgroundSlideshow";
 import { nativeToAsciiAction } from "./nativeToAscii";
 
 /** Java's page first: JDK, Maven and the language server are what new projects most often need. */
@@ -23,6 +24,13 @@ export async function copySettingsPath(pageId?: string): Promise<boolean> {
 export function settingsActions(open: (page?: string, newProjects?: boolean) => void | Promise<void>): Action[] {
   return [
     nativeToAsciiAction(),
+    {
+      id: "view.nextBackgroundImage",
+      title: "Next Background Image",
+      category: "View",
+      enabled: slideshow.active,
+      run: slideshow.next,
+    },
     {
       id: "file.settings",
       title: "Settings…",

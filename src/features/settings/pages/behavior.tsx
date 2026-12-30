@@ -5,6 +5,7 @@
  * theme / tool windows / notifications, app title / windows, `platform/dateFormat`).
  */
 
+import { defaultSlideshow, folderImages, IMAGE_EXTENSIONS, loadSlideshow, saveSlideshow } from "../backgroundSlideshow";
 import { FontPicker } from "../components/FontPicker";
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
@@ -679,8 +680,6 @@ const SCOPE_OPTIONS: readonly { value: BackgroundImageValid["scope"]; label: str
   { value: "window", label: "Entire window" },
 ];
 
-const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
-
 const BACKGROUND_IMAGE = "appearance.backgroundImage";
 
 /** Whether the project's settings file has its own background image: `null` if it can't be read, `undefined` until then. */
@@ -740,8 +739,17 @@ function BackgroundImageRows() {
   // Without an image of the user's own, the selected theme's shows, with its own opacity, fill and anchor.
   const themeId = useStagedThemeChoice();
   const theme = useContributedThemes((s) => s.themes.find((t) => t.id === themeId));
-  const fromTheme = !bg.path && !!theme?.backgroundImage;
-  const image = effectiveBackgroundImage(bg, theme?.backgroundImage);
+  const { pageId } = usePageContext();
+  const rotation = useSettingsFormFor(pageId, "global").useExternal(
+    "backgroundSlideshow",
+    loadSlideshow(),
+    saveSlideshow,
+  );
+  const folder = !projectOnly && !bg.path ? rotation.value.folder : "";
+  const [folderError, setFolderError] = useState("");
+  const remote = useRemote((s) => s.session !== null);
+  const fromTheme = !folder && !bg.path && !!theme?.backgroundImage;
+  const image = effectiveBackgroundImage(bg, folder ? undefined : theme?.backgroundImage);
   const id = useId();
   const tr = useTx();
   const [preview, setPreview] = useState<{ path: string; url?: string; error?: string } | null>(null);
@@ -768,9 +776,34 @@ function BackgroundImageRows() {
       filters: [{ name: tr("Image files"), extensions: IMAGE_EXTENSIONS }],
     });
     const path = Array.isArray(picked) ? picked[0] : picked;
-    if (path) set({ path });
+    if (path) {
+      if (!projectOnly && rotation.value.folder) rotation.set(defaultSlideshow);
+      setFolderError("");
+      set({ path });
+    }
   };
-  const off = !image.path;
+  const chooseFolder = async () => {
+    const { open } = await import("@/platform/dialog");
+    const path = await open({
+      directory: true,
+      multiple: false,
+      title: tr("Image folder"),
+      defaultPath: folder || undefined,
+    });
+    if (!path) return;
+    try {
+      if (!(await folderImages(path)).length) {
+        setFolderError(tr("No supported images in this folder"));
+        return;
+      }
+      setFolderError("");
+      set({ path: "" });
+      rotation.set({ ...rotation.value, folder: path });
+    } catch {
+      setFolderError(tr("Cannot read the image folder"));
+    }
+  };
+  const off = !folder && !image.path;
   const hint = shown?.error
     ? tr`Cannot load the image: ${shown.error}`
     : fromTheme
@@ -778,11 +811,12 @@ function BackgroundImageRows() {
       : undefined;
   return (
     <>
-      <Row label="Image" htmlFor={id} hint={hint}>
+      <Row label={folder ? "Image folder" : "Image"} htmlFor={id} hint={folderError || hint}>
         <Input
           id={id}
           className={styles.pathInput}
-          value={bg.path}
+          value={folder || bg.path}
+          readOnly={!!folder}
           placeholder={fromTheme ? tr`From the theme ${name}` : tr("None")}
           onChange={(e) => set({ path: e.target.value })}
         />
@@ -794,6 +828,21 @@ function BackgroundImageRows() {
           disabled={!isTauri()}
           onClick={() => void browse()}
         />
+        {isTauri() && !remote && !projectOnly && (
+          <Button onClick={() => void chooseFolder()} disabled={setProjectOnly === null}>
+            <T>Choose Folder…</T>
+          </Button>
+        )}
+        {folder && (
+          <Button
+            onClick={() => {
+              rotation.set(defaultSlideshow);
+              setFolderError("");
+            }}
+          >
+            <T>Clear</T>
+          </Button>
+        )}
         {shown?.url && <img className={styles.backgroundPreview} src={shown.url} alt="" />}
       </Row>
       {setProjectOnly !== undefined && (
@@ -806,6 +855,22 @@ function BackgroundImageRows() {
         />
       )}
       <Indented>
+        {folder && (
+          <Row
+            label="Shuffle every"
+            hint="On this device only. Set to 0 for manual changes with Next Background Image."
+          >
+            <NumberInput
+              value={rotation.value.minutes}
+              min={0}
+              max={1440}
+              integer
+              unit="min"
+              aria-label="Shuffle every"
+              onChange={(minutes) => rotation.set({ ...rotation.value, minutes })}
+            />
+          </Row>
+        )}
         <Row label="Opacity">
           <NumberInput
             value={image.opacity}
@@ -1528,6 +1593,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: [
               "Background image",
               "wallpaper",
+              "Image folder",
+              "Shuffle every",
+              "slideshow",
               "This project only",
               "Opacity",
               "Fill",

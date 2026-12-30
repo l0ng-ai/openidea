@@ -8,6 +8,7 @@
  * Settings written by any window (e.g. the Settings window) reach every window
  * through `settingsChanged`, which re-reads the effective settings.
  */
+import { slideshow, slideshowKey } from "./backgroundSlideshow";
 import { LOCALES } from "@/platform/i18n";
 import { applyActionAbbreviations } from "@/platform/actionAbbreviations";
 import { registerActions } from "@/platform/actions";
@@ -84,7 +85,18 @@ export function trackRuntimeSettings(
   run(useProject.getState().settings);
   const current = currentSettings;
   let reload: ReturnType<typeof setTimeout> | undefined;
+  const refreshSlideshow = (event: Event) => {
+    if (event instanceof StorageEvent && event.key !== slideshowKey) return;
+    applyThemeAppearance(current(), contributedThemeAppearance(currentThemeChoice()));
+  };
+  window.addEventListener("storage", refreshSlideshow);
+  window.addEventListener(slideshowKey, refreshSlideshow);
   const unsubs = [
+    () => {
+      window.removeEventListener("storage", refreshSlideshow);
+      window.removeEventListener(slideshowKey, refreshSlideshow);
+      slideshow.stop();
+    },
     useProject.subscribe((s) => run(s.settings)),
     // A theme's glass and image apply while the user keeps them: follow the theme in effect and its plugin.
     ...[useContributedThemes, useThemeOverride].map((store) =>

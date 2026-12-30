@@ -5,10 +5,11 @@
  * the UI font, IDE zoom (+ ⌃⌥= / ⌃⌥- / ⌃⌥0 actions), "Drag-and-drop with Alt
  * pressed only", "Save files if the IDE is idle" and the background image.
  */
+import { loadSlideshow, slideshow } from "./backgroundSlideshow";
 import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -71,7 +72,18 @@ export function applyThemeAppearance(
   theme: ThemeAppearance | undefined,
   root: HTMLElement = document.documentElement,
 ): void {
-  const image = effectiveBackgroundImage(s.appearance.backgroundImage, theme?.backgroundImage);
+  const own = s.appearance.backgroundImage;
+  const folder = !own.path && isTauri() ? loadSlideshow() : null;
+  if (folder?.folder && own.opacity > 0) {
+    slideshow.start(folder, (path) => {
+      applyBackgroundImage({ ...own, path }, root, true);
+      const glass = effectiveGlass(s.appearance.glass, theme?.glass);
+      applyGlassAppearance({ ...glass, enabled: glass.enabled && !!path }, root);
+    });
+    return;
+  }
+  slideshow.stop();
+  const image = effectiveBackgroundImage(own, folder?.folder ? undefined : theme?.backgroundImage);
   applyBackgroundImage(image, root);
   const glass = effectiveGlass(s.appearance.glass, theme?.glass);
   applyGlassAppearance({ ...glass, enabled: glass.enabled && !!image.path }, root);
@@ -137,6 +149,7 @@ const BG_VARS = ["--background-image", "--background-image-opacity", "--backgrou
 const BG_LAYOUT_VARS = ["--background-image-repeat", "--background-image-position"] as const;
 
 let bgPath = "";
+let bgLocal = false;
 let bgLoad = 0;
 let bgObjectUrl: string | null = null;
 
@@ -162,7 +175,11 @@ function setBackgroundUrl(root: HTMLElement, url: string | null) {
   else root.style.removeProperty("--background-image");
 }
 
-export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement = document.documentElement): void {
+export function applyBackgroundImage(
+  bg: BackgroundImageValid,
+  root: HTMLElement = document.documentElement,
+  local = false,
+): void {
   if (!bg.path || bg.opacity === 0) {
     bgPath = "";
     bgLoad++;
@@ -177,15 +194,18 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
   root.style.setProperty("--background-image-size", fill.size);
   root.style.setProperty("--background-image-repeat", fill.repeat);
   root.style.setProperty("--background-image-position", bg.anchor.replace("-", " "));
-  if (bg.path === bgPath) return;
+  if (bg.path === bgPath && bgLocal === local) return;
+  bgLocal = local;
   bgPath = bg.path;
   const load = ++bgLoad;
-  setBackgroundUrl(root, null);
-  call(commands.fsReadImage(bg.path))
+  if (!local) setBackgroundUrl(root, null);
+  const read = local ? callDesktop<string>("fs_read_image", { path: bg.path }) : call(commands.fsReadImage(bg.path));
+  read
     .then((url) => {
       if (load === bgLoad) setBackgroundUrl(root, blobUrlOf(url));
     })
     .catch((e) => {
+      if (load === bgLoad && local) bgPath = "";
       if (load === bgLoad) console.warn("cannot load the background image", e);
     });
 }

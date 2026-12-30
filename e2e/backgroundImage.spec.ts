@@ -249,3 +249,45 @@ test("This project only keeps the image in the project's settings and Apply show
   expect(writes.map(({ scope, key }) => [scope, key])).toEqual([["project", "appearance.backgroundImage"]]);
   await expect(dialog.getByRole("checkbox", { name: "This project only" })).toBeChecked();
 });
+
+test("a local slideshow survives focus changes and advances from Find Action", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const project = "/src/platform/project.ts";
+    const actions = "/src/platform/actions.ts";
+    const { useProject } = await import(/* @vite-ignore */ project);
+    const { executeAction } = await import(/* @vite-ignore */ actions);
+    const settings = useProject.getState().settings;
+    Object.assign(window.__ipc.handlers, {
+      "plugin:dialog|open": () => "/photos",
+      fs_read_dir: () => ["one.png", "two.png"].map((name) => ({ name, kind: "file", path: "/photos/" + name })),
+      fs_read_image: ({ path }: Record<string, string>) => {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = path === "/photos/one.png" ? "blue" : "green";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL();
+      },
+      settings_get: () => settings,
+      settings_get_global: () => settings,
+      settings_project_has: () => false,
+    });
+    await executeAction("file.settings", "appearance");
+  });
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("button", { name: "Choose Folder…" }).click();
+  await expect(dialog.getByRole("textbox", { name: /^Image folder/ })).toHaveValue("/photos");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  const image = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image"));
+  await expect.poll(image).toContain("blob:");
+  const first = await image();
+  await dialog.getByRole("textbox", { name: "Search settings" }).focus();
+  expect(await image()).toBe(first);
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actions);
+    await executeAction("view.nextBackgroundImage");
+  });
+  await expect.poll(image).not.toBe(first);
+  expect(await image()).toContain("blob:");
+});
