@@ -82,6 +82,7 @@ const deferred: Feature[] = [
   { name: "color-preview", load: () => import("./color-preview") },
   { name: "css-ruleset", load: () => import("./css-ruleset") },
   { name: "css-shorthand", load: () => import("./css-shorthand") },
+  { name: "html-image-size", load: () => import("./html-image-size") },
   { name: "profiler", load: () => import("./profiler") },
   { name: "logcat", load: () => import("./logcat") },
   { name: "android-preview", load: () => import("./android-preview") },
