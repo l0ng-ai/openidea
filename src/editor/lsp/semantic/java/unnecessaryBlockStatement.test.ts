@@ -182,6 +182,15 @@ describe("unnecessaryBlockStatements", () => {
     ["a synchronized body", inMethod("synchronized (this) { foo(); }")],
     ["a lambda body", inMethod("Runnable r = () -> { foo(); };")],
     ["a switch rule block", inMethod("switch (x) { case 1 -> { foo(); } default -> { bar(); } }")],
+    [
+      "rule blocks of a switch expression",
+      inMethod("int r = switch (x) { case 1 -> { a(); b(); } default -> { yield c; } };"),
+    ],
+    [
+      "a rule block of a switch argument",
+      inMethod("foo(switch (x) { case A, B -> { int y = 1; yield y; } default -> 2; });"),
+    ],
+    ["a rule block after a comment", inMethod("int r = switch (x) { case 1 -> /* c */ { yield c; } default -> 2; };")],
     ["a labeled block", inMethod("label: { foo(); }")],
     ["a static initializer", "class A { static { foo(); } }"],
     ["an instance initializer", "class A { { foo(); } }"],
@@ -223,6 +232,10 @@ describe("unnecessaryBlockStatements", () => {
     ["a local interface whose name is a later type", "{ interface B {} } B b = null;"],
     ["a pattern variable of a guard", "{ if (!(o instanceof String x)) return; foo(x); } foo(x);"],
     ["a pattern variable of a guard in the else", "{ if (o instanceof String x) a(); else return; } foo(x);"],
+    [
+      "a pattern variable of a guard that yields",
+      "return switch (k) { default -> { { if (!(o instanceof String x)) yield d; } foo(x); } };",
+    ],
     ["a pattern variable of a loop", "{ while (!(o instanceof String x)) o = next(); } foo(x);"],
     ["a pattern variable of a labeled loop", "{ a: while (!(o instanceof String x)) o = next(); } foo(x);"],
     ["a pattern variable that is declared again", "{ if (!(o instanceof String x)) return; } int x = 1;"],
@@ -230,8 +243,23 @@ describe("unnecessaryBlockStatements", () => {
     expect(blocks(inMethod(body))).toEqual([]);
   });
 
+  it("skips a block with declarations while the code after it is not parsed yet", () => {
+    const code = inMethod(`{ int x = 1; } { foo(); }\n${"foo();\n".repeat(20000)} x = 2;`);
+    const state = EditorState.create({ doc: code, extensions: [javaWithInjections()] });
+    const tree = ensureSyntaxTree(state, 200, 5000)!;
+    expect(tree.length).toBeLessThan(code.length);
+    expect(unnecessaryBlockStatements(state, tree).map((it) => code.slice(it.from, it.blockTo))).toEqual([
+      "{ foo(); }",
+    ]);
+  });
+
   it("skips a switch branch block whose variable is a field in a later branch", () => {
     expect(blocks(inMethod("switch (k) { case 1: { int x = 1; break; } case 2: x = 2; }"))).toEqual([]);
+  });
+
+  it("reports a block nested in a rule of a switch expression", () => {
+    const code = inMethod("int r = switch (x) { case 1 -> { { a(); } yield c; } default -> 2; };");
+    expect(blocks(code)).toEqual(["{ a(); }"]);
   });
 
   it.each([

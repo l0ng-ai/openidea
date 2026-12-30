@@ -49,14 +49,7 @@ const SCOPED_DEFINITIONS = new Set([
 ]);
 const LOOPS = new Set(["WhileStatement", "DoStatement", "ForStatement"]);
 /** What a statement needs to contain to end other than by running off its end. */
-const EXITS = new Set([
-  ...LOOPS,
-  "ReturnStatement",
-  "ThrowStatement",
-  "BreakStatement",
-  "ContinueStatement",
-  "YieldStatement",
-]);
+const EXITS = new Set([...LOOPS, "ReturnStatement", "ThrowStatement", "BreakStatement", "ContinueStatement"]);
 const COMMENTS = new Set(["LineComment", "BlockComment"]);
 
 /** On by default; a profile can turn it off. */
@@ -106,13 +99,15 @@ function isSwitchBranch(block: SyntaxNode): boolean {
   return previousStatement(colon)?.name === "SwitchLabel";
 }
 
-function statementCount(parent: SyntaxNode): number {
-  let count = 0;
-  for (let child = parent.firstChild; child; child = child.nextSibling) {
-    if (child.name === "{" || child.name === "}" || child.name === ":" || isComment(child)) continue;
-    count++;
-  }
-  return count;
+/**
+ * Whether `block` is the body of a `case … ->` rule. The grammar has no switch expressions, so in
+ * `int r = switch (x) { … }` the rules are read as statements, each ending in a stray arrow.
+ */
+function isRuleBody(block: SyntaxNode, doc: Text): boolean {
+  const previous = previousStatement(block);
+  if (!previous) return false;
+  const before = doc.sliceString(previous.from, block.from).replace(/\/\*[^]*?\*\/|\/\/.*/g, "");
+  return before.trimEnd().endsWith("->");
 }
 
 /** Whether `test` holds for a node in `node`, leaving out class and lambda bodies. */
@@ -133,7 +128,10 @@ function patternsAfter(statement: SyntaxNode, doc: Text): string[] {
   if (!isIf && !LOOPS.has(statement.name)) return [];
   const negated = contains(statement, (node) => node.name === "LogicOp" && doc.sliceString(node.from, node.to) === "!");
   if (!negated && !(isIf && statement.getChild("else"))) return [];
-  if (isIf && !contains(statement, (node) => EXITS.has(node.name))) return [];
+  // The grammar reads `yield` as a name: `yield d;` is a declaration to it.
+  const exits = (node: SyntaxNode) =>
+    EXITS.has(node.name) || (!node.firstChild && doc.sliceString(node.from, node.to).trim() === "yield");
+  if (isIf && !contains(statement, exits)) return [];
   const names: string[] = [];
   contains(statement, (node) => {
     const def = node.name === "TypePattern" ? node.getChild("Definition") : null;
@@ -189,9 +187,11 @@ function usedAfter(block: SyntaxNode, names: ReadonlySet<string>, doc: Text): bo
  * Conservative syntax-only `BlockUtils.containsConflictingDeclarations`, which also keeps the block
  * when a name declared in it would capture a use after it.
  */
-function conflictsWithParent(parent: SyntaxNode, block: SyntaxNode, doc: Text): boolean {
+function conflictsWithParent(parent: SyntaxNode, block: SyntaxNode, doc: Text, tree: Tree): boolean {
   const declared = blockDeclarations(block, doc);
   if (!declared.size) return false;
+  // The rest of a long file may not be parsed yet, and a use of the name may be there.
+  if (parent.to >= tree.length && tree.length < doc.length) return true;
   const outer = parentDeclarations(parent, block, doc);
   return [...declared].some((name) => outer.has(name)) || usedAfter(block, declared, doc);
 }
@@ -295,18 +295,18 @@ function unwrapEdit(block: SyntaxNode, doc: Text): Unwrap | null {
   };
 }
 
-function findingOf(block: SyntaxNode, doc: Text, ignoreSwitch: boolean): UnnecessaryBlockStatement | null {
-  if (block.name !== "Block" || hasError(block)) return null;
+function findingOf(block: SyntaxNode, doc: Text, tree: Tree, ignoreSwitch: boolean): UnnecessaryBlockStatement | null {
+  if (block.name !== "Block" || hasError(block) || isRuleBody(block, doc)) return null;
   const parent = block.parent;
   if (!parent) return null;
   let switchBranch = false;
   if (BLOCK_PARENTS.has(parent.name)) {
-    if (statementCount(parent) > 1 && conflictsWithParent(parent, block, doc)) return null;
+    if (conflictsWithParent(parent, block, doc, tree)) return null;
   } else if (parent.name === "SwitchBlock") {
     if (!isSwitchBranch(block)) return null;
     if (ignoreSwitch) return null;
     switchBranch = true;
-    if (statementCount(parent) > 1 && conflictsWithParent(parent, block, doc)) return null;
+    if (conflictsWithParent(parent, block, doc, tree)) return null;
   } else {
     return null;
   }
@@ -334,7 +334,7 @@ export function unnecessaryBlockStatements(
       if (ref.name !== "Block") return;
       // The rest of a long file may not be parsed yet.
       if (ref.to >= tree.length && tree.length < state.doc.length) return;
-      const found = findingOf(ref.node, state.doc, ignoreSwitchBranches);
+      const found = findingOf(ref.node, state.doc, tree, ignoreSwitchBranches);
       if (found) out.push(found);
     },
   });
@@ -362,7 +362,7 @@ export function unnecessaryBlockStatementAt(
   }
   candidates.sort((a, b) => a.to - a.from - (b.to - b.from));
   for (const node of candidates) {
-    const found = findingOf(node, state.doc, ignoreSwitchBranches);
+    const found = findingOf(node, state.doc, tree, ignoreSwitchBranches);
     if (found) return found;
   }
   return null;
