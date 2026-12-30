@@ -302,6 +302,123 @@ function runsEarlier(doc: Text, stmtFrom: number, from: number, to: number): boo
   return changes && /[,+\-*/%<>&|^!?:~[]/.test(text.slice(rhs));
 }
 
+/** Languages where `x = 1` is an expression; elsewhere `f(x = 1)` names an argument. */
+const ASSIGNS_IN_EXPRESSION = /^(java|c|cpp|csharp|dart|groovy|php|(type|java)script(react)?)$/;
+/** Languages with `++` / `--` as expressions (`--` is two minus signs, or a comment, elsewhere). */
+const INCREMENTS = /^(java|c|cpp|csharp|dart|groovy|php|kotlin|(type|java)script(react)?)$/;
+/** Languages where `a, b = f(a), g(b)` is one assignment. */
+const SEVERAL_VALUES = /^(go|python|ruby|lua)$/;
+/** `x`, `p.x`, `p->x`. */
+const PATH = String.raw`([\w$]+(?:(?:\.|->)[\w$]+)*)`;
+/** `[i]`, `[a[i]]`. */
+const INDEXES = String.raw`(?:\[(?:[^[\]]|\[[^\]]*\])*\])*`;
+
+/** A path can start at `at`: not inside a word or after a member access (`...` is a spread). */
+const pathStart = (code: string, at: number) => !/([\w$]|(^|[^.])\.|->|::)$/.test(code.slice(Math.max(0, at - 2), at));
+
+/** A function in `code`, whose body may run later or never (one in braces is skipped by `writesIn`). */
+function hasClosure(language: string, code: string): boolean {
+  if (language === "php") return /\b(fn|function)\b/.test(code);
+  // `->` is a member access in C and C++.
+  return (language === "c" || language === "cpp" ? /=>/ : /=>|->|\bfunction\b/).test(code);
+}
+
+/** `code`, read from the start of a value, goes past its end. */
+function endsValue(code: string): boolean {
+  let depth = 0;
+  // Type arguments: the comma in `new HashMap<K, V>(m)` ends nothing.
+  for (const c of code.replace(/<[\w$.,:|*&\s?<>[\]]*>\s*(?=[([{.]|::)/g, "")) {
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c) && --depth < 0) return true;
+    else if (depth === 0 && (c === "," || c === ";")) return true;
+  }
+  return false;
+}
+
+/**
+ * Variables and members that `code` certainly writes, and whether the write is over where `code`
+ * ends (the value of `x = <expression>` is computed before x is written). Nothing in braces
+ * counts: a function body runs later, and `new P { X = 1 }` (C#) sets a member of a new value.
+ */
+function writesIn(language: string, code: string): { path: string; done: boolean }[] {
+  if (hasClosure(language, code)) return [];
+  const out: { path: string; done: boolean }[] = [];
+  const collect = (source: string, assigns: boolean) => {
+    for (const m of code.matchAll(new RegExp(source, "g"))) {
+      const at = m.index + m[0].indexOf(m[1]!);
+      const head = code.slice(0, at);
+      if (!pathStart(code, at) || head.split("{").length > head.split("}").length) continue;
+      out.push({ path: m[1]!, done: !assigns || endsValue(code.slice(m.index + m[0].length)) });
+    }
+  };
+  if (INCREMENTS.test(language)) {
+    collect(String.raw`${PATH}${INDEXES}\s*(?:\+\+|--)`, false);
+    collect(String.raw`(?:\+\+|--)\s*${PATH}`, false);
+  }
+  if (ASSIGNS_IN_EXPRESSION.test(language)) {
+    // `<a title={x}>` is an attribute; a formatted assignment has the space.
+    const space = /script/.test(language) ? String.raw`\s+` : String.raw`\s*`;
+    const operator = String.raw`(?:[-+*/%&|^.]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>~])`;
+    collect(`${PATH}${INDEXES}${space}${operator}`, true);
+  } else if (language === "python") {
+    collect(String.raw`${PATH}\s*:=`, true);
+  }
+  return out;
+}
+
+function mentions(code: string, path: string): boolean {
+  for (let at = code.indexOf(path); at >= 0; at = code.indexOf(path, at + 1)) {
+    if (pathStart(code, at) && !/^[\w$]/.test(code.slice(at + path.length))) return true;
+  }
+  return false;
+}
+
+/**
+ * Why the expression can't move above its statement because of the names in it, or null: the
+ * statement writes one of them first (`sink(i++, a[i])`) or declares it (`if v := f(); v > 0`),
+ * or the expression writes one that is read before it (`sink(i, i++)`). Only what is certain:
+ * unlike for `runsEarlier`, a call before the expression is no reason.
+ */
+async function nameBlocker(
+  p: Prepared,
+  resolve: (offset: number) => Promise<string>,
+  stmtFrom: number,
+  from: number,
+  to: number,
+): Promise<string | null> {
+  const { doc } = p;
+  const { language } = p.ctx;
+  // A quote left after `codeOnly` opens the string the expression is in (`"n = ${n * 2}"`).
+  const code = (a: number, b: number) =>
+    codeOnly(doc.sliceString(a, b).replace(/`(?:\\.|[^`\\])*`/g, " ")).replace(/["'`][\s\S]*$/, " ");
+  const before = code(stmtFrom, from);
+  const expr = code(from, to);
+  if (
+    writesIn(language, before).some((w) => w.done && mentions(expr, w.path)) ||
+    writesIn(language, expr).some((w) => mentions(before, w.path))
+  ) {
+    return "its statement changes a variable the expression uses";
+  }
+  if (hasClosure(language, expr)) return null;
+  const earlier = new Set(expressionWords(before).map((w) => w.word));
+  const shared = expressionWords(doc.sliceString(from, to)).filter((w) => earlier.has(w.word));
+  const definitions = await Promise.all(shared.map((w) => resolve(from + w.offset)));
+  for (const d of definitions) {
+    const at = /^local:(\d+):(\d+)$/.exec(d);
+    if (!at) continue;
+    const declared = doc.line(Number(at[1]) + 1).from + Number(at[2]);
+    if (declared < stmtFrom || declared >= from) continue;
+    // In its own initializer (`path, err := abs(clean(path))`) the name is still the outer one.
+    const between = code(declared, from);
+    const assigned = [...between].findIndex((_, i) => isAssignment(between, i));
+    const value = between.slice(assigned + 1);
+    if (assigned >= 0 && endsValue(SEVERAL_VALUES.test(language) ? value.replaceAll(",", " ") : value)) {
+      return "the expression uses a variable its own statement declares";
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Variable
 
@@ -365,6 +482,10 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
   const exprText = nodeText(doc, expr);
   const { from: exprFrom, to: exprTo } = rangeToOffsets(doc, expr.range);
   const { from: stmtFrom, to: stmtTo } = rangeToOffsets(doc, statement.range);
+  const resolution = resolutionOf(p);
+  const reordered = await nameBlocker(p, resolution, stmtFrom, exprFrom, exprTo);
+  if (reordered) return void refuse(p, reordered);
+
   // `foo();` / `foo()` alone (a missing `;` may make the parser swallow the next line into the statement).
   const rest = doc.sliceString(exprTo, stmtTo);
   const bare =
@@ -379,7 +500,6 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
 
   const blockRange = rangeToOffsets(doc, at.block.range);
   const block = at.block;
-  const resolution = resolutionOf(p);
   const others = await verifiedOccurrences(p, expr, exprText, stmtFrom, blockRange.to, async (o, s) => {
     // In the same block, not inside a nested function / lambda.
     const above = s.chain.slice(s.self + 1);
