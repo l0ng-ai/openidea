@@ -870,6 +870,16 @@ impl DbManager {
         Ok(all)
     }
 
+    /// The project's data source folders and the app-wide folders of global data sources.
+    pub fn source_folders(&self) -> IdeResult<Vec<source::DbSourceFolder>> {
+        source::load_all_folders(&self.root, self.global.as_ref().map(|(dir, _)| dir.as_path()))
+    }
+
+    /// Replaces the data source folders; folders grouping global data sources are shared by all projects.
+    pub fn save_source_folders(&self, folders: &[source::DbSourceFolder]) -> IdeResult<()> {
+        source::save_all_folders(&self.root, self.global.as_ref().map(|(dir, _)| dir.as_path()), folders)
+    }
+
     /// The data sources [`sources`](Self::sources) leaves out: their driver is unknown here.
     pub fn skipped_sources(&self) -> Vec<source::DbSkippedSource> {
         let mut all = source::skipped(&self.root);
@@ -973,6 +983,11 @@ impl DbManager {
                 None => {}
             }
             source::save(&self.root, &project)?;
+            let removed: std::collections::HashSet<String> = old
+                .iter()
+                .map(|source| source.id.clone())
+                .filter(|id| sources.iter().all(|source| &source.id != id))
+                .collect();
             if let Ok(mut folders) = source::load_folders(&self.root) {
                 let skipped = self.skipped_sources();
                 let known: std::collections::HashSet<&str> = sources
@@ -988,6 +1003,20 @@ impl DbManager {
                 }
                 if changed {
                     source::save_folders(&self.root, &folders)?;
+                }
+            }
+            if let Some((dir, _)) = &self.global
+                && let Ok(mut folders) = source::load_global_folders(dir)
+            {
+                let mut changed = false;
+                for folder in &mut folders {
+                    let before = folder.sources.len();
+                    // Only the deleted ones: a source that became this project's moves with the next save.
+                    folder.sources.retain(|id| !removed.contains(id.as_str()));
+                    changed |= folder.sources.len() != before;
+                }
+                if changed {
+                    source::save_global_folders(dir, &folders)?;
                 }
             }
             old
@@ -3285,6 +3314,45 @@ mod tests {
         a.save_sources(vec![source("local", false), source("shared", false)]).await.unwrap();
         assert!(b.sources().unwrap().is_empty());
         assert_eq!(a.password(&a.source("shared").unwrap()).await.as_deref(), Some("pw"));
+    }
+
+    #[tokio::test]
+    async fn folders_of_global_sources_are_shared_and_keep_each_projects_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, one, two) = (tmp.path().join("app"), tmp.path().join("one"), tmp.path().join("two"));
+        let manager = |root: &std::path::Path| {
+            let ssh = Arc::new(SshManager::new(app.join("ssh-passwords.json")));
+            DbManager::new(root.to_path_buf(), app.join("passwords.json"), app.join("history.json"), ssh)
+                .with_global_sources(app.clone())
+        };
+        let (a, b) = (manager(&one), manager(&two));
+        let source = |id: &str, global: bool| DataSource {
+            id: id.into(),
+            name: id.into(),
+            driver: DbDriver::Postgres,
+            global,
+            ..Default::default()
+        };
+        a.save_sources(vec![source("local", false), source("shared", true)]).await.unwrap();
+        let folders = vec![source::DbSourceFolder {
+            id: "f".into(),
+            name: "F".into(),
+            order: 0,
+            sources: vec!["shared".into(), "local".into()],
+            ..Default::default()
+        }];
+        a.save_source_folders(&folders).unwrap();
+        assert_eq!(a.source_folders().unwrap(), folders);
+        let members = |manager: &DbManager| manager.source_folders().unwrap()[0].sources.clone();
+        assert_eq!(members(&b), ["shared"]);
+        // Another project's save keeps this project's members.
+        b.save_sources(vec![source("shared", true), source("other", false)]).await.unwrap();
+        b.save_source_folders(&b.source_folders().unwrap()).unwrap();
+        assert_eq!(members(&a), ["shared", "local"]);
+        // Removing the global source removes it from the shared folder.
+        a.save_sources(vec![source("local", false)]).await.unwrap();
+        assert_eq!(members(&a), ["local"]);
+        assert!(members(&b).is_empty());
     }
 
     #[tokio::test]

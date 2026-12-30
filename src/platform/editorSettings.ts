@@ -343,6 +343,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVisionInheritors: true,
     codeVisionNoUsages: true,
     codeVisionUsagesPosition: "top" as "top" | "right",
+    codeVisionInheritorsPosition: "top" as "top" | "right",
     codeVisionAuthorPosition: "top" as "top" | "right",
   },
   inlineCompletion: { enabled: true, onlyOnPause: false, pauseMs: 500, disabledLanguages: [] as string[] },
@@ -490,7 +491,7 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
   if (!DOCSTRING_FORMATS.includes(out.docstringFormat)) out.docstringFormat = "rest";
-  for (const k of ["codeVisionUsagesPosition", "codeVisionAuthorPosition"] as const)
+  for (const k of ["codeVisionUsagesPosition", "codeVisionInheritorsPosition", "codeVisionAuthorPosition"] as const)
     if (!["top", "right"].includes(out.inlay[k])) out.inlay[k] = "top";
   out.encodings.mappings = Object.fromEntries(
     Object.entries(out.encodings.mappings).filter(([, label]) => typeof label === "string"),

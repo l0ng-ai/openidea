@@ -15836,6 +15836,8 @@ export type InlayHintsSettings = {
 	codeVisionNoUsages?: boolean,
 	/**  Code vision: where the usages go, above the declaration or at the end of its line. */
 	codeVisionUsagesPosition?: CodeVisionPosition,
+	/**  Code vision: where the inheritors count goes, above the declaration or at the end of its line. */
+	codeVisionInheritorsPosition?: CodeVisionPosition,
 	/**  Code vision: where the author goes, above the declaration or at the end of its line. */
 	codeVisionAuthorPosition?: CodeVisionPosition,
 };

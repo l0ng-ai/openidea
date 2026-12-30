@@ -1,6 +1,8 @@
 //! Data sources: per-project connection settings in `.openidea/data-sources.toml`, and
 //! global ones (IDEA's Make Global: listed in every project) in `data-sources.toml` of the
-//! app data directory. Project folder grouping is in `.openidea/data-source-folders.toml`.
+//! app data directory. Data source folders live in `.openidea/data-source-folders.toml`
+//! and, for folders holding global data sources, in `data-source-folders.toml` of the app
+//! data directory (shared by every project).
 //! Passwords never go there: saved ones live in [`crate::secrets`],
 //! the others only in memory for the session.
 
@@ -1055,17 +1057,15 @@ fn folders_version() -> u32 {
     1
 }
 
-/// The project's data source folders and their members.
-pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
-    let path = project_dir::path(root, FOLDERS_FILE);
-    let text = match std::fs::read_to_string(&path) {
+fn read_folders(path: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     let file: SourceFoldersFile =
         toml::from_str(&text).map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
-    if file.version > 1 {
+    if file.version > folders_version() {
         return Err(IdeError::invalid(format!(
             "{}: folder format version {} is newer than this OpenIDEA",
             path.display(),
@@ -1075,10 +1075,7 @@ pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
     Ok(file.folders)
 }
 
-/// Replaces the project's data source folders after validating ids, parents and memberships.
-pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
-    validate_folders(folders)?;
-    let path = project_dir::path(root, FOLDERS_FILE);
+fn write_folders(path: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1086,11 +1083,132 @@ pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
     let text = toml::to_string_pretty(&file).map_err(|e| IdeError::internal(e.to_string()))?;
     let tmp = path.with_file_name(format!(".{FOLDERS_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, text)?;
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
     Ok(())
+}
+
+/// The project's data source folders and their members.
+pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    read_folders(&project_dir::path(root, FOLDERS_FILE))
+}
+
+/// Replaces the project's data source folders after validating ids, parents and memberships.
+pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    write_folders(&project_dir::path(root, FOLDERS_FILE), folders)
+}
+
+/// The global data source folders stored in `dir` (the app data directory).
+pub fn load_global_folders(dir: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    read_folders(&dir.join(FOLDERS_FILE))
+}
+
+/// Saves the global data source folders in `dir`.
+pub fn save_global_folders(dir: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    write_folders(&dir.join(FOLDERS_FILE), folders)
+}
+
+/// The ids of the global data sources in `dir`, including the ones this version can't read.
+fn global_source_ids(dir: &Path) -> IdeResult<HashSet<String>> {
+    let sources = load_global(dir)?.into_iter().map(|source| source.id);
+    Ok(sources.chain(skipped_global(dir).into_iter().map(|source| source.id)).collect())
+}
+
+/// Adds the parents of the folders in `ids`, and theirs, so that no folder is saved without its parent.
+fn with_parents(folders: &[DbSourceFolder], mut ids: HashSet<String>) -> HashSet<String> {
+    let mut next: Vec<String> = ids.iter().cloned().collect();
+    while let Some(id) = next.pop() {
+        let parent = folders.iter().find(|folder| folder.id == id).and_then(|folder| folder.parent.clone());
+        if let Some(parent) = parent
+            && ids.insert(parent.clone())
+        {
+            next.push(parent);
+        }
+    }
+    ids
+}
+
+/// The folders of the project at `root` and the app-wide ones in `global`. A folder can be in both
+/// files: each names the members of its own data sources. A project's file that puts a global data
+/// source in a folder is from an older version, or a colleague's: the folder is added to the app-wide
+/// file, and the project's, which may be under version control, stays as it is.
+pub fn load_all_folders(root: &Path, global: Option<&Path>) -> IdeResult<Vec<DbSourceFolder>> {
+    let project = load_folders(root)?;
+    let Some(dir) = global else { return Ok(project) };
+    let mut shared = load_global_folders(dir)?;
+    let mut folders = shared.clone();
+    // The app-wide file decides where a data source is when the two disagree.
+    let mut placed: HashSet<String> = shared.iter().flat_map(|folder| folder.sources.iter().cloned()).collect();
+    for mut folder in project {
+        folder.sources.retain(|id| placed.insert(id.clone()));
+        match folders.iter_mut().find(|existing| existing.id == folder.id) {
+            Some(existing) => existing.sources.extend(folder.sources),
+            None => folders.push(folder),
+        }
+    }
+    match global_source_ids(dir) {
+        Ok(ids) => {
+            let holding = folders.iter().filter(|folder| folder.sources.iter().any(|id| ids.contains(id)));
+            let holding = with_parents(&folders, holding.map(|folder| folder.id.clone()).collect());
+            let mut changed = false;
+            for folder in folders.iter().filter(|folder| holding.contains(&folder.id)) {
+                let sources = folder.sources.iter().filter(|id| ids.contains(*id));
+                match shared.iter_mut().find(|existing| existing.id == folder.id) {
+                    Some(existing) => {
+                        for id in sources {
+                            if !existing.sources.contains(id) {
+                                existing.sources.push(id.clone());
+                                changed = true;
+                            }
+                        }
+                    }
+                    None => {
+                        shared.push(DbSourceFolder { sources: sources.cloned().collect(), ..folder.clone() });
+                        changed = true;
+                    }
+                }
+            }
+            if changed && let Err(e) = write_folders(&dir.join(FOLDERS_FILE), &shared) {
+                tracing::warn!("saving global data source folders: {}", e.message);
+            }
+        }
+        Err(e) => tracing::warn!("global data sources: {}", e.message),
+    }
+    Ok(folders)
+}
+
+/// Replaces the data source folders: the app-wide file gets the folders that hold a global data source
+/// or were there before, with their global members; the project's file gets the others and those that
+/// hold data sources of the project, with these.
+pub fn save_all_folders(root: &Path, global: Option<&Path>, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    let Some(dir) = global else { return save_folders(root, folders) };
+    let existing: HashSet<String> = load_global_folders(dir)?.into_iter().map(|folder| folder.id).collect();
+    let ids = global_source_ids(dir)?;
+    let part = |chosen: &dyn Fn(&DbSourceFolder) -> bool, member: &dyn Fn(&String) -> bool| -> Vec<DbSourceFolder> {
+        let chosen = folders.iter().filter(|folder| chosen(folder)).map(|folder| folder.id.clone()).collect();
+        let chosen = with_parents(folders, chosen);
+        folders
+            .iter()
+            .filter(|folder| chosen.contains(&folder.id))
+            .map(|folder| DbSourceFolder {
+                sources: folder.sources.iter().filter(|id| member(id)).cloned().collect(),
+                ..folder.clone()
+            })
+            .collect()
+    };
+    let shared =
+        part(&|f| existing.contains(&f.id) || f.sources.iter().any(|id| ids.contains(id)), &|id| ids.contains(id));
+    let is_shared = |id: &str| shared.iter().any(|folder| folder.id == id);
+    let own = part(&|f| !is_shared(&f.id) || f.sources.iter().any(|id| !ids.contains(id)), &|id| !ids.contains(id));
+    write_folders(&dir.join(FOLDERS_FILE), &shared)?;
+    let path = project_dir::path(root, FOLDERS_FILE);
+    // A project that has no folders of its own gets no file for the shared ones.
+    if own.is_empty() && !path.exists() { Ok(()) } else { write_folders(&path, &own) }
 }
 
 fn validate_folders(folders: &[DbSourceFolder]) -> IdeResult<()> {
@@ -1215,6 +1333,66 @@ mod tests {
 
         let missing = vec![DbSourceFolder { parent: Some("missing".into()), ..folders[0].clone() }];
         assert!(save_folders(tmp.path(), &missing).is_err());
+    }
+
+    #[test]
+    fn folders_of_global_sources_are_shared_and_the_project_file_keeps_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, other, app) = (tmp.path().join("project"), tmp.path().join("other"), tmp.path().join("app"));
+        for dir in [&project, &other, &app] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let shared = DataSource {
+            id: "shared".into(),
+            name: "Shared".into(),
+            driver: DbDriver::Postgres,
+            global: true,
+            ..Default::default()
+        };
+        save_global(&app, &[shared]).unwrap();
+        let folder = |id: &str, parent: Option<&str>, sources: &[&str]| DbSourceFolder {
+            id: id.into(),
+            name: id.to_uppercase(),
+            parent: parent.map(Into::into),
+            order: 0,
+            sources: sources.iter().map(|id| (*id).into()).collect(),
+        };
+        let saved = [
+            folder("local", None, &["one"]),
+            folder("company", None, &[]),
+            folder("team", Some("company"), &["shared", "two"]),
+        ];
+        save_folders(&project, &saved).unwrap();
+        let file = project_dir::path(&project, FOLDERS_FILE);
+        let text = std::fs::read_to_string(&file).unwrap();
+
+        // Written by an older version: the folder is shared from now on, and loading leaves the project's file alone.
+        assert_eq!(load_all_folders(&project, Some(&app)).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let everywhere = [folder("team", Some("company"), &["shared"]), folder("company", None, &[])];
+        let mut elsewhere = load_all_folders(&other, Some(&app)).unwrap();
+        elsewhere.sort_by(|a, b| b.id.cmp(&a.id));
+        assert_eq!(elsewhere, everywhere, "without the first project's sources, and with the parent");
+
+        // What another project changes keeps the first project's members, and leaves no file for a project without its own.
+        elsewhere[0].name = "Renamed".into();
+        save_all_folders(&other, Some(&app), &elsewhere).unwrap();
+        assert!(!project_dir::path(&other, FOLDERS_FILE).exists());
+        let merged = load_all_folders(&project, Some(&app)).unwrap();
+        let team = merged.iter().find(|f| f.id == "team").unwrap();
+        assert_eq!(
+            (team.name.as_str(), team.sources.as_slice()),
+            ("Renamed", &["shared".to_owned(), "two".into()][..])
+        );
+
+        // Saving splits the members; an emptied shared folder stays shared.
+        let mut next = merged;
+        next.iter_mut().find(|f| f.id == "team").unwrap().sources = vec!["two".into()];
+        save_all_folders(&project, Some(&app), &next).unwrap();
+        let team = |folders: Vec<DbSourceFolder>| folders.into_iter().find(|f| f.id == "team").map(|f| f.sources);
+        assert_eq!(team(load_global_folders(&app).unwrap()), Some(vec![]));
+        assert_eq!(team(load_folders(&project).unwrap()), Some(vec!["two".into()]));
+        assert_eq!(load_folders(&project).unwrap().len(), 3, "with the parent");
     }
 
     #[test]
