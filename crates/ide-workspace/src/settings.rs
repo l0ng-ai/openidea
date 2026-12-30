@@ -2443,6 +2443,22 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
 
         reloaded.set(SettingsScope::Global, key, Json::Null).unwrap();
         assert!(reloaded.reload().editor.inlay.code_vision_inheritors);
+
+        let pos_key = "editor.inlay.codeVisionInheritorsPosition";
+        assert_eq!(
+            reloaded.effective().editor.inlay.code_vision_inheritors_position,
+            ide_core::editor_settings::CodeVisionPosition::Top
+        );
+        reloaded.set(SettingsScope::Global, pos_key, json!("right")).unwrap();
+        assert_eq!(
+            SettingsStore::load(temp.path(), None).effective().editor.inlay.code_vision_inheritors_position,
+            ide_core::editor_settings::CodeVisionPosition::Right
+        );
+        reloaded.set(SettingsScope::Global, pos_key, Json::Null).unwrap();
+        assert_eq!(
+            reloaded.reload().editor.inlay.code_vision_inheritors_position,
+            ide_core::editor_settings::CodeVisionPosition::Top
+        );
     }
 
     #[test]
