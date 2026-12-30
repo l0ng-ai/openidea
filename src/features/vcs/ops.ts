@@ -24,6 +24,7 @@ import { flushChangelists } from "./changelists";
 import { pushHistoryRepo, rememberPushTarget } from "./pushHistory";
 import { describePush, formatPushOutcomes, partialPushReport, pushedCommits, type RepoPushOutcome } from "./pushReport";
 import { cancelIncomingCheck } from "./incomingRequest";
+import { trackMergeCompletion } from "./mergeCompletion";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import {
   beginGitWork,
@@ -643,7 +644,32 @@ export async function runRemoteRound<Op extends RemoteOp>(
         conflictRepos.add(root);
         return false;
       });
-      if (conflictRepos.size) void executeAction("vcs.resolveConflicts", { repositories: [...conflictRepos] });
+      let mergeSessionRoot: string | null = null;
+      if (conflictRepos.size) {
+        // Only a normal merge the IDE started commits itself once its last conflict is resolved.
+        const mergeRoots = new Set<string>();
+        for (const { target } of failures) {
+          const root = target.repo ?? primary;
+          if (!root || !conflictRepos.has(root) || useVcs.getState().operations[root] !== "merge") continue;
+          const op = target.op;
+          const merge =
+            op.op === "updateProjectBranch" || op.op === "pull"
+              ? !op.rebase
+              : op.op === "pullFrom"
+                ? op.rebase !== true && !op.options.noCommit && !op.options.squash
+                : false;
+          if (merge) mergeRoots.add(root);
+        }
+        if (mergeRoots.size && project) {
+          const session = await trackMergeCompletion([...mergeRoots], project, () => {});
+          if (session && mergeRoots.size === conflictRepos.size) mergeSessionRoot = [...mergeRoots][0]!;
+        }
+      }
+      if (conflictRepos.size)
+        void executeAction(
+          "vcs.resolveConflicts",
+          mergeSessionRoot ? { mergeRepo: mergeSessionRoot } : { repositories: [...conflictRepos] },
+        );
       if (reported || !remaining.length) {
         notifications().expire?.("vcs.remote");
       } else {

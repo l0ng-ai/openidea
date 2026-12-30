@@ -7176,6 +7176,7 @@
   "Merge commit message": "合并提交消息",
   "Merge commit message:": "合并提交消息:",
   "Merge commits require a mainline parent": "处理合并提交时需要指定主线父提交",
+  "Merge committed": "合并已提交",
   "Merge conflict": "合并冲突",
   "Merge conflicts": "合并冲突",
   "Merge conflicts changed on disk.": "磁盘上的合并冲突已更改。",

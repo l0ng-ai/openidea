@@ -4212,6 +4212,7 @@
   "Merge and leave conflict markers in the files": "Merge and leave conflict markers in the files",
   "Merge automatically, skip files with conflicts": "Merge automatically, skip files with conflicts",
   "Merge commits require a mainline parent": "Merge commits require a mainline parent",
+  "Merge committed": "Merge committed",
   "Merge conflicts changed on disk.": "Merge conflicts changed on disk.",
   "Merge failed": "Merge failed",
   "Merge finished with {conflicted} conflicts": "Merge finished with {conflicted} conflicts",
