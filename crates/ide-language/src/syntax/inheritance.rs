@@ -30,7 +30,7 @@ impl super::ParsedTree<'_> {
     /// Class definitions of this parsed text with their base names, in source order.
     /// Only the Python grammar has class bases; other grammars return an empty vector.
     pub fn python_class_bases(&self) -> Vec<ClassBases> {
-        (self.grammar == "python").then(|| extract(self.tree, self.text)).unwrap_or_default()
+        if self.grammar == "python" { extract(self.tree, self.text) } else { Default::default() }
     }
 }
 
