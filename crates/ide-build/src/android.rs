@@ -62,6 +62,9 @@ pub struct Flavor {
     pub application_id: Option<String>,
     #[serde(default)]
     pub application_id_suffix: Option<String>,
+    /// AGP's `isDefault` flag on a product flavor, used to pick the default variant (#15224).
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 /// A DSL source set (`main`, `debug`, `free`, `freeDebug`, `test`, `androidTestFree`, …); absolute folders.
@@ -188,12 +191,19 @@ impl ReportedAndroid {
         out
     }
 
-    /// The chosen variant when the module has it, else the first `debug` one, else the first.
+    /// The chosen variant when the module has it, else a `debug` variant matching every flavor
+    /// marked `isDefault`, else the first `debug` one, else the first.
     pub fn select(&self, chosen: Option<&str>) -> Option<AndroidVariant> {
         let variants = self.variants();
+        let defaults: Vec<&str> =
+            self.product_flavors.iter().filter(|flavor| flavor.is_default).map(|flavor| flavor.name.as_str()).collect();
+        let matches_defaults = |variant: &AndroidVariant| {
+            !defaults.is_empty() && defaults.iter().all(|name| variant.flavors.iter().any(|flavor| flavor == name))
+        };
         variants
             .iter()
             .find(|v| Some(v.name.as_str()) == chosen)
+            .or_else(|| variants.iter().find(|v| v.build_type == "debug" && matches_defaults(v)))
             .or_else(|| variants.iter().find(|v| v.build_type == "debug"))
             .or(variants.first())
             .cloned()
@@ -732,6 +742,33 @@ mod tests {
         assert_eq!(a.select(None).unwrap().name, "freeDebug", "first debug variant by default");
         assert_eq!(a.select(Some("paidRelease")).unwrap().name, "paidRelease");
         assert_eq!(a.select(Some("gone")).unwrap().name, "freeDebug", "a stale choice falls back");
+    }
+
+    #[test]
+    fn default_flavors_choose_the_debug_variant() {
+        let a = ReportedAndroid {
+            kind: "application".into(),
+            build_types: vec![bt("debug", None), bt("release", None)],
+            flavor_dimensions: vec!["product".into(), "channel".into()],
+            product_flavors: vec![
+                flavor("demo", "product"),
+                Flavor { is_default: true, ..flavor("standard", "product") },
+                Flavor { is_default: true, ..flavor("google", "channel") },
+                flavor("huawei", "channel"),
+            ],
+            ..ReportedAndroid::default()
+        };
+        // `demo` comes first, but `standard` and `google` are the declared defaults.
+        assert_eq!(a.select(None).unwrap().name, "standardGoogleDebug");
+        assert_eq!(a.select(Some("demoHuaweiRelease")).unwrap().name, "demoHuaweiRelease");
+        // Only `channel` declares a default: the product flavor stays free to choose.
+        let mut one = a.clone();
+        one.product_flavors[1].is_default = false;
+        assert_eq!(one.select(None).unwrap().name, "demoGoogleDebug");
+        // A default with no matching debug variant falls back to the first variant.
+        let mut release_only = a.clone();
+        release_only.build_types = vec![bt("release", None)];
+        assert_eq!(release_only.select(None).unwrap().name, "demoGoogleRelease");
     }
 
     #[test]
