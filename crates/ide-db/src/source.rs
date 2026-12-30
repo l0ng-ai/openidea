@@ -1,6 +1,8 @@
 //! Data sources: per-project connection settings in `.openidea/data-sources.toml`, and
 //! global ones (IDEA's Make Global: listed in every project) in `data-sources.toml` of the
-//! app data directory. Project folder grouping is in `.openidea/data-source-folders.toml`.
+//! app data directory. Data source folders live in `.openidea/data-source-folders.toml`
+//! and, for folders holding global data sources, in `data-source-folders.toml` of the app
+//! data directory (shared by every project).
 //! Passwords never go there: saved ones live in [`crate::secrets`],
 //! the others only in memory for the session.
 
@@ -1055,17 +1057,15 @@ fn folders_version() -> u32 {
     1
 }
 
-/// The project's data source folders and their members.
-pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
-    let path = project_dir::path(root, FOLDERS_FILE);
-    let text = match std::fs::read_to_string(&path) {
+fn read_folders(path: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
     let file: SourceFoldersFile =
         toml::from_str(&text).map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
-    if file.version > 1 {
+    if file.version > folders_version() {
         return Err(IdeError::invalid(format!(
             "{}: folder format version {} is newer than this OpenIDEA",
             path.display(),
@@ -1075,10 +1075,7 @@ pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
     Ok(file.folders)
 }
 
-/// Replaces the project's data source folders after validating ids, parents and memberships.
-pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
-    validate_folders(folders)?;
-    let path = project_dir::path(root, FOLDERS_FILE);
+fn write_folders(path: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1086,10 +1083,111 @@ pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
     let text = toml::to_string_pretty(&file).map_err(|e| IdeError::internal(e.to_string()))?;
     let tmp = path.with_file_name(format!(".{FOLDERS_FILE}.{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&tmp, text)?;
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
+    Ok(())
+}
+
+/// The project's data source folders and their members.
+pub fn load_folders(root: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    read_folders(&project_dir::path(root, FOLDERS_FILE))
+}
+
+/// Replaces the project's data source folders after validating ids, parents and memberships.
+pub fn save_folders(root: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    write_folders(&project_dir::path(root, FOLDERS_FILE), folders)
+}
+
+/// The global data source folders stored in `dir` (the app data directory).
+pub fn load_global_folders(dir: &Path) -> IdeResult<Vec<DbSourceFolder>> {
+    read_folders(&dir.join(FOLDERS_FILE))
+}
+
+/// Saves the global data source folders in `dir`.
+pub fn save_global_folders(dir: &Path, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    write_folders(&dir.join(FOLDERS_FILE), folders)
+}
+
+/// The ids of the global data sources in `dir`, including the ones this version can't read.
+fn global_source_ids(dir: &Path) -> HashSet<String> {
+    match load_global(dir) {
+        Ok(sources) => sources
+            .into_iter()
+            .map(|source| source.id)
+            .chain(skipped_global(dir).into_iter().map(|source| source.id))
+            .collect(),
+        Err(e) => {
+            tracing::warn!("global data sources: {}", e.message);
+            HashSet::new()
+        }
+    }
+}
+
+/// The global and the project's data source folders. A project folder holding a global data
+/// source moves to the app-wide folder file, so every project sees it.
+pub fn load_all_folders(root: &Path, global: Option<&Path>) -> IdeResult<Vec<DbSourceFolder>> {
+    let project = load_folders(root)?;
+    let Some(dir) = global else { return Ok(project) };
+    let mut global_folders = load_global_folders(dir)?;
+    let global_ids = global_source_ids(dir);
+    let mut project_folders = Vec::new();
+    let mut migrated = false;
+    for folder in project {
+        if folder.sources.iter().any(|id| global_ids.contains(id))
+            || global_folders.iter().any(|existing| existing.id == folder.id)
+        {
+            migrated = true;
+            match global_folders.iter_mut().find(|existing| existing.id == folder.id) {
+                Some(existing) => {
+                    for source in folder.sources {
+                        if !existing.sources.contains(&source) {
+                            existing.sources.push(source);
+                        }
+                    }
+                }
+                None => global_folders.push(folder),
+            }
+        } else {
+            project_folders.push(folder);
+        }
+    }
+    // A source belongs to one folder: a global folder wins over a project folder.
+    let mut seen = HashSet::new();
+    let mut sanitized = false;
+    for folder in global_folders.iter_mut().chain(project_folders.iter_mut()) {
+        let before = folder.sources.len();
+        folder.sources.retain(|id| seen.insert(id.clone()));
+        sanitized |= folder.sources.len() != before;
+    }
+    if migrated || sanitized {
+        // Best effort: the caller gets the merged list even when a read-only directory can't be updated.
+        if let Err(e) = write_folders(&dir.join(FOLDERS_FILE), &global_folders) {
+            tracing::warn!("saving global data source folders: {}", e.message);
+        } else if let Err(e) = write_folders(&project_dir::path(root, FOLDERS_FILE), &project_folders) {
+            tracing::warn!("saving project data source folders: {}", e.message);
+        }
+    }
+    global_folders.extend(project_folders);
+    Ok(global_folders)
+}
+
+/// Replaces the data source folders: folders that are already global or hold a global data
+/// source go to the app-wide folder file, the rest to the project's.
+pub fn save_all_folders(root: &Path, global: Option<&Path>, folders: &[DbSourceFolder]) -> IdeResult<()> {
+    validate_folders(folders)?;
+    let Some(dir) = global else { return save_folders(root, folders) };
+    let existing: HashSet<String> = load_global_folders(dir)?.into_iter().map(|folder| folder.id).collect();
+    let global_ids = global_source_ids(dir);
+    let (global_folders, project_folders): (Vec<_>, Vec<_>) = folders
+        .iter()
+        .cloned()
+        .partition(|folder| existing.contains(&folder.id) || folder.sources.iter().any(|id| global_ids.contains(id)));
+    write_folders(&dir.join(FOLDERS_FILE), &global_folders)?;
+    write_folders(&project_dir::path(root, FOLDERS_FILE), &project_folders)?;
     Ok(())
 }
 
@@ -1215,6 +1313,60 @@ mod tests {
 
         let missing = vec![DbSourceFolder { parent: Some("missing".into()), ..folders[0].clone() }];
         assert!(save_folders(tmp.path(), &missing).is_err());
+    }
+
+    #[test]
+    fn global_folders_are_shared_and_project_folders_with_global_sources_migrate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, other, app) = (tmp.path().join("project"), tmp.path().join("other"), tmp.path().join("app"));
+        for dir in [&project, &other, &app] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        save_global(
+            &app,
+            &[DataSource {
+                id: "shared".into(),
+                name: "Shared".into(),
+                driver: DbDriver::Postgres,
+                global: true,
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let folder = |id: &str, name: &str, sources: &[&str]| DbSourceFolder {
+            id: id.into(),
+            name: name.into(),
+            parent: None,
+            order: 0,
+            sources: sources.iter().map(|id| (*id).into()).collect(),
+        };
+        save_folders(
+            &project,
+            &[folder("local", "Local", &["only-local"]), folder("team", "Team", &["shared", "only-local-2"])],
+        )
+        .unwrap();
+        // Opening the project moves the folder holding a global source to the app-wide file.
+        let folders = load_all_folders(&project, Some(&app)).unwrap();
+        assert_eq!(folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team", "local"]);
+        assert_eq!(load_folders(&project).unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["local"]);
+        assert_eq!(load_global_folders(&app).unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team"]);
+        // Every other project sees the global folder.
+        let other_folders = load_all_folders(&other, Some(&app)).unwrap();
+        assert_eq!(other_folders.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team"]);
+
+        // A folder holding a global source is saved app-wide; an existing global folder stays global when emptied.
+        let mut next = folders;
+        next.iter_mut().find(|f| f.id == "team").unwrap().sources.clear();
+        let mut created = next.iter().find(|f| f.id == "team").unwrap().clone();
+        created.id = "new-team".into();
+        created.name = "New Team".into();
+        created.sources = vec!["shared".into()];
+        next.push(created);
+        save_all_folders(&project, Some(&app), &next).unwrap();
+        let global = load_global_folders(&app).unwrap();
+        assert_eq!(global.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["team", "new-team"]);
+        assert!(global.iter().find(|f| f.id == "team").unwrap().sources.is_empty());
+        assert_eq!(load_folders(&project).unwrap().iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["local"]);
     }
 
     #[test]
