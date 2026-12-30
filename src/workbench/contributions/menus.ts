@@ -311,9 +311,9 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection, caret
     action("github.shareProject"),
     action("github.actions.show"),
   ]);
-  const actAtCaret = (id: string, label: string): MenuItem | null =>
+  const actAtCaret = (id: string, label?: string): MenuItem | null =>
     single && caretLine !== undefined && listed(id)
-      ? { kind: "action", action: id, arg: { path: single, line: caretLine }, label }
+      ? { kind: "action", action: id, arg: { path: single, line: caretLine }, ...(label ? { label } : {}) }
       : act(id, label);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
@@ -331,6 +331,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection, caret
     actAtCaret("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
     ...(file ? ([actAtCaret("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
+    ...(file ? ([actAtCaret("vcs.compareWithLatest")] as (MenuItem | null)[]) : []),
     ...(some ? ([act("vcs.showHistory", "Show History")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.showCurrentRevision", "Show Current Revision")] as (MenuItem | null)[]) : []),
     ...(editorSelection ? [action("vcs.showHistoryForSelection", "Show History for Selection")] : []),

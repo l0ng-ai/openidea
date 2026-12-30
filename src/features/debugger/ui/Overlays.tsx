@@ -34,6 +34,7 @@ import {
   MenuList,
   Popup,
   RadioGroup,
+  Select,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -48,6 +49,8 @@ import { useFormFactor } from "@/platform/formFactor";
 import { isConditional, sortByLine, suspends, type BreakpointEntry } from "../breakpoints/model";
 import { suspendsThreadAlone } from "../java";
 import {
+  findBreakpoint,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   setMuted,
@@ -472,6 +475,79 @@ function BreakpointFields({
   );
 }
 
+const AFTER_HIT = [
+  { value: "disable", label: "Disable again" },
+  { value: "leave", label: "Leave enabled" },
+] as const;
+
+/** IDEA's "Disable until hitting the following breakpoint" and what happens after the hit. */
+function DependencyFields({ path, bp }: { path: string; bp: BreakpointEntry }) {
+  const byFile = useBreakpoints((s) => s.byFile);
+  const lost = useBreakpoints((s) => s.lost);
+  const root = useProject((s) => s.project?.root ?? "");
+  const master = bp.dependsOn ? findBreakpoint(bp.dependsOn, { byFile, lost }) : null;
+  // Only a stop tells that a breakpoint was hit.
+  const reported = (b: BreakpointEntry) => suspends(b) && !b.lost;
+  const dependsOnThis = (b: BreakpointEntry) => {
+    const seen = new Set<string>();
+    for (let at: BreakpointEntry | undefined = b; at && !seen.has(at.id);) {
+      if (at.id === bp.id) return true;
+      seen.add(at.id);
+      at = at.dependsOn ? findBreakpoint(at.dependsOn, { byFile, lost })?.bp : undefined;
+    }
+    return false;
+  };
+  const options = Object.entries(byFile)
+    .flatMap(([file, list]) => sortByLine(list).map((b) => ({ path: file, bp: b })))
+    .filter((c) => reported(c.bp) && !dependsOnThis(c.bp))
+    // Those of this file first.
+    .sort((a, b) => Number(b.path === path) - Number(a.path === path) || a.path.localeCompare(b.path));
+  if (master && !options.some((c) => c.bp.id === master.bp.id)) options.unshift(master);
+  return (
+    <div className={styles.field}>
+      <span className={styles.label}>
+        <T>Disable until hitting the following breakpoint:</T>
+      </span>
+      <Select
+        value={master?.bp.id ?? ""}
+        options={[
+          { value: "", label: "None" },
+          ...options.map((c) => ({
+            value: c.bp.id,
+            label: `${basename(c.path)}:${c.bp.line + 1}`,
+            verbatim: true,
+            detail: c.bp.description ?? relativePath(root, c.path),
+            verbatimDetail: true,
+          })),
+        ]}
+        onChange={(id) => updateBreakpoint(path, bp.id, { dependsOn: id || undefined })}
+        aria-label="Disable until hitting the following breakpoint:"
+      />
+      {master && !reported(master.bp) && (
+        <div className={styles.statusLine}>
+          <T>The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.</T>
+        </div>
+      )}
+      {master && (
+        <div className={styles.suspendRow}>
+          <span className={styles.label}>
+            <T>After hit:</T>
+          </span>
+          <RadioGroup
+            inline
+            aria-label="After hit:"
+            value={bp.leaveEnabled || !suspends(bp) ? "leave" : "disable"}
+            options={AFTER_HIT}
+            // Its own hits aren't reported then.
+            disabled={!suspends(bp)}
+            onChange={(value) => updateBreakpoint(path, bp.id, { leaveEnabled: value === "leave" || undefined })}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function specialTitle(b: SpecialBreakpoint): string {
   return b.kind === "method" ? b.name || "(no method)" : b.label;
 }
@@ -622,6 +698,7 @@ function BreakpointsDialog() {
   const lost = useBreakpoints((s) => s.lost);
   const status = useBreakpoints((s) => s.status);
   const muted = useBreakpoints((s) => s.muted);
+  const reached = useBreakpoints((s) => s.reached);
   const methods = useSpecialBreakpoints((s) => s.methods);
   const fields = useSpecialBreakpoints((s) => s.fields);
   const specialStatus = useSpecialBreakpoints((s) => s.status);
@@ -881,6 +958,7 @@ function BreakpointsDialog() {
                 );
               }
               const st = r.bp.lost ? undefined : status[r.bp.id];
+              const waiting = isWaiting(r.bp, { byFile, lost, reached });
               return (
                 <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped, r.bp.lost && styles.bpMissing)}>
                   <Checkbox
@@ -893,15 +971,22 @@ function BreakpointsDialog() {
                     data-look={
                       !r.bp.enabled || muted
                         ? "off"
-                        : st && !st.verified && isLive(activeSession())
-                          ? "unverified"
-                          : "on"
+                        : waiting
+                          ? "waiting"
+                          : st && !st.verified && isLive(activeSession())
+                            ? "unverified"
+                            : "on"
                     }
                     aria-hidden
                   />
                   <BreakpointLocation path={r.path} line={r.bp.line} lost={r.bp.lost} />
                   <RowNote description={r.bp.description} location={relativePath(root, r.path)} />
                   {isConditional(r.bp) && <span className={styles.bpCond}>{suspends(r.bp) ? "if" : "log"}</span>}
+                  {waiting && (
+                    <span className={styles.bpCond}>
+                      <T>waits</T>
+                    </span>
+                  )}
                   {r.bp.temporary && (
                     <span className={styles.bpCond}>
                       <T>temp</T>
@@ -1039,7 +1124,7 @@ function BreakpointDetail({
   commitRef: MutableRefObject<(() => void) | null>;
 }) {
   const { path, bp } = row;
-  const st = useBreakpoints((s) => s.status[bp.id]);
+  const st = useBreakpoints((s) => (isWaiting(bp, s) ? undefined : s.status[bp.id]));
   return (
     <div className={styles.detail}>
       <div className={styles.bpTitle}>
@@ -1055,6 +1140,7 @@ function BreakpointDetail({
         <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>
       )}
       <BreakpointFields path={path} bp={bp} commitRef={commitRef} showRemoveOnceHit />
+      <DependencyFields path={path} bp={bp} />
     </div>
   );
 }

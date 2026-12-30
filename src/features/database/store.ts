@@ -307,6 +307,12 @@ const MAX_OUTPUT = 2000;
 /** Load state of a tree level. */
 export type Loaded<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; value: T };
 
+/** A schema of a data source, as Compare Structure picks it: `schema` is empty until one is chosen. */
+export interface SchemaSide {
+  id: string;
+  schema: string;
+}
+
 export type DialogState =
   /** Data source properties; `preset` seeds a new one (New › Data Source › PostgreSQL). */
   | { kind: "source"; source: DataSource | null; preset?: Partial<DataSource>; password?: string | null }
@@ -341,8 +347,8 @@ export type DialogState =
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
   | { kind: "import"; id: string; schema: string; table: string }
-  /** Compare Structure: `source` starts as the schema the action was invoked on. */
-  | { kind: "compareSchemas"; source: { id: string; schema: string } | null }
+  /** Compare Structure: the schemas it starts with, from the rows the action was invoked on. */
+  | { kind: "compareSchemas"; source: SchemaSide | null; target: SchemaSide | null }
   /** Export with 'pg_dump' of a database, schema or table. */
   | { kind: "dump"; target: string; database: string; schemas?: string; tables?: string; serverVersion: number | null }
   /** Restore with 'pg_restore' / 'psql' into a database. */

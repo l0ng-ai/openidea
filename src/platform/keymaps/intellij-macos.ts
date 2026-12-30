@@ -626,6 +626,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.newTable": [],
   "db.newColumn": [],
   "db.copyReference": ["Meta+Alt+Shift+C"],
+  // ⌘D duplicates a data source and compares what else is selected: the later binding is tried first.
+  "db.compareSchemas": ["Meta+D"],
   "db.duplicateSource": ["Meta+D"],
   "db.ddlToClipboard": ["Meta+Alt+Shift+G"],
   "db.ddlToConsole": ["Meta+Alt+Shift+B"],

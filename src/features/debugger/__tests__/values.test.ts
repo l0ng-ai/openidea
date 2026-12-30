@@ -3,7 +3,7 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { selectionExpression } from "../editor/valueTooltip";
 import { classifyValue, identifiersIn, inlineValue, shownValue, sortVariables } from "../values";
 import { inlineValuesFor } from "../editor/execution";
-import { frameLabel, groupFrames, isLibraryFrame } from "../frames";
+import { frameLabel, frameName, groupFrames, isLibraryFrame, withoutArguments } from "../frames";
 import type { StackFrame } from "@/platform/ipc";
 
 describe("value classification", () => {
@@ -151,6 +151,54 @@ describe("frames", () => {
   it("labels frames with 1-based lines", () => {
     expect(frameLabel(frame(1, "/proj/a.py", null, 21))).toBe("f1:22");
     expect(frameLabel(frame(1, null))).toBe("f1");
+  });
+
+  it.each([
+    ["Cart.add(Item,int)", "Cart.add"],
+    ["Cart.main(String[])", "Cart.main"],
+    ["Cart.<init>()", "Cart.<init>"],
+    ["Shop.Cart.Add<T>(System.Func<int, (int, string)> f)", "Shop.Cart.Add<T>"],
+    ["each(void (*)(int))", "each"],
+    ["Adder::operator()(int)", "Adder::operator()"],
+    ["Money::operator==(Money const&)", "Money::operator=="],
+    ["operator<<(std::ostream&, Money const&)", "operator<<"],
+    ["Money::operator bool()", "Money::operator bool"],
+    ["Cart::total(int) const", "Cart::total const"],
+    ["Cart::take() &&", "Cart::take &&"],
+    ["main(int, char**) [opt]", "main [opt]"],
+    ["Object.wait0(long)[native method]", "Object.wait0[native method]"],
+  ])("drops the argument list of %s", (name, short) => {
+    expect(withoutArguments(name)).toBe(short);
+  });
+
+  it.each([
+    "main",
+    "<module>",
+    "main.(*Server).Handle",
+    "com.shop.AppKt.main(App.kt:13)",
+    "Adder::operator()",
+    "(anonymous function)",
+    "(anonymous)",
+    "size(of:) -> ()",
+    "Money::operator&",
+    "a + (b)",
+    "broken)",
+    "",
+  ])("keeps the frame name '%s'", (name) => {
+    expect(withoutArguments(name)).toBe(name);
+  });
+
+  it.each([
+    [true, true, "/p/App.kt", "AppKt.main(App.kt:13)"],
+    [false, true, "/p/App.kt", "AppKt.main"],
+    [true, false, "/p/App.kt", "AppKt.main"],
+    [false, false, "/p/App.kt", "AppKt.main"],
+    [false, true, null, "AppKt.main, App.kt"],
+    [true, false, null, "AppKt.main:13"],
+    [false, false, null, "AppKt.main"],
+  ])("with lines %s and files %s, kotlin-lsp's position in a frame at %s", (lineNumbers, fileNames, path, shown) => {
+    const f = { ...frame(1, path), name: "AppKt.main(App.kt:13)" };
+    expect(frameName(f, { lineNumbers, fileNames, argumentTypes: true })).toBe(shown);
   });
 });
 

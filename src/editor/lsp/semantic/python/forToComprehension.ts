@@ -12,6 +12,7 @@ import { docOf } from "../../lsp";
 import { continuesLine } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
 import { loopVariablesClash, readsName } from "./loopVariables";
+import { partialResultSeen } from "./partialResult";
 import { pythonSyntax } from "./syntax";
 
 type Kind = "list" | "set" | "dict";
@@ -343,6 +344,7 @@ function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null 
   if (usedAfter(state, to, parsed.targets)) return null;
   // Code above can read the variables too: in a loop around this one, or in a function called later.
   if (loopVariablesClash(state, loop, loop, new Set(parsed.targets), tree.length)) return null;
+  if (partialResultSeen(state, initStmt, loop, init.name)) return null;
 
   const clauses = parsed.clauses
     .map((clause) => (clause.kind === "for" ? `for ${clause.target} in ${clause.iterable}` : `if ${clause.condition}`))

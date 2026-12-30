@@ -338,6 +338,8 @@ export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
 export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
 export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
+export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
+export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -445,6 +447,9 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
 export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
 export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
+/** IDEA's consecutive spaces inspection (`editor/lsp/semantic/javascript/repeatedSpace.ts`). */
+export const REGEXP_REPEATED_SPACE_PRODUCER = "regexp-repeated-space";
+export const REGEXP_REPEATED_SPACE_INSPECTION = "builtin:regexp-repeated-space";
 /** IDEA's duplicate character in character class inspection (`editor/lsp/semantic/javascript/duplicateClassCharacter.ts`). */
 export const REGEXP_DUPLICATE_CHARACTER_PRODUCER = "regexp-duplicate-character-in-class";
 export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-character-in-class";
@@ -454,6 +459,9 @@ export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspi
 /** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
 export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
 export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
+/** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
+export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
+export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -1082,6 +1090,24 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:editorconfig-overridden-property",
+    producer: EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+    name: "Overridden property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that a later section sets again for all the same files, as [*] after [*.md] does. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-property",
+    producer: EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
+    name: "Redundant property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that repeat the value the same files already have from an earlier section. Alt+Enter removes them.",
+    defaultLevel: "weakWarning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1323,6 +1349,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: REGEXP_REPEATED_SPACE_INSPECTION,
+    suppressId: "RegExpRepeatedSpace",
+    producer: REGEXP_REPEATED_SPACE_PRODUCER,
+    name: "Consecutive spaces",
+    group: "RegExp",
+    description:
+      "Reports two or more consecutive spaces in a regular expression literal in JavaScript and TypeScript. It is hard to see how many there are. Alt+Enter replaces them with a single space and a counted quantifier.",
+    defaultLevel: "warning",
+  },
+  {
     id: REGEXP_DUPLICATE_CHARACTER_INSPECTION,
     suppressId: "RegExpDuplicateCharacterInClass",
     producer: REGEXP_DUPLICATE_CHARACTER_PRODUCER,
@@ -1350,6 +1386,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "RegExp",
     description:
       "Reports an alternation of single characters in a regular expression literal in JavaScript and TypeScript, such as a|b|c. The character class [abc] matches the same, is simpler and can be faster. Alt+Enter replaces the alternation with it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_UNEXPECTED_ANCHOR_INSPECTION,
+    suppressId: "RegExpUnexpectedAnchor",
+    producer: REGEXP_UNEXPECTED_ANCHOR_PRODUCER,
+    name: "Begin or end anchor in unexpected position",
+    group: "RegExp",
+    description:
+      "Reports a ^ or $ that can't match where it is, in a regular expression literal in JavaScript and TypeScript: something always comes before the ^, as in /a^b/, or after the $, as in /a$b/. With the m flag they also match at line terminators, so /a\\n^b/m is not reported. An anchor meant as a character needs a backslash: \\^ or \\$.",
     defaultLevel: "warning",
   },
   {

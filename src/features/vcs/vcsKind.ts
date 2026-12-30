@@ -108,6 +108,7 @@ const GIT_ONLY = new Set([
   "vcs.log.changes.copyPatch",
   "vcs.log.changes.apply",
   "vcs.compareWithBranch",
+  "vcs.compareWithLatest",
   "vcs.showHistoryForSelection",
 ]);
 
