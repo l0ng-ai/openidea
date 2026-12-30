@@ -42,6 +42,11 @@ describe("obsolete tags", () => {
     expect(names(source)).toEqual([]);
   });
 
+  it("reads a page with many comments quickly", () => {
+    const comments = "<!-- <li>a</li> -->\n".repeat(200);
+    expect(names(`${comments}<!DOCTYPE html>${comments}<tt>a</tt>`)).toEqual(["tt"]);
+  });
+
   it("goes on after SVG", () => {
     expect(names("<svg><font></font></svg><font>a</font>")).toEqual(["font"]);
   });
@@ -83,11 +88,11 @@ describe("the replacement", () => {
   it.each([
     ["<font>a</font>", "<span>a</span>"],
     ['<font color="red">a</font>', '<span style="color: red">a</span>'],
-    ["<font color=ff0000 id=x>a</font>", '<span style="color: #ff0000" id=x>a</span>'],
+    ["<font color=ff0000 title=x>a</font>", '<span style="color: #ff0000" title=x>a</span>'],
     ["<font color='#fff'>a</font>", '<span style="color: #fff">a</span>'],
     [
-      '<font\n  id="x"\n  size="4"\n  face="Times New Roman, serif">a</font>',
-      '<span style="font-size: large; font-family: Times New Roman, serif"\n  id="x">a</span>',
+      '<font\n  lang="en"\n  size="4"\n  face="Times New Roman, serif">a</font>',
+      '<span style="font-size: large; font-family: Times New Roman, serif"\n  lang="en">a</span>',
     ],
     ["<font size=+1>a</font>", '<span style="font-size: large">a</span>'],
     ["<font size=-1>a</font>", '<span style="font-size: small">a</span>'],
@@ -118,6 +123,17 @@ describe("the replacement", () => {
     ["a style without quotes", "<big style=color:red>a</big>"],
     ["a table in <center>", "<center><p><table></table></center>"],
     ["a width in <center>", '<center><div style="max-width: 5em">a</div></center>'],
+    ["an inline size in <center>", '<center><div style="inline-size: 5em">a</div></center>'],
+    ["a class in <center>, which may set a width", '<center><div class="box">a</div></center>'],
+    ["a class, whose rules win over the attribute", '<font class="p" color="red">a</font>'],
+    ["an id", '<center id="lead">a</center>'],
+    ["a bound class", '<nobr :class="c">a</nobr>'],
+    ["a Thymeleaf attribute", '<font data-th-color="${c}" color="red">a</font>'],
+    ["Thymeleaf's th:attr", '<font th:attr="color=${c}">a</font>'],
+    ["an AngularJS attribute", '<font ng-attr-color="{{c}}">a</font>'],
+    ["an attribute in a Handlebars block", '<font {{#if a}}color="red"{{/if}}>a</font>'],
+    ["attributes from a template", '<font <%= attrs %> color="red">a</font>'],
+    ["attributes from Jinja", '<font {{ attrs }} color="red">a</font>'],
     ["an element with nothing to replace it", "<blink>a</blink>"],
     ["a tag that isn't closed", "<p><tt>a</p>"],
     ["a closing tag too many", "<tt>a</tt></tt>"],

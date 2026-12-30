@@ -45,10 +45,13 @@ const OBSOLETE = new Set([...RENAMED.keys(), ...STYLED.keys(), "font", ...NO_FIX
 const OPAQUE = new Set(["svg", "math", "noembed", "noframes", "plaintext", "xmp"]);
 
 /** HTML 4 and XHTML 1, which have these elements, unlike `<!DOCTYPE html>`. */
-const OLD_DOCTYPE = /^(?:\s|<!--[^]*?-->|<\?[^>]*>)*<!doctype\s+html\s+public\b/i;
+const OLD_DOCTYPE = /^<!doctype\s+html\s+public\b/i;
 
-/** `text-align` doesn't center tables and blocks with a width of their own, as `<center>` does. */
-const SIZED_BLOCK = /<(?:table|hr)\b|\bwidth\s*:/i;
+/**
+ * `text-align` doesn't center tables and blocks with a width of their own, as `<center>` does. A class or an id
+ * may give a block its width.
+ */
+const SIZED_BLOCK = /<(?:table|hr)\b|\b(?:width|inline-size)\s*:|\s(?:class|id)\s*=/i;
 
 /** What `<font size>` stands for, from 1 to 7. */
 const FONT_SIZES = ["x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"];
@@ -56,8 +59,12 @@ const FONT_SIZES = ["x-small", "small", "medium", "large", "x-large", "xx-large"
 const COLOR =
   /^(?:#(?:[\da-f]{3}|[\da-f]{6})|aqua|black|blue|brown|fuchsia|gray|green|lime|maroon|navy|olive|orange|pink|purple|red|silver|teal|white|yellow)$/i;
 const FONT_FAMILIES = /^[a-z][\w-]*(?: [a-z][\w-]*)*(?:\s*,\s*[a-z][\w-]*(?: [a-z][\w-]*)*)*$/i;
-/** `:color`, `[color]`, `v-bind:style`: a framework sets the attribute. */
-const BOUND = /[:.[](?:color|face|size|style)\b/;
+/**
+ * Attributes that keep a tag's look from being known here: style sheet rules for a class or an id win over
+ * `<font color>` but not over `style`, frameworks and template engines set attributes with `:color`,
+ * `[style.color]`, `data-th-color`, `th:attr` or `{{#if a}}color="red"{{/if}}`.
+ */
+const UNKNOWN_LOOK = /class|^id$|.(?:color|face|size|style)|attr|[^\w:.@#*()[\]-]/;
 
 export interface DeprecatedTag {
   /** The name in the start tag. */
@@ -86,12 +93,13 @@ export function deprecatedTags(doc: Text): DeprecatedTag[] {
 }
 
 function inspect(text: string): DeprecatedTag[] {
-  if (OLD_DOCTYPE.test(text)) return [];
   const found: { name: string; tagName: SyntaxNode; element: SyntaxNode }[] = [];
   /** Names with a start or an end tag on its own: which tags belong together is a guess. */
   const unpaired = new Set<string>();
+  let old = false;
   htmlLanguage.parser.parse(text).iterate({
-    enter: ({ name: type, node }) => {
+    enter: ({ name: type, from, to, node }) => {
+      if (type === "DoctypeDecl") old ||= OLD_DOCTYPE.test(text.slice(from, to));
       if (type === "MismatchedCloseTag" || type === "StrayCloseTag") unpaired.add(nameIn(node, text));
       if (type !== "Element") return;
       const tag = node.getChild("OpenTag") ?? node.getChild("SelfClosingTag");
@@ -105,6 +113,7 @@ function inspect(text: string): DeprecatedTag[] {
       if (OPAQUE.has(name)) return false;
     },
   });
+  if (old) return [];
   return found.map(({ name, tagName, element }) => ({
     from: tagName.from,
     to: tagName.to,
@@ -128,9 +137,11 @@ function fixOf(name: string, element: SyntaxNode, text: string): DeprecatedTag["
   const tag = RENAMED.get(name);
   if (tag) return { tag, changes: rename(tag) };
 
+  // The parser ends a tag at the `%>` of `<font <%= attributes %> color="red">`.
+  if (text.slice(open.from + 1, open.to).includes("<")) return null;
   const attributes = attributesOf(open, text);
   const names = attributes.map((a) => a.name);
-  if (new Set(names).size < names.length || names.some((n) => BOUND.test(n))) return null;
+  if (new Set(names).size < names.length || names.some((n) => UNKNOWN_LOOK.test(n))) return null;
   const styled = STYLED.get(name);
   if (styled) {
     if (name === "center" && SIZED_BLOCK.test(text.slice(open.to, element.to))) return null;
