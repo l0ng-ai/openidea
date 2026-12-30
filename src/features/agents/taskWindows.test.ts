@@ -40,6 +40,9 @@ const backend = vi.hoisted(() => ({
   closeInput: vi.fn(async () => true),
   openTask: vi.fn(),
   openHome: vi.fn(),
+  setTasksUnread: vi.fn((tasks: readonly string[], value: boolean) => {
+    for (const task of tasks) backend.state.unread[value ? "add" : "delete"](task);
+  }),
   updateComposer: vi.fn(),
   notify: vi.fn(),
   loadEntries: vi.fn(async () => {}),
@@ -107,6 +110,7 @@ vi.mock("./store", () => ({
   loadEntries: backend.loadEntries,
   openTask: backend.openTask,
   openHome: backend.openHome,
+  setTasksUnread: backend.setTasksUnread,
   useAgents: {
     subscribe: (fn: (state?: unknown, prev?: unknown) => void) => {
       backend.subscribers.add(fn);
@@ -121,6 +125,7 @@ let stop: () => void;
 beforeEach(async () => {
   vi.clearAllMocks();
   backend.updateComposer.mockReset();
+  backend.setTasksUnread.mockClear();
   backend.label = "main";
   backend.serviceOverride = undefined;
   backend.subscribers.clear();
@@ -226,6 +231,7 @@ describe("moving a conversation to a lightweight editor window", () => {
     backend.focusChanged?.({ payload: true });
     expect(taskWindowFocused("running-task")).toBe(true);
     expect(backend.state.unread.has("running-task")).toBe(false);
+    expect(backend.setTasksUnread).toHaveBeenCalledWith(["running-task"], false);
     backend.focusChanged?.({ payload: false });
     expect(taskWindowFocused("running-task")).toBe(false);
   });
