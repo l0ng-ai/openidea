@@ -1070,9 +1070,11 @@ export function Grid(props: GridProps) {
     setHeldCol(col);
     const headerAt = (x: number, y: number) => {
       const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-col-index]");
-      return cell === undefined || cell === null ? null : Number(cell.dataset.colIndex);
+      return cell && scrollRef.current?.contains(cell) ? Number(cell.dataset.colIndex) : null;
     };
+    let moved = false;
     const over = (ev: PointerEvent) => {
+      moved = true;
       setDropCol(headerAt(ev.clientX, ev.clientY));
     };
     const up = (ev: PointerEvent) => {
@@ -1082,6 +1084,7 @@ export function Grid(props: GridProps) {
       const to = headerAt(ev.clientX, ev.clientY);
       setHeldCol(null);
       setDropCol(null);
+      if (ev.type === "pointercancel" || (moved && to === null)) return;
       if (to !== null && to !== col) {
         props.onMoveColumn?.(col, to);
       } else {

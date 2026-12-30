@@ -389,6 +389,17 @@ export function DataView(props: DataViewProps) {
   const [range, setRange] = useState<GridRange | null>(null);
   const [filterAt, setFilterAt] = useState<{ col: number; anchor: HTMLElement } | null>(null);
 
+  // Filters and sorting use column indices, so remap them when columns move.
+  const moveColumn = (from: number, to: number) => {
+    const indices = columns.map((_, i) => i);
+    indices.splice(to, 0, ...indices.splice(from, 1));
+    setShaping({
+      key: indices.map((i) => columns[i]!.name).join("\u0000"),
+      filter: new Map([...filter].map(([i, values]) => [indices.indexOf(i), values])),
+      sort: localSort && { ...localSort, column: indices.indexOf(localSort.column) },
+    });
+    props.onMoveColumn?.(from, to);
+  };
   const local = !props.onSort;
   // Display row → loaded row; `null` keeps the identity (no filter, no local sort).
   const shaped = useMemo(
@@ -578,7 +589,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
-            onMoveColumn={props.onMoveColumn}
+            onMoveColumn={props.onMoveColumn && moveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}

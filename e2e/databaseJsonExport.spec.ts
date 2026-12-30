@@ -64,6 +64,20 @@ async function openExport(page: Page) {
   return dialog;
 }
 
+test("dragging a result header moves its values and exported field together", async ({ workbench: page }) => {
+  await seedResult(page);
+  const grid = page.getByRole("grid", { name: "Result 1", exact: true });
+  const headers = grid.locator("[data-col-index]");
+  await headers.nth(2).getByText("note").dragTo(headers.first().getByText("id"));
+  await expect(headers.first()).toContainText("note");
+  await expect(grid.getByRole("gridcell").first()).toContainText("9007199254740993");
+  await page.getByRole("button", { name: "Export Data", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Copy as JSON", exact: true }).click();
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(1);
+  const json = (await ipcCalls(page, "clipboard_write_text"))[0]!.text as string;
+  expect(json.trimStart()).toMatch(/^\[\s*\{\s*"note": "9007199254740993"/);
+});
+
 test("the toolbar extractor copies only selected cells and Copy as leaves it selected", async ({ workbench: page }) => {
   await seedResult(page);
   const extractor = page.getByRole("button", { name: "Data extractor", exact: true });
