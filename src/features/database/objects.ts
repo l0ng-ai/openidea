@@ -55,6 +55,7 @@ export function qualifiedName(driver: DbDriver, schema: string, name: string): s
 
 export type DbObjectKind =
   | "table"
+  | "foreignTable"
   | "view"
   | "materializedView"
   | "column"
@@ -122,6 +123,7 @@ export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
   driver !== "jdbc" &&
   runsSql(driver) &&
   (o.kind === "table" ||
+    o.kind === "foreignTable" ||
     o.kind === "column" ||
     (o.kind === "view" && driver !== "sqlite" && (driver !== "oracle" || o.schema === oracleSchema(user))) ||
     (o.kind === "index" && driver === "postgres") ||
@@ -195,6 +197,8 @@ export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): st
     case "schema":
       if (driver === "oracle") return `drop user ${ident(driver, o.name)} cascade;`;
       return `drop ${driver === "mysql" || driver === "clickhouse" ? "database" : "schema"} ${ifExists}${ident(driver, o.name)}${cascade};`;
+    case "foreignTable":
+      return `drop foreign table ${ifExists}${qualifiedName(driver, o.schema, o.name)}${cascade};`;
     case "materializedView":
       if (driver === "clickhouse") return `drop table ${ifExists}${qualifiedName(driver, o.schema, o.name)};`;
       return `drop materialized view ${ifExists}${qualifiedName(driver, o.schema, o.name)}${cascade};`;
@@ -410,6 +414,8 @@ function commentLiteral(driver: DbDriver, text: string): string {
 export interface CommentEdit {
   original: string;
   value: string;
+  /** PostgreSQL comments on a foreign table by that name. */
+  foreignTable?: boolean;
 }
 
 /**
@@ -431,7 +437,10 @@ function commentSql(
     const v = comment.value;
     if (driver === "mysql") out.push(`alter table ${q} comment = ${commentLiteral(driver, v)};`);
     else if (!v && driver === "snowflake") out.push(`alter table ${q} unset comment;`);
-    else out.push(`comment on table ${q} is ${v || driver !== "postgres" ? commentLiteral(driver, v) : "null"};`);
+    else
+      out.push(
+        `comment on ${comment.foreignTable ? "foreign table" : "table"} ${q} is ${v || driver !== "postgres" ? commentLiteral(driver, v) : "null"};`,
+      );
   }
   if (driver === "mysql") return out;
   for (const c of columns) {
@@ -502,7 +511,9 @@ export interface KeySupport {
   check: boolean;
 }
 
-export function keySupport(driver: DbDriver): KeySupport {
+export function keySupport(driver: DbDriver, foreignTable = false): KeySupport {
+  // PostgreSQL checks the rows of a foreign table, and has no index or key of them.
+  if (foreignTable) return { primaryKey: false, uniqueKey: false, index: false, foreignKey: false, check: true };
   switch (driver) {
     case "postgres":
     case "mysql":

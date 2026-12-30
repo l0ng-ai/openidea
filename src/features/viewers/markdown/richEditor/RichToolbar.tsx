@@ -246,7 +246,7 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
           disabled: Boolean(tableInfo),
         })}
         {toolBtn(
-          "db-table",
+          "db-table-outline",
           tx("Insert Table"),
           () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
           {

@@ -379,6 +379,7 @@ async fn uploads_compares_syncs_and_downloads() {
         exclude: &exclude,
         preserve_time: true,
         writes: None,
+        versions: None,
         cancel: CancellationToken::new(),
     };
 
@@ -484,6 +485,7 @@ async fn compares_with_one_find_over_ssh_and_falls_back_to_listing_folders() {
             exclude: &exclude,
             preserve_time: true,
             writes: None,
+            versions: None,
             cancel: CancellationToken::new(),
         };
         let before = calls.load(std::sync::atomic::Ordering::SeqCst);
@@ -586,7 +588,15 @@ impl Mapped {
     }
 
     fn deployment<'a>(&'a self, fs: &'a RemoteFs, cancel: CancellationToken) -> Deployment<'a> {
-        Deployment { fs, map: &self.map, exclude: &self.exclude, preserve_time: true, writes: None, cancel }
+        Deployment {
+            fs,
+            map: &self.map,
+            exclude: &self.exclude,
+            preserve_time: true,
+            writes: None,
+            versions: None,
+            cancel,
+        }
     }
 }
 

@@ -179,8 +179,7 @@ struct Built {
     children: Vec<Built>,
 }
 
-fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built> {
-    let idx = LineIndex::new(text);
+fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str, idx: &LineIndex) -> Vec<Built> {
     let src = text.as_bytes();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&q.query, tree.root_node(), src);
@@ -372,20 +371,25 @@ pub(crate) fn outline(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) ->
             flavor: b.raw.flavor,
         }
     }
-    let mut items: Vec<OutlineItem> = collect(g, q, tree, text).into_iter().map(convert).collect();
-    if g.spec.name == "python" {
-        attach_python_attributes(tree, text, &mut items);
+    let idx = LineIndex::new(text);
+    let mut items: Vec<OutlineItem> = collect(g, q, tree, text, &idx).into_iter().map(convert).collect();
+    if g.spec.name == "python" && has_class(&items) {
+        attach_python_attributes(tree, text, &idx, &mut items);
     }
     items
+}
+
+/// Whether any item, at any depth, is a class: receiver-assigned attributes can only attach to one.
+fn has_class(items: &[OutlineItem]) -> bool {
+    items.iter().any(|item| item.kind == SymbolKind::Class || has_class(&item.children))
 }
 
 /// Adds class attributes assigned on the receiver (`self.size = 0`) to their class: the outline
 /// query lists class-body assignments only, while inheritance reads fields from this outline
 /// instead of asking a language server.
-fn attach_python_attributes(tree: &Tree, text: &str, items: &mut [OutlineItem]) {
-    let idx = LineIndex::new(text);
+fn attach_python_attributes(tree: &Tree, text: &str, idx: &LineIndex, items: &mut [OutlineItem]) {
     let mut by_class: HashMap<ide_core::Range, Vec<super::python_facts::PythonAttribute>> =
-        super::python_facts::outline_attributes(tree, text, &idx).into_iter().collect();
+        super::python_facts::outline_attributes(tree, text, idx).into_iter().collect();
     if by_class.is_empty() {
         return;
     }
@@ -561,7 +565,8 @@ pub(crate) fn tags(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Ve
         }
     }
     let mut out = Vec::new();
-    walk(collect(g, q, tree, text), None, &mut out);
+    let idx = LineIndex::new(text);
+    walk(collect(g, q, tree, text, &idx), None, &mut out);
     out
 }
 

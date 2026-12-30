@@ -1,0 +1,31 @@
+id = "test.reveal-at"
+name = "Reveal-at fixture"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[[contributes.views]]
+id = "panel"
+title = "Panel"
+location = "right"
+web = "web/popup.html"
+
+[[contributes.dialogs]]
+id = "card"
+title = "Anchored Card"
+web = "web/popup.html"
+width = 360
+height = 200
+popup = true
+
+[[contributes.dialogs]]
+id = "modal"
+title = "Modal Dialog"
+web = "web/popup.html"
+width = 360
+height = 200
+
+[[contributes.commands]]
+id = "reveal-at"
+title = "Reveal popup at range"

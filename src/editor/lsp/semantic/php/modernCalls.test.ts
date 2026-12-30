@@ -319,6 +319,111 @@ describe("redundant casts", () => {
   });
 });
 
+describe("static closures", () => {
+  it.each([
+    ["$f = function ($x) { return $x * 2; };", "$f = static function ($x) { return $x * 2; };"],
+    ["$f = fn($x) => $x + $y;", "$f = static fn($x) => $x + $y;"],
+    ["$f = function &() use ($a) { return $a; };", "$f = static function &() use ($a) { return $a; };"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("reports the keyword only", () => {
+    expect(rewrites("$f = fn() => 1;").map(([t]) => t)).toEqual(["fn"]);
+  });
+
+  it("leaves closures that may use $this alone", () => {
+    expect(rewrites("$f = function () { return $this->a; };")).toEqual([]);
+    expect(rewrites("$f = fn() => $THIS;")).toEqual([]);
+    expect(rewrites("$f = function () { include 'view.php'; };")).toEqual([]);
+    expect(rewrites("$f = static function () {}; $g = static fn() => 1;")).toEqual([]);
+  });
+
+  it("reports only the outer closure when the inner one uses $this", () => {
+    expect(rewrites("$f = function () { return fn() => $this; };")).toEqual([]);
+    expect(rewrites("$f = function () { return fn() => 1; };").map(([t]) => t)).toEqual(["function", "fn"]);
+  });
+
+  it("needs PHP 5.4", () => {
+    setSettings("5.3");
+    expect(rewrites("$f = function () {};")).toEqual([]);
+  });
+});
+
+describe("nullsafe operator", () => {
+  it.each([
+    ["$v = $a !== null ? $a->b() : null;", "$v = $a?->b();"],
+    ["$v = null !== $a ? $a->b : null;", "$v = $a?->b;"],
+    ["$v = $a === null ? null : $a->b;", "$v = $a?->b;"],
+    ["$v = $o->p !== NULL ? $o->p->q['k']->r() : null;", "$v = $o->p?->q['k']->r();"],
+    ["$v = $a !== null ? $a->b->c($a->d) : null;", "$v = $a?->b->c($a->d);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves other ternaries alone", () => {
+    expect(rewrites("$v = $a != null ? $a->b : null;")).toEqual([]);
+    expect(rewrites("$v = $a !== null ? $a->b : 0;")).toEqual([]);
+    expect(rewrites("$v = $a === null ? $a->b : null;")).toEqual([]);
+    expect(rewrites("$v = $a !== null ? $b->c : null;")).toEqual([]);
+    expect(rewrites("$v = $a !== null ? f($a->b) : null;")).toEqual([]);
+    expect(rewrites("$v = $a !== null ? $a::b() : null;")).toEqual([]);
+    expect(rewrites("$v = f() !== null ? f()->b : null;")).toEqual([]);
+  });
+
+  it("needs PHP 8.0", () => {
+    setSettings("7.4");
+    expect(rewrites("$v = $a !== null ? $a->b : null;")).toEqual([]);
+  });
+});
+
+describe("first-class callables", () => {
+  it.each([
+    ["$f = Closure::fromCallable('strlen');", "$f = strlen(...);"],
+    ['$f = \\Closure::fromCallable("Foo::bar");', "$f = Foo::bar(...);"],
+    ["$f = Closure::fromCallable([$this, 'run']);", "$f = $this->run(...);"],
+    ["$f = Closure::fromCallable(array(Foo::class, 'run'));", "$f = Foo::run(...);"],
+    ["$f = closure::FROMCALLABLE(['Foo', 'run']);", "$f = Foo::run(...);"],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("qualifies names from strings in a namespace", () => {
+    expect(rewrites("namespace App; $f = Closure::fromCallable('strlen');").map(([, r]) => r)).toEqual([
+      "namespace App; $f = \\strlen(...);",
+    ]);
+    expect(rewrites("use Foo\\Bar; $f = Closure::fromCallable([Bar::class, 'x']);").map(([, r]) => r)).toEqual([
+      "use Foo\\Bar; $f = Bar::x(...);",
+    ]);
+  });
+
+  it("leaves other arguments alone", () => {
+    expect(rewrites("$f = Closure::fromCallable($callable);")).toEqual([]);
+    expect(rewrites("$f = Closure::fromCallable([$obj, 'run']);")).toEqual([]);
+    expect(rewrites("$f = Closure::fromCallable('self::run');")).toEqual([]);
+    expect(rewrites('$f = Closure::fromCallable("run$x");')).toEqual([]);
+    expect(rewrites("$f = Foo::fromCallable('strlen');")).toEqual([]);
+  });
+
+  it("needs PHP 8.1", () => {
+    setSettings("8.0");
+    expect(rewrites("$f = Closure::fromCallable('strlen');")).toEqual([]);
+  });
+});
+
+describe("implode argument order", () => {
+  it.each([
+    ["$s = implode($parts, ', ');", "$s = implode(', ', $parts);"],
+    ['$s = \\JOIN(explode(",", $x), "-");', '$s = \\JOIN("-", explode(",", $x));'],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+
+  it("leaves the PHP 8 order alone", () => {
+    expect(rewrites("$s = implode(', ', $parts); $t = implode($a, $b); $u = implode('a', 'b');")).toEqual([]);
+  });
+});
+
 describe("Alt+Enter and the inspection", () => {
   it("offers the fix at the caret, also with the inspection off", () => {
     const view = mount("<?php if (is_n¦ull($x)) {}");

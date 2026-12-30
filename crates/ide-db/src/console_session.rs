@@ -15,10 +15,23 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 /// Consoles of one target that can keep a connection, beside those of the pool.
 pub(crate) const MAX_SESSIONS: u32 = 4;
 
+/// The words `sql` starts with, up to the first other token. Comments are skipped.
+fn words(sql: &str, driver: DbDriver) -> impl Iterator<Item = &str> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        at = split::skip_ws_and_comments(sql, at, driver);
+        let rest = &sql[at..];
+        let word = &rest[..rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len())];
+        at += word.len();
+        (!word.is_empty()).then_some(word)
+    })
+}
+
 /// `Some(true)`: `sql` opens a transaction, `Some(false)`: it ends the open one.
 fn transaction_control(sql: &str, driver: DbDriver) -> Option<bool> {
     let mut rest = sql;
     let first = leading_word(&mut rest).to_ascii_uppercase();
+    let options = rest;
     let second = leading_word(&mut rest).to_ascii_uppercase();
     match first.as_str() {
         // A block, not a transaction.
@@ -28,7 +41,7 @@ fn transaction_control(sql: &str, driver: DbDriver) -> Option<bool> {
         "START" if second == "TRANSACTION" => Some(true),
         "SET" if matches!(second.as_str(), "AUTOCOMMIT" | "IMPLICIT_TRANSACTIONS") => Some(true),
         "COMMIT" | "END" | "ABORT" => Some(false),
-        "ROLLBACK" if !sql.split_whitespace().any(|word| word.eq_ignore_ascii_case("TO")) => Some(false),
+        "ROLLBACK" if !words(options, driver).any(|word| word.eq_ignore_ascii_case("TO")) => Some(false),
         _ => None,
     }
 }
@@ -44,6 +57,26 @@ fn statements(sql: &str, driver: DbDriver) -> Vec<String> {
 
 pub(crate) fn opens_transaction(sql: &str, driver: DbDriver) -> bool {
     statements(sql, driver).iter().any(|sql| transaction_control(sql, driver) == Some(true))
+}
+
+/// Whether `sql` leaves no transaction open. `AND CHAIN` opens the next one at once.
+pub(crate) fn ends_transaction(sql: &str, driver: DbDriver) -> bool {
+    let chained = |sql: &str| {
+        let mut options = sql;
+        leading_word(&mut options);
+        let words: Vec<_> = words(options, driver).collect();
+        words.windows(2).any(|pair| pair[0].eq_ignore_ascii_case("AND") && pair[1].eq_ignore_ascii_case("CHAIN"))
+    };
+    statements(sql, driver)
+        .iter()
+        .filter_map(|sql| transaction_control(sql, driver).map(|opens| opens || chained(sql)))
+        .next_back()
+        == Some(false)
+}
+
+/// Whether `sql` ends a transaction somewhere, also when it then fails.
+pub(crate) fn may_end_transaction(sql: &str, driver: DbDriver) -> bool {
+    statements(sql, driver).iter().any(|sql| transaction_control(sql, driver) == Some(false))
 }
 
 /// Whether a later statement of the console depends on `sql` having run on its connection.
@@ -287,6 +320,33 @@ mod tests {
             (Mysql, "SHOW TABLES"),
         ] {
             assert!(!needs_session(sql, driver), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_transaction_ends_unless_another_follows() {
+        for sql in [
+            "rollback;",
+            "COMMIT",
+            "END",
+            "commit and no chain",
+            "INSERT INTO t VALUES (1); COMMIT;",
+            "-- back to the start\nROLLBACK",
+            "rollback -- back to start",
+            "/* commit and chain */ COMMIT",
+        ] {
+            assert!(ends_transaction(sql, DbDriver::Postgres), "{sql}");
+        }
+        for sql in [
+            "ROLLBACK TO s",
+            "ROLLBACK /* only */ TO s",
+            "COMMIT AND CHAIN;",
+            "COMMIT AND -- again\n CHAIN",
+            "ROLLBACK; BEGIN",
+            "SELECT 'rollback'",
+            "INSERT INTO t VALUES (1)",
+        ] {
+            assert!(!ends_transaction(sql, DbDriver::Postgres), "{sql}");
         }
     }
 

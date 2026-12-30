@@ -195,7 +195,7 @@ describe("PHP Invert if statement", () => {
   it("is a PHP intention that works on the text at the time it runs", () => {
     const view = new EditorView({ state: stateOf("if (!($a))¦ { x(); } else {}") });
     const intentions = languageSemantics("php")!.intentions!(view);
-    expect(intentions.map((i) => i.label)).toEqual(["Invert if statement"]);
+    expect(intentions.map((i) => i.label)).toEqual(["Invert if statement", "Remove braces from 'if' statement"]);
     view.dispatch({ changes: { from: 6, insert: "$b = 2; " } });
     void intentions[0]!.run();
     expect(view.state.doc.toString()).toBe("<?php $b = 2; if ($a) {} else { x(); }");

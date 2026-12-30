@@ -662,6 +662,37 @@ fn java_analyzer_settings_that_are_no_object_stay_as_they_are() {
 }
 
 #[test]
+fn java_analyzer_gets_the_java_hard_wrap_unless_its_own_options_name_one() {
+    let configured = |name: &str, own: Option<serde_json::Value>, init: Option<serde_json::Value>, columns| {
+        let mut s = Settings::default();
+        let own = ide_core::settings::LanguageServerSettings {
+            settings: own,
+            initialization_options: init,
+            ..Default::default()
+        };
+        s.language_servers.insert(name.into(), own);
+        let mut cfg = server(name);
+        server_protocol_overrides(&mut cfg, &s);
+        crate::apply::configure_java_analyzer_hard_wrap(&mut cfg, columns);
+        cfg.settings
+    };
+    let sent = |columns: u32| Some(serde_json::json!({ "format": { "max_line_length": columns } }));
+    assert_eq!(configured("java-analyzer", None, None, Some(100)), sent(100));
+    assert_eq!(configured("java-analyzer", None, None, None), None);
+    assert_eq!(configured("jdtls", None, None, Some(100)), None);
+    // A width in the server's own settings or initialization options wins; its other options stay.
+    assert_eq!(configured("java-analyzer", sent(140), None, Some(100)), sent(140));
+    assert_eq!(configured("java-analyzer", None, sent(140), Some(100)), None);
+    let upper = Some(serde_json::json!({ "format": { " MAX_LINE_LENGTH ": 140 } }));
+    assert_eq!(configured("java-analyzer", upper.clone(), None, Some(100)), upper);
+    assert_eq!(
+        configured("java-analyzer", Some(serde_json::json!({ "format": { "indent_size": 2 } })), None, Some(100)),
+        Some(serde_json::json!({ "format": { "indent_size": 2, "max_line_length": 100 } }))
+    );
+    assert_eq!(configured("java-analyzer", Some(serde_json::json!([])), None, Some(100)), Some(serde_json::json!([])));
+}
+
+#[test]
 fn java_analyzer_gets_a_project_encoding_other_than_utf8() {
     let tmp = folder_without_maven_options();
     let configured = |s: &Settings| {
@@ -3700,6 +3731,79 @@ fn vue_setup(tmp: &Path, tools_ts: &str, project_ts: &str) -> (std::path::PathBu
 }
 
 #[test]
+fn vue_auto_keeps_vtsls_bundled_typescript_for_an_old_workspace_sdk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tools, project) = vue_setup(tmp.path(), "typescript.js", "typescript.js");
+    let bin = tools.join(".bin/vue-language-server");
+    let lib = project.join("node_modules/typescript/lib");
+    let manifest = lib.parent().unwrap().join("package.json");
+    std::fs::write(&manifest, r#"{"version":"4.9.5"}"#).unwrap();
+    let options = |root: &Path, version: &str, command: &Path| {
+        let mut s = Settings::default();
+        s.languages.typescript.version = version.into();
+        s.tools.insert(
+            "vue-language-server".into(),
+            ide_core::settings::ToolSettings { path: command.to_string_lossy().into_owned() },
+        );
+        let mut cfg = server("vtsls");
+        configure_server(&mut cfg, &project, root, &s);
+        serde_json::to_value(cfg.initialization_options).unwrap()
+    };
+    let path = lib.to_string_lossy();
+    assert_eq!(options(&project, "auto", &bin)["typescript"]["tsdk"], path.as_ref());
+    std::fs::write(project.join("Panel.vue"), "").unwrap();
+    assert_eq!(options(&project, "auto", &tools.join("missing"))["typescript"]["tsdk"], path.as_ref());
+    for version in ["auto", ""] {
+        let opts = options(&project, version, &bin);
+        assert_eq!(opts["vtsls"]["tsserver"]["globalPlugins"][0]["name"], "@vue/typescript-plugin");
+        assert!(opts.pointer("/typescript/tsdk").is_none());
+        assert!(opts.pointer("/vtsls/autoUseWorkspaceTsdk").is_none());
+    }
+    for version in ["workspace", path.as_ref()] {
+        assert_eq!(options(&project, version, &bin)["typescript"]["tsdk"], path.as_ref());
+    }
+    // A package's own SDK wins over the hoisted 4.9.5, even if its version is unknown.
+    let app = project.join("packages/web");
+    let local = app.join("node_modules/typescript/lib");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("tsserver.js"), "").unwrap();
+    std::fs::write(app.join("Panel.vue"), "").unwrap();
+    for version in ["5.0.4", "6.0.3", "unknown"] {
+        std::fs::write(local.parent().unwrap().join("package.json"), format!(r#"{{"version":"{version}"}}"#)).unwrap();
+        let opts = options(&app, "auto", &bin);
+        assert_eq!(opts["typescript"]["tsdk"], local.to_string_lossy().as_ref());
+        assert_eq!(opts["vtsls"]["autoUseWorkspaceTsdk"], true);
+    }
+}
+
+#[test]
+fn vue_auto_needs_tsserver_protocol_in_typescript_js() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tools, project) = vue_setup(tmp.path(), "typescript.js", "typescript.js");
+    let lib = project.join("node_modules/typescript/lib");
+    let configured = |setting: &str| {
+        let mut s = Settings::default();
+        s.languages.typescript.version = setting.into();
+        let mut cfg = server("vue-language-server");
+        cfg.command = tools.join(".bin/vue-language-server").to_string_lossy().into_owned();
+        configure_server(&mut cfg, &project, &project, &s);
+        cfg
+    };
+    let selected = [format!("--tsdk={}", lib.to_string_lossy())];
+    for version in ["5.3.3", "5.2.2", "4.9.5"] {
+        std::fs::write(lib.parent().unwrap().join("package.json"), format!(r#"{{"version":"{version}"}}"#)).unwrap();
+        assert_eq!(configured("workspace").args, selected);
+        let auto = configured("auto");
+        assert!(auto.launch_error.is_none());
+        assert_eq!(auto.args.is_empty(), version != "5.3.3", "{version}");
+    }
+    // Falling back to the same old SDK through the server's own dependencies cannot work either.
+    std::fs::write(tools.join("typescript/package.json"), r#"{"version":"4.9.5"}"#).unwrap();
+    assert!(configured("auto").launch_error.is_some());
+    assert_eq!(configured("workspace").args, selected);
+}
+
+#[test]
 fn vue_language_server_gets_a_typescript_with_the_language_service_api() {
     // Issue #25: `typescript@latest` (7.x) in the tools dir has no `ts.server`.
     let mut bundled = Settings::default();
@@ -3751,8 +3855,23 @@ fn vue_language_server_gets_a_typescript_with_the_language_service_api() {
     assert_eq!(cfg.args, [format!("--tsdk={}", lib.to_string_lossy())]);
 }
 
+#[test]
+fn vue_server_beside_the_selected_node_uses_its_own_typescript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (tools, project) = vue_setup(tmp.path(), "typescript.js", "typescript.js");
+    let bin = tools.join(".bin");
+    npm_shim(&bin, "vue-language-server");
+    let mut s = Settings::default();
+    s.languages.node.interpreter = bin.join(exe("node")).to_string_lossy().into_owned();
+    s.languages.typescript.version = "bundled".into();
+    let mut cfg = server("vue-language-server");
+    configure_server(&mut cfg, &project, &project, &s);
+    assert_eq!(cfg.launch_error, None);
+    assert!(cfg.args.is_empty(), "unexpected workspace fallback: {:?}", cfg.args);
+}
+
 /// An npm shim for `name` in `dir`: `name.cmd` on Windows, an executable elsewhere.
-fn npm_shim(dir: &Path, name: &str) -> std::path::PathBuf {
+pub(crate) fn npm_shim(dir: &Path, name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let shim = dir.join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_owned() });
     std::fs::write(&shim, "").unwrap();

@@ -440,6 +440,7 @@ async fn local_deployment_runs_on_the_project_host() {
     for cmd in [
         "deploy_coverage",
         "deploy_upload",
+        "deploy_overwrite",
         "deploy_upload_revisions",
         "deploy_download",
         "deploy_delete_remote",
@@ -525,7 +526,9 @@ async fn local_deployment_runs_on_the_project_host() {
     assert!(host.ssh.connected().is_empty());
     invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
     invoke(&peer, "open_project", json!({"path": project})).await.unwrap();
-    let deployment = json!({"servers": [{"id":"local", "kind":"local", "rootPath":target}], "defaultServer":"local"});
+    let deployment = json!({
+        "servers": [{"id":"local", "kind":"local", "rootPath":target}], "defaultServer":"local", "warnOnOverwrite":true
+    });
     invoke(&peer, "settings_set", json!({"scope":"project", "key":"deployment", "value":deployment.to_string()}))
         .await
         .unwrap();
@@ -542,6 +545,14 @@ async fn local_deployment_runs_on_the_project_host() {
     let report = invoke(&peer, "deploy_download", json!({"paths":[file], "request":1002})).await.unwrap();
     assert_eq!(report["files"], 1);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "host download");
+    std::fs::write(target.join("local.txt"), "remote edit").unwrap();
+    let blocked = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1003})).await.unwrap();
+    assert_eq!(blocked["files"], 0, "{blocked}");
+    assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "remote edit");
+    let approved =
+        invoke(&peer, "deploy_overwrite", json!({"conflict":blocked["conflicts"][0], "request":1004})).await.unwrap();
+    assert_eq!(approved["files"], 1, "{approved}");
+    assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "host download");
     invoke(&peer, "deploy_delete_remote", json!({"paths":[file]})).await.unwrap();
     assert!(!target.join("local.txt").exists());
     invoke(&peer, "close_project", json!({})).await.unwrap();

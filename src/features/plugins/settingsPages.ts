@@ -84,7 +84,7 @@ export function projectSettingsDialog(pluginId: string, decl: DialogDecl): () =>
     void import("./views/dialog").then(({ projectDialog, openPluginDialog }) => {
       if (disposed) return;
       remove ??= projectDialog(pluginId, decl);
-      openPluginDialog(pluginId, decl.id);
+      openPluginDialog(pluginId, decl.id, e.anchor ?? null);
     });
   });
   return () => {

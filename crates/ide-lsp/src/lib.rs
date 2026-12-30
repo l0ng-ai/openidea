@@ -2073,20 +2073,31 @@ impl LspManager {
         let weak = self.me.clone();
         self.runtime.spawn(async move {
             let code = peer.closed().await;
+            let stopped_reading = peer.stopped_reading();
             if registration.is_some() && peer.pid().is_some() {
                 peer.kill();
                 peer.exited().await;
             }
             drop(registration);
             if let Some(me) = weak.upgrade() {
-                me.on_instance_closed(server, generation, code).await;
+                me.on_instance_closed(server, generation, code, stopped_reading).await;
             }
         });
     }
 
-    async fn on_instance_closed(self: Arc<Self>, server: Arc<Server>, generation: u64, code: Option<i32>) {
+    async fn on_instance_closed(
+        self: Arc<Self>,
+        server: Arc<Server>,
+        generation: u64,
+        code: Option<i32>,
+        stopped_reading: bool,
+    ) {
         if self.shutting_down.load(Ordering::Acquire) {
             return;
+        }
+        if stopped_reading {
+            tracing::warn!("{} stopped reading its input", server.name);
+            server.set_stopped_reading(generation);
         }
         // Read the stderr of this instance before `on_closed` retires it: a new instance may
         // start and clear the buffer before the notice below is emitted.
@@ -2913,15 +2924,14 @@ impl LspManager {
         Ok((snap, targets))
     }
 
-    async fn call<P: Serialize, R: DeserializeOwned>(
+    async fn request_raw(
         &self,
         t: &Target,
         method: &str,
-        params: P,
+        mut params: Value,
         cancel: Option<&CancellationToken>,
         timeout: Duration,
-    ) -> IdeResult<R> {
-        let mut params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+    ) -> IdeResult<Value> {
         // ImplementationParams accepts an optional client work-done token. Servers
         // may report on it even when implementationProvider is advertised as `true`.
         let progress = (method == "textDocument/implementation")
@@ -2937,7 +2947,7 @@ impl LspManager {
             let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
             convert::clamp_positions(&mut value);
-            serde_json::from_value(value).map_err(|e| RpcError::Protocol(format!("{method}: {e}")))
+            Ok::<_, RpcError>(value)
         };
         let result = match tokio::time::timeout(timeout, fut).await {
             Ok(r) => r.map_err(|e| rpc_err(&t.server.name, method, e)),
@@ -2947,6 +2957,50 @@ impl LspManager {
             self.check_injected_request(doc, version)?;
         }
         result
+    }
+
+    async fn call<P: Serialize, R: DeserializeOwned>(
+        &self,
+        t: &Target,
+        method: &str,
+        params: P,
+        cancel: Option<&CancellationToken>,
+        timeout: Duration,
+    ) -> IdeResult<R> {
+        let params = serde_json::to_value(params).map_err(|e| IdeError::internal(e.to_string()))?;
+        let value = self.request_raw(t, method, params, cancel, timeout).await?;
+        serde_json::from_value(value)
+            .map_err(|e| rpc_err(&t.server.name, method, RpcError::Protocol(format!("{method}: {e}"))))
+    }
+
+    async fn call_value(
+        &self,
+        t: &Target,
+        method: &str,
+        params: Value,
+        cancel: Option<&CancellationToken>,
+        timeout: Duration,
+    ) -> IdeResult<Value> {
+        self.request_raw(t, method, params, cancel, timeout).await
+    }
+
+    async fn call_value_retrying(
+        &self,
+        t: &Target,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> IdeResult<Value> {
+        let mut attempt = 0;
+        loop {
+            match self.call_value(t, method, params.clone(), None, timeout).await {
+                Err(e) if e.kind == ErrorKind::Cancelled && attempt < STALE_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(STALE_RETRY_DELAY).await;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// [`Self::call`], asked again when the server withdrew the answer because the text changed
@@ -3006,7 +3060,7 @@ impl LspManager {
             params["context"] = context;
             let cancel = &cancel;
             async move {
-                let r = self.call::<_, Value>(t, "textDocument/completion", params, Some(cancel), COMPLETION_TIMEOUT);
+                let r = self.call_value(t, "textDocument/completion", params, Some(cancel), COMPLETION_TIMEOUT);
                 (t, r.await)
             }
         });
@@ -3033,18 +3087,14 @@ impl LspManager {
                             "arguments": [snap.uri, pos.line, pos.col]
                         });
                         if let Ok(extra) = self
-                            .call::<_, Value>(
-                                t,
-                                "workspace/executeCommand",
-                                params,
-                                Some(&cancel),
-                                Duration::from_secs(1),
-                            )
+                            .call_value(t, "workspace/executeCommand", params, Some(&cancel), Duration::from_secs(1))
                             .await
                         {
                             items.extend(convert::parse_completion_response(extra).1);
                         }
                     }
+                    let injected = self.is_injected_doc(doc);
+                    let mut non_injected_bound: Option<bool> = None;
                     let conv = self.conv(t.enc());
                     let list = out.value.get_or_insert(CompletionList { is_incomplete: false, items: Vec::new() });
                     list.is_incomplete |= incomplete;
@@ -3053,7 +3103,16 @@ impl LspManager {
                             return None;
                         }
                         let mut item = convert::completion_item(&conv, &snap.path, i, t.server.id);
-                        self.bound_completion(doc, &mut item).then_some(item)
+                        let keep = if injected {
+                            self.bound_completion(doc, &mut item)
+                        } else if let Some(keep) = non_injected_bound {
+                            keep
+                        } else {
+                            let keep = self.bound_completion(doc, &mut item);
+                            non_injected_bound = Some(keep);
+                            keep
+                        };
+                        keep.then_some(item)
                     }));
                 }
                 Err(e) => out.fail(e),
@@ -3077,8 +3136,7 @@ impl LspManager {
             params["context"] = json!({ "triggerKind": if automatic { 2 } else { 1 } });
             let cancel = &cancel;
             async move {
-                let r =
-                    self.call::<_, Value>(t, "textDocument/inlineCompletion", params, Some(cancel), COMPLETION_TIMEOUT);
+                let r = self.call_value(t, "textDocument/inlineCompletion", params, Some(cancel), COMPLETION_TIMEOUT);
                 (t, r.await)
             }
         });
@@ -4729,11 +4787,7 @@ impl LspManager {
         let requests = targets.iter().map(|t| {
             let lsp_range = snap.range(t, range);
             let diagnostics: Vec<lsp::Diagnostic> = if with_diagnostics {
-                t.server
-                    .diagnostics_for(&snap.path)
-                    .into_iter()
-                    .filter(|d| convert::ranges_overlap(d.range, lsp_range))
-                    .collect()
+                t.server.diagnostics_matching(&snap.path, |d| convert::ranges_overlap(d.range, lsp_range))
             } else {
                 Vec::new()
             };
@@ -6120,9 +6174,8 @@ impl LspManager {
             .collect();
         let Some(t) = targets.first() else { return Ok(None) };
         let params = json!({ "textDocument": snap.ident(), "range": snap.range(t, range) });
-        let r: Option<Value> =
-            self.call(t, "textDocument/semanticTokens/range", params, Some(&cancel), DEFAULT_TIMEOUT).await?;
-        let Some(data) = r.as_ref().and_then(semantic_token_array) else { return Ok(None) };
+        let r = self.call_value(t, "textDocument/semanticTokens/range", params, Some(&cancel), DEFAULT_TIMEOUT).await?;
+        let Some(data) = semantic_token_array(&r) else { return Ok(None) };
         Ok(Some(self.decoded_semantic_tokens(t, &snap, &data, false)))
     }
 
@@ -6157,26 +6210,22 @@ impl LspManager {
         let mut answer = None;
         if let Some((result_id, base)) = previous {
             let params = json!({ "textDocument": snap.ident(), "previousResultId": result_id });
-            match self
-                .call_retrying::<_, Option<Value>>(t, "textDocument/semanticTokens/full/delta", params, DEFAULT_TIMEOUT)
-                .await
-            {
-                Ok(Some(v)) => {
+            match self.call_value_retrying(t, "textDocument/semanticTokens/full/delta", params, DEFAULT_TIMEOUT).await {
+                Ok(v) if !v.is_null() => {
                     let data = match v.get("edits").and_then(Value::as_array) {
                         Some(edits) => convert::apply_semantic_token_edits(&base, edits),
                         None => semantic_token_array(&v),
                     };
                     answer = data.map(|d| (v.get("resultId").and_then(Value::as_str).map(str::to_owned), d));
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(e) => tracing::debug!("{}: semanticTokens/full/delta: {}", t.server.name, e.message),
             }
         }
         if answer.is_none() {
             let params = json!({ "textDocument": snap.ident() });
-            let r: Option<Value> =
-                self.call_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
-            answer = r.and_then(|v| {
+            let r = self.call_value_retrying(t, "textDocument/semanticTokens/full", params, DEFAULT_TIMEOUT).await?;
+            answer = (!r.is_null()).then_some(r).and_then(|v| {
                 Some((v.get("resultId").and_then(Value::as_str).map(str::to_owned), semantic_token_array(&v)?))
             });
         }
@@ -7630,6 +7679,11 @@ impl LspManager {
             self.close_external_project(server, &run).await;
             peer.request::<_, Value>("shutdown", (), None).await.ok();
             peer.notify("exit", ()).ok();
+            // A server of ours reads EOF only once we close the write end; clangd waits for
+            // it in a thread of its own and would otherwise never exit.
+            if peer.pid().is_some() {
+                peer.close_input();
+            }
             peer.closed().await;
         };
         let budget = graceful_stop_budget(&server.config);

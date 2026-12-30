@@ -3569,6 +3569,38 @@ async fn semantic_tokens_without_range_support_report_the_failure() {
     assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
 }
 
+/// A `null` answer for semantic tokens means the server has none, not an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn semantic_tokens_null_answers_mean_none() {
+    let mut caps = incremental_caps();
+    caps["semanticTokensProvider"]["full"] = json!({ "delta": true });
+    caps["semanticTokensProvider"]["range"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, _) = h.open("a.mk", "let x = 1");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    const FULL: &str = "textDocument/semanticTokens/full";
+    const DELTA: &str = "textDocument/semanticTokens/full/delta";
+    const RANGE: &str = "textDocument/semanticTokens/range";
+
+    s.respond(FULL, Value::Null);
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+
+    // A cached resultId makes the next call ask for a delta; a `null` delta falls back to a
+    // full request, whose `null` answer again means none.
+    s.respond(FULL, json!({ "resultId": "1", "data": [0, 4, 1, 1, 1] }));
+    assert_eq!(h.mgr.semantic_tokens(doc).await.unwrap().unwrap().data, [0, 4, 1, 1, 1]);
+    s.respond(DELTA, Value::Null);
+    s.respond(FULL, Value::Null);
+    assert!(h.mgr.semantic_tokens(doc).await.unwrap().is_none());
+    assert_eq!(s.requested(DELTA).len(), 1);
+    assert_eq!(s.requested(FULL).len(), 3);
+
+    s.respond(RANGE, Value::Null);
+    let lines = Range::new(Pos::new(0, 0), Pos::new(0, 9));
+    assert!(h.mgr.semantic_tokens_range(doc, lines, CancellationToken::new()).await.unwrap().is_none());
+}
+
 /// A server disabled in settings while its crash backoff is still sleeping stays gone: the
 /// pending restart must not bring it back as a process nothing lists or stops.
 #[tokio::test(flavor = "multi_thread")]
@@ -6010,6 +6042,24 @@ async fn a_snapshot_equal_to_the_closed_file_is_checked_as_that_file_without_pub
     assert_eq!(uris(&s.notified("textDocument/didOpen")), std::slice::from_ref(&uri));
     eventually(|| uris(&s.notified("textDocument/didClose")) == std::slice::from_ref(&uri)).await;
     assert_eq!(shown(&h, &path, "mock"), None);
+}
+
+/// Its configuration can name files by path, which a copy under another name would not match.
+#[tokio::test(flavor = "multi_thread")]
+async fn eslint_checks_a_snapshot_under_the_files_own_path_beside_the_open_document() {
+    let h = harness(&[("eslint", pull_caps())]);
+    let s = h.launcher.state("eslint");
+    *s.responder.lock() = Some(pull_responder());
+    let (_, path) = h.open("a.mk", "newer\n");
+    h.wait_status("eslint", ServerStatus::Ready).await;
+
+    let items = h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", false, &Default::default()).await.unwrap();
+    assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+    let opened = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1].split_once('?').map(|(file, _)| file), Some(uri_of(&path).as_str()));
+    eventually(|| uris(&s.notified("textDocument/didClose")) == opened[1..]).await;
+    assert!(s.notified("textDocument/didChange").is_empty());
 }
 
 /// What a server published is not known to be about the text it has now.

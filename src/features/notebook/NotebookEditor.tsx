@@ -41,17 +41,35 @@ import { SPLIT_MERGE_MENU } from "./splitMerge";
 import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
 
-/** Structure outline of a notebook: one row per cell, named by its first heading or line. */
-function cellOutlineLabel(cell: NotebookCell, index: number): string {
-  const line = cell.source.match(/^\s*\S.*$/m)?.[0].trim();
-  if (!line) return `${tx("Cell")} ${index + 1}`;
-  const heading = cell.cellType === "markdown" ? /^#{1,6}\s+(.+)$/.exec(line)?.[1] : undefined;
-  const label = heading ?? line;
-  return label.length > 80 ? `${label.slice(0, 80)}…` : label;
+export interface OutlineLabelEntry {
+  source: string;
+  cellType: string;
+  /** Non-blank label; null when blank so the index/locale fallback is built fresh each time. */
+  label: string | null;
 }
 
-function notebookOutlineNodes(cells: readonly NotebookCell[]): EditorOutlineNode[] {
-  return cells.map((cell, index) => ({ id: cell.id, label: cellOutlineLabel(cell, index), children: [] }));
+/** Structure outline of a notebook: one row per cell, named by its first heading or line. */
+export function outlineLabelOf(cell: NotebookCell, index: number, cache: Map<string, OutlineLabelEntry>): string {
+  let entry = cache.get(cell.id);
+  if (!entry || entry.source !== cell.source || entry.cellType !== cell.cellType) {
+    const line = cell.source.match(/^\s*\S.*$/m)?.[0].trim();
+    let label: string | null = null;
+    if (line) {
+      const heading = cell.cellType === "markdown" ? /^#{1,6}\s+(.+)$/.exec(line)?.[1] : undefined;
+      const text = heading ?? line;
+      label = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+    }
+    entry = { source: cell.source, cellType: cell.cellType, label };
+    cache.set(cell.id, entry);
+  }
+  return entry.label ?? `${tx("Cell")} ${index + 1}`;
+}
+
+function notebookOutlineNodes(
+  cells: readonly NotebookCell[],
+  cache: Map<string, OutlineLabelEntry>,
+): EditorOutlineNode[] {
+  return cells.map((cell, index) => ({ id: cell.id, label: outlineLabelOf(cell, index, cache), children: [] }));
 }
 
 export function NotebookEditor({ input }: { input: EditorInput }) {
@@ -65,6 +83,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const publishedOutline = useRef<string | null>(null);
+  const outlineLabels = useRef<Map<string, OutlineLabelEntry>>(new Map());
   const [selected, select] = useState<string | null>(session.selectedCell);
   const [view] = useState<NotebookView>(() => ({}));
   // A notebook shown again keeps the cell selected since its last reveal.
@@ -84,7 +103,9 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     refold();
   };
   const cells = session.cells();
-  const outlineKey = tabId ? JSON.stringify(cells.map((cell, index) => [cell.id, cellOutlineLabel(cell, index)])) : "";
+  const outlineKey = tabId
+    ? JSON.stringify(cells.map((cell, index) => [cell.id, outlineLabelOf(cell, index, outlineLabels.current)]))
+    : "";
   const active = cells.find((cell) => cell.id === selected) ?? cells.find((cell) => cell.cellType === "code");
   const invoke = useCallback(
     (work: Promise<unknown>) => {
@@ -128,7 +149,7 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     if (!tabId || publishedOutline.current === outlineKey) return;
     publishedOutline.current = outlineKey;
     setEditorOutline(tabId, {
-      nodes: notebookOutlineNodes(session.cells()),
+      nodes: notebookOutlineNodes(session.cells(), outlineLabels.current),
       navigate: (id, focus = true) => session.reveal(id, undefined, "start", { target: "cell", view, focus }),
     });
   }, [tabId, outlineKey, session, view]);

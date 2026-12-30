@@ -167,9 +167,11 @@ describe("Bookmark Open Tabs…", () => {
       closed: [],
     } as unknown as TabsState;
     useProject.setState({ project: { root: "/p" } as never });
-    const host = { tabsState: () => state, tabText: () => undefined } as unknown as Parameters<
-      typeof buildTabContextMenu
-    >[0];
+    const host = {
+      tabsState: () => state,
+      tabText: () => undefined,
+      canReturnTab: () => false,
+    } as unknown as Parameters<typeof buildTabContextMenu>[0];
     const items = buildTabContextMenu(host, "p1", tab);
     const at = items.findIndex((i) => i.kind === "action" && i.action === "bookmarks.bookmarkOpenTabs");
     expect(at).toBeGreaterThan(-1);

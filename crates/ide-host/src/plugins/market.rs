@@ -9,7 +9,7 @@
 use super::icons::{MAX_PLUGIN_ICON, sanitize_svg};
 use super::{PackageFile, PluginEvent, PluginHost, PluginSource, PluginStatus, PluginUpdate, install};
 use ide_core::error::ErrorKind;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_extension::package::{self, Index, IndexEntry, PackageSignature, PluginIcon, SIGNATURE_FILE};
 use ide_extension::{Capability, MANIFEST_FILE, Manifest, Package};
 use ide_tools::mirror;
@@ -17,7 +17,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The default marketplace: the index the release workflow publishes with the app.
 pub const OFFICIAL_INDEX: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/plugins-index.json";
@@ -40,6 +40,9 @@ const MAX_SUGGESTIONS: usize = 8;
 #[serde(rename_all = "camelCase")]
 pub(super) struct CachedMarketIndex {
     source_url: Option<String>,
+    /// When it was read, which its file keeps as the time it was written.
+    #[serde(skip)]
+    read_at: Option<SystemTime>,
     #[serde(flatten)]
     pub(super) index: Index,
 }
@@ -125,10 +128,23 @@ const SLOWEST_READ: usize = 64 << 10;
 /// What a read over the network may take before its first byte.
 const READ_GRACE: Duration = Duration::from_secs(30);
 
+/// Follows a download: hears how much of it is here, and stops it.
+#[derive(Clone, Copy)]
+pub struct DownloadWatch<'a> {
+    /// Told the bytes read so far, and how many there are once the server has said so.
+    pub progress: &'a dyn Fn(u64, Option<u64>),
+    pub cancel: &'a CancellationToken,
+}
+
 /// Reads `url`: `http(s)://…`, `file://…` or a local path.
 pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
+    read_url_watched(url, max, None)
+}
+
+/// [`read_url`], followed by `watch` when it is read over the network. A cancelled read fails.
+fn read_url_watched(url: &str, max: usize, watch: Option<DownloadWatch<'_>>) -> Result<Vec<u8>, String> {
     if remote(url) {
-        return read_remote(url, max, READ_GRACE + Duration::from_secs((max / SLOWEST_READ) as u64));
+        return read_remote(url, max, READ_GRACE + Duration::from_secs((max / SLOWEST_READ) as u64), watch);
     }
     let path = url.strip_prefix("file://").unwrap_or(url);
     use std::io::Read;
@@ -147,7 +163,7 @@ pub fn read_url(url: &str, max: usize) -> Result<Vec<u8>, String> {
 /// Reads `url` over http(s): no more than `max` bytes, whatever the server announces or
 /// sends, and within `deadline` from the request to the last byte. The marketplace is read
 /// with nobody asking, so its server decides neither how much is kept nor for how long.
-fn read_remote(url: &str, max: usize, deadline: Duration) -> Result<Vec<u8>, String> {
+fn read_remote(url: &str, max: usize, deadline: Duration, watch: Option<DownloadWatch<'_>>) -> Result<Vec<u8>, String> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 10 {
             return attempt.error("too many redirects");
@@ -170,21 +186,34 @@ fn read_remote(url: &str, max: usize, deadline: Duration) -> Result<Vec<u8>, Str
             false => format!("{url}: {}", ide_http::client::describe(&e.without_url())),
         };
         let too_large = || format!("{url}: larger than {} MiB", max >> 20);
-        let mut response = client.get(url).timeout(deadline).send().await.map_err(failed)?;
-        if !response.status().is_success() {
-            return Err(format!("{url}: HTTP {}", response.status()));
-        }
-        if response.content_length().is_some_and(|announced| announced > max as u64) {
-            return Err(too_large());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            if bytes.len() + chunk.len() > max {
+        let read = async {
+            let mut response = client.get(url).timeout(deadline).send().await.map_err(failed)?;
+            if !response.status().is_success() {
+                return Err(format!("{url}: HTTP {}", response.status()));
+            }
+            let announced = response.content_length();
+            if announced.is_some_and(|announced| announced > max as u64) {
                 return Err(too_large());
             }
-            bytes.extend_from_slice(&chunk);
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(failed)? {
+                if bytes.len() + chunk.len() > max {
+                    return Err(too_large());
+                }
+                bytes.extend_from_slice(&chunk);
+                if let Some(watch) = watch {
+                    (watch.progress)(bytes.len() as u64, announced);
+                }
+            }
+            Ok(bytes)
+        };
+        match watch {
+            Some(watch) => tokio::select! {
+                read = read => read,
+                () = watch.cancel.cancelled() => Err(format!("{url}: cancelled")),
+            },
+            None => read.await,
         }
-        Ok(bytes)
     })
 }
 
@@ -257,10 +286,12 @@ impl PluginHost {
         struct CacheSource {
             source_url: Option<String>,
         }
-        let text = std::fs::read_to_string(dir.join(INDEX_FILE)).ok()?;
+        let path = dir.join(INDEX_FILE);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let read_at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let index = Index::parse(&text).map_err(|e| tracing::warn!("{INDEX_FILE}: {e}")).ok()?;
         let source_url = serde_json::from_str::<CacheSource>(&text).ok().and_then(|cache| cache.source_url);
-        Some(CachedMarketIndex { source_url, index: pinned(index, official_keys) })
+        Some(CachedMarketIndex { source_url, read_at, index: pinned(index, official_keys) })
     }
 
     /// Pins the official publisher to `keys` (base64) instead of the built-in
@@ -300,6 +331,11 @@ impl PluginHost {
         }
     }
 
+    /// When the index in use was read.
+    pub fn market_read_at(&self) -> Option<SystemTime> {
+        self.market.read().as_ref()?.read_at
+    }
+
     /// Reads the index again, keeps it, and applies its revocations. Announces
     /// updates of installed plugins it hasn't announced yet.
     pub fn refresh_market(&self) -> IdeResult<Vec<MarketPlugin>> {
@@ -310,7 +346,7 @@ impl PluginHost {
     fn refresh_market_at(&self, url: &str) -> IdeResult<(Arc<CachedMarketIndex>, Vec<MarketPlugin>)> {
         let index = read_index(url)?;
         let newer = index.is_newer().then_some(index.format);
-        let mut cache = CachedMarketIndex { source_url: Some(url.to_owned()), index };
+        let mut cache = CachedMarketIndex { source_url: Some(url.to_owned()), read_at: Some(SystemTime::now()), index };
         let json = serde_json::to_vec(&cache);
         cache.index = pinned(cache.index, &self.official_keys.read());
         let cache = Arc::new(cache);
@@ -408,6 +444,17 @@ impl PluginHost {
 
     /// [`Self::download_market_plugin`] for `version`, or for the one offered.
     pub fn download_market_version(&self, id: &str, version: Option<&str>) -> IdeResult<PathBuf> {
+        self.download_market_version_watched(id, version, None)
+    }
+
+    /// [`Self::download_market_version`], followed by `watch`. Once cancelled it asks no other
+    /// source and leaves nothing of the package.
+    pub fn download_market_version_watched(
+        &self,
+        id: &str,
+        version: Option<&str>,
+        watch: Option<DownloadWatch<'_>>,
+    ) -> IdeResult<PathBuf> {
         let url = self.market_url().ok_or_else(|| IdeError::unavailable("no plugin marketplace is configured"))?;
         let cache = self.market.read().clone().ok_or_else(|| IdeError::unavailable("refresh the marketplace first"))?;
         let source = cache.source_url.as_deref();
@@ -415,7 +462,7 @@ impl PluginHost {
             return Err(IdeError::unavailable("refresh the marketplace first"));
         }
         let kept = Self::market_download_entry(&cache.index, id, version)?;
-        let error = match self.download_market_entry(&url, kept) {
+        let error = match self.download_market_entry(&url, kept, watch) {
             Err(e) if e.kind == ErrorKind::Unavailable => e,
             result => return result,
         };
@@ -427,7 +474,7 @@ impl PluginHost {
             && (fresh.version != kept.version || fresh.download != kept.download)
             && self.market_url().as_deref() == Some(source)
         {
-            return self.download_market_entry(source, fresh);
+            return self.download_market_entry(source, fresh, watch);
         }
         Err(error)
     }
@@ -460,7 +507,12 @@ impl PluginHost {
         Ok(entry)
     }
 
-    fn download_market_entry(&self, url: &str, entry: &IndexEntry) -> IdeResult<PathBuf> {
+    fn download_market_entry(
+        &self,
+        url: &str,
+        entry: &IndexEntry,
+        watch: Option<DownloadWatch<'_>>,
+    ) -> IdeResult<PathBuf> {
         let download = resolve(url, &entry.download);
         // An index read by this version holds only downloads it may reach. The one kept by an
         // earlier version does not say where it was read: it is judged against the marketplace in use.
@@ -488,7 +540,12 @@ impl PluginHost {
                     String::new()
                 }
             );
-            let fetched = self.fetch_market_package(&candidate.url, entry, &downloads);
+            let fetched = self.fetch_market_package(&candidate.url, entry, &downloads, watch);
+            // Stopped by the user: that says nothing about the source.
+            if fetched.as_ref().is_err_and(|e| e.kind == ErrorKind::Cancelled) {
+                tracing::info!("plugins: {} {} cancelled", entry.id, entry.version);
+                return fetched;
+            }
             if let Some(mirror) = &candidate.mirror {
                 mirror::report(mirror, fetched.is_ok());
             }
@@ -520,13 +577,27 @@ impl PluginHost {
     /// files of a source that does **not** check are therefore kept out of reach until they
     /// pass: they go to a staging folder of this attempt, and every exit but the verified one
     /// removes it, so nothing a mirror served is ever left where the install page reads from.
-    fn fetch_market_package(&self, url: &str, entry: &IndexEntry, downloads: &Path) -> IdeResult<PathBuf> {
-        let bytes = read_url(url, MAX_PACKAGE).map_err(IdeError::unavailable)?;
+    fn fetch_market_package(
+        &self,
+        url: &str,
+        entry: &IndexEntry,
+        downloads: &Path,
+        watch: Option<DownloadWatch<'_>>,
+    ) -> IdeResult<PathBuf> {
+        let cancelled = || watch.is_some_and(|w| w.cancel.is_cancelled());
+        let read = read_url_watched(url, MAX_PACKAGE, watch);
+        if cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let bytes = read.map_err(IdeError::unavailable)?;
         let download = tempfile::tempdir_in(downloads)?;
         let archive = download.path().join("package.oiplugin");
         std::fs::write(&archive, bytes)?;
         let dir = self.extract_package(&archive)?;
         self.verify_market_package(dir.path(), entry)?;
+        if cancelled() {
+            return Err(IdeError::cancelled());
+        }
         Ok(self.retain_preview(dir))
     }
 
@@ -738,7 +809,7 @@ pub(super) fn read_signature(dir: &Path) -> Option<PackageSignature> {
     serde_json::from_str(&text).ok()
 }
 
-/// The first `candidate` whose `attempt` succeeds, with its index.
+/// The first `candidate` whose `attempt` succeeds, with its index. A cancelled attempt is the last.
 ///
 /// A mirror is a third party: when one fails, that failure is its own and the official host
 /// below still gets its turn. The official host is the last candidate, so its failure is the
@@ -751,6 +822,7 @@ pub(super) fn try_sources<T>(
     for (index, candidate) in candidates.iter().enumerate() {
         match attempt(index, candidate) {
             Ok(value) => return Ok((value, index)),
+            Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
             // A mirror's failure is its own: the next source still gets a turn.
             Err(e) if candidate.mirror.is_some() => failures.push(format!("{}: {}", candidate.describe(), e.message)),
             Err(e) if failures.is_empty() => return Err(e),
@@ -877,6 +949,18 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_attempt_asks_no_other_source() {
+        let source = |mirror: Option<&str>| mirror::Candidate { url: "u".into(), mirror: mirror.map(str::to_owned) };
+        let mut asked = 0;
+        let err = try_sources(&[source(Some("https://gh-proxy.com/")), source(None)], |_, _| -> IdeResult<()> {
+            asked += 1;
+            Err(IdeError::cancelled())
+        })
+        .unwrap_err();
+        assert_eq!((err.kind, asked), (ErrorKind::Cancelled, 1));
+    }
+
+    #[test]
     fn a_download_goes_to_the_mirror_first_and_the_official_host_last() {
         let url = "https://github.com/acme/hello/releases/download/v1/acme.hello-1.0.0.oiplugin";
         let through = mirror::candidates(
@@ -933,7 +1017,7 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(5));
             }
         });
-        let err = read_remote(&url, MAX_INDEX, Duration::from_millis(300)).unwrap_err();
+        let err = read_remote(&url, MAX_INDEX, Duration::from_millis(300), None).unwrap_err();
         assert!(err.contains("no answer in time"), "{err}");
     }
 }

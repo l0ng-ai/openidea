@@ -8,6 +8,7 @@ use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
 use ide_core::{Pos, Range};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use tree_sitter::{Node, Tree};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,7 +67,7 @@ pub struct PytestFixtureUse {
     pub body: Vec<Range>,
     /// For a parameter: the names its function already uses (its parameters, the names in its
     /// body), which a renamed fixture must not take.
-    pub taken: Vec<String>,
+    pub taken: Arc<[String]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,13 +161,21 @@ fn extract(tree: &Tree, text: &str) -> PytestModule {
         statement(node, None, text, &idx, &mut out);
     }
     // `usefixtures` / `getfixturevalue` calls wherever they are.
-    let mut walker = root.walk();
-    visit(&mut walker, &mut |node| {
-        if node.kind() == "call" {
-            fixture_call(node, text, &idx, &mut out);
-        }
-    });
+    if has_fixture_calls(text) {
+        let mut walker = root.walk();
+        visit(&mut walker, &mut |node| {
+            if node.kind() == "call" {
+                fixture_call(node, text, &idx, &mut out);
+            }
+        });
+    }
     out
+}
+
+/// Whether `text` can hold a call [`fixture_call`] matches: its callee is `usefixtures`,
+/// `….usefixtures` or `….getfixturevalue`. Keep the spellings in sync with `fixture_call`.
+fn has_fixture_calls(text: &str) -> bool {
+    text.contains("usefixtures") || text.contains("getfixturevalue")
 }
 
 /// A top-level statement, or one in a class body (`class` set).
@@ -184,7 +193,7 @@ fn statement(node: Node, class: Option<&str>, text: &str, idx: &LineIndex, out: 
         "function_definition" => function(definition, &decorators, class, &[], text, idx, out),
         "class_definition" if class.is_none() => {
             let Some(name) = definition.child_by_field_name("name") else { return };
-            let name = text_of(name, text);
+            let name = slice(name, text);
             let Some(body) = definition.child_by_field_name("body") else { return };
             // `@pytest.mark.parametrize` on the class names arguments of every test in it.
             let class_args = parametrized(&decorators, text, idx);
@@ -202,7 +211,7 @@ fn statement(node: Node, class: Option<&str>, text: &str, idx: &LineIndex, out: 
                     _ => (child, Vec::new()),
                 };
                 if def.kind() == "function_definition" {
-                    function(def, &decs, Some(&name), &class_args, text, idx, out);
+                    function(def, &decs, Some(name), &class_args, text, idx, out);
                 }
             }
         }
@@ -252,11 +261,11 @@ fn function(
     skip.extend_from_slice(class_args);
     let mut c = params.walk();
     let param_nodes: Vec<Node> = params.named_children(&mut c).collect();
-    let mut taken: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut taken: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for p in &param_nodes {
         if let Some(param_name) = parameter_name(*p, text) {
-            seen.insert(param_name.clone());
+            seen.insert(param_name);
             taken.push(param_name);
         }
     }
@@ -291,7 +300,7 @@ fn function(
     if accepted.is_empty() {
         return;
     }
-    let (mut reads, mut taken) = {
+    let (mut reads, taken_names) = {
         let mut walk = BodyWalk {
             text,
             idx,
@@ -307,11 +316,11 @@ fn function(
         }
         (walk.reads, walk.taken)
     };
-    let last = accepted.len() - 1;
-    for (k, (param_name, ident, name_idx)) in accepted.into_iter().enumerate() {
+    let taken: Arc<[String]> = taken_names.into_iter().map(str::to_owned).collect();
+    for (param_name, ident, name_idx) in accepted {
         let body = if counts[name_idx] == 1 { std::mem::take(&mut reads[name_idx]) } else { reads[name_idx].clone() };
         counts[name_idx] -= 1;
-        let taken = if k == last { std::mem::take(&mut taken) } else { taken.clone() };
+        let taken = Arc::clone(&taken);
         out.uses.push(PytestFixtureUse {
             name: param_name,
             range: idx.range(ident.start_byte(), ident.end_byte()),
@@ -325,7 +334,7 @@ fn function(
 }
 
 /// The name a parameter node binds (`x`, `x: int`, `x=1`, `*x`, `**x`).
-fn parameter_name(param: Node, text: &str) -> Option<String> {
+fn parameter_name<'a>(param: Node, text: &'a str) -> Option<&'a str> {
     let ident = match param.kind() {
         "identifier" => param,
         "typed_parameter" | "list_splat_pattern" | "dictionary_splat_pattern" => {
@@ -335,7 +344,7 @@ fn parameter_name(param: Node, text: &str) -> Option<String> {
         "default_parameter" | "typed_default_parameter" => param.child_by_field_name("name")?,
         _ => return None,
     };
-    Some(text_of(ident, text))
+    Some(text.get(ident.byte_range()).unwrap_or_default())
 }
 
 /// Whether `node` (a nested function, lambda or comprehension) binds `name` itself, so its
@@ -344,7 +353,7 @@ fn rebinds(node: Node, name: &str, text: &str) -> bool {
     match node.kind() {
         "function_definition" | "lambda" => node.child_by_field_name("parameters").is_some_and(|params| {
             let mut c = params.walk();
-            params.named_children(&mut c).any(|p| parameter_name(p, text).as_deref() == Some(name))
+            params.named_children(&mut c).any(|p| parameter_name(p, text) == Some(name))
         }),
         "list_comprehension" | "set_comprehension" | "dictionary_comprehension" | "generator_expression" => {
             let mut c = node.walk();
@@ -352,7 +361,7 @@ fn rebinds(node: Node, name: &str, text: &str) -> bool {
                 let mut found = false;
                 if let Some(left) = clause.child_by_field_name("left") {
                     let mut cursor = left.walk();
-                    visit(&mut cursor, &mut |n| found |= n.kind() == "identifier" && text_of(n, text) == name);
+                    visit(&mut cursor, &mut |n| found |= n.kind() == "identifier" && slice(n, text) == name);
                 }
                 found
             })
@@ -370,8 +379,8 @@ struct BodyWalk<'a> {
     unique: &'a [String],
     by_name: &'a HashMap<String, usize>,
     reads: Vec<Vec<Range>>,
-    taken: Vec<String>,
-    seen: HashSet<String>,
+    taken: Vec<&'a str>,
+    seen: HashSet<&'a str>,
 }
 
 impl BodyWalk<'_> {
@@ -389,9 +398,8 @@ impl BodyWalk<'_> {
                 return;
             }
             let name = text.get(n.byte_range()).unwrap_or_default();
-            if collect_taken && !self.seen.contains(name) {
-                self.seen.insert(name.to_owned());
-                self.taken.push(name.to_owned());
+            if collect_taken && self.seen.insert(name) {
+                self.taken.push(name);
             }
             if let Some(u) = self.by_name.get(name).copied()
                 && active.contains(&u)
@@ -482,14 +490,14 @@ fn fixture_decorator(decorator: Node, text: &str, idx: &LineIndex) -> Option<Opt
         "call" => (expr.child_by_field_name("function")?, expr.child_by_field_name("arguments")),
         _ => (expr, None),
     };
-    let callee = text_of(callee, text);
+    let callee = slice(callee, text);
     if callee != "fixture" && !callee.ends_with(".fixture") {
         return None;
     }
     let named = args.and_then(|args| {
         let mut c = args.walk();
         args.named_children(&mut c).find_map(|a| {
-            if a.kind() != "keyword_argument" || a.child_by_field_name("name").map(|n| text_of(n, text))? != "name" {
+            if a.kind() != "keyword_argument" || a.child_by_field_name("name").map(|n| slice(n, text))? != "name" {
                 return None;
             }
             string_content(a.child_by_field_name("value")?, text, idx)
@@ -505,7 +513,7 @@ fn parametrized(decorators: &[Node], text: &str, idx: &LineIndex) -> Vec<String>
     for d in decorators {
         let Some(call) = d.named_child(0).filter(|n| n.kind() == "call") else { continue };
         let Some(callee) = call.child_by_field_name("function") else { continue };
-        if !text_of(callee, text).ends_with("parametrize") {
+        if !slice(callee, text).ends_with("parametrize") {
             continue;
         }
         let Some(args) = call.child_by_field_name("arguments") else { continue };
@@ -513,8 +521,8 @@ fn parametrized(decorators: &[Node], text: &str, idx: &LineIndex) -> Vec<String>
         let all: Vec<Node> = args.named_children(&mut c).collect();
         let indirect = all.iter().any(|a| {
             a.kind() == "keyword_argument"
-                && a.child_by_field_name("name").is_some_and(|n| text_of(n, text) == "indirect")
-                && a.child_by_field_name("value").is_some_and(|v| text_of(v, text) != "False")
+                && a.child_by_field_name("name").is_some_and(|n| slice(n, text) == "indirect")
+                && a.child_by_field_name("value").is_some_and(|v| slice(v, text) != "False")
         });
         if indirect {
             continue;
@@ -538,11 +546,11 @@ fn parametrized(decorators: &[Node], text: &str, idx: &LineIndex) -> Vec<String>
 /// `usefixtures("a", "b")` and `request.getfixturevalue("a")`.
 fn fixture_call(call: Node, text: &str, idx: &LineIndex, out: &mut PytestModule) {
     let Some(callee) = call.child_by_field_name("function") else { return };
-    let callee_text = text_of(callee, text);
+    let callee_text = slice(callee, text);
     let kind = if callee_text == "usefixtures" || callee_text.ends_with(".usefixtures") {
         PytestFixtureUseKind::UseFixtures
     } else if callee.kind() == "attribute"
-        && callee.child_by_field_name("attribute").is_some_and(|a| text_of(a, text) == "getfixturevalue")
+        && callee.child_by_field_name("attribute").is_some_and(|a| slice(a, text) == "getfixturevalue")
     {
         PytestFixtureUseKind::GetFixtureValue
     } else {
@@ -565,7 +573,7 @@ fn fixture_call(call: Node, text: &str, idx: &LineIndex, out: &mut PytestModule)
                 class: class.clone(),
                 in_fixture: None,
                 body: Vec::new(),
-                taken: Vec::new(),
+                taken: Arc::from(Vec::<String>::new()),
             });
         }
     }
@@ -587,7 +595,7 @@ fn enclosing_class(node: Node, text: &str) -> Option<String> {
 /// `pytest_plugins = "a"`, `= ["a", "b"]` or `= ("a",)`.
 fn plugins(statement: Node, text: &str, idx: &LineIndex, out: &mut Vec<String>) {
     let Some(assign) = statement.named_child(0).filter(|n| n.kind() == "assignment") else { return };
-    if assign.child_by_field_name("left").map(|l| text_of(l, text)).as_deref() != Some("pytest_plugins") {
+    if assign.child_by_field_name("left").map(|l| slice(l, text)) != Some("pytest_plugins") {
         return;
     }
     let Some(right) = assign.child_by_field_name("right") else { return };
@@ -611,7 +619,7 @@ fn string_content(node: Node, text: &str, idx: &LineIndex) -> Option<(String, Ra
     let parts: Vec<Node> = node.children(&mut c).collect();
     let start = parts.iter().find(|p| p.kind() == "string_start")?;
     let end = parts.iter().find(|p| p.kind() == "string_end")?;
-    if text_of(*start, text).chars().any(|ch| matches!(ch, 'f' | 'F' | 'b' | 'B')) {
+    if slice(*start, text).chars().any(|ch| matches!(ch, 'f' | 'F' | 'b' | 'B')) {
         return None;
     }
     if parts.iter().any(|p| p.kind() == "interpolation" || p.kind() == "escape_sequence") {
@@ -621,8 +629,12 @@ fn string_content(node: Node, text: &str, idx: &LineIndex) -> Option<(String, Ra
     Some((text.get(from..to)?.to_owned(), idx.range(from, to)))
 }
 
+fn slice<'a>(node: Node, text: &'a str) -> &'a str {
+    text.get(node.byte_range()).unwrap_or_default()
+}
+
 fn text_of(node: Node, text: &str) -> String {
-    text.get(node.byte_range()).unwrap_or_default().to_owned()
+    slice(node, text).to_owned()
 }
 
 fn visit(cursor: &mut tree_sitter::TreeCursor, f: &mut impl FnMut(Node)) {
@@ -820,13 +832,46 @@ class TestTasks:
     }
 
     #[test]
+    fn the_call_walk_gate_matches_fixture_call_callees() {
+        assert!(!has_fixture_calls("def test_a(tasks):\n    print(tasks)\n"));
+        assert!(has_fixture_calls("pytest.mark.usefixtures('db')"));
+        assert!(has_fixture_calls("request.getfixturevalue('server')"));
+    }
+
+    #[test]
+    fn a_plain_module_runs_no_fixture_call_walk() {
+        let src = "def test_a(tasks):\n    print(tasks)\n";
+        assert!(!has_fixture_calls(src));
+        let m = module(src);
+        assert_eq!(uses(&m), ["Parameter tasks"]);
+        // Only the parameter list is a slot: no call string was visited.
+        assert_eq!(m.slots.len(), 1);
+    }
+
+    #[test]
+    fn usefixtures_and_getfixturevalue_calls_are_extracted_with_slots() {
+        let src = concat!(
+            "import pytest\n",
+            "@pytest.mark.usefixtures(\"db\")\n",
+            "def test_a(request):\n",
+            "    return request.getfixturevalue(\"server\")\n",
+        );
+        assert!(has_fixture_calls(src));
+        let m = module(src);
+        assert_eq!(uses(&m), ["Parameter request", "UseFixtures db", "GetFixtureValue server"]);
+        assert_eq!(m.slots.len(), 3);
+        assert_eq!((m.slots[1].range.start, m.slots[1].range.end), (Pos::new(1, 26), Pos::new(1, 28)));
+        assert_eq!((m.slots[2].range.start, m.slots[2].range.end), (Pos::new(3, 36), Pos::new(3, 42)));
+    }
+
+    #[test]
     fn each_parameter_records_its_own_reads_in_one_body_walk() {
         let m = module(concat!("def test_a(tasks, db):\n", "    db.setup(tasks)\n", "    tasks.use(db)\n",));
         let reads =
             |i: usize| -> Vec<(u32, u32)> { m.uses[i].body.iter().map(|r| (r.start.line, r.start.col)).collect() };
         assert_eq!(reads(0), [(1, 13), (2, 4)]);
         assert_eq!(reads(1), [(1, 4), (2, 14)]);
-        assert_eq!(m.uses[0].taken, ["tasks", "db"]);
+        assert_eq!(m.uses[0].taken.as_ref(), ["tasks", "db"]);
         assert_eq!(m.uses[1].taken, m.uses[0].taken);
     }
 

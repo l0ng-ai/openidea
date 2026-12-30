@@ -195,9 +195,23 @@ struct Entry {
     exited: AtomicBool,
     code: Mutex<Option<i32>>,
     stopping: AtomicBool,
+    stop_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Entry {
+    // Register before spawning: the main process can exit before the stop thread starts.
+    // Dropping the sender also releases the waiter on early return or spawn failure.
+    fn begin_stop(&self) -> (bool, Option<std::sync::mpsc::Sender<()>>) {
+        let mut done = self.stop_done.lock();
+        let already_stopping = self.stopping.swap(true, Ordering::AcqRel);
+        let guard = (!already_stopping && self.stop.is_some()).then(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *done = Some(rx);
+            tx
+        });
+        (already_stopping, guard)
+    }
+
     fn emit_output(&self, chunk: OutputChunk) {
         self.output.lock().emit(chunk);
     }
@@ -832,6 +846,7 @@ impl ProcessManager {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         self.register(entry.clone());
 
@@ -1003,6 +1018,7 @@ impl ProcessManager {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         self.register(entry.clone());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
@@ -1096,6 +1112,7 @@ impl ProcessManager {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         self.register(entry.clone());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
@@ -1222,7 +1239,7 @@ impl ProcessManager {
     /// and, on Windows, for the console interrupt before terminating the job.
     pub fn stop_with_grace(&self, id: RunId, grace: Duration) -> IdeResult<()> {
         let entry = self.entry(id)?;
-        let already_stopping = entry.stopping.swap(true, Ordering::AcqRel);
+        let (already_stopping, stop_guard) = entry.begin_stop();
         if entry.pid.lock().is_none() {
             return Ok(());
         }
@@ -1251,6 +1268,7 @@ impl ProcessManager {
                 };
                 if let Some(stop) = &entry.stop {
                     run_stop_command(stop, &entry);
+                    drop(stop_guard);
                     if exits_within(grace) {
                         return;
                     }
@@ -1260,11 +1278,15 @@ impl ProcessManager {
                     // Read the pid on its own: a guard held through the chain would deadlock
                     // `exits_within`, which locks the pid again.
                     let pid = *entry.pid.lock();
-                    if entry.pty.is_none()
-                        && let Some(pid) = pid
-                        && entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
-                        && exits_within(grace)
-                    {
+                    let interrupted = if entry.pty.is_some() {
+                        // Typed into the terminal, ^C reaches the program as Ctrl+C.
+                        entry.stdin.lock().as_ref().is_some_and(|stdin| stdin.write(b"\x03").is_ok())
+                    } else {
+                        pid.is_some_and(|pid| {
+                            entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                        })
+                    };
+                    if interrupted && exits_within(grace) {
                         return;
                     }
                     if current_group_alive(&entry) {
@@ -1389,11 +1411,11 @@ impl ProcessManager {
                 continue;
             }
             stops.spawn_blocking(move || {
-                if !entry.stopping.swap(true, Ordering::AcqRel)
-                    && let Some(stop) = &entry.stop
-                {
+                let (already_stopping, stop_guard) = entry.begin_stop();
+                if !already_stopping && let Some(stop) = &entry.stop {
                     run_stop_command(stop, &entry);
                 }
+                drop(stop_guard);
                 if current_group_alive(&entry) {
                     kill_tree(&entry, true);
                 }
@@ -2185,8 +2207,17 @@ fn spawn_pump(
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        // A separate stop command (e.g. compose down) can outlive the launch group.
+        // Release the lock while waiting so a second Stop can still force the group down.
+        let mut done = entry.stop_done.lock();
+        if let Some(rx) = done.take() {
+            drop(done);
+            let _ = rx.recv();
+            done = entry.stop_done.lock();
+        }
         *entry.code.lock() = code;
         entry.exited.store(true, Ordering::Release);
+        drop(done);
         tracing::debug!(id = %entry.id, ?code, "run exited");
         let target_sink = entry.sink.lock().clone();
         target_sink.emit(IdeEvent::RunExited { run: entry.id, code });
@@ -2335,6 +2366,7 @@ mod tests {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         })
     }
 
@@ -2737,6 +2769,7 @@ mod tests {
             exited: AtomicBool::new(false),
             code: Mutex::new(None),
             stopping: AtomicBool::new(false),
+            stop_done: Mutex::new(None),
         });
         // Use a deeper queue than production so Exited can sit ahead of a flood of output.
         let (tx, rx) = mpsc::sync_channel(10_000);

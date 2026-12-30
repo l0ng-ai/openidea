@@ -10,6 +10,7 @@ import { isGradleBuildInput } from "@/platform/buildFiles";
 import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
 import { validateLanguages } from "@/platform/languageSettings";
+import { insideAnyOf, isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { isRemoteWindow, useRemote } from "@/platform/remote";
@@ -25,7 +26,7 @@ import {
   editorService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
-import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
+import { sbtExpandableKeys, useSbtTree } from "./sbtTree";
 import { EditStartersHost, springPom } from "./EditStarters";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { downloadArtifactArg, downloadMavenArtifact } from "./downloadArtifact";
@@ -33,6 +34,7 @@ import { generateMavenWrapper } from "./generateWrapper";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomDuplicateDependenciesExtension } from "./pomDuplicateDependencies";
 import { pomModelInspectionsExtension } from "./pomModelInspections";
+import { registerPomUsages } from "./pomUsages";
 import { pomUndefinedPropertiesExtension } from "./pomUndefinedProperties";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
@@ -87,6 +89,7 @@ import {
   useBuild,
 } from "./store";
 
+const SbtView = lazyComponent(() => import("./SbtView").then((m) => m.SbtView));
 const GradleView = lazyComponent(() => import("./BuildToolView").then((m) => m.GradleView));
 const MavenView = lazyComponent(() => import("./BuildToolView").then((m) => m.MavenView));
 
@@ -326,6 +329,7 @@ export function activate(): () => void {
   const scheduleLoad = () => schedule(true);
   const scheduleRecheck = () => schedule(false);
   const disposers: Array<() => void> = [
+    registerPomUsages(),
     registerOverlay({ id: "spring.editStarters", component: EditStartersHost }),
     useRemote.subscribe((s, prev) => {
       if (s.session !== prev.session && useBuild.getState().starters) useBuild.setState({ starters: null });
@@ -427,7 +431,16 @@ export function activate(): () => void {
     }),
     onIdeEvent("fsChanged", (e) => {
       const changed = [...e.created, ...e.modified, ...e.removed].filter(isBuildFile);
-      if (!changed.length) return;
+      if (!changed.length) {
+        // A watcher may report only the removed folder, without the build scripts inside it.
+        const { root, model } = useBuild.getState();
+        if (root && e.removed.length) {
+          const removed = insideAnyOf(e.removed);
+          if (model?.gradle?.some(({ dir }) => removed(isAbsolutePath(dir) ? dir : dir ? `${root}/${dir}` : root)))
+            scheduleRecheck();
+        }
+        return;
+      }
       // Changes the IDE's own saves didn't make came from outside (a VCS update, another tool),
       // also for a build file open in a tab.
       if (changedOutsideIde(changed)) noteExternalBuildChange();

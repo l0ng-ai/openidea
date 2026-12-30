@@ -92,7 +92,7 @@ is not a claim of full IntelliJ feature parity.
 ## Rebuild and delivery
 
 The checked-in jar is embedded by ide-sdk `include_bytes!`, installed as
-`java-usages-1.23.0.jar`, and added alongside existing initialization bundles.
+`java-usages-1.23.2.jar`, and added alongside existing initialization bundles.
 Users need no compiler, Maven or Python. Manifest/install version must change
 when replacing the bundle because OSGi caches bundles.
 
@@ -164,6 +164,13 @@ so runtime classpaths still name it; `openidea.java.compilerOutputs` answers whe
 Modules with a `.project` file of their own keep `target/classes`, and `openidea.java.generatedSources`
 moves the output of workspaces imported before. Its reproducible SHA-256 is
 `f2c76458f9ee2f0ba9eb8a123b84cc9c9de87ee4c66d6438babec4892baea9a0`.
+Version 1.23.1 builds the configuration index from the files that use a `@Value` annotation, not from
+every file with the word `Value` in it (`getValue()`, `@JsonValue`); its reproducible SHA-256 is
+`28d2abbce8db31b0f9dd3fd98053b0eb691eb70424bba442e60eef6bd785c91e`.
+Version 1.23.2 walks `@ConfigurationProperties` types breadth-first and stops a class whose
+nested types refer to each other after 1,024 expansions, so the configuration index finishes
+and later lookups reuse it; its reproducible SHA-256 is
+`482c04158f287176844ed746159c123d5f993f12b707e3bb31d16f18f16c1b0e`.
 
 ```sh
 export PATH=/path/to/jdk25/bin:$PATH

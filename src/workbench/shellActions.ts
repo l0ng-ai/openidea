@@ -7,7 +7,7 @@ import { choosePath } from "@/platform/choosePath";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, dirname, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
-import { showCustomizeToolbar } from "./MainToolbarDialog";
+import { showCustomizeToolbar } from "./customizeToolbar";
 import { showQuickSwitch } from "./quickSwitch";
 import { notify } from "./notificationStore";
 import { NOTIFICATIONS_TOOL_WINDOW } from "./Notifications";

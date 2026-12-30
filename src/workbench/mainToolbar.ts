@@ -6,6 +6,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { MainToolbarSettings } from "@/bindings";
 import { getAction } from "@/platform/actions";
+import { tx } from "@/platform/i18n";
 import { call, callDesktop, commands, isTauri } from "@/platform/ipc";
 import { isAbsolutePath } from "@/platform/paths";
 import { isRemoteWindow } from "@/platform/remote";
@@ -71,7 +72,7 @@ const byPriority = (a: TitleItemContribution, b: TitleItemContribution) =>
 
 /** Widgets in their default place (built-ins included), by side. */
 function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[]; right: string[] } {
-  const all = [...items];
+  const all = [...items].filter((i) => i.defaultVisible !== false);
   const left = all
     .filter((i) => i.align === "left")
     .sort(byPriority)
@@ -84,9 +85,17 @@ function defaultWidgets(items: Iterable<TitleItemContribution>): { left: string[
 }
 
 export function defaultToolbar(items: Iterable<TitleItemContribution>): ToolbarLayout {
-  const { left, right } = defaultWidgets(items);
-  return { left, center: [], right: [...right, SEARCH_ENTRY], hidden: [] };
+  const list = [...items];
+  const { left, right } = defaultWidgets(list);
+  return { left, center: [], right: [...right, SEARCH_ENTRY], hidden: defaultHidden(list) };
 }
+
+/** Widgets that are only added by hand (`defaultVisible: false`). */
+const defaultHidden = (items: readonly TitleItemContribution[]) =>
+  items
+    .filter((i) => i.defaultVisible === false)
+    .sort(byPriority)
+    .map((i) => i.id);
 
 /**
  * The entries to show per side: the saved order, plus widgets registered since
@@ -130,7 +139,13 @@ export function editableToolbar(
   items: Iterable<TitleItemContribution>,
 ): ToolbarLayout {
   const list = [...items];
-  return { ...resolveToolbar(saved, list), hidden: saved ? [...(saved.hidden ?? [])] : [] };
+  const shown = resolveToolbar(saved, list);
+  if (!saved) return { ...shown, hidden: defaultHidden(list) };
+  const hidden = [...(saved.hidden ?? [])];
+  // Hand-added widgets registered since the layout was saved are not shown, so they are hidden.
+  const placed = new Set([...TOOLBAR_SIDES.flatMap((side) => shown[side]), ...hidden]);
+  for (const id of defaultHidden(list)) if (!placed.has(id)) hidden.push(id);
+  return { ...shown, hidden };
 }
 
 export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemContribution>): string {
@@ -139,6 +154,16 @@ export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemCont
   if (id === VCS_WIDGET && !items.has(id)) return "VCS Widget";
   if (isActionEntry(id)) return getAction(entryAction(id))?.title ?? entryAction(id);
   return items.get(id)?.title ?? id;
+}
+
+/** Localised display label of a toolbar entry; action titles are already localised (or verbatim). */
+export function widgetLabel(
+  id: string,
+  items: ReadonlyMap<string, TitleItemContribution>,
+  translate: (text: string) => string = tx,
+): string {
+  const title = widgetTitle(id, items);
+  return isActionEntry(id) ? title : translate(title);
 }
 
 /** A widget's icon in Customize Main Toolbar. */

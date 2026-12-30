@@ -622,6 +622,240 @@ describe("Python windowed parse-tree ranges", () => {
     expect(kinds(edited)).not.toEqual(kinds({ tree, doc }));
   });
 
+  it("classifies self attributes the same in windows and whole-file passes", async () => {
+    const source = `class Outer:
+    x = 1
+
+    def first(self):
+        self.value = 1
+        return self.value
+
+    def second(self):
+        self.size = 2
+        return self.size
+
+    def third(self):
+        self.extra = 3
+        return self.extra
+
+    def read(self):
+        total = self.x + self.missing
+        return total
+
+    class Inner:
+        def setup(self):
+            self.x = 2
+            return self.x
+`;
+    const { doc, tree } = await parse(source);
+    const lines = source.split("\n");
+    const lineOf = (needle: string) => {
+      const index = lines.findIndex((line) => line.includes(needle));
+      if (index < 0) throw new Error(`missing source line: ${needle}`);
+      return index + 1;
+    };
+    const win = (needle: string) => ({ from: doc.line(lineOf(needle)).from, to: doc.line(lineOf(needle)).to });
+    const windows: Array<Array<{ from: number; to: number }>> = [
+      [win("self.value = 1")],
+      [win("self.size = 2")],
+      [win("self.extra = 3")],
+      [win("return self.value")],
+      [win("return self.size")],
+      [win("return self.extra")],
+      [win("self.x + self.missing")],
+      [win("self.x = 2")],
+      [win("return self.x")],
+      [win("class Outer:")],
+      [win("self.value = 1"), win("return self.extra")],
+      [{ from: 0, to: doc.length }],
+    ];
+    const wholeSyntax = pythonSyntaxRanges(tree, doc);
+    const wholeFallback = pythonFallbackRanges(tree, doc);
+    for (const windowSet of windows) {
+      const result = pythonRangesIn(tree, doc, windowSet);
+      expect(result.syntax, JSON.stringify(windowSet)).toEqual(restricted(wholeSyntax, windowSet));
+      expect(result.fallback, JSON.stringify(windowSet)).toEqual(restricted(wholeFallback, windowSet));
+    }
+    const outerX = source.indexOf("self.x + self.missing") + "self.".length;
+    const innerX = source.indexOf("return self.x") + "return self.".length;
+    const classAt = (ranges: SemanticRange[], from: number) =>
+      ranges.find((range) => range.from === from && range.to === from + 1)?.className;
+    const outerRead = pythonRangesIn(tree, doc, [win("self.x + self.missing")]);
+    expect(classAt(outerRead.fallback, outerX)).toBe("cm-sem-property cm-sem-python-class-attribute");
+    const innerRead = pythonRangesIn(tree, doc, [win("return self.x")]);
+    expect(classAt(innerRead.fallback, innerX)).toBe("cm-sem-property cm-sem-python-instance-attribute");
+  });
+
+  it("scans each class's self attributes once per pass across windows", async () => {
+    const source = `class Widget:
+    def first(self):
+        self.alpha = 1
+
+    def second(self):
+        self.beta = 2
+
+    def third(self):
+        self.gamma = 3
+
+    def read_one(self):
+        return self.alpha
+
+    def read_two(self):
+        return self.beta
+
+    def read_three(self):
+        return self.gamma
+`;
+    const { doc, tree } = await parse(source);
+    const lines = source.split("\n");
+    const lineOf = (needle: string) => {
+      const index = lines.findIndex((line) => line.includes(needle));
+      if (index < 0) throw new Error(`missing source line: ${needle}`);
+      return index + 1;
+    };
+    const win = (needle: string) => ({ from: doc.line(lineOf(needle)).from, to: doc.line(lineOf(needle)).to });
+    const gamma = source.indexOf("self.gamma = 3") + "self.".length;
+    const slice = vi.spyOn(doc, "sliceString");
+    const gammaSlices = () => slice.mock.calls.filter(([from]) => from === gamma).length;
+    pythonRangesIn(tree, doc, [win("return self.alpha")]);
+    const scanned = gammaSlices();
+    expect(scanned).toBeGreaterThan(0);
+    pythonRangesIn(tree, doc, [win("return self.beta")]);
+    pythonRangesIn(tree, doc, [win("return self.gamma")]);
+    expect(gammaSlices()).toBe(scanned);
+    slice.mockRestore();
+  });
+
+  it("does not scan the bodies of methods whose parameters are not checked", async () => {
+    const source = `from abc import abstractmethod
+class Plain:
+    def method(self, used_a):
+        return used_a
+
+    def __exit__(self, exc_type, exc, tb):
+        return body_exit
+
+    @abstractmethod
+    def abstract(self, abstract_a):
+        return body_abstract
+
+class Child(Plain):
+    def override(self, override_a):
+        return body_override
+
+def loose(unused_a):
+    return body_loose
+`;
+    const { doc, tree } = await parse(source);
+    const lines = source.split("\n");
+    const lineOf = (needle: string) => {
+      const index = lines.findIndex((line) => line.includes(needle));
+      if (index < 0) throw new Error(`missing source line: ${needle}`);
+      return index + 1;
+    };
+    const win = (needle: string) => ({ from: doc.line(lineOf(needle)).from, to: doc.line(lineOf(needle)).to });
+    const slice = vi.spyOn(doc, "sliceString");
+    const bodySlices = (token: string) => {
+      const from = source.indexOf(token);
+      return slice.mock.calls.filter(([start]) => start === from).length;
+    };
+    for (const signature of ["def __exit__", "def abstract", "def override"]) {
+      const result = pythonRangesIn(tree, doc, [win(signature)]);
+      expect(result.fallback.some((range) => range.className?.includes("cm-sem-unused"))).toBe(false);
+    }
+    expect(bodySlices("body_exit")).toBe(0);
+    expect(bodySlices("body_abstract")).toBe(0);
+    expect(bodySlices("body_override")).toBe(0);
+    const loose = pythonRangesIn(tree, doc, [win("def loose")]);
+    expect(
+      loose.fallback
+        .filter((range) => range.className?.includes("cm-sem-unused"))
+        .map((range) => doc.sliceString(range.from, range.to)),
+    ).toEqual(["unused_a"]);
+    slice.mockRestore();
+  });
+
+  it("slices large strings only for the docstring markup that needs them", async () => {
+    const body = "line of text\n".repeat(300);
+    const docLiteral = `"""${body}:param alpha: value\n"""`;
+    const payloadLiteral = `"""${body}"""`;
+    const blobLiteral = `b"""${body}"""`;
+    const source = `${docLiteral}\npayload = ${payloadLiteral}\nblob = ${blobLiteral}\n`;
+    const { doc, tree } = await parse(source);
+    const docTo = docLiteral.length;
+    const payloadFrom = source.indexOf(payloadLiteral);
+    const payloadTo = payloadFrom + payloadLiteral.length;
+    const blobFrom = source.indexOf(blobLiteral);
+    const blobTo = blobFrom + blobLiteral.length;
+    const symbols = pythonSymbolKinds(tree, doc);
+    for (const format of ["rest", "plain"]) {
+      const whole = pythonSyntaxRanges(tree, doc, symbols, format);
+      const windowed = pythonRangesIn(tree, doc, [{ from: 0, to: doc.length }], undefined, format);
+      expect(windowed.syntax, format).toEqual(whole);
+      expect(windowed.fallback, format).toEqual(pythonFallbackRanges(tree, doc, undefined, symbols));
+      const docstrings = whole.filter((range) => range.className === "cm-sem-python-docstring");
+      expect(docstrings, format).toEqual([
+        { from: 0, to: docTo, className: "cm-sem-python-docstring", source: "syntax" },
+      ]);
+      expect(whole.some((range) => range.from === payloadFrom && range.to === payloadTo)).toBe(false);
+      expect(whole, format).toContainEqual({
+        from: blobFrom,
+        to: blobTo,
+        className: "cm-sem-python-bytes",
+        source: "syntax",
+      });
+      const markup = whole.filter((range) => range.className?.startsWith("cm-sem-python-docstring-"));
+      if (format === "plain") {
+        expect(markup).toEqual([]);
+      } else {
+        expect(markup.map((range) => doc.sliceString(range.from, range.to))).toEqual(["param", "alpha"]);
+      }
+    }
+    const slice = vi.spyOn(doc, "sliceString");
+    const fullSlices = (from: number, to: number) =>
+      slice.mock.calls.filter(([start, end]) => start === from && end === to).length;
+    pythonSyntaxRanges(tree, doc, symbols, "rest");
+    expect(fullSlices(0, docTo)).toBe(1);
+    expect(fullSlices(payloadFrom, payloadTo)).toBe(0);
+    expect(fullSlices(blobFrom, blobTo)).toBe(0);
+    slice.mockClear();
+    pythonSyntaxRanges(tree, doc, symbols, "plain");
+    expect(fullSlices(0, docTo)).toBe(0);
+    expect(fullSlices(payloadFrom, payloadTo)).toBe(0);
+    expect(fullSlices(blobFrom, blobTo)).toBe(0);
+    slice.mockRestore();
+  });
+
+  it("does not slice brackets, escapes or type keywords", async () => {
+    const source = "type Alias[T] = list[T]\nx = [1, 2]\ns = 'a\\nb'\n";
+    const { doc, tree } = await parse(source);
+    const symbols = pythonSymbolKinds(tree, doc);
+    const slice = vi.spyOn(doc, "sliceString");
+    const ranges = pythonSyntaxRanges(tree, doc, symbols);
+    const sliced = (from: number, to: number) => slice.mock.calls.some(([start, end]) => start === from && end === to);
+    const bracket = source.indexOf("[");
+    const closing = source.indexOf("]");
+    const escape = source.indexOf("\\n");
+    expect(sliced(0, 4)).toBe(false);
+    expect(sliced(bracket, bracket + 1)).toBe(false);
+    expect(sliced(closing, closing + 1)).toBe(false);
+    expect(sliced(escape, escape + 2)).toBe(false);
+    slice.mockRestore();
+    expect(ranges).toContainEqual({ from: 0, to: 4, className: "cm-sem-keyword", source: "syntax" });
+    expect(ranges).toContainEqual({
+      from: bracket,
+      to: bracket + 1,
+      className: "cm-sem-python-brackets",
+      source: "syntax",
+    });
+    expect(ranges).toContainEqual({
+      from: escape,
+      to: escape + 2,
+      className: "cm-sem-python-escape",
+      source: "syntax",
+    });
+  });
+
   it("is registered with a forward reach for decorator and docstring dependencies", () => {
     const python = languageSemantics("python")!;
     expect(python.rangesIn).toBeTypeOf("function");
