@@ -75,8 +75,10 @@ import {
   equivalentStagingHunk,
   gotoChange,
   hasLinkedHistory,
+  hunkAtCaret,
   hunksInSelection,
   rollbackSelectedLines,
+  showChangeAtCaret,
   updateStagedLines,
   type GutterChangeTarget,
 } from "./gutter";
@@ -1157,6 +1159,23 @@ export function registerVcsActions(): () => void {
         if (diff) return diff.prev();
         const ed = activeEditor();
         if (ed) gotoChange(ed.view, -1);
+      },
+    },
+    {
+      // The popup a click on the change marker opens, from the keyboard.
+      id: "vcs.showCurrentChange",
+      title: "Change Under Caret",
+      category: "Git",
+      // Linked files have changes outside a repository too; a focused diff is not the active editor.
+      when: "(vcsAvailable || (projectOpen && !gitDisabled)) && !diffEditorFocus && !embeddedEditorFocus",
+      keywords: ["show change", "gutter", "popup"],
+      enabled: () => {
+        const ed = activeEditor();
+        return !!ed && !!hunkAtCaret(ed.view);
+      },
+      run: () => {
+        const ed = activeEditor();
+        if (ed) showChangeAtCaret(ed.view, ed.ctx.path);
       },
     },
     {

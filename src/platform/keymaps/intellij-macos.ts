@@ -455,6 +455,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.showDiffInNewWindow": [],
   "vcs.nextChange": ["Ctrl+Alt+Shift+Down"],
   "vcs.prevChange": ["Ctrl+Alt+Shift+Up"],
+  "vcs.showCurrentChange": [],
   "vcs.branches": [],
   "vcs.annotate": [],
   "vcs.localHistory": [],

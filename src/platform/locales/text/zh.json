@@ -11688,6 +11688,7 @@
   "Show Diff": "显示差异",
   "Show Diff Preview": "显示差异预览",
   "Show Diff for Lines": "显示行差异",
+  "Change Under Caret": "光标处的更改",
   "Show Diff in Editor Tab": "在编辑器标签页中显示差异",
   "Show Diff in External Tool": "在外部工具中显示差异",
   "Show Diff in New Window": "在新窗口中显示差异",
