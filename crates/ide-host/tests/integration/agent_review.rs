@@ -967,6 +967,49 @@ async fn agent_review_commit_source_slow_hook_allows_reads_and_defers_head() {
     assert!(f.finish(&id).await.is_empty());
 }
 
+/// The queue is compared with Git after every change on disk: a commit does not wait for that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_commit_does_not_wait_for_an_update_in_the_background() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let tools = f.tmp.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    // Keeps the first answer about the ignore rules once `hold` is there.
+    let wrapper = tools.join("git");
+    let script = r#"#!/bin/sh
+dir=${0%/*}
+case " $* " in
+    *' info/exclude '*)
+        if mv "$dir/hold" "$dir/held" 2> /dev/null; then
+            n=0
+            while [ -e "$dir/held" ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
+        fi ;;
+esac
+exec git "$@"
+"#;
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    f.host.global_settings.set(SettingsScope::Global, "vcs.git.executable", wrapper.to_str().unwrap().into()).unwrap();
+    let path = f.write("a", "base\n");
+    f.commit();
+    let id = f.start().await;
+    f.write("a", "changed\n");
+    f.notify(std::slice::from_ref(&path));
+    f.count(1).await;
+    git(&f.root, &["add", "a"]);
+    let made = f.write("made", "agent\n");
+    fs::write(tools.join("hold"), "").unwrap();
+    f.notify(std::slice::from_ref(&made));
+    until(|| tools.join("held").exists()).await;
+    let committed = tokio::time::timeout(Duration::from_secs(10), f.commit_ide(false)).await;
+    let held = fs::remove_file(tools.join("held")).is_ok();
+    assert!(committed.is_ok(), "the commit waits for the update");
+    assert!(held);
+    let files = f.finish(&id).await;
+    assert_eq!(files.iter().map(|file| file.path.0.as_path()).collect::<Vec<_>>(), [made]);
+}
+
 fn targets(files: &[AgentReviewFile]) -> Vec<AgentReviewTarget> {
     files.iter().map(|f| AgentReviewTarget { path: f.path.clone(), revision: f.revision }).collect()
 }
