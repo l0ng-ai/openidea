@@ -274,6 +274,7 @@ export const intellijWindows: Record<string, string[]> = {
   "file.openProject": [],
   "file.newScratchFile": ["Ctrl+Alt+Shift+Insert"],
   "file.newScratchBuffer": [],
+  "file.showScratchFiles": [],
   "editor.closeTab": ["Ctrl+F4"],
   "toolwindow.closeContent": ["Ctrl+F4", "Ctrl+Shift+F4"],
   "editor.reopenClosedTab": [],
@@ -382,6 +383,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Run / debug
   "run.run": ["Shift+F10"],
   "run.debug": ["Shift+F9"],
+  "run.recentTests": ["Ctrl+Shift+;"],
   "run.runContext": ["Ctrl+Shift+F10"],
   // In HTML editors (keyWhen) Run opens the browser; listed later, so it wins over run.runContext.
   "web.openInBrowser": ["Ctrl+Shift+F10"],
@@ -404,6 +406,7 @@ export const intellijWindows: Record<string, string[]> = {
   "debug.viewBreakpoints": ["Ctrl+Shift+F8"],
   "debug.removeAllBreakpoints": [],
   "debug.removeAllBreakpointsInFile": [],
+  "debug.unmuteOnFinish": [],
   "debug.resume": ["F9"],
   "debug.stepOver": ["F8"],
   "debug.stepInto": ["F7"],

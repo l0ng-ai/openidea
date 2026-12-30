@@ -116,7 +116,24 @@ pub fn dependency_at(text: &str, offset: u32) -> Option<ManifestDependency> {
     None
 }
 
-/// A project npmrc can route a package away from npmjs.org. Suppress direct public
+/// Registries that serve the public npm packages: npmjs.org and its public mirrors. A project that
+/// installs from one of these has nothing private to leak.
+const PUBLIC_REGISTRIES: &[&str] = &[
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "registry.npmmirror.com",
+    "registry.npm.taobao.org",
+    "mirrors.cloud.tencent.com/npm",
+    "mirrors.huaweicloud.com/repository/npm",
+    "repo.huaweicloud.com/repository/npm",
+];
+
+fn is_public_registry(url: &str) -> bool {
+    let url = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or_default();
+    PUBLIC_REGISTRIES.contains(&url.trim_end_matches('/'))
+}
+
+/// A project npmrc can route a package away from the public registry. Suppress direct public
 /// lookups rather than trying to resolve a registry or interpolate credentials.
 pub fn has_non_public_registry(text: &str, package: &str) -> bool {
     let scope = package.strip_prefix('@').and_then(|name| name.split_once('/')).map(|(scope, _)| scope);
@@ -132,7 +149,7 @@ pub fn has_non_public_registry(text: &str, package: &str) -> bool {
                 .strip_prefix('@')
                 .and_then(|key| key.strip_suffix(":registry"))
                 .is_some_and(|key| Some(key) == scope);
-        applies && value.trim().trim_matches(['\'', '"']).trim_end_matches('/') != "https://registry.npmjs.org"
+        applies && !is_public_registry(value.trim().trim_matches(['\'', '"']))
     })
 }
 
@@ -173,6 +190,11 @@ mod tests {
         assert!(has_non_public_registry("\u{feff}@private:registry=https://packages.invalid/", "@private/pkg"));
         assert!(has_non_public_registry("registry=https://registry.npmjs.org/private/", "public"));
         assert!(!has_non_public_registry("registry=\"https://registry.npmjs.org/\"", "@public/pkg"));
+        for mirror in PUBLIC_REGISTRIES {
+            assert!(!has_non_public_registry(&format!("registry=https://{mirror}/"), "public"), "{mirror}");
+        }
+        assert!(has_non_public_registry("registry=https://mirrors.cloud.tencent.com/private/", "public"));
+        assert!(has_non_public_registry("registry=registry.npmmirror.com.invalid", "public"));
         assert!(!has_non_public_registry(
             "; registry=https://packages.invalid/\n# @private:registry=https://packages.invalid/",
             "@private/pkg"

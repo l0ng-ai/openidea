@@ -140,6 +140,7 @@ describe("inspections tree", () => {
     expect(tree.map((g) => g.name)).toEqual([
       "C/C++",
       "C#",
+      "CSS",
       "Dependencies",
       "Django",
       "EditorConfig",
@@ -229,6 +230,7 @@ describe("inspections tree", () => {
     expect(find(tree, "group:RegExp")!.children.map((n) => n.id)).toEqual([
       "builtin:regexp-duplicate-alternation-branch",
       "builtin:regexp-duplicate-character-in-class",
+      "builtin:regexp-suspicious-back-reference",
     ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
       "builtin:html-required-alt-attribute",

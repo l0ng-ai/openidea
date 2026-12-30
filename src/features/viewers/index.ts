@@ -52,6 +52,7 @@ import {
 import { ImageViewer, toggleChessboard, toggleGrid, useImageViewers } from "./ImageViewer";
 import { HexViewer } from "./HexViewer";
 import { MediaViewer } from "./MediaViewer";
+import { jsonTextKind, showJsonText } from "./jsonText";
 import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { markdownAnchorLine } from "./markdown/anchors";
 import { markdownGenerateEntries } from "./markdown/generate";
@@ -271,6 +272,7 @@ export function activate(): () => void {
         associatedApplication(path, useProject.getState().settings?.files?.associatedApplications ?? []),
       open: openWithSystemApp,
     }),
+    registerEditorKind(jsonTextKind),
     registerEditorKind({
       kind: IMAGE_KIND,
       restorable: true,
@@ -409,6 +411,7 @@ export function activate(): () => void {
         path === activeEditor()?.ctx.path && canExtractImages() ? [{ kind: "action", action: EXTRACT_IMAGES }] : [],
     }),
     registerActions([
+      showJsonText,
       ...imageActions(),
       ...markdownActions(),
       ...markdownPreviewFontActions(),

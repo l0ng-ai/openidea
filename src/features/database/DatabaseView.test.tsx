@@ -53,6 +53,7 @@ const DEFAULT_VIEW_OPTIONS = {
   groupObjectElements: true,
   groupByPrefix: false,
   separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
   naturalOrder: true,
   sortSources: true,
   showAllNamespaces: false,
@@ -95,6 +96,7 @@ beforeEach(() => {
     selectedNodes: [],
     treeReveal: null,
     tableSizes: {},
+    elements: {},
     serverObjects: {},
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
@@ -1063,6 +1065,7 @@ describe("view options", () => {
       ["Object Elements", "true"],
       ["Schema Objects by Prefix", "false"],
       ["Separate Procedures and Functions", "false"],
+      ["Place Table Elements Under Schema", "false"],
       ["Use Natural Order When Sorting", "true"],
       ["Sort Folders and Data Sources", "true"],
       ["All Namespaces", "false"],
@@ -1957,7 +1960,7 @@ describe("details, query files and virtual objects", () => {
   });
 });
 
-describe("server and database objects", () => {
+describe("server objects and table elements", () => {
   const tree = () => within(screen.getByRole("tree", { name: "Data sources" }));
   /** The rows without the source and the Query Workspace, indented by level. */
   const rows = () =>
@@ -1978,6 +1981,26 @@ describe("server and database objects", () => {
     ],
     database: [{ kind: "extension" as const, objects: [{ name: "pgcrypto", detail: "1.3" }] }],
   };
+  const elements = [
+    {
+      table: "customers",
+      primaryKey: ["id"],
+      indexes: [{ name: "customers_email", unique: true, columns: ["email"] }],
+      foreignKeys: [],
+      triggers: [],
+      checks: [],
+    },
+    {
+      table: "order_items",
+      primaryKey: [],
+      indexes: [{ name: "by_line", unique: false, columns: ["line"] }],
+      foreignKeys: [
+        { name: "of", columns: ["customer"], refSchema: "public", refTable: "customers", refColumns: ["id"] },
+      ],
+      triggers: [{ name: "touch", timing: "BEFORE", events: "INSERT" }],
+      checks: [],
+    },
+  ];
 
   beforeEach(() => {
     provideToolWindowService({ show: vi.fn() } as never);
@@ -1994,6 +2017,7 @@ describe("server and database objects", () => {
       data: { routines: [], packages: [], sequences: [] },
     });
     vi.spyOn(commands, "dbServerObjects").mockResolvedValue({ status: "ok", data: objects });
+    vi.spyOn(commands, "dbTableElements").mockResolvedValue({ status: "ok", data: elements as never });
     useDatabase.setState({
       dialog: null,
       connected: new Set(["pg", "pg:reporting"]),
@@ -2150,6 +2174,51 @@ describe("server and database objects", () => {
       }),
     );
     expect(rows()).toEqual(["public"]);
+  });
+
+  it("lists the elements of all tables of an open schema, and drops an index as under its table", async () => {
+    const schema = schemaNodeKey("pg", "public");
+    useDatabase.setState({ treeExpanded: new Set([...useDatabase.getState().treeExpanded, schema]) });
+    render(<DatabaseView />);
+    expect(commands.dbTableElements).not.toHaveBeenCalled();
+    await act(() => executeAction("db.elementsUnderSchema"));
+    expect(vi.mocked(commands.dbTableElements).mock.calls).toEqual([["pg", "public"]]);
+    const folders = ["keys", "foreignKeys", "indexes", "triggers"].map((group) => `${schema}/:${group}`);
+    act(() => useDatabase.setState((s) => ({ treeExpanded: new Set([...s.treeExpanded, ...folders]) })));
+    expect(rows().slice(1, -3)).toEqual([
+      "  public",
+      "    tables2",
+      "    keys1",
+      "      key #1customers · (id)",
+      "    foreign keys1",
+      "      foreign-key #1order_items · (customer) → customers (id)",
+      "    indexes2",
+      "      by_lineorder_items · (line)",
+      "      customers_emailcustomers · unique (email)",
+      "    triggers1",
+      "      touchorder_items · BEFORE INSERT",
+    ]);
+
+    select("customers_email");
+    await act(() => executeAction("db.drop"));
+    expect(useDatabase.getState().dialog).toEqual({
+      kind: "drop",
+      id: "pg",
+      objects: [{ kind: "index", schema: "public", name: "customers_email", table: "customers" }],
+    });
+
+    await act(() => executeAction("db.refresh"));
+    expect(commands.dbTableElements).toHaveBeenCalledTimes(2);
+    // Reading the tables again, as after a change to them, reads their elements again too.
+    vi.mocked(commands.dbTables).mockResolvedValue({ status: "ok", data: [{ name: "customers", kind: "table" }] });
+    await act(() => loadTables("pg", "public"));
+    expect(commands.dbTableElements).toHaveBeenCalledTimes(3);
+    expect(rows().slice(3, -3)).toEqual([
+      "    keys1",
+      "      key #1customers · (id)",
+      "    indexes1",
+      "      customers_emailcustomers · unique (email)",
+    ]);
   });
 });
 

@@ -7,6 +7,7 @@ import { lazyComponent, lazyWhen } from "@/ui";
 import { onFilesMoved } from "@/platform/fileOps";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { validateWorkflow } from "@/platform/workflowSettings";
 import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
 import { quickEvaluateMouse } from "./editor/quickEvaluate";
 import { registerEditorContribution } from "@/editor/api";
@@ -35,6 +36,7 @@ import { loadPinnedFields } from "./pinnedFields";
 import { watchProfiledSessions } from "./js/profile";
 import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
 import { breakpointGutter, followClosedBreakpoints } from "./editor/breakpointGutter";
+import { breakpointIntentions } from "./editor/breakpointIntentions";
 import { executionPoint } from "./editor/execution";
 import { followClosedInlineWatches, inlineWatches } from "./editor/inlineWatch";
 import { runToCursorInlay } from "./editor/runToCursor";
@@ -181,6 +183,7 @@ export function activate(): () => void {
       order: 60,
       extensions: (ctx) => [
         breakpointGutter(ctx),
+        breakpointIntentions(ctx),
         executionPoint(ctx),
         inlineWatches(ctx),
         runToCursorInlay(ctx),
@@ -191,7 +194,12 @@ export function activate(): () => void {
         exceptionBreakpointIntention(ctx),
       ],
       // Notebook code cells: breakpoints and the execution line (Debug Cell).
-      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx), inlineWatches(ctx)],
+      cellExtensions: (ctx) => [
+        breakpointGutter(ctx),
+        breakpointIntentions(ctx),
+        executionPoint(ctx),
+        inlineWatches(ctx),
+      ],
       findPreviewExtensions: breakpointGutter,
     }),
     installInlineWatchEvaluation(),
@@ -226,7 +234,7 @@ export function activate(): () => void {
       const root = s.project?.root ?? null;
       if (root !== (prev.project?.root ?? null) || s.project?.trusted !== prev.project?.trusted) {
         useOverlays.setState({ attach: null, evaluate: null, markObject: null });
-        resetSessions();
+        resetSessions(validateWorkflow(prev.settings));
         loadWatches(root);
         loadPinnedFields(root);
         loadInlineWatches(root);

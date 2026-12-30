@@ -108,6 +108,17 @@ A branch that repeats an earlier one in a regular expression literal, such as th
 
 A character that repeats an earlier one in a character class, such as the second `a` in `/[aabc]/` or the second `-` in `/[-\w.-]/`, is reported by the **RegExp › Duplicate character in character class** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate 'a' from character class**. A repeated `\d`, `\w` or other predefined class is reported too, and so is a character written another way, such as `\x61` after `a`. Ranges, and characters that a range or a predefined class already covers (`[a-zb]`, `[\w_]`), are not reported. Classes with nested sets, `&&` or `--` (the `v` flag) or with surrogate halves such as `\ud83d`, and patterns passed to `new RegExp(…)` as strings, are not checked.
 
+### Suspicious back reference
+
+A back reference to a group that can't have matched when it is reached is reported by the **RegExp › Suspicious back reference** inspection in regular expression literals. In JavaScript such a reference matches the empty string, so `/(xy)|\1z/` finds any `z`. It is reported when the group:
+
+- is defined later, as in `/\1(abc)/`, or earlier inside the same lookbehind, which matches from right to left;
+- is in another branch, as in `/a(b)c|(xy)\1z/`;
+- contains the reference, as in `/(a\1)/`;
+- is in a negative lookaround that the reference is outside of, as in `/(?!(a))\1/`.
+
+There is no quick fix, because the IDE can't tell which group you meant. Patterns passed to `new RegExp(…)` as strings are not checked.
+
 ### Flip 'if-else'
 
 With the caret on the `if` keyword or the condition of an `if` statement that has an `else`, `⌥⏎` / `Alt+Enter` offers **Flip 'if-else'**: it swaps the branches and negates the condition (`a === 1 && !b` becomes `a !== 1 || b`). Comparisons such as `a < b` become `!(a < b)`, because `a >= b` is not the opposite when a value is `NaN` or `undefined`. An `else if` moves into braces. The action is not offered when a comment sits next to a branch rather than inside it.

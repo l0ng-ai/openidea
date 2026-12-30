@@ -448,6 +448,9 @@ export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alte
 /** IDEA's duplicate character in character class inspection (`editor/lsp/semantic/javascript/duplicateClassCharacter.ts`). */
 export const REGEXP_DUPLICATE_CHARACTER_PRODUCER = "regexp-duplicate-character-in-class";
 export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-character-in-class";
+/** IDEA's suspicious back reference inspection (`editor/lsp/semantic/javascript/suspiciousBackReference.ts`). */
+export const REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER = "regexp-suspicious-back-reference";
+export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspicious-back-reference";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -601,6 +604,10 @@ export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-c
 /** IDEA's "Duplicate 'id' attribute" inspection in HTML files (`features/analysis/htmlDuplicateId.ts`). */
 export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
 export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
+
+/** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
+export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
+export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1323,6 +1330,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION,
+    suppressId: "RegExpSuspiciousBackref",
+    producer: REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER,
+    name: "Suspicious back reference",
+    group: "RegExp",
+    description:
+      "Reports a back reference to a group that can't have matched when it is reached, in a regular expression literal in JavaScript and TypeScript: the group is defined later, as in /\\1(abc)/, is in another branch, as in /a(b)c|(xy)\\1z/, contains the reference, or is in a negative lookaround. In JavaScript such a reference matches the empty string, so the expression matches more than it says.",
+    defaultLevel: "warning",
+  },
+  {
     id: DJANGO_CLOSE_TAG_INSPECTION,
     suppressId: "DjangoCloseTag",
     producer: DJANGO_CLOSE_TAG_PRODUCER,
@@ -1786,6 +1803,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "HTML",
     description:
       "Reports an HTML element that takes a closing tag but is written self-closing, such as <div/>, <script/> or <iframe/>, because browsers ignore the slash and put what follows the tag inside the element. Void elements such as <br/> and <img/>, custom elements (tag names with a hyphen), namespaced names, content inside SVG or MathML, tags that have their closing tag, as in <div/>text</div>, and files in other languages are left alone. Alt+Enter offers 'Expand tag', rewriting <div/> as <div></div> and keeping the tag's attributes. The check reads only the syntax tree.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_REDUNDANT_UNIT_INSPECTION,
+    suppressId: "CssRedundantUnit",
+    producer: CSS_REDUNDANT_UNIT_PRODUCER,
+    name: "Redundant measure unit",
+    group: "CSS",
+    description:
+      "Reports a zero length written with its unit, such as 'margin: 0px', since a zero length needs none. Alt+Enter offers 'Remove unit', which writes '0'. Only units that can be removed without changing the result are reported: values of custom properties, Sass and Less variables, arithmetic, calc() and other math functions, 'flex' and 'line-height' (where a plain 0 is a number) and other kinds of units, such as '0%' or '0s', are left alone. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
     defaultLevel: "warning",
   },
   {

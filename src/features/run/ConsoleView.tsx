@@ -34,6 +34,7 @@ import { useClearableConsole } from "@/workbench/clearConsole";
 import { notifications, useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import { CONSOLE_LEVELS, type ChunkKind, type ConsoleLine, type ConsoleModel, type TestDiff } from "./console";
 import { applyOutputFilters, type OutputFilter } from "@/platform/outputFilters";
+import { findConsoleJson, wholeLine } from "./consoleJson";
 import { findOutputLinks, type FileTarget, type OutputLink } from "./links";
 import { debugConsoleUrl, findByName, openTarget, openUrl } from "./navigate";
 import { openTestDiff } from "./testConsole";
@@ -1050,7 +1051,7 @@ export function ConsoleView({
     const index = (target as Element).closest?.("[data-index]")?.getAttribute("data-index");
     const row = index == null ? undefined : rows[Number(index)];
     const line = row?.kind === "line" ? lines[row.index] : undefined;
-    return line && line.kind !== "system" ? line.text : null;
+    return line && line.kind !== "system" ? line : null;
   };
 
   /** IDEA's Compare with Clipboard: the selected output, or all of it without a selection. */
@@ -1074,7 +1075,12 @@ export function ConsoleView({
   const onContextMenu = (e: MouseEvent) => {
     e.preventDefault();
     const selection = selectedOutput();
-    const foldText = foldLineText(selection, lineAt(e.target));
+    const clicked = lineAt(e.target);
+    const foldText = foldLineText(selection, clicked?.text ?? null);
+    // WebKit selects the word under the pointer before the menu opens: without JSON in it, take the line.
+    const json =
+      findConsoleJson(foldLineText(selection, null) ?? "") ??
+      (clicked && findConsoleJson(wholeLine(allLines, clicked) ?? ""));
     showContextMenu(e, [
       {
         label: "Copy",
@@ -1097,6 +1103,15 @@ export function ConsoleView({
         disabled: !selection.trim(),
         run: () => void openUrl(`https://www.google.com/search?q=${encodeURIComponent(selection.trim())}`),
       },
+      ...(json
+        ? [
+            {
+              label: "Show as JSON",
+              icon: "file-json",
+              run: () => void executeAction("viewer.showJson", { json: json.json, name: json.prefix }),
+            },
+          ]
+        : []),
       { kind: "separator" },
       {
         label: "Fold Lines Like This",

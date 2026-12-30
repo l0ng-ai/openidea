@@ -321,6 +321,18 @@ pub fn split_args(line: &str) -> Vec<String> {
     out
 }
 
+/// The command line [`split_args`] reads back as `args` (like `formatArgs` in `src/platform/commandLine.ts`).
+pub(crate) fn join_args(args: &[String]) -> String {
+    let quote = |a: &String| match a.as_str() {
+        "" => "''".to_owned(),
+        a if a.contains(|c: char| c.is_whitespace() || "'\"\\$`".contains(c)) => {
+            format!("'{}'", a.replace('\'', r"'\''"))
+        }
+        a => a.to_owned(),
+    };
+    args.iter().map(quote).collect::<Vec<_>>().join(" ")
+}
+
 /// An absolute path inside the project, written relative to `dir` (the run's working
 /// directory, where the process resolves it); anything else as it is.
 pub(crate) fn path_from(root: &Path, value: String, dir: &Path) -> String {

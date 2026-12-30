@@ -11,6 +11,7 @@ import { tx, useI18n } from "@/platform/i18n";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import {
+  notifications,
   registerMenuGroup,
   registerOverlay,
   registerProjectViewRoot,
@@ -19,7 +20,7 @@ import {
   type MenuGroupContribution,
 } from "@/workbench/contributions";
 import { ScratchChooserHost } from "./ScratchChooser";
-import { openChooser } from "./store";
+import { closeChooser, openChooser, openScratchFiles, useScratch } from "./store";
 import {
   createScratchFromSelection,
   newScratchBuffer,
@@ -31,7 +32,27 @@ import {
 export { newScratchBuffer };
 
 export async function newScratchFile() {
+  // An open popup gives the focus back before the next one takes it.
+  closeChooser();
   openChooser(await scratchBackend().languages());
+}
+
+/** IDEA's Show Scratch Files: a searchable list of them all. */
+export async function showScratchFiles() {
+  closeChooser();
+  const { seq } = useScratch.getState();
+  try {
+    const { listScratchFiles } = await import("./scratchFiles");
+    const files = await listScratchFiles(await scratchesDir());
+    // Another popup opened during a slow listing stays.
+    if (useScratch.getState().seq === seq) openScratchFiles(files);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot list scratch files",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
 }
 
 /** IDEA's Create New Scratch File from Selection, available only for a non-empty selection. */
@@ -161,6 +182,15 @@ export function activate(): () => void {
         run: async () => {
           await newScratchBuffer();
         },
+      },
+      {
+        id: "file.showScratchFiles",
+        title: "Show Scratch Files",
+        category: "File",
+        icon: "scratches",
+        keywords: ["scratch", "temporary file", "buffer"],
+        when: "projectOpen",
+        run: () => showScratchFiles(),
       },
     ]),
   ];

@@ -17,7 +17,7 @@ const same = (a: SyntaxNode, b: SyntaxNode) => a.from === b.from && a.to === b.t
 const within = (node: SyntaxNode, outer: SyntaxNode) => node.from >= outer.from && node.to <= outer.to;
 
 /** The scope that evaluates `node`: a function, class, lambda, comprehension or the module. */
-function scopeAround(node: SyntaxNode): SyntaxNode {
+export function scopeAround(node: SyntaxNode): SyntaxNode {
   for (let child = node, up = node.parent; up; child = up, up = up.parent) {
     if (up.name === "Script") return up;
     if (up.name === "ClassDefinition" && child.name === "Body") return up;
@@ -37,6 +37,13 @@ function scopeAround(node: SyntaxNode): SyntaxNode {
   return node;
 }
 
+/** The scope the binding `node` gives a value in: `:=` in a comprehension binds in the scope around it. */
+export function bindingScope(node: SyntaxNode): SyntaxNode {
+  let owner = scopeAround(node);
+  if (node.parent!.name === "NamedExpression") while (isComprehension(owner)) owner = scopeAround(owner);
+  return owner;
+}
+
 /** The names bound by the `for` clauses of `comprehension` itself. */
 export function comprehensionTargets(state: EditorState, comprehension: SyntaxNode): Set<string> {
   const names = new Set<string>();
@@ -50,7 +57,7 @@ export function comprehensionTargets(state: EditorState, comprehension: SyntaxNo
 }
 
 /** `foo` in `f(foo=1)`, `case P(foo=1)`, `import foo.bar` and `from foo import bar`: not a variable. */
-function isLabel(node: SyntaxNode): boolean {
+export function isLabel(node: SyntaxNode): boolean {
   const parent = node.parent!.name;
   if (parent === "ArgList") return node.nextSibling?.name === "AssignOp";
   if (parent === "KeywordPattern") return !node.prevSibling;
@@ -127,12 +134,6 @@ export function loopVariablesClash(
   });
   if (declared) return true;
 
-  /** `:=` in a comprehension binds in the scope around it. */
-  const bindingScope = (node: SyntaxNode) => {
-    let owner = scopeAround(node);
-    if (node.parent!.name === "NamedExpression") while (isComprehension(owner)) owner = scopeAround(owner);
-    return owner;
-  };
   const owners = bindings.map((node) => ({ node, name: textOf(node), owner: bindingScope(node) }));
 
   return reads.some((read) => {

@@ -208,6 +208,16 @@ export async function stubDesktop(page: Page) {
           if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
             return { entries: await ipc.handlers.agent_entries(args), images: [] };
           }
+          // The phone reads a page of them, compressed.
+          if (!handler && cmd === "agent_entries_mobile" && ipc.handlers.agent_entries) {
+            const { before, from } = args as { before: number | null; from: number | null };
+            const start = from ?? 0;
+            const page = ((await ipc.handlers.agent_entries(args)) as unknown[]).slice(start, before ?? undefined);
+            const packed = new Blob([JSON.stringify(page)]).stream().pipeThrough(new CompressionStream("gzip"));
+            const bytes = new Uint8Array(await new Response(packed).arrayBuffer());
+            const entries = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+            return { start, earlier: [], entries, images: [] };
+          }
           // On macOS the IDE has a panel of its own for one file or folder.
           if (!handler && cmd === "pick_link") return (await ipc.handlers["plugin:dialog|open"]?.(args)) ?? null;
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.

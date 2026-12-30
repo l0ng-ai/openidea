@@ -1,8 +1,12 @@
-/** The bar above a file with pending hunks: moving between them and between files, and whole-file answers. */
+/**
+ * The bar above a file with pending hunks: moving between them and between files, and whole-file
+ * answers. While other files wait, a file without any has the way to the next one there.
+ */
 import { EditorView, showPanel, type Panel } from "@codemirror/view";
 import { Prec, type Extension } from "@codemirror/state";
 import { createRoot } from "react-dom/client";
 import { useRef } from "react";
+import clsx from "clsx";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { EditorDocContext } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
@@ -11,8 +15,8 @@ import { isMacHost, shortcutLabel } from "@/platform/keymap";
 import { Button, IconButton, showContextMenu, tooltipAttrs } from "@/ui";
 import { reviewField } from "./hunks";
 import { keepInEditor } from "./keep";
-import { goToChange, goToFile, queueFiles } from "./navigation";
-import { queuePath, useReview } from "./store";
+import { goToChange, goToFile } from "./navigation";
+import { queuedFile, queueFiles, queuePath, useReview } from "./store";
 import { undoInEditor } from "./undo";
 import styles from "./Panel.module.css";
 
@@ -39,6 +43,30 @@ function Bar({ view, ctx, store }: { view: EditorView; ctx: EditorDocContext; st
   const file = paths.indexOf(queuePath(ctx.path));
   const bar = useRef<HTMLDivElement>(null);
   const editor = { view, ctx };
+  if (!hunks) {
+    // Its own changes are about to be drawn, or the file is too large for them.
+    const late = !!queuedFile(ctx.path, files)?.hunks;
+    return (
+      <div className={styles.bar} role="toolbar" aria-label={tx("Agent changes")} data-agent-review-bar>
+        <div className={clsx(styles.row, late && styles.late)}>
+          {/* At the start, where the full bar that may take its place has only moves: a second
+              click must not land on Undo or Keep. */}
+          <Button
+            size="small"
+            {...tooltipAttrs(tx("Next File with Agent Changes"), shortcutLabel("agents.review.nextFile"))}
+            onClick={() => void goToFile(1, editor)}
+          >
+            Next File
+          </Button>
+          <span className={styles.waiting}>
+            {paths.length === 1
+              ? tx`${paths.length} file with agent changes`
+              : tx`${paths.length} files with agent changes`}
+          </span>
+        </div>
+      </div>
+    );
+  }
   const keepKey = shortcutLabel("agents.review.keepFile");
   const keepFile = () => void (pending || keepInEditor(view, ctx));
   const undoFile = () => void (pending || undoInEditor(view, ctx));
@@ -151,5 +179,5 @@ export function reviewPanel(ctx: EditorDocContext): Extension {
     };
   };
   // First among the top panels.
-  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length ? create : null)));
+  return Prec.highest(showPanel.from(reviewField, (s) => (s.hunks.length || s.elsewhere ? create : null)));
 }
