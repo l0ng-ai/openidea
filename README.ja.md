@@ -1,22 +1,27 @@
 <p align="center">
-  <a href="https://openidea.sh"><img src=".github/assets/readme/banner.webp" alt="OpenIDEA — One IDE. Every Stack. Anywhere." width="100%"></a>
+  <a href="https://openidea.sh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
+      <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="80">
+    </picture>
+  </a>
 </p>
 
-<h3 align="center">Rust をコアに採用したオープンソースのフルスタック IDE。macOS、Windows、Linux に対応。</h3>
+<h3 align="center">One IDE. Every Stack. Anywhere.</h3>
+
+<p align="center">あらゆる技術スタックを、どのマシンでも。オープンソースのフルスタック IDE。</p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square&amp;labelColor=1B1A1A&amp;color=D9582C" alt="Release"></a>
-  <a href="https://github.com/l0ng-ai/openidea/stargazers"><img src="https://img.shields.io/github/stars/l0ng-ai/openidea?style=flat-square&amp;labelColor=1B1A1A&amp;color=D9582C" alt="Stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-D9582C?style=flat-square&amp;labelColor=1B1A1A" alt="License"></a>
-  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-join-D9582C?style=flat-square&amp;labelColor=1B1A1A&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
-  <a href="https://x.com/l0ng_ai"><img src="https://img.shields.io/badge/@l0ng__ai-D9582C?style=flat-square&amp;labelColor=1B1A1A&amp;logo=x&amp;logoColor=white" alt="X"></a>
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square" alt="Release"></a>
+  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="Apache 2.0"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>ダウンロード</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction"><b>ドキュメント</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/plugins"><b>プラグイン</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/roadmap"><b>ロードマップ</b></a>
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest">ダウンロード</a> ·
+  <a href="https://openidea.sh/en/introduction">ドキュメント</a> ·
+  <a href="https://openidea.sh/plugins">プラグイン</a> ·
+  <a href="https://openidea.sh/en/roadmap">ロードマップ</a>
 </p>
 
 <p align="center">
@@ -25,6 +30,8 @@
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
+OpenIDEA は Rust をコアに採用したフルスタック IDE です。フロントエンド、バックエンド、モバイルアプリ、SQL を 1 つのウィンドウで書けます。作業をコーディングエージェントのチームに任せ、プロジェクトをリモートマシンに置き、スマートフォンから進み具合を確認できます。macOS、Windows、Linux に対応しています。
+
 ## インストール
 
 ```sh
@@ -32,156 +39,127 @@ https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-Windows、Linux、macOS 用インストーラー：[GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest)。x64 と arm64 に対応。
+Windows、Linux、macOS のインストーラーは[最新リリース](https://github.com/l0ng-ai/openidea/releases/latest)からダウンロードできます。すべて x64 と arm64 に対応しています。IntelliJ IDEA、VS Code、Eclipse、Vim のキーマップを内蔵し、[設定のインポート](https://openidea.sh/en/guide/migrate)も可能です。
 
 ## フルスタック開発
 
-<table>
-  <tr>
-    <td nowrap><strong>フロントエンド</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/typeScript_dark.svg"><img src="src/ui/expui/fileTypes/typeScript.svg" width="18" height="18" alt=""></picture>&nbsp;TypeScript &emsp;
-      <img src=".github/assets/readme/react.svg" width="18" height="18" alt="">&nbsp;React &emsp;
-      <img src="src/ui/brands/vue.svg" width="18" height="18" alt="">&nbsp;Vue &emsp;
-      <img src="src/ui/brands/angular.svg" width="18" height="18" alt="">&nbsp;Angular &emsp;
-      <img src="src/ui/brands/sveltekit.svg" width="18" height="18" alt="">&nbsp;Svelte &emsp;
-      <img src="src/ui/brands/nextjs.svg" width="18" height="18" alt="">&nbsp;Next.js &emsp;
-      <img src="src/ui/brands/astro.svg" width="18" height="18" alt="">&nbsp;Astro
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>バックエンド</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/java_dark.svg"><img src="src/ui/expui/fileTypes/java.svg" width="18" height="18" alt=""></picture>&nbsp;Java &emsp;
-      <img src="src/ui/brands/kotlin.svg" width="18" height="18" alt="">&nbsp;Kotlin &emsp;
-      <img src="src/ui/brands/go.svg" width="18" height="18" alt="">&nbsp;Go &emsp;
-      <img src="src/ui/brands/python.svg" width="18" height="18" alt="">&nbsp;Python &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/brands/dotnet_dark.svg"><img src="src/ui/brands/dotnet.svg" width="18" height="18" alt=""></picture>&nbsp;C# &emsp;
-      <img src="src/ui/brands/php.svg" width="18" height="18" alt="">&nbsp;PHP &emsp;
-      <img src="src/ui/brands/ruby.svg" width="18" height="18" alt="">&nbsp;Ruby &emsp;
-      <img src="src/ui/brands/rust.svg" width="18" height="18" alt="">&nbsp;Rust &emsp;
-      <img src="src/ui/brands/cpp.svg" width="18" height="18" alt="">&nbsp;C++<br>
-      <img src="src/ui/brands/spring-boot.svg" width="18" height="18" alt="">&nbsp;Spring &emsp;
-      <img src="src/ui/brands/django.svg" width="18" height="18" alt="">&nbsp;Django &emsp;
-      <img src="src/ui/brands/laravel.svg" width="18" height="18" alt="">&nbsp;Laravel
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>モバイルアプリ</strong></td>
-    <td>
-      <img src="src/ui/brands/android.svg" width="18" height="18" alt="">&nbsp;Android &emsp;
-      <img src="src/ui/brands/flutter.svg" width="18" height="18" alt="">&nbsp;Flutter &emsp;
-      <img src="src/ui/brands/swift.svg" width="18" height="18" alt="">&nbsp;Swift
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>データベース</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/postgres_dark.svg"><img src="src/ui/openidea/database/postgres.svg" width="18" height="18" alt=""></picture>&nbsp;PostgreSQL &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/mysql_dark.svg"><img src="src/ui/openidea/database/mysql.svg" width="18" height="18" alt=""></picture>&nbsp;MySQL &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/sqlserver_dark.svg"><img src="src/ui/openidea/database/sqlserver.svg" width="18" height="18" alt=""></picture>&nbsp;SQL&nbsp;Server &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/oracle_dark.svg"><img src="src/ui/openidea/database/oracle.svg" width="18" height="18" alt=""></picture>&nbsp;Oracle<br>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/sqlite_dark.svg"><img src="src/ui/openidea/database/sqlite.svg" width="18" height="18" alt=""></picture>&nbsp;SQLite &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/clickhouse_dark.svg"><img src="src/ui/openidea/database/clickhouse.svg" width="18" height="18" alt=""></picture>&nbsp;ClickHouse &emsp;
-      <img src="src/ui/openidea/database/mongodb.svg" width="18" height="18" alt="">&nbsp;MongoDB
-    </td>
-  </tr>
-</table>
+Search Everywhere に `POST /api/users` と入力すると、それを処理するメソッドが開きます。Spring、FastAPI、Django、Laravel、ASP.NET Core、Express、NestJS、Go に対応しています。ルートからリクエストを生成し、ブレークポイントで止め、書き込まれた行を確認できます。
 
-- **コードインテリジェンス** · 補完、ナビゲーション、リファクタリング、インスペクション。[60 以上の言語](https://openidea.sh/en/languages/index)に対応（対応範囲は言語により異なる）
-- **エンドポイント索引** · HTTP メソッドとパスからハンドラーを検索し、ルートからリクエストを生成
-- **実行とデバッグ** · ブレークポイント、テスト、カバレッジ、プロファイリング
-- **データツール** · SQL 補完、データ編集、実行計画、ER 図、データソースをまたぐ結合
-- **開発ツール** · Git、GitHub プルリクエスト、ターミナル、HTTP クライアント、Docker
+データベースクライアントはスキーマをもとに SQL を補完し、結果をその場で編集できます。1 つの `SELECT` で PostgreSQL、ClickHouse、SQLite のテーブルを結合できます。
 
-## マルチエージェント
-
-Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor など 20 種近くの[エージェント](https://openidea.sh/en/guide/agents)を内蔵し、[ACP](https://agentclientprotocol.com) でさらに追加可能。既存のアカウントを使用し、モデルの再販は行わない。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
+    <img src=".github/assets/readme/db-light.webp" alt="3 つのデータベースを結合するクエリとその結果" width="100%">
+  </picture>
+</p>
 
 <table>
   <tr>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/claude.svg" width="36" height="36" alt=""><br><sub><b>Claude Code</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="36" height="36" alt=""></picture><br><sub><b>Codex</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/gemini.svg" width="36" height="36" alt=""><br><sub><b>Gemini CLI</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="36" height="36" alt=""></picture><br><sub><b>GitHub Copilot</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="36" height="36" alt=""></picture><br><sub><b>Cursor</b></sub><br><br></td>
+    <th align="left">フロントエンド</th>
+    <td>TypeScript、React、Vue、Angular、Svelte、Next.js、Astro</td>
   </tr>
   <tr>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="36" height="36" alt=""></picture><br><sub><b>Antigravity</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="36" height="36" alt=""></picture><br><sub><b>OpenCode</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/qwen.svg" width="36" height="36" alt=""><br><sub><b>Qwen Code</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="36" height="36" alt=""></picture><br><sub><b>Kimi CLI</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/kiro.svg" width="36" height="36" alt=""><br><sub><b>Kiro</b></sub><br><br></td>
+    <th align="left">バックエンド</th>
+    <td>Java、Kotlin、Go、Python、C#、PHP、Ruby、Rust、C++</td>
   </tr>
   <tr>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="36" height="36" alt=""></picture><br><sub><b>Goose</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/vibe.svg" width="36" height="36" alt=""><br><sub><b>Mistral Vibe</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="36" height="36" alt=""></picture><br><sub><b>Qoder</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="36" height="36" alt=""></picture><br><sub><b>TRAE</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="36" height="36" alt=""></picture><br><sub><b>CodeBuddy</b></sub><br><br></td>
+    <th align="left">モバイルアプリ</th>
+    <td>Android（Compose プレビュー）、Flutter（ホットリロード）、Swift</td>
+  </tr>
+  <tr>
+    <th align="left">データベース</th>
+    <td>PostgreSQL、MySQL、SQL Server、Oracle、SQLite、ClickHouse、MongoDB</td>
   </tr>
 </table>
 
-### 編成
+リファクタリング、テスト、カバレッジ、プロファイリング、Git、GitHub プルリクエスト、Docker を内蔵しています。60 以上の言語に対応しています。[言語ごとの対応状況](https://openidea.sh/en/languages/index)をご覧ください。
 
-- **Swarm** · コーディネーターが作業の分割、割り当て、レビュー、統合を担当。最大 8 メンバーが同時に稼働
-- **混成チーム** · エージェント、モデル、推論レベルを組み合わせ、複数の SSH ホストに配置可能
-- **比較** · 1 つのタスクに最大 8 案を並列実行し、評価エージェントが比較を補助
-- **自動化** · Cron、単発、繰り返しタスクをローカルまたはリモートホストでスケジュール
+## コーディングエージェント
 
-### 制御
+すでに契約しているエージェントをそのまま使えます。Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor など 20 種近くに標準で対応し、[ACP](https://agentclientprotocol.com) 対応のエージェントも追加できます。実行にはご自身のアカウントを使います。
 
-- **分離** · タスクごとに独立した Git worktree を使用可能
-- **レビュー** · タスク、ターン、変更箇所の単位で確認し、個別に保持または取り消し
-- **ロールバック** · 任意のメッセージに戻り、それ以降にエージェントが変更したファイルも復元
-- **引き継ぎ** · 同じ会話の中でエージェントを切り替え、コンテキストを引き継ぐ
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
 
-### 管理
+### 大きなタスクを Swarm に任せる
 
-- **リソース** · スキル、メモリ、プラグイン、モデルプロバイダーを一元管理
-- **可観測性** · トークン、所要時間、ツール呼び出しを記録し、OpenTelemetry 形式でエクスポート
+目標をコーディネーターに伝えると、作業を分割し、最大 8 つのエージェントに同時に割り当て、各ブランチをレビューしてから統合します。メンバーごとに異なるエージェントやモデルを選べ、SSH で別のマシンでも実行できます。[Swarm ガイド](https://openidea.sh/en/guide/agents#swarms)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
+    <img src=".github/assets/readme/swarm-light.webp" alt="Swarm の作業中タスク、担当、レビュー状況" width="100%">
+  </picture>
+</p>
+
+### 同じタスクでモデルを比べる
+
+1 つのプロンプトを最大 8 つのモデルに送り、それぞれ専用の Git worktree で実装させます。評価エージェントがテスト、ビルド、lint を含めて結果を比較します。気に入ったものを採用し、あとから取り消すこともできます。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
+    <img src=".github/assets/readme/compare-light.webp" alt="1 つのタスクに対する 3 案の評価" width="100%">
+  </picture>
+</p>
+
+### 変更を決めるのはあなた
+
+- **タスク、ターン、変更箇所ごとにレビュー。** diff の行にコメントを付けてエージェントに戻せます。
+- **どのメッセージにも戻れます。** その後にエージェントが変更したファイルも復元されます。
+- **途中でエージェントを交代。** Claude Code で始めて Codex で続けても、会話は引き継がれます。ターミナルで始めたセッションもインポートできます。
+- **定型作業をスケジュール。** cron で毎朝プロンプトを実行できます。手元でもリモートホストでも動き、クラウドサービスは不要です。
+- **トークンの使い道を確認。** ターンごとの使用量、時間、ツール呼び出しを表示し、OpenTelemetry のトレースとしてエクスポートできます。
 
 ## リモート開発
 
-インデックス作成、言語サーバー、ビルド、デバッグ、エージェントは、プロジェクトのあるホストで動作。
+[SSH](https://openidea.sh/en/guide/remote/ssh)、WSL、[開発コンテナー](https://openidea.sh/en/guide/remote/containers)、または VPN 不要の [P2P 接続](https://openidea.sh/en/guide/remote/p2p)でプロジェクトを開けます。インデックス作成、言語サーバー、ビルド、エージェントはコードのあるマシンで動きます。ノート PC を閉じても処理は続き、別のコンピューターから同じターミナルとセッションに再接続できます。
 
-- **接続** · [SSH](https://openidea.sh/en/guide/remote/ssh)、WSL、[開発コンテナー](https://openidea.sh/en/guide/remote/containers)、[P2P](https://openidea.sh/en/guide/remote/p2p)
-- **永続セッション** · 切断後も、ターミナル、実行中のタスク、エージェントは既定で継続
-- **作業の再開** · 別のコンピューターから同じプロジェクトとセッションに再接続
+## スマートフォン
 
-## モバイル
+コードをスキャンして [iOS / Android アプリ](https://openidea.sh/en/guide/remote/mobile)をコンピューターに接続します。同じプロジェクト、ターミナル、エージェントが表示され、未保存の変更も見られます。コマンドの承認、質問への回答、新しいタスクの開始ができます。コンピューターの電源が切れていても、リモートサーバーに直接接続できます。アプリはプレビュー版です。
 
-[iOS / Android クライアント](https://openidea.sh/en/guide/remote/mobile)（プレビュー版）。
-
-- **同期** · デスクトップのプロジェクト、ターミナル、エージェントタスク、未保存の変更にアクセス
-- **対応** · 進捗の確認、権限リクエストへの回答、新しいタスクの作成
-- **直接接続** · P2P または SSH でリモートホストに接続。デスクトップの起動は不要
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
+    <img src=".github/assets/readme/mobile-light.webp" alt="タスク一覧、コマンドの承認、エージェントからの質問を表示したスマートフォンアプリ" width="88%">
+  </picture>
+</p>
 
 ## パフォーマンス
 
-<table>
-  <tr>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-window.webp" width="180" alt="0.9 s"><br><sub>ウィンドウ表示</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-ready.webp" width="180" alt="1.1 s"><br><sub>準備完了</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-memory.webp" width="180" alt="169 MB"><br><sub>メモリ</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-quit.webp" width="180" alt="0.3 s"><br><sub>終了</sub></td>
-  </tr>
-</table>
+約 770 ファイルの Python プロジェクト [freqtrade](https://github.com/freqtrade/freqtrade) を開いた場合：
 
-<sub>[freqtrade](https://github.com/freqtrade/freqtrade)、約 770 ファイル。キャッシュ済み、5 回の中央値。Windows 11、32 コア AMD、RAM 62 GB。メモリは全プロセスの合計。[測定方法](perf/compare)</sub>
+| ウィンドウ表示 | 作業可能  | メモリ（全プロセス） |   終了    |
+| :------------: | :-------: | :------------------: | :-------: |
+|   **0.9 s**    | **1.1 s** |      **169 MB**      | **0.3 s** |
+
+キャッシュ済み、5 回の中央値。Windows 11、32 コア AMD、RAM 62 GB。[ベンチマークを試す](perf/compare)。
 
 ## プラグイン
 
-- **拡張** · 言語、フレームワーク、ツールウィンドウ、エディター、データソース、テーマ
-- **隔離** · WebAssembly サンドボックス、明示的な権限、オンデマンド読み込み
-- **開発** · Rust SDK と `openidea-plugin` CLI。API はプレビュー版
-
-[プラグインを探す](https://openidea.sh/plugins) · [プラグインを作る](https://openidea.sh/en/plugins/quickstart)
+言語サポート、フレームワーク、ツールウィンドウ、データベース、テーマを[マーケットプレイス](https://openidea.sh/plugins)からインストールできます。プラグインは WebAssembly サンドボックスで動き、許可した機能だけを使えます。開発は [Rust SDK クイックスタート](https://openidea.sh/en/plugins/quickstart)から始められます。プラグイン API はプレビュー版です。
 
 ## コミュニティ
 
-[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+質問やフィードバックは [Discord](https://discord.gg/AsZqMgxZm) へ。開発の最新情報は [X](https://x.com/l0ng_ai) で発信しています。
 
 ## ライセンス
 
-[Apache 2.0](LICENSE)。サードパーティのリソースは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) を参照。
+OpenIDEA は [Apache License 2.0](LICENSE) で公開されています。同梱のサードパーティリソースは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) をご覧ください。

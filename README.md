@@ -1,22 +1,27 @@
 <p align="center">
-  <a href="https://openidea.sh"><img src=".github/assets/readme/banner.webp" alt="OpenIDEA — One IDE. Every Stack. Anywhere." width="100%"></a>
+  <a href="https://openidea.sh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
+      <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="80">
+    </picture>
+  </a>
 </p>
 
-<h3 align="center">An open-source, full-stack IDE with a Rust core, for macOS, Windows and Linux.</h3>
+<h3 align="center">One IDE. Every Stack. Anywhere.</h3>
+
+<p align="center">The open-source IDE for every stack, on any machine.</p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square&amp;labelColor=1B1A1A&amp;color=D9582C" alt="Release"></a>
-  <a href="https://github.com/l0ng-ai/openidea/stargazers"><img src="https://img.shields.io/github/stars/l0ng-ai/openidea?style=flat-square&amp;labelColor=1B1A1A&amp;color=D9582C" alt="Stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-D9582C?style=flat-square&amp;labelColor=1B1A1A" alt="License"></a>
-  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-join-D9582C?style=flat-square&amp;labelColor=1B1A1A&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
-  <a href="https://x.com/l0ng_ai"><img src="https://img.shields.io/badge/@l0ng__ai-D9582C?style=flat-square&amp;labelColor=1B1A1A&amp;logo=x&amp;logoColor=white" alt="X"></a>
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square" alt="Release"></a>
+  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="Apache 2.0"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction"><b>Documentation</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/plugins"><b>Plugins</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/roadmap"><b>Roadmap</b></a>
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest">Download</a> ·
+  <a href="https://openidea.sh/en/introduction">Docs</a> ·
+  <a href="https://openidea.sh/plugins">Plugins</a> ·
+  <a href="https://openidea.sh/en/roadmap">Roadmap</a>
 </p>
 
 <p align="center">
@@ -25,162 +30,135 @@
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-## Install
+OpenIDEA is a full-stack IDE with a Rust core. Write the front end, the back end, the mobile app and the SQL in one window. Hand work to a team of coding agents, keep the project on a remote machine, and check on it from your phone. It runs on macOS, Windows and Linux.
+
+## Installation
 
 ```sh
 # macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-Installers for Windows, Linux and macOS: [GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest). Available for x64 and arm64.
+For Windows, Linux or a macOS disk image, download the [latest release](https://github.com/l0ng-ai/openidea/releases/latest). Every platform has x64 and arm64 builds. Keymaps for IntelliJ IDEA, VS Code, Eclipse and Vim are built in, and you can [import your settings](https://openidea.sh/en/guide/migrate).
 
 ## Full-stack development
 
-<table>
-  <tr>
-    <td nowrap><strong>Front end</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/typeScript_dark.svg"><img src="src/ui/expui/fileTypes/typeScript.svg" width="18" height="18" alt=""></picture>&nbsp;TypeScript &emsp;
-      <img src=".github/assets/readme/react.svg" width="18" height="18" alt="">&nbsp;React &emsp;
-      <img src="src/ui/brands/vue.svg" width="18" height="18" alt="">&nbsp;Vue &emsp;
-      <img src="src/ui/brands/angular.svg" width="18" height="18" alt="">&nbsp;Angular &emsp;
-      <img src="src/ui/brands/sveltekit.svg" width="18" height="18" alt="">&nbsp;Svelte &emsp;
-      <img src="src/ui/brands/nextjs.svg" width="18" height="18" alt="">&nbsp;Next.js &emsp;
-      <img src="src/ui/brands/astro.svg" width="18" height="18" alt="">&nbsp;Astro
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>Back end</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/java_dark.svg"><img src="src/ui/expui/fileTypes/java.svg" width="18" height="18" alt=""></picture>&nbsp;Java &emsp;
-      <img src="src/ui/brands/kotlin.svg" width="18" height="18" alt="">&nbsp;Kotlin &emsp;
-      <img src="src/ui/brands/go.svg" width="18" height="18" alt="">&nbsp;Go &emsp;
-      <img src="src/ui/brands/python.svg" width="18" height="18" alt="">&nbsp;Python &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/brands/dotnet_dark.svg"><img src="src/ui/brands/dotnet.svg" width="18" height="18" alt=""></picture>&nbsp;C# &emsp;
-      <img src="src/ui/brands/php.svg" width="18" height="18" alt="">&nbsp;PHP &emsp;
-      <img src="src/ui/brands/ruby.svg" width="18" height="18" alt="">&nbsp;Ruby &emsp;
-      <img src="src/ui/brands/rust.svg" width="18" height="18" alt="">&nbsp;Rust &emsp;
-      <img src="src/ui/brands/cpp.svg" width="18" height="18" alt="">&nbsp;C++<br>
-      <img src="src/ui/brands/spring-boot.svg" width="18" height="18" alt="">&nbsp;Spring &emsp;
-      <img src="src/ui/brands/django.svg" width="18" height="18" alt="">&nbsp;Django &emsp;
-      <img src="src/ui/brands/laravel.svg" width="18" height="18" alt="">&nbsp;Laravel
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>Mobile apps</strong></td>
-    <td>
-      <img src="src/ui/brands/android.svg" width="18" height="18" alt="">&nbsp;Android &emsp;
-      <img src="src/ui/brands/flutter.svg" width="18" height="18" alt="">&nbsp;Flutter &emsp;
-      <img src="src/ui/brands/swift.svg" width="18" height="18" alt="">&nbsp;Swift
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>Databases</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/postgres_dark.svg"><img src="src/ui/openidea/database/postgres.svg" width="18" height="18" alt=""></picture>&nbsp;PostgreSQL &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/mysql_dark.svg"><img src="src/ui/openidea/database/mysql.svg" width="18" height="18" alt=""></picture>&nbsp;MySQL &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/sqlserver_dark.svg"><img src="src/ui/openidea/database/sqlserver.svg" width="18" height="18" alt=""></picture>&nbsp;SQL&nbsp;Server &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/oracle_dark.svg"><img src="src/ui/openidea/database/oracle.svg" width="18" height="18" alt=""></picture>&nbsp;Oracle<br>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/sqlite_dark.svg"><img src="src/ui/openidea/database/sqlite.svg" width="18" height="18" alt=""></picture>&nbsp;SQLite &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/clickhouse_dark.svg"><img src="src/ui/openidea/database/clickhouse.svg" width="18" height="18" alt=""></picture>&nbsp;ClickHouse &emsp;
-      <img src="src/ui/openidea/database/mongodb.svg" width="18" height="18" alt="">&nbsp;MongoDB
-    </td>
-  </tr>
-</table>
+Type `POST /api/users` into Search Everywhere to open the method that handles it, in Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS or Go. Generate a request from the route, stop at a breakpoint, then look at the row it wrote.
 
-- **Code intelligence** · Completion, navigation, refactoring and inspections for [60+ languages](https://openidea.sh/en/languages/index); depth varies by language
-- **Endpoint index** · Find handlers by HTTP method and path; generate requests from routes
-- **Run and debug** · Breakpoints, tests, coverage and profiling
-- **Data tools** · SQL completion, data editing, query plans, ER diagrams and joins across data sources
-- **Engineering tools** · Git, GitHub pull requests, terminal, HTTP client and Docker
+The database client completes SQL from your schema and lets you edit results in place. One `SELECT` can join tables in PostgreSQL, ClickHouse and SQLite:
 
-## Multi-agent workflows
-
-Nearly 20 [agents](https://openidea.sh/en/guide/agents) built in, including Claude Code, Codex, Gemini CLI, GitHub Copilot and Cursor. Others connect over [ACP](https://agentclientprotocol.com). Uses your existing accounts; no model resale.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
+    <img src=".github/assets/readme/db-light.webp" alt="A query joining tables from three databases, with its results" width="100%">
+  </picture>
+</p>
 
 <table>
   <tr>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/claude.svg" width="36" height="36" alt=""><br><sub><b>Claude Code</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="36" height="36" alt=""></picture><br><sub><b>Codex</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/gemini.svg" width="36" height="36" alt=""><br><sub><b>Gemini CLI</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="36" height="36" alt=""></picture><br><sub><b>GitHub Copilot</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="36" height="36" alt=""></picture><br><sub><b>Cursor</b></sub><br><br></td>
+    <th align="left">Front end</th>
+    <td>TypeScript, React, Vue, Angular, Svelte, Next.js, Astro</td>
   </tr>
   <tr>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="36" height="36" alt=""></picture><br><sub><b>Antigravity</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="36" height="36" alt=""></picture><br><sub><b>OpenCode</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/qwen.svg" width="36" height="36" alt=""><br><sub><b>Qwen Code</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="36" height="36" alt=""></picture><br><sub><b>Kimi CLI</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/kiro.svg" width="36" height="36" alt=""><br><sub><b>Kiro</b></sub><br><br></td>
+    <th align="left">Back end</th>
+    <td>Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust, C++</td>
   </tr>
   <tr>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="36" height="36" alt=""></picture><br><sub><b>Goose</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/vibe.svg" width="36" height="36" alt=""><br><sub><b>Mistral Vibe</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="36" height="36" alt=""></picture><br><sub><b>Qoder</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="36" height="36" alt=""></picture><br><sub><b>TRAE</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="36" height="36" alt=""></picture><br><sub><b>CodeBuddy</b></sub><br><br></td>
+    <th align="left">Mobile apps</th>
+    <td>Android with Compose previews, Flutter with hot reload, Swift</td>
+  </tr>
+  <tr>
+    <th align="left">Databases</th>
+    <td>PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB</td>
   </tr>
 </table>
 
-### Orchestrate
+Refactoring, tests, coverage, profiling, Git, GitHub pull requests and Docker are built in. More than 60 languages are supported; [see what each one offers](https://openidea.sh/en/languages/index).
 
-- **Swarm** · A coordinator splits, assigns, reviews and combines the work of up to 8 concurrent members
-- **Mixed teams** · Combine agents, models and effort levels; members can run on several SSH hosts
-- **Compare** · Run up to 8 attempts at one task in parallel, with a judge agent to help evaluate them
-- **Automations** · Cron, one-shot and recurring tasks, scheduled locally or on a remote host
+## Coding agents
 
-### Control
+Use the agents you already pay for. Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor and more than a dozen others work out of the box, and any agent that speaks [ACP](https://agentclientprotocol.com) can be added. OpenIDEA runs them with your own accounts.
 
-- **Isolation** · A separate Git worktree for a task
-- **Review** · Changes by task, turn or hunk; keep or undo each hunk
-- **Rollback** · Return to any message and restore the files the agent changed since
-- **Handoff** · Switch agents within a conversation and pass on the context
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
 
-### Manage
+### Give a large task to a swarm
 
-- **Resources** · Skills, memory, plugins and model providers in one place
-- **Observability** · Tokens, timing and tool calls, with OpenTelemetry export
+Describe the goal to a coordinator. It splits the work, briefs up to eight agents at a time and has their branches reviewed before combining them. Members can be different agents and models, and can run on other machines over SSH. [Swarm guide](https://openidea.sh/en/guide/agents#swarms)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
+    <img src=".github/assets/readme/swarm-light.webp" alt="A swarm with open tasks, their owners and review states" width="100%">
+  </picture>
+</p>
+
+### Compare models on the same task
+
+Send one prompt to as many as eight models, each in its own Git worktree. A judge agent compares the results, including tests, build and lint. Accept the one you like, and revert it if you change your mind.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
+    <img src=".github/assets/readme/compare-light.webp" alt="A scorecard comparing three attempts at one task" width="100%">
+  </picture>
+</p>
+
+### Stay in control
+
+- **Review by task, turn or change.** Comment on lines of the diff and send them back to the agent.
+- **Go back to any message.** Files the agent changed after it are restored too.
+- **Switch agents halfway.** Start with Claude Code, continue with Codex, and keep the conversation. Sessions started in a terminal can be imported.
+- **Schedule the routine work.** Run a prompt every morning with cron, on your computer or a remote host, without a cloud service.
+- **See where the tokens go.** Inspect usage, timing and tool calls for each turn, or export them as OpenTelemetry traces.
 
 ## Remote development
 
-Indexing, language servers, builds, debugging and agents run on the host that holds the project.
+Open a project over [SSH](https://openidea.sh/en/guide/remote/ssh), in WSL, in a [dev container](https://openidea.sh/en/guide/remote/containers), or through a [peer-to-peer connection](https://openidea.sh/en/guide/remote/p2p) that needs no VPN. Indexing, language servers, builds and agents run next to the code. Close your laptop and they keep going; reconnect from another computer to the same terminals and sessions.
 
-- **Connections** · [SSH](https://openidea.sh/en/guide/remote/ssh), WSL, [dev containers](https://openidea.sh/en/guide/remote/containers) and [P2P](https://openidea.sh/en/guide/remote/p2p)
-- **Persistent sessions** · Terminals, runs and agents keep going after a disconnect by default
-- **Continuity** · Reconnect to the same project and sessions from another computer
+## On your phone
 
-## Mobile
+Scan a code to connect the [iOS or Android app](https://openidea.sh/en/guide/remote/mobile) to your computer. You see the same project, terminals and agents, including unsaved edits. Approve a command, answer a question or start a new task. The phone can also connect straight to a remote server while your computer is off. The apps are in preview.
 
-[iOS and Android clients](https://openidea.sh/en/guide/remote/mobile), in preview.
-
-- **Sync** · Projects, terminals, agent tasks and unsaved edits from the desktop
-- **Respond** · Follow progress, answer permission requests and start tasks
-- **Direct connection** · Reach a remote host over P2P or SSH, with no desktop online
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
+    <img src=".github/assets/readme/mobile-light.webp" alt="The phone app showing the task list, a command approval and a question from an agent" width="88%">
+  </picture>
+</p>
 
 ## Performance
 
-<table>
-  <tr>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-window.webp" width="180" alt="0.9 s"><br><sub>Project window</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-ready.webp" width="180" alt="1.1 s"><br><sub>Project ready</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-memory.webp" width="180" alt="169 MB"><br><sub>Memory</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-quit.webp" width="180" alt="0.3 s"><br><sub>Quit</sub></td>
-  </tr>
-</table>
+Opening [freqtrade](https://github.com/freqtrade/freqtrade), a Python project with about 770 files:
 
-<sub>[freqtrade](https://github.com/freqtrade/freqtrade), about 770 files; warm caches, median of 5 runs; Windows 11, 32-core AMD, 62 GB RAM; memory is the total of all processes. [Method](perf/compare)</sub>
+| Window appears | Ready to work | Memory, all processes |   Quit    |
+| :------------: | :-----------: | :-------------------: | :-------: |
+|   **0.9 s**    |   **1.1 s**   |      **169 MB**       | **0.3 s** |
+
+Median of 5 runs with warm caches on Windows 11, 32-core AMD, 62 GB RAM. [Run the benchmark yourself](perf/compare).
 
 ## Plugins
 
-- **Extend** · Languages, frameworks, tool windows, editors, data sources and themes
-- **Isolate** · WebAssembly sandbox, explicit permissions, loaded on demand
-- **Build** · Rust SDK and the `openidea-plugin` CLI; the API is in preview
-
-[Browse plugins](https://openidea.sh/plugins) · [Build a plugin](https://openidea.sh/en/plugins/quickstart)
+Install language support, frameworks, tool windows, databases and themes from the [marketplace](https://openidea.sh/plugins). Plugins run in a WebAssembly sandbox and can use only what you allow. To write one, start with the [Rust SDK quickstart](https://openidea.sh/en/plugins/quickstart). The plugin API is in preview.
 
 ## Community
 
-[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+Ask questions and share feedback on [Discord](https://discord.gg/AsZqMgxZm), or follow development on [X](https://x.com/l0ng_ai).
 
 ## Sponsors
 
@@ -193,4 +171,4 @@ Indexing, language servers, builds, debugging and agents run on the host that ho
 
 ## License
 
-[Apache 2.0](LICENSE). Third-party resources are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+OpenIDEA is released under the [Apache License 2.0](LICENSE). Bundled third-party resources are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

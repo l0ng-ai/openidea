@@ -1,22 +1,27 @@
 <p align="center">
-  <a href="https://openidea.sh"><img src=".github/assets/readme/banner.webp" alt="OpenIDEA — One IDE. Every Stack. Anywhere." width="100%"></a>
+  <a href="https://openidea.sh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
+      <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="80">
+    </picture>
+  </a>
 </p>
 
-<h3 align="center">Rust çekirdekli, açık kaynaklı full-stack IDE. macOS, Windows ve Linux için.</h3>
+<h3 align="center">One IDE. Every Stack. Anywhere.</h3>
+
+<p align="center">Her teknoloji ve her makine için açık kaynaklı full-stack IDE.</p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square&amp;labelColor=1B1A1A&amp;color=D9582C" alt="Release"></a>
-  <a href="https://github.com/l0ng-ai/openidea/stargazers"><img src="https://img.shields.io/github/stars/l0ng-ai/openidea?style=flat-square&amp;labelColor=1B1A1A&amp;color=D9582C" alt="Stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-D9582C?style=flat-square&amp;labelColor=1B1A1A" alt="License"></a>
-  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-join-D9582C?style=flat-square&amp;labelColor=1B1A1A&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
-  <a href="https://x.com/l0ng_ai"><img src="https://img.shields.io/badge/@l0ng__ai-D9582C?style=flat-square&amp;labelColor=1B1A1A&amp;logo=x&amp;logoColor=white" alt="X"></a>
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><img src="https://img.shields.io/github/v/release/l0ng-ai/openidea?style=flat-square" alt="Release"></a>
+  <a href="https://discord.gg/AsZqMgxZm"><img src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="Apache 2.0"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>İndir</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction"><b>Belgeler</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/plugins"><b>Eklentiler</b></a> &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/roadmap"><b>Yol haritası</b></a>
+  <a href="https://github.com/l0ng-ai/openidea/releases/latest">İndir</a> ·
+  <a href="https://openidea.sh/en/introduction">Belgeler</a> ·
+  <a href="https://openidea.sh/plugins">Eklentiler</a> ·
+  <a href="https://openidea.sh/en/roadmap">Yol haritası</a>
 </p>
 
 <p align="center">
@@ -25,6 +30,8 @@
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
+OpenIDEA, Rust çekirdekli bir full-stack IDE’dir. Ön ucu, arka ucu, mobil uygulamayı ve SQL’i tek pencerede yazın. İşi bir kodlama ajanı ekibine verin, projeyi uzak bir makinede tutun ve telefonunuzdan takip edin. macOS, Windows ve Linux’ta çalışır.
+
 ## Kurulum
 
 ```sh
@@ -32,156 +39,127 @@ https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-Windows, Linux ve macOS kurulum paketleri: [GitHub Releases](https://github.com/l0ng-ai/openidea/releases/latest). x64 ve arm64 desteklenir.
+Windows, Linux ve macOS kurulum paketlerini [son sürümden](https://github.com/l0ng-ai/openidea/releases/latest) indirebilirsiniz; her platform için x64 ve arm64 derlemeleri vardır. IntelliJ IDEA, VS Code, Eclipse ve Vim tuş haritaları yerleşiktir, [ayarlarınızı da içe aktarabilirsiniz](https://openidea.sh/en/guide/migrate).
 
 ## Full-stack geliştirme
 
-<table>
-  <tr>
-    <td nowrap><strong>Ön uç</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/typeScript_dark.svg"><img src="src/ui/expui/fileTypes/typeScript.svg" width="18" height="18" alt=""></picture>&nbsp;TypeScript &emsp;
-      <img src=".github/assets/readme/react.svg" width="18" height="18" alt="">&nbsp;React &emsp;
-      <img src="src/ui/brands/vue.svg" width="18" height="18" alt="">&nbsp;Vue &emsp;
-      <img src="src/ui/brands/angular.svg" width="18" height="18" alt="">&nbsp;Angular &emsp;
-      <img src="src/ui/brands/sveltekit.svg" width="18" height="18" alt="">&nbsp;Svelte &emsp;
-      <img src="src/ui/brands/nextjs.svg" width="18" height="18" alt="">&nbsp;Next.js &emsp;
-      <img src="src/ui/brands/astro.svg" width="18" height="18" alt="">&nbsp;Astro
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>Arka uç</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/expui/fileTypes/java_dark.svg"><img src="src/ui/expui/fileTypes/java.svg" width="18" height="18" alt=""></picture>&nbsp;Java &emsp;
-      <img src="src/ui/brands/kotlin.svg" width="18" height="18" alt="">&nbsp;Kotlin &emsp;
-      <img src="src/ui/brands/go.svg" width="18" height="18" alt="">&nbsp;Go &emsp;
-      <img src="src/ui/brands/python.svg" width="18" height="18" alt="">&nbsp;Python &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/brands/dotnet_dark.svg"><img src="src/ui/brands/dotnet.svg" width="18" height="18" alt=""></picture>&nbsp;C# &emsp;
-      <img src="src/ui/brands/php.svg" width="18" height="18" alt="">&nbsp;PHP &emsp;
-      <img src="src/ui/brands/ruby.svg" width="18" height="18" alt="">&nbsp;Ruby &emsp;
-      <img src="src/ui/brands/rust.svg" width="18" height="18" alt="">&nbsp;Rust &emsp;
-      <img src="src/ui/brands/cpp.svg" width="18" height="18" alt="">&nbsp;C++<br>
-      <img src="src/ui/brands/spring-boot.svg" width="18" height="18" alt="">&nbsp;Spring &emsp;
-      <img src="src/ui/brands/django.svg" width="18" height="18" alt="">&nbsp;Django &emsp;
-      <img src="src/ui/brands/laravel.svg" width="18" height="18" alt="">&nbsp;Laravel
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>Mobil uygulamalar</strong></td>
-    <td>
-      <img src="src/ui/brands/android.svg" width="18" height="18" alt="">&nbsp;Android &emsp;
-      <img src="src/ui/brands/flutter.svg" width="18" height="18" alt="">&nbsp;Flutter &emsp;
-      <img src="src/ui/brands/swift.svg" width="18" height="18" alt="">&nbsp;Swift
-    </td>
-  </tr>
-  <tr>
-    <td nowrap><strong>Veritabanları</strong></td>
-    <td>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/postgres_dark.svg"><img src="src/ui/openidea/database/postgres.svg" width="18" height="18" alt=""></picture>&nbsp;PostgreSQL &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/mysql_dark.svg"><img src="src/ui/openidea/database/mysql.svg" width="18" height="18" alt=""></picture>&nbsp;MySQL &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/sqlserver_dark.svg"><img src="src/ui/openidea/database/sqlserver.svg" width="18" height="18" alt=""></picture>&nbsp;SQL&nbsp;Server &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/oracle_dark.svg"><img src="src/ui/openidea/database/oracle.svg" width="18" height="18" alt=""></picture>&nbsp;Oracle<br>
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/sqlite_dark.svg"><img src="src/ui/openidea/database/sqlite.svg" width="18" height="18" alt=""></picture>&nbsp;SQLite &emsp;
-      <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/database/clickhouse_dark.svg"><img src="src/ui/openidea/database/clickhouse.svg" width="18" height="18" alt=""></picture>&nbsp;ClickHouse &emsp;
-      <img src="src/ui/openidea/database/mongodb.svg" width="18" height="18" alt="">&nbsp;MongoDB
-    </td>
-  </tr>
-</table>
+Search Everywhere’e `POST /api/users` yazın, isteği işleyen metot açılsın. Spring, FastAPI, Django, Laravel, ASP.NET Core, Express, NestJS ve Go desteklenir. Rotadan bir istek oluşturun, kesme noktasında durun, sonra yazılan satıra bakın.
 
-- **Kod zekâsı** · [60+ dil](https://openidea.sh/en/languages/index) için tamamlama, gezinme, yeniden düzenleme ve denetimler; destek düzeyi dile göre değişir
-- **Uç nokta dizini** · HTTP metodu ve yola göre işleyiciyi bulma, rotadan istek oluşturma
-- **Çalıştırma ve hata ayıklama** · Kesme noktaları, testler, kapsam ve profil çıkarma
-- **Veri araçları** · SQL tamamlama, veri düzenleme, sorgu planları, ER diyagramları ve veri kaynakları arası birleştirme
-- **Geliştirme araçları** · Git, GitHub pull request, terminal, HTTP istemcisi ve Docker
+Veritabanı istemcisi SQL’i şemanıza göre tamamlar ve sonuçları yerinde düzenlemenizi sağlar. Tek bir `SELECT`, PostgreSQL, ClickHouse ve SQLite’taki tabloları birleştirebilir:
 
-## Çoklu ajan iş akışları
-
-Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor dahil 20’ye yakın [ajan](https://openidea.sh/en/guide/agents) yerleşik olarak desteklenir; diğerleri [ACP](https://agentclientprotocol.com) ile bağlanır. Mevcut hesaplarınız kullanılır, model satışı yapılmaz.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/db-dark.webp">
+    <img src=".github/assets/readme/db-light.webp" alt="Üç veritabanındaki tabloları birleştiren bir sorgu ve sonuçları" width="100%">
+  </picture>
+</p>
 
 <table>
   <tr>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/claude.svg" width="36" height="36" alt=""><br><sub><b>Claude Code</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="36" height="36" alt=""></picture><br><sub><b>Codex</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/gemini.svg" width="36" height="36" alt=""><br><sub><b>Gemini CLI</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="36" height="36" alt=""></picture><br><sub><b>GitHub Copilot</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="36" height="36" alt=""></picture><br><sub><b>Cursor</b></sub><br><br></td>
+    <th align="left">Ön uç</th>
+    <td>TypeScript, React, Vue, Angular, Svelte, Next.js, Astro</td>
   </tr>
   <tr>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="36" height="36" alt=""></picture><br><sub><b>Antigravity</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="36" height="36" alt=""></picture><br><sub><b>OpenCode</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/qwen.svg" width="36" height="36" alt=""><br><sub><b>Qwen Code</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="36" height="36" alt=""></picture><br><sub><b>Kimi CLI</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/kiro.svg" width="36" height="36" alt=""><br><sub><b>Kiro</b></sub><br><br></td>
+    <th align="left">Arka uç</th>
+    <td>Java, Kotlin, Go, Python, C#, PHP, Ruby, Rust, C++</td>
   </tr>
   <tr>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="36" height="36" alt=""></picture><br><sub><b>Goose</b></sub><br><br></td>
-    <td align="center" width="170"><br><img src="src/ui/openidea/agents/vibe.svg" width="36" height="36" alt=""><br><sub><b>Mistral Vibe</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="36" height="36" alt=""></picture><br><sub><b>Qoder</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="36" height="36" alt=""></picture><br><sub><b>TRAE</b></sub><br><br></td>
-    <td align="center" width="170"><br><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="36" height="36" alt=""></picture><br><sub><b>CodeBuddy</b></sub><br><br></td>
+    <th align="left">Mobil uygulamalar</th>
+    <td>Compose önizlemeli Android, hot reload destekli Flutter, Swift</td>
+  </tr>
+  <tr>
+    <th align="left">Veritabanları</th>
+    <td>PostgreSQL, MySQL, SQL Server, Oracle, SQLite, ClickHouse, MongoDB</td>
   </tr>
 </table>
 
-### Düzenleme
+Yeniden düzenleme, testler, kapsam, profil çıkarma, Git, GitHub pull request’leri ve Docker yerleşik gelir. 60’tan fazla dil desteklenir; [her dilin sunduklarına bakın](https://openidea.sh/en/languages/index).
 
-- **Swarm** · Koordinatör işi böler, dağıtır, inceler ve birleştirir; aynı anda en fazla 8 üye
-- **Karma ekipler** · Farklı ajanlar, modeller ve akıl yürütme düzeyleri; üyeler birden çok SSH sunucusunda çalışabilir
-- **Karşılaştırma** · Aynı görev için en fazla 8 paralel çözüm ve değerlendirmeye yardımcı bir hakem ajan
-- **Otomasyon** · Yerelde veya uzak sunucuda cron, tek seferlik ve yinelenen görevler
+## Kodlama ajanları
 
-### Denetim
+Zaten abone olduğunuz ajanları kullanın. Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor ve diğerleri dahil 20’ye yakın ajan hazır gelir; [ACP](https://agentclientprotocol.com) destekleyen her ajan eklenebilir. OpenIDEA bunları kendi hesaplarınızla çalıştırır.
 
-- **Yalıtım** · Görev için ayrı bir Git worktree
-- **İnceleme** · Göreve, tura veya parçaya göre değişiklikler; her parça ayrı ayrı tutulabilir ya da geri alınabilir
-- **Geri alma** · Herhangi bir mesaja dönme ve ajanın sonrasında değiştirdiği dosyaları geri yükleme
-- **Devretme** · Aynı konuşmada ajan değiştirme ve bağlamı aktarma
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
 
-### Yönetim
+### Büyük bir görevi Swarm’a verin
 
-- **Kaynaklar** · Beceriler, bellek, eklentiler ve model sağlayıcıları tek yerde
-- **Gözlemlenebilirlik** · Token, süre ve araç çağrıları; OpenTelemetry dışa aktarımı
+Hedefi koordinatöre anlatın. İşi böler, aynı anda en fazla sekiz ajanı görevlendirir ve dallarını incelemeden sonra birleştirir. Üyeler farklı ajanlar ve modeller olabilir, SSH ile başka makinelerde de çalışabilir. [Swarm kılavuzu](https://openidea.sh/en/guide/agents#swarms)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/swarm-dark.webp">
+    <img src=".github/assets/readme/swarm-light.webp" alt="Açık görevleri, sorumluları ve inceleme durumlarıyla bir Swarm" width="100%">
+  </picture>
+</p>
+
+### Modelleri aynı görevde karşılaştırın
+
+Bir istemi en fazla sekiz modele gönderin; her biri kendi Git worktree’sinde çalışır. Hakem ajan testler, derleme ve lint dahil sonuçları karşılaştırır. Beğendiğinizi kabul edin, fikriniz değişirse geri alın.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/compare-dark.webp">
+    <img src=".github/assets/readme/compare-light.webp" alt="Bir görev için üç çözümü karşılaştıran puan kartı" width="100%">
+  </picture>
+</p>
+
+### Karar sizde kalır
+
+- **Göreve, tura veya tek değişikliğe göre inceleyin.** Diff satırlarına yorum yazıp ajana geri gönderin.
+- **Herhangi bir mesaja dönün.** Ajanın sonrasında değiştirdiği dosyalar da geri yüklenir.
+- **Yarı yolda ajan değiştirin.** Claude Code ile başlayıp Codex ile sürdürün, konuşma korunsun. Terminalde başlayan oturumlar içe aktarılabilir.
+- **Rutin işleri zamanlayın.** Bir istemi cron ile her sabah kendi bilgisayarınızda veya uzak bir sunucuda, bulut hizmeti olmadan çalıştırın.
+- **Token’ların nereye gittiğini görün.** Her turun kullanımını, süresini ve araç çağrılarını inceleyin veya OpenTelemetry izleri olarak dışa aktarın.
 
 ## Uzak geliştirme
 
-Dizin oluşturma, dil sunucuları, derleme, hata ayıklama ve ajanlar projenin bulunduğu sunucuda çalışır.
+Projeyi [SSH](https://openidea.sh/en/guide/remote/ssh) üzerinden, WSL’de, bir [geliştirme konteynerinde](https://openidea.sh/en/guide/remote/containers) veya VPN gerektirmeyen bir [eşler arası bağlantıyla](https://openidea.sh/en/guide/remote/p2p) açın. Dizin oluşturma, dil sunucuları, derlemeler ve ajanlar kodun yanında çalışır. Dizüstünüzü kapatın, çalışmaya devam ederler; başka bir bilgisayardan aynı terminallere ve oturumlara bağlanın.
 
-- **Bağlantı** · [SSH](https://openidea.sh/en/guide/remote/ssh), WSL, [geliştirme konteynerleri](https://openidea.sh/en/guide/remote/containers) ve [P2P](https://openidea.sh/en/guide/remote/p2p)
-- **Kalıcı oturumlar** · Bağlantı kesildiğinde terminaller, çalıştırmalar ve ajanlar varsayılan olarak devam eder
-- **Süreklilik** · Başka bir bilgisayardan aynı projeye ve oturumlara yeniden bağlanma
+## Telefonunuzda
 
-## Mobil
+[iOS veya Android uygulamasını](https://openidea.sh/en/guide/remote/mobile) bilgisayarınıza bağlamak için kodu tarayın. Kaydedilmemiş değişiklikler dahil aynı projeyi, terminalleri ve ajanları görürsünüz. Bir komutu onaylayın, bir soruyu yanıtlayın veya yeni görev başlatın. Bilgisayarınız kapalıyken telefon doğrudan uzak sunucuya da bağlanabilir. Uygulamalar önizleme aşamasındadır.
 
-[iOS ve Android istemcileri](https://openidea.sh/en/guide/remote/mobile), önizleme sürümü.
-
-- **Eşitleme** · Masaüstündeki projeler, terminaller, ajan görevleri ve kaydedilmemiş değişiklikler
-- **Yanıtlama** · İlerlemeyi izleme, izin isteklerini yanıtlama ve görev başlatma
-- **Doğrudan bağlantı** · Masaüstü açık olmadan P2P veya SSH ile uzak sunucuya erişim
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/mobile-dark.webp">
+    <img src=".github/assets/readme/mobile-light.webp" alt="Görev listesini, komut onayını ve ajanın sorusunu gösteren telefon uygulaması" width="88%">
+  </picture>
+</p>
 
 ## Performans
 
-<table>
-  <tr>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-window.webp" width="180" alt="0.9 s"><br><sub>Proje penceresi</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-ready.webp" width="180" alt="1.1 s"><br><sub>Proje hazır</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-memory.webp" width="180" alt="169 MB"><br><sub>Bellek</sub></td>
-    <td align="center" width="220"><img src=".github/assets/readme/perf-quit.webp" width="180" alt="0.3 s"><br><sub>Çıkış</sub></td>
-  </tr>
-</table>
+Yaklaşık 770 dosyalı bir Python projesi olan [freqtrade](https://github.com/freqtrade/freqtrade) açılırken:
 
-<sub>[freqtrade](https://github.com/freqtrade/freqtrade), yaklaşık 770 dosya; önbellek hazır, 5 çalıştırmanın medyanı; Windows 11, 32 çekirdekli AMD, 62 GB RAM; bellek tüm süreçlerin toplamıdır. [Yöntem](perf/compare)</sub>
+| Pencere açılır | Çalışmaya hazır | Bellek, tüm süreçler |   Çıkış   |
+| :------------: | :-------------: | :------------------: | :-------: |
+|   **0.9 s**    |    **1.1 s**    |      **169 MB**      | **0.3 s** |
+
+Hazır önbellekle 5 çalıştırmanın medyanı; Windows 11, 32 çekirdekli AMD, 62 GB RAM. [Testi kendiniz çalıştırın](perf/compare).
 
 ## Eklentiler
 
-- **Genişletme** · Diller, çatılar, araç pencereleri, düzenleyiciler, veri kaynakları ve temalar
-- **Yalıtım** · WebAssembly korumalı alanı, açık izinler, gerektiğinde yükleme
-- **Geliştirme** · Rust SDK ve `openidea-plugin` CLI; API önizleme aşamasında
-
-[Eklentilere göz at](https://openidea.sh/plugins) · [Eklenti geliştir](https://openidea.sh/en/plugins/quickstart)
+Dil desteği, çatılar, araç pencereleri, veritabanları ve temaları [mağazadan](https://openidea.sh/plugins) kurun. Eklentiler WebAssembly korumalı alanında çalışır ve yalnızca izin verdiklerinizi kullanabilir. Kendi eklentinizi yazmak için [Rust SDK başlangıç kılavuzuna](https://openidea.sh/en/plugins/quickstart) bakın. Eklenti API’si önizleme aşamasındadır.
 
 ## Topluluk
 
-[Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+Soru ve geri bildirimleriniz için [Discord](https://discord.gg/AsZqMgxZm)’a katılın, geliştirmeyi [X](https://x.com/l0ng_ai) üzerinden izleyin.
 
 ## Lisans
 
-[Apache 2.0](LICENSE). Üçüncü taraf kaynaklar için [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) dosyasına bakın.
+OpenIDEA, [Apache License 2.0](LICENSE) ile yayımlanır. Birlikte gelen üçüncü taraf kaynaklar [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) dosyasındadır.
