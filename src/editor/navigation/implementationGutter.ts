@@ -23,7 +23,7 @@ import { iconAreaSource, mapLineStart } from "@/editor/core/cm/iconArea";
 import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { editorsFor, isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
-import { anyServerBusy, featureBackoff, onServerSettled } from "@/editor/lsp/availability";
+import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { readManyFileLines, withDocument } from "@/editor/lsp/files";
 import { locationItems, navigateTo, pinToFind, startGesture } from "@/editor/lsp/navigation";
@@ -369,7 +369,6 @@ export async function fillMarkers(
   deps: MarkerDeps,
   cache: MarkerCache,
 ): Promise<void> {
-  const busyAtStart = anyServerBusy();
   const entry = (c: MarkerCandidate) => {
     const key = candidateKey(c);
     let e = cache.entries.get(key);
@@ -592,15 +591,6 @@ export async function fillMarkers(
         : [],
     ),
   );
-  if (
-    (busyAtStart || anyServerBusy()) &&
-    (down.some((_, i) => !implementations[i]?.length) ||
-      up.some((_, i) => !supers[i]?.length) ||
-      implicit.some((_, i) => !satisfied[i]?.length) ||
-      viaGoto.some((c) => !gotoAnswers.get(c)?.length))
-  ) {
-    cache.incomplete = true;
-  }
   down.forEach(
     (c, i) =>
       (entry(c).inheritors = inheritorsMarker(c, implementations[i] ?? [], files, (t) => rustTypes.get(key(t)))),
@@ -744,7 +734,7 @@ async function fromHierarchy(
       if (methods.length < 2) return;
       const owner = methods[0]!.owner!;
       const subtypes = await allSubtypes(path, owner, supers, methods.length - 1);
-      if (!subtypes || (!subtypes.length && anyServerBusy())) return;
+      if (!subtypes) return;
       const type = down.find((c) => !c.method && c.line === owner.line && c.col === owner.col);
       if (type)
         known.set(
