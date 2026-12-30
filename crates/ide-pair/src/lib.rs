@@ -250,6 +250,66 @@ pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
     if relays.is_empty() { vec![OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL")] } else { relays }
 }
 
+/// Explicit policy for the local endpoint's home relays and public address lookup.
+/// Ordinary URL lists retain the historical semantics. Peer-supplied relay hints are
+/// separate from this configuration; the custom-only mode is not an egress allowlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelaySettings {
+    Default(Vec<RelayUrl>),
+    CustomOnly(Vec<RelayUrl>),
+    DirectOnly,
+}
+
+impl RelaySettings {
+    pub fn parse(value: &str) -> Result<Self, PairError> {
+        let value = value.trim();
+        if value == "direct-only" {
+            return Ok(Self::DirectOnly);
+        }
+        if let Some(urls) = value.strip_prefix("custom-only:") {
+            let urls = urls.split([',', ' ', '\t', '\n', '\r']).filter(|url| !url.is_empty());
+            let relays = urls
+                .map(|url| {
+                    url.parse::<RelayUrl>().map_err(|_| PairError::Connect("invalid custom-only relay URL".into()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if relays.is_empty() {
+                return Err(PairError::Connect("custom-only requires at least one relay URL".into()));
+            }
+            return Ok(Self::CustomOnly(relays));
+        }
+        // Avoid falling back to public services on a malformed isolation directive.
+        if value.starts_with("direct-only") || value.starts_with("custom-only") {
+            return Err(PairError::Connect("invalid explicit relay mode".into()));
+        }
+        Ok(Self::Default(configured_relays(value)))
+    }
+
+    fn relay_mode(&self) -> RelayMode {
+        match self {
+            Self::Default(relays) => pairing_relays(iroh::endpoint::default_relay_mode(), relays),
+            Self::CustomOnly(relays) => {
+                let Some((first, rest)) = relays.split_first() else { return RelayMode::Disabled };
+                let map = iroh::RelayMap::from(first.clone());
+                for url in rest {
+                    map.insert(url.clone(), Arc::new(url.clone().into()));
+                }
+                RelayMode::Custom(map)
+            }
+            Self::DirectOnly => RelayMode::Disabled,
+        }
+    }
+
+    /// Isolation selects Minimal instead of N0, disabling built-in public address lookup.
+    pub fn endpoint_builder(&self, key: SecretKey) -> iroh::endpoint::Builder {
+        let builder = match self {
+            Self::Default(_) => Endpoint::builder(iroh::endpoint::presets::N0),
+            _ => Endpoint::builder(iroh::endpoint::presets::Minimal),
+        };
+        builder.secret_key(key).relay_mode(self.relay_mode())
+    }
+}
+
 fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
     if mode != RelayMode::Default {
         return mode;
@@ -264,14 +324,13 @@ fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
 /// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let iroh measure the
 /// configured relays alongside the default production relays.
 pub fn endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> iroh::endpoint::Builder {
-    Endpoint::builder(iroh::endpoint::presets::N0)
-        .secret_key(key)
-        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode(), relays))
+    RelaySettings::Default(relays.to_vec()).endpoint_builder(key)
 }
 
-fn configured_endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> Result<iroh::endpoint::Builder, PairError> {
-    let mut builder = endpoint_builder(key, relays);
-    if let Ok(raw) = std::env::var(RELAY_URL_ENV)
+fn configured_endpoint_builder(key: SecretKey, settings: &RelaySettings) -> Result<iroh::endpoint::Builder, PairError> {
+    let mut builder = settings.endpoint_builder(key);
+    if matches!(settings, RelaySettings::Default(_))
+        && let Ok(raw) = std::env::var(RELAY_URL_ENV)
         && !raw.trim().is_empty()
     {
         let url: RelayUrl =
@@ -285,9 +344,14 @@ fn configured_endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> Result<ir
 /// accepting paired phones and desktops over the configured `relays` (the setting's value,
 /// whose default is [`OPENIDEA_RELAY`]).
 pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
+    bind_desktop_with_settings(key_file, &RelaySettings::Default(relays.to_vec())).await
+}
+
+/// Bind a pairing listener under the explicitly selected relay policy.
+pub async fn bind_desktop_with_settings(key_file: &Path, settings: &RelaySettings) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
     let make_builder = || -> Result<iroh::endpoint::Builder, PairError> {
-        Ok(configured_endpoint_builder(key.clone(), relays)?.alpns(vec![ALPN.to_vec()]))
+        Ok(configured_endpoint_builder(key.clone(), settings)?.alpns(vec![ALPN.to_vec()]))
     };
     // Keep direct LAN addresses usable across restarts, even when the relay is offline.
     let port_file = key_file.with_extension("ports.json");
@@ -318,8 +382,13 @@ pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoi
 
 /// Outbound client endpoint (desktop or mobile) backed by a persistent key in `key_file`.
 pub async fn bind_client(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
+    bind_client_with_settings(key_file, &RelaySettings::Default(relays.to_vec())).await
+}
+
+/// Bind an outbound client under the explicitly selected relay policy.
+pub async fn bind_client_with_settings(key_file: &Path, settings: &RelaySettings) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    configured_endpoint_builder(key, relays)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))
+    configured_endpoint_builder(key, settings)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))
 }
 
 /// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:

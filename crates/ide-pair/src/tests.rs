@@ -45,6 +45,39 @@ fn configured_relays_falls_back_to_builtin_when_empty_or_invalid() {
     assert_eq!(custom, vec!["https://relay.example.net".parse::<RelayUrl>().unwrap()]);
 }
 
+#[test]
+fn explicit_isolation_never_falls_back_to_default_relay_map() {
+    let settings = RelaySettings::parse("custom-only: https://a.example, https://b.example").unwrap();
+    let map = settings.relay_mode().relay_map();
+    assert_eq!(map.len(), 2);
+    assert!(map.get(&"https://a.example".parse().unwrap()).is_some());
+    assert!(map.get(&"https://b.example".parse().unwrap()).is_some());
+    assert_eq!(RelaySettings::parse("direct-only").unwrap().relay_mode(), RelayMode::Disabled);
+    for invalid in [
+        "custom-only:",
+        "custom-only: not-a-url",
+        "custom-only: https://a.example, garbage",
+        "direct-only, https://a.example",
+    ] {
+        assert!(RelaySettings::parse(invalid).is_err());
+    }
+    assert_eq!(RelaySettings::parse("").unwrap(), RelaySettings::Default(configured_relays("")));
+}
+
+#[tokio::test]
+async fn direct_only_endpoint_has_no_public_lookup() {
+    let endpoint = RelaySettings::DirectOnly
+        .endpoint_builder(SecretKey::generate())
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    assert!(endpoint.address_lookup().is_err());
+    assert!(endpoint.addr().relay_urls().next().is_none());
+    endpoint.close().await;
+}
+
 async fn endpoint(alpns: Vec<Vec<u8>>) -> Endpoint {
     bind_local(!alpns.is_empty()).await
 }

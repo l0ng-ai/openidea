@@ -210,10 +210,11 @@ impl RemoteIroh {
     async fn endpoint(&self) -> IdeResult<&Endpoint> {
         self.endpoint
             .get_or_try_init(|| async {
-                let relays = ide_pair::configured_relays(
+                let relays = ide_pair::RelaySettings::parse(
                     &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
-                );
-                ide_pair::bind_client(&self.key_file, &relays)
+                )
+                .map_err(|e| IdeError::unavailable(e.to_string()))?;
+                ide_pair::bind_client_with_settings(&self.key_file, &relays)
                     .await
                     .map_err(|e| IdeError::unavailable(format!("cannot start P2P networking: {e}")))
             })

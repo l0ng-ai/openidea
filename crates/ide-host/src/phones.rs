@@ -132,13 +132,14 @@ impl HostPhones {
             .get_or_try_init(|| async {
                 // HTTPS to iroh's relays needs a process-wide crypto provider.
                 let _ = rustls::crypto::ring::default_provider().install_default();
-                let relays = ide_pair::configured_relays(
+                let relays = ide_pair::RelaySettings::parse(
                     &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
-                );
+                )
+                .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 let endpoint = if std::env::var_os(LOOPBACK_ENV).is_some() {
                     ide_pair::bind_desktop_loopback(&self.key_file).await
                 } else {
-                    ide_pair::bind_desktop(&self.key_file, &relays).await
+                    ide_pair::bind_desktop_with_settings(&self.key_file, &relays).await
                 }
                 .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);

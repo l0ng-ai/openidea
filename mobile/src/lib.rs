@@ -263,12 +263,12 @@ impl Phone {
         }
     }
 
-    /// The relay URLs the user configured, parsed; invalid ones are skipped. With no
-    /// `relays.json` (or nothing usable in it), pairs through the built-in relay.
-    fn relays(&self) -> Vec<iroh::RelayUrl> {
+    /// The local endpoint relay policy. Legacy lists retain their prior fallback;
+    /// explicit modes are validated and never silently fall back on invalid URLs.
+    fn relays(&self) -> Reply<ide_pair::RelaySettings> {
         let urls: Vec<String> =
             std::fs::read(&self.relays_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        ide_pair::configured_relays(&urls.join(","))
+        ide_pair::RelaySettings::parse(&urls.join(",")).map_err(|e| failure("unavailable", e))
     }
 
     fn identity_key(&self) -> Reply<iroh::SecretKey> {
@@ -302,7 +302,7 @@ impl Phone {
         let key = self.identity_key()?;
         // Some webviews never report going offline. Bound a silent link without
         // imposing a deadline on long-running commands over a healthy connection.
-        let builder = ide_pair::endpoint_builder(key, &self.relays()).transport_config(phone_transport_config());
+        let builder = self.relays()?.endpoint_builder(key).transport_config(phone_transport_config());
         #[cfg(target_os = "ios")]
         let builder = match dns::ios_resolver() {
             Some(resolver) => builder.dns_resolver(resolver),
@@ -1200,11 +1200,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let phone = Phone::new(dir.path());
         // Without relays.json, pairing falls back to the built-in relay.
-        assert_eq!(phone.relays(), vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()]);
+        assert_eq!(
+            phone.relays().unwrap(),
+            ide_pair::RelaySettings::Default(vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()])
+        );
         std::fs::write(&phone.relays_file, r#"["https://relay.example.net", "not-a-url"]"#).unwrap();
-        let relays = phone.relays();
+        let ide_pair::RelaySettings::Default(relays) = phone.relays().unwrap() else { panic!("legacy mode") };
         assert_eq!(relays.len(), 1);
         assert_eq!(relays[0].to_string(), "https://relay.example.net/");
+        std::fs::write(&phone.relays_file, r#"["direct-only"]"#).unwrap();
+        assert_eq!(phone.relays().unwrap(), ide_pair::RelaySettings::DirectOnly);
+        std::fs::write(&phone.relays_file, r#"["custom-only: https://relay.example.net"]"#).unwrap();
+        assert!(matches!(phone.relays().unwrap(), ide_pair::RelaySettings::CustomOnly(_)));
+        std::fs::write(&phone.relays_file, r#"["custom-only: not-a-url"]"#).unwrap();
+        assert!(phone.relays().is_err());
     }
 
     #[test]
