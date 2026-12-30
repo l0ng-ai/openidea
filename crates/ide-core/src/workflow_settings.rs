@@ -758,6 +758,10 @@ pub struct CppDebuggerSettings {
 pub struct RunSettings {
     /// Target for configurations without an explicit target. Empty = local.
     pub default_target: String,
+    /// Whether to populate the run configuration list from project files.
+    pub auto_detect_configurations: bool,
+    /// Stable configuration kind ids. Saved configurations are never filtered.
+    pub excluded_configuration_types: Vec<String>,
     pub confirm_rerun: bool,
     /// Ask before closing a Run tab whose process is still running.
     pub confirm_terminate: bool,
@@ -768,10 +772,18 @@ pub struct RunSettings {
     pub termination_timeout_ms: u32,
 }
 
+impl RunSettings {
+    pub fn detects(&self, kind: &str) -> bool {
+        self.auto_detect_configurations && !self.excluded_configuration_types.iter().any(|excluded| excluded == kind)
+    }
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             default_target: String::new(),
+            auto_detect_configurations: true,
+            excluded_configuration_types: Vec::new(),
             confirm_rerun: true,
             confirm_terminate: true,
             show_on_start: true,

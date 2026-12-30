@@ -881,6 +881,7 @@ export function activate(): () => void {
       },
     }),
     onWorkflowSettingsChange((w) => w.console, applyConsoleSettings),
+    onWorkflowSettingsChange((w) => [w.run.autoDetectConfigurations, w.run.excludedConfigurationTypes], scheduleReload),
     registerExternalTools(),
     activateStackTrace(),
     watchCopiedTraces(),
