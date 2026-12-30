@@ -184,6 +184,14 @@ The [`settings-controls` fixture](https://github.com/l0ng-ai/openidea/tree/main/
 - **Versions on disk:** installed plugins live in `<app-data>/plugins/<id>/<version>/` with an `active` pointer that is switched only once the new version is in place. If an update's code fails to start the first time, the IDE rolls back to the previous version automatically and tells you why. **Roll Back to `<version>`** in the plugin's details does it by hand.
 - **Disable and uninstall:** disabling stops the code and withdraws its contributions; storage stays. Uninstalling removes the plugin, its storage and its private directory.
 
-## Crashes
+## Crashes and error reporting
 
 A panic, trap, permission violation or exceeded limit drops the instance. The plugin starts again the next time it is needed, after a pause that doubles with each crash in a row. After three crashes in a row it is **Failed** for the session. Calls that return normally reset the count. See [Architecture and sandbox](/en/plugins/architecture#threads-and-crashes).
+
+When an installed plugin crashes, fails to load or activate, or rolls back after a failed update, OpenIDEA offers an opt-in **Report to Author…** button in the error notification and in **Settings › Plugins**. Nothing is sent automatically: clicking it opens a preview of the sanitized diagnostic report (OpenIDEA version and build, OS and architecture, plugin id and version, and the redacted error/stderr tail with local paths and tokens stripped) and, once the user confirms, opens a pre-filled new issue page on the plugin's GitHub repository (or its homepage) in the system browser. The plugin needs no extra `net:` capability for this.
+
+For expected or recoverable errors inside your plugin (such as an upstream HTTP error, expired credentials or invalid configuration):
+
+- Explain the cause and the next step directly in your plugin's UI or notification.
+- Set `homepage` in `plugin.toml` (and `repository` in the community registry) and link your issue tracker in the plugin's description so users know where to report bugs.
+- Do not request `net:` capabilities solely to send background telemetry or crash reports.

@@ -2090,7 +2090,14 @@ fn crashes_restart_with_backoff_until_the_circuit_opens() {
     assert!(!info.contributions.is_empty(), "contributions stay while it can restart");
     let events = f.take_events();
     assert!(events.iter().any(|(client, e)| client.as_deref() == Some("main")
-        && matches!(e, PluginEvent::Notification { level: NotificationLevel::Warning, title, .. } if title.contains("crashed"))));
+        && matches!(
+            e,
+            PluginEvent::FailureNotice {
+                disabled: false,
+                failure: PluginFailure { kind: PluginFailureKind::Crash, reportable: true, .. },
+                ..
+            }
+        )));
 
     // Backing off, then a fresh instance; a call that returns resets the count.
     assert!(f.run("misbehave", "echo", Some("x")).unwrap_err().contains("restarts in"));
@@ -2121,13 +2128,16 @@ fn crashes_restart_with_backoff_until_the_circuit_opens() {
     assert!(info.enabled, "failure is per session, not persisted");
     assert!(info.contributions.is_empty(), "a failed plugin's contributions are withdrawn");
     let events = f.take_events();
-    assert!(events.iter().any(|(_, e)| matches!(e,
-        PluginEvent::Notification { level: NotificationLevel::Error, title, .. } if title.contains("was disabled"))));
+    assert!(events.iter().any(|(_, e)| matches!(
+        e,
+        PluginEvent::FailureNotice {
+            disabled: true,
+            failure: PluginFailure { kind: PluginFailureKind::Crash, reportable: true, .. },
+            ..
+        }
+    )));
     assert_eq!(
-        events
-            .iter()
-            .filter(|(_, e)| matches!(e, PluginEvent::Notification { level: NotificationLevel::Warning, .. }))
-            .count(),
+        events.iter().filter(|(_, e)| matches!(e, PluginEvent::FailureNotice { disabled: false, .. })).count(),
         1,
         "one crash notice per streak"
     );
