@@ -482,11 +482,26 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       return { ...e, deletes, inserts: e.inserts.filter((_, i) => !insertsGone.has(i)) };
     });
 
+  const shownResult = useRef(r);
+  shownResult.current = r;
   // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
-  const duplicateSelected = (rows: number[]) => {
+  const duplicateSelected = async (rows: number[]) => {
     const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
-    if (!rows.length) return;
+    if (!rows.length || !r) return;
+    // The page carries only the start of a long value, and a copy of that would be submitted.
+    const cut = rows.flatMap((row) =>
+      copy
+        .filter((c) => truncated(row, c.index) !== null && !edits.updates.get(row)?.has(c.name))
+        .map((c) => ({ row, col: c.index })),
+    );
+    if (cut.length) {
+      // A submit meanwhile would end by dropping the edits, these copies among them.
+      setSubmittingResult(r, true);
+      const read = await loadFull(cut);
+      setSubmittingResult(r, false);
+      if (!read || shownResult.current !== r) return;
+    }
     setRevealCell({
       row: loaded + edits.inserts.length,
       col: order && copy.length ? order.indexOf(copy[0]!.index) : (copy[0]?.index ?? 0),
