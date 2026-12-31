@@ -72,6 +72,7 @@ pub enum RebaseTodoRow {
 }
 
 // Git removes the saved drafts when it removes its rebase state.
+const COMMENT_MARKER: &str = "rebase-merge/openidea-comments";
 const EDITOR_MARKER: &str = "rebase-merge/openidea-editor";
 const EDITOR_COMMENT: &str = "\u{1}";
 const EDITOR_COMMENT_CONFIG: &str = "core.commentChar=\u{1}";
@@ -97,6 +98,25 @@ rm -- "$dir/reply"
 "#;
 
 impl Repo {
+    /// Protect message lines starting with the repository's comment character. Git must
+    /// use the same prefix for generated conflict notes and for cleanup after Continue.
+    pub(crate) fn run_rebase<T>(&self, args: &[&str], run: impl FnOnce(&[&str]) -> IdeResult<T>) -> IdeResult<T> {
+        let marker = self.git_dir.join(COMMENT_MARKER);
+        let starting = crate::refs::rebase_dir(&self.git_dir).is_none();
+        if !starting && !marker.is_file() {
+            // External and older rebases retain their original comment convention.
+            // Rebases with an editor track it separately with their saved drafts.
+            return run(args);
+        }
+        let mut command = vec!["-c", EDITOR_COMMENT_CONFIG];
+        command.extend_from_slice(args);
+        let result = run(&command);
+        if starting && self.git_dir.join("rebase-merge").is_dir() {
+            fs::write(marker, [])?;
+        }
+        result
+    }
+
     pub fn rebase_editor_operation(
         &self,
         operation: RebaseEditorOperation,

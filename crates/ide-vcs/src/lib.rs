@@ -2606,7 +2606,8 @@ impl Repo {
             if let Some(branch) = expected_branch {
                 write::require_checked_out_branch(self.root(), branch, cancel)?;
             }
-            cli::run_streaming(&self.root, &args, cancel, on_output)
+            let pull = |args: &[&str]| cli::run_streaming(&self.root, args, cancel, on_output);
+            if rebase { self.run_rebase(&args, pull) } else { pull(&args) }
         })
     }
     /// Pushes the current branch. `set_upstream` pushes to the branch's remote (or

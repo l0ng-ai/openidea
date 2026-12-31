@@ -92,6 +92,8 @@ fn diverged() -> Fixture {
 #[test]
 fn rebase_conflict_then_continue() {
     let fx = diverged();
+    let message = "#123 topic edit\n\n# details";
+    fx.git(&["commit", "--amend", "-m", message]);
     let repo = fx.repo();
     let (cancel, out) = quiet();
     assert!(repo.rebase("main").is_err());
@@ -105,8 +107,27 @@ fn rebase_conflict_then_continue() {
     repo.continue_operation(&cancel, &out).unwrap();
     assert_eq!(repo.branch_info().unwrap().operation, None);
     assert_eq!(fx.read("f.txt"), "resolved\n");
-    assert_eq!(fx.git(&["log", "-1", "--format=%s"]), "topic edit");
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), message);
     assert_eq!(fx.git(&["rev-parse", "HEAD~1"]), fx.git(&["rev-parse", "main"]));
+}
+
+#[test]
+fn continue_external_rebase_uses_the_original_comment_character() {
+    let fx = diverged();
+    let message = "topic edit\n\n# details";
+    fx.git(&["config", "core.commentChar", ";"]);
+    fx.git(&["commit", "--amend", "-m", message]);
+    let start = Command::new("git").current_dir(&fx.dir).args(["rebase", "main"]).output().unwrap();
+    assert!(!start.status.success());
+    let repo = fx.repo();
+    fx.write("f.txt", "resolved\n");
+    repo.stage(&[fx.path("f.txt")]).unwrap();
+    let (cancel, out) = quiet();
+    repo.rebase_editor_operation(RebaseEditorOperation::Continue { stage: false }, &cancel, &out, &|_| {
+        panic!("no editor for an external rebase")
+    })
+    .unwrap();
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), message);
 }
 
 #[test]

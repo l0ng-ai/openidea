@@ -575,7 +575,9 @@ fn interactive_rebase_reword_keeps_lines_starting_with_a_hash() {
 
 #[test]
 fn interactive_rebase_squash_without_message_combines_messages() {
-    let (fx, ids) = linear();
+    let (fx, mut ids) = linear();
+    fx.git(&["commit", "--amend", "-m", "c4\n\n# details"]);
+    ids[3] = fx.head();
     let (cancel, out) = quiet();
     fx.repo()
         .interactive_rebase(
@@ -586,8 +588,7 @@ fn interactive_rebase_squash_without_message_combines_messages() {
         )
         .unwrap();
     let msg = fx.git(&["log", "-1", "--format=%B"]);
-    assert!(msg.contains("c3") && msg.contains("c4"), "{msg}");
-    assert!(!msg.contains('#'), "comment lines must be stripped: {msg}");
+    assert_eq!(msg, "c3\n\nc4\n\n# details");
 }
 
 #[test]
