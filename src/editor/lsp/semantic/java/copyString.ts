@@ -118,6 +118,7 @@ function literalValue(state: EditorState, operand: SyntaxNode): string | null {
     case "TextBlock":
       return textBlockValue(text);
     case "BooleanLiteral":
+    case "null":
       return text;
     case "IntegerLiteral":
       return /^(0|[1-9][0-9]*)$/.test(text) ? text : null;
