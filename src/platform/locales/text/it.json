@@ -17290,7 +17290,6 @@
   "Inline prompting result": "Risultato del prompt in linea",
   "Accept inline prompting result (Enter)": "Accetta il risultato del prompt in linea (Invio)",
   "Reject inline prompting result (Esc)": "Rifiuta il risultato del prompt in linea (Esc)",
-  "Reject": "Rifiuta",
   "Inline prompting is off for this language": "Il prompt in linea è disattivato per questo linguaggio",
   "Inline prompting needs the desktop app": "Il prompt in linea richiede l'app desktop",
   "No document is open": "Nessun documento aperto",

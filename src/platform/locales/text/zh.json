@@ -17229,7 +17229,6 @@
   "Inline prompting result": "内联提示结果",
   "Accept inline prompting result (Enter)": "接受内联提示结果（Enter）",
   "Reject inline prompting result (Esc)": "拒绝内联提示结果（Esc）",
-  "Reject": "拒绝",
   "Inline prompting is off for this language": "此语言已关闭内联提示",
   "Inline prompting needs the desktop app": "内联提示需要桌面应用",
   "No document is open": "没有打开的文档",

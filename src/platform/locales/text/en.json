@@ -10511,8 +10511,6 @@
   "Inline prompting result": "Inline prompting result",
   "Accept inline prompting result (Enter)": "Accept inline prompting result (Enter)",
   "Reject inline prompting result (Esc)": "Reject inline prompting result (Esc)",
-  "Accept": "Accept",
-  "Reject": "Reject",
   "Inline prompting is off for this language": "Inline prompting is off for this language",
   "Inline prompting needs the desktop app": "Inline prompting needs the desktop app",
   "No document is open": "No document is open",
