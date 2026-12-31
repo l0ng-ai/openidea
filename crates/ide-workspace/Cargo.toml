@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 dunce.workspace = true
-gix.workspace = true
 ide-core.workspace = true
 ide-language.workspace = true
 ide-text.workspace = true

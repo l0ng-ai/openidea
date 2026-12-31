@@ -101,25 +101,13 @@ export function ProjectBadge({
   );
 }
 
-/**
- * An avatar's content: the project's own icon (Change Project Icon…, `.idea/icon.svg`) or an
- * automatically detected icon when it has one, else its initials. An image that fails to load
- * (a GitHub avatar offline, a deleted file) falls back to the initials instead of a blank tile.
- * The avatar drops its colour behind an icon (`:has(> img)`).
- */
+/** Remove an undecodable image so the avatar's `:has(> img)` rule restores the initials' background. */
 export function ProjectAvatar({ name, root }: { name: string; root: string | null | undefined }) {
   const icon = useProjectIcon(root);
   const [failed, setFailed] = useState<string | null>(null);
-  if (icon && icon !== failed)
-    return (
-      <img
-        className={styles.icon}
-        src={icon}
-        alt=""
-        draggable={false}
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(icon)}
-      />
-    );
-  return <>{projectInitials(name)}</>;
+  return icon && icon !== failed ? (
+    <img className={styles.icon} src={icon} alt="" draggable={false} onError={() => setFailed(icon)} />
+  ) : (
+    <>{projectInitials(name)}</>
+  );
 }

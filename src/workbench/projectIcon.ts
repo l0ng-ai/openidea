@@ -1,8 +1,7 @@
 /**
- * IDEA's custom project icon: an image in the project's config folder shown instead of the
- * coloured initials (title bar project widget, Welcome screen and recent project lists).
- * Read from `.openidea/` (Change Project Icon… writes there) and then from IntelliJ's `.idea/`,
- * `icon_dark.*` first in a dark theme; SVG before PNG. A remote project's
+ * Project icons in the title bar, Welcome screen and recent project lists. Check `.openidea/`
+ * (Change Project Icon… writes there), then IntelliJ's `.idea/`, then images in the project.
+ * Custom icons prefer `icon_dark.*` in a dark theme and SVG before PNG. A remote project's
  * files are read and written over the connection of the window it is open in, and read over the phone
  * app's connections; everywhere else it shows the icon it had when last read.
  */
@@ -13,7 +12,6 @@ import { hostSupports } from "@/platform/hostCommands";
 import { call, callDesktop, commands, isErrorKind } from "@/platform/ipc";
 import { parseRemoteLocation, remoteIconKey, remoteLocation, useRemote } from "@/platform/remote";
 import { subscribeTheme } from "@/platform/themeWatch";
-import type { DetectedProjectIcon } from "@/bindings";
 
 const FOLDERS = [".openidea", ".idea"];
 export const PROJECT_ICON_EXTENSIONS = ["svg", "png"] as const;
@@ -31,8 +29,7 @@ export interface ProjectIconSource {
   /** The project's folder on that computer. */
   path: string;
   read: (path: string) => Promise<string>;
-  /** Detects an automatic icon on the remote host, when its server supports it. */
-  detect: () => Promise<DetectedProjectIcon | null>;
+  detect?: (root: string) => Promise<string | null>;
   /** Identifies the connection: a read it failed is tried again on the next one. */
   connection: object;
 }
@@ -54,7 +51,7 @@ function projectFolder(root: string): { path: string; remote: Omit<ProjectIconSo
       remote: {
         connection: session,
         read: (path) => call(commands.fsReadImage(path)),
-        detect: async () => commands.projectDetectIcon(session.root),
+        detect: hostSupports("project_detect_icon") ? (path) => call(commands.projectDetectIcon(path)) : undefined,
       },
     };
   const source = iconSource(root);
@@ -85,29 +82,10 @@ export function canChangeProjectIcon(root: string): boolean {
 /** The size limit of `fs_read_image` (64 MiB) as base64. */
 const MAX_ICON_LENGTH = Math.ceil((64 * 1024 * 1024) / 3) * 4 + 100;
 
-/** Only an image data URL or a GitHub owner avatar may become an `<img src>`. */
-function safeIconUrl(url: string): string | null {
-  const data = /^data:image\/(svg\+xml|png|jpeg|gif|webp|ico);base64,/.test(url) && url.length <= MAX_ICON_LENGTH;
-  const github = /^https:\/\/(?:www\.)?github\.com\/[A-Za-z0-9-]{1,39}\.png\?size=64$/.test(url);
-  return data || github ? url : null;
-}
-
 /** An image read on a remote host, which isn't trusted to answer with one: anything else could make the page load it. */
 async function readRemoteIcon(path: string, read: ProjectIconSource["read"]): Promise<string | null> {
-  return safeIconUrl(await read(path));
-}
-
-/** An automatically detected icon from the local desktop or a remote host. */
-async function detectIcon(folder: {
-  path: string;
-  remote: Omit<ProjectIconSource, "path"> | null;
-}): Promise<DetectedProjectIcon | null> {
-  const icon = folder.remote
-    ? hostSupports("project_detect_icon")
-      ? await folder.remote.detect().catch(() => null)
-      : null
-    : await callDesktop<DetectedProjectIcon | null>("project_detect_icon", { root: folder.path }).catch(() => null);
-  return icon && safeIconUrl(icon.src) ? icon : null;
+  const url = await read(path);
+  return /^data:image\/(svg\+xml|png);base64,/.test(url) && url.length <= MAX_ICON_LENGTH ? url : null;
 }
 
 /** Icons are small; a larger image is not worth its share of localStorage. */
@@ -122,102 +100,14 @@ function rememberIcon(root: string, url: string | null) {
   }
 }
 
-export interface ProjectIconInfo {
-  /** `custom` (Change Project Icon…), `detected` (auto-detected), or `none`. */
-  kind: "custom" | "detected" | "none";
-  /** Where the icon came from: a custom file, an image in the project, or a GitHub avatar. */
-  origin: "custom" | "file" | "github" | null;
-  /** The custom file's path, the project-relative image path, or `owner/repo` for GitHub. */
-  source: string | null;
-  /** The exact `src` of the `<img>`, a data URL or GitHub avatar URL. */
-  url: string | null;
-  /** Whether the icon is hidden in favour of the project's coloured initials. */
-  suppressed: boolean;
-}
-
 /** The files that may hold `root`'s icon, most preferred first. */
 export function projectIconCandidates(root: string, darkTheme: boolean): string[] {
   const names = PROJECT_ICON_EXTENSIONS.flatMap((ext) => [...(darkTheme ? [`icon_dark.${ext}`] : []), `icon.${ext}`]);
   return FOLDERS.flatMap((folder) => names.map((name) => childPath(root, folder, name)));
 }
 
-/** Per `root|theme`: the resolved icon detail; `undefined` while it loads, `null` without one. */
-const icons = new Map<string, ProjectIconDetail | null | undefined>();
-
-interface ProjectIconDetail {
-  url: string;
-  path: string;
-  kind: "custom" | "detected";
-  origin: "custom" | "file" | "github";
-  source: string | null;
-}
-
-/** Persisted icons per `root|theme` (local projects only), so a launch does not re-read them. */
-const CACHE_KEY = "openidea.projectIcon.cache.v1";
-const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 40;
-const MAX_CACHE_CHARS = 1_500_000;
-
-interface CachedIcon extends ProjectIconDetail {
-  savedAt: number;
-}
-
-function readCache(): Record<string, CachedIcon> {
-  try {
-    const raw = localStorage.getItem(CACHE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, CachedIcon>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeCache(cache: Record<string, CachedIcon>) {
-  try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // Storage is full: icons stay in memory for this session.
-  }
-}
-
-function cachedIcon(key: string): ProjectIconDetail | null {
-  const entry = readCache()[key];
-  if (!entry || Date.now() - entry.savedAt > CACHE_TTL_MS || !safeIconUrl(entry.url)) return null;
-  return { url: entry.url, path: entry.path, kind: entry.kind, origin: entry.origin, source: entry.source };
-}
-
-function rememberLocalIcon(key: string, detail: ProjectIconDetail | null) {
-  const cache = readCache();
-  if (!detail || detail.url.length > MAX_SEEN_LENGTH) {
-    if (key in cache) {
-      delete cache[key];
-      writeCache(cache);
-    }
-    return;
-  }
-  cache[key] = { ...detail, savedAt: Date.now() };
-  // Bound the cache: keep the newest entries within the count and size budgets.
-  const entries = Object.entries(cache).sort((a, b) => b[1].savedAt - a[1].savedAt);
-  const kept: Record<string, CachedIcon> = {};
-  let chars = 0;
-  let count = 0;
-  for (const [k, entry] of entries) {
-    if (count >= MAX_CACHE_ENTRIES) break;
-    if (count > 0 && chars + entry.url.length > MAX_CACHE_CHARS) break;
-    kept[k] = entry;
-    chars += entry.url.length;
-    count++;
-  }
-  writeCache(kept);
-}
-
-/** Uses a persisted icon for `key` without probing the project again, until it expires. */
-function hydrateLocalIcon(key: string) {
-  if (icons.has(key)) return;
-  const cached = cachedIcon(key);
-  if (cached) icons.set(key, cached);
-}
-
+/** Per `root|theme`: only a custom icon has a path for Reset Project Icon. */
+const icons = new Map<string, { url?: string; path?: string }>();
 /** The connection an icon could not be read over, per key of {@link icons}. */
 const failed = new Map<string, object>();
 const listeners = new Set<() => void>();
@@ -237,125 +127,55 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** The newest load per key: an older load finishing late must not overwrite its result. */
-const loads = new Map<string, symbol>();
-
 async function load(root: string, darkTheme: boolean, key: string) {
-  const token = Symbol();
-  loads.set(key, token);
-  const current = () => loads.get(key) === token;
   const folder = projectFolder(root);
+  if (!folder) return;
+  const pending = {};
+  icons.set(key, pending);
+  const { remote } = folder;
   let unreadable = false;
-  for (const path of folder ? projectIconCandidates(folder.path, darkTheme) : []) {
+  const missing = (e: unknown) => {
+    unreadable ||= !isErrorKind(e, "notFound");
+    return null;
+  };
+  for (const path of projectIconCandidates(folder.path, darkTheme)) {
     // oxlint-disable-next-line no-await-in-loop -- candidates are ordered by preference; the first readable icon wins
     const url = await (
-      folder!.remote ? readRemoteIcon(path, folder!.remote.read) : callDesktop<string>("fs_read_image", { path })
-    ).catch((e: unknown) => {
-      unreadable ||= !isErrorKind(e, "notFound");
-      return null;
-    });
-    if (!current()) return;
+      remote ? readRemoteIcon(path, remote.read) : callDesktop<string>("fs_read_image", { path })
+    ).catch(missing);
+    if (icons.get(key) !== pending) return;
     if (url) {
-      if (folder!.remote) rememberIcon(root, url);
-      const detail: ProjectIconDetail = { url, path, kind: "custom", origin: "custom", source: path };
-      icons.set(key, detail);
-      if (!folder!.remote) rememberLocalIcon(key, detail);
+      if (remote) rememberIcon(root, url);
+      icons.set(key, { url, path });
       emit();
       return;
     }
   }
-  // Try an automatically detected icon before falling back to coloured initials.
-  if (folder) {
-    const detected = await detectIcon(folder);
-    if (!current()) return;
-    if (detected) {
-      if (folder.remote) rememberIcon(root, detected.src);
-      const detail: ProjectIconDetail = {
-        url: detected.src,
-        path: "",
-        kind: "detected",
-        origin: detected.source === "github" ? "github" : "file",
-        source: detected.label,
-      };
-      icons.set(key, detail);
-      if (!folder.remote) rememberLocalIcon(key, detail);
-      emit();
-      return;
-    }
-  }
-  if (!current()) return;
+  const detected = remote
+    ? await remote.detect?.(folder.path).catch(missing)
+    : await callDesktop<string | null>("project_detect_icon", { root: folder.path }).catch(missing);
+  // Change Project Icon… may have replaced the result while detection was running.
+  if (icons.get(key) !== pending) return;
+  const url =
+    typeof detected === "string" &&
+    /^data:image\/(svg\+xml|png|x-icon|webp|gif|jpeg);base64,/.test(detected) &&
+    detected.length <= MAX_ICON_LENGTH
+      ? detected
+      : undefined;
   // A lost connection says nothing about the icon: keep the one seen last.
-  if (folder?.remote && unreadable) failed.set(key, folder.remote.connection);
-  else if (folder?.remote) rememberIcon(root, null);
-  else if (folder) rememberLocalIcon(key, null);
-  icons.set(key, null);
+  if (remote && unreadable && !url) failed.set(key, remote.connection);
+  else if (remote) rememberIcon(root, url ?? null);
+  icons.set(key, { url });
   emit();
-}
-
-/** Projects whose user chose coloured initials instead of an icon (stored locally). */
-const SUPPRESSED_KEY = "openidea.projectIcon.suppressed.v1";
-
-function suppressed(): Set<string> {
-  try {
-    const raw = localStorage.getItem(SUPPRESSED_KEY);
-    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
-  } catch {
-    return new Set();
-  }
-}
-
-/** Choose between the project's detected/custom icon and its coloured initials. */
-export function setProjectIconSuppressed(root: string, suppressedNow: boolean): void {
-  const roots = suppressed();
-  if (suppressedNow) roots.add(root);
-  else roots.delete(root);
-  try {
-    localStorage.setItem(SUPPRESSED_KEY, JSON.stringify([...roots]));
-  } catch {
-    // Storage unavailable: the icon stays visible.
-  }
-  emit();
-}
-
-/** What icon the project has and whether it is shown, for "View Project Icon…". */
-export function projectIconInfo(root: string | null | undefined, darkTheme: boolean): ProjectIconInfo {
-  if (!root) return { kind: "none", origin: null, source: null, url: null, suppressed: false };
-  const off = suppressed().has(root);
-  const detail = icons.get(`${root}|${darkTheme ? "dark" : "light"}`);
-  if (detail) {
-    return {
-      kind: detail.kind,
-      origin: detail.origin,
-      source: detail.source,
-      url: detail.url,
-      suppressed: off,
-    };
-  }
-  const seen = root && parseRemoteLocation(root) ? localStorage.getItem(remoteIconKey(root)) : null;
-  if (!seen) return { kind: "none", origin: null, source: null, url: null, suppressed: off };
-  return {
-    kind: "detected",
-    origin: seen.startsWith("data:") ? "file" : "github",
-    source: null,
-    url: seen,
-    suppressed: off,
-  };
-}
-
-/** [`projectIconInfo`] subscribed to icon and theme changes; loads the icon if needed. */
-export function useProjectIconInfo(root: string | null | undefined): ProjectIconInfo {
-  useProjectIcon(root);
-  return projectIconInfo(root, dark());
 }
 
 /** `root`'s icon if it has one (a data URL), else null; loads on first use. */
 export function useProjectIcon(root: string | null | undefined): string | null {
-  const storeVersion = useSyncExternalStore(subscribe, () => version);
+  const revision = useSyncExternalStore(subscribe, () => version);
   const session = useRemote((s) => s.session);
   const folder = root ? projectFolder(root) : null;
   const reachable = folder !== null;
   const key = `${root}|${dark() ? "dark" : "light"}`;
-  if (reachable && root && !parseRemoteLocation(root)) hydrateLocalIcon(key);
   const known = reachable ? icons.get(key) : null;
   // Not looked up yet, or dropped by a change: (re)load it.
   const retry = !!folder?.remote && failed.has(key) && failed.get(key) !== folder.remote.connection;
@@ -363,14 +183,12 @@ export function useProjectIcon(root: string | null | undefined): string | null {
   useEffect(() => {
     if (!unknown || (icons.has(key) && !failed.has(key))) return;
     failed.delete(key);
-    icons.set(key, undefined);
     void load(root!, key.endsWith("|dark"), key);
-  }, [unknown, root, key, storeVersion]);
+  }, [unknown, root, key, revision]);
   const remote = !!folder?.remote;
   useEffect(() => {
     if (remote && session) void checkWritable(session);
   }, [remote, session]);
-  if (root && suppressed().has(root)) return null;
   return known?.url ?? (root && parseRemoteLocation(root) ? localStorage.getItem(remoteIconKey(root)) : null);
 }
 
@@ -379,7 +197,7 @@ export function hasCustomProjectIcon(root: string): boolean {
   const folder = projectFolder(root);
   if (!folder) return false;
   const own = childPath(folder.path, ".openidea", "");
-  return [...icons].some(([key, icon]) => key.startsWith(`${root}|`) && !!icon?.path.startsWith(own));
+  return [...icons].some(([key, icon]) => key.startsWith(`${root}|`) && !!icon.path?.startsWith(own));
 }
 
 /**
@@ -412,17 +230,5 @@ export async function setProjectIcon(root: string, file: string | null): Promise
       ),
   );
   for (const key of [...icons.keys()]) if (key.startsWith(`${root}|`)) icons.delete(key);
-  for (const key of [...loads.keys()]) if (key.startsWith(`${root}|`)) loads.delete(key);
-  const cache = readCache();
-  let cacheChanged = false;
-  for (const key of Object.keys(cache)) {
-    if (key.startsWith(`${root}|`)) {
-      delete cache[key];
-      cacheChanged = true;
-    }
-  }
-  if (cacheChanged) writeCache(cache);
-  // An explicit icon choice clears "Use Coloured Initials" so the new icon shows.
-  if (suppressed().has(root)) setProjectIconSuppressed(root, false);
-  else emit();
+  emit();
 }

@@ -307,13 +307,7 @@ describe("ProjectPopup", () => {
       const labels = within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent);
-      expect(labels).toEqual([
-        "Show in Explorer",
-        "Copy Path",
-        "Change Project Color…",
-        "View Project Icon…",
-        "Change Project Icon…",
-      ]);
+      expect(labels).toEqual(["Show in Explorer", "Copy Path", "Change Project Color…", "Change Project Icon…"]);
 
       fireEvent.click(within(menu).getByRole("menuitem", { name: "Show in Explorer" }));
       await vi.waitFor(() => expect(revealItemInDir).toHaveBeenCalledExactlyOnceWith("/w/acme"));
@@ -348,7 +342,7 @@ describe("ProjectPopup", () => {
       const labels = within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent);
-      expect(labels).toEqual(["Copy Path", "Change Project Color…", "View Project Icon…"]);
+      expect(labels).toEqual(["Copy Path", "Change Project Color…"]);
       fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy Path" }));
       expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("ssh://box/srv/remote");
     } finally {

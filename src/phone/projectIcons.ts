@@ -19,13 +19,12 @@ export function phoneIconSource(
   const forwarded = parseRemoteLocation(workspace.path);
   const session = forwarded ? live.get(workspace.key)?.session : sessions.get(workspace.hostId);
   if (!session?.commands.includes("fs_read_image")) return null;
-  const detectCommand = session.commands.includes("project_detect_icon") ? "project_detect_icon" : null;
   return {
     connection: session,
     path: forwarded?.path ?? workspace.path,
     read: (path) => invokeOn<string>(session, "fs_read_image", { path }),
-    detect: detectCommand
-      ? () => invokeOn(session, detectCommand, { root: forwarded?.path ?? workspace.path })
-      : async () => null,
+    detect: session.commands.includes("project_detect_icon")
+      ? (root) => invokeOn<string | null>(session, "project_detect_icon", { root })
+      : undefined,
   };
 }

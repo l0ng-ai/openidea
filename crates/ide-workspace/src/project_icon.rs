@@ -1,21 +1,10 @@
-//! Automatic project icon detection for project avatars.
-//!
-//! Uses only data URLs built from in-worktree image files or a GitHub owner avatar URL, so a
-//! project cannot make the webview load an arbitrary URL through a custom icon.
+//! Local fallback for projects without a custom `.openidea` or `.idea` icon.
+use quick_xml::{Reader, events::Event};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
-use specta::Type;
-use std::collections::HashSet;
-use std::path::Path;
-
-/// Maximum size of an image file inlined as a `data:` URI (256 KiB).
-const MAX_ICON_BYTES: u64 = 256 * 1024;
-const MAX_SOURCE_BYTES: u64 = 256 * 1024;
-const MAX_DATA_URL_LENGTH: usize = 400 * 1024;
-
-/// Conventional icon locations, checked in order. Only image signatures are accepted, so an
-/// unrelated file at one of these paths is skipped.
+const MAX_BYTES: u64 = 256 * 1024;
 const ICON_STEMS: &[&str] = &[
     "favicon",
     "public/favicon",
@@ -35,345 +24,105 @@ const ICON_STEMS: &[&str] = &[
     "icon",
 ];
 
-const ICON_EXTENSIONS: &[&str] = &[".png", ".webp", ".ico", ".svg", ".jpg", ".jpeg", ".gif"];
-
-/// Entry files that may declare their icon through a `<link>` tag or JSX props.
-const ICON_SOURCE_FILES: &[&str] = &[
-    "index.html",
-    "public/index.html",
-    "app/routes/__root.tsx",
-    "src/routes/__root.tsx",
-    "app/root.tsx",
-    "src/root.tsx",
-    "src/index.html",
-];
-
-/// An automatically detected project icon.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectedProjectIcon {
-    pub src: String,
-    /// `file` for an in-project image, `github` for the owner's avatar.
-    pub source: String,
-    /// Relative path of the image, or `owner/repo` for GitHub.
-    pub label: String,
-}
-
-fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > limit {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
-}
-
-/// Image MIME from the file's magic bytes, not its extension.
-fn image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return Some("image/png");
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
-        return Some("image/gif");
-    }
-    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 1 && bytes[3] == 0 {
-        return Some("image/x-icon");
-    }
-    let start = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
-    let head = &bytes[start..bytes.len().min(start + 512)];
-    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
-    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
-        return Some("image/svg+xml");
-    }
-    None
-}
-
-/// Resolves a worktree-relative path, refusing symlinks and anything that escapes `root`.
-fn safe_join(root: &Path, relative: &str) -> Option<std::path::PathBuf> {
-    let mut out = root.to_path_buf();
-    for part in relative.split('/') {
-        if part.is_empty() || part == "." || part.contains('\\') {
-            continue;
+/// Do not follow links in either an entry page or the image it names.
+fn metadata(path: &Path) -> Option<fs::Metadata> {
+    let meta = path.symlink_metadata().ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return None; // Includes directory junctions.
         }
-        if part == ".." {
-            return None;
-        }
-        out.push(part);
     }
-    // Reject a symlink in any component: a repo file must not redirect detection outside the worktree.
-    let mut cursor = root.to_path_buf();
-    for part in relative.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..") {
-        cursor.push(part);
-        if std::fs::symlink_metadata(&cursor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+    Some(meta)
+}
+
+fn subdir(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut dir = root.to_owned();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => dir.push(name),
+            _ => return None,
+        }
+        if !metadata(&dir)?.is_dir() {
             return None;
         }
     }
-    Some(out)
+    Some(dir)
 }
 
-fn read_image_icon(root: &Path, relative_path: &str) -> Option<DetectedProjectIcon> {
-    let path = safe_join(root, relative_path)?;
-    let bytes = read_bounded(&path, MAX_ICON_BYTES)?;
-    let mime = image_mime(&bytes)?;
-    let src = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
-    (src.len() <= MAX_DATA_URL_LENGTH).then_some(DetectedProjectIcon {
-        src,
-        source: "file".into(),
-        label: relative_path.into(),
-    })
-}
-
-fn detect_conventional_image_icon(root: &Path) -> Option<DetectedProjectIcon> {
-    for stem in ICON_STEMS {
-        for extension in ICON_EXTENSIONS {
-            let candidate = format!("{stem}{extension}");
-            if let Some(icon) = read_image_icon(root, &candidate) {
-                return Some(icon);
-            }
-        }
-    }
-    None
-}
-
-fn find_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() || h.len() < n.len() || from > h.len() - n.len() {
+fn read(path: &Path) -> Option<Vec<u8>> {
+    let meta = metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
-    let mut i = from;
-    while i + n.len() <= h.len() {
-        if h[i..i + n.len()].iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b) {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
 }
 
-fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-/// Parse `name=value` attributes out of the text after `<link`.
-fn parse_tag_attributes(tag: &str) -> Vec<(String, String)> {
-    let bytes = tag.as_bytes();
-    let mut attrs = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-            && bytes[i] != b'>'
-        {
-            i += 1;
-        }
-        let name = tag[start..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let value = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            i += 1;
-            let value_start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            let value = &tag[value_start..i];
-            if i < bytes.len() {
-                i += 1;
-            }
-            value
-        } else {
-            let value_start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                i += 1;
-            }
-            &tag[value_start..i]
-        };
-        if !name.is_empty() {
-            attrs.push((name, value.to_string()));
-        }
-    }
-    attrs
-}
-
-fn extract_html_icon_href(source: &str) -> Option<String> {
-    let mut from = 0;
-    while let Some(start) = find_ci(source, "<link", from) {
-        let after = start + 5;
-        if source.as_bytes().get(after).is_some_and(|b| is_word_byte(*b)) {
-            from = after;
-            continue;
-        }
-        let closing = find_ci(source, ">", after)?;
-        let tag = &source[after..closing];
-        let attrs = parse_tag_attributes(tag);
-        let rel = attrs.iter().find(|(name, _)| name == "rel").map(|(_, value)| value.trim().to_ascii_lowercase());
-        if matches!(rel.as_deref(), Some("icon") | Some("shortcut icon"))
-            && let Some((_, href)) = attrs.iter().find(|(name, _)| name == "href")
-        {
-            let href = href.trim();
-            if !href.is_empty() {
-                return Some(href.to_string());
-            }
-        }
-        from = closing + 1;
-    }
-    None
-}
-
-fn find_object_prop_string(chunk: &str, name: &str) -> Option<String> {
-    let bytes = chunk.as_bytes();
-    let mut from = 0;
-    while let Some(start) = find_ci(chunk, name, from) {
-        let before_ok = start == 0 || !is_word_byte(bytes[start - 1]);
-        let after = start + name.len();
-        if !before_ok || bytes.get(after).is_some_and(|b| is_word_byte(*b)) {
-            from = after;
-            continue;
-        }
-        let mut i = after;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if bytes.get(i) != Some(&b':') {
-            from = after;
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        match bytes.get(i) {
-            Some(&quote) if quote == b'"' || quote == b'\'' => {
-                i += 1;
-                let value_start = i;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
+fn image(path: &Path) -> Option<String> {
+    let mime = ide_vfs::image_mime(path)?;
+    let bytes = read(path)?;
+    let valid = match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/x-icon" => bytes.starts_with(&[0, 0, 1, 0]),
+        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/svg+xml" => {
+            let mut reader = Reader::from_str(std::str::from_utf8(&bytes).ok()?);
+            loop {
+                match reader.read_event().ok()? {
+                    Event::Start(tag) | Event::Empty(tag) => break tag.name().as_ref() == "svg",
+                    Event::Eof => return None,
+                    _ => continue,
                 }
-                return Some(chunk[value_start..i].trim().to_string());
-            }
-            _ => {
-                from = after;
             }
         }
-    }
-    None
+        _ => false,
+    };
+    valid.then(|| format!("data:{mime};base64,{}", ide_vfs::base64(&bytes)))
 }
 
-fn extract_object_icon_href(source: &str) -> Option<String> {
-    let mut start = 0;
-    while start <= source.len() {
-        let end = source[start..].find('}').map(|index| start + index).unwrap_or(source.len());
-        let chunk = &source[start..end];
-        let rel = find_object_prop_string(chunk, "rel");
-        if matches!(
-            rel.as_deref().map(|value| value.to_ascii_lowercase()).as_deref(),
-            Some("icon") | Some("shortcut icon")
-        ) && let Some(href) = find_object_prop_string(chunk, "href")
-            && !href.is_empty()
-        {
-            return Some(href);
-        }
-        if end == source.len() {
-            break;
-        }
-        start = end + 1;
-    }
-    None
-}
-
-fn extract_icon_href(source: &str) -> Option<String> {
-    extract_html_icon_href(source).or_else(|| extract_object_icon_href(source))
-}
-
-/// Turn an icon href into a safe worktree-relative path.
-fn normalize_icon_href(href: &str) -> Option<(String, bool)> {
-    let trimmed = href.trim();
-    if trimmed.is_empty() || trimmed.starts_with("//") {
+fn linked_image(root: &Path, page_dir: &Path, href: &str) -> Option<String> {
+    let href = href.trim().split(['?', '#']).next()?;
+    // A leading slash is web-root relative. Never follow a URL, drive prefix or UNC path.
+    if href.is_empty() || href.starts_with("//") || href.contains([':', '\\']) || href.len() > 1024 {
         return None;
     }
-    // Reject anything with a URL scheme or a Windows drive prefix.
-    if let Some(colon) = trimmed.find(':') {
-        let prefix = &trimmed[..colon];
-        let mut chars = prefix.chars();
-        if chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    let relative = Path::new(href.trim_start_matches('/'));
+    let name = relative.file_name()?;
+    let parent = relative.parent()?;
+    let at = |base: &Path| image(&subdir(base, parent)?.join(name));
+    if !href.starts_with('/')
+        && let Some(icon) = at(page_dir)
+    {
+        return Some(icon);
+    }
+    subdir(root, Path::new("public")).and_then(|public| at(&public)).or_else(|| at(root))
+}
+
+fn declared_icon(root: &Path, page_dir: &Path) -> Option<String> {
+    let bytes = read(&page_dir.join("index.html"))?;
+    let mut reader = Reader::from_str(std::str::from_utf8(&bytes).ok()?);
+    reader.config_mut().check_end_names = false; // HTML void elements have no closing tag.
+    let mut remaining = 8;
+    while remaining > 0 {
+        let tag = match reader.read_event().ok()? {
+            Event::Start(tag) | Event::Empty(tag) if tag.name().as_ref().eq_ignore_ascii_case("link") => tag,
+            Event::Eof => break,
+            _ => continue,
+        };
+        let attr = |key: &str| {
+            tag.html_attributes().flatten().find(|a| a.key.as_ref().eq_ignore_ascii_case(key)).map(|a| a.value)
+        };
+        if attr("rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|v| v.eq_ignore_ascii_case("icon")))
+            && let Some(href) = attr("href")
         {
-            return None;
-        }
-    }
-    let root_relative = trimmed.starts_with('/');
-    let path_only = trimmed.split(['?', '#']).next().unwrap_or("");
-    let path_only = path_only.trim_start_matches('/').replace('\\', "/");
-    let parts: Vec<&str> = path_only.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
-    if parts.is_empty() || parts.contains(&"..") {
-        return None;
-    }
-    Some((parts.join("/"), root_relative))
-}
-
-fn posix_dirname(path: &str) -> Option<&str> {
-    let index = path.rfind('/')?;
-    let dir = &path[..index];
-    (!dir.is_empty()).then_some(dir)
-}
-
-fn icon_href_candidates(href: &str, source_file: &str) -> Vec<String> {
-    let Some((path, root_relative)) = normalize_icon_href(href) else {
-        return Vec::new();
-    };
-    let mut candidates = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |candidate: String| {
-        if seen.insert(candidate.clone()) {
-            candidates.push(candidate);
-        }
-    };
-    if !root_relative && let Some(dir) = posix_dirname(source_file) {
-        push(format!("{dir}/{path}"));
-    }
-    push(format!("public/{path}"));
-    push(path);
-    candidates
-}
-
-fn detect_declared_icon(root: &Path) -> Option<DetectedProjectIcon> {
-    for source_file in ICON_SOURCE_FILES {
-        let Some(bytes) = read_bounded(&root.join(source_file), MAX_SOURCE_BYTES) else {
-            continue;
-        };
-        let source = String::from_utf8_lossy(&bytes);
-        let Some(href) = extract_icon_href(&source) else {
-            continue;
-        };
-        for candidate in icon_href_candidates(&href, source_file) {
-            if let Some(icon) = read_image_icon(root, &candidate) {
+            remaining -= 1;
+            if let Some(icon) = linked_image(root, page_dir, &href) {
                 return Some(icon);
             }
         }
@@ -381,183 +130,108 @@ fn detect_declared_icon(root: &Path) -> Option<DetectedProjectIcon> {
     None
 }
 
-/// Only `github.com` (and its `www.` alias) gets an owner avatar URL: the icon is a public avatar,
-/// not a URL controlled by the project's files.
-fn valid_github_owner(owner: &str) -> bool {
-    !owner.is_empty()
-        && owner.len() <= 39
-        && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !owner.starts_with('-')
-        && !owner.ends_with('-')
-}
-
-fn parse_remote_slug(url: &str) -> Option<(String, String, String)> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
+/// Prefer conventional filenames over icons declared in an entry page. Never scan the project tree.
+pub fn detect(root: &Path) -> Option<String> {
+    if !root.is_absolute() || !ide_vfs::on_local_drive(root) || !metadata(root)?.is_dir() {
         return None;
     }
-    let (host, path) = if let Some((_, rest)) = trimmed.split_once("://") {
-        let authority = rest.split('/').next().unwrap_or("");
-        let host = authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_ascii_lowercase();
-        let path = rest.split_once('/').map(|(_, tail)| tail).unwrap_or("");
-        (host, path)
-    } else {
-        let (before, after) = trimmed.split_once(':')?;
-        let host = before.rsplit('@').next()?.to_ascii_lowercase();
-        (host, after)
-    };
-    if host != "github.com" && host != "www.github.com" {
-        return None;
+    for stem in ICON_STEMS {
+        let stem = Path::new(stem);
+        let Some(dir) = subdir(root, stem.parent()?) else { continue };
+        let path = dir.join(stem.file_name()?);
+        for ext in ["png", "webp", "ico", "svg", "jpg", "jpeg", "gif"] {
+            if let Some(icon) = image(&path.with_extension(ext)) {
+                return Some(icon);
+            }
+        }
     }
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    if parts.len() < 2 || !valid_github_owner(parts[0]) {
-        return None;
-    }
-    let owner = parts[0].to_string();
-    let repo = parts[1].strip_suffix(".git").unwrap_or(parts[1]).to_string();
-    if repo.is_empty() || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
-        return None;
-    }
-    Some((host, owner, repo))
-}
-
-fn git_remote_url(root: &Path, name: &str) -> Option<String> {
-    let repo = gix::discover(root).ok()?;
-    // Only the repo's own config, not global `url.*.insteadOf` rewrites or includes.
-    let config = repo.config_snapshot();
-    let key = format!("remote.{name}.url");
-    let url = config.string(key.as_str())?;
-    Some(String::from_utf8_lossy(&url).into_owned())
-}
-
-fn github_avatar_icon(root: &Path) -> Option<DetectedProjectIcon> {
-    let origin = git_remote_url(root, "origin").and_then(|url| parse_remote_slug(&url))?;
-    // Same-name forks use the parent avatar; renamed forks keep their own.
-    let upstream = git_remote_url(root, "upstream").and_then(|url| parse_remote_slug(&url));
-    let (_, owner, repo) = match upstream {
-        Some(parent) if !parent.2.eq_ignore_ascii_case(&origin.2) => origin,
-        Some(parent) => parent,
-        None => origin,
-    };
-    Some(DetectedProjectIcon {
-        src: format!("https://github.com/{owner}.png?size=64"),
-        source: "github".into(),
-        label: format!("{owner}/{repo}"),
-    })
-}
-
-/// Detect a project's icon for `root`: a conventional or declared image, then a GitHub avatar.
-pub fn detect(root: &Path) -> Option<DetectedProjectIcon> {
-    if !root.is_dir() {
-        return None;
-    }
-    detect_conventional_image_icon(root).or_else(|| detect_declared_icon(root)).or_else(|| github_avatar_icon(root))
+    ["", "public", "src"].iter().find_map(|dir| declared_icon(root, &subdir(root, Path::new(dir))?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "openidea-project-icon-{}-{}-{}",
-            name,
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    const PNG_BYTES: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0];
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
 
     #[test]
-    fn detects_conventional_png_as_data_uri() {
-        let dir = temp_dir("png");
-        std::fs::create_dir_all(dir.join("public")).unwrap();
-        std::fs::write(dir.join("public/favicon.png"), PNG_BYTES).unwrap();
-        let icon = detect(&dir).unwrap();
-        assert_eq!(icon.source, "file");
-        assert_eq!(icon.label, "public/favicon.png");
-        assert!(icon.src.starts_with("data:image/png;base64,"));
-        let _ = std::fs::remove_dir_all(dir);
+    fn prefers_a_conventional_icon_and_skips_oversized_or_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("public")).unwrap();
+        fs::write(root.join("favicon.png"), "not an image").unwrap();
+        fs::write(root.join("favicon.svg"), format!("{SVG}{}", " ".repeat(MAX_BYTES as usize))).unwrap();
+        fs::write(root.join("public/favicon.ico"), [0, 0, 1, 0, 1, 0]).unwrap();
+        fs::write(root.join("logo.svg"), SVG).unwrap();
+        assert_eq!(detect(root).as_deref(), Some("data:image/x-icon;base64,AAABAAEA"));
+        fs::remove_file(root.join("public/favicon.ico")).unwrap();
+        assert_eq!(detect(root), Some(format!("data:image/svg+xml;base64,{}", ide_vfs::base64(SVG.as_bytes()))));
     }
 
     #[test]
-    fn skips_files_that_are_not_images() {
-        let dir = temp_dir("not-image");
-        std::fs::write(dir.join("logo.png"), b"plain text").unwrap();
-        assert!(detect(&dir).is_none());
-        let _ = std::fs::remove_dir_all(dir);
+    fn finds_an_app_icon_without_a_web_entry_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src-tauri/icons")).unwrap();
+        fs::write(root.join("src-tauri/icons/icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert_eq!(detect(root).as_deref(), Some("data:image/png;base64,iVBORw0KGgo="));
     }
 
     #[test]
-    fn follows_icon_link_in_entry_html() {
-        let dir = temp_dir("html");
-        std::fs::create_dir_all(dir.join("assets")).unwrap();
-        std::fs::write(
-            dir.join("index.html"),
-            r#"<html><head><link rel="icon" href="/assets/icon.webp?v=2"></head></html>"#,
+    fn resolves_local_links_relative_to_the_entry_page_or_public_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("public/img")).unwrap();
+        fs::write(root.join("src/mark.svg"), SVG).unwrap();
+        fs::write(root.join("public/img/mark.webp"), b"RIFF\0\0\0\0WEBP").unwrap();
+        fs::write(root.join("src/index.html"), r#"<LINK href='./mark.svg?v=2#logo' REL='shortcut ICON'>"#).unwrap();
+        assert!(detect(root).unwrap().starts_with("data:image/svg+xml;base64,"));
+        fs::write(
+            root.join("index.html"),
+            r#"
+            <!-- <link rel="icon" href="src/mark.svg"> -->
+            <link rel="stylesheet" href="src/mark.svg">
+            <link rel="icon" href="https://example.org/mark.svg">
+            <link rel="icon" href="/img/mark.webp" />"#,
         )
         .unwrap();
-        let webp = b"RIFF\x00\x00\x00\x00WEBP";
-        std::fs::write(dir.join("assets/icon.webp"), webp).unwrap();
-        let icon = detect(&dir).unwrap();
-        assert_eq!(icon.label, "assets/icon.webp");
-        assert!(icon.src.starts_with("data:image/webp;base64,"));
-        let _ = std::fs::remove_dir_all(dir);
+        assert!(detect(root).unwrap().starts_with("data:image/webp;base64,"));
     }
 
     #[test]
-    fn rejects_hrefs_leaving_the_worktree() {
-        assert!(normalize_icon_href("../secret.png").is_none());
-        assert!(normalize_icon_href("https://cdn.example.com/icon.png").is_none());
-        assert!(normalize_icon_href("//cdn.example.com/icon.png").is_none());
-        assert_eq!(normalize_icon_href("/assets/icon.png?v=1").unwrap(), ("assets/icon.png".to_string(), true));
+    fn rejects_external_links_and_paths_outside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(dir.path().join("outside.svg"), SVG).unwrap();
+        fs::write(root.join("mark.svg"), SVG).unwrap();
+        for href in [
+            "../outside.svg",
+            "//mark.svg",
+            r"\\host\mark.svg",
+            "file:///mark.svg",
+            "https://example.org/mark.svg",
+            "C:/mark.svg",
+        ] {
+            fs::write(root.join("index.html"), format!(r#"<link rel="icon" href="{href}">"#)).unwrap();
+            assert_eq!(detect(&root), None, "{href}");
+        }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn github_remote_becomes_owner_avatar() {
-        let dir = temp_dir("github");
-        let repo = gix::init(&dir).unwrap();
-        drop(repo);
-        std::fs::write(dir.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:Anfioo/openidea.git\n")
-            .unwrap();
-        let icon = detect(&dir).unwrap();
-        assert_eq!(icon.source, "github");
-        assert_eq!(icon.src, "https://github.com/Anfioo.png?size=64");
-        assert_eq!(icon.label, "Anfioo/openidea");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn same_name_fork_uses_upstream_owner() {
-        let dir = temp_dir("fork");
-        let repo = gix::init(&dir).unwrap();
-        drop(repo);
-        std::fs::write(
-            dir.join(".git/config"),
-            concat!(
-                "[remote \"origin\"]\n\turl = https://github.com/someone/openidea.git\n",
-                "[remote \"upstream\"]\n\turl = https://github.com/l0ng-ai/openidea.git\n",
-            ),
-        )
-        .unwrap();
-        let icon = detect(&dir).unwrap();
-        assert_eq!(icon.src, "https://github.com/l0ng-ai.png?size=64");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn non_github_remote_has_no_avatar() {
-        let dir = temp_dir("gitlab");
-        let repo = gix::init(&dir).unwrap();
-        drop(repo);
-        std::fs::write(dir.join(".git/config"), "[remote \"origin\"]\n\turl = git@gitlab.com:someone/openidea.git\n")
-            .unwrap();
-        assert!(detect(&dir).is_none());
-        let _ = std::fs::remove_dir_all(dir);
+    fn skips_linked_files_and_directories() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir(&root).unwrap();
+        fs::write(dir.path().join("favicon.svg"), SVG).unwrap();
+        fs::write(dir.path().join("index.html"), r#"<link rel="icon" href="mark.svg">"#).unwrap();
+        fs::write(root.join("mark.svg"), SVG).unwrap();
+        symlink("../favicon.svg", root.join("logo.svg")).unwrap();
+        symlink("../index.html", root.join("index.html")).unwrap();
+        symlink("..", root.join("public")).unwrap();
+        assert_eq!(detect(&root), None);
     }
 }

@@ -5797,7 +5797,6 @@ dependencies = [
  "blake3",
  "dunce",
  "encoding_rs",
- "gix",
  "globset",
  "ide-core",
  "ide-language",

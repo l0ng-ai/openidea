@@ -16631,13 +16631,5 @@
   "Allow {name} to read files under {folderPath}?": "允许 {name} 读取 {folderPath} 下的文件吗？",
   "This folder comes from the plugin's “{key}” setting.": "该文件夹来自插件的“{key}”设置。",
   "The plugin will be able to read any file inside this folder, outside the project.": "插件将可以读取该文件夹内位于项目外部的所有文件。",
-  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "拒绝后该文件夹保持未批准状态；你可以随时在插件权限中重新批准。",
-  "View Project Icon…": "查看项目图标…",
-  "Project Icon": "项目图标",
-  "Custom icon": "自定义图标",
-  "GitHub avatar": "GitHub 头像",
-  "No icon": "无图标",
-  "Use Coloured Initials": "使用彩色首字母",
-  "Show Project Icon": "显示项目图标",
-  "Icon hidden, showing coloured initials": "图标已隐藏，显示彩色首字母"
+  "Deny leaves the folder unapproved; you can approve it any time in the plugin's permissions.": "拒绝后该文件夹保持未批准状态；你可以随时在插件权限中重新批准。"
 }
