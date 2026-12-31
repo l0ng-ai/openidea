@@ -441,6 +441,10 @@ export function applyLspCompletion(
     const prefixTo = mapOld(req.fstring.prefixTo, 1);
     if (state.sliceDoc(prefixFrom, prefixTo) !== req.fstring.insertPrefix)
       fstringChanges.push({ from: prefixFrom, to: prefixTo, insert: req.fstring.insertPrefix });
+    for (const brace of req.fstring.textBraces) {
+      const after = mapOld(brace) + 1;
+      fstringChanges.push({ from: after, to: after, insert: state.sliceDoc(after - 1, after) });
+    }
     if (req.fstring.closeAt !== null) fstringCloseAt = mapOld(req.fstring.closeAt, 1);
   }
 
