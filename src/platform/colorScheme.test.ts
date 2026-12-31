@@ -30,6 +30,18 @@ import { languageDefaultsCss } from "@/test/colorScheme";
 
 describe("color schemes", () => {
   beforeAll(() => _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8")));
+  it("sets and clears SQL statement preview colours independently", () => {
+    for (const [effectColor, background] of [
+      ["#123456", CLEAR_COLOR],
+      [CLEAR_COLOR, "#abcdef"],
+      [CLEAR_COLOR, CLEAR_COLOR],
+    ] as const) {
+      const css = schemeCss("dark", { dark: { sqlStatementToExecute: { effectColor, background } } });
+      expect(css).toContain(`--border-sql-statement: ${effectColor} !important;`);
+      expect(css).toContain(`--bg-sql-statement: ${background} !important;`);
+    }
+  });
+
   it("reads resolved scheme tokens from tokens.css", () => {
     expect(schemeTokens("light").get("--syn-keyword")).toBe("#0033b3");
     expect(schemeTokens("dark").get("--syn-keyword")).toBe("#cf8e6d");

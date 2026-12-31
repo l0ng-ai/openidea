@@ -326,6 +326,7 @@ pub fn run() {
         wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::disable_app_nap(mtm);
             macos::prepare_window_tabbing(mtm);
         }
         #[cfg(target_os = "macos")]

@@ -45,6 +45,8 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   type Cell,
   type PendingEdits,
 } from "./model";
@@ -463,23 +465,18 @@ export function TableEditor({ input }: { input: EditorInput }) {
     [page, edits],
   );
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    const name = names[col]!;
-    setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((page?.result.rows[row]?.[col] ?? null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
-      }
-      return next;
-    });
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy) return;
+    setEdits((e) =>
+      stageGridEdits(
+        e,
+        loaded,
+        left,
+        rows,
+        (col) => names[col]!,
+        (row, col) => page?.result.rows[row]?.[col] ?? null,
+      ),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
@@ -1008,7 +1005,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
             rowState={(r) => (r >= loaded ? "inserted" : edits.deletes.has(r) ? "deleted" : null)}
             isModified={(r, c) => !!edits.updates.get(r)?.has(names[c]!)}
             editable={rowsEditable}
-            onEdit={onEdit}
+            onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+            onPasteRows={editRows}
             onEditingChange={onEditingChange}
             onResetCell={onResetCell}
             driver={source?.driver}

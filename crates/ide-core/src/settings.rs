@@ -70,6 +70,7 @@ pub struct Settings {
     /// Tools › SSH Configurations.
     pub ssh: SshSettings,
     pub remote_development: RemoteDevelopmentSettings,
+    pub docker: DockerCliSettings,
     /// Build, Execution, Deployment › Deployment.
     pub deployment: DeploymentSettings,
     /// Build, Execution, Deployment › Run Targets.
@@ -1314,6 +1315,7 @@ impl Default for Settings {
             inspections: InspectionSettings::default(),
             spelling: SpellingSettings::default(),
             ssh: SshSettings::default(),
+            docker: DockerCliSettings::default(),
             remote_development: RemoteDevelopmentSettings::default(),
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),

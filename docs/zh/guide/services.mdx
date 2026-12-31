@@ -32,9 +32,13 @@ OpenIDEA 支持 Docker Desktop、OrbStack、Colima、Rancher Desktop、Docker En
 使用 Podman 时，添加连接请选择 **Docker CLI 默认值**。如果使用 Podman 虚拟机，请先启动它。
 运行 Compose 需要 Docker Compose 等提供程序。使用 Docker Compose 时还需要启动 Podman 套接字。
 
-OpenIDEA 会先在 `PATH` 和常见安装目录中查找 `docker`，然后查找 `podman`。
-如果找不到 `docker`，已保存的连接、`DOCKER_HOST`、`DOCKER_CONTEXT` 和正在监听的 Docker 套接字仍优先于 `podman`。
-要指定可执行文件，请在启动 OpenIDEA 前将 `OPENIDEA_DOCKER` 设为它的完整路径。
+在 **设置 › 构建、执行、部署 › Docker** 中为当前主机选择 **容器引擎**。在远程窗口中，设置保存在远程主机上。
+
+- **自动** 显示 OpenIDEA 检测到的可执行文件。OpenIDEA 会先在 `PATH` 和常见安装目录中查找 `docker`，然后查找 `podman`。
+  如果找不到 `docker`，已保存的连接、`DOCKER_HOST`、`DOCKER_CONTEXT` 和正在监听的 Docker 套接字仍优先于 `podman`。
+- 选择 **Docker** 或 **Podman** 可以为 **Docker CLI 默认值** 连接指定引擎。将 **可执行文件** 留空即可自动查找，也可以输入完整路径或 `PATH` 中的命令。点击 **测试** 会运行它，不会保存更改。如果 `OPENIDEA_DOCKER` 指向有效的可执行文件，它会覆盖此设置。
+
+更改在 OpenIDEA 重启后生效，远程窗口则在该主机上的后端重启后生效。已保存的套接字、主机和上下文连接不受此设置影响，仍使用 Docker，除非 `OPENIDEA_DOCKER` 指定了其他可执行文件。容器保留在创建它的引擎中：更改后，**在容器中重新打开** 会在新引擎中构建新的开发容器。
 
 ### 连接
 

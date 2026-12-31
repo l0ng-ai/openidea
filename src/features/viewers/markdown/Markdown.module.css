@@ -154,8 +154,12 @@
   margin: 0;
   padding-inline-start: 34px;
 }
-.codeBlock:has(> .codeRun) > :global(pre) {
+.codeBlock:has(> .codeRun) > :global(pre),
+.codeBlock:has(> .codePluginActions) > :global(pre) {
   padding-inline-start: 60px;
+}
+.codeBlock:has(> .codeRun):has(> .codePluginActions) > :global(pre) {
+  padding-inline-start: 86px;
 }
 .codeCopy,
 .codeRun {
@@ -181,22 +185,56 @@
 .codeRun {
   inset-inline-start: 30px;
 }
+.codePluginActions {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-start: 30px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  opacity: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.codeBlock:has(> .codeRun) > .codePluginActions,
+.preview :global([data-mermaid]):has(> .codeRun) > .codePluginActions {
+  inset-inline-start: 56px;
+}
+.codePluginBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-secondary);
+}
 .codeBlock:hover > .codeCopy,
 .codeBlock:hover > .codeRun,
+.codeBlock:hover > .codePluginActions,
 .preview :global([data-mermaid]):hover > .codeCopy,
 .preview :global([data-mermaid]):hover > .codeRun,
+.preview :global([data-mermaid]):hover > .codePluginActions,
 .codeCopy:focus-visible,
 .codeRun:focus-visible,
+.codePluginActions:focus-within,
 .codeCopy[data-copied] {
   opacity: 1;
   pointer-events: auto;
 }
 .codeCopy:hover,
-.codeRun:hover {
+.codeRun:hover,
+.codePluginBtn:hover {
   background: var(--bg-toolbar-hover);
 }
 .codeCopy:focus-visible,
-.codeRun:focus-visible {
+.codeRun:focus-visible,
+.codePluginBtn:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }

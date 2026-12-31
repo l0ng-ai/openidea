@@ -3133,9 +3133,11 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Read-only editor requests the user is waiting on. Saves, edits, VCS, run and
+// Read-only requests the user is waiting on. Saves, edits, VCS, run and
 // long searches stay unbounded: a timeout would not prove the server stopped.
 const INTERACTIVE_READ_COMMANDS: &[&str] = &[
+    "docker_detect",
+    "docker_test",
     "lsp_completion",
     "lsp_document_highlights",
     "lsp_goto",

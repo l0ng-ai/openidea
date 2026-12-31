@@ -20,6 +20,13 @@ describe("Copy string concatenation text to the clipboard", () => {
     });
   });
 
+  it("copies null literals as text and keeps placeholders for unknown values", () => {
+    expect(at('class X { String s = "id=|" + null; }')?.text).toBe("id=null");
+    expect(at('class X { String s = (null) + " o|k"; }')?.text).toBe("null ok");
+    expect(at('class X { String f(String v) { return "i|d=" + null + "/" + v; } }')?.text).toBe("id=null/?");
+    expect(at("class X { Object o = nu|ll; }")).toBeNull();
+  });
+
   it("is offered with the caret on any part of the expression", () => {
     expect(at(`class X { String f(int n) { return "not " + n| + " yet"; } }`)?.text).toBe("not ? yet");
     expect(at(`class X { String f(int n) { return "a" +| n; } }`)?.text).toBe("a?");
@@ -85,6 +92,16 @@ describe("Java string values", () => {
     expect(textBlockValue('"""\n    a\n  b"""')).toBe("  a\nb");
     expect(textBlockValue('"""\n  one \\\n  two\\s\n  """')).toBe("one two \n");
     expect(textBlockValue('"""\n\u3000\u3000a\u3000\n\u3000\u3000b\u00a0"""')).toBe("a\nb\u00a0");
+  });
+
+  it("translates Unicode escapes before interpreting string escapes", () => {
+    expect(at('class X { String s = "a|\\u005cnb"; }')?.text).toBe("a\nb");
+    expect(unescape("\\u005c\\u006e")).toBe("\n");
+    expect(unescape("\\uuuu005ct\\u005c101")).toBe("\tA");
+    expect(unescape("\\\\u005cn")).toBe("\\u005cn");
+    expect(unescape("\\\\\\u005cn")).toBe("\\\n");
+    expect(unescape("\\u005c\\\\u006e")).toBe("\\n");
+    expect(unescape("\\134n")).toBe("\\n");
   });
 
   it("interprets escapes", () => {

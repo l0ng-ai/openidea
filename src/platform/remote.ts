@@ -148,11 +148,12 @@ function isMcpServerSetting(key: string): boolean {
  */
 export function remoteRouting(cmd: string, args: InvokeArgs | undefined, served: ReadonlySet<string>) {
   const key = (args as { key?: string } | undefined)?.key ?? "";
-  if (cmd === "settings_set" && (key === "remoteDevelopment" || key.startsWith("remoteDevelopment."))) return "remote";
-  // Deployment servers refer to the host's paths and saved credentials. Its list cannot replace the client's.
+  // Remote Development and the container engine belong to the host. So do deployment servers, which refer
+  // to its paths and saved credentials: its list cannot replace the client's.
   if (
     cmd === "settings_set" &&
-    ["deployment.servers", "deployment.groups", "deployment.defaultServer", "deployment.defaultScope"].includes(key)
+    (["deployment.servers", "deployment.groups", "deployment.defaultServer", "deployment.defaultScope"].includes(key) ||
+      ["remoteDevelopment", "docker"].some((k) => key === k || key.startsWith(k + ".")))
   )
     return "remote";
   if (cmd === "system_font_families") return "local";

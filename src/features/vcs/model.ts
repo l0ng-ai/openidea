@@ -224,6 +224,7 @@ export function stashLabel(message: string): { branch: string | null; text: stri
 /** SSH front hosts that serve the same service as the web host in the value. */
 const WEB_HOST_ALIASES: Record<string, string> = {
   "ssh.bitbucket.org": "bitbucket.org",
+  "altssh.bitbucket.org": "bitbucket.org",
   "ssh.github.com": "github.com",
   "altssh.gitlab.com": "gitlab.com",
 };

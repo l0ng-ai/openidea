@@ -367,6 +367,141 @@ describe("database grid", () => {
       [1, 1, status],
     ]);
   });
+  it.each(["csv", "tsv", "json", "markdown", "html", "onerow", "sql"] as const)(
+    "keeps the original rectangle between data grids when copying as %s",
+    async (format) => {
+      const writeText = vi.fn();
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      const columns = [
+        { name: "a", type: "text" },
+        { name: "b", type: "text" },
+      ];
+      const rows = [
+        [null, ""],
+        ["a\tb", "c\nd"],
+      ];
+      const onPasteRows = vi.fn();
+      render(
+        <>
+          <DataView
+            columns={columns}
+            rowCount={2}
+            value={(r, c) => rows[r]![c]!}
+            panel={null}
+            onPanelChange={() => {}}
+            extractor={{
+              value: format,
+              onChange: () => {},
+              // The second row is a pending insert, absent from the exported page.
+              table: () => ({ columns, rows: rows.slice(0, 1), table: "items", driver: "sqlite" }),
+            }}
+          />
+          <Grid columns={columns} rowCount={1} value={() => null} editable onEdit={vi.fn()} onPasteRows={onPasteRows} />
+        </>,
+      );
+      const [source, target] = screen.getAllByRole("grid");
+      const cells = within(source!).getAllByRole("gridcell");
+      fireEvent.mouseDown(cells[0]!, { button: 0 });
+      fireEvent.mouseEnter(cells[3]!);
+      fireEvent.mouseUp(window);
+      await act(async () => {
+        fireEvent.keyDown(source!, { key: "c", ctrlKey: true });
+      });
+      const text = writeText.mock.lastCall![0] as string;
+      if (format === "sql") expect(text).toContain("a\tb");
+      if (format === "json") expect(JSON.parse(text)).toHaveLength(2);
+      fireEvent.mouseDown(within(target!).getAllByRole("gridcell")[0]!, { button: 0 });
+      fireEvent.mouseUp(window);
+      fireEvent.paste(target!, { clipboardData: { getData: () => text.replace(/\r\n/g, "\n") } });
+      expect(onPasteRows).toHaveBeenCalledWith(0, [
+        { row: 0, values: rows[0] },
+        { row: 1, values: rows[1] },
+      ]);
+    },
+  );
+
+  it("rejects an oversized paste before changing any cells", () => {
+    const onPasteRows = vi.fn();
+    const message = vi.spyOn(console, "info").mockImplementation(() => {});
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => null}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "a\tb\nc\td" } });
+    expect(onPasteRows).not.toHaveBeenCalled();
+    expect(message).toHaveBeenCalledWith(expect.stringContaining("Not enough columns"));
+    message.mockRestore();
+  });
+
+  it("pastes through the grid context menu", async () => {
+    const readText = vi.fn().mockResolvedValue("left\tright");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+    const onPasteRows = vi.fn();
+    render(
+      <>
+        <ContextMenuHost />
+        <Grid
+          columns={[
+            { name: "a", type: "text" },
+            { name: "b", type: "text" },
+          ]}
+          rowCount={1}
+          value={() => null}
+          editable
+          onEdit={vi.fn()}
+          onPasteRows={onPasteRows}
+        />
+      </>,
+    );
+    const cell = screen.getAllByRole("gridcell")[0]!;
+    fireEvent.mouseDown(cell, { button: 2 });
+    fireEvent.contextMenu(cell, { clientX: 5, clientY: 5 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ }));
+    });
+    expect(onPasteRows).toHaveBeenCalledWith(0, [{ row: 0, values: ["left", "right"] }]);
+  });
+
+  it("keeps a copied TSV column of comma-containing values in one column", () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "region", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row) => (row === 0 ? "North, East" : "South, West")}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[2]!);
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onPasteRows).toHaveBeenCalledWith(0, [
+      { row: 0, values: ["North, East"] },
+      { row: 1, values: ["South, West"] },
+    ]);
+  });
+
   it("keeps comma-containing values intact in plain text and TSV pastes", () => {
     const onEdit = vi.fn();
     render(
@@ -1095,6 +1230,33 @@ describe("boolean cells (issue #2331, phase 1)", () => {
     expect(onEdit.mock.calls).toEqual([]); // applied as it was: no edit
     expect(apply(0, "true")).toBe("false");
     expect(onEdit.mock.calls).toEqual([[0, 0, "t"]]);
+  });
+
+  it("edits a PostgreSQL timestamp as shown and writes it as the server spells it", () => {
+    const onEdit = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "created_at", type: "timestamp with time zone" }]}
+        rowCount={2}
+        // The second one is how older CockroachDB servers send it.
+        value={(r) => ["2026-12-30 16:16:42.05828+00", "2026-12-30 16:16:42+00:00"][r]!}
+        editable
+        onEdit={onEdit}
+        driver="postgres"
+      />,
+    );
+    const edit = (row: number, text?: string) => {
+      fireEvent.doubleClick(screen.getAllByRole("gridcell")[row]!);
+      const editor = screen.getByRole("textbox") as HTMLInputElement;
+      const opened = editor.value;
+      if (text !== undefined) fireEvent.change(editor, { target: { value: text } });
+      fireEvent.keyDown(editor, { key: "Enter" });
+      return opened;
+    };
+    expect([edit(0), edit(1)]).toEqual(["2026-12-30 16:16:42.058280 +00:00", "2026-12-30 16:16:42.000000 +00:00"]);
+    expect(onEdit.mock.calls).toEqual([]); // closed as they were: no edit
+    edit(0, "2026-12-30 17:00:00.500000 +00:00");
+    expect(onEdit.mock.calls).toEqual([[0, 0, "2026-12-30 17:00:00.5+00"]]);
   });
 
   it("finds, lists and edits a PostgreSQL boolean by the text its cell shows", () => {

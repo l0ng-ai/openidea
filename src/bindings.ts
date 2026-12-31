@@ -34,8 +34,12 @@ export const commands = {
 	/**
 	 *  Accept: copies a worktree task's changed files among `paths` (all without) into the
 	 *  local checkout, uncommitted; files the checkout changed itself are left alone and reported.
+	 *  With `versions`, by path, only what the user was shown: of the first one its `text`, if given.
 	 */
-	agentAcceptChanges: (task: string, paths: string[] | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths })),
+	agentAcceptChanges: (task: string, paths: string[] | null, versions: { [key in string]: string } | null, text: {
+	path: string,
+	text: string,
+} | null) => typedError<AgentAcceptOutcome, IdeError>(__TAURI_INVOKE("agent_accept_changes", { task, paths, versions, text })),
 	/**  The account a connected agent is signed in to, when it reports one. */
 	agentAccount: (task: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("agent_account", { task })),
 	/**  Answers a non-blocking question, without cancelling the current turn. */
@@ -1242,6 +1246,8 @@ export const commands = {
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
 	/**  Creates a network or volume. */
 	dockerCreate: (endpoint: DockerEndpoint, object: DockerObject, name: string) => typedError<null, IdeError>(__TAURI_INVOKE("docker_create", { endpoint, object, name })),
+	/**  Settings › Docker, on this host. Starts no program. */
+	dockerDetect: (engine: ContainerEngine) => typedError<DockerDetection, IdeError>(__TAURI_INVOKE("docker_detect", { engine })),
 	/**
 	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
 	 *  override and applies any positive limit changes live via `docker update` without touching
@@ -1291,6 +1297,8 @@ export const commands = {
 	dockerSettings: () => typedError<DockerSettings, IdeError>(__TAURI_INVOKE("docker_settings")),
 	/**  Availability plus containers, images, volumes and networks. */
 	dockerSnapshot: (endpoint: DockerEndpoint) => typedError<DockerSnapshot, IdeError>(__TAURI_INVOKE("docker_snapshot", { endpoint })),
+	/**  Settings › Docker › Test, on a choice that is not saved yet. */
+	dockerTest: (settings: DockerCliSettings) => typedError<string, IdeError>(__TAURI_INVOKE("docker_test", { settings })),
 	/**  Disk usage per volume name (`docker system df -v`). */
 	dockerVolumeSizes: (endpoint: DockerEndpoint) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("docker_volume_sizes", { endpoint })),
 	/**
@@ -4269,6 +4277,11 @@ export const commands = {
 	/**  Opens `html`, a page that is no file (an HTTP response), in the default browser. */
 	webOpenHtml: (html: string) => typedError<null, IdeError>(__TAURI_INVOKE("web_open_html", { html })),
 	/**
+	 *  Opens `url` in `target` (system default, a detected browser id, or a custom executable path),
+	 *  falling back to the system default browser when the configured browser is unavailable.
+	 */
+	webOpenIn: (url: string, target: BrowserTarget) => typedError<OpenBrowserResult, IdeError>(__TAURI_INVOKE("web_open_in", { url, target })),
+	/**
 	 *  The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
 	 *  `additionalData`; those it declares itself are the language server's.
 	 */
@@ -4680,6 +4693,19 @@ export type AgentAcceptSkipped = {
 	reason: string,
 };
 
+/**  The version of a file that a row of the list shows. */
+export type AgentAcceptState = {
+	/**  Digest of its bytes; empty: it is deleted. */
+	version: string,
+	/**  Whether the local checkout has that version already. */
+	accepted: boolean,
+	/**
+	 *  Whether the row's diff shows all that accepting it copies: no earlier commit or turn of the
+	 *  task changed the file, and it had no uncommitted changes when the task started.
+	 */
+	whole: boolean,
+};
+
 /**  Why a task needs the user's attention (native / in-app notify). */
 export type AgentAttentionReason = "finished" | "input" | "failed";
 
@@ -5006,6 +5032,8 @@ export type AgentChange_Deserialize = {
 	 *  changes in an external linked worktree) and cannot be rolled back by this task.
 	 */
 	readOnly?: boolean,
+	/**  Of a worktree task, what accepting this copies: nothing when the file is as the task found it. */
+	accept?: AgentAcceptState | null,
 };
 
 /**
@@ -5027,6 +5055,8 @@ export type AgentChange_Serialize = {
 	 *  changes in an external linked worktree) and cannot be rolled back by this task.
 	 */
 	readOnly?: boolean,
+	/**  Of a worktree task, what accepting this copies: nothing when the file is as the task found it. */
+	accept?: AgentAcceptState | null,
 };
 
 /**  A task's uncommitted files and the commits made since it started. */
@@ -8814,6 +8844,15 @@ export type Browser = {
 	executable: string | null,
 };
 
+/**  Where to open a web URL. */
+export type BrowserTarget = 
+/**  The operating system's default browser. */
+{ kind: "system" } | 
+/**  A browser detected by [`installed`], identified by its `id`. */
+{ kind: "known"; id: string } | 
+/**  A user-chosen browser executable (or macOS `.app` bundle). */
+{ kind: "custom"; path: string };
+
 export type BuildEvent = 
 /**  The build starts: its tree root. */
 { kind: "started"; system: BuildSystem; title: string } | 
@@ -10168,6 +10207,8 @@ export type ConsoleSettings = {
 	/**  Log lines take the colour of their level (Run/Debug consoles). */
 	logColors?: LogLevelColors,
 };
+
+export type ContainerEngine = "auto" | "docker" | "podman";
 
 export type ContainerOp = "start" | "stop" | "restart" | "pause" | "unpause" | "kill";
 
@@ -12345,8 +12386,17 @@ export type DockerAvailability = { kind: "ready"; clientVersion: string; serverV
 context: string | null } | 
 /**  No `docker` executable was found. */
 { kind: "notInstalled" } | 
+/**  The program chosen in Settings, and why it cannot be used. */
+{ kind: "unusable"; message: string } | 
 /**  The CLI is there but cannot reach a daemon (not started, wrong context…). */
 { kind: "daemonDown"; message: string; context: string | null };
+
+/**  Build, Execution, Deployment › Docker. Read when OpenIDEA or its server on this host starts. */
+export type DockerCliSettings = {
+	engine?: ContainerEngine,
+	/**  Empty: the one found. Not used by `Auto`. */
+	executable?: string,
+};
 
 export type DockerConnection = {
 	id: string,
@@ -12434,6 +12484,13 @@ export type DockerContainerStatsSample = {
 	pids: number,
 	/**  True when I/O or memory counters came from rounded CLI strings rather than raw Engine API bytes. */
 	approximateIo: boolean,
+};
+
+export type DockerDetection = {
+	path: string | null,
+	overridden: boolean,
+	/**  The saved choice is not the one in use. */
+	restart: boolean,
 };
 
 /**  Which daemon a docker command talks to. */
@@ -19248,6 +19305,14 @@ export type Omission =
 /**  The artifact depends on itself through this path. */
 "cycle";
 
+/**  Result of opening a URL in a configured browser. */
+export type OpenBrowserResult = {
+	/**  True when the configured browser could not be used and the system default browser was opened instead. */
+	fellBack: boolean,
+	/**  Why the configured browser could not be used, when `fell_back` is true. */
+	fallbackReason: string | null,
+};
+
 /**  How `open_project_window` satisfied the request. */
 export type OpenOutcome = 
 /**  Already open in `label`; that window was focused. */
@@ -23565,6 +23630,7 @@ export type Settings_Deserialize = {
 	/**  Tools › SSH Configurations. */
 	ssh?: SshSettings,
 	remoteDevelopment?: RemoteDevelopmentSettings,
+	docker?: DockerCliSettings,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment?: DeploymentSettings_Deserialize,
 	/**  Build, Execution, Deployment › Run Targets. */
@@ -23660,6 +23726,7 @@ export type Settings_Serialize = {
 	/**  Tools › SSH Configurations. */
 	ssh: SshSettings,
 	remoteDevelopment: RemoteDevelopmentSettings,
+	docker: DockerCliSettings,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment: DeploymentSettings_Serialize,
 	/**  Build, Execution, Deployment › Run Targets. */

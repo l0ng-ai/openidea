@@ -1041,6 +1041,12 @@ impl Session {
             old.kill.cancel();
             old.end();
         }
+        let saved = match &start {
+            Start::New { .. } => None,
+            Start::Resume { id, .. } | Start::Fork { from: id, .. } => {
+                shim.transcript(&self.cwd, id).and_then(|path| history::saved_tokens(&path))
+            }
+        };
         let mut args = shim.config.args.clone();
         if let Some(config) = &self.mcp_config {
             args.extend(["--mcp-config".to_owned(), config.to_string_lossy().into_owned()]);
@@ -1170,7 +1176,7 @@ impl Session {
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
-            st.tr.new_process();
+            st.tr.new_process(saved.unwrap_or_default());
             st.start = start;
             st.chosen.clone()
         };

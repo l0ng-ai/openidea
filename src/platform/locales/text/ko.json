@@ -2881,6 +2881,7 @@
   "go to declaration": "선언으로 이동",
   "go to type definition": "타입 정의로 이동",
   "go to implementation": "구현으로 이동",
+  "go to source definition": "소스 정의로 이동",
   "find references": "사용 위치 찾기",
   "document highlights": "사용 위치 강조 표시",
   "code actions": "코드 액션",

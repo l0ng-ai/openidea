@@ -1774,8 +1774,9 @@ struct PluginDescriptor {
     goals: Vec<String>,
 }
 
-/// Descriptors of plugin jars read so far, by the path of the jar.
-static DESCRIPTOR: OnceLock<Mutex<HashMap<String, PluginDescriptor>>> = OnceLock::new();
+/// Maven can reinstall a SNAPSHOT at the same path during an IDE session.
+type DescriptorCache = HashMap<PathBuf, (FileStamp, PluginDescriptor)>;
+static DESCRIPTOR: OnceLock<Mutex<DescriptorCache>> = OnceLock::new();
 
 /// The prefix and goals Maven reads from `META-INF/maven/plugin.xml` in the plugin jar.
 fn plugin_descriptor(repo: &Path, group_id: &str, artifact_id: &str, version: &str) -> Option<PluginDescriptor> {
@@ -1788,14 +1789,19 @@ fn plugin_descriptor(repo: &Path, group_id: &str, artifact_id: &str, version: &s
     dir.push(artifact_id);
     dir.push(version);
     let jar = plugin_jar(&dir, artifact_id, version)?;
-    let key = jar.to_string_lossy().into_owned();
+    let stamp = file_stamp(&jar);
+    if stamp.is_none() {
+        return read_descriptor(&jar);
+    }
     let cache = DESCRIPTOR.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+    if let Some((saved, cached)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&jar)
+        && *saved == stamp
+    {
         return Some(cached.clone());
     }
     // A failed read is not remembered: the jar may be half written by Maven right now.
     let descriptor = read_descriptor(&jar)?;
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, descriptor.clone());
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(jar, (stamp, descriptor.clone()));
     Some(descriptor)
 }
 
@@ -4415,6 +4421,8 @@ const JAVA_SYSTEM_PROPERTIES: &[&str] = &[
     "java.vendor",
     "java.vendor.url",
     "java.home",
+    "java.runtime.name",
+    "java.runtime.version",
     "java.vm.specification.version",
     "java.vm.specification.vendor",
     "java.vm.specification.name",
@@ -4433,9 +4441,11 @@ const JAVA_SYSTEM_PROPERTIES: &[&str] = &[
     "os.name",
     "os.arch",
     "os.version",
+    "file.encoding",
     "file.separator",
     "path.separator",
     "line.separator",
+    "user.language",
     "user.name",
     "user.home",
     "user.dir",
@@ -6065,6 +6075,22 @@ mod tests {
         assert_eq!(p.prefix, "tools");
         assert_eq!(p.goals, ["ping"]);
         assert_eq!(load().prefix, "tools", "the cached descriptor keeps the prefix");
+    }
+
+    #[test]
+    fn a_rebuilt_snapshot_refreshes_the_cached_plugin_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let artifact = "widget-maven-plugin";
+        let version = "1.0-SNAPSHOT";
+        let load = || plugin("org.example", artifact, Some(version.into()), &[], Some(repo));
+        write_plugin_jar(repo, "org.example", artifact, version, "tools", &["ping"]);
+        assert_eq!(load().goals, ["ping"]);
+
+        write_plugin_jar(repo, "org.example", artifact, version, "tasks", &["build", "verify"]);
+        let rebuilt = load();
+        assert_eq!(rebuilt.goals, ["build", "verify"]);
+        assert_eq!(rebuilt.prefix, "tasks");
     }
 
     #[test]
@@ -10649,6 +10675,19 @@ mod duplicate_dependency_tests {
         assert!(effective_pom_project(xml, "com.acme:missing").is_none());
         let single = r#"<project><groupId>g</groupId><artifactId>a</artifactId></project>"#;
         assert_eq!(effective_pom_project(single, "g:a").unwrap(), format!("{single}\n"));
+    }
+
+    #[test]
+    fn undefined_properties_recognizes_jvm_encoding_language_and_runtime() {
+        let pom = r#"<project>
+  <name>${java.runtime.name} ${java.runtime.version} ${user.language}</name>
+  <properties>
+    <project.build.sourceEncoding>${file.encoding}</project.build.sourceEncoding>
+    <typo>${file.encodng}</typo>
+  </properties>
+</project>"#;
+        let found = undefined_properties(pom, Path::new("pom.xml"), None);
+        assert_eq!(found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["file.encodng"]);
     }
 
     #[test]

@@ -5460,6 +5460,7 @@
   "go to declaration": "bildirime git",
   "go to type definition": "tür tanımına git",
   "go to implementation": "uygulamaya git",
+  "go to source definition": "kaynak tanımına git",
   "find references": "başvuruları bul",
   "document highlights": "belge vurguları",
   "code actions": "kod eylemleri",
