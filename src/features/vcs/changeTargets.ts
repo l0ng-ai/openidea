@@ -1,6 +1,6 @@
 /** What the commit, rollback and add actions apply to; their operations load when one runs. */
 import type { CommitApplyKind, FileStatus } from "@/bindings";
-import { groupOf } from "./changes";
+import { groupOf, selectionIndex } from "./changes";
 import { currentPlan } from "./commitSelection";
 import { effectiveKind, stripSlash } from "./model";
 import { useVcs } from "./store";
@@ -55,10 +55,13 @@ export function rollbackCandidates(
  */
 export function addToVcsTargets(paths: readonly string[], status: readonly FileStatus[]): string[] {
   const untracked = status.filter((f) => effectiveKind(f) === "untracked").map((f) => stripSlash(f.path));
-  const out = new Set<string>();
-  for (const raw of paths) {
-    const p = stripSlash(raw);
-    for (const u of untracked) if (u === p || u.startsWith(`${p}/`)) out.add(u);
+  if (!paths.length || !untracked.length) return [];
+  const selected = selectionIndex(paths);
+  // Preserve selection order, and status order within each selected directory.
+  const bySelection: string[][] = [];
+  for (const path of untracked) {
+    const index = selected(path);
+    if (index !== undefined) (bySelection[index] ??= []).push(path);
   }
-  return [...out];
+  return [...new Set(bySelection.flat())];
 }
