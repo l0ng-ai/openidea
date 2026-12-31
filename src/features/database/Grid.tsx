@@ -106,6 +106,8 @@ export interface GridProps {
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** Stage a rectangle in one operation, including new rows beyond the visible page. */
+  onPasteRows?: (left: number, rows: { row: number; values: Cell[] }[]) => void;
   /** A value started (`true`) or stopped (`false`) being typed, before `onEdit` gets it. */
   onEditingChange?: (editing: boolean) => void;
   /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
@@ -635,7 +637,10 @@ export function Grid(props: GridProps) {
     return (r: number) => rows.has(r);
   })();
 
+  // A single CSV row and a single TSV column can both look like prose containing commas.
+  const copyHint = useRef<{ text: string; width: number } | null>(null);
   const copy = async (format: CopyFormat, wholeRows = false) => {
+    copyHint.current = null;
     if (!sel) return;
     const n = norm(sel);
     const cols =
@@ -676,6 +681,11 @@ export function Grid(props: GridProps) {
         : format === "tsv" || format === "tsvHeader"
           ? toTsv(head, shownRows())
           : toCsv(head, shownRows());
+    const ambiguous =
+      (format === "csv" && rows.length === 1 && cols.length > 1) || (format === "tsv" && cols.length === 1);
+    if (props.onPasteRows && ambiguous && text.includes(",")) {
+      copyHint.current = { text: text.replace(/\r\n/g, "\n"), width: cols.length };
+    }
     void writeClipboardText(text);
   };
 
@@ -1007,19 +1017,27 @@ export function Grid(props: GridProps) {
         return;
       }
     }
-    const rows = parseGridPaste(text, selectionRight - left + 1);
+    const available = columns.length - left;
+    const hint = copyHint.current;
+    const rows =
+      hint && hint.text === text.replace(/\r\n/g, "\n")
+        ? parseGridPaste(text, hint.width)
+        : parseGridPaste(text, selectionRight - left + 1, props.onPasteRows ? columns.length : undefined);
     let bottom = top;
     let right = left;
-    rows.forEach((cells, dr) =>
-      cells.forEach((cell, dc) => {
-        const row = top + dr,
-          col = left + dc;
-        if (row >= rowCount || col >= columns.length || props.rowState?.(row) === "deleted") return;
-        onEdit(row, col, writtenBoolean(cell, columns[col]!.type, props.driver));
-        bottom = Math.max(bottom, row);
-        right = Math.max(right, col);
-      }),
-    );
+    const batch: { row: number; values: Cell[] }[] = [];
+    rows.forEach((cells, dr) => {
+      const row = top + dr;
+      if (row >= rowCount ? !props.onPasteRows : props.rowState?.(row) === "deleted") return;
+      const values = cells
+        .slice(0, available)
+        .map((cell, dc) => writtenBoolean(cell, columns[left + dc]!.type, props.driver));
+      if (props.onPasteRows) batch.push({ row, values });
+      else values.forEach((cell, dc) => onEdit(row, left + dc, cell));
+      bottom = row;
+      right = Math.max(right, left + values.length - 1);
+    });
+    if (batch.length) props.onPasteRows?.(left, batch);
     setSel({ r0: top, c0: left, r1: bottom, c1: right });
   };
 

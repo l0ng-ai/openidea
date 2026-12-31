@@ -316,6 +316,7 @@ export interface DataViewProps extends Pick<
   | "editable"
   | "plainText"
   | "onEdit"
+  | "onPasteRows"
   | "onEditingChange"
   | "onResetCell"
   | "driver"
@@ -609,6 +610,17 @@ export function DataView(props: DataViewProps) {
             plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
+            onPasteRows={
+              props.onPasteRows &&
+              ((left, rows) => {
+                // Append after all loaded and pending rows, never over a filtered-out row.
+                const mapped = rows.map(({ row, values }) => ({
+                  row: row < shown ? at(row) : rowCount + row - shown,
+                  values,
+                }));
+                props.onPasteRows!(left, mapped);
+              })
+            }
             onEditingChange={props.onEditingChange}
             driver={props.driver}
             pasteInsertTarget={props.pasteInsertTarget}

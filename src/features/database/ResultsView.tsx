@@ -445,23 +445,29 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    if (!editable || busy || !sources[col]) return; // an aliased or computed column
-    const name = resultNames[col]!;
+  const editRows = (left: number, rows: { row: number; values: Cell[] }[]) => {
+    if (!editable || busy) return;
     setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((r ? cellOf(r, row, col) : null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
+      const updates = new Map(e.updates);
+      const inserts = [...e.inserts];
+      for (const { row, values } of rows) {
+        const inserted = row >= loaded;
+        const fields = new Map(inserted ? inserts[row - loaded] : updates.get(row));
+        values.forEach((value, offset) => {
+          const displayCol = left + offset;
+          const col = order?.[displayCol] ?? displayCol;
+          if (!sources[col]) return; // An aliased or computed column still occupies its clipboard position.
+          const name = resultNames[col]!;
+          if (!inserted && r && cellOf(r, row, col) === value) fields.delete(name);
+          else fields.set(name, value);
+        });
+        if (inserted) {
+          if (row - loaded < inserts.length) inserts[row - loaded] = fields;
+          else if (fields.size) inserts.push(fields);
+        } else if (fields.size) updates.set(row, fields);
+        else updates.delete(row);
       }
-      return next;
+      return { ...e, updates, inserts };
     });
   };
 
@@ -789,7 +795,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
               isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[order?.[col] ?? col]!)}
               editable={editable && !busy}
-              onEdit={(row, col, v) => onEdit(row, order?.[col] ?? col, v)}
+              onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+              onPasteRows={editRows}
               onResetCell={(row, col) => onResetCell(row, order?.[col] ?? col)}
               revealColumn={revealColumn}
               revealCell={revealCell}

@@ -110,12 +110,13 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBla
   return rows;
 }
 
-/** Infer CSV for a selected rectangle. Tabs outside CSV quotes indicate TSV. */
-export function parseGridPaste(text: string, selectedColumns: number): string[][] {
-  if (selectedColumns > 1 && text.includes(",")) {
+/** Infer CSV for a selection or a rectangular multi-row paste. A single comma in prose is ambiguous. */
+export function parseGridPaste(text: string, selectedColumns: number, availableColumns = selectedColumns): string[][] {
+  if (availableColumns > 1 && text.includes(",")) {
     const csv = readDelimited(text, ",", true);
     const width = csv?.[0]?.length ?? 0;
-    if (csv && width > 1 && width <= selectedColumns && csv.every((row) => row.length === width)) return csv;
+    const limit = csv && csv.length > 1 ? availableColumns : selectedColumns;
+    if (csv && width > 1 && width <= limit && csv.every((row) => row.length === width)) return csv;
   }
   return parseDelimited(text, "\t");
 }

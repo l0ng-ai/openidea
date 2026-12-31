@@ -367,6 +367,36 @@ describe("database grid", () => {
       [1, 1, status],
     ]);
   });
+  it("keeps a copied TSV column of comma-containing values in one column", () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "region", type: "text" },
+          { name: "status", type: "text" },
+        ]}
+        rowCount={2}
+        value={(row) => (row === 0 ? "North, East" : "South, West")}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[2]!);
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(grid, { key: "c", ctrlKey: true });
+    fireEvent.paste(grid, { clipboardData: { getData: () => writeText.mock.calls[0]![0] } });
+    expect(onPasteRows).toHaveBeenCalledWith(0, [
+      { row: 0, values: ["North, East"] },
+      { row: 1, values: ["South, West"] },
+    ]);
+  });
+
   it("keeps comma-containing values intact in plain text and TSV pastes", () => {
     const onEdit = vi.fn();
     render(
