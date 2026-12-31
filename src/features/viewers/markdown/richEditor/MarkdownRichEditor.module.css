@@ -250,6 +250,16 @@
   background-color: var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent));
 }
 
+.scroll ::highlight(markdown-preview-find) {
+  background-color: var(--bg-search-match, color-mix(in srgb, var(--warning) 30%, transparent));
+  color: var(--fg-search-match, inherit);
+}
+
+.scroll ::highlight(markdown-preview-find-current) {
+  background-color: var(--bg-search-match-current, color-mix(in srgb, var(--warning) 48%, transparent));
+  color: var(--fg-search-match, inherit);
+}
+
 .canvas {
   width: 100%;
   min-width: 0;

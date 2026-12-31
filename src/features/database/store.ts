@@ -388,6 +388,8 @@ interface DatabaseState extends ViewOptions {
   foldersLoaded: boolean;
   /** Connected targets (see `splitTarget`). */
   connected: Set<string>;
+  /** Connected targets whose TLS handshake failed (SSL mode Prefer goes on without it). */
+  unencrypted: ReadonlySet<string>;
   /** Targets or whole sources deactivated until the next deliberate database operation. */
   pausedConsoleMetadata: ReadonlySet<string>;
   /** Data source id → databases of its server (PostgreSQL). */
@@ -519,6 +521,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   loaded: false,
   foldersLoaded: false,
   connected: new Set(),
+  unencrypted: new Set(),
   pausedConsoleMetadata: new Set(),
   databases: {},
   catalogs: {},
@@ -752,6 +755,7 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    if (useDatabase.getState().connected.size) void loadUnencrypted();
     void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
@@ -1120,6 +1124,13 @@ function applyConnectDefaults(id: string) {
     void setManualCommit(id, true).catch(() => {});
 }
 
+/** An older server of a remote window doesn't tell. */
+async function loadUnencrypted() {
+  const current = projectRequest();
+  const targets = await call(commands.dbUnencrypted()).catch(() => null);
+  if (targets && current()) useDatabase.setState({ unencrypted: new Set(targets) });
+}
+
 /** Runs `op`, asking for passwords / host key trust and retrying when the connection needs them. */
 export async function withConnection<T>(id: string, op: () => Promise<T>): Promise<T> {
   const current = databaseRequest(id);
@@ -1141,7 +1152,10 @@ export async function withConnection<T>(id: string, op: () => Promise<T>): Promi
           connected: fresh ? new Set(state.connected).add(id) : state.connected,
           pausedConsoleMetadata,
         });
-        if (fresh) applyConnectDefaults(id);
+        if (fresh) {
+          applyConnectDefaults(id);
+          void loadUnencrypted();
+        }
       }
       return r;
     } catch (e) {

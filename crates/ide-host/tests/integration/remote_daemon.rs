@@ -529,7 +529,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     assert!(dirty_reopened["text"].as_str().unwrap().starts_with("# unsaved\n"));
     assert_eq!(dirty_reopened["dirty"], true);
 
-    // 4. Explicit `"shutdown"` (Stop Remote Backend) stops the daemon and cleans up processes.
+    // 4. Explicit `"shutdown"` (Stop Project) stops the daemon and cleans up processes.
     shutdown(&peer2).await;
     until("terminal and run processes terminated on explicit backend shutdown", || {
         !pid_alive(term_pid) && !pid_alive(run_pid)
@@ -1207,7 +1207,7 @@ done
     assert_eq!(report2["instanceId"].as_str(), Some(instance1.as_str()));
     assert_eq!(report2["firstReconcile"], json!(false));
 
-    // 3. Explicit Stop Remote Backend (`"shutdown"`) settles the active turn as `Interrupted (backendStop)`.
+    // 3. Explicit Stop Project (`"shutdown"`) settles the active turn as `Interrupted (backendStop)`.
     shutdown(&second).await;
 
     // 4. Reconnect (spawns fresh daemon): new `instanceId`, task is `Interrupted (backendStop)`, and 1-click Resume finishes!

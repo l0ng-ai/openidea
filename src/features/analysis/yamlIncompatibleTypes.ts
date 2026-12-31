@@ -17,6 +17,7 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
+import { decodeQuotedYamlKey } from "@/editor/core/cm/yamlKey";
 import { onServerSettled } from "@/editor/lsp/availability";
 import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { tx } from "@/platform/i18n";
@@ -170,37 +171,6 @@ function bareValue(node: SyntaxNode | null): SyntaxNode | null {
   return current;
 }
 
-const KEY_ESCAPES: Record<string, string> = {
-  "0": "\0",
-  a: "\x07",
-  b: "\b",
-  t: "\t",
-  "\t": "\t",
-  n: "\n",
-  v: "\v",
-  f: "\f",
-  r: "\r",
-  e: "\x1b",
-  " ": " ",
-  '"': '"',
-  "/": "/",
-  "\\": "\\",
-  N: "\u0085",
-  _: "\u00a0",
-  L: "\u2028",
-  P: "\u2029",
-};
-
-function decodeDoubleQuotedKey(value: string): string {
-  if (!value.includes("\\")) return value;
-  // Consume escaped backslashes in the same pass so a literal \u sequence stays literal.
-  return value.replace(/\\(x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)/g, (raw, code: string) => {
-    if (code.length === 1) return KEY_ESCAPES[code] ?? raw;
-    const point = Number.parseInt(code.slice(1), 16);
-    return point <= 0x10ffff ? String.fromCodePoint(point) : raw;
-  });
-}
-
 /** A mapping key as the same key path string JetBrains compares its structural siblings with. */
 function keyText(pair: SyntaxNode, doc: Text): string {
   const key = pair.getChild("Key");
@@ -214,12 +184,7 @@ function keyText(pair: SyntaxNode, doc: Text): string {
   }
   if (scalar && (scalar.name === "Literal" || scalar.name === "QuotedLiteral")) {
     const raw = doc.sliceString(scalar.from, scalar.to);
-    if (scalar.name === "Literal") return raw;
-    if (raw.length >= 2 && raw[0] === raw[raw.length - 1]) {
-      const value = raw.slice(1, -1);
-      return raw[0] === "'" ? value.replaceAll("''", "'") : decodeDoubleQuotedKey(value);
-    }
-    return raw.slice(1);
+    return scalar.name === "Literal" ? raw : (decodeQuotedYamlKey(raw) ?? raw.slice(1));
   }
   return doc.sliceString(key.from, key.to).trim();
 }

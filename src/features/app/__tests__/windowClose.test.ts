@@ -892,12 +892,12 @@ describe("quitting from outside the window", () => {
     const runningAgentTasks = vi.fn(async () => [{ id: "r1", title: "Remote build" }]);
     deps.runningAgentTasks = runningAgentTasks;
 
-    // Keep Backend Running: remote agents continue on the daemon, so no agent pause dialog is shown.
+    // Keep Project Running: remote agents continue on the daemon, so no agent pause dialog is shown.
     deps.ask = vi.fn(async () => ({ button: "keep", checked: false }));
     await close({ closeWithoutWelcome: true });
     expect(runningAgentTasks).not.toHaveBeenCalled();
 
-    // Stop Backend: stopping the remote daemon interrupts remote agents, so the agent pause dialog is shown.
+    // Stop Project: stopping the remote daemon interrupts remote agents, so the agent pause dialog is shown.
     uninstall?.();
     const prompts: PromptRequest[] = [];
     const answers = [

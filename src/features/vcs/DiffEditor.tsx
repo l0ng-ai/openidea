@@ -2257,13 +2257,11 @@ function TwoPaneDiff({
     e.stopPropagation();
   };
 
-  // In the diff dialog the global Find would open the bar of the editor tab behind it, and
-  // inside the Git log (file history, branch comparison) Ctrl+F belongs to the log's Go to
-  // Hash/Branch/Tag: keep the find keys here whenever this diff hosts them.
+  // Keep Find in the diff: the dialog would search the tab behind it, and Git Log would open Go to Ref.
   useEffect(() => {
+    if (!data.embedded && !rootRef.current?.closest("[data-git-log]")) return;
     return registerKeyClaim((e, stroke) => {
       if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
-      if (!data.embedded && !rootRef.current.closest("[data-git-log]")) return false;
       return ["find.inFile", "find.replaceInFile", "find.next", "find.previous"].some((id) =>
         bindingsFor(id).some((b) => normalizeBinding(b) === stroke),
       );

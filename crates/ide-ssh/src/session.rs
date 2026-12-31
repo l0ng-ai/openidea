@@ -663,11 +663,15 @@ impl Session {
 
     /// An SFTP session on its own channel.
     pub async fn sftp(&self) -> IdeResult<russh_sftp::client::SftpSession> {
-        let channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.request_subsystem(true, "sftp").await.map_err(|e| self.failed(e))?;
-        russh_sftp::client::SftpSession::new(channel.into_stream())
+        russh_sftp::client::SftpSession::new(self.sftp_stream().await?)
             .await
             .map_err(|e| io(format!("SFTP is not available on {}: {e}", self.label)))
+    }
+
+    pub(crate) async fn sftp_stream(&self) -> IdeResult<ChannelStream<Msg>> {
+        let channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| self.failed(e))?;
+        Ok(channel.into_stream())
     }
 
     fn failed(&self, e: russh::Error) -> IdeError {

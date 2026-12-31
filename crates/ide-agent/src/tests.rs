@@ -554,6 +554,7 @@ impl Handler for FakeAgent {
                 }
                 Ok(reply)
             }
+            "_openidea/account" => Ok(json!("dev@example.com")),
             "_openidea/usage_limits" => self.quota.lock().clone().ok_or((codes::METHOD_NOT_FOUND, method.to_owned())),
             "_openidea/context_usage" => {
                 self.context_usage_calls.fetch_add(1, Ordering::AcqRel);
@@ -17980,7 +17981,9 @@ async fn refresh_usage_limits_uses_the_current_connection_without_a_prompt() {
     let handle = mgr.task(&task.id).unwrap();
     let report = |percent: u32| Some(json!({"limits":[{"window":"five_hour", "usedPercent":percent}]}));
     *agent.quota.lock() = report(20);
+    assert_eq!(mgr.account(&task.id).await.unwrap(), None);
     handle.ensure_session(handle.shared.shutdown_epoch()).await.unwrap();
+    assert_eq!(mgr.account(&task.id).await.unwrap().as_deref(), Some("dev@example.com"));
     tokio::time::timeout(Duration::from_secs(5), async {
         while mgr.usage_limits("claude").is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;

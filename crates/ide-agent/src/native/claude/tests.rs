@@ -549,6 +549,27 @@ async fn replay_simple() {
     assert_eq!(user["message"]["content"][0]["text"], "Reply with exactly: hello there");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_the_account_of_the_session() {
+    for (account, expected) in [
+        (json!({ "email": "dev@example.com", "organization": "Example" }), json!("dev@example.com")),
+        (json!({ "apiKeySource": "ANTHROPIC_API_KEY" }), Value::Null),
+    ] {
+        let mut processes = load_fixture("simple");
+        for frame in processes.iter_mut().flatten() {
+            if let Frame::Cli(message) = frame
+                && let Some(init) = message.pointer_mut("/response/response").filter(|r| r.get("commands").is_some())
+            {
+                init["account"] = account.clone();
+            }
+        }
+        let r = replay_frames("simple", processes).await;
+        let reported =
+            r.h.client.request::<_, Value>("_openidea/account", json!({ "sessionId": r.session }), None).await;
+        assert_eq!(reported.unwrap(), expected);
+    }
+}
+
 /// The app closing the connection (an idle task released, archived or deleted) stops the
 /// CLI processes of its sessions, idle ones included.
 #[tokio::test(flavor = "multi_thread")]

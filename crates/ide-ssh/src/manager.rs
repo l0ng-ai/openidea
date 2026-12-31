@@ -313,7 +313,8 @@ impl SshManager {
         }
     }
 
-    fn live(&self, id: &str) -> Option<Arc<Session>> {
+    /// The shared session of configuration `id` if it is connected; never connects.
+    pub fn live(&self, id: &str) -> Option<Arc<Session>> {
         let epoch = self.epoch(id);
         let mut sessions = self.sessions.lock();
         match sessions.get(id) {

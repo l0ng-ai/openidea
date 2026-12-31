@@ -812,3 +812,71 @@ test("drags table column borders to resize across Preview Only, Split, and Live 
   expect(afterKeyReset.resized).toBeNull();
   expect(afterKeyReset.balanced).toBe(true);
 });
+
+test("opens Find in Preview with Cmd+F in Live Preview, steps matches, and closes with Escape", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Live Preview Find",
+    "",
+    "The first **needle** lives in the intro paragraph.",
+    "",
+    "| Column | Value |",
+    "| :--- | :--- |",
+    "| Match | Second needle in table |",
+    "",
+    "```ts",
+    'const third = "needle";',
+    "```",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const rich = page.locator('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
+  await expect(rich).toBeVisible();
+
+  // Cmd+F works immediately in Live Preview (even before clicking inside prose) and opens Find in Preview.
+  await page.keyboard.press("Meta+f");
+  const findInput = page.getByRole("textbox", { name: "Find in Preview" });
+  await expect(findInput).toBeVisible();
+  await expect(findInput).toBeFocused();
+
+  await findInput.fill("needle");
+  await expect(page.locator("[data-markdown-rich-editor]")).toContainText("1/3");
+
+  // Verify CSS Custom Highlights are active in Live Preview.
+  const highlightCounts = await page.evaluate(() => ({
+    current: CSS.highlights.get("markdown-preview-find-current")?.size ?? 0,
+    others: CSS.highlights.get("markdown-preview-find")?.size ?? 0,
+  }));
+  expect(highlightCounts).toEqual({ current: 1, others: 2 });
+
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/live-preview-find-light.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themeModule = "/src/workbench/theme.ts";
+      const { setTheme } = await import(/* @vite-ignore */ themeModule);
+      await setTheme("dark");
+    });
+    await page.screenshot({ path: `${EVIDENCE}/live-preview-find-dark.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themeModule = "/src/workbench/theme.ts";
+      const { setTheme } = await import(/* @vite-ignore */ themeModule);
+      await setTheme("light");
+    });
+  }
+
+  // Enter steps to the next match; Escape closes the bar and restores focus to the rich editor.
+  await findInput.press("Enter");
+  await expect(page.locator("[data-markdown-rich-editor]")).toContainText("2/3");
+
+  await page.keyboard.press("Escape");
+  await expect(findInput).toHaveCount(0);
+  await expect(rich).toBeFocused();
+
+  // Pressing Cmd+F again from inside the focused rich editor reopens the bar with the previous query.
+  await page.keyboard.press("Meta+f");
+  await expect(findInput).toBeVisible();
+  await expect(findInput).toHaveValue("needle");
+});
