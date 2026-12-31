@@ -16197,6 +16197,8 @@
   "Automatic upload targets changed": "自动上传目标已更改",
   "Settings changed on disk. Check the default server and groups in Deployment settings.": "磁盘上的设置已更改。请在部署设置中检查默认服务器和服务器组。",
   "Could not load global servers. Reopen Settings to try again.": "无法加载全局服务器。请重新打开设置再试。",
+  "Could not load the SSH configurations on {host}. Reopen Settings to try again.": "无法加载 {host} 上的 SSH 配置。请重新打开设置后重试。",
+  "Remote Development and Tools › Start SSH Session connect from this computer. Data source tunnels, deployment servers and run targets of this project connect from {host}, with its own SSH configurations.": "远程开发和“工具 › 启动 SSH 会话”从本机连接。此项目的数据源隧道、部署服务器和运行目标从 {host} 连接，使用该主机自己的 SSH 配置。",
   "Global servers are available in every project unless a project server has the same name.": "全局服务器在所有项目中均可用。如果项目中有同名服务器，则优先使用项目服务器。",
   "Server groups": "服务器组",
   "No server groups. Use Add › Server Group to create one.": "没有服务器组。使用「添加 › 服务器组」创建。",
