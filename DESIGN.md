@@ -285,7 +285,7 @@ Quiet and dependable. Components don't call attention to themselves, they behave
 
 ### Cursors
 
-- Rows, buttons, disclosure triangles and other controls keep the arrow cursor. The hand cursor is reserved for links, link-styled navigation or action text, and clickable editor gutter icons (navigation, run and action line markers).
+- Rows, buttons, disclosure triangles and other controls keep the arrow cursor. The hand cursor is reserved for links, link-styled navigation or action text, and clickable editor gutter icons (navigation, run and action line markers, change bars).
 
 ### Popups, Menus and Dialogs
 

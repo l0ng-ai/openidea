@@ -32,8 +32,8 @@ export function isNumericColumn(type: string, sample: readonly Cell[]): boolean 
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const clean = (v: Cell) => {
     const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
-    // Paste treats a quote at the start of a field as the opening delimiter.
-    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+    // Paste reads a leading quote as a delimiter and a leading U+FEFF as a byte-order mark.
+    return /^["\uFEFF]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   // A final empty record would look like a trailing newline to the paste reader.
   const lines = rows.map((r, i) => (i === rows.length - 1 && r.length === 1 && !r[0] ? '""' : r.map(clean).join("\t")));
@@ -54,7 +54,7 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return /^\uFEFF|[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
   const lines = rows.map(record);
@@ -110,18 +110,12 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBla
   return rows;
 }
 
-/** Infer CSV for a selection or a rectangular multi-row paste. A single comma in prose is ambiguous. */
-export function parseGridPaste(text: string, selectedColumns: number, allowMultiRowCsv = false): string[][] {
-  if ((allowMultiRowCsv || selectedColumns > 1) && text.includes(",")) {
+/** Only an explicit multi-column target disambiguates CSV from lines of comma-containing prose. */
+export function parseGridPaste(text: string, selectedColumns: number): string[][] {
+  if (selectedColumns > 1 && text.includes(",")) {
     const csv = readDelimited(text, ",", true);
     const width = csv?.[0]?.length ?? 0;
-    if (
-      csv &&
-      width > 1 &&
-      (width <= selectedColumns || (allowMultiRowCsv && csv.length > 1)) &&
-      csv.every((row) => row.length === width)
-    )
-      return csv;
+    if (csv && width > 1 && width <= selectedColumns && csv.every((row) => row.length === width)) return csv;
   }
   return parseDelimited(text, "\t");
 }

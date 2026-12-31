@@ -81,6 +81,20 @@ describe("the parent of a new Maven module", () => {
     }
   });
 
+  it.each(["<![CDATA[services/orders]]>", "services/&#x6f;rders", "services/<!-- api -->orders"])(
+    "compares the XML text of a module path in %s",
+    (path) => {
+      const text = `<project><packaging>pom</packaging><modules><module>${path}</module></modules></project>`;
+      expect(withMavenModule(text, "services/orders")).toBe(text);
+    },
+  );
+
+  it("decodes a module path only once and escapes a newly inserted path", () => {
+    const text = "<project><packaging>pom</packaging><modules><module>a&amp;b</module></modules></project>";
+    expect(withMavenModule(text, "a&b")).toBe(text);
+    expect(withMavenModule(text, "a&amp;b")).toContain("<module>a&amp;amp;b</module>");
+  });
+
   it("distinguishes other module directories and custom POMs", () => {
     const text =
       "<project><packaging>pom</packaging><modules><module>../orders</module><module>orders/custom.xml</module></modules></project>";

@@ -117,6 +117,13 @@ describe("Go to Declaration in a workflow expression", () => {
     expect(declaration(release(expression))).toBe(target);
   });
 
+  it("resolves escaped workflow keys while selecting their original spelling", () => {
+    const workflow = release("env.REG|>ION");
+    expect(declaration(workflow.replace("REGION: eu", '"REG\\u0049ON": eu'))).toBe('"«REG\\u0049ON»": eu');
+    expect(declaration(workflow.replace("env:\n  REGION", '"\\x65nv":\n  REGION'))).toBe("«REGION»: eu");
+    expect(declaration(workflow.replace("REGION: eu", "'REG\\u0049ON': eu"))).toBeNull();
+  });
+
   it("takes the env that applies: the step's, what an earlier step set, the job's", () => {
     expect(declaration(release("env.LE|>VEL"))).toBe("«LEVEL»: step");
     expect(declaration(release("env.ST|>AGE"))).toBe('echo "«STAGE»=script" >> "$GITHUB_ENV"');

@@ -185,6 +185,7 @@ when = "editorLangId == markdown"   # optional
 | `git.log.changes.context`         | Right-click menu of the changed-files list of the selected commit in Git Log and File History | 1.26 |
 | `maven.context`, `gradle.context` | Right-click menu of the nodes of the Maven and Gradle tool windows                            | 1.26 |
 | `maven.toolbar`, `gradle.toolbar` | Toolbars of the Maven and Gradle tool windows                                                 | 1.26 |
+| `database.toolbar`                | Toolbar of the Database tool window                                                           | 1.28 |
 | `markdown.codeBlock`              | Action buttons on fenced code blocks in Markdown Live Preview and Preview Only                | 1.28 |
 
 Using a menu newer than 1.0 means declaring at least that API in `engines.openidea`.
@@ -267,6 +268,10 @@ menu = "git.log.changes.context"
 command = "export-files"
 submenu = "Quick Export"
 ```
+
+**Database toolbar** (API 1.28). `database.toolbar` adds buttons to the toolbar of the Database
+tool window; see [Database](/en/plugins/guides/database#database-toolbar-api-128) for the
+argument and the `when` keys.
 
 **Maven and Gradle menus** (API 1.26). `maven.context` and `gradle.context` add entries to
 the nodes of the Maven and Gradle tool windows, `maven.toolbar` and `gradle.toolbar` buttons

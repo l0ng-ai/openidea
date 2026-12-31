@@ -35,6 +35,11 @@ impl ProfileActivation {
         Self { profiles, choices: choices.to_vec(), jdk }
     }
 
+    /// JVM 规范版本和类文件版本只取主版本，JDK 激活条件仍使用完整版本。
+    fn jdk_major(&self) -> Option<u32> {
+        super::java_version(self.jdk.as_deref()?.split(['-', '+', '_']).next()?)
+    }
+
     /// `Some(false)` when a `-P` entry turns profile `id` off (that wins in Maven, whatever the
     /// order), `Some(true)` when one turns it on. The tool window's entries for `except` are
     /// left out.
@@ -182,11 +187,19 @@ impl Env<'_> {
     /// Values for `${…}` in activation conditions: the declaring POM's own properties, then the
     /// `-D` ones, then the JVM's; `${basedir}` is the project's.
     fn interpolation(&self, properties: &[(String, String)]) -> HashMap<String, String> {
-        let mut props: HashMap<String, String> =
-            ["os.name", "os.arch", "user.home", "java.specification.version", "file.separator", "path.separator"]
-                .into_iter()
-                .filter_map(|k| Some((k.to_owned(), system_property(k, self.activation.jdk.as_deref())?)))
-                .collect();
+        let jdk_major = self.activation.jdk_major();
+        let mut props: HashMap<String, String> = [
+            "os.name",
+            "os.arch",
+            "user.home",
+            "java.specification.version",
+            "java.class.version",
+            "file.separator",
+            "path.separator",
+        ]
+        .into_iter()
+        .filter_map(|k| Some((k.to_owned(), system_property(k, jdk_major)?)))
+        .collect();
         props.insert("packaging".into(), self.packaging.to_owned());
         self.config.apply_properties(&mut props);
         props.extend(properties.iter().cloned());
@@ -234,7 +247,7 @@ impl Env<'_> {
             .get(name)
             .cloned()
             .or_else(|| (name == "packaging").then(|| self.packaging.to_owned()))
-            .or_else(|| system_property(name, self.activation.jdk.as_deref()));
+            .or_else(|| system_property(name, self.activation.jdk_major()));
         match p.value.as_deref().map(|v| interpolate(v, props)) {
             Some(value) => {
                 let (negated, value) = negation(&value);
@@ -338,7 +351,7 @@ fn os_arch() -> &'static str {
 
 /// The system properties of Maven's JVM that conditions use: the environment as `env.*`, and
 /// those of the JVM's own that are known here.
-fn system_property(name: &str, jdk: Option<&str>) -> Option<String> {
+fn system_property(name: &str, jdk: Option<u32>) -> Option<String> {
     if let Some(var) = name.strip_prefix("env.") {
         return std::env::var(var).ok();
     }
@@ -348,8 +361,10 @@ fn system_property(name: &str, jdk: Option<&str>) -> Option<String> {
         "file.separator" => Some(std::path::MAIN_SEPARATOR_STR.to_owned()),
         "path.separator" => Some(if cfg!(windows) { ";" } else { ":" }.to_owned()),
         "user.home" => dirs::home_dir().map(|home| home.to_string_lossy().into_owned()),
+        // Java 8 reports 52.0, and each feature release increments the class file major version.
+        "java.class.version" => Some(format!("{}.0", jdk?.checked_add(44)?)),
         "java.specification.version" => {
-            let version = super::java_version(jdk?.split(['-', '+', '_']).next()?)?;
+            let version = jdk?;
             Some(if version <= 8 { format!("1.{version}") } else { version.to_string() })
         }
         _ => None,
@@ -396,6 +411,29 @@ mod tests {
 
         let override_config = MavenConfig::parse("-Dpath.separator=override");
         assert!(!holds(&Env { config: &override_config, ..env }, &path_condition));
+    }
+
+    #[test]
+    fn class_version_activates_profiles_for_the_maven_jdk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("marker-69.0"), "").unwrap();
+        let active = |jdk: Option<&str>, options, condition| {
+            let activation = ProfileActivation { jdk: jdk.map(str::to_owned), ..Default::default() };
+            let config = MavenConfig::parse(options);
+            holds(&Env { activation: &activation, config: &config, basedir: dir.path(), packaging: "pom" }, condition)
+        };
+        let legacy = "<property><name>java.class.version</name><value>52.0</value></property>";
+        let file = "<file><exists>${basedir}/marker-${java.class.version}</exists></file>";
+        assert!(active(Some("1.8.0_372"), "", legacy));
+        assert!(!active(Some("25.0.1"), "", legacy));
+        assert!(!active(None, "", legacy));
+        assert!(active(Some("25.0.1"), "", file));
+        assert!(active(Some("25.0.1"), "-Djava.class.version=52.0", legacy));
+        assert!(!active(Some("25.0.1"), "-Djava.class.version=52.0", file));
+
+        let combined = "<jdk>[17.0.10,18)</jdk><property><name>java.class.version</name><value>61.0</value></property>";
+        assert!(active(Some("17.0.10"), "", combined));
+        assert!(!active(Some("17.0.9"), "", combined));
     }
 
     #[test]

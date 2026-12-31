@@ -129,9 +129,13 @@ export function withMavenModule(text: string, module: string): string {
       `${indent}</modules>`,
     ]);
   const listed = children(out, modules.innerFrom, modules.innerTo);
-  const dir = modulePath(escaped);
+  const dir = modulePath(module);
   for (const e of listed) {
-    const path = modulePath(out.slice(e.innerFrom, e.innerTo).trim());
+    const raw = out.slice(e.innerFrom, e.innerTo);
+    const value = /[<&]/.test(raw)
+      ? new DOMParser().parseFromString(out.slice(e.from, e.to), "application/xml").documentElement.textContent
+      : raw;
+    const path = modulePath(value.trim());
     if (path === dir || path === `${dir}/pom.xml`) return out;
   }
   if (modules.innerFrom === modules.to) {

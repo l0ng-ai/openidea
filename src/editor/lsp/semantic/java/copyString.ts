@@ -145,8 +145,9 @@ export function textBlockLines(text: string): string[] | null {
 
 /** A text block's value: its lines with the escapes interpreted. */
 export function textBlockValue(text: string): string | null {
-  const lines = textBlockLines(text);
-  return lines && unescape(lines.join("\n"));
+  // Unicode escapes can introduce line breaks and incidental whitespace before indentation is stripped.
+  const lines = textBlockLines(translateUnicodeEscapes(text));
+  return lines && unescapeCharacters(lines.join("\n"));
 }
 
 const ESCAPES: Record<string, string> = {
@@ -178,7 +179,11 @@ function translateUnicodeEscapes(text: string): string {
 
 /** Java escape sequences, including octal, unicode and (in text blocks) line continuations. */
 export function unescape(text: string): string {
-  return translateUnicodeEscapes(text).replace(/\\([0-3][0-7]{0,2}|[4-7][0-7]?|\n|.)/g, (all, e: string) => {
+  return unescapeCharacters(translateUnicodeEscapes(text));
+}
+
+function unescapeCharacters(text: string): string {
+  return text.replace(/\\([0-3][0-7]{0,2}|[4-7][0-7]?|\n|.)/g, (all, e: string) => {
     if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
     if (e === "\n") return "";
     return ESCAPES[e] ?? all;

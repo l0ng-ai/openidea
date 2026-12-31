@@ -36,6 +36,10 @@ import {
   registerDatabaseSchemaMenuProvider,
   registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
+  databaseColumnWhen,
+  databaseSchemaWhen,
+  databaseSourceWhen,
+  databaseTableWhen,
   type DatabaseColumnContext,
   type DatabaseSchemaContext,
   type DatabaseSourceContext,
@@ -158,6 +162,7 @@ interface MenuDecl {
     | "database.source.context"
     | "database.schema.context"
     | "database.column.context"
+    | "database.toolbar"
     | "openIn"
     | "runConsole.toolbar"
     | "customEditor.toolbar"
@@ -322,11 +327,7 @@ export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableConte
       !tables.every((table) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: table.driver,
-          databaseObjectKind: table.kind,
-          databaseSchema: table.schema,
-          databaseTable: table.table,
-          databaseSelectionCount: tables.length,
+          ...databaseTableWhen(table, tables.length),
         }),
       )
     )
@@ -353,11 +354,7 @@ export function pluginDatabaseSourceMenuItems(sources: readonly DatabaseSourceCo
       !sources.every((source) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: source.driver,
-          databaseObjectKind: "source",
-          databaseSourceId: source.sourceId,
-          databaseReadOnly: source.readOnly,
-          databaseSelectionCount: sources.length,
+          ...databaseSourceWhen(source, sources.length),
         }),
       )
     )
@@ -390,10 +387,7 @@ export function pluginDatabaseSchemaMenuItems(schemas: readonly DatabaseSchemaCo
       !schemas.every((entry) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: entry.driver,
-          databaseObjectKind: entry.kind,
-          databaseSchema: entry.schema,
-          databaseSelectionCount: schemas.length,
+          ...databaseSchemaWhen(entry, schemas.length),
         }),
       )
     )
@@ -433,13 +427,7 @@ export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnCo
       !columns.every((col) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: col.driver,
-          databaseObjectKind: "column",
-          databaseSchema: col.schema,
-          databaseTable: col.table,
-          databaseColumn: col.column,
-          databaseColumnType: col.typeName,
-          databaseSelectionCount: columns.length,
+          ...databaseColumnWhen(col, columns.length),
         }),
       )
     )
@@ -568,6 +556,7 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "editor.title" ||
     decl.menu === "mainToolbar" ||
     decl.menu === "runConsole.toolbar" ||
+    decl.menu === "database.toolbar" ||
     decl.menu === "maven.toolbar" ||
     decl.menu === "gradle.toolbar"
   ) {

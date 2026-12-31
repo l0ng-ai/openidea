@@ -57,6 +57,13 @@ describe("clipboard formats", () => {
     expect(parseGridPaste("Alice\n", 1)).toEqual([["Alice"]]);
   });
 
+  it.each([toTsv, toCsv])("keeps a literal leading U+FEFF in copied data and headers (%s)", (copy) => {
+    const rows = [["\uFEFFname", "id"]];
+    expect(parseGridPaste(copy(null, rows), 2)).toEqual(rows);
+    expect(parseGridPaste(copy(rows[0]!, [["Alice", "1"]]), 2)).toEqual([...rows, ["Alice", "1"]]);
+    expect(parseGridPaste("\uFEFFname\tid", 2)).toEqual([["name", "id"]]);
+  });
+
   it("copies RFC 4180 CSV", () => {
     expect(
       toCsv(

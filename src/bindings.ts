@@ -886,8 +886,8 @@ export const commands = {
 	 *  window exports through its local fs commands instead.
 	 */
 	dbExportFile: (path: string, text: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_export_file", { path, text })),
-	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
-	dbFinishTransaction: (id: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
+	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<DbTransactionOutcome, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
+	dbFinishTransaction: (id: string, commit: boolean) => typedError<DbTransactionOutcome, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
 	dbHistory: (id: string) => typedError<DbHistoryEntry[], IdeError>(__TAURI_INVOKE("db_history", { id })),
 	dbImportGlobalSources: (sources: DataSource_Deserialize[]) => typedError<number, IdeError>(__TAURI_INVOKE("db_import_global_sources", { sources })),
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
@@ -1405,6 +1405,13 @@ export const commands = {
 	 */
 	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
+	/**
+	 *  The files below `root` with one of `extensions` (no dot, any case), nearest folders first, as a
+	 *  walk with [`fs_read_dir`] finds them but in one request: over a remote connection each folder
+	 *  is a round trip. Skips excluded folders, folders named in `skip` and those starting with a dot;
+	 *  git-ignored files are included.
+	 */
+	fsFindByExtension: (root: string, extensions: string[], skip: string[], request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("fs_find_by_extension", { root, extensions, skip, request })),
 	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
 	 *  it, preferring one that also has the longer package `within`.
@@ -2836,8 +2843,8 @@ export const commands = {
 	/**  A local image in the project to use when no custom icon is set, as a data URL. */
 	projectDetectIcon: (root: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("project_detect_icon", { root })),
 	/**
-	 *  File › Rename Project…: the project's display name (title bar, recent
-	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
+	 *  File › Rename Project…: the project's display name (title bar, recent projects); an empty
+	 *  `name` restores the folder name.
 	 */
 	projectRename: (name: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("project_rename", { name })),
 	/**
@@ -11419,6 +11426,8 @@ export type DbToolLine = {
 	text: string,
 };
 
+export type DbTransactionOutcome = "committed" | "rolledBack" | "noTransaction";
+
 export type DbTriggerInfo = {
 	name: string,
 	/**  `before`, `after`, `instead of`. */
@@ -12989,6 +12998,8 @@ export type EditorGeneralSettings = {
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
 	softWrapIndent?: boolean,
+	/**  Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge. */
+	softWrapAtMargin?: boolean,
 	/**  Show virtual space at the file bottom. */
 	scrollPastEnd?: boolean,
 	/**  Remove trailing spaces on save from: `modified` lines | `all` lines. */
@@ -13113,6 +13124,8 @@ export type EditorSettings_Deserialize = {
 	fontWeight?: number,
 	/**  Typography Settings › Bold font weight: wherever the editor renders bold. */
 	boldFontWeight?: number,
+	/**  Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+	wholePixelWidth?: boolean,
 	general?: EditorGeneralSettings,
 	appearance?: EditorAppearanceSettings,
 	breadcrumbs?: BreadcrumbsSettings,
@@ -13194,6 +13207,8 @@ export type EditorSettings_Serialize = {
 	fontWeight: number,
 	/**  Typography Settings › Bold font weight: wherever the editor renders bold. */
 	boldFontWeight: number,
+	/**  Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+	wholePixelWidth: boolean,
 	general: EditorGeneralSettings,
 	appearance: EditorAppearanceSettings,
 	breadcrumbs: BreadcrumbsSettings,
