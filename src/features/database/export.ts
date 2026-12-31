@@ -176,7 +176,12 @@ export function exportData(
       return [...lines, "</tbody>", "</table>"].join("\n");
     }
     case "markdown": {
-      const cell = (v: Cell) => (v ?? "").replace(/\|/g, "\\|").replace(/\r\n?|\n/g, " ");
+      // A pipe needs an odd number of backslashes. Double the literal ones before escaping the pipe.
+      const cell = (v: Cell) =>
+        (v ?? "")
+          .replace(/\\+/g, (run, at: number, text: string) => (text[at + run.length] === "|" ? run + run : run))
+          .replace(/\|/g, "\\|")
+          .replace(/\r\n?|\n/g, " ");
       const t = laidOut(d, options);
       const width = t.head?.length ?? t.rows[0]?.length ?? 0;
       // A Markdown table always has a header row: blank when left out.
