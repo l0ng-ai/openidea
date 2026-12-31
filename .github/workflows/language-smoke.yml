@@ -343,8 +343,10 @@ jobs:
       - if: contains(matrix.group.languages, 'scala')
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL "https://github.com/coursier/coursier/releases/latest/download/cs-x86_64-pc-linux.gz" \
-            | gzip -d > "$RUNNER_TEMP/cs"
+          curl -fsSL -o "$RUNNER_TEMP/cs.gz" \
+            "https://github.com/coursier/coursier/releases/download/v$COURSIER/cs-x86_64-pc-linux.gz"
+          echo "$COURSIER_SHA256  $RUNNER_TEMP/cs.gz" | sha256sum -c -
+          gzip -dc "$RUNNER_TEMP/cs.gz" > "$RUNNER_TEMP/cs"
           chmod +x "$RUNNER_TEMP/cs"
           "$RUNNER_TEMP/cs" bootstrap \
             --java-opt -Xms100m --java-opt -Xss4m \
