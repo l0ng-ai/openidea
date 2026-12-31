@@ -472,6 +472,95 @@ describe("database grid", () => {
     expect(onPasteRows).toHaveBeenCalledWith(0, [{ row: 0, values: ["left", "right"] }]);
   });
 
+  it.each(["North, East", "", null])("fills the entire mouse selection from one copied cell (%j)", async (value) => {
+    const { clipboardData } = mockGridClipboard();
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={["a", "b", "c"].map((name) => ({ name, type: "text" }))}
+        rowCount={3}
+        value={() => value}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    fireEvent.mouseDown(cells[8]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData });
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith(0, [
+      { row: 1, values: [value, value, value] },
+      { row: 2, values: [value, value, value] },
+    ]);
+    expect(cells.filter((cell) => cell.getAttribute("aria-selected") === "true")).toHaveLength(6);
+  });
+
+  it("pastes a copied rectangle once at the top left of a larger selection", async () => {
+    const { clipboardData } = mockGridClipboard();
+    const onPasteRows = vi.fn();
+    render(
+      <Grid
+        columns={["a", "b", "c"].map((name) => ({ name, type: "text" }))}
+        rowCount={4}
+        value={(r, c) => String(r * 3 + c)}
+        editable
+        onEdit={vi.fn()}
+        onPasteRows={onPasteRows}
+      />,
+    );
+    const grid = screen.getByRole("grid");
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[4]!);
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    fireEvent.mouseDown(cells[11]!, { button: 0 });
+    fireEvent.mouseEnter(cells[6]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData });
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith(0, [
+      { row: 2, values: ["0", "1"] },
+      { row: 3, values: ["3", "4"] },
+    ]);
+  });
+
+  it("fills only selected non-deleted rows from the paste menu", async () => {
+    const readText = vi.fn().mockResolvedValue("same");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+    const onPasteRows = vi.fn();
+    render(
+      <>
+        <ContextMenuHost />
+        <Grid
+          columns={["a", "b"].map((name) => ({ name, type: "text" }))}
+          rowCount={4}
+          value={() => null}
+          editable
+          onEdit={vi.fn()}
+          rowState={(row) => (row === 1 ? "deleted" : null)}
+          onPasteRows={onPasteRows}
+        />
+      </>,
+    );
+    const rows = screen.getAllByRole("row").slice(1);
+    for (const row of [0, 1, 3]) {
+      fireEvent.mouseDown(rows[row]!.firstElementChild!, { button: 0, metaKey: row !== 0 });
+      fireEvent.mouseUp(window);
+    }
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: /^Paste/ })));
+    expect(onPasteRows).toHaveBeenCalledExactlyOnceWith(0, [
+      { row: 0, values: ["same", "same"] },
+      { row: 3, values: ["same", "same"] },
+    ]);
+  });
+
   it("keeps a copied TSV column of comma-containing values in one column", () => {
     const writeText = vi.fn();
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

@@ -764,6 +764,25 @@ describe("editable result grid", () => {
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(false);
   });
 
+  it("fills editable cells without changing computed columns or submitting", async () => {
+    show(
+      "SELECT id, length(name) AS size, name FROM users",
+      [{ name: "id" }, { name: "size" }, { name: "name" }],
+      [
+        ["1", "3", "Ann"],
+        ["2", "3", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[5]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Ada" } });
+    expect(cells.map((cell) => cell.textContent)).toEqual(["1", "3", "Ada", "2", "3", "Ada"]);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
   it("keeps an aliased column read-only while the plain ones stay editable", async () => {
     show("SELECT id, name AS n FROM users", [{ name: "id" }, { name: "n" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
