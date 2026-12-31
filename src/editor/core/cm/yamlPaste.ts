@@ -4,6 +4,7 @@ import type { SyntaxNode, Tree } from "@lezer/common";
 import { indentedPaste } from "./stringClipboard";
 import type { indentPastedText } from "./prefs";
 import { decodeQuotedYamlKey } from "./yamlKey";
+import { contentEnd } from "./yamlMove";
 import { emptyItem, isComplete } from "./yamlSequence";
 
 /** `server.ssl.enabled`, optionally with the colon. Not `app.kubernetes.io/name`, one key, or `10.0.0.1`. */
@@ -38,11 +39,6 @@ function codeBeside(state: EditorState, tree: Tree, pos: number, side: -1 | 1): 
     if (node.name !== "Comment") return node;
     pos = side < 0 ? node.from : node.to;
   }
-}
-
-/** End of the last line with content of a pair, after its trailing comment. */
-function endOfPair(state: EditorState, pair: SyntaxNode): number {
-  return state.doc.lineAt(pair.from + state.sliceDoc(pair.from, pair.to).trimEnd().length).to;
 }
 
 /** Whether a pair ends with a `|+` or `>+` scalar, whose value includes the blank lines after it. */
@@ -109,7 +105,7 @@ function expandKeys(state: EditorState, keys: string[], caret: number): Transact
   };
   const insertAfter = (names: string[], indent: number, pair: SyntaxNode) => {
     if (keepsBlankLines(state, pair)) return null;
-    const end = endOfPair(state, pair);
+    const end = contentEnd(state, pair).to;
     return insert(names, indent, end, end, `\n${" ".repeat(indent)}`);
   };
 
