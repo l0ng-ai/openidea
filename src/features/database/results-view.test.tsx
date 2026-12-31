@@ -2864,6 +2864,31 @@ describe("All rows", () => {
     expect(screen.queryByText("1-1 of 1")).toBeNull();
   });
 
+  it("groups the digits of the pager's range, total and page sizes", async () => {
+    backend.driver = "postgres";
+    const tab = show(
+      "SELECT n FROM audit_numbers ORDER BY n",
+      [{ name: "n" }],
+      Array.from({ length: 10 }, (_, i) => [String(1231 + i)]),
+    );
+    tab.page = 123;
+    tab.pageSize = 10;
+    tab.total = 6210;
+    tab.outcome.result!.hasMore = true;
+
+    await act(async () => render(<ResultsView />));
+
+    expect(screen.getByText("1,231-1,240 of 6,210")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "10",
+      "100",
+      "500",
+      "1,000",
+      "All",
+    ]);
+  });
+
   it("offers All in the result pager, shows 1-N of N and disables paging", async () => {
     backend.driver = "postgres";
     const tab = show(

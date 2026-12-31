@@ -79,7 +79,7 @@ import {
 } from "./jsonValue";
 import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValueEditor";
 import styles from "./Database.module.css";
-import { tx, txPart } from "@/platform/i18n";
+import { tx, txNumber, txPart } from "@/platform/i18n";
 import { formatBinding } from "@/platform/keymap";
 
 export type DataPanel = "record" | "value" | "aggregates";
@@ -653,7 +653,7 @@ export function DataView(props: DataViewProps) {
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
-              {tx`${shown} of ${rowCount} rows`}
+              {tx`${txNumber(shown)} of ${txNumber(rowCount)} rows`}
               <button type="button" className={styles.filterPillClear} onClick={() => setFilter(new Map())}>
                 <T>Clear local filter</T>
               </button>
