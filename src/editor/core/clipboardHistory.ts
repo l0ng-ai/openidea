@@ -18,6 +18,7 @@ interface ClipboardEntry {
 }
 
 let entries: ClipboardEntry[] = [];
+const mergedLineCopies = new WeakMap<ClipboardEntry, EditorSelection>();
 
 export function clipboardHistory(): readonly ClipboardEntry[] {
   return entries;
@@ -26,12 +27,19 @@ export function clipboardHistory(): readonly ClipboardEntry[] {
 /** Adds `text` on top; an existing equal entry moves up instead of repeating. */
 export function recordClipboard(text: string, linewise = false) {
   if (!text && !linewise) return;
-  entries = [{ text, linewise }, ...entries.filter((e) => e.text !== text)].slice(0, MAX_CLIPBOARD_ENTRIES);
+
+  // 从历史粘贴时复用原条目，保留其与复制选区的关联。
+  const entry = entries.find((e) => e.text === text && e.linewise === linewise) ?? { text, linewise };
+  entries = [entry, ...entries.filter((e) => e.text !== text)].slice(0, MAX_CLIPBOARD_ENTRIES);
 }
 
 /** Only the latest copy determines the current clipboard's paste mode. */
 export function isLinewiseClipboardText(text: string): boolean {
   return entries[0]?.linewise === true && entries[0].text === text;
+}
+
+export function isMergedLineCopy(selection: EditorSelection): boolean {
+  return !!entries[0] && mergedLineCopies.get(entries[0]) === selection;
 }
 
 export function clearClipboardHistory() {
@@ -97,14 +105,14 @@ function selectCopiedLines(view: EditorView, lines: ReturnType<typeof distinctCa
   const state = view.state;
   const ranges = lines.map(({ line }) => EditorSelection.range(line.from, Math.min(state.doc.length, line.to + 1)));
   const mainLine = state.doc.lineAt(state.selection.main.head).number;
-  view.dispatch({
-    selection: EditorSelection.create(
-      ranges,
-      lines.findIndex(({ line }) => line.number === mainLine),
-    ),
-    userEvent: "select",
-    scrollIntoView: true,
-  });
+  const selection = EditorSelection.create(
+    ranges,
+    lines.findIndex(({ line }) => line.number === mainLine),
+  );
+
+  // CodeMirror 会把相邻的空末行合入上一行。只在原选区粘贴时复用复制文本里的换行符。
+  if (lines.length > 1 && selection.ranges.length === 1 && entries[0]) mergedLineCopies.set(entries[0], selection);
+  view.dispatch({ selection, userEvent: "select", scrollIntoView: true });
 }
 
 /**
