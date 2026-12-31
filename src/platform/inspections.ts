@@ -337,6 +337,9 @@ export const EDITORCONFIG_INVALID_VALUE_PRODUCER = "editorconfig-invalid-value";
 export const EDITORCONFIG_DUPLICATE_PROPERTY_PRODUCER = "editorconfig-duplicate-property";
 export const EDITORCONFIG_MISPLACED_ROOT_PRODUCER = "editorconfig-misplaced-root";
 export const EDITORCONFIG_DUPLICATE_SECTION_PRODUCER = "editorconfig-duplicate-section";
+export const EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER = "editorconfig-space-in-pattern";
+export const EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER = "editorconfig-overridden-property";
+export const EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER = "editorconfig-redundant-property";
 
 /** Markdown tables of contents that differ from the headings (`features/viewers/markdown/outdatedTable.ts`). */
 export const MARKDOWN_OUTDATED_TOC_PRODUCER = "markdown-outdated-toc";
@@ -444,6 +447,30 @@ export const JS_STRING_CONCATENATION_INSPECTION = "builtin:js-string-concatenati
 /** IDEA's duplicate branch in alternation inspection (`editor/lsp/semantic/javascript/duplicateAlternationBranch.ts`). */
 export const REGEXP_DUPLICATE_BRANCH_PRODUCER = "regexp-duplicate-alternation-branch";
 export const REGEXP_DUPLICATE_BRANCH_INSPECTION = "builtin:regexp-duplicate-alternation-branch";
+/** IDEA's empty branch in alternation inspection (`editor/lsp/semantic/javascript/emptyAlternationBranch.ts`). */
+export const REGEXP_EMPTY_ALTERNATION_BRANCH_PRODUCER = "regexp-empty-alternation-branch";
+export const REGEXP_EMPTY_ALTERNATION_BRANCH_INSPECTION = "builtin:regexp-empty-alternation-branch";
+/** IDEA's consecutive spaces inspection (`editor/lsp/semantic/javascript/repeatedSpace.ts`). */
+export const REGEXP_REPEATED_SPACE_PRODUCER = "regexp-repeated-space";
+export const REGEXP_REPEATED_SPACE_INSPECTION = "builtin:regexp-repeated-space";
+/** IDEA's duplicate character in character class inspection (`editor/lsp/semantic/javascript/duplicateClassCharacter.ts`). */
+export const REGEXP_DUPLICATE_CHARACTER_PRODUCER = "regexp-duplicate-character-in-class";
+export const REGEXP_DUPLICATE_CHARACTER_INSPECTION = "builtin:regexp-duplicate-character-in-class";
+/** IDEA's suspicious back reference inspection (`editor/lsp/semantic/javascript/suspiciousBackReference.ts`). */
+export const REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER = "regexp-suspicious-back-reference";
+export const REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION = "builtin:regexp-suspicious-back-reference";
+/** IDEA's single character alternation inspection (`editor/lsp/semantic/javascript/singleCharAlternation.ts`). */
+export const REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER = "regexp-single-char-alternation";
+export const REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION = "builtin:regexp-single-char-alternation";
+/** IDEA's unnecessary non-capturing group inspection (`editor/lsp/semantic/javascript/unnecessaryNonCapturingGroup.ts`). */
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER = "regexp-unnecessary-non-capturing-group";
+export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp-unnecessary-non-capturing-group";
+/** IDEA's redundant character escape inspection (`editor/lsp/semantic/javascript/redundantEscape.ts`). */
+export const REGEXP_REDUNDANT_ESCAPE_PRODUCER = "regexp-redundant-escape";
+export const REGEXP_REDUNDANT_ESCAPE_INSPECTION = "builtin:regexp-redundant-escape";
+/** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
+export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
+export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
 /** PhpStorm's unnecessary stop statement inspection (`editor/lsp/semantic/php/unnecessaryStopStatement.ts`). */
 export const PHP_UNNECESSARY_STOP_STATEMENT_PRODUCER = "php-unnecessary-stop-statement";
 export const PHP_UNNECESSARY_STOP_STATEMENT_INSPECTION = "builtin:php-unnecessary-stop-statement";
@@ -559,6 +586,10 @@ export const PYTHON_PROPERTY_DEFINITION_INSPECTION = "builtin:python-property-de
 export const PYTHON_DUPLICATE_DICT_KEYS_PRODUCER = "python-duplicate-dict-keys";
 export const PYTHON_DUPLICATE_DICT_KEYS_INSPECTION = "builtin:python-duplicate-dict-keys";
 
+/** PyCharm's "Redundant semicolon" inspection (`features/analysis/pythonTrailingSemicolon.ts`). */
+export const PYTHON_TRAILING_SEMICOLON_PRODUCER = "python-trailing-semicolon";
+export const PYTHON_TRAILING_SEMICOLON_INSPECTION = "builtin:python-trailing-semicolon";
+
 /** JetBrains' "Missing required 'alt' attribute" accessibility inspection (`features/analysis/htmlRequiredAltAttribute.ts`). */
 export const HTML_REQUIRED_ALT_ATTRIBUTE_PRODUCER = "html-required-alt-attribute";
 export const HTML_REQUIRED_ALT_ATTRIBUTE_INSPECTION = "builtin:html-required-alt-attribute";
@@ -597,6 +628,22 @@ export const HTML_EMPTY_SELF_CLOSING_TAG_INSPECTION = "builtin:html-empty-self-c
 /** IDEA's "Duplicate 'id' attribute" inspection in HTML files (`features/analysis/htmlDuplicateId.ts`). */
 export const HTML_DUPLICATE_ID_PRODUCER = "html-duplicate-id";
 export const HTML_DUPLICATE_ID_INSPECTION = "builtin:html-duplicate-id";
+
+/** JetBrains' "Obsolete tag" inspection (`features/analysis/htmlDeprecatedTag.ts`). */
+export const HTML_DEPRECATED_TAG_PRODUCER = "html-deprecated-tag";
+export const HTML_DEPRECATED_TAG_INSPECTION = "builtin:html-deprecated-tag";
+
+/** JetBrains' "Missing closing tag" inspection (`features/analysis/htmlMissingClosingTag.ts`). */
+export const HTML_MISSING_CLOSING_TAG_PRODUCER = "html-missing-closing-tag";
+export const HTML_MISSING_CLOSING_TAG_INSPECTION = "builtin:html-missing-closing-tag";
+
+/** JetBrains' "Redundant measure unit" inspection (`features/analysis/cssRedundantUnit.ts`). */
+export const CSS_REDUNDANT_UNIT_PRODUCER = "css-redundant-unit";
+export const CSS_REDUNDANT_UNIT_INSPECTION = "builtin:css-redundant-unit";
+
+/** JetBrains' "Overwritten property" inspection (`features/analysis/cssOverwrittenProperty.ts`). */
+export const CSS_OVERWRITTEN_PROPERTY_PRODUCER = "css-overwritten-property";
+export const CSS_OVERWRITTEN_PROPERTY_INSPECTION = "builtin:css-overwritten-property";
 
 /** IDEA's "Empty element content" inspection (`features/analysis/xmlEmptyTagBody.ts`). */
 export const XML_EMPTY_TAG_BODY_PRODUCER = "xml-empty-tag-body";
@@ -1059,6 +1106,33 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: "builtin:editorconfig-space-in-pattern",
+    producer: EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+    name: "Space in file pattern",
+    group: "EditorConfig",
+    description:
+      "Reports spaces around the alternatives in a file pattern of .editorconfig: [*.{js, ts}] does not match .ts files. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-overridden-property",
+    producer: EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+    name: "Overridden property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that a later section sets again for all the same files, as [*] after [*.md] does. Alt+Enter removes them.",
+    defaultLevel: "warning",
+  },
+  {
+    id: "builtin:editorconfig-redundant-property",
+    producer: EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
+    name: "Redundant property",
+    group: "EditorConfig",
+    description:
+      "Reports properties in .editorconfig that repeat the value the same files already have from an earlier section. Alt+Enter removes them.",
+    defaultLevel: "weakWarning",
+  },
+  {
     id: MARKDOWN_OUTDATED_TOC_INSPECTION,
     producer: MARKDOWN_OUTDATED_TOC_PRODUCER,
     name: "Outdated table of contents",
@@ -1300,6 +1374,86 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: REGEXP_EMPTY_ALTERNATION_BRANCH_INSPECTION,
+    suppressId: "RegExpEmptyAlternationBranch",
+    producer: REGEXP_EMPTY_ALTERNATION_BRANCH_PRODUCER,
+    name: "Empty branch in alternation",
+    group: "RegExp",
+    description:
+      "Reports an empty branch in an alternation in a regular expression literal in JavaScript and TypeScript, such as the one in /(alpha||bravo)/. It matches the empty string, which is usually not what is meant. Alt+Enter removes it. A single empty branch at the start or the end of an alternation is not reported.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_REPEATED_SPACE_INSPECTION,
+    suppressId: "RegExpRepeatedSpace",
+    producer: REGEXP_REPEATED_SPACE_PRODUCER,
+    name: "Consecutive spaces",
+    group: "RegExp",
+    description:
+      "Reports two or more consecutive spaces in a regular expression literal in JavaScript and TypeScript. It is hard to see how many there are. Alt+Enter replaces them with a single space and a counted quantifier.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_DUPLICATE_CHARACTER_INSPECTION,
+    suppressId: "RegExpDuplicateCharacterInClass",
+    producer: REGEXP_DUPLICATE_CHARACTER_PRODUCER,
+    name: "Duplicate character in character class",
+    group: "RegExp",
+    description:
+      "Reports a character or a predefined class such as \\w that repeats an earlier one in a character class of a regular expression literal in JavaScript and TypeScript, such as the second a in /[aabc]/. It can be removed without changing what the expression matches, and Alt+Enter does so. Characters that a range or a predefined class in the same brackets already covers are not reported.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SUSPICIOUS_BACK_REFERENCE_INSPECTION,
+    suppressId: "RegExpSuspiciousBackref",
+    producer: REGEXP_SUSPICIOUS_BACK_REFERENCE_PRODUCER,
+    name: "Suspicious back reference",
+    group: "RegExp",
+    description:
+      "Reports a back reference to a group that can't have matched when it is reached, in a regular expression literal in JavaScript and TypeScript: the group is defined later, as in /\\1(abc)/, is in another branch, as in /a(b)c|(xy)\\1z/, contains the reference, or is in a negative lookaround. In JavaScript such a reference matches the empty string, so the expression matches more than it says.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SINGLE_CHAR_ALTERNATION_INSPECTION,
+    suppressId: "RegExpSingleCharAlternation",
+    producer: REGEXP_SINGLE_CHAR_ALTERNATION_PRODUCER,
+    name: "Single character alternation",
+    group: "RegExp",
+    description:
+      "Reports an alternation of single characters in a regular expression literal in JavaScript and TypeScript, such as a|b|c. The character class [abc] matches the same, is simpler and can be faster. Alt+Enter replaces the alternation with it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION,
+    suppressId: "RegExpUnnecessaryNonCapturingGroup",
+    producer: REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_PRODUCER,
+    name: "Unnecessary non-capturing group",
+    group: "RegExp",
+    description:
+      "Reports a non-capturing group that changes nothing in a regular expression literal in JavaScript and TypeScript, such as the one in /abc (?:def) ghi/. Without it the expression matches the same and is easier to read. Alt+Enter removes its parentheses.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_REDUNDANT_ESCAPE_INSPECTION,
+    suppressId: "RegExpRedundantEscape",
+    producer: REGEXP_REDUNDANT_ESCAPE_PRODUCER,
+    name: "Redundant character escape",
+    group: "RegExp",
+    description:
+      "Reports an escaped character that means the same without its backslash in a regular expression literal in JavaScript and TypeScript, such as the ones in /\\-\\;[\\.]/, which is /-;[.]/. Escaped braces and square brackets are not reported: they are easier to read with the backslash. Alt+Enter removes the backslash.",
+    defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_UNEXPECTED_ANCHOR_INSPECTION,
+    suppressId: "RegExpUnexpectedAnchor",
+    producer: REGEXP_UNEXPECTED_ANCHOR_PRODUCER,
+    name: "Begin or end anchor in unexpected position",
+    group: "RegExp",
+    description:
+      "Reports a ^ or $ that can't match where it is, in a regular expression literal in JavaScript and TypeScript: something always comes before the ^, as in /a^b/, or after the $, as in /a$b/. With the m flag they also match at line terminators, so /a\\n^b/m is not reported. An anchor meant as a character needs a backslash: \\^ or \\$.",
+    defaultLevel: "warning",
+  },
+  {
     id: DJANGO_CLOSE_TAG_INSPECTION,
     suppressId: "DjangoCloseTag",
     producer: DJANGO_CLOSE_TAG_PRODUCER,
@@ -1486,6 +1640,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     group: "Python",
     description:
       "Reports a dictionary literal or dict() call that lists the same statically known key more than once, with every occurrence of the duplicate key range. String keys are compared by decoded value (quote style, prefixes and escapes included, raw strings keep backslashes, plain f-strings without replacement fields count, bytes stay separate from str); numbers are compared by value across int, float and complex spellings (1, 1.0, 1e0, 0x1 and 1+0j collide; True, False and None are kept as written and are not equated with 1 and 0); plain names and dotted attribute chains are compared by their source text. Calls, subscripts, collections, comprehensions, unpacking, parenthesized keys and f-strings with replacement fields are skipped, and so is any literal whose escapes cannot be decoded reliably. dict() keyword arguments and a single list or tuple literal of two-element tuples are checked when dict is not bound or imported anywhere in the file. Alt+Enter offers 'Remove this key' for dictionary literals, deleting the entry and its separator comma when the entry has no comments and removing its lines would not break formatting; dict() calls get no quick fix. This is a syntax-only check: PyCharm's type inference is not available and bytes and str keys are deliberately not conflated. '# noinspection PyDictDuplicateKeys' suppresses it.",
+    defaultLevel: "warning",
+  },
+  {
+    id: PYTHON_TRAILING_SEMICOLON_INSPECTION,
+    suppressId: "PyTrailingSemicolon",
+    producer: PYTHON_TRAILING_SEMICOLON_PRODUCER,
+    name: "Redundant semicolon",
+    group: "Python",
+    description:
+      "Reports a semicolon after the last statement of a line, where it separates nothing. In a script with '# %%' cells, a semicolon after a top-level expression is left alone: it hides the expression's output. Alt+Enter removes the semicolon.",
     defaultLevel: "warning",
   },
   {
@@ -1766,6 +1930,26 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     defaultLevel: "warning",
   },
   {
+    id: CSS_OVERWRITTEN_PROPERTY_INSPECTION,
+    suppressId: "CssOverwrittenProperties",
+    producer: CSS_OVERWRITTEN_PROPERTY_PRODUCER,
+    name: "Overwritten property",
+    group: "CSS",
+    description:
+      "Reports a declaration that has no effect because another one in the same rule sets the same property, or a shorthand that includes it, such as 'margin-top: 1px' before 'margin: 0'. Alt+Enter offers 'Remove overwritten declaration'. A declaration that may be there for browsers that don't know the later value, such as 'height: 100vh' before 'height: 100dvh', is left alone, and so are values with different Sass or Less variables. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
+    defaultLevel: "warning",
+  },
+  {
+    id: CSS_REDUNDANT_UNIT_INSPECTION,
+    suppressId: "CssRedundantUnit",
+    producer: CSS_REDUNDANT_UNIT_PRODUCER,
+    name: "Redundant measure unit",
+    group: "CSS",
+    description:
+      "Reports a zero length written with its unit, such as 'margin: 0px', since a zero length needs none. Alt+Enter offers 'Remove unit', which writes '0'. Only units that can be removed without changing the result are reported: values of custom properties, Sass and Less variables, arithmetic, calc() and other math functions, 'flex' and 'line-height' (where a plain 0 is a number) and other kinds of units, such as '0%' or '0s', are left alone. CSS, Sass and Less files are checked, and the styles in HTML, Vue and Svelte files.",
+    defaultLevel: "warning",
+  },
+  {
     id: HTML_DUPLICATE_ID_INSPECTION,
     suppressId: "XmlDuplicatedId",
     producer: HTML_DUPLICATE_ID_PRODUCER,
@@ -1774,6 +1958,27 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports each id that more than one element of an HTML file has. The content of a <template> or <noscript> element and of a Thymeleaf fragment is checked on its own. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}}, ids filled in by a template, and elements shown on a condition (v-if, *ngIf, th:if) with their content are left alone.",
     defaultLevel: "error",
+  },
+  {
+    id: HTML_DEPRECATED_TAG_INSPECTION,
+    suppressId: "HtmlDeprecatedTag",
+    producer: HTML_DEPRECATED_TAG_PRODUCER,
+    name: "Obsolete tag",
+    group: "HTML",
+    description:
+      "Reports elements that the HTML standard no longer has, such as <center>, <font>, <strike> or <marquee>. Alt+Enter replaces an element with a tag that looks the same, such as <s> for <strike>, or with CSS, where that keeps the look. Files with an HTML 4 or XHTML 1 doctype and the content of SVG and MathML are left alone.",
+    defaultLevel: "warning",
+  },
+  {
+    id: HTML_MISSING_CLOSING_TAG_INSPECTION,
+    suppressId: "HtmlMissingClosingTag",
+    producer: HTML_MISSING_CLOSING_TAG_PRODUCER,
+    name: "Missing closing tag",
+    group: "HTML",
+    description:
+      "Reports elements whose closing tag is left out where HTML allows it, such as <li>, <p>, <td> or <option>. Some coding styles require it. Alt+Enter adds the tag where the element ends. Nothing is highlighted unless you choose a higher severity. Files with template engine tags such as {% if %}, <% %>, <?php or {{#if}} are left alone.",
+    // As in JetBrains, INFORMATION means no highlighting by default (`none` maps to the hint severity).
+    defaultLevel: "none",
   },
   {
     id: PHP_UNNECESSARY_ELSE_BRANCH_INSPECTION,

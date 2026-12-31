@@ -1,8 +1,10 @@
 /** The IDE's own HTML, XML, YAML and properties inspections; they load with the first such editor. */
 import { registerEditorContribution } from "@/editor/api";
+import { htmlDeprecatedTagExtension } from "./htmlDeprecatedTag";
 import { htmlDuplicateIdExtension } from "./htmlDuplicateId";
 import { htmlEmptySelfClosingTagExtension } from "./htmlEmptySelfClosingTag";
 import { htmlExtraClosingTagExtension } from "./htmlExtraClosingTag";
+import { htmlMissingClosingTagExtension } from "./htmlMissingClosingTag";
 import { htmlRequiredAltAttributeExtension } from "./htmlRequiredAltAttribute";
 import { htmlRequiredTitleElementExtension } from "./htmlRequiredTitleElement";
 import { propertiesTrailingSpacesExtension } from "./propertiesTrailingSpaces";
@@ -32,6 +34,11 @@ export function activate(): () => void {
       extensions: htmlEmptySelfClosingTagExtension,
     }),
     registerEditorContribution({ id: "analysis.html-duplicate-id", extensions: htmlDuplicateIdExtension }),
+    registerEditorContribution({ id: "analysis.html-deprecated-tag", extensions: htmlDeprecatedTagExtension }),
+    registerEditorContribution({
+      id: "analysis.html-missing-closing-tag",
+      extensions: htmlMissingClosingTagExtension,
+    }),
     registerEditorContribution({ id: "analysis.xml-empty-tag-body", extensions: xmlEmptyTagBodyExtension }),
   ];
   return () => disposers.reverse().forEach((d) => d());

@@ -5,6 +5,14 @@ import { operatorAssignmentExtension } from "./operatorAssignment";
 import { shorthandPropertyExtension } from "./shorthandProperty";
 import { stringConcatenationExtension } from "./stringConcatenation";
 import { duplicateAlternationBranchExtension } from "./duplicateAlternationBranch";
+import { emptyAlternationBranchExtension } from "./emptyAlternationBranch";
+import { repeatedSpaceExtension } from "./repeatedSpace";
+import { duplicateClassCharacterExtension } from "./duplicateClassCharacter";
+import { suspiciousBackReferenceExtension } from "./suspiciousBackReference";
+import { singleCharAlternationExtension } from "./singleCharAlternation";
+import { unnecessaryNonCapturingGroupExtension } from "./unnecessaryNonCapturingGroup";
+import { redundantEscapeExtension } from "./redundantEscape";
+import { unexpectedAnchorExtension } from "./unexpectedAnchor";
 
 export const javascriptInspections = (): Extension => [
   arrowFunctionBracesExtension(),
@@ -12,4 +20,12 @@ export const javascriptInspections = (): Extension => [
   shorthandPropertyExtension(),
   stringConcatenationExtension(),
   duplicateAlternationBranchExtension(),
+  emptyAlternationBranchExtension(),
+  repeatedSpaceExtension(),
+  duplicateClassCharacterExtension(),
+  suspiciousBackReferenceExtension(),
+  singleCharAlternationExtension(),
+  unnecessaryNonCapturingGroupExtension(),
+  redundantEscapeExtension(),
+  unexpectedAnchorExtension(),
 ];

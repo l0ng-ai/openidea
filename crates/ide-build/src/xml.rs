@@ -4,6 +4,7 @@
 //! Elements keep their byte offsets in the source, for edits ([`crate::pom_edit`]).
 
 use encoding_rs::Encoding;
+use ide_core::xml_encoding::declared_encoding;
 use std::path::Path;
 
 /// Reads an XML file, honoring its `encoding="…"` declaration: a GBK POM
@@ -22,8 +23,11 @@ pub fn decode_bytes(bytes: &[u8]) -> String {
         return text.into_owned();
     }
     if let Some(enc) = declared_encoding(bytes) {
-        let (text, _) = enc.decode_without_bom_handling(bytes);
-        return text.into_owned();
+        let (text, malformed) = enc.decode_without_bom_handling(bytes);
+        // One bad byte far into the file does not disprove the declaration.
+        if !malformed || std::str::from_utf8(&bytes[..bytes.len().min(1024)]).is_ok() {
+            return text.into_owned();
+        }
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_owned();
@@ -32,26 +36,6 @@ pub fn decode_bytes(bytes: &[u8]) -> String {
     detector.feed(bytes, true);
     let (text, _) = detector.guess(None, true).decode_without_bom_handling(bytes);
     text.into_owned()
-}
-
-fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
-    let head = std::str::from_utf8(bytes.get(..bytes.len().min(1024))?).ok()?;
-    let mut rest = head.split("?>").next().unwrap_or(head);
-    while let Some(i) = rest.find("encoding") {
-        rest = &rest[i + "encoding".len()..];
-        let Some(value) = rest.trim_start().strip_prefix('=') else { continue };
-        let value = value.trim_start();
-        let (&quote, after) = value.as_bytes().split_first()?;
-        if quote != b'"' && quote != b'\'' {
-            continue;
-        }
-        let after = std::str::from_utf8(after).ok()?;
-        let end = after.find(quote as char)?;
-        if let Some(enc) = Encoding::for_label(after[..end].trim().as_bytes()) {
-            return Some(enc);
-        }
-    }
-    None
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,6 +49,8 @@ pub struct Element {
     pub inner_end: usize,
     /// Byte offset just past the end tag (past the start tag for `<empty/>`).
     pub end: usize,
+    /// Written as `<empty/>`.
+    pub empty: bool,
 }
 
 impl Element {
@@ -200,8 +186,8 @@ pub fn parse(text: &str) -> Option<Element> {
             let start = at(tag);
             rest = tag.get(i + 1..).unwrap_or("");
             let after = at(rest);
-            let el =
-                Element { name: local(&inner[..name_end]), start, inner_end: after, end: after, ..Element::default() };
+            let name = local(&inner[..name_end]);
+            let el = Element { name, start, inner_end: after, end: after, empty, ..Element::default() };
             if empty {
                 stack.last_mut()?.children.push(el);
             } else {
@@ -255,6 +241,7 @@ mod tests {
         assert_eq!(&doc[b.start..b.inner_end], "<b>x");
         let c = root.child("c").unwrap();
         assert_eq!(&doc[c.start..c.end], "<c/>");
+        assert!(c.empty && !b.empty);
         let broken = parse("<a><b>x</a>").unwrap();
         let b = broken.child("b").unwrap();
         assert_eq!((b.inner_end, b.end), (7, 7));
@@ -277,6 +264,20 @@ mod tests {
             encoding_rs::GBK.encode("<?xml version=\"1.0\" encoding=\"GBK\"?>\n<project><name>中文</name></project>");
         let text = decode_bytes(&bytes);
         assert_eq!(parse(&text).unwrap().text_of("name").as_deref(), Some("中文"));
+        // Names in the first lines, right after the declaration: nothing but it tells GBK from EUC-KR.
+        let (bytes, _, _) = encoding_rs::GBK.encode(
+            "<?xml version=\"1.0\" encoding=\"GBK\"?>\n<project><modules><module>订单</module></modules></project>",
+        );
+        assert_eq!(parse(&decode_bytes(&bytes)).unwrap().at("modules/module").unwrap().text, "订单");
+        // A declaration the bytes contradict is not followed.
+        let (body, _, _) = encoding_rs::GBK.encode("<project><name>这是一个订单管理系统</name></project>");
+        let text = decode_bytes(&[&b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"[..], &body].concat());
+        assert_eq!(parse(&text).unwrap().text_of("name").as_deref(), Some("这是一个订单管理系统"));
+        let mut bytes = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project><!--".to_vec();
+        bytes.resize(1100, b'-');
+        bytes.push(0xE9);
+        bytes.extend("--><name>модуль</name></project>".as_bytes());
+        assert_eq!(parse(&decode_bytes(&bytes)).unwrap().text_of("name").as_deref(), Some("модуль"));
         // An unknown label falls back to UTF-8 rather than mis-decoding.
         let text = decode_bytes(b"<?xml version=\"1.0\" encoding=\"X-UNKNOWN\"?>\n<project><name>ok</name></project>");
         assert_eq!(parse(&text).unwrap().text_of("name").as_deref(), Some("ok"));

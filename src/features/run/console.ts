@@ -40,6 +40,8 @@ export interface ConsoleLine {
   level?: LogLevel;
   /** Cut at `MAX_LINE_LENGTH`: the next line continues it, with no line break between. */
   continues?: boolean;
+  /** Continues a line whose start has left the buffer. */
+  startDropped?: boolean;
   /** A link the IDE showed alongside the output, not written by the process. */
   diff?: TestDiff;
 }
@@ -218,6 +220,7 @@ export class ConsoleModel {
     const removed = this.lines.splice(0, drop);
     for (const l of removed) this.chars -= l.text.length + 1;
     this.dropped += drop;
+    if (removed.at(-1)!.continues && this.lines[0]) this.lines[0].startDropped = true;
   }
 
   clear() {

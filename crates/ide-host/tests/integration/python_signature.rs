@@ -809,3 +809,278 @@ fn calls_through_type_self_and_stored_methods_are_not_misaligned() {
     );
     assert!(warnings.iter().any(|w| w.contains("used as a value")), "{warnings:?}");
 }
+
+#[test]
+#[ignore = "needs rope"]
+fn calls_that_relied_on_a_removed_default_pass_it() {
+    check_defaults(
+        "def f(a, b=1)",
+        vec![("a", "", 0), ("b", "", 1)],
+        "def f(a, b)",
+        &[
+            ("f(1)", "f(1, 1)"),
+            ("f(1, 5)", "f(1, 5)"),
+            ("f(a=1)", "f(a=1, b=1)"),
+            ("f(a=1, b=5)", "f(a=1, b=5)"),
+            ("f(f(1))", "f(f(1, 1), 1)"),
+        ],
+    );
+    check_defaults(
+        "def f(*, a=1, b=2)",
+        vec![("*", "", 0), ("a", "", 1), ("b", "2", 2)],
+        "def f(*, a, b=2)",
+        &[("f()", "f(a=1)"), ("f(b=3)", "f(a=1, b=3)")],
+    );
+    check_defaults(
+        "def f(a=1, b=2, *args)",
+        vec![("a", "", 0), ("c", "0", -1), ("b", "2", 1), ("*args", "", 2)],
+        "def f(a, c=0, b=2, *args)",
+        &[("f()", "f(1)"), ("f(5, 6, 7)", "f(5, 0, 6, 7)")],
+    );
+    // renamed and moved in the same change
+    check_defaults("def f(a, b=1)", vec![("n", "", 1), ("a", "", 0)], "def f(n, a)", &[("f(7)", "f(1, 7)")]);
+}
+
+/// Every call on its own line under `header`.
+#[track_caller]
+fn check_defaults(header: &str, rows: Vec<Row>, new_header: &str, calls: &[(&str, &str)]) {
+    let text = |header: &str, calls: Vec<&str>| format!("{header}:\n    pass\n\n\n{}\n", calls.join("\n"));
+    let before = text(header, calls.iter().map(|c| c.0).collect());
+    let after = text(new_header, calls.iter().map(|c| c.1).collect());
+    let warnings = check(&[("m.py", &before)], change("m.py", "def f(", "f(", "f", rows), &[("m.py", &after)]);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_removed_default_warns_about_stored_references_and_overrides_with_their_own() {
+    let warnings = check(
+        &[("m.py", "def f(a, b=1):\n    pass\n\n\ng = f\ng(1)\n")],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "", 1)]),
+        &[("m.py", "def f(a, b):\n    pass\n\n\ng = f\ng(1)\n")],
+    );
+    assert!(warnings[0].contains("used as a value"), "{warnings:?}");
+    let text = "class B:\n    def m(self, b=1):\n        pass\n\n\nclass C(B):\n    def m(self, b=2):\n        pass\n";
+    let warnings = check(
+        &[("m.py", text)],
+        change("m.py", "def m(self, b=1", "m(", "m", vec![("self", "", 0), ("b", "", 1)]),
+        &[("m.py", &text.replace("b=1", "b").replace("b=2", "b"))],
+    );
+    assert!(warnings[0].contains("m.py:7") && warnings[0].contains("own default"), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_default_is_written_into_a_call_only_where_its_names_mean_the_same() {
+    let lib = "import json\nimport missing\nfrom absent import thing\n\nX = 3\n\n\ndef f(a, *args):\n    pass\n\n\nf(1, 2)\n\n\ndef g(X):\n    f(1, 2)\n\n\nh = lambda X: f(1, 2)\nk = [f(1, X) for X in range(3)]\n";
+    let run = |default: &'static str, user: &str| {
+        let files = [("lib.py", lib), ("u.py", user)];
+        let project = Project::new(&files);
+        let rows = vec![("a", "", 0), ("n", default, -1), ("*args", "", 1)];
+        let (changed, warnings) = project.change(&change("lib.py", "def f(", "f(", "f", rows)).unwrap();
+        (changed["lib.py"].clone(), changed.get("u.py").cloned(), warnings)
+    };
+    let (own, user, warnings) = run("X", "from lib import f\n\nf(1, 2)\n");
+    assert!(own.contains("\nf(1, X, 2)\n"), "{own}");
+    assert!(own.contains("def g(X):\n    f(1, 2)\n"), "shadowed by a parameter: {own}");
+    assert!(own.contains("lambda X: f(1, 2)\nk = [f(1, X) for"), "shadowed in a lambda and a comprehension: {own}");
+    assert_eq!(user, None);
+    assert_eq!(
+        warnings.iter().filter(|w| w.contains("needs 'X' from where 'f' is defined")).count(),
+        4,
+        "{warnings:?}"
+    );
+    assert!(warnings.iter().any(|w| w.starts_with("u.py:3:")), "{warnings:?}");
+
+    for (default, header, updated) in [
+        ("X", "from lib import f, X", true),
+        ("X", "from lib import f\nX = 4", false),
+        ("json.loads", "import json\nfrom lib import f", true),
+        ("json.loads", "from lib import f\nimport missing as json", false),
+        ("missing.y", "import missing\nfrom lib import f", true),
+        ("missing.y", "import other as missing\nfrom lib import f", false),
+        ("thing", "from absent import thing\nfrom lib import f", true),
+        ("thing", "from another import thing\nfrom lib import f", false),
+        ("len('ab')", "from lib import f", true),
+        ("len('ab')", "from lib import f\nlen = 1", false),
+        ("[i for i in (1, 2)]", "from lib import f", true),
+        ("lambda v: v", "from lib import f", true),
+    ] {
+        let (_, user, _) = run(default, &format!("{header}\n\nf(1, 2)\n"));
+        assert_eq!(user, updated.then(|| format!("{header}\n\nf(1, {default}, 2)\n")), "{default} after {header:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_default_that_names_a_class_attribute_is_not_written_into_calls_outside_the_class() {
+    let text = "class C:\n    N = 1\n\n    def m(self, a, b=N):\n        pass\n\n\nC().m(1)\n";
+    let warnings = check(
+        &[("m.py", text)],
+        change("m.py", "def m(", "m(", "m", vec![("self", "", 0), ("a", "", 1), ("b", "", 2)]),
+        &[("m.py", &text.replace("b=N", "b"))],
+    );
+    assert!(warnings[0].contains("needs 'N'"), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn calls_of_subclasses_that_inherit_the_constructor_change_with_it() {
+    let lib = "from dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nT = TypeVar('T')\n\n\nclass A(Generic[T]):\n    def __init__(self, a, b):\n        pass\n\n\nclass Plain(A):\n    pass\n\n\nclass Typed(A[int], Generic[T]):\n    pass\n\n\nclass Own(A):\n    def __init__(self, x, y):\n        super().__init__(x, y)\n\n\nclass Below(Own):\n    pass\n\n\nclass Diamond(Plain, Own):\n    pass\n\n\nclass Mixin:\n    def __init__(self, p, q):\n        pass\n\n\nclass First(Mixin, A):\n    pass\n\n\nclass Second(A, Mixin):\n    pass\n\n\n@dataclass\nclass Data(A):\n    x: int\n    y: int\n\n\nPlain(1, 2)\nTyped(1, 2)\nOwn(1, 2)\nBelow(1, 2)\nDiamond(1, 2)\nFirst(1, 2)\nSecond(1, 2)\nData(1, 2)\n";
+    let user = "import nowhere\nfrom lib import A as Base\nimport lib\n\n\nclass Far(Base):\n    pass\n\n\nclass Farther(Far):\n    pass\n\n\nclass Unsure(nowhere.Mixin, Base):\n    pass\n\n\nclass Plain:\n    def __init__(self, a, b):\n        pass\n\n\nFar(1, 2)\nFarther(b=2, a=1)\nFarther(1, 2)\nUnsure(1, 2)\nPlain(1, 2)\nlib.Plain(1, 2)\n";
+    let rows = vec![("self", "", 0), ("b", "", 2), ("a", "", 1)];
+    let mut c = change("lib.py", "def __init__(self, a, b)", "__init__", "__init__", rows);
+    c.sites = vec![("lib.py", "Typed(1, 2)", "Typed")];
+    let swapped = |text: &str, calls: &[&str]| {
+        calls.iter().fold(
+            text.replace(
+                "self, a, b):\n        pass\n\n\nclass Plain(A)",
+                "self, b, a):\n        pass\n\n\nclass Plain(A)",
+            ),
+            |t, call| t.replace(&format!("\n{call}(1, 2)"), &format!("\n{call}(2, 1)")),
+        )
+    };
+    // `Own.__init__` overrides the constructor but has other names, so it stays
+    let warnings = check(
+        &[("lib.py", lib), ("u.py", user)],
+        c,
+        &[
+            ("lib.py", &swapped(lib, &["Plain", "Typed", "Second"])),
+            ("u.py", &swapped(user, &["Far", "Farther", "lib.Plain"])),
+        ],
+    );
+    assert!(warnings.iter().any(|w| w.starts_with("u.py:14:") && w.contains("'Unsure'")), "{warnings:?}");
+}
+
+/// `f(1)` relied on the default in `default`; every caller file is left alone with a warning.
+#[track_caller]
+fn check_left_alone(lib: &str, users: &[&str], why: &str) {
+    for user in users {
+        let project =
+            Project::new(&[("lib.py", lib), ("p/__init__.py", ""), ("p/conf/__init__.py", ""), ("u.py", user)]);
+        let c = change("lib.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "", 1)]);
+        let (changed, warnings) = project.change(&c).unwrap();
+        assert_eq!(changed.get("u.py"), None, "{user}");
+        assert!(warnings.iter().any(|w| w.starts_with("u.py:") && w.contains(why)), "{user}: {warnings:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_removed_default_is_not_written_where_its_name_is_hidden_or_missing() {
+    let why = "from where 'f' is defined";
+    check_left_alone(
+        "X = 3\n\n\ndef f(a, b=X):\n    pass\n",
+        &[
+            "from lib import f, X\n\n\ndef g(*, X):\n    f(1)\n",
+            "from lib import f, X\n\n\ndef g(X, /):\n    f(1)\n",
+            "from lib import f, X\n\n\ndef g(v):\n    match v:\n        case {'k': X}:\n            f(1)\n",
+            "from lib import f, X\n\n\nclass K:\n    def k(self, X):\n        return print('''\n''', f(1))\n",
+            "from typing import TYPE_CHECKING\nfrom lib import f\n\nif TYPE_CHECKING:\n    from lib import X\nf(1)\n",
+        ],
+        why,
+    );
+    check_left_alone("def f(a, b=__name__):\n    pass\n", &["from lib import f\n\nf(1)\n"], why);
+    check_left_alone("X = [1]\n\n\ndef f(a, b=[X for X in X]):\n    pass\n", &["from lib import f\n\nf(1)\n"], why);
+    // two packages of the same name
+    check_left_alone(
+        "from conf import x as conf\n\n\ndef f(a, b=conf.X):\n    pass\n",
+        &["from p import conf\nfrom lib import f\n\nf(1)\n"],
+        why,
+    );
+    check_left_alone("def f(a, b='x'):\n    pass\n", &["from lib import f\n\nf'{f(1)}'\n"], "inside an f-string");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_removed_default_keeps_its_text_when_parameters_are_renamed() {
+    let warnings = check(
+        &[
+            ("m.py", "timeout = 5\n\n\ndef f(a, timeout=timeout):\n    pass\n\n\nf(1)\n"),
+            ("u.py", "from m import f\n\nf(1)\n"),
+        ],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("t", "", 1)]),
+        &[("m.py", "timeout = 5\n\n\ndef f(a, t):\n    pass\n\n\nf(1, timeout)\n")],
+    );
+    assert!(warnings.iter().any(|w| w.starts_with("u.py:3:")), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_class_attribute_default_is_written_only_where_the_class_body_sees_it() {
+    let text = "class C:\n    N = 1\n\n    def m(self, a, b=N):\n        pass\n\n    x = m(0, 1)\n    cb = lambda s: C.m(s, 1)\n";
+    let warnings = check(
+        &[("m.py", text)],
+        change("m.py", "def m(", "m(", "m", vec![("self", "", 0), ("a", "", 1), ("b", "", 2)]),
+        &[("m.py", &text.replace("b=N", "b").replace("m(0, 1)", "m(0, 1, N)"))],
+    );
+    assert!(warnings[0].starts_with("m.py:8:"), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_removed_mutable_default_warns_that_calls_no_longer_share_it() {
+    let warnings = check(
+        &[("m.py", "def f(a, b=[]):\n    pass\n\n\nf(1)\nf(2)\n")],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "", 1)]),
+        &[("m.py", "def f(a, b):\n    pass\n\n\nf(1, [])\nf(2, [])\n")],
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("evaluated once"), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn calls_of_an_override_that_keeps_its_parameters_stay() {
+    let text = "class B:\n    def m(self, a, b=1):\n        pass\n\n\nclass C(B):\n    def m(self, a, b=2, c=3):\n        pass\n\n\nB().m(1)\nC().m(1)\n";
+    check(
+        &[("m.py", text)],
+        change("m.py", "def m(self, a, b=1", "m(", "m", vec![("self", "", 0), ("a", "", 1), ("b", "", 2)]),
+        &[("m.py", &text.replace("b=1", "b").replace("B().m(1)", "B().m(1, 1)"))],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn subclasses_with_another_or_an_unclear_constructor_are_left_alone() {
+    let base = "from dataclasses import dataclass\nfrom typing import Generic, TypeVar\n\nT = TypeVar('T')\n\n\nclass A(Generic[T]):\n    def __init__(self, a, b):\n        pass\n\n\n";
+    let run = |class: &str| {
+        let text = format!("{base}{class}\n\n\nH(1, 2)\n");
+        let rows = vec![("self", "", 0), ("b", "", 2), ("a", "", 1)];
+        let c = change("m.py", "def __init__(self, a, b)", "__init__", "__init__", rows);
+        let (changed, warnings) = Project::new(&[("m.py", &text)]).change(&c).unwrap();
+        (changed["m.py"].contains("H(2, 1)"), warnings.iter().any(|w| w.contains("constructor of 'H'")))
+    };
+    let (updated, warned, silent) = ((true, false), (false, true), (false, false));
+    for (class, want) in [
+        ("class H(Generic[T], A[T]):\n    pass", updated),
+        ("@dataclass(init=False)\nclass H(A):\n    x: int = 1", updated),
+        ("@dataclass\nclass H(A):\n    x: int = 1", silent),
+        ("class H(A):\n    def __new__(cls, a, b):\n        return super().__new__(cls)", warned),
+        ("class Protocol:\n    def __init__(self, x, y):\n        pass\n\n\nclass H(Protocol, A):\n    pass", silent),
+        ("class H(A):\n    pass\n\n\nclass H(A):\n    def __init__(self, x, y):\n        pass", warned),
+    ] {
+        assert_eq!(run(class), want, "{class}");
+    }
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn imports_from_a_file_with_a_syntax_error_do_not_stop_the_change() {
+    let legacy = "print 'x'\n";
+    let user = "from legacy import Mixin\nfrom m import E\n\n\nclass F(Mixin, E):\n    pass\n\n\nF(1, 2)\nE(1, 2)\n";
+    let m = "class E:\n    def __init__(self, a, b):\n        pass\n";
+    let warnings = check(
+        &[("legacy.py", legacy), ("m.py", m), ("u.py", user)],
+        change("m.py", "def __init__", "__init__", "__init__", vec![("self", "", 0), ("b", "", 2), ("a", "", 1)]),
+        &[("m.py", &m.replace("a, b", "b, a")), ("u.py", &user.replace("\nE(1, 2)", "\nE(2, 1)"))],
+    );
+    assert!(warnings.iter().any(|w| w.contains("constructor of 'F'")), "{warnings:?}");
+    let m = "from legacy import X\n\n\ndef f(a, b=X):\n    pass\n";
+    let warnings = check(
+        &[("legacy.py", legacy), ("m.py", m), ("u.py", "from legacy import X\nfrom m import f\n\nf(1)\n")],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "", 1)]),
+        &[("m.py", &m.replace("b=X", "b"))],
+    );
+    assert!(warnings.iter().any(|w| w.starts_with("u.py:4:")), "{warnings:?}");
+}

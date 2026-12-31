@@ -31,6 +31,22 @@ function isPreservedBodyLine(line: string): boolean {
   return false;
 }
 
+/**
+ * Which of `breaks` (offsets of spaces in `text`, ascending) to wrap at so that the line fits `limit`.
+ * Avoids starting the next line with what would read as a quote, a list item or a trailer. Never
+ * starts it with `#`, even if the line gets too long: git drops such a line as a comment when the
+ * message is edited again.
+ */
+export function findLineBreak(text: string, breaks: readonly number[], limit: number): number | undefined {
+  const isKept = (at: number) => text[at + 1] !== "#";
+  const fitting = breaks.filter((at) => at <= limit).reverse();
+  return (
+    fitting.find((at) => !isPreservedBodyLine(text.slice(at + 1))) ??
+    fitting.find(isKept) ??
+    breaks.find((at) => at > limit && isKept(at))
+  );
+}
+
 function wrapParagraph(lines: readonly string[], limit: number): string[] {
   const words: string[] = [];
   for (const word of lines.join(" ").trim().split(/\s+/).filter(Boolean)) {
@@ -39,19 +55,15 @@ function wrapParagraph(lines: readonly string[], limit: number): string[] {
     if (words.length > 0 && cited && cited.length <= limit) words[words.length - 1] = cited;
     else words.push(word);
   }
-  if (words.length === 0) return [];
   const wrapped: string[] = [];
-  let current = words[0]!;
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i]!;
-    if (current.length + 1 + word.length <= limit) {
-      current += ` ${word}`;
-    } else {
-      wrapped.push(current);
-      current = word;
-    }
+  while (words.length > 0) {
+    const text = words.join(" ");
+    let end = -1;
+    const breaks = words.slice(0, -1).map((word) => (end += word.length + 1));
+    const at = text.length > limit ? findLineBreak(text, breaks, limit) : undefined;
+    wrapped.push(text.slice(0, at));
+    words.splice(0, at === undefined ? words.length : breaks.indexOf(at) + 1);
   }
-  wrapped.push(current);
   return wrapped;
 }
 

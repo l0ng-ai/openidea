@@ -31,7 +31,6 @@ import {
   toggleCommitBookmark,
   useGitLog,
 } from "./logStore";
-import { openCommitMessages } from "./log/CommitMessage";
 import { chooseRepositoryRevision } from "./RevisionChooser";
 import {
   cherryPick,
@@ -53,6 +52,7 @@ import type { PatchDiffRequest } from "./patchDiff";
 import { loadShelves } from "./shelfLoading";
 import { lazyFunction } from "@/platform/lazyFunction";
 
+const openCommitMessages = lazyFunction(() => import("./log/CommitMessage"), "openCommitMessages");
 const changelistsUiModule = () => import("./changelistsUi");
 const commitChangelist = lazyFunction(changelistsUiModule, "commitChangelist");
 const deleteChangelist = lazyFunction(changelistsUiModule, "deleteChangelist");

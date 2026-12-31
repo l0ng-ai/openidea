@@ -103,7 +103,7 @@ const JVM_CLASS_RE = /^(?:[\w$]+\.)+[A-Z][\w$]*$/;
  * Where a JVM test leads when no stack frame located it: a passed test's reports name only its
  * class and method, so find the file by the class and the line by the test chain in it.
  */
-function jvmNodeTarget(n: TestNode): FileTarget | null {
+export function jvmNodeTarget(n: Pick<TestNode, "path">): FileTarget | null {
   const cls = n.path[0];
   if (!cls || !JVM_CLASS_RE.test(cls)) return null;
   const file = `${cls.slice(cls.lastIndexOf(".") + 1).split("$")[0]}.java`;
@@ -608,6 +608,7 @@ export function TestTreeView({
               run: () => setExporting(true),
             },
             { kind: "action", action: "run.importTestResults" },
+            { kind: "action", action: "run.testHistory" },
             { kind: "separator" },
             ...(rerunAutomatically?.delayed
               ? [

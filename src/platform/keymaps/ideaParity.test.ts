@@ -113,9 +113,11 @@ describe("IDEA keymap parity", () => {
     ["code.deleteToLineStart", [], []],
     ["code.deleteToLineEnd", [], []],
     ["code.hungryBackspace", [], []],
-    // EditorKillToWordStart / End: only the Emacs keymap binds them.
+    // EditorKillToWordStart / End, EditorKillRegion, EditorKillRingSave: only the Emacs keymap binds them.
     ["code.killToWordStart", [], []],
     ["code.killToWordEnd", [], []],
+    ["code.killSelectedRegion", [], []],
+    ["code.saveToKillRing", [], []],
     // EditorTranspose has no shortcut.
     ["code.transpose", [], []],
     // EditorSwapSelectionBoundaries has no shortcut.
@@ -224,6 +226,7 @@ describe("IDEA keymap parity", () => {
     ["file.saveAs", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
     ["settings.copyPath", [], []],
     ["file.projectStructure", ["Meta+;"], ["Ctrl+Alt+Shift+S"]],
+    ["run.recentTests", ["Meta+Shift+;"], ["Ctrl+Shift+;"]],
     ["build.compileFile", ["Meta+Shift+F9"], ["Ctrl+Shift+F9"]],
     ["build.buildModule", [], []],
   ])("%s", (id, mac, win) => {

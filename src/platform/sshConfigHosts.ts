@@ -31,40 +31,34 @@ interface HostBlock {
   proxyJump?: string;
 }
 
-function stripQuotes(value: string): string {
-  const trimmed = value.trim();
-  const quoted = /^"([\s\S]*)"$/.exec(trimmed) ?? /^'([\s\S]*)'$/.exec(trimmed);
-  return quoted ? quoted[1]! : trimmed;
-}
-
-/** Splits an OpenSSH directive value into arguments, honouring quotes and backslashes. */
+/**
+ * Splits an OpenSSH directive value into arguments the way `ssh` does: quotes group words, a backslash
+ * escapes a quote, a backslash or an unquoted space, and a `#` that starts a word starts a comment.
+ */
 export function splitSshConfigArgs(value: string): string[] {
   const args: string[] = [];
-  let current = "";
-  let quote: string | null = null;
-  let escaped = false;
-  for (const ch of value.trim()) {
-    if (escaped) {
-      current += ch;
-      escaped = false;
-    } else if (ch === "\\" && quote !== '"') {
-      escaped = true;
-      current += ch;
-    } else if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current) {
-        args.push(stripQuotes(current));
-        current = "";
-      }
+  let current: string | null = null;
+  let quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    if (!quote && /[ \t]/.test(ch)) {
+      if (current) args.push(current);
+      current = null;
+      continue;
+    }
+    if (current === null && ch === "#") break;
+    current ??= "";
+    const next = value[i + 1] ?? "";
+    if (ch === "\\" && (/["'\\]/.test(next) || (!quote && next === " "))) {
+      current += next;
+      i++;
+    } else if (quote ? ch === quote : ch === '"' || ch === "'") {
+      quote = quote ? "" : ch;
     } else {
       current += ch;
     }
   }
-  if (current) args.push(stripQuotes(current));
+  if (current) args.push(current);
   return args;
 }
 
@@ -105,32 +99,33 @@ interface ParseState {
 }
 
 function updateHost(block: HostBlock, key: string, value: string): void {
+  const arg = splitSshConfigArgs(value)[0] ?? "";
   switch (key.toLowerCase()) {
     case "hostname": {
-      if (block.hostname === undefined) block.hostname = stripQuotes(value);
+      if (block.hostname === undefined) block.hostname = arg;
       break;
     }
     case "user": {
-      if (block.user === undefined) block.user = stripQuotes(value);
+      if (block.user === undefined) block.user = arg;
       break;
     }
     case "port": {
       if (block.port === undefined) {
-        const port = Number.parseInt(stripQuotes(value), 10);
+        const port = Number.parseInt(arg, 10);
         if (Number.isInteger(port) && port >= 1 && port <= 65535) block.port = port;
       }
       break;
     }
     case "identityfile": {
       if (block.identityFile === undefined) {
-        const file = stripQuotes(value);
-        if (file && !/^none$/i.test(file)) block.identityFile = file;
+        if (arg && !/^none$/i.test(arg)) block.identityFile = arg;
       }
       break;
     }
     case "proxyjump": {
       if (block.proxyJump === undefined) {
-        const jump = stripQuotes(value);
+        // ssh takes the whole value here, up to any `#`.
+        const jump = value.split("#")[0]!.trim();
         if (jump && !/^none$/i.test(jump)) block.proxyJump = jump;
       }
       break;

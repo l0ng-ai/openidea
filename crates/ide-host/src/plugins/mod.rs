@@ -1750,25 +1750,32 @@ impl PluginHost {
         let value = api
             .setting_value(setting)
             .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no value")))?;
-        let host = api::setting_host(&value)
-            .map_err(IdeError::invalid)?
-            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no host")))?;
-        if host != expected {
+        let current = api::setting_hosts(&value).map_err(IdeError::invalid)?;
+        if !current.contains(expected) {
+            let hosts = current.iter().cloned().collect::<Vec<_>>().join(" ");
             return Err(IdeError::invalid(format!(
-                "setting {setting:?} now holds {host}, not {expected}: approve the new value instead"
+                "setting {setting:?} now holds {hosts}, not {expected}: approve the new value instead"
             )));
         }
         let session_only = self.shared.net_hosts_session_only.load(std::sync::atomic::Ordering::Relaxed);
         if !session_only {
             let mut ledger = self.ledger.lock();
-            if !ledger.remember_setting_host(&plugin.subject(), &cap, &host) {
+            if !ledger.remember_setting_host(&plugin.subject(), &cap, expected) {
                 return Err(IdeError::invalid(format!("plugin {id:?} does not have {cap} granted")));
             }
+            ledger.retain_setting_hosts(&plugin.subject(), &cap, &current);
             self.save_ledger(&ledger);
         }
-        self.stop(&plugin);
+        // A grant refresh stops the actor, but is not a new remote session.
+        let mut session = self.shared.session_setting_hosts.lock().remove(id).unwrap_or_default();
         if session_only {
-            self.shared.session_setting_hosts.lock().entry(id.to_owned()).or_default().insert(cap.to_string(), host);
+            let hosts = session.entry(cap.to_string()).or_default();
+            hosts.retain(|host| current.contains(host));
+            hosts.insert(expected.to_owned());
+        }
+        self.stop(&plugin);
+        if !session.is_empty() {
+            self.shared.session_setting_hosts.lock().insert(id.to_owned(), session);
         }
         if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
@@ -1789,26 +1796,40 @@ impl PluginHost {
         {
             return Err(IdeError::invalid(format!("plugin {id:?} does not declare a setting grant for {setting:?}")));
         }
-        api::setting_host(value)
-            .map_err(IdeError::invalid)?
-            .ok_or_else(|| IdeError::invalid(format!("{value:?} holds no host")))
+        let hosts = api::setting_hosts(value).map_err(IdeError::invalid)?;
+        if hosts.is_empty() {
+            return Err(IdeError::invalid("setting holds no host"));
+        }
+        Ok(hosts.into_iter().collect::<Vec<_>>().join(" "))
     }
 
-    /// Drops the approved host of a `net:setting:<key>` grant (its revoke
-    /// action, or the setting's value being cleared). Nothing recorded: still
-    /// fine, the state is already as asked.
+    /// The original key clears the grant. A `key:host` selector drops only
+    /// that host; neither setting keys nor manifest hosts can contain `:`.
     pub fn forget_net_setting(&self, id: &str, setting: &str, http: bool) -> IdeResult<PluginInfo> {
         let _guard = self.lifecycle.lock();
         let plugin = self.get(id)?;
         self.check_not_uninstalling(&plugin)?;
+        let (setting, target) = setting.split_once(':').map_or((setting, None), |(key, host)| (key, Some(host)));
         let cap = Capability::NetSetting { http, key: setting.to_owned() };
+        let mut keep = std::collections::BTreeSet::new();
+        if let Some(host) = target {
+            let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
+            keep = api.setting_value(setting).and_then(|v| api::setting_hosts(&v).ok()).unwrap_or_default();
+            keep.remove(host);
+        }
         {
             let mut ledger = self.ledger.lock();
-            ledger.forget_setting_host(&plugin.subject(), &cap);
+            ledger.retain_setting_hosts(&plugin.subject(), &cap, &keep);
             self.save_ledger(&ledger);
         }
-        self.shared.session_setting_hosts.lock().get_mut(id).map(|hosts| hosts.remove(&cap.to_string()));
+        let mut session = self.shared.session_setting_hosts.lock().remove(id).unwrap_or_default();
+        if let Some(hosts) = session.get_mut(&cap.to_string()) {
+            hosts.retain(|h| keep.contains(h));
+        }
         self.stop(&plugin);
+        if !session.is_empty() {
+            self.shared.session_setting_hosts.lock().insert(id.to_owned(), session);
+        }
         if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
@@ -4228,12 +4249,9 @@ impl PluginHost {
             self.set_failed_with_failure(plugin, e, PluginFailureKind::Load, true, None);
             return (None, ledger_changed);
         }
-        // Setting-derived grants materialize their approved host or folder while
-        // the setting holds it: `net:setting:server` acts as `net:<host>` and
-        // `fs.read:setting:dir` acts as `fs.read:<path>`, so request and sandbox
-        // paths keep their exact rules (`net_capability` / `resolve_granted`).
+        // Folder grants feed the sandbox at startup. Resolve network settings at
+        // request time instead: the plugin can outlive a change to its settings.
         let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-        granted.extend(api.approved_setting_hosts(&plugin.subject()).into_iter().map(|(_, host)| host));
         granted.extend(api.approved_setting_fs_paths(&plugin.subject()).into_iter().map(|(_, path)| path));
         if plugin.manifest().wasm.is_none() {
             self.confirm_install(plugin);

@@ -34,6 +34,7 @@ import {
   type DbQueryResult,
   type DbStatementOutcome,
   type DbTableDetails,
+  type DbTableElements,
   type DbTableInfo,
   type DbTableKind,
   type DbTableSize,
@@ -85,6 +86,7 @@ import {
   OBJECT_KINDS,
   TABLE_KIND_SQL,
   tableFolder,
+  tableOf,
   type DbNode,
   type ObjectKind,
 } from "./nodes";
@@ -122,11 +124,13 @@ const VIEW_OPTIONS = {
   groupObjectElements: true,
   groupByPrefix: false,
   separateProceduresAndFunctions: false,
+  elementsUnderSchema: false,
   naturalOrder: true,
   sortSources: true,
   showAllNamespaces: false,
   showEmptyGroups: false,
   showSingleLevels: true,
+  showGenerated: true,
   showVirtualObjects: true,
   showQueryFiles: true,
   showTableComments: true,
@@ -303,6 +307,12 @@ const MAX_OUTPUT = 2000;
 /** Load state of a tree level. */
 export type Loaded<T> = { status: "loading" } | { status: "error"; message: string } | { status: "ok"; value: T };
 
+/** A schema of a data source, as Compare Structure picks it: `schema` is empty until one is chosen. */
+export interface SchemaSide {
+  id: string;
+  schema: string;
+}
+
 export type DialogState =
   /** Data source properties; `preset` seeds a new one (New › Data Source › PostgreSQL). */
   | { kind: "source"; source: DataSource | null; preset?: Partial<DataSource>; password?: string | null }
@@ -333,12 +343,14 @@ export type DialogState =
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
   | { kind: "ddlPreview"; text: string }
+  /** Preview Pending Changes: the statements Submit would run. */
+  | { kind: "pendingChanges"; statements: string[] }
   /** Browse Query History of target `id`; Paste goes to console `path`. */
   | { kind: "history"; id: string; path: string | null }
   /** Import Data from File into a table. */
   | { kind: "import"; id: string; schema: string; table: string }
-  /** Compare Structure: `source` starts as the schema the action was invoked on. */
-  | { kind: "compareSchemas"; source: { id: string; schema: string } | null }
+  /** Compare Structure: the schemas it starts with, from the rows the action was invoked on. */
+  | { kind: "compareSchemas"; source: SchemaSide | null; target: SchemaSide | null }
   /** Export with 'pg_dump' of a database, schema or table. */
   | { kind: "dump"; target: string; database: string; schemas?: string; tables?: string; serverVersion: number | null }
   /** Restore with 'pg_restore' / 'psql' into a database. */
@@ -376,6 +388,8 @@ interface DatabaseState extends ViewOptions {
   foldersLoaded: boolean;
   /** Connected targets (see `splitTarget`). */
   connected: Set<string>;
+  /** Connected targets whose TLS handshake failed (SSL mode Prefer goes on without it). */
+  unencrypted: ReadonlySet<string>;
   /** Targets or whole sources deactivated until the next deliberate database operation. */
   pausedConsoleMetadata: ReadonlySet<string>;
   /** Data source id → databases of its server (PostgreSQL). */
@@ -387,6 +401,8 @@ interface DatabaseState extends ViewOptions {
   /** `${id}\u0000${schema}` → tables. */
   tables: Record<string, Loaded<DbTableInfo[]>>;
   tableSizes: Record<string, Loaded<ReadonlyMap<string, DbTableSize>>>;
+  /** `${id}\u0000${schema}` → the keys, indexes and so on of all its tables. */
+  elements: Record<string, Loaded<DbTableElements[]>>;
   /** Target → the objects that belong to no schema. */
   serverObjects: Record<string, Loaded<DbServerObjects>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
@@ -505,12 +521,14 @@ export const useDatabase = create<DatabaseState>(() => ({
   loaded: false,
   foldersLoaded: false,
   connected: new Set(),
+  unencrypted: new Set(),
   pausedConsoleMetadata: new Set(),
   databases: {},
   catalogs: {},
   schemas: {},
   tables: {},
   tableSizes: {},
+  elements: {},
   serverObjects: {},
   details: {},
   ddl: {},
@@ -737,6 +755,7 @@ export async function loadSources(): Promise<void> {
         : s.completion;
       return { sources, connected: new Set(live), completion, loaded: true };
     });
+    if (useDatabase.getState().connected.size) void loadUnencrypted();
     void reportSkippedSources(current);
   } catch (e) {
     if (request !== sourcesRequest || !current()) return;
@@ -890,6 +909,7 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       tableSizes: dropKeys(s.tableSizes),
+      elements: dropKeys(s.elements),
       serverObjects: dropKeys(s.serverObjects),
       details: dropKeys(s.details),
       ddl: dropKeys(s.ddl),
@@ -1104,6 +1124,13 @@ function applyConnectDefaults(id: string) {
     void setManualCommit(id, true).catch(() => {});
 }
 
+/** An older server of a remote window doesn't tell. */
+async function loadUnencrypted() {
+  const current = projectRequest();
+  const targets = await call(commands.dbUnencrypted()).catch(() => null);
+  if (targets && current()) useDatabase.setState({ unencrypted: new Set(targets) });
+}
+
 /** Runs `op`, asking for passwords / host key trust and retrying when the connection needs them. */
 export async function withConnection<T>(id: string, op: () => Promise<T>): Promise<T> {
   const current = databaseRequest(id);
@@ -1125,7 +1152,10 @@ export async function withConnection<T>(id: string, op: () => Promise<T>): Promi
           connected: fresh ? new Set(state.connected).add(id) : state.connected,
           pausedConsoleMetadata,
         });
-        if (fresh) applyConnectDefaults(id);
+        if (fresh) {
+          applyConnectDefaults(id);
+          void loadUnencrypted();
+        }
       }
       return r;
     } catch (e) {
@@ -1335,6 +1365,7 @@ export function tableDropTarget(nodes: readonly DbNode[]) {
       node.id !== first.id ||
       node.schema !== first.schema ||
       (node.table.kind === "materializedView") !== materialized ||
+      node.table.generated ||
       !node.table.name
     )
       return null;
@@ -1431,7 +1462,7 @@ export async function refresh(id: string, levels = loadedLevels(id)): Promise<vo
   await Promise.all(details.filter((d) => valid(d[0]) && exists(...d)).map((d) => loadDetails(...d)));
 }
 
-type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "serverObjects";
+type MetadataCache = "databases" | "schemas" | "tables" | "details" | "tableSizes" | "elements" | "serverObjects";
 
 function metadataRequest(id: string, cache: MetadataCache, key = id) {
   const current = databaseRequest(id);
@@ -1488,6 +1519,7 @@ export async function loadTables(id: string, schema: string, catalog?: string): 
   if (catalog !== undefined) return loadSchemas(id, catalog);
   const key = tablesKey(id, schema);
   const current = metadataRequest(id, "tables", key);
+  forgetTableElements(id, schema);
   try {
     const value = await withConnection(id, () => call(commands.dbTables(id, schema)));
     if (!current()) return;
@@ -1524,16 +1556,47 @@ export async function loadTableSizes(id: string, schema: string): Promise<void> 
   }
 }
 
-export async function loadServerObjects(id: string): Promise<void> {
-  const current = metadataRequest(id, "serverObjects");
-  let loaded: Loaded<DbServerObjects>;
+async function loadExtras<T>(
+  id: string,
+  cache: "elements" | "serverObjects",
+  key: string,
+  read: () => Promise<T>,
+): Promise<void> {
+  const current = metadataRequest(id, cache, key);
+  let loaded: Loaded<T>;
   try {
-    loaded = { status: "ok", value: await withConnection(id, () => call(commands.dbServerObjects(id))) };
+    loaded = { status: "ok", value: await withConnection(id, read) };
   } catch (e) {
     loaded = { status: "error", message: message(e) };
   }
-  if (current()) useDatabase.setState((s) => ({ serverObjects: { ...s.serverObjects, [id]: loaded } }));
+  if (current()) useDatabase.setState((s) => ({ ...s, [cache]: { ...s[cache], [key]: loaded } }));
 }
+
+export const loadServerObjects = (id: string): Promise<void> =>
+  loadExtras(id, "serverObjects", id, () => call(commands.dbServerObjects(id)));
+
+export const loadTableElements = (id: string, schema: string): Promise<void> =>
+  loadExtras(id, "elements", tablesKey(id, schema), () => call(commands.dbTableElements(id, schema)));
+
+/** After a change to a table of `schema`. The tree reads the elements again while it lists them. */
+export function forgetTableElements(id: string, schema: string): void {
+  useDatabase.setState((s) => {
+    const { [tablesKey(id, schema)]: _, ...elements } = s.elements;
+    return { elements };
+  });
+}
+
+/** Whether `n` is, or belongs to, a table that Oracle made itself: Oracle refuses to modify those. */
+export function inGeneratedTable(n: DbNode): boolean {
+  if (n.kind === "table") return !!n.table.generated;
+  const t = tableOf(n);
+  const tables = t && useDatabase.getState().tables[tablesKey(t.id, t.schema, t.catalog)];
+  return tables?.status === "ok" && tables.value.some((table) => table.name === t!.table && !!table.generated);
+}
+
+/** Whether `n` is such a table or its columns, which cannot be renamed or dropped. An index added to it can. */
+export const isGenerated = (n: DbNode): boolean =>
+  (n.kind === "table" || n.kind === "column" || n.kind === "group") && inGeneratedTable(n);
 
 /** The tables of `schema` on target `id` with their columns, indexes and foreign keys (Compare Structure). */
 export async function schemaSnapshot(id: string, schema: string, signal?: AbortSignal): Promise<TableSnapshot[]> {
@@ -2945,6 +3008,15 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
     await editorService().openFile(path, { focus: true });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${name}`, body: message(e) });
+  }
+}
+
+/** Shows the statements of pending changes, which `read` gets. */
+export async function previewChanges(read: () => Promise<string[]>): Promise<void> {
+  try {
+    openDialog({ kind: "pendingChanges", statements: await read() });
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot preview the changes", body: message(e), key: "db-submit" });
   }
 }
 

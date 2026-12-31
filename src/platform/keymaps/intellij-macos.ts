@@ -122,6 +122,8 @@ export const intellijMacos: Record<string, string[]> = {
   "code.cutLineEnd": ["Ctrl+K"],
   "code.killToWordStart": [],
   "code.killToWordEnd": [],
+  "code.killSelectedRegion": [],
+  "code.saveToKillRing": [],
   "code.hungryBackspace": [],
   "editor.swapSelectionBoundaries": [],
   "editor.toggleStickySelection": [],
@@ -273,6 +275,7 @@ export const intellijMacos: Record<string, string[]> = {
   "file.openProject": ["Meta+Shift+Alt+O"],
   "file.newScratchFile": ["Meta+Shift+N"],
   "file.newScratchBuffer": [],
+  "file.showScratchFiles": [],
   "editor.closeTab": ["Meta+W"],
   "toolwindow.closeContent": ["Meta+W", "Ctrl+Shift+F4"],
   "editor.reopenClosedTab": [],
@@ -388,6 +391,7 @@ export const intellijMacos: Record<string, string[]> = {
   // Run / debug
   "run.run": ["Ctrl+R"],
   "run.debug": ["Ctrl+D"],
+  "run.recentTests": ["Meta+Shift+;"],
   "run.runContext": ["Ctrl+Shift+R"],
   // In HTML editors (keyWhen) Run opens the browser; listed later, so it wins over run.runContext.
   "web.openInBrowser": ["Ctrl+Shift+R"],
@@ -410,6 +414,7 @@ export const intellijMacos: Record<string, string[]> = {
   "debug.viewBreakpoints": ["Meta+Shift+F8"],
   "debug.removeAllBreakpoints": [],
   "debug.removeAllBreakpointsInFile": [],
+  "debug.unmuteOnFinish": [],
   "debug.resume": ["Meta+Alt+R", "F9"],
   "debug.stepOver": ["F8"],
   "debug.stepInto": ["F7"],
@@ -544,7 +549,8 @@ export const intellijMacos: Record<string, string[]> = {
   "graphql.runQuery": ["Meta+Enter"],
   "http.runAll": [],
   "db.toggleBooleanCell": ["Space"],
-  "db.setCellNull": ["Meta+Backspace"],
+  // DataGrip: ⌥⌘N (Ctrl+Alt+N on Windows); ⌘⌫ deletes the selected rows.
+  "db.setCellNull": ["Meta+Alt+N"],
   "db.setCellDefault": ["Meta+Shift+Backspace"],
   "db.reformatValue": ["Meta+Alt+L"],
   "db.openValueWindow": [],
@@ -563,6 +569,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.goToColumn": ["Meta+F12"],
   "db.submitChanges": ["Meta+Enter"],
   "db.revertChanges": ["Meta+Alt+Z"],
+  "db.previewChanges": [],
   // Data editor (table editor / result grid), IDEA's Console.TableResult.* defaults.
   "db.reloadPage": ["Meta+R"],
   "db.autoRefresh": [],
@@ -572,7 +579,7 @@ export const intellijMacos: Record<string, string[]> = {
   "db.lastPage": [],
   "db.addRow": ["Meta+N"],
   "db.duplicateRows": ["Meta+D"],
-  "db.deleteRows": [],
+  "db.deleteRows": ["Meta+Backspace"],
   "db.restoreRows": [],
   // Revert Selected takes ⌥⌘Z while the selected rows have changes; Revert (everything) otherwise.
   "db.revertSelected": ["Meta+Alt+Z"],
@@ -621,6 +628,8 @@ export const intellijMacos: Record<string, string[]> = {
   "db.newTable": [],
   "db.newColumn": [],
   "db.copyReference": ["Meta+Alt+Shift+C"],
+  // ⌘D duplicates a data source and compares what else is selected: the later binding is tried first.
+  "db.compareSchemas": ["Meta+D"],
   "db.duplicateSource": ["Meta+D"],
   "db.ddlToClipboard": ["Meta+Alt+Shift+G"],
   "db.ddlToConsole": ["Meta+Alt+Shift+B"],

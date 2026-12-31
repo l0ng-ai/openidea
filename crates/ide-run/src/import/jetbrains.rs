@@ -7,6 +7,8 @@
 //! Application, JAR Application, Spring Boot, Maven, Go Application / Go Test, Flutter, Docker
 //! (Dockerfile, Docker Image, Docker Compose) and compound configurations become the matching
 //! kinds; other types are skipped with their type.
+//! Of the Before launch steps, builds, other configurations, Maven goals, Gradle tasks and npm
+//! scripts are converted; the others are reported as left out.
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ModuleFileDir$`, `$ContentRoot$`,
 //! `$ProjectFileDir$`, all the project directory here) and `$USER_HOME$` are replaced; another
 //! path variable skips the configuration.
@@ -16,10 +18,10 @@
 //! `.run`). The project directory of a nested one is its own folder.
 
 use super::{
-    Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, normalize, path_from,
-    project_python, relative_to, working_dir,
+    Entry, Found, Origin, SkipReason, command_name, config, dart_package, env_var, flutter_run, join_args, normalize,
+    path_from, project_python, relative_to, working_dir,
 };
-use crate::RunConfig;
+use crate::{BeforeLaunchTask, BuildPolicy, RunConfig};
 use ide_core::IdeResult;
 use quick_xml::{Reader, XmlVersion, events::Event};
 use std::cell::Cell;
@@ -442,6 +444,9 @@ impl Cx<'_> {
         self.machine_values.set(false);
         let result = if name.is_empty() { Err(SkipReason::Invalid) } else { self.convert(&name, c) };
         let result = result.map(|mut found| {
+            if let Some(method) = c.child("method") {
+                self.before_launch(method, &mut found);
+            }
             // Values of this machine (its home) stay out of the shared run.toml.
             found.config.extras.local = self.machine_values.get();
             if let Some(folder) = c.attr("folderName").filter(|f| !f.trim().is_empty()) {
@@ -449,9 +454,6 @@ impl Cx<'_> {
             }
             // IDEA's "Allow multiple instances".
             found.config.allow_parallel = c.attr("singleton") == Some("false");
-            if c.child("method").is_some_and(|m| !m.children.is_empty()) {
-                found.ignored.push("before launch".into());
-            }
             found.ignored.sort();
             found
         });
@@ -489,7 +491,137 @@ impl Cx<'_> {
             PYTHON_TESTS => return Err(SkipReason::UnsupportedType { type_: format!("{ty} ({factory})") }),
             other => return Err(SkipReason::UnsupportedType { type_: other.to_owned() }),
         };
-        Ok(Found { config, members, ignored })
+        let origin = Origin { project_dir: self.project_dir.to_path_buf(), type_: ty.to_owned() };
+        Ok(Found { config, members, ignored, origin, run_steps: Vec::new() })
+    }
+
+    /// The enabled steps of `<method>`, in order. A step without an equivalent is left out.
+    fn before_launch(&self, method: &El, found: &mut Found) {
+        // These build their module on every launch, after the steps: `build_policy` says how.
+        let builds_itself = matches!(found.config.kind.as_str(), "application" | "spring-boot");
+        // Version 2 lists every step; older files leave out the ones the IDE adds by default.
+        let mut policy = (method.attr("v") == Some("2")).then_some(BuildPolicy::NoBuild);
+        let mut own_build = None;
+        for step in method.children_named("option") {
+            let id = step.attr("name").unwrap_or_default();
+            let enabled = step.attr("enabled") != Some("false");
+            if builds_itself && matches!(id, "Make" | "MakeNoErrorCheck") {
+                if enabled {
+                    own_build = Some(found.config.extras.before_launch.len());
+                    policy = (id == "MakeNoErrorCheck").then_some(BuildPolicy::MakeAndContinueOnErrors);
+                } else if own_build.is_none() && id == "Make" {
+                    policy = Some(BuildPolicy::NoBuild);
+                }
+                continue;
+            }
+            if !enabled {
+                continue;
+            }
+            let machine_values = self.machine_values.get();
+            let Some(task) = self.before_launch_task(id, step, &found.config) else {
+                self.machine_values.set(machine_values);
+                found.ignored.push(format!("before launch ({id})"));
+                continue;
+            };
+            if task.kind == "run" {
+                found.run_steps.push(Origin {
+                    project_dir: self.project_dir.to_path_buf(),
+                    type_: step.attr("run_configuration_type").unwrap_or_default().to_owned(),
+                });
+            }
+            found.config.extras.before_launch.push(task);
+        }
+        if !builds_itself {
+            return;
+        }
+        // Steps after the build may use the classes it compiles: build before them too.
+        if let Some(at) = own_build.filter(|&at| at < found.config.extras.before_launch.len()) {
+            if policy.is_none() {
+                let build = BeforeLaunchTask { kind: "build".into(), ..Default::default() };
+                found.config.extras.before_launch.insert(at, build);
+            } else {
+                // A build that fails would stop the launch, which this one must not.
+                found.ignored.push("build before the other launch steps".into());
+            }
+        }
+        found.config.extras.build_policy = policy;
+    }
+
+    /// The step `id` of a configuration converted to `rc`. The target of a `run` step is a name
+    /// until [`super::finish`] gives the configurations ids.
+    fn before_launch_task(&self, id: &str, step: &El, rc: &RunConfig) -> Option<BeforeLaunchTask> {
+        // A path variable without a value leaves out the step, not the configuration.
+        let path = |key: &str| Some(normalize(&self.project_dir.join(self.path(step.attr(key)).ok()??)));
+        // Words are split before their variables get values: a folder's name may have spaces.
+        let words = |key: &str, quotes: Quotes, dir: &Path| {
+            let words = parse_params(step.attr(key).unwrap_or_default(), quotes).into_iter().map(|word| {
+                let value = path_from(self.root, file_url_path(&self.expand(&word).ok()?), dir);
+                // `-Dkey=$PROJECT_DIR$/file` keeps the folder of this machine.
+                if word.contains('$') && value.contains(&*self.root.to_string_lossy()) {
+                    self.machine_values.set(true);
+                }
+                Some(value)
+            });
+            words.collect::<Option<Vec<_>>>()
+        };
+        let build_tool = |kind: &str, args: Vec<String>, dir: &Path| {
+            let dir = relative_to(dir, self.root).filter(|d| d != ".." && !d.starts_with("../"))?;
+            Some(BeforeLaunchTask { kind: kind.into(), target: join_args(&args), project_dir: Some(dir) })
+        };
+        match id {
+            "Make" | "MakeProject" => Some(BeforeLaunchTask { kind: "build".into(), ..Default::default() }),
+            "RunConfigurationTask" => {
+                let name = step.attr("run_configuration_name")?.trim().to_owned();
+                Some(BeforeLaunchTask { kind: "run".into(), target: name, ..Default::default() })
+            }
+            "Maven.BeforeRunTask" => {
+                let pom = path("file")?;
+                let dir = pom.parent()?;
+                let mut goals = words("goal", Quotes::Double, dir).filter(|goals| !goals.is_empty())?;
+                let file = pom.file_name()?.to_string_lossy();
+                if file != "pom.xml" {
+                    goals.extend(["-f".to_owned(), file.into_owned()]);
+                }
+                build_tool("maven", goals, dir)
+            }
+            "Gradle.BeforeRunTask" => {
+                // JVM options of the Gradle daemon have no place in a task line.
+                if step.attr("vmOptions").is_some_and(|o| !o.trim().is_empty()) {
+                    return None;
+                }
+                let dir = path("externalProjectPath")?;
+                // A subproject's tasks run in the folder of its build, which paths are relative to.
+                let build = dir
+                    .ancestors()
+                    .take_while(|d| d.starts_with(self.root))
+                    .find(|d| ["settings.gradle", "settings.gradle.kts"].iter().any(|file| d.join(file).is_file()));
+                let build = build.unwrap_or(&dir);
+                let mut line = words("tasks", Quotes::Single, build).filter(|tasks| !tasks.is_empty())?;
+                line.extend(words("scriptParameters", Quotes::Single, build)?);
+                build_tool("gradle", line, &dir)
+            }
+            // The step has the fields of an npm configuration; a shell command runs where the
+            // configuration does, with no variables of its own, in a shell with its own quoting.
+            "NpmBeforeRunTask" => {
+                // The folder a variable stands for may have spaces.
+                if step.value("arguments").is_some_and(|a| a.contains('$')) {
+                    return None;
+                }
+                let mut left_out = Vec::new();
+                let npm = self.npm("", step, &mut left_out).ok()?;
+                let plain = left_out.is_empty() && npm.env.is_empty() && npm.extras == crate::RunExtras::default();
+                let line = [vec![npm.command], npm.args].concat();
+                let unquoted = |a: &String| {
+                    !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c))
+                };
+                (plain && npm.cwd == rc.cwd && line.iter().all(unquoted)).then(|| BeforeLaunchTask {
+                    kind: "command".into(),
+                    target: line.join(" "),
+                    ..Default::default()
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Words of a Docker CLI option or container command field: expands known JetBrains path

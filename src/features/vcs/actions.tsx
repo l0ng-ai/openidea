@@ -1136,6 +1136,24 @@ export function registerVcsActions(): () => void {
       },
     },
     {
+      id: "vcs.compareWithLatest",
+      title: "Compare with Latest Repository Version",
+      category: "Git",
+      icon: "diff",
+      when: VCS,
+      enabled: ({ arg }) => {
+        const path = argPath(arg) ?? maybeEditorService()?.activePath();
+        // `when` goes by the selected root, which may be Git while the active file is Subversion's.
+        return hasFileHistory(path) && vcsKindOf(repoOf(path!)) === "git";
+      },
+      run: async ({ arg, ctx }) => {
+        const path = argPath(arg) ?? maybeEditorService()?.activePath();
+        const line = diffLine(arg, ctx, path ? [path] : []);
+        const { compareWithLatestRevision } = await import("./latestRevision");
+        await compareWithLatestRevision(path, line);
+      },
+    },
+    {
       id: "vcs.nextChange",
       title: "Next Change",
       category: "Git",

@@ -1421,6 +1421,12 @@ export const VCS_PAGES: PageSpec[] = [
           },
           {
             kind: "toggle",
+            key: "vcs.git.includeUntrackedInProjectView",
+            label: "Include untracked files in the local changes count in the Project view",
+            hint: "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.",
+          },
+          {
+            kind: "toggle",
             key: "vcs.git.syncBranchOperations",
             label: "Execute branch operations on all repositories",
             hint: "Only applies to projects with several Git repositories.",

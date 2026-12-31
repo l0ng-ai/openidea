@@ -2546,7 +2546,9 @@ pub async fn maven_dependency_completion(
             // lookup finishes in the background and fills the cache for the next request.
             // Offline, behind a proxy or rate-limited, a failed fetch never fails completion.
             // Only the configured package registries: the local repository alone.
-            let remote = if !central {
+            let remote = if !central
+                || !super::dependencies::maven_public_lookup_allowed(&project, snap.path.as_ref(), &snap.text)
+            {
                 Vec::new()
             } else {
                 let (cache, target) = (cache.clone(), target.clone());
@@ -4558,6 +4560,64 @@ mod maven_completion_tests {
     const GROUPS: &str = "maven-central-groups";
     const ARTIFACTS: &str = "maven-central-artifacts-v2";
     const VERSIONS: &str = "maven-central-versions";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_settings_keep_coordinate_completion_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.maven]\nlocalRepository = \"{}\"\n", repo.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let local = repo.join("org/synthetic/local/3.0/local-3.0.jar");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"").unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "--settings=.mvn/settings.xml\n").unwrap();
+        std::fs::write(root.join(".mvn/settings.xml"), "<settings><mirrors><mirror><id>corp</id><mirrorOf>*</mirrorOf><url>https://example.invalid/</url></mirror></mirrors></settings>").unwrap();
+        let text = "<project><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>local</artifactId><version></version></dependency><dependency><artifactId>synthetic</artifactId></dependency><dependency><groupId>org.synthetic</groupId><artifactId></artifactId></dependency></dependencies></project>";
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        let token = CancellationToken::new();
+        host.dependency_versions
+            .versions(&FakeSource(GROUPS, vec!["org.synthetic.remote"]), "org.synthetic", &token)
+            .unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(ARTIFACTS, vec!["remote"]), "org.synthetic\u{1}", &token)
+            .unwrap();
+        host.dependency_versions.versions(&FakeSource(VERSIONS, vec!["9.9"]), "org.synthetic:local", &token).unwrap();
+        host.dependency_versions
+            .versions(
+                &FakeSource("maven-central-artifacts-by-name", vec!["org.synthetic\tremote\t9.9"]),
+                "synthetic",
+                &token,
+            )
+            .unwrap();
+        let at = |needle: &str| (text.find(needle).unwrap() + needle.len()) as u32;
+        for (request, needle, forbidden) in [
+            (530, "<groupId>org.synthetic", "org.synthetic.remote"),
+            (531, "<artifactId>", "remote"),
+            (532, "<version>", "9.9"),
+            (533, "<artifactId>synthetic", "remote"),
+        ] {
+            let result = maven_dependency_completion(&host, "main", info.id, at(needle), RequestId(request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!result.options.iter().any(|option| option.label == forbidden));
+            if request == 532 {
+                assert!(result.options.iter().any(|option| option.label == "3.0"));
+            }
+        }
+        host.close_project("main");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {

@@ -69,16 +69,21 @@ Detected test configurations show results in the tree automatically. For your ow
 
 **⋯ › Export Test Results…** in the test tree toolbar saves the results of a finished run as an HTML report or as XML. **⋯ › Import Tests from File…** (also in **Find Action…**) opens such an XML file, or a JUnit XML report from a CI job, in a tab of its own with the same tree, output and **Show Diff**. To see a whole build, select all the files of its report folder, such as `surefire-reports` or `build/test-results/test`: JUnit XML reports picked together share one tree. **Jump to Source** works for tests whose file the report names, and for failed JVM tests. It also reads the XML that IntelliJ IDEA exports. Imported tests can't be rerun from that tab, and they don't change the icons in the gutter.
 
+**⋯ › Test History** (also in **Find Action…**) lists the project's last 10 finished test runs, with their result and time. Choose one to open its results in a tab of its own, for example to compare a failure with the run before it. In Jest and Vitest watch mode, each cycle is a run. Runs you stop are not kept, and a run with very long output is kept without it. The history is kept in the IDE's data folder, not in the project, and stays after a restart.
+
 ## Rerun tests
 
 | Action                             | macOS | Windows / Linux |
 | ---------------------------------- | ----- | --------------- |
 | **Rerun** (in the Run tool window) | `⌘R`  | `Ctrl+F5`       |
 | **Rerun Failed Tests**             | —     | —               |
+| **Recent Tests**                   | `⇧⌘;` | `Ctrl+Shift+;`  |
 
 **Rerun Failed Tests** (in the Run tool window toolbar and Find Action) runs only the tests that failed in the last run, using each tool's filter syntax. It works for Cargo, Jest / Vitest, Playwright, Cypress (with `@cypress/grep`), `node --test`, Mocha, pytest, Django, PHPUnit, Go, Maven / Gradle and .NET runs, and for plugin test frameworks.
 
 Jasmine runs get it too, selecting the failed specs with `--filter=`.
+
+**Recent Tests** lists the tests that failed in their last run, one by one, and the runs whose tests all pass by now, newest first. Type to filter; `Enter` runs a failed test alone, or a passed run again. `⇧Enter` debugs it, and `F4` jumps to a failed test's source. The list also has runs whose tabs are closed. It covers the last 24 hours and is not kept after you close the project. If a tool can't run a single test, its whole configuration runs.
 
 ### Watch mode (Jest, Vitest)
 

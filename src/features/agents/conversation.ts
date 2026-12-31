@@ -53,9 +53,7 @@ const COLON = String.raw`:(\d+)(?::(\d+))?`;
 const HASH = String.raw`#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?`;
 const RANGE_END = String.raw`-\d+(?::\d+)?`;
 const EXTENSION = String.raw`\.[A-Za-z][A-Za-z0-9]*`;
-const PATH = new RegExp(
-  String.raw`^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`,
-);
+const PATH = new RegExp(String.raw`^([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`);
 const HREF = new RegExp(`^(.*?)(?:${COLON}|${HASH})?$`);
 /** Only after an extension: `logs/2026-12-23T10:15:30-0500` is a name. */
 const HREF_RANGE = new RegExp(`^(.*${EXTENSION})${COLON}${RANGE_END}$`);
@@ -63,7 +61,8 @@ const HOME_REL = /^~(?:[\\/]|$)/;
 
 /** `path` at the location a match of the patterns above names. */
 function linkAt(path: string, m: RegExpExecArray): PathLink {
-  const link: PathLink = { path };
+  // The editor keys tabs by path. Drop current-directory segments, leaving `..` for the filesystem.
+  const link: PathLink = { path: path.replace(/\/\.(?=\/)/g, "") };
   const line = m[2] ?? m[4];
   const col = m[3] ?? m[5];
   if (line) link.line = Math.max(0, Number(line) - 1);
@@ -109,8 +108,8 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
         ? match[1]
         : `${cwd.replace(/\/$/, "")}/${match[1]}`;
   }
-  if (opensOtherShare(path, match[1], cwd)) return null;
-  return linkAt(path, match);
+  const link = linkAt(path, match);
+  return opensOtherShare(link.path, match[1], cwd) ? null : link;
 }
 
 /**

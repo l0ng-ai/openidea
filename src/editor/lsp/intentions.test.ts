@@ -65,7 +65,7 @@ const {
   withInspectionControls,
 } = await import("./intentions");
 const { useLspPopup, closePopup } = await import("./popupStore");
-const { asyncIntentionProviders, inspectionControlProviders } = await import("@/editor/api");
+const { asyncIntentionProviders, inspectionControlProviders, intentionProviders } = await import("@/editor/api");
 const { setFileDiagnostics, toLintDiagnostics } = await import("./diagnostics");
 const { lspDoc } = await import("./lsp");
 const { inForeground } = await import("./foreground");
@@ -209,6 +209,36 @@ describe("⌥↵ popup timing", () => {
   });
 });
 
+describe("actions of the caret line's gutter mark", () => {
+  it("are not listed, so not selected, until the server's fixes are there", async () => {
+    vi.useFakeTimers();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "f(1);\n",
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false }),
+          intentionProviders.of(() => [
+            { id: "remove", label: "Remove Breakpoint", gutter: true, run: () => {} },
+            { id: "split", label: "Split", run: () => {} },
+          ]),
+        ],
+      }),
+    });
+    views.push(view);
+    const popup = () => useLspPopup.getState().popup as { busy: boolean; items: { label: string }[] };
+    const labels = () => popup().items.map((i) => i.label);
+    let resolve!: (v: unknown) => void;
+    lspCodeActionQuery.mockImplementation(() => new Promise((r) => (resolve = r)));
+    const shown = showIntentions(view);
+    await vi.advanceTimersByTimeAsync(INTENTIONS_POPUP_DELAY_MS);
+    expect(popup().busy).toBe(true);
+    expect(labels()).toEqual(["Split"]);
+    resolve(queryAnswer([{ ...resolved, title: "Fix it", kind: "quickfix", edit: null }]));
+    await shown;
+    expect(labels()).toEqual(["Fix it", "Split", "Remove Breakpoint"]);
+  });
+});
+
 describe("context actions a feature finds through the language server", () => {
   const editor = (...providers: Parameters<typeof asyncIntentionProviders.of>[0][]) => {
     const view = new EditorView({
@@ -329,6 +359,16 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
     expect(withInspectionControls(view, [])).toEqual([]);
   });
 
+  it("puts the options row before the actions of a gutter mark", () => {
+    setFileDiagnostics("/p/gutter-options.py", "ruff", [unused]);
+    const items = withInspectionControls(editorAt("/p/gutter-options.py"), [
+      { id: "refactor", label: "Extract method", run: vi.fn() },
+      { id: "remove", label: "Remove Breakpoint", gutter: true, run: vi.fn() },
+    ]);
+    expect(labels(items)).toEqual(["Extract method", "Inspection 'ruff F401' options", "Remove Breakpoint"]);
+    setFileDiagnostics("/p/gutter-options.py", "ruff", []);
+  });
+
   it("adds the rows features contribute for the inspection", () => {
     setFileDiagnostics("/p/three.py", "ruff", [unused]);
     const suppress = vi.fn();
@@ -369,6 +409,23 @@ describe("inspection controls in ⌥↵ (issue #42)", () => {
       setFileDiagnostics(path, "ruff", []);
     },
   );
+
+  it("lists the actions of a gutter mark after the others, in their own section", () => {
+    const items = listedIntentions(editorAt("/p/gutter.py"), [
+      { id: "remove", label: "Remove Breakpoint", gutter: true, run: vi.fn() },
+      { id: "edit", label: "Edit Breakpoint", gutter: true, run: vi.fn() },
+      { id: "refactor", label: "Extract method", run: vi.fn() },
+      { id: "fix", label: "Local fix", quickFix: true, run: vi.fn() },
+      { id: "off", label: "Unavailable", disabled: "No", run: vi.fn() },
+    ]);
+    expect(items.map((i) => [i.id, i.section?.id])).toEqual([
+      ["fix", "quick-fixes"],
+      ["refactor", "intentions"],
+      ["remove", "gutter"],
+      ["edit", "gutter"],
+      ["off", "unavailable"],
+    ]);
+  });
 
   it("gives the red bulb only to the fixes of an error, not to every fix of its line", () => {
     const path = "/p/error-and-typo.py";

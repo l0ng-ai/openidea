@@ -64,7 +64,7 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { Button, Icon, IconButton, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
+import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
 import {
   editorService,
@@ -532,8 +532,16 @@ export interface DiffEditorProps {
   onStepFile?: (dir: 1 | -1) => void;
 }
 
-/** IntelliJ's files counter: the shown file's place in its chain. */
-const filesCounter = (n: number, count: number) => tx`${n}/${count} files`;
+const VIEWER_OPTIONS = [
+  { value: "split", label: "Side-by-side viewer" },
+  { value: "unified", label: "Unified viewer" },
+] as const;
+
+/** A picker's choice for screen readers: its accessible name replaces the visible text. */
+const currentLabel = <T extends string>(options: ReadonlyArray<{ value: T; label: string }>, value: T) =>
+  tx(options.find((o) => o.value === value)?.label ?? "");
+
+const filesCounter = (n: number, count: number) => (count === 1 ? tx("1 file") : tx`${n}/${count} files`);
 
 export function DiffEditor(props: DiffEditorProps) {
   const diff = useGitDiffEntries(props.input.data as DiffData);
@@ -1094,8 +1102,9 @@ function TwoPaneDiff({
   }, [ready, binary]);
 
   // Read when the views are built; toggling it later goes through `setSync`.
-  const syncScroll = useRef(opts.syncScroll);
-  syncScroll.current = opts.syncScroll;
+  const syncPanes = aligned || opts.syncScroll;
+  const syncScroll = useRef(syncPanes);
+  syncScroll.current = syncPanes;
 
   // (Re)build the CodeMirror views.
   useEffect(() => {
@@ -1634,7 +1643,7 @@ function TwoPaneDiff({
     views.b.dispatch({ effects: breadcrumbsSlot.reconfigure(diffBreadcrumbs(path, opts.breadcrumbs)) });
   }, [opts.breadcrumbs, attached, breadcrumbsSlot]);
 
-  useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
+  useEffect(() => viewsRef.current?.panes?.setSync(syncPanes), [syncPanes]);
 
   useEffect(() => {
     const views = viewsRef.current;
@@ -2278,8 +2287,6 @@ function TwoPaneDiff({
   const file = (dir: 1 | -1) => {
     void openNeighbour(dir);
   };
-  // IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"):
-  // it opens the chain's files to show any of them.
   const position = chainPosition(input_);
   const [filesAnchor, setFilesAnchor] = useState<HTMLElement | null>(null);
   const showChainFile = async (entry: DiffData) => {
@@ -2293,7 +2300,11 @@ function TwoPaneDiff({
     else await openDiff(target, { preview: true });
   };
   const toolbarRef = useRef<HTMLDivElement | null>(null);
-  /** The diff options menu, under the toolbar button (`from`) or its start. */
+  const showSync = viewMode === "split" && !aligned;
+  const toggleSync = () => setOpts({ syncScroll: !opts.syncScroll });
+  const toggleCollapse = () => setOpts({ collapse: !opts.collapse });
+  const openHelp = () => void openExternalUrl("https://openidea.sh/en/guide/vcs#diff-viewer");
+  /** The viewer settings menu, under the gear (`from`) or the start of the toolbar. */
   const showSettings = (from?: HTMLElement) => {
     const r = (from ?? toolbarRef.current)?.getBoundingClientRect();
     const placementItems = diffPlacementMenuItems({
@@ -2305,8 +2316,124 @@ function TwoPaneDiff({
       },
       onClose,
     });
-    const hiddenViewerControls = (toolbarRef.current?.parentElement?.clientWidth ?? 0) <= 520;
+    const actions: MenuItem[] = [];
+    if (viewer && ready && !binary) {
+      const focused = viewer.focusedPane();
+      actions.push(...blameItems(viewer, focused));
+      if (!actions.length) {
+        const other = viewer.panes().find((p) => p.side !== focused.side);
+        if (other) actions.push(...blameItems(viewer, other));
+      }
+    }
+    actions.push(...placementItems);
+    if (
+      !placementItems.length &&
+      !isReviewDiff(data) &&
+      getAction("vcs.showDiffInNewWindow") &&
+      auxiliaryWindow()?.kind !== "diff"
+    ) {
+      actions.push({
+        id: "openDiffWindow",
+        label: "Show Diff in Separate Window",
+        icon: "move-to-window",
+        run: () => {
+          void Promise.resolve(indexDoc?.save())
+            .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))
+            .catch(() => {});
+        },
+      });
+    }
+
+    // Follow the container queries, including when a fitted block has no toolbar of its own.
+    const hidden = (selector: string) => {
+      const control = toolbarRef.current?.querySelector(selector);
+      return !control || getComputedStyle(control).display === "none";
+    };
+    const overflow: MenuItem[] = [];
+    if (!single && hidden(`.${styles.viewerPicker}`)) {
+      overflow.push({
+        id: "viewer",
+        label: "Viewer",
+        submenu: VIEWER_OPTIONS.map(({ value, label }) => ({
+          id: value,
+          label,
+          checked: viewMode === value,
+          run: () => setOpts({ mode: value }),
+        })),
+      });
+    }
+    if (hidden(`.${styles.policyPicker}`)) {
+      overflow.push(
+        {
+          id: "ignore",
+          label: "Ignore",
+          submenu: IGNORE_OPTIONS.map(({ value, label }) => ({
+            id: value,
+            label,
+            checked: opts.ignore === value,
+            run: () => setOpts({ ignore: value }),
+          })),
+        },
+        {
+          id: "highlight",
+          label: "Highlight",
+          submenu: HIGHLIGHT_OPTIONS.map(({ value, label }) => ({
+            id: value,
+            label,
+            checked: opts.highlight === value,
+            run: () => setOpts({ highlight: value }),
+          })),
+        },
+      );
+    }
+    if (hidden(`.${styles.viewToggle}`)) {
+      overflow.push({
+        id: "collapse",
+        label: "Collapse Unchanged Fragments",
+        checked: opts.collapse,
+        run: toggleCollapse,
+      });
+      if (showSync)
+        overflow.push({ id: "sync", label: "Synchronize Scrolling", checked: opts.syncScroll, run: toggleSync });
+    }
     showContextMenu({ x: r ? r.left + (from ? 0 : 8) : 120, y: r ? r.bottom : 120 }, [
+      ...actions,
+      ...(actions.length ? [{ kind: "separator" } as const] : []),
+      {
+        id: "whitespaces",
+        label: "Show Whitespaces",
+        checked: opts.showWhitespaces,
+        run: () => setOpts({ showWhitespaces: !opts.showWhitespaces }),
+      },
+      {
+        id: "lineNumbers",
+        label: "Show Line Numbers",
+        checked: opts.showLineNumbers,
+        run: () => setOpts({ showLineNumbers: !opts.showLineNumbers }),
+      },
+      {
+        id: "indentGuides",
+        label: "Show Indent Guides",
+        checked: opts.showIndentGuides,
+        run: () => setOpts({ showIndentGuides: !opts.showIndentGuides }),
+      },
+      { id: "softWrap", label: "Soft-Wrap", checked: softWrap, run: () => setOpts({ softWrap: !softWrap }) },
+      {
+        id: "breadcrumbs",
+        label: "Breadcrumbs",
+        submenu: (
+          [
+            ["top", "Top"],
+            ["bottom", "Bottom"],
+            ["hidden", "Don't Show"],
+          ] as const
+        ).map(([breadcrumbs, label]) => ({
+          id: `breadcrumbs-${breadcrumbs}`,
+          label,
+          checked: opts.breadcrumbs === breadcrumbs,
+          run: () => setOpts({ breadcrumbs }),
+        })),
+      },
       {
         id: "align",
         label: "Align Changes In Side-by-Side Diff",
@@ -2314,129 +2441,12 @@ function TwoPaneDiff({
         disabled: viewMode !== "split" || fit,
         run: () => setOpts({ alignChanges: !opts.alignChanges }),
       },
-      {
-        id: "sync",
-        label: "Synchronize Scrolling",
-        checked: opts.syncScroll,
-        disabled: viewMode !== "split",
-        run: () => setOpts({ syncScroll: !opts.syncScroll }),
-      },
-      ...placementItems,
-      ...(!placementItems.length &&
-      !isReviewDiff(data) &&
-      getAction("vcs.showDiffInNewWindow") &&
-      auxiliaryWindow()?.kind !== "diff"
-        ? [
-            {
-              id: "openDiffWindow",
-              label: "Show Diff in Separate Window",
-              icon: "move-to-window",
-              run: () => {
-                void Promise.resolve(indexDoc?.save())
-                  .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))
-                  .catch(() => {});
-              },
-            },
-          ]
-        : []),
-      { kind: "separator" },
-      { kind: "header", label: "Ignore Differences" },
-      ...IGNORE_OPTIONS.map((o) => ({
-        id: `ignore-${o.value}`,
-        label: o.label,
-        checked: opts.ignore === o.value,
-        run: () => setOpts({ ignore: o.value }),
-      })),
-      { kind: "separator" },
-      { kind: "header", label: "Highlighting Differences" },
-      ...HIGHLIGHT_OPTIONS.map((o) => ({
-        id: `highlight-${o.value}`,
-        label: o.label,
-        checked: opts.highlight === o.value,
-        run: () => setOpts({ highlight: o.value }),
-      })),
-      { kind: "separator" },
-      {
-        id: "editorSettings",
-        label: "Appearance",
-        submenu: [
-          {
-            id: "whitespaces",
-            label: "Show Whitespaces",
-            checked: opts.showWhitespaces,
-            run: () => setOpts({ showWhitespaces: !opts.showWhitespaces }),
-          },
-          {
-            id: "lineNumbers",
-            label: "Show Line Numbers",
-            checked: opts.showLineNumbers,
-            run: () => setOpts({ showLineNumbers: !opts.showLineNumbers }),
-          },
-          {
-            id: "indentGuides",
-            label: "Show Indent Guides",
-            checked: opts.showIndentGuides,
-            run: () => setOpts({ showIndentGuides: !opts.showIndentGuides }),
-          },
-          { id: "softWrap", label: "Soft-Wrap", checked: softWrap, run: () => setOpts({ softWrap: !softWrap }) },
-          { kind: "separator" },
-          { kind: "header", label: "Breadcrumbs" },
-          ...(
-            [
-              ["top", "Top"],
-              ["bottom", "Bottom"],
-              ["hidden", "Don't Show"],
-            ] as const
-          ).map(([breadcrumbs, label]) => ({
-            id: `breadcrumbs-${breadcrumbs}`,
-            label,
-            checked: opts.breadcrumbs === breadcrumbs,
-            run: () => setOpts({ breadcrumbs }),
-          })),
-        ],
-      },
-      ...(hiddenViewerControls
-        ? [
-            { kind: "separator" } as const,
-            {
-              id: "viewer",
-              label: "Viewer",
-              submenu: [
-                ...(!single
-                  ? [
-                      {
-                        id: "split",
-                        label: "Side-by-side Viewer",
-                        checked: viewMode === "split",
-                        run: () => setOpts({ mode: "split" }),
-                      },
-                      {
-                        id: "unified",
-                        label: "Unified Viewer",
-                        checked: viewMode === "unified",
-                        run: () => setOpts({ mode: "unified" }),
-                      },
-                    ]
-                  : []),
-                {
-                  id: "collapse",
-                  label: "Collapse Unchanged Fragments",
-                  checked: opts.collapse,
-                  run: () => setOpts({ collapse: !opts.collapse }),
-                },
-              ],
-            },
-          ]
-        : []),
-      {
-        id: "help",
-        label: "Help",
-        run: () => void openExternalUrl("https://openidea.sh/en/guide/vcs#diff-viewer"),
-      },
+      ...(overflow.length ? [{ kind: "separator" } as const, ...overflow] : []),
       ...contribs.flatMap((c) => {
         const items = c.settingsItems?.() ?? [];
         return items.length ? [{ kind: "separator" } as const, ...items] : [];
       }),
+      ...(fit ? [{ kind: "separator" } as const, { id: "help", label: "Help", run: openHelp }] : []),
     ]);
   };
   /** Annotate with Git Blame for a pane, by that side's own revision. */
@@ -2713,7 +2723,9 @@ function TwoPaneDiff({
   );
   const captionB = [currentTitle, titleB.revisionPath ?? titleB.detail].filter(Boolean).join(" ");
   const sourceLabels = "labelDetail" in left || "labelDetail" in right;
-  const labels = clsx(styles.labels, sourceLabels && styles.sourceLabels);
+  const lock = <Icon name="lock" size={12} label={tx("Read-only")} className={styles.lock} />;
+  const lockA = !editableA && !(left.type === "text" && left.absent) && lock;
+  const lockB = !editableB && !(right.type === "text" && right.absent) && lock;
 
   return (
     <div
@@ -2732,233 +2744,225 @@ function TwoPaneDiff({
       }}
     >
       {!fit && (
-        <div ref={toolbarRef} className={styles.toolbar} role="toolbar" aria-label={tx("Diff")}>
+        <div
+          ref={toolbarRef}
+          className={clsx(styles.toolbar, styles.diffToolbar)}
+          role="toolbar"
+          aria-label={tx("Diff")}
+        >
           <IconButton
             icon="arrow-up"
             title="Previous Difference"
             shortcut={shortcutLabel("diff.prevDifference")}
-            size="small"
             onClick={() => step(-1)}
           />
           <IconButton
             icon="arrow-down"
             title="Next Difference"
             shortcut={shortcutLabel("diff.nextDifference")}
-            size="small"
             onClick={() => step(1)}
           />
           {hasSource && (
-            <>
-              <span className={styles.sep} />
-              <IconButton
-                icon="edit"
-                title="Jump to Source"
-                shortcut={shortcutLabel("diff.jumpToSource")}
-                size="small"
-                onClick={jumpToSource}
-              />
-            </>
+            <IconButton
+              icon="edit"
+              title="Jump to Source"
+              shortcut={shortcutLabel("diff.jumpToSource")}
+              onClick={jumpToSource}
+            />
           )}
-          {input_.chain && (
-            <>
-              <span className={styles.sep} />
-              <IconButton
-                icon="arrow-left"
-                title="Compare Previous File"
-                shortcut={shortcutLabel("diff.prevFile")}
-                size="small"
-                disabled={!chainNeighbour(input_, -1)}
-                onClick={() => file(-1)}
-              />
-              {position && (
-                <button
-                  type="button"
-                  className={styles.filesCounter}
-                  aria-haspopup="dialog"
-                  aria-expanded={!!filesAnchor}
-                  disabled={position.count <= 1}
-                  title={tx("Go to Changed File")}
-                  onClick={(e) => setFilesAnchor(e.currentTarget)}
-                >
-                  {position.count === 1 ? tx("1 file") : filesCounter(position.index + 1, position.count)}
-                </button>
-              )}
-              {position && filesAnchor && input_.chain && (
-                <DiffFilesPopup
-                  chain={input_.chain}
-                  current={position.index}
-                  anchor={filesAnchor}
-                  onPick={(entry) => void showChainFile(entry)}
-                  onClose={() => setFilesAnchor(null)}
+          <div className={clsx(styles.group, !input_.chain && styles.viewerOnly)}>
+            {input_.chain && (
+              <>
+                <IconButton
+                  icon="arrow-left"
+                  title="Compare Previous File"
+                  shortcut={shortcutLabel("diff.prevFile")}
+                  disabled={!chainNeighbour(input_, -1)}
+                  onClick={() => file(-1)}
                 />
-              )}
-              <IconButton
-                icon="arrow-right"
-                title="Compare Next File"
-                shortcut={shortcutLabel("diff.nextFile")}
-                size="small"
-                disabled={!chainNeighbour(input_, 1)}
-                onClick={() => file(1)}
-              />
-            </>
-          )}
-          <span className={styles.sep} />
-          <IconButton
-            icon="collapse-all"
-            className={styles.leftInlineOption}
-            title="Collapse Unchanged Fragments"
-            size="small"
-            pressed={opts.collapse}
-            onClick={() => setOpts({ collapse: !opts.collapse })}
-          />
-          {canSwap && (
-            <>
-              <span className={styles.sep} />
-              <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />
-            </>
-          )}
-          <div className={styles.statusTools}>
-            <span className={styles.count}>
-              {gitlink && (
-                <>
-                  {tx("Submodule")} {"· "}
-                </>
-              )}
-              {binary && tx("Binary content")}
-              {!ready || binary
-                ? ""
-                : chunkInfo.count === 0
-                  ? identical
-                    ? modeChange
-                      ? tx`File mode changed: ${modeChange.from} → ${modeChange.to}`
-                      : tx("Contents are identical")
-                    : eolOnly
-                      ? tx("Contents differ only in line separators")
-                      : chunkInfo.whitespaceOnly
-                        ? tx("Whitespace-only changes")
-                        : tx("No differences")
-                  : chunkInfo.current >= 0 && !inclusion
-                    ? tx`${chunkInfo.current + 1} of ${chunkInfo.count} differences`
-                    : statusCount === 1
-                      ? tx`${statusCount} difference`
-                      : tx`${statusCount} differences`}
-              {inclusion &&
-                inclusion.included !== null &&
-                inclusion.included < statusCount &&
-                tx`, ${inclusion.included} included`}
-              {ready && !binary && chunkInfo.count > 0 && chunkInfo.whitespaceOnly && tx(" · Whitespace-only changes")}
-              {ready &&
-                !binary &&
-                chunkInfo.moves > 0 &&
-                (chunkInfo.moves === 1 ? tx(" · 1 moved block") : tx` · ${chunkInfo.moves} moved blocks`)}
-            </span>
-            {contribs.map((c, i) => {
-              if (!c.Toolbar) return null;
-              return (
-                // oxlint-disable-next-line react/no-array-index-key -- contributions have no stable id; position is the identity
-                <c.Toolbar key={i} host={viewer} />
-              );
-            })}
-            {toolbarActions}
-            {canExternal && (
-              <IconButton
-                icon="external-tools"
-                title="Show Diff in External Tool"
-                size="small"
-                onClick={() => void showInExternalTool()}
-              />
+                <IconButton
+                  icon="arrow-right"
+                  title="Compare Next File"
+                  shortcut={shortcutLabel("diff.nextFile")}
+                  disabled={!chainNeighbour(input_, 1)}
+                  onClick={() => file(1)}
+                />
+                {position && (
+                  <IconButton
+                    icon="list"
+                    className={styles.changedFiles}
+                    aria-haspopup="dialog"
+                    aria-expanded={!!filesAnchor}
+                    aria-label="Go to Changed File"
+                    aria-description={filesCounter(position.index + 1, position.count)}
+                    disabled={position.count <= 1}
+                    title={`${tx("Go to Changed File")} (${filesCounter(position.index + 1, position.count)})`}
+                    onClick={(e) => setFilesAnchor(e.currentTarget)}
+                  />
+                )}
+                {position && filesAnchor && (
+                  <DiffFilesPopup
+                    chain={input_.chain}
+                    current={position.index}
+                    anchor={filesAnchor}
+                    onPick={(entry) => void showChainFile(entry)}
+                    onClose={() => setFilesAnchor(null)}
+                  />
+                )}
+              </>
             )}
             {!single && (
-              <div className={`${styles.viewerModes} ${styles.inlineOption}`} role="group" aria-label={tx("Viewer")}>
-                <IconButton
-                  icon="diff-side-by-side"
-                  title="Side-by-side Viewer"
-                  size="small"
-                  pressed={viewMode === "split"}
-                  onClick={() => setOpts({ mode: "split" })}
-                />
-                <IconButton
-                  icon="diff-unified"
-                  title="Unified Viewer"
-                  size="small"
-                  pressed={viewMode === "unified"}
-                  onClick={() => setOpts({ mode: "unified" })}
-                />
-              </div>
+              <Select<DiffMode>
+                className={clsx(styles.select, styles.viewerPicker)}
+                value={viewMode}
+                options={VIEWER_OPTIONS}
+                onChange={(mode) => setOpts({ mode })}
+                aria-label="Viewer"
+                aria-description={currentLabel(VIEWER_OPTIONS, viewMode)}
+              />
+            )}
+          </div>
+          <div className={styles.group}>
+            <Select
+              className={clsx(styles.select, styles.policyPicker)}
+              value={opts.ignore}
+              options={IGNORE_OPTIONS}
+              onChange={(ignore) => setOpts({ ignore })}
+              aria-label="Ignore whitespace"
+              aria-description={currentLabel(IGNORE_OPTIONS, opts.ignore)}
+            />
+            <Select
+              className={clsx(styles.select, styles.policyPicker)}
+              value={opts.highlight}
+              options={HIGHLIGHT_OPTIONS}
+              onChange={(highlight) => setOpts({ highlight })}
+              aria-label="Highlighting"
+              aria-description={currentLabel(HIGHLIGHT_OPTIONS, opts.highlight)}
+            />
+            <IconButton
+              icon="collapse-all"
+              className={styles.viewToggle}
+              title="Collapse Unchanged Fragments"
+              pressed={opts.collapse}
+              onClick={toggleCollapse}
+            />
+            {showSync && (
+              <IconButton
+                icon="synchronize-scrolling"
+                className={styles.viewToggle}
+                title="Synchronize Scrolling"
+                pressed={opts.syncScroll}
+                onClick={toggleSync}
+              />
             )}
             <IconButton
-              icon="more"
-              title="Diff Options"
+              icon="settings"
+              title="Settings"
               shortcut={shortcutLabel("diff.showSettings")}
-              size="small"
               aria-haspopup="menu"
               onClick={(e) => showSettings(e.currentTarget)}
             />
           </div>
+          <div className={styles.group}>
+            {canSwap && <IconButton icon="swap-panels" title="Swap Sides" onClick={() => void swapSides()} />}
+            {toolbarActions}
+          </div>
+          {contribs.map((c, i) => {
+            if (!c.Toolbar) return null;
+            return (
+              // oxlint-disable-next-line react/no-array-index-key -- contributions have no stable id; position is the identity
+              <c.Toolbar key={i} host={viewer} />
+            );
+          })}
+          {canExternal && (
+            <div className={styles.group}>
+              <IconButton
+                icon="external-tools"
+                title="Show Diff in External Tool"
+                onClick={() => void showInExternalTool()}
+              />
+            </div>
+          )}
+          <div className={styles.group}>
+            <IconButton icon="help" title="Help" onClick={openHelp} />
+          </div>
+          <span className={styles.count}>
+            {gitlink && (
+              <>
+                {tx("Submodule")} {"· "}
+              </>
+            )}
+            {binary && tx("Binary content")}
+            {!ready || binary
+              ? ""
+              : chunkInfo.count === 0
+                ? identical
+                  ? modeChange
+                    ? tx`File mode changed: ${modeChange.from} → ${modeChange.to}`
+                    : tx("Contents are identical")
+                  : eolOnly
+                    ? tx("Contents differ only in line separators")
+                    : chunkInfo.whitespaceOnly
+                      ? tx("Whitespace-only changes")
+                      : tx("No differences")
+                : chunkInfo.current >= 0 && !inclusion
+                  ? tx`${chunkInfo.current + 1} of ${chunkInfo.count} differences`
+                  : statusCount === 1
+                    ? tx`${statusCount} difference`
+                    : tx`${statusCount} differences`}
+            {inclusion &&
+              inclusion.included !== null &&
+              inclusion.included < statusCount &&
+              tx`, ${inclusion.included} included`}
+            {ready && !binary && chunkInfo.count > 0 && chunkInfo.whitespaceOnly && tx(" · Whitespace-only changes")}
+            {ready &&
+              !binary &&
+              chunkInfo.moves > 0 &&
+              (chunkInfo.moves === 1 ? tx(" · 1 moved block") : tx` · ${chunkInfo.moves} moved blocks`)}
+          </span>
         </div>
       )}
-      {viewMode === "split" ? (
-        <div className={labels}>
-          <span className={styles.label} title={captionA}>
+      {viewMode === "split" || inclusion ? (
+        <div className={clsx(styles.labels, viewMode === "unified" && styles.unifiedTitles)}>
+          <span className={clsx(styles.label, viewMode === "unified" && styles.inclusionLabel)} title={captionA}>
+            {lockA}
             <span className={styles.labelText}>{titleA.label}</span>
             <PaneTitleDetail {...titleA} />
             {eolDiffers && eolA && <span className={styles.badge}>{badgeA}</span>}
-            {editableA && (
-              <span className={styles.badge}>
-                <T>editable</T>
-              </span>
-            )}
           </span>
           <span className={clsx(styles.label, inclusion && styles.inclusionLabel)} title={captionB}>
             {fileCheckbox}
-            <span className={styles.labelText}>{currentTitle}</span>
-            <PaneTitleDetail {...titleB} />
-            {eolDiffers && eolB && <span className={styles.badge}>{badgeB}</span>}
-            {editableB && !inclusion && (
-              <span className={styles.badge}>
-                {isWorktree(right) && left.type === "rev" ? tx("working copy") : tx("editable")}
-              </span>
-            )}
-          </span>
-        </div>
-      ) : inclusion ? (
-        <div className={clsx(labels, styles.unifiedTitles)}>
-          <span className={clsx(styles.label, styles.inclusionLabel)} title={captionA}>
-            <span className={styles.labelText}>{titleA.label}</span>
-            <PaneTitleDetail {...titleA} />
-            {eolDiffers && eolA && <span className={styles.badge}>{badgeA}</span>}
-          </span>
-          <span className={clsx(styles.label, styles.inclusionLabel)} title={captionB}>
-            {fileCheckbox}
+            {lockB}
             <span className={styles.labelText}>{currentTitle}</span>
             <PaneTitleDetail {...titleB} />
             {eolDiffers && eolB && <span className={styles.badge}>{badgeB}</span>}
           </span>
         </div>
       ) : single && indexSide === "b" ? (
-        <div className={labels}>
+        <div className={styles.labels}>
           <span className={styles.label} title={captionB}>
+            {lockB}
             <span className={styles.labelText}>{titleB.label}</span>
             {titleB.detail && <span className={styles.labelFile}>{titleB.detail}</span>}
-            {editableB && <span className={styles.badge}>{tx("editable")}</span>}
           </span>
         </div>
       ) : (
         // A deleted file's swapped viewer still reads in the request's order: revision → (deleted).
-        <div className={labels}>
+        <div className={styles.labels}>
           <span
             className={styles.label}
             title={
               sourceLabels ? (deletedOneSided ? `${captionB} → ${captionA}` : `${captionA} → ${captionB}`) : undefined
             }
           >
+            {deletedOneSided ? lockB : lockA}
             <span className={styles.labelText}>{sideLabel(deletedOneSided ? right : left)}</span>
             {sourceLabels && <PaneTitleDetail {...(deletedOneSided ? titleB : titleA)} />}
-            {unifiedOnLeft && <span className={styles.badge}>{tx("editable")}</span>}
             {eolDiffers && (deletedOneSided ? eolB : eolA) && (
               <span className={styles.badge}>{deletedOneSided ? badgeB : badgeA}</span>
             )}{" "}
-            →<span className={styles.labelText}>{sideLabel(deletedOneSided ? left : right)}</span>
+            →{deletedOneSided ? lockA : lockB}
+            <span className={styles.labelText}>{sideLabel(deletedOneSided ? left : right)}</span>
             {sourceLabels && <PaneTitleDetail {...(deletedOneSided ? titleA : titleB)} />}
             {eolDiffers && (deletedOneSided ? eolA : eolB) && (
               <span className={styles.badge}>{deletedOneSided ? badgeA : badgeB}</span>

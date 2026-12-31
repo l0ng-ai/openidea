@@ -389,6 +389,10 @@
   background: var(--db-connected);
   border: 0.5px solid var(--db-connected-ring);
 }
+.treeWarning {
+  display: inline-flex;
+  flex: none;
+}
 /* The schema count of a data source (IDEA draws it in a small frame). */
 .treeBadge {
   padding: 0 4px;

@@ -7,7 +7,6 @@
  * is refused with a hint; the expression / occurrence chooser and the rename popup
  * are reused from `introduce.ts` through a `PythonFieldPlan`.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode as LezerNode, Tree } from "@lezer/common";
@@ -15,6 +14,7 @@ import { docOf } from "@/editor/lsp/lsp";
 import { classFields, generatesOwnInit } from "@/editor/lsp/semantic/python/generate";
 import { classMembers } from "@/editor/lsp/semantic/python/members";
 import { isIdentifier, isKeyword } from "./names";
+import { quickTree } from "./wholeTree";
 
 export type PythonFieldMode = "init" | "other" | "create";
 
@@ -915,7 +915,12 @@ function fail(reason: string): PythonFieldOutcome {
  * Plans Introduce Field for the expression at `from`–`to` (an exact expression
  * range, or the caret for the preflight check), or explains why it cannot run.
  */
-export function pythonFieldPlan(state: EditorState, rangeFrom: number, rangeTo: number): PythonFieldOutcome {
+export function pythonFieldPlan(
+  state: EditorState,
+  tree: Tree,
+  rangeFrom: number,
+  rangeTo: number,
+): PythonFieldOutcome {
   const doc = state.doc;
   let from = rangeFrom;
   let to = rangeTo;
@@ -923,7 +928,6 @@ export function pythonFieldPlan(state: EditorState, rangeFrom: number, rangeTo: 
     while (from < to && /\s/.test(doc.sliceString(from, from + 1))) from++;
     while (to > from && /\s/.test(doc.sliceString(to - 1, to))) to--;
   }
-  const tree = ensureSyntaxTree(state, doc.length, 50) ?? syntaxTree(state);
   const expression = enclosingExpression(tree, from, to);
   if (!expression) {
     return fail(from === to ? "no expression at the caret" : "selected block should represent an expression");
@@ -1102,5 +1106,5 @@ export function canIntroducePythonField(view: EditorView): boolean {
   const ctx = docOf(view);
   if (!ctx || ctx.readOnly || view.state.readOnly || !pythonContext(ctx)) return false;
   const selection = view.state.selection.main;
-  return pythonFieldPlan(view.state, selection.from, selection.to).ok;
+  return pythonFieldPlan(view.state, quickTree(view.state), selection.from, selection.to).ok;
 }

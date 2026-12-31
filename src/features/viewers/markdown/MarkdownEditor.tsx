@@ -20,6 +20,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { clickedPreviewLink, DIAGRAM_LINK_CLICK } from "./previewLink";
 import { EditorSelection, Text } from "@codemirror/state";
 import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
@@ -1817,8 +1818,8 @@ function MarkdownPreview({
     if (e.defaultPrevented || e.button !== 0) return;
     const root = ref.current;
     const el = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
-    const a = el?.closest<HTMLAnchorElement>("a[href]") ?? null;
-    if (!a) {
+    const link = root ? clickedPreviewLink(e.nativeEvent, root) : null;
+    if (!link) {
       const details = el?.closest("summary")?.parentElement;
       if (details instanceof HTMLDetailsElement && root) {
         toggled.current.set([...root.querySelectorAll("details")].indexOf(details), !details.open);
@@ -1844,11 +1845,15 @@ function MarkdownPreview({
       return;
     }
     e.preventDefault();
-    const rawHref = a.getAttribute("href") ?? "";
+    followLink(link.href, link.element, e.clientY);
+  };
+
+  const followLink = (rawHref: string, source: Element, clientY: number) => {
+    const root = ref.current;
     const target = resolveLink(filePath, rawHref);
     if (!target) return;
     const request = ++linkRequest.current;
-    const originLine = root ? previewLineAtClick(root, blocks.current, a, e.clientY, renderedSource.lines) : null;
+    const originLine = root ? previewLineAtClick(root, blocks.current, source, clientY, renderedSource.lines) : null;
     const scrollTo = (id: string) => {
       if (!root) return;
       const anchor =
@@ -1897,6 +1902,19 @@ function MarkdownPreview({
         });
       })();
   };
+
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const onDiagramLink = (event: Event) => {
+      if (!(event instanceof CustomEvent) || typeof event.detail !== "string" || !(event.target instanceof Element))
+        return;
+      event.preventDefault();
+      followLink(event.detail, event.target, event.target.getBoundingClientRect().top);
+    };
+    root.addEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
+    return () => root.removeEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
+  });
 
   return (
     <div

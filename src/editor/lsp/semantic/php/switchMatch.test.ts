@@ -101,6 +101,72 @@ describe("switchMatches", () => {
     );
   });
 
+  // `match` would never take these with `===`: preg_match() returns 1, not true.
+  it.each([
+    ["a call", "preg_match('/a/', $x)", "(bool) preg_match('/a/', $x)"],
+    ["a variable", "$x", "(bool) $x"],
+    ["a method", "$this->is($x)", "(bool) $this->is($x)"],
+    ["a property", "$this->on", "(bool) $this->on"],
+    ["an assignment", "$m = f()", "(bool) ($m = f())"],
+    ["an operator that gives another type", "$a & 1", "(bool) ($a & 1)"],
+    ["??", "$a ?? $b", "(bool) ($a ?? $b)"],
+    ["<=>", "$a <=> $b", "(bool) ($a <=> $b)"],
+    ["a cast to int", "(int) $x", "(bool) ((int) $x)"],
+    ["a negated value under another operator", "!$a . 'x'", "(bool) (!$a . 'x')"],
+    ["a namespaced function", "Foo\\is_int($x)", "(bool) Foo\\is_int($x)"],
+  ])("casts %s to bool in switch (true)", (_, condition, cast) => {
+    expect(converted(`switch (true) { case ${condition}: return 1; default: return 2; }`)).toBe(
+      `return match (true) {\n    ${cast} => 1,\n    default => 2,\n};`,
+    );
+  });
+
+  it.each([
+    "$a > 1",
+    "$a && $b",
+    "$a or $b",
+    "$a instanceof B",
+    "!$x",
+    "(!$x)",
+    "isset($x)",
+    "empty($x)",
+    "\\in_array(1, $x)",
+    "IS_INT($x)",
+    "(bool) $x",
+    "(boolean) $x",
+    "true",
+    "\\false",
+  ])("keeps the boolean %s as it is in switch (true)", (condition) => {
+    expect(converted(`switch (true) { case ${condition}: return 1; default: return 2; }`)).toContain(
+      `    ${condition} => 1,`,
+    );
+  });
+
+  it("casts every condition that falls through, and for any boolean subject", () => {
+    expect(converted("switch ($a > 1) { case f(): case $b: case $c > 2: return 1; default: return 2; }")).toBe(
+      "return match ($a > 1) {\n    (bool) f(), (bool) $b, $c > 2 => 1,\n    default => 2,\n};",
+    );
+  });
+
+  it("casts the subject when every condition is a boolean", () => {
+    expect(converted("switch ($row['on']) { case true: return 1; case FALSE: return 2; default: return 3; }")).toBe(
+      "return match ((bool) $row['on']) {\n    true => 1,\n    FALSE => 2,\n    default => 3,\n};",
+    );
+    expect(converted("switch ($a ?? $b) { case true: return 1; default: return 3; }")).toContain(
+      "match ((bool) ($a ?? $b)) {",
+    );
+  });
+
+  it("drops the cases that share the last branch with default", () => {
+    expect(converted("switch (true) { case $a: return 1; case $b: default: return 2; }")).toBe(
+      "return match (true) {\n    (bool) $a => 1,\n    default => 2,\n};",
+    );
+  });
+
+  it("casts nothing when neither side is a boolean", () => {
+    expect(converted("switch ($x) { case f(): return 1; default: return 2; }")).toContain("match ($x) {\n    f() =>");
+    expect(converted("switch ($x) { default: return 2; }")).toContain("match ($x) {");
+  });
+
   it.each([
     ["no default", "switch ($x) { case 1: $r = 1; break; }"],
     ["different targets", "switch ($x) { case 1: $r = 1; break; default: $s = 2; }"],
@@ -113,6 +179,9 @@ describe("switchMatches", () => {
     ["only throws", "switch ($x) { default: throw new E(); }"],
     ["a comment", "switch ($x) { case 1: $r = 1; break; // one\n default: $r = 3; }"],
     ["the alternative syntax", "switch ($x): case 1: $r = 1; break; default: $r = 2; endswitch;"],
+    ["boolean and other conditions", "switch ($x) { case true: return 1; case 2: return 3; default: return 2; }"],
+    ["a case next to a default that isn't last", "switch (true) { case $a: default: return 1; case $b: return 2; }"],
+    ["a case after such a default", "switch ($x) { default: case 2: return 1; case true: return 2; }"],
     ["an empty last case", "switch ($x) { default: $r = 1; break; case 2: }"],
   ])("leaves %s alone", (_, code) => {
     expect(converted(code)).toBeNull();

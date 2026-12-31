@@ -128,6 +128,21 @@ describe("mouse navigation", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it.each(["window blur", "moving elsewhere"])(
+    "ignores stale hover coordinates after %s without mouseleave",
+    async (reason) => {
+      view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      if (reason === "window blur") window.dispatchEvent(new Event("blur"));
+      else document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      vi.mocked(view.posAtCoords).mockClear();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
+      expect(view.posAtCoords).not.toHaveBeenCalled();
+
+      view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+      await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-link")).not.toBeNull());
+    },
+  );
+
   it("underlines the symbol for the Option+Command hover, like the click it advertises", async () => {
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true, altKey: true }));
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-link")).not.toBeNull());

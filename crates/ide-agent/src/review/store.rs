@@ -413,7 +413,9 @@ mod tests {
     impl Project {
         /// Records the repository as a turn on review does.
         fn see(&self, state: &mut State) {
-            state.head(&ide_vcs::Repo::discover(&self.root).unwrap().unwrap());
+            let repo = ide_vcs::Repo::discover(&self.root).unwrap().unwrap();
+            let step = state.head(&repo).unwrap();
+            state.apply_head(step);
         }
 
         /// The folder goes and another repository takes its path, its file holding other text.

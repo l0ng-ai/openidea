@@ -61,6 +61,8 @@ Click a line number to add or remove a line breakpoint, or use **Toggle Line Bre
 - Right-click a breakpoint to edit its properties.
 - Drag a line breakpoint to another line with code to move it with its condition, log expression and other properties. Hold `Ctrl` (`⌥` on macOS) while dropping to leave the original and add a copy. `Esc` cancels.
 
+With the caret on a line with a breakpoint, **Show Context Actions** (`⌥↵` / `Alt+Enter`) also lists **Remove Breakpoint**, **Disable Breakpoint** (or **Enable Breakpoint**) and **Edit Breakpoint**, which opens its properties. They come after the other actions.
+
 Blank and comment-only lines take no breakpoint. By default line breakpoints can only go into files of languages that have a debugger; turn on **Allow placing breakpoints in any file** in **Settings › Build, Execution, Deployment › Debugger** to lift that.
 
 ### Breakpoint properties
@@ -76,6 +78,14 @@ Blank and comment-only lines take no breakpoint. By default line breakpoints can
 
 In the Breakpoints dialog the same options are available, plus **Remove once hit**, which makes the breakpoint temporary. Which of these work depends on the adapter: conditions, hit counts and log messages are DAP features that most, but not all, adapters support.
 
+### Dependent breakpoints
+
+To stop somewhere only after another breakpoint was hit, select the breakpoint in the Breakpoints dialog and choose the other one under **Disable until hitting the following breakpoint**. Until then it is shown as a dashed circle and the debugger skips it. With **Disable again** it waits for the other breakpoint anew after each hit of its own; with **Leave enabled** it stays on until debugging ends. When no program is being debugged any more, all of them wait again.
+
+Both have to be line breakpoints, and the one waited for has to suspend the program: adapters don't report hits of a breakpoint with **Suspend** off. For the same reason a dependent breakpoint with **Suspend** off always stays enabled after the hit. Stepping onto a breakpoint's line counts only if the adapter reports that stop as a breakpoint. Sessions that run at the same time share the state.
+
+When a dependent breakpoint is turned on or off, the debugger gets all breakpoints of its file again, and an adapter may then start their hit counts over.
+
 ### Other breakpoint kinds
 
 | Kind                      | How to add it                                                                                                                                                                                  |
@@ -89,7 +99,7 @@ Method breakpoints and field watchpoints need an adapter that supports DAP funct
 
 ### The Breakpoints dialog
 
-**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them), and set exception filters. **Edit Description…** in a breakpoint's context menu (`F2`) gives it a note, shown in the list instead of its location. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
+**View Breakpoints…** (`⌘⇧F8` / `Ctrl+Shift+F8`) lists every breakpoint in the project. From there you can enable, edit, remove and jump to breakpoints, toggle **Mute breakpoints** (skip all of them without removing them; with **More › Unmute Breakpoints on Session Finish** on the Debug toolbar, this ends with the last debug session), and set exception filters. **Edit Description…** in a breakpoint's context menu (`F2`) gives it a note, shown in the list instead of its location. **Move to Group** in the same menu puts it in a group of your own, listed above the others: the group's checkbox turns all of its breakpoints on or off, and the menu on the group's row moves all of them. A group without breakpoints is gone. **Remove All Breakpoints** clears the list. **Remove All Breakpoints In The Current File** (Find Action) removes only the line, method and field breakpoints of the file in the active editor.
 
 Breakpoints are saved per project and kept across restarts. When a file changes on disk while the project is open, its breakpoints follow their lines, also without a tab. If a line breakpoint's line is gone, for example after switching to another Git branch, the breakpoint stays in the dialog greyed out and is not sent to the debugger. It is back on its line when the file has its earlier content back. Method breakpoints and field watchpoints stay active, as they don't depend on a line. A breakpoint the adapter could not place is shown as unverified; hover it in the gutter to see why. With lldb-dap or CodeLLDB that is usually code not loaded yet, or debug info that records the file under another path (a symlink, or `/tmp` for `/private/tmp`), which a `sourceMap` in the launch configuration maps back. Xcode schemes under `/private/tmp`, `/private/var` or `/private/etc` get that mapping automatically.
 
@@ -186,8 +196,8 @@ A Go program leaves a core dump on Linux when core files are allowed (`ulimit -c
 **Settings › Build, Execution, Deployment › Debugger**:
 
 - **Show debug window on breakpoint hit**, **Focus application on breakpoint**, **Hide debug window on process termination**.
-- **Breakpoints**: **Allow placing breakpoints in any file**, **Show inlay Run to Cursor popup**.
-- **Data Views**: **Show values inline**, **Sort values alphabetically**, **Show value tooltip on mouse hover**, **Show value tooltip on code selection**, **Value tooltip delay (ms)**.
+- **Breakpoints**: **Allow placing breakpoints in any file**, **Show inlay Run to Cursor popup**, **Unmute breakpoints on session finish**.
+- **Data Views**: **Show values inline**, **Sort values alphabetically**, **Hide null elements in arrays and collections**, **Show value tooltip on mouse hover**, **Show value tooltip on code selection**, **Value tooltip delay (ms)**.
 - **Stepping**: **Do not step into library scripts** (Python: only your code; JavaScript: skips `node_modules` and Node.js internals; .NET: Just My Code, see [C# external code](/en/languages/csharp#external-code)).
 
 ## Shortcuts

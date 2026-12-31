@@ -24,7 +24,8 @@ import { clearUiContributions, syncUiContributions } from "../projection";
 import { pluginMenuItems, pluginViewItemMenuItems, startViewUi, withPluginSetting } from "../uiPoints";
 import { matchesPattern } from "../views/customEditor";
 import { FRAME_CSP, FRAME_TAG, frameDocument, frameTheme, type FrameTheme } from "../views/frame";
-import { focusedViewItem, PluginView, treeNodes, wantedViewport } from "../views/PluginView";
+import { focusedViewItem } from "../views/focusedItem";
+import { PluginView, treeNodes, wantedViewport } from "../views/PluginView";
 import { bumpView } from "../views/viewStore";
 
 let undefinePoints: () => void = () => {};

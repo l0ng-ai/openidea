@@ -15,6 +15,7 @@ import {
   newBreakpointId,
   sameEntries,
   sortByLine,
+  suspends,
   toBackend,
   toggleLine,
   type BreakpointEntry,
@@ -30,7 +31,11 @@ interface BreakpointState {
   /** Verification state by breakpoint id. */
   status: Record<string, BreakpointStatus>;
   muted: boolean;
+  /** Ids of the dependent breakpoints enabled by a hit of the one they depend on, while debugging. */
+  reached: ReadonlySet<string>;
 }
+
+const NONE: ReadonlySet<string> = new Set();
 
 export const useBreakpoints = create<BreakpointState>(() => ({
   root: null,
@@ -38,6 +43,7 @@ export const useBreakpoints = create<BreakpointState>(() => ({
   lost: {},
   status: {},
   muted: false,
+  reached: NONE,
 }));
 
 const STORAGE_PREFIX = "openidea.debugger.breakpoints:";
@@ -82,6 +88,9 @@ function sanitize(raw: unknown): BreakpointEntry[] {
         ...(b.suspendPolicy === "thread" ? { suspendPolicy: "thread" as const } : {}),
         ...(b.logHit === true ? { logHit: true } : {}),
         ...(typeof b.description === "string" && b.description ? { description: b.description } : {}),
+        ...(typeof b.group === "string" && b.group ? { group: b.group } : {}),
+        ...(typeof b.dependsOn === "string" && b.dependsOn ? { dependsOn: b.dependsOn } : {}),
+        ...(b.leaveEnabled === true ? { leaveEnabled: true } : {}),
         ...sanitizeLineMark(b),
       })),
   );
@@ -108,7 +117,7 @@ export function loadBreakpoints(root: string | null) {
     }
   }
   const previous = Object.keys(useBreakpoints.getState().byFile);
-  useBreakpoints.setState({ root, byFile, lost, muted, status: {} });
+  useBreakpoints.setState({ root, byFile, lost, muted, status: {}, reached: NONE });
   // The backend may still hold files this window no longer lists (a reloaded window).
   void replaceBreakpoints().catch((e) => console.warn("debugReplaceBreakpoints failed", e));
   for (const path of new Set([...previous, ...Object.keys(byFile)])) scheduleSync(path);
@@ -168,7 +177,9 @@ async function replaceBreakpoints() {
   // this window and has none to clear.
   const { root, byFile, muted } = useBreakpoints.getState();
   if (!isTauri() || root === null || useProject.getState().project?.trusted === false) return;
-  const files = Object.fromEntries(Object.entries(byFile).map(([path, list]) => [path, toBackend(list, muted, path)]));
+  const files = Object.fromEntries(
+    Object.entries(byFile).map(([path, list]) => [path, toBackend(list, muted, path, (b) => isWaiting(b))]),
+  );
   await call(commands.debugReplaceBreakpoints(files));
 }
 
@@ -194,7 +205,12 @@ async function sendFile(path: string) {
     path,
     list.map((b) => b.id),
   );
-  const states = await call(commands.debugSetBreakpoints(path, toBackend(list, muted, path)));
+  const states = await call(
+    commands.debugSetBreakpoints(
+      path,
+      toBackend(list, muted, path, (b) => isWaiting(b)),
+    ),
+  );
   applyStates(path, states);
 }
 
@@ -243,6 +259,11 @@ export function setAllBreakpoints(path: string, all: readonly BreakpointEntry[],
   useBreakpoints.setState((s) => ({ byFile: withFile(s.byFile, path, live), lost: withFile(s.lost, path, lost) }));
   persist();
   if (sync && !same) scheduleSync(path);
+  const changed = difference(
+    current.map((b) => b.id),
+    next.map((b) => b.id),
+  );
+  if (changed.size) syncDependents((b) => changed.has(b.dependsOn!));
 }
 
 function setFile(path: string, list: BreakpointEntry[]) {
@@ -277,6 +298,9 @@ export function addBreakpoint(path: string, line: number, props: Partial<Omit<Br
 }
 
 export function updateBreakpoint(path: string, id: string, patch: Partial<Omit<BreakpointEntry, "id">>) {
+  const { reached } = useBreakpoints.getState();
+  if ("dependsOn" in patch && reached.has(id) && findBreakpoint(id)?.bp.dependsOn !== patch.dependsOn)
+    setReached([...reached].filter((other) => other !== id));
   setAllBreakpoints(
     path,
     allBreakpointsOf(path).map((b) => (b.id === id ? { ...b, ...patch } : b)),
@@ -336,6 +360,7 @@ export function moveBreakpoints(moves: readonly FileMove[]) {
   if (!moved.length && !lost.moved.length) return;
   useBreakpoints.setState({ byFile, lost: lost.next });
   persist();
+  syncDependents((b) => findBreakpoint(b.dependsOn!, state) !== null && findBreakpoint(b.dependsOn!) === null);
   for (const path of new Set([...moved, ...moved.map((p) => movedPath(p, moves))])) scheduleSync(path);
 }
 
@@ -348,6 +373,96 @@ export function consumeTemporary(path: string, line: number): boolean {
   if (!bp) return false;
   removeBreakpoint(path, bp.id);
   return true;
+}
+
+// --- dependent breakpoints ("Disable until hitting the following breakpoint") -----
+
+/** Finds a breakpoint, a lost one too, and its file. */
+export function findBreakpoint(
+  id: string,
+  { byFile, lost }: Pick<BreakpointState, "byFile" | "lost"> = useBreakpoints.getState(),
+): { path: string; bp: BreakpointEntry } | null {
+  for (const files of [byFile, lost])
+    for (const [path, list] of Object.entries(files)) {
+      const bp = list.find((b) => b.id === id);
+      if (bp) return { path, bp };
+    }
+  return null;
+}
+
+/** Whether it is off until the breakpoint it depends on is hit. Once that one is removed, it depends on nothing. */
+export function isWaiting(
+  b: BreakpointEntry,
+  state: Pick<BreakpointState, "byFile" | "lost" | "reached"> = useBreakpoints.getState(),
+): boolean {
+  return !!b.dependsOn && !state.reached.has(b.id) && findBreakpoint(b.dependsOn, state) !== null;
+}
+
+/** Sends the files with a dependent breakpoint `which` accepts again. */
+function syncDependents(which: (b: BreakpointEntry) => boolean, send: (path: string) => void = scheduleSync) {
+  for (const [path, list] of Object.entries(useBreakpoints.getState().byFile))
+    if (list.some((b) => b.dependsOn && which(b))) send(path);
+}
+
+/** The ids in one of the lists only. */
+function difference(a: Iterable<string>, b: Iterable<string>): Set<string> {
+  const [left, right] = [new Set(a), new Set(b)];
+  return new Set([...[...left].filter((id) => !right.has(id)), ...[...right].filter((id) => !left.has(id))]);
+}
+
+function setReached(ids: Iterable<string>) {
+  const reached = new Set(ids);
+  if (difference(reached, useBreakpoints.getState().reached).size) useBreakpoints.setState({ reached });
+}
+
+/**
+ * A program stopped at a breakpoint on `path:line`: those that depend on it are enabled, and itself waits again.
+ * Returns `false` when the breakpoint on the line still waits: something else, like Run to Cursor, stopped there.
+ */
+export function reachBreakpoint(path: string, line: number): boolean {
+  const { byFile, lost, status, reached, muted } = useBreakpoints.getState();
+  // The debugger may have moved one to the next line with code.
+  const here = breakpointsOf(path).filter(
+    (b) => b.line === line || (status[b.id]?.verified && status[b.id]!.line === line),
+  );
+  const counted = !here.some((b) => b.line === line && isWaiting(b));
+  const next = new Set(reached);
+  for (const hit of here.filter((b) => !muted && b.enabled && suspends(b) && !isWaiting(b))) {
+    // A lost one may get its line back while the program runs.
+    for (const b of [byFile, lost].flatMap((files) => Object.values(files).flat()))
+      if (b.dependsOn === hit.id) next.add(b.id);
+    if (!hit.leaveEnabled) next.delete(hit.id);
+  }
+  const changed = difference(reached, next);
+  setReached(next);
+  // At once: the program may be resumed right after the stop.
+  syncDependents(
+    (b) => changed.has(b.id),
+    (file) => {
+      clearTimeout(timers.get(file));
+      timers.delete(file);
+      void syncFile(file).catch((e) => console.warn("debugSetBreakpoints failed", e));
+    },
+  );
+  return counted;
+}
+
+/** Whether a hit can enable other breakpoints. */
+export function hasDependents(): boolean {
+  return Object.values(withLost(useBreakpoints.getState())).some((list) => list.some((b) => b.dependsOn));
+}
+
+/** The breakpoints being sent have reached the debugger, or failed to. */
+export async function breakpointsSent() {
+  await Promise.allSettled(inFlight.values());
+}
+
+/** Nothing is being debugged: every dependent breakpoint waits again. */
+export function forgetReached() {
+  const { reached } = useBreakpoints.getState();
+  if (!reached.size) return;
+  setReached(NONE);
+  syncDependents((b) => reached.has(b.id));
 }
 
 /** Toggles a temporary breakpoint on `line`; an existing one there is removed. */

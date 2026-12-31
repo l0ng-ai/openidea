@@ -94,7 +94,7 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 ### Rearrange Code
 
-**Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
+**Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` or `/* eslint-disable */` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
 
 ### Check RegExp
 
@@ -103,6 +103,47 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 ### Duplicate branch in alternation
 
 A branch that repeats an earlier one in a regular expression literal, such as the second `alpha` in `/alpha|bravo|alpha/`, is reported by the **RegExp › Duplicate branch in alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate branch**. Alternations inside groups are checked too. Branches are compared as text, so `[ab]` and `[ba]` count as different. A repeated branch with a capturing group is left alone, because removing it would renumber the groups after it, and so are empty branches and patterns passed to `new RegExp(…)` as strings.
+
+### Empty branch in alternation
+
+An empty branch in an alternation in a regular expression literal, such as the one in `/(alpha||bravo)/`, is reported by the **RegExp › Empty branch in alternation** inspection, because it matches the empty string, which is usually not what is meant. `⌥⏎` / `Alt+Enter` on the `|` in front of it offers **Remove empty branch**, which gives `/(alpha|bravo)/`. The group then no longer matches the empty string; if it should, move the empty branch to the end. A single empty branch at the start or the end, as in `/(|k|M)B/`, is not reported, and neither are patterns passed to `new RegExp(…)` as strings.
+
+### Consecutive spaces
+
+Two or more spaces in a row in a regular expression literal are reported by the **RegExp › Consecutive spaces** inspection, because it is hard to see how many there are. `⌥⏎` / `Alt+Enter` offers **Replace with ' \{3\}'** with their number, so three spaces become one space with the quantifier `{3}`. A last space that has a quantifier of its own, such as `+`, stays as it is. Spaces in a character class, and patterns passed to `new RegExp(…)` as strings, are not reported.
+
+### Duplicate character in character class
+
+A character that repeats an earlier one in a character class, such as the second `a` in `/[aabc]/` or the second `-` in `/[-\w.-]/`, is reported by the **RegExp › Duplicate character in character class** inspection, and `⌥⏎` / `Alt+Enter` offers **Remove duplicate 'a' from character class**. A repeated `\d`, `\w` or other predefined class is reported too, and so is a character written another way, such as `\x61` after `a`. Ranges, and characters that a range or a predefined class already covers (`[a-zb]`, `[\w_]`), are not reported. Classes with nested sets, `&&` or `--` (the `v` flag) or with surrogate halves such as `\ud83d`, and patterns passed to `new RegExp(…)` as strings, are not checked.
+
+### Suspicious back reference
+
+A back reference to a group that can't have matched when it is reached is reported by the **RegExp › Suspicious back reference** inspection in regular expression literals. In JavaScript such a reference matches the empty string, so `/(xy)|\1z/` finds any `z`. It is reported when the group:
+
+- is defined later, as in `/\1(abc)/`, or earlier inside the same lookbehind, which matches from right to left;
+- is in another branch, as in `/a(b)c|(xy)\1z/`;
+- contains the reference, as in `/(a\1)/`;
+- is in a negative lookaround that the reference is outside of, as in `/(?!(a))\1/`.
+
+There is no quick fix, because the IDE can't tell which group you meant. Patterns passed to `new RegExp(…)` as strings are not checked.
+
+### Single character alternation
+
+An alternation of single characters in a regular expression literal, such as `/(?:a|b|c)+/`, is reported by the **RegExp › Single character alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Replace with '[abc]'**, which gives `/[abc]+/`. A `(?:…)` that only held the alternation together goes away; capturing groups and lookarounds stay (`(a|b)` becomes `([ab])`). Escapes and `\d`, `\s` and `\w` count as single characters. Alternations with `.`, `\p{…}`, `\0`, a character class or an empty branch, and patterns passed to `new RegExp(…)` as strings, are not reported.
+
+### Unnecessary non-capturing group
+
+A non-capturing group that changes nothing in a regular expression literal, such as the one in `/abc (?:def) ghi/` or `/(?:b)+/`, is reported by the **RegExp › Unnecessary non-capturing group** inspection. `⌥⏎` / `Alt+Enter` on its `(?:` offers **Unwrap unnecessary non-capturing group**, which gives `/abc def ghi/` and `/b+/`. A group around an alternation is reported only when it is all there is in the expression or in the group around it, as in `/(?:a|b)/`. Groups that keep their neighbors apart, such as `/(a)\1(?:2)/`, empty groups, and patterns passed to `new RegExp(…)` as strings are not reported.
+
+### Redundant character escape
+
+A backslash that changes nothing in a regular expression literal, such as the ones in `/\-\;[\.]/`, is reported by the **RegExp › Redundant character escape** inspection. `⌥⏎` / `Alt+Enter` on it offers **Remove redundant escape**; without all three the expression is `/-;[.]/`. Some escapes are not reported although they could go, such as braces and square brackets, `\/`, `\^` and `\-` in a character class, and letters, where the backslash is more likely a typo. Neither are patterns passed to `new RegExp(…)` as strings.
+
+### Begin or end anchor in unexpected position
+
+A `^` or `$` that can never match where it is, such as the `^` in `/a^b/` or the `$` in `/(a$|b)c/`, is reported by the **RegExp › Begin or end anchor in unexpected position** inspection in regular expression literals. The IDE looks at everything that can come before a `^` or after a `$`, so `/(,|^)a/` and `/a?^b/` are not reported. With the `m` flag, anchors also match at line terminators: `/a\n^b/m` and `/\s^b/m` are fine, `/a^b/m` is not.
+
+There is no quick fix. If you meant the character, add a backslash: `\^` or `\$`. A lookaround next to an anchor, as in `/a$(?=b)/`, is not taken into account, and patterns passed to `new RegExp(…)` as strings are not checked.
 
 ### Flip 'if-else'
 

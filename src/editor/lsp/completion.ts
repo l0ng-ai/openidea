@@ -508,7 +508,7 @@ export function applyLspCompletion(
   } else {
     const parens =
       reference === undefined && editorPrefs().completion.insertParentheses
-        ? callParens(item, state.doc.lineAt(start), start, end)
+        ? callParens(item, req.languageId, state.doc.lineAt(start), start, end)
         : null;
     insertedParens = parens;
     let insert = insertText + (parens ? "()" : "");
@@ -597,7 +597,7 @@ function applyAtCarets(
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
-      ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
+      ? callParens(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
     const text = insertText + (parens ? "()" : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
@@ -673,6 +673,21 @@ function detailParams(detail: string, named: boolean): string | null {
   return close >= 0 && /^\s*=>/.test(text.slice(close + 1)) ? text.slice(open + 1, close) : null;
 }
 
+/** Languages that write a call as `f x`, or `\f{x}` in LaTeX. The .NET methods F# and PowerShell call take parentheses. */
+const CALLS_WITHOUT_PARENS = new Set([
+  "clojure",
+  "fish",
+  "fsharp",
+  "fsharp.signature",
+  "haskell",
+  "latex",
+  "nix",
+  "ocaml",
+  "ocaml.interface",
+  "powershell",
+  "shellscript",
+]);
+
 /**
  * Code Completion › Insert parentheses automatically: `()` after a function or
  * method name inserted as plain text (snippets bring their own), with the
@@ -683,10 +698,12 @@ function detailParams(detail: string, named: boolean): string | null {
  */
 export function callParens(
   item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet" | "labelDetail" | "detail">,
+  language: string | undefined,
   line: { from: number; text: string },
   start: number,
   end: number,
 ): "inside" | "after" | null {
+  if (item.kind !== "method" && CALLS_WITHOUT_PARENS.has(language ?? "")) return null;
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
   if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
   const callable = CALLABLE.has(item.kind);

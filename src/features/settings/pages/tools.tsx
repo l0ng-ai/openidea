@@ -9,6 +9,7 @@ import { useSettingFocus } from "../components/settingFocus";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
+import { compileOutputFilter } from "@/platform/outputFilters";
 import { choosePath } from "@/platform/choosePath";
 import { aiFeaturesEnabled } from "@/platform/aiPolicy";
 import { commands, isTauri } from "@/platform/ipc";
@@ -20,7 +21,17 @@ import {
   type ExternalToolValid,
 } from "@/platform/workflowSettings";
 import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
-import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelect, Toggle } from "../components/Form";
+import {
+  FormGroup,
+  GlobListEditor,
+  NumberInput,
+  Row,
+  SearchLabel,
+  Section,
+  Select,
+  SettingSelect,
+  Toggle,
+} from "../components/Form";
 import { useLabelMatch, usePageContext, useSetting, useSettingsFormFor } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
@@ -739,6 +750,8 @@ function ExternalToolsEditor() {
   const advancedMatch = useLabelMatch("Advanced options");
   const synchronizeMatch = useLabelMatch("Synchronize files after execution");
   const consoleMatch = useLabelMatch("Open console for tool output");
+  const filtersMatch = useLabelMatch("Output filters");
+  const invalidFilters = current?.outputFilters.filter((f) => !compileOutputFilter(f)) ?? [];
 
   const update = (patch: Partial<ExternalToolValid>) => {
     if (!current) return;
@@ -799,7 +812,11 @@ function ExternalToolsEditor() {
               role="option"
               aria-selected={t.id === selected}
               className={clsx(styles.toolRow, t.id === selected && styles.toolRowSelected)}
-              onMouseDown={() => setSelected(t.id)}
+              onMouseDown={() => {
+                // Save an output filter still being typed: its field goes away with the tool.
+                if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+                setSelected(t.id);
+              }}
             >
               <Checkbox
                 aria-label={tx`Enable ${t.name}`}
@@ -855,7 +872,10 @@ function ExternalToolsEditor() {
               placeholder="$ProjectFileDir$"
             />
           </Section>
-          <details className={styles.toolOptions} open={advancedMatch || synchronizeMatch || consoleMatch || undefined}>
+          <details
+            className={styles.toolOptions}
+            open={advancedMatch || synchronizeMatch || consoleMatch || filtersMatch || undefined}
+          >
             <summary>
               <SearchLabel text="Advanced options" />
             </summary>
@@ -870,6 +890,29 @@ function ExternalToolsEditor() {
                 onChange={(openConsole) => update({ openConsole })}
                 label="Open console for tool output"
               />
+              <Row
+                label="Output filters"
+                stacked
+                hint={
+                  <>
+                    {tx(
+                      "Regular expressions with $FILE_PATH$, $LINE$ and $COLUMN$. Matching output becomes a link to the file.",
+                    )}
+                    {invalidFilters.length > 0 && (
+                      <span className={styles.error}> {tx`Invalid pattern: ${invalidFilters.join(", ")}`}</span>
+                    )}
+                  </>
+                }
+              >
+                <GlobListEditor
+                  key={current.id}
+                  value={current.outputFilters}
+                  onChange={(outputFilters) => update({ outputFilters })}
+                  placeholder="$FILE_PATH$:$LINE$:$COLUMN$.*"
+                  aria-label="Output filters"
+                  fullWidth
+                />
+              </Row>
             </FormGroup>
           </details>
         </>
@@ -1295,6 +1338,7 @@ export const TOOLS_PAGES: PageSpec[] = [
               "Advanced options",
               "Synchronize files after execution",
               "Open console for tool output",
+              "Output filters",
             ],
             component: ExternalToolsEditor,
           },
