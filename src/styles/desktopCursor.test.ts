@@ -55,6 +55,7 @@ const POINTER_OWNERS = new Set(
       ["src/features/android-preview/AndroidPreview.module.css", ".staticInspectWrapClickable"],
       ["src/features/android-preview/AndroidPreview.module.css", ".interactiveFrame"],
       ["src/workbench/Notifications.module.css", ".clear"],
+      ["src/features/vcs/gutter.ts", ".cm-gutters.cm-vcs-overChange, .cm-gutters.cm-vcs-overChange *"],
       ["src/features/vcs/inlineBlame.ts", '.cm-vcs-inline-blame-inner[role="button"]'],
     ] as Array<[string, string]>
   ).map(([file, owner]) => `${file}\0${owner.toLowerCase()}`),
