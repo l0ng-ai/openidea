@@ -3,7 +3,7 @@ import { ensureSyntaxTree, getIndentUnit, language } from "@codemirror/language"
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { indentedPaste } from "./stringClipboard";
 import type { indentPastedText } from "./prefs";
-import { decodeQuotedYamlKey } from "./yamlKey";
+import { yamlKeyName } from "./yamlKey";
 import { contentEnd } from "./yamlMove";
 import { emptyItem, isComplete } from "./yamlSequence";
 
@@ -49,20 +49,8 @@ function keepsBlankLines(state: EditorState, pair: SyntaxNode): boolean {
   return !!header && state.sliceDoc(header.from, header.to).includes("+");
 }
 
-const STRING_TAGS = new Set(["!", "!!str", "!<tag:yaml.org,2002:str>"]);
-
 function findPair(state: EditorState, mapping: SyntaxNode, key: string): SyntaxNode | undefined {
-  return mapping.getChildren("Pair").find((pair) => {
-    let name = pair.getChild("Key")?.firstChild;
-    while (name?.name === "Anchored" || name?.name === "Tagged") {
-      const tag = name.getChild("Tag");
-      if (tag && !STRING_TAGS.has(state.sliceDoc(tag.from, tag.to))) return false;
-      name = name.lastChild;
-    }
-    if (!name) return false;
-    const raw = state.sliceDoc(name.from, name.to);
-    return (name.name === "QuotedLiteral" ? decodeQuotedYamlKey(raw) : raw) === key;
-  });
+  return mapping.getChildren("Pair").find((pair) => yamlKeyName(state, pair) === key);
 }
 
 /** Where keys pasted at the caret go: into `mapping`, or under a key without a value (`mapping` null). */
