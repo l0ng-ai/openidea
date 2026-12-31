@@ -77,6 +77,7 @@ import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";
 import { SvgLayoutActions, svgModes } from "./svg/SvgEditor";
 import { MarkdownLayoutActions } from "./markdown/MarkdownLayoutActions";
 import { markdownPreviewFontActions } from "./markdown/previewFontActions";
+import { toggleMarkdownTocVisible, useMarkdownToc } from "./markdown/toc";
 import { canExportMarkdown } from "./markdown/canExport";
 import { canExtractImages, extractImages, EXTRACT_IMAGES, EXTRACT_IMAGES_TITLE } from "./markdown/extractImages";
 
@@ -206,6 +207,17 @@ function markdownLiveTarget(arg: unknown = getContext().markdownDraftTab): strin
   return null;
 }
 
+function isMarkdownTabTarget(arg: unknown = getContext().markdownDraftTab): boolean {
+  if (typeof arg === "string") {
+    return !svgModes.useModes.getState().byTab[arg] && !rstModes.useModes.getState().byTab[arg];
+  }
+  const editor = activeEditor();
+  const path = editor?.ctx.path ?? "";
+  if (!editor?.tabId) return false;
+  if (isMarkdownPath(path)) return activeWrapperId(path, !!editor.ctx.virtual) === "viewers.markdown";
+  return Boolean(useMarkdownModes.getState().byTab[editor.tabId]);
+}
+
 function markdownActions(): Action[] {
   const untargetedActive = (ctx: { textEditorActive?: unknown; markdownDraftTab?: unknown }) =>
     ctx.textEditorActive !== false || Boolean(ctx.markdownDraftTab);
@@ -248,6 +260,19 @@ function markdownActions(): Action[] {
       },
     },
     mode("markdown.previewOnly", "Preview Only", "preview", "preview-only"),
+    {
+      id: "markdown.toggleTableOfContents",
+      title: "Show Table of Contents",
+      category: "Markdown",
+      icon: "list",
+      keywords: ["markdown", "toc", "outline", "headings", "sidebar", "minimap"],
+      toggled: () => useMarkdownToc.getState().visible,
+      enabled: ({ ctx, arg }) =>
+        typeof arg === "string"
+          ? isMarkdownTabTarget(arg)
+          : untargetedActive(ctx) && isMarkdownTabTarget(arg ?? ctx.markdownDraftTab),
+      run: () => toggleMarkdownTocVisible(),
+    },
     {
       id: EXTRACT_IMAGES,
       title: EXTRACT_IMAGES_TITLE,

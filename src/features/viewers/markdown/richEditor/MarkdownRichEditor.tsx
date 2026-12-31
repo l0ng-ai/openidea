@@ -51,10 +51,12 @@ import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdow
 import { patchSingleCodeBlock, type RenderedCodeBlock, resolveCodeBlockRange } from "../codeBlockRange";
 import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
+import { MarkdownToc } from "../MarkdownToc";
 import { PreviewFind } from "../PreviewFind";
 import { headingLine, resolveLink } from "../render";
 import { syncBalancedTableColumns } from "../tableAutoBalance";
 import { useTableColumnResize } from "../tableColumnWidths";
+import { headingScrollOffset, type TocHeading } from "../toc";
 import { LinkPopover } from "./LinkPopover";
 import {
   findAnchorElementAtPos,
@@ -735,6 +737,19 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     [editor, findBackingEditor, path],
   );
 
+  const handleTocSelect = useCallback(
+    (heading: TocHeading) => {
+      const root = scrollRef.current;
+      if (!root) return;
+      restoreAnchor.current = undefined;
+      restoreRetry.current = null;
+      root.scrollTop = headingScrollOffset(heading.element, root);
+      scrolledTo.current = root.scrollTop;
+      publishCurrentScroll();
+    },
+    [publishCurrentScroll],
+  );
+
   const hostContext = useMemo(
     () => ({ filePath, readOnly, resolveCodeBlockRange: resolveBlockRange }),
     [filePath, readOnly, resolveBlockRange],
@@ -768,6 +783,14 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         )}
         <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
         <div ref={editorPaneRef} className={styles.editorPane}>
+          <MarkdownToc
+            paneRef={editorPaneRef}
+            scrollRef={scrollRef}
+            contentRef={proseHostRef}
+            shown={shown}
+            revision={liveText ?? editor}
+            onSelectHeading={handleTocSelect}
+          />
           <div
             ref={scrollRef}
             className={clsx(styles.scroll, hideNativeScrollbar)}

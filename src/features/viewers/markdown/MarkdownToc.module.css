@@ -1,0 +1,230 @@
+/* Floating minimap rail, hover popover, and pinned docked sidebar for Markdown TOC. */
+
+.railHost {
+  position: relative;
+  flex: 0 0 28px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-editor, var(--bg-app));
+  z-index: 6;
+}
+
+.railTrigger {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  width: 100%;
+  max-height: 100%;
+  padding: 18px 6px 16px 8px;
+  border: none;
+  background: transparent;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.railTrigger::-webkit-scrollbar {
+  display: none;
+}
+
+.railTrigger[data-dense="true"] {
+  gap: var(--space-1);
+}
+
+.railTrigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-small);
+}
+
+.tick {
+  display: block;
+  flex-shrink: 0;
+  height: 2px;
+  border-radius: 1px;
+  background-color: var(--border-strong);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.railTrigger:hover .tick[data-state="upcoming"] {
+  background-color: var(--fg-muted);
+}
+
+.tick[data-depth="0"] {
+  width: 14px;
+}
+
+.tick[data-depth="1"] {
+  width: 10px;
+}
+
+.tick[data-depth="2"] {
+  width: 7px;
+}
+
+.tick[data-depth="3"] {
+  width: 5px;
+}
+
+.tick[data-depth="4"] {
+  width: 4px;
+}
+
+.tick[data-state="passed"] {
+  background-color: color-mix(in srgb, var(--accent) 52%, var(--fg-faint));
+}
+
+.tick[data-state="active"] {
+  height: 2.5px;
+  background-color: var(--accent);
+}
+
+/* Floating popover anchored near the top-left of the rail */
+.popover {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline-start: var(--space-2);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: 248px;
+  max-width: min(260px, calc(100vw - 48px));
+  max-height: min(480px, calc(100% - 16px));
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup);
+  background-color: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  overflow: hidden;
+}
+
+/* Docked pinned sidebar */
+.pinned {
+  flex: 0 0 220px;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-editor, var(--bg-app));
+  border-inline-end: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  padding: var(--space-1-5) var(--space-1-5) var(--space-1) 14px;
+}
+
+.headerTitle {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.listWrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  overflow-y: auto;
+  padding: 0 var(--space-1-5) var(--space-1-5);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 24px;
+  padding-block: 3px;
+  padding-inline-end: var(--space-2);
+  padding-inline-start: var(--space-2);
+  border: none;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: start;
+}
+
+.item[data-depth="0"] {
+  padding-inline-start: var(--space-2);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.item[data-depth="1"] {
+  padding-inline-start: 20px;
+}
+
+.item[data-depth="2"] {
+  padding-inline-start: 32px;
+}
+
+.item[data-depth="3"] {
+  padding-inline-start: 44px;
+  color: var(--fg-muted);
+}
+
+.item[data-depth="4"] {
+  padding-inline-start: 56px;
+  color: var(--fg-muted);
+}
+
+.item:hover {
+  background-color: var(--bg-hover);
+  color: var(--fg-strong);
+}
+
+.item[data-active="true"] {
+  background-color: var(--bg-selected);
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+
+.item[data-active="true"]:hover {
+  background-color: var(--bg-selected-strong, var(--bg-selected));
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.itemLabel {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tick {
+    transition: none;
+  }
+}

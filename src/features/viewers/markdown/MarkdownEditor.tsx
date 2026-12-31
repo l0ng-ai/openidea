@@ -125,6 +125,8 @@ import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { PreviewFind } from "./PreviewFind";
+import { MarkdownToc } from "./MarkdownToc";
+import { headingScrollOffset, type TocHeading } from "./toc";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader, imageUrl, isPlaceholder, placeholderUrl, type ImageSize } from "../previewImages";
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
@@ -2046,6 +2048,49 @@ function MarkdownPreview({
     return () => root.removeEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
   });
 
+  const handleTocSelect = (heading: TocHeading, _index: number, openedDetails: HTMLDetailsElement[]) => {
+    const root = ref.current;
+    if (!root) return;
+    if (openedDetails.length > 0) {
+      const allDetails = [...root.querySelectorAll("details")];
+      for (const details of openedDetails) {
+        const idx = allDetails.indexOf(details);
+        if (idx >= 0) toggled.current.set(idx, true);
+      }
+    }
+    const originLine = previewLineAtOffset(blocks.current, root.scrollTop);
+    recordPreviewLine(originLine, "select.pointer", false);
+    restoreAnchor.current = undefined;
+    root.scrollTop = headingScrollOffset(heading.element, root);
+    scrolledTo.current = root.scrollTop;
+    restoreRetry.current = null;
+    const blockLine = heading.element.closest<HTMLElement>("[data-line]")?.dataset.line;
+    const parsedLine = blockLine !== undefined ? Number(blockLine) : NaN;
+    const destLine =
+      (Number.isInteger(parsedLine) ? parsedLine : null) ??
+      previewLineAtClick(
+        root,
+        blocks.current,
+        heading.element,
+        heading.element.getBoundingClientRect().top,
+        renderedSource.lines,
+      ) ??
+      (heading.element.id ? headingLine(renderedSource.toString(), heading.element.id) : null);
+    if (destLine !== null) {
+      if (!recordPreviewLine(destLine, "select.reveal", true)) setShownLine(path, destLine);
+      cancelPulse.current = pulsePreviewLine(root, destLine, styles.navPulse ?? "");
+    }
+    cancelReveal.current = stabilizePreviewTarget(
+      root,
+      heading.element,
+      () => {
+        scrolledTo.current = root.scrollTop;
+        restoreRetry.current = null;
+      },
+      () => headingScrollOffset(heading.element, root),
+    );
+  };
+
   return (
     <div
       className={styles.previewStack}
@@ -2056,6 +2101,15 @@ function MarkdownPreview({
     >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
       <div ref={previewPaneRef} className={styles.previewPane}>
+        {!sync && (
+          <MarkdownToc
+            paneRef={previewPaneRef}
+            scrollRef={ref}
+            shown={shown}
+            revision={markup}
+            onSelectHeading={handleTocSelect}
+          />
+        )}
         <div
           ref={ref}
           className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}

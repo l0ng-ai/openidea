@@ -470,6 +470,10 @@
   min-width: 0;
 }
 
+.editorPane:has(> [data-markdown-toc="rail"]) .scroll {
+  padding-inline-start: 16px;
+}
+
 .scroll {
   composes: surface from "../../../../styles/BackgroundImage.module.css";
   flex: 1;

@@ -79,6 +79,9 @@
   min-height: 0;
   min-width: 0;
 }
+.previewPane:has(> [data-markdown-toc="rail"]) .preview {
+  padding-inline-start: 16px;
+}
 .preview {
   composes: surface from "../../../styles/BackgroundImage.module.css";
   composes: prose from "./MarkdownProse.module.css";
