@@ -834,6 +834,8 @@ export const commands = {
 	cucumberSources: () => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources")),
 	/**  The Cucumber sources among `paths`, without walking the project. */
 	cucumberSourcesFor: (paths: string[]) => typedError<StepSource[], IdeError>(__TAURI_INVOKE("cucumber_sources_for", { paths })),
+	/**  Whether agents may query `source` though the IDE can't verify that its session is read-only. */
+	dbAgentQueries: (source: DataSource_Deserialize) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_agent_queries", { source })),
 	dbApplyEdits: (id: string, schema: string, table: string, edits: DbRowEdit[]) => typedError<number | null, IdeError>(__TAURI_INVOKE("db_apply_edits", { id, schema, table, edits })),
 	dbApproveDucklakeSource: (source: DataSource_Deserialize) => typedError<null, IdeError>(__TAURI_INVOKE("db_approve_ducklake_source", { source })),
 	/**  Records the exact helper and destination reviewed in the local data-source dialog. */
@@ -915,6 +917,8 @@ export const commands = {
 	/**  `server_version_num` of the PostgreSQL server of target `id` (connects first). */
 	dbServerVersion: (id: string) => typedError<number, IdeError>(__TAURI_INVOKE("db_server_version", { id })),
 	dbSessionContext: (id: string) => typedError<DbSessionContext, IdeError>(__TAURI_INVOKE("db_session_context", { id })),
+	/**  The user's choice in the data source dialog; kept on this machine, not in the data source. */
+	dbSetAgentQueries: (source: DataSource_Deserialize, allow: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_agent_queries", { source, allow })),
 	dbSetConsoleManualCommit: (id: string, console: string, manual: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("db_set_console_manual_commit", { id, console, manual })),
 	dbSetManualCommit: (id: string, manual: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_manual_commit", { id, manual })),
 	dbSetPassword: (id: string, password: string | null, save: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_set_password", { id, password, save })),
@@ -943,6 +947,7 @@ export const commands = {
 	/**  The version line of the executable at `path`. */
 	dbToolVersion: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_tool_version", { path })),
 	dbTrustSshHost: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_trust_ssh_host", { id })),
+	dbUnencrypted: () => typedError<string[], IdeError>(__TAURI_INVOKE("db_unencrypted")),
 	dbWorkspaceJoin: (request: RequestId, driver: string, plan: DbWorkspaceJoinPlan) => typedError<DbQueryResult, IdeError>(__TAURI_INVOKE("db_workspace_join", { request, driver, plan })),
 	/**  Attach to Process: the user's processes a debugger can attach to. */
 	debugAttachableProcesses: () => typedError<AttachableProcess[], IdeError>(__TAURI_INVOKE("debug_attachable_processes")),
@@ -7094,6 +7099,51 @@ export type AgentSubagentStatus = "running" |
 /**  One of its requests (a permission) waits for an answer. */
 "needsInput" | "done" | "cancelled" | "failed";
 
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary = AgentSubagentSummary_Serialize | AgentSubagentSummary_Deserialize;
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Deserialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
+/**  A subagent a task started, for lists that must not load its conversation (the task tree). */
+export type AgentSubagentSummary_Serialize = {
+	/**  The subagent's session id. */
+	id: string,
+	/**  The session it belongs to: another subagent's id, or `None` for the task's own session. */
+	parent: string | null,
+	title: string | null,
+	description: string | null,
+	status: AgentSubagentStatus,
+	error: string | null,
+	/**  Title of its latest tool call. */
+	activity: string | null,
+	/**  The model it runs on, as its agent reports it. */
+	model?: string | null,
+	startedMs: number | null,
+	/**  When it last stopped working; `None` while it works. */
+	endedMs: number | null,
+	/**  Its turn has not ended: it can still be stopped. */
+	cancellable: boolean,
+};
+
 /**  A swarm's roster and state, without its posts. */
 export type AgentSwarm = AgentSwarm_Serialize | AgentSwarm_Deserialize;
 
@@ -7318,6 +7368,11 @@ export type AgentTask_Deserialize = {
 	retry?: AgentRetry_Deserialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background?: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Deserialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */
@@ -7406,6 +7461,11 @@ export type AgentTask_Serialize = {
 	retry: AgentRetry_Serialize | null,
 	/**  What the agent runs in the background (shells, subagents, monitors), oldest first. */
 	background: AgentBackgroundTask[],
+	/**
+	 *  The subagents it started, oldest first: a projection of its conversation's subagent cards,
+	 *  so lists show them without loading the conversation.
+	 */
+	subagents?: AgentSubagentSummary_Serialize[],
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`), including `"openidea"`. */
 	mcpOverrides?: { [key in string]: boolean },
 	/**  Per-session skill modes (`skill name` -> mode), on top of the settings' policies. */

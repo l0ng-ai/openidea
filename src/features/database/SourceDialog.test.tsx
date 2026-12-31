@@ -21,6 +21,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbTest: request("dbTest"),
       dbDatabaseNames: request("dbDatabaseNames"),
       dbPgpassReview: request("dbPgpassReview"),
+      dbAgentQueries: request("dbAgentQueries"),
+      dbSetAgentQueries: request("dbSetAgentQueries"),
       dbApprovePgpass: request("dbApprovePgpass"),
       dbTestTunnel: request("dbTestTunnel"),
       dbTestExternalTunnel: request("dbTestExternalTunnel"),
@@ -50,6 +52,52 @@ beforeEach(() => {
   );
   ipc.saveSource.mockResolvedValue(undefined);
   useRemote.setState({ session: null });
+});
+
+describe("queries of agents without a verified read-only session", () => {
+  const label = "Let agents run queries without a verified read-only session";
+  const open = (source: object) => {
+    const view = render(
+      <SourceDialog initial={{ id: "ms", name: "Orders", host: "db.invalid", user: "reader", ...source }} />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Options" }));
+    return view;
+  };
+
+  it("is off until the user turns it on, and is saved apart from the data source", async () => {
+    open({ driver: "sqlServer" });
+    const box = await screen.findByRole("checkbox", { name: label });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalled());
+    const source = expect.objectContaining({ id: "ms", host: "db.invalid" });
+    expect(ipc.call).toHaveBeenCalledWith(["dbSetAgentQueries", source, true]);
+    expect(JSON.stringify(ipc.saveSource.mock.lastCall)).not.toMatch(/agent/i);
+  });
+
+  it("turns off again", async () => {
+    ipc.call.mockImplementation(async ([command]) => (command === "dbAgentQueries" ? true : []));
+    open({ driver: "mysql" });
+    const box = await screen.findByRole("checkbox", { name: label });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(button("OK"));
+    await waitFor(() => expect(ipc.call).toHaveBeenCalledWith(["dbSetAgentQueries", expect.anything(), false]));
+  });
+
+  it("isn't offered for a database with a verified session, or by an older server", async () => {
+    const postgres = open({ driver: "postgres" });
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    postgres.unmount();
+    ipc.call.mockImplementation(async ([command]) => {
+      if (command === "dbAgentQueries") throw new Error("not available remotely");
+      return [];
+    });
+    open({ driver: "sqlServer" });
+    await act(async () => {});
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+  });
 });
 
 describe("new data source", () => {
@@ -227,7 +275,10 @@ describe("Database names", () => {
       expect(button("Show list")).toBeEnabled();
       expect(button("Show list")).not.toHaveAttribute("aria-busy");
     });
-  const requests = () => ipc.call.mock.calls.map(([[command]]) => command).filter((name) => name !== "dbJdbcDrivers");
+  // What the dialog asks as it opens doesn't count.
+  const opening = ["dbJdbcDrivers", "dbAgentQueries"];
+  const calls = () => ipc.call.mock.calls.map(([call]) => call).filter(([name]) => !opening.includes(name));
+  const requests = () => calls().map(([command]) => command);
   const options = () => screen.getAllByRole("option").map((option) => option.textContent);
   let names: () => Promise<string[]>;
   let test: () => Promise<string>;
@@ -258,7 +309,7 @@ describe("Database names", () => {
     testNow();
     await succeeded();
     if (lists) await listed();
-    const [tested, asked] = ipc.call.mock.calls.map(([call]) => call).filter(([name]) => name !== "dbJdbcDrivers");
+    const [tested, asked] = calls();
     expect(tested).toEqual(["dbTest", expect.objectContaining({ host: "db.example", user: "reader" }), "pw", null]);
     // The names are read with exactly what was tested.
     expect(asked).toEqual(lists ? ["dbDatabaseNames", expect.any(Number), ...tested.slice(1)] : undefined);

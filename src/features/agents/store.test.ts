@@ -9,6 +9,7 @@ import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { refreshMcpCatalog, useMcpCatalog, useMcpCatalogSync } from "./mcpModel";
 import { EMPTY_MEMORY_CATALOG, refreshMemoryCatalog, useMemoryCatalog, useMemoryCatalogSync } from "./memoryModel";
 import { refreshSkillsCatalog, useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
+import { SESSION_KIND, subagentKey } from "./model";
 import {
   closeDockedTab,
   closeInline,
@@ -16,6 +17,7 @@ import {
   disconnect,
   markVisible,
   openHome,
+  openSubagent,
   openTask,
   runQuietly,
   setSessionLocation,
@@ -37,6 +39,8 @@ const backend = vi.hoisted(() => ({
   markRead: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
   notify: vi.fn(),
   closeInput: vi.fn(async (_key: string) => {}),
+  openInput: vi.fn(async (_input: unknown, _options?: { focus?: boolean }) => {}),
+  show: vi.fn(),
   create: vi.fn(),
   setOverride: vi.fn(),
   onIdeEvent: vi.fn((_type: string) => () => {}),
@@ -100,14 +104,14 @@ vi.mock("@/platform/ipc", async (original) => {
 
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
-  toolWindowService: () => ({ show: vi.fn() }),
   editorService: () => ({
     closeInput: backend.closeInput,
     activePath: () => "/project/app/main.ts",
     openTabs: () => [],
     activeInput: () => null,
-    openInput: vi.fn(),
+    openInput: backend.openInput,
   }),
+  toolWindowService: () => ({ show: backend.show, isVisible: () => true, onDidChange: () => () => {} }),
   notifications: () => ({ notify: backend.notify, expire: vi.fn() }),
 }));
 
@@ -431,6 +435,53 @@ it("forgets the group when the next New Task is an ordinary one, or the group is
   useAgents.setState({ organize: { groups: groups.slice(0, 1), groupOf: {}, pinned: [] } });
   await send("orphan")();
   expect(useAgents.getState().organize.groupOf).toEqual({});
+});
+
+const subagents = [
+  {
+    id: "c1",
+    parent: null,
+    title: "Explore",
+    description: null,
+    status: "done" as const,
+    error: null,
+    activity: null,
+    startedMs: 1,
+    endedMs: 2,
+    cancellable: false,
+  },
+];
+
+it("opens a subagent as its own tab with the task it belongs to", () => {
+  useAgents.setState({
+    sessionLocation: "editor",
+    tasks: new Map([["t1", task("t1", { subagents })]]),
+    docked: null,
+    dockedSubagent: null,
+  });
+  openSubagent("t1", "c1");
+  expect(backend.openInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: SESSION_KIND,
+      key: subagentKey("t1", "c1"),
+      data: expect.objectContaining({ task: "t1", subagent: "c1", title: "Task t1", subTitle: "Explore" }),
+    }),
+    { focus: true },
+  );
+  expect(useAgents.getState().lastTask).toBe("t1");
+});
+
+it("opens a subagent in place when conversations are docked", () => {
+  useAgents.setState({
+    sessionLocation: "toolWindow",
+    tasks: new Map([["t1", task("t1", { subagents })]]),
+    docked: null,
+    dockedSubagent: null,
+  });
+  openSubagent("t1", "c1");
+  expect(useAgents.getState()).toMatchObject({ docked: "t1", dockedSubagent: "c1", homeOpen: false });
+  expect(backend.show).toHaveBeenCalled();
+  expect(backend.openInput).not.toHaveBeenCalled();
 });
 
 async function seed(t: AgentTask, n = 1) {

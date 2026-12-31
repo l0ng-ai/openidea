@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type { AgentTask } from "@/bindings";
+import type { AgentSubagentSummary, AgentTask } from "@/bindings";
 import { isWorktreeSession } from "./worktreePath";
 import {
   EDITOR_TAB_MIME,
@@ -36,6 +36,7 @@ import {
   showContextMenu,
   startPointerDrag,
   tooltipAttrs,
+  type MenuItem,
   type TreeHandle,
 } from "@/ui";
 import {
@@ -51,6 +52,11 @@ import {
   isInterrupted,
   isWaitingForNetwork,
   sessionKey,
+  listedSubagents,
+  subagentSection,
+  subagentStatusLabel,
+  subagentSummaryTitle,
+  subagentWorking,
   taskDisplayTitle,
   taskAttentionTone,
   taskGroupStatus,
@@ -74,6 +80,7 @@ import {
   HOME,
   activateDockedTab,
   agentIcon,
+  cancelTask,
   closeDockedTab,
   externalKey,
   forkExternalSession,
@@ -82,6 +89,7 @@ import {
   moveTasksToStatusGroup,
   openComparison,
   openHome,
+  openSubagent,
   pinTasks,
   refreshExternalSessions,
   reorderTaskGroup,
@@ -141,7 +149,8 @@ type Node =
   | { kind: "group"; group: TaskGroup }
   | { kind: "project"; root: string; tasks: ListedTask[] }
   | { kind: "comparison"; key: string; batchId: string; title: string; members: ListedTask[] }
-  | { kind: "task"; task: ListedTask; inComparison?: boolean };
+  | { kind: "task"; task: ListedTask; inComparison?: boolean }
+  | { kind: "subagent"; task: ListedTask; sub: AgentSubagentSummary };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -157,7 +166,30 @@ function nodeKey(n: Node): string {
       return n.key;
     case "task":
       return n.task.id;
+    case "subagent":
+      return subagentSection(n.task.id, n.sub.id);
   }
+}
+
+/**
+ * A task's subagent rows, in the order they started, each under the subagent that started it (or
+ * under the task). Only the ones still working, and the chain that started them, are listed: a
+ * finished subagent would otherwise push the other tasks out of view after every restart.
+ * Secondary: they list here and nowhere else, never as a root of their own.
+ */
+function subagentNodes(task: ListedTask): Node[] {
+  const subs = listedSubagents(task.subagents ?? []);
+  if (!subs.length) return [];
+  const ids = new Set(subs.map((s) => s.id));
+  // A parent the task no longer lists (rolled back) leaves its child at the top level.
+  return subs.filter((sub) => !sub.parent || !ids.has(sub.parent)).map((sub) => ({ kind: "subagent", task, sub }));
+}
+
+/** The subagents `parent` started, under it, so a subagent of a subagent indents one more level. */
+function subagentChildren(task: ListedTask, parent: string): Node[] {
+  return listedSubagents(task.subagents ?? [])
+    .filter((sub) => sub.parent === parent)
+    .map((sub) => ({ kind: "subagent", task, sub }));
 }
 
 function sectionChildren(sectionKey: string, list: readonly ListedTask[]): Node[] {
@@ -258,6 +290,44 @@ const sessionPayloadTask = (payload: string): string | null => {
     return null;
   }
 };
+
+/** A subagent's state, in the same status language as its task's. */
+function SubagentStatusIcon({ sub }: { sub: AgentSubagentSummary }) {
+  const tx = useTx();
+  switch (sub.status) {
+    case "running":
+      return <Spinner size={11} />;
+    case "needsInput":
+      return <Icon name="warning" size={13} label={tx("Needs input")} />;
+    case "done":
+      return <Icon name="check" size={13} label={tx("Done")} />;
+    case "cancelled":
+      return <Icon name="stop" size={13} className={styles.interrupted} label={tx("Stopped")} />;
+    case "failed":
+      return <Icon name="close" size={13} className={styles.failed} label={tx("Failed")} />;
+  }
+}
+
+/** A subagent is secondary: open it, stop it, copy its id — never pin, archive or delete it. */
+function subagentMenu(task: AgentTask, sub: AgentSubagentSummary): MenuItem[] {
+  const items: MenuItem[] = [
+    {
+      label: "Open Subagent",
+      icon: "toolwindow-hierarchy",
+      run: () => openSubagent(task.id, sub.id),
+    },
+  ];
+  if (subagentWorking(sub.status) && sub.cancellable) {
+    items.push({ label: "Stop Subagent", icon: "stop", run: () => void cancelTask(task.id, sub.id) });
+  }
+  items.push({ kind: "separator" });
+  items.push({
+    label: "Copy Session ID",
+    icon: "copy",
+    run: () => void navigator.clipboard?.writeText(sub.id),
+  });
+  return items;
+}
 
 function TaskStatusIcon({ task }: { task: AgentTask }) {
   const tx = useTx();
@@ -428,13 +498,20 @@ function AgentsDesktopView() {
     const keys = roots.flatMap((r) => {
       const rk = nodeKey(r);
       const children =
-        r.kind === "task" || r.kind === "comparison"
+        r.kind === "task" || r.kind === "comparison" || r.kind === "subagent"
           ? []
           : sectionChildren(rk, r.kind === "group" ? r.group.tasks : r.tasks);
       return [rk, ...children.filter((c) => c.kind === "comparison").map(nodeKey)];
     });
-    return new Set([...keys, ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)));
-  }, [roots, collapsed, matches, swarmMembers]);
+    // A task with subagents starts expanded (task rows are open unless the user collapsed them),
+    // and so does a subagent that started subagents of its own.
+    const withSubagents = [...tasks.values()].flatMap((t) => {
+      const listed = listedSubagents(t.subagents ?? []);
+      return [...(listed.length ? [t.id] : []), ...listed.map((sub) => subagentSection(t.id, sub.id))];
+    });
+    const withMembers = [...swarmMembers.byCoordinator.keys()];
+    return new Set([...keys, ...withMembers, ...withSubagents].filter((k) => matches || !collapsed.has(k)));
+  }, [roots, collapsed, matches, swarmMembers, tasks]);
   const searchingRef = useRef(false);
   useEffect(() => {
     searchingRef.current = matches !== null;
@@ -618,6 +695,10 @@ function AgentsDesktopView() {
     setHistoryOpen(false);
     void executeAction("agents.openTask", task);
   };
+  const showSubagent = (task: string, subagent: string, focus = true) => {
+    setHistoryOpen(false);
+    openSubagent(task, subagent, { focus });
+  };
   // A click or arrow key in the list opens the session but keeps focus in the list, so its
   // shortcuts (Delete) still act on the selection; Enter and double-click focus the session.
   const previewTask = (task: string) => {
@@ -640,7 +721,9 @@ function AgentsDesktopView() {
                   ? [n.task]
                   : n.kind === "comparison"
                     ? n.members
-                    : n.tasks,
+                    : n.kind === "subagent"
+                      ? []
+                      : n.tasks,
             )
             .map((t) => t.id)
             .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
@@ -678,7 +761,7 @@ function AgentsDesktopView() {
       const members =
         root.kind === "group"
           ? root.group.tasks
-          : root.kind === "task"
+          : root.kind === "task" || root.kind === "subagent"
             ? []
             : root.kind === "comparison"
               ? root.members
@@ -756,7 +839,15 @@ function AgentsDesktopView() {
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
         if (key && tasks.has(key)) previewTask(key);
-        else if (key) {
+        else if (key?.startsWith("agent-sub:")) {
+          // A subagent row opens its page; it never stands in for a task. The task id is a UUID,
+          // so the first colon after the prefix is its end, and the session id may hold more.
+          const rest = key.slice("agent-sub:".length);
+          const end = rest.indexOf(":");
+          const task = end > 0 ? rest.slice(0, end) : null;
+          const sub = end > 0 ? rest.slice(end + 1) : null;
+          if (task && sub) void executeAction("agents.openSubagent", { task, subagent: sub, focus: false });
+        } else if (key) {
           const cmpBatch = comparisonBatchIdFromKey(key);
           if (cmpBatch) openComparison(cmpBatch, { focus: false });
         }
@@ -810,25 +901,41 @@ function AgentsDesktopView() {
               : taskDisplayTitle(n.task)
             : n.kind === "comparison"
               ? n.title
-              : n.kind === "pinned"
-                ? "Pinned"
-                : n.kind === "custom"
-                  ? n.group.name
-                  : n.kind === "project"
-                    ? basename(n.root)
-                    : n.group.label
+              : n.kind === "subagent"
+                ? `${subagentSummaryTitle(n.sub)} · ${tx(subagentStatusLabel(n.sub.status))}`
+                : n.kind === "pinned"
+                  ? "Pinned"
+                  : n.kind === "custom"
+                    ? n.group.name
+                    : n.kind === "project"
+                      ? basename(n.root)
+                      : n.group.label
         }
         getChildren={(n) =>
           n.kind === "task"
             ? matches
               ? undefined
-              : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
+              : [
+                  ...(swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node) ?? []),
+                  ...subagentNodes(n.task),
+                ]
             : n.kind === "comparison"
               ? n.members.map((task) => ({ kind: "task", task, inComparison: true }) as Node)
-              : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
+              : n.kind === "subagent"
+                ? subagentChildren(n.task, n.sub.id)
+                : sectionChildren(nodeKey(n), n.kind === "group" ? n.group.tasks : n.tasks)
         }
-        isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
+        isExpandable={(n) =>
+          n.kind === "task"
+            ? !matches &&
+              (swarmMembers.byCoordinator.has(n.task.id) || listedSubagents(n.task.subagents ?? []).length > 0)
+            : n.kind === "subagent"
+              ? listedSubagents(n.task.subagents ?? []).some((sub) => sub.parent === n.sub.id)
+              : true
+        }
         expanded={expanded}
+        // A click opens a task, a comparison or a subagent; only sections open and close on click.
+        activateExpandable={(n) => n.kind === "task" || n.kind === "comparison" || n.kind === "subagent"}
         onExpandedChange={(_next, node, open) =>
           setCollapsed((c) => {
             const s = new Set(c);
@@ -843,19 +950,16 @@ function AgentsDesktopView() {
           selectedRef.current = sel;
           notifyTaskListSelectionChanged();
           // Mouse clicks open on release (`onClick`) so starting a drag never opens the task.
-          if (
-            reason !== "contextMenu" &&
-            !mouseSelectingRef.current &&
-            !inline &&
-            sel.size === 1 &&
-            lead?.kind === "task" &&
-            sel.has(lead.task.id)
-          )
-            previewTask(lead.task.id);
+          if (reason !== "contextMenu" && !mouseSelectingRef.current && sel.size === 1) {
+            if (!inline && lead?.kind === "task" && sel.has(lead.task.id)) previewTask(lead.task.id);
+            // A subagent has no task row of its own: showing it is what selecting it means.
+            else if (lead?.kind === "subagent") showSubagent(lead.task.id, lead.sub.id, false);
+          }
         }}
         onActivate={(n) => {
           if (n.kind === "task") showTask(n.task.id);
           else if (n.kind === "comparison") openComparison(n.batchId);
+          else if (n.kind === "subagent") showSubagent(n.task.id, n.sub.id);
         }}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
@@ -875,6 +979,10 @@ function AgentsDesktopView() {
           }
           if (n.kind === "comparison") {
             showContextMenu(e, taskMenu(n.members));
+            return;
+          }
+          if (n.kind === "subagent") {
+            showContextMenu(e, subagentMenu(n.task, n.sub));
             return;
           }
           if (n.kind !== "task") return;
@@ -1055,6 +1163,37 @@ function AgentsDesktopView() {
                         </span>
                       )}
                       <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
+                    </span>
+                  </span>
+                </span>
+              );
+            }
+            case "subagent": {
+              // The same one line a task row shows: its title, its status marker and its time.
+              const title = subagentSummaryTitle(n.sub);
+              const status = tx(subagentStatusLabel(n.sub.status));
+              const at = n.sub.endedMs ?? n.sub.startedMs;
+              return (
+                <span
+                  className={styles.row}
+                  title={[title, status, n.sub.activity].filter(Boolean).join(" · ")}
+                  data-subagent={n.sub.id}
+                >
+                  <span className={styles.subagentLabel}>
+                    <Icon
+                      name="toolwindow-hierarchy"
+                      size={14}
+                      className={styles.subagentIcon}
+                      label={tx("Subagent")}
+                    />
+                    <span className={styles.title}>{title}</span>
+                  </span>
+                  <span className={styles.rowTail}>
+                    <span className={styles.status}>
+                      <SubagentStatusIcon sub={n.sub} />
+                    </span>
+                    <span className={styles.rowEnd}>
+                      <span className={styles.age}>{at != null ? age(at) : null}</span>
                     </span>
                   </span>
                 </span>
