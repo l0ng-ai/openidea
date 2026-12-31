@@ -109,6 +109,16 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
+    ...(vcsKindOf(repo) === "git" && !many
+      ? [
+          {
+            kind: "action" as const,
+            action: "deployment.deployCommit",
+            arg: { id: c.id, repo: checkoutRepo },
+            icon: "export" as const,
+          },
+        ]
+      : []),
     {
       kind: "action",
       action: "vcs.log.cherryPick",
