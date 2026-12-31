@@ -36,6 +36,16 @@ for (const sample of [
       },
       { source, file },
     );
+    // 首次打开 Java 或 Kotlin 文件时会异步注册操作，过早右键会得到缺少生成项的菜单。
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const actions = "/src/platform/actions.ts";
+          const { getAction } = await import(/* @vite-ignore */ actions);
+          return getAction("java.generateJson") !== undefined;
+        }),
+      )
+      .toBe(true);
     const editor = page.locator(".cm-editor .cm-content");
     const type = editor.getByText("Order", { exact: true }).first();
     await type.dblclick();
