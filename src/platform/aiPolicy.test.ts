@@ -6,37 +6,24 @@ vi.mock("./ipc", async (original) => {
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
 });
 
-const { aiDisabledReason, aiFeaturesEnabled, globalAiEnabled, installAiPolicy, noaiMarkerPath, useAiPolicy } =
+const { aiFeaturesEnabled, installAiPolicy, NOAI_CHANGED_KEY, noaiMarkerPath, useAiPolicy } =
   await import("./aiPolicy");
 const { useProject } = await import("./project");
 const { emitLocalIdeEvent } = await import("./ipc");
 
-const settings = (enabled: boolean) => ({ ai: { enabled } }) as never;
 const missing = { status: "error" as const, error: { kind: "internal" as const, message: "missing", data: null } };
 const found = { status: "ok" as const, data: "file" as const };
 
 afterEach(() => {
   vi.clearAllMocks();
   useAiPolicy.setState({ projectNoai: false });
-  useProject.setState({ project: null, settings: null });
+  useProject.setState({ project: null });
 });
 
-describe("AI policy precedence", () => {
-  it("defaults the global switch to on", () => {
-    expect(globalAiEnabled(null)).toBe(true);
-    expect(globalAiEnabled(settings(true))).toBe(true);
-    expect(globalAiEnabled(settings(false))).toBe(false);
-    expect(aiFeaturesEnabled(settings(true), false)).toBe(true);
-    expect(aiDisabledReason(settings(true), false)).toBeNull();
-  });
-
-  it("turns off globally and by project marker, and the global off wins over an on setting", () => {
-    expect(aiFeaturesEnabled(settings(false), false)).toBe(false);
-    expect(aiFeaturesEnabled(settings(true), true)).toBe(false);
-    expect(aiFeaturesEnabled(settings(false), true)).toBe(false);
-    expect(aiDisabledReason(settings(false), false)).toContain("Settings");
-    expect(aiDisabledReason(settings(true), true)).toContain(".noai");
-    expect(aiDisabledReason(settings(true), false)).toBeNull();
+describe("AI policy", () => {
+  it("turns AI features off only for a project with the .noai marker", () => {
+    expect(aiFeaturesEnabled(false)).toBe(true);
+    expect(aiFeaturesEnabled(true)).toBe(false);
   });
 
   it("builds the marker path for POSIX and Windows roots", () => {
@@ -48,7 +35,7 @@ describe("AI policy precedence", () => {
 
 describe("live .noai detection", () => {
   it("probes the project root and reacts to adding and removing the marker", async () => {
-    useProject.setState({ project: { root: "/projects/demo" } as never, settings: settings(true) });
+    useProject.setState({ project: { root: "/projects/demo" } as never });
     ipc.fsEntryKind.mockResolvedValue(missing);
     const dispose = installAiPolicy();
     await vi.waitFor(() => expect(ipc.fsEntryKind).toHaveBeenCalledWith("/projects/demo/.noai"));
@@ -61,7 +48,7 @@ describe("live .noai detection", () => {
     expect(aiFeaturesEnabled()).toBe(false);
 
     ipc.fsEntryKind.mockResolvedValue(missing);
-    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/projects/demo/.noai"] });
+    emitLocalIdeEvent({ type: "settingsChanged", key: NOAI_CHANGED_KEY });
     await vi.waitFor(() => expect(useAiPolicy.getState().projectNoai).toBe(false));
     expect(aiFeaturesEnabled()).toBe(true);
     dispose();

@@ -216,7 +216,7 @@ done
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn ai_policy_refuses_new_agent_tasks_globally_and_per_project() {
+async fn ai_policy_refuses_new_agent_tasks_in_noai_project() {
     let f = Fixture::new();
     f.host.trust.decide(&f.root, true, false).unwrap();
     f.host.open_project("main", &f.root).unwrap();
@@ -226,12 +226,7 @@ async fn ai_policy_refuses_new_agent_tasks_globally_and_per_project() {
         idle: true,
         ..Default::default()
     };
-    // Global switch off: new tasks are refused.
-    settings_set(&f.host, "main", SettingsScope::Global, "ai.enabled".into(), "false".into()).await.unwrap();
-    let err = agent_create(&f.host, "main", request()).await.unwrap_err();
-    assert!(err.message.contains("Settings"), "{}", err.message);
-    // Global on, but `.noai` in the project root: refused for this project only.
-    settings_set(&f.host, "main", SettingsScope::Global, "ai.enabled".into(), "true".into()).await.unwrap();
+    // `.noai` in the project root refuses new agent tasks until the marker is removed.
     fs::write(f.root.join(".noai"), "").unwrap();
     let err = agent_create(&f.host, "main", request()).await.unwrap_err();
     assert!(err.message.contains(".noai"), "{}", err.message);

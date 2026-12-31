@@ -4514,8 +4514,6 @@
   "Enable": "启用",
   "Enable .{key}": "启用 .{key}",
   "Enable All Downloaded Plugins": "启用所有已下载的插件",
-  "Enable AI features": "启用 AI 功能",
-  "Turn off to stop running agents, automations, the built-in MCP server and inline completion without a restart, and hide Agents. Conversations and AI settings are kept. A .noai file in a project root does the same for that project.": "关闭后无需重启即可停止正在运行的智能体、自动化、内置 MCP 服务器和内联补全，并隐藏 Agents 工具窗口。对话和 AI 设置会保留。项目根目录下的 .noai 文件可对该项目实现同样效果。",
   "Enable Any exception": "启用“任何异常”",
   "Enable Breakpoint": "启用断点",
   "Enable CSS Modules Kit": "启用 CSS Modules Kit",

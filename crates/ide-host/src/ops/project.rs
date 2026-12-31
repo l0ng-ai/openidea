@@ -231,9 +231,6 @@ pub fn settings_removed_theme(host: &Host, window: &str) -> Option<String> {
 /// What a changed setting `key` starts or stops right away. Both `settings_set` commands (this
 /// crate's and the desktop's) call it after writing the value.
 pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
-    if key == "ai" || key.starts_with("ai.") {
-        crate::ai_policy::apply_global_change(host);
-    }
     if key == "mcpServer" || key.starts_with("mcpServer.") {
         host.mcp.apply(host);
     }

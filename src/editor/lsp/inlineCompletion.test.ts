@@ -28,7 +28,6 @@ const {
 const { lspDoc } = await import("./lsp");
 const { clearBackoffs } = await import("./availability");
 const { useAiPolicy } = await import("@/platform/aiPolicy");
-const { useProject } = await import("@/platform/project");
 
 const item = (insertText: string, extra: Partial<InlineCompletionItem> = {}): InlineCompletionItem => ({
   insertText,
@@ -45,7 +44,6 @@ afterEach(() => {
   vi.clearAllMocks();
   clearBackoffs();
   useAiPolicy.setState({ projectNoai: false });
-  useProject.setState({ settings: null });
 });
 
 function editor(doc: string, caret = doc.length) {
@@ -81,13 +79,8 @@ describe("inline completion", () => {
     expect(ghostDom(view)).toBe("o(1);");
   });
 
-  it("is suppressed when AI features are off globally or by the project's .noai marker", async () => {
+  it("is suppressed by the project's .noai marker", async () => {
     const view = editor("let x = ");
-    useProject.setState({ settings: { ai: { enabled: false } } as never });
-    expect(await requestInline(view, true)).toBe(false);
-    expect(ipc.lspInlineCompletion).not.toHaveBeenCalled();
-
-    useProject.setState({ settings: { ai: { enabled: true } } as never });
     useAiPolicy.setState({ projectNoai: true });
     expect(await requestInline(view, true)).toBe(false);
     expect(ipc.lspInlineCompletion).not.toHaveBeenCalled();

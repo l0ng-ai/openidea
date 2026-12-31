@@ -347,7 +347,7 @@ impl ToolRegistry for Registry {
         background::refusal(&self.0, path).to_owned()
     }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
-        if let Some(reason) = crate::ai_policy::disabled_reason(&self.0, Some(root)) {
+        if let Some(reason) = crate::ai_policy::disabled_reason(root) {
             return Err(reason);
         }
         let (window, trusted) = self.listing_context(root)?;
@@ -370,17 +370,11 @@ impl ToolRegistry for Registry {
         Ok(tools)
     }
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
-        if !crate::ai_policy::global_enabled(&self.0) {
-            return Vec::new();
-        }
         let mut tools = tools_for(&self.0, Path::new(""), true, None);
         tools.retain(|t| t.name != "schedule_next_run");
         tools
     }
     fn tools_for_session_nonce(&self, session_nonce: &str) -> Option<Vec<ide_mcp::Tool>> {
-        if !crate::ai_policy::global_enabled(&self.0) {
-            return Some(Vec::new());
-        }
         let caller = self.0.automations.resolve_mcp_caller(&self.0, session_nonce)?;
         Some(if caller.is_automation_session {
             automations::standalone_task_tools(can_self_schedule(&self.0, &caller))
@@ -396,11 +390,6 @@ impl ToolRegistry for Registry {
         cancel: CancellationToken,
         _client: &str,
     ) -> Option<Result<String, ToolCallError>> {
-        if !crate::ai_policy::global_enabled(&self.0) {
-            return Some(Err(ToolCallError::Failed(
-                crate::ai_policy::disabled_reason(&self.0, None).unwrap_or_else(|| "AI features are disabled".into()),
-            )));
-        }
         let Some(caller) = self.0.automations.resolve_mcp_caller(&self.0, session_nonce) else {
             return Some(Err(ToolCallError::Failed("invalid or expired MCP session nonce".into())));
         };
@@ -480,9 +469,8 @@ impl ToolRegistry for Registry {
             None => None,
         };
         let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
-        // Refuse calls for a `.noai` project (or while AI features are off globally) before
-        // touching the project: other projects keep working.
-        if let Some(reason) = crate::ai_policy::disabled_reason(&self.0, Some(root)) {
+        // Refuse calls for a `.noai` project before touching it: other projects keep working.
+        if let Some(reason) = crate::ai_policy::disabled_reason(root) {
             return Err(ToolCallError::Failed(reason));
         }
         if disabled_tools(&self.0).iter().any(|t| t == name) {

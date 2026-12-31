@@ -451,8 +451,8 @@ pub async fn lsp_inline_completion(
     automatic: bool,
 ) -> IdeResult<Vec<InlineCompletionItem>> {
     let project = host.project(window)?;
-    // AI features off (globally or by the project's `.noai`): no inline suggestions.
-    if !crate::ai_policy::enabled_for_root(host, &project.root) {
+    // The project's `.noai` marker disables inline suggestions for it.
+    if !crate::ai_policy::enabled_for_root(&project.root) {
         return Ok(Vec::new());
     }
     let lsp = project.lsp.clone();

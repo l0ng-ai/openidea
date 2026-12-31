@@ -152,12 +152,8 @@ impl Policy {
     /// decisions cannot be read.
     fn current(host: &Host) -> Option<Self> {
         let settings = host.global_settings.effective().mcp_server;
-        // Without the server (or with AI features off globally) no client is served,
-        // a request it accepted before it stopped included.
-        if !settings.enabled
-            || !crate::ai_policy::global_enabled(host)
-            || host.mcp_background.serves_none.load(Ordering::Relaxed)
-        {
+        // Without the server no client is served, a request it accepted before it stopped included.
+        if !settings.enabled || host.mcp_background.serves_none.load(Ordering::Relaxed) {
             return None;
         }
         let mode = settings.background_projects;

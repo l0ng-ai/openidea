@@ -2,8 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAiPolicy } from "@/platform/aiPolicy";
 import { useSettingsPages } from "@/workbench/contributions";
 import { buildPageTree } from "../model/pages";
-import { DEFAULT_SETTINGS, validateSettings } from "../model/schema";
-import { BEHAVIOR_PAGES } from "../pages/behavior";
 import { TOOLS_PAGES } from "../pages/tools";
 import { activateSettingsPages } from "@/features/agents/settingsPages";
 
@@ -11,22 +9,8 @@ afterEach(() => {
   useAiPolicy.setState({ projectNoai: false });
 });
 
-describe("AI features setting", () => {
-  it("defaults on and validates off", () => {
-    expect(DEFAULT_SETTINGS.ai.enabled).toBe(true);
-    expect(validateSettings({}).ai.enabled).toBe(true);
-    expect(validateSettings({ ai: { enabled: false } }).ai.enabled).toBe(false);
-  });
-
-  it("is under System Settings with the Enable AI features toggle", () => {
-    const general = BEHAVIOR_PAGES.find((p) => p.id === "general")!;
-    const ai = general.sections!.find((s) => s.title === "AI")!;
-    expect(ai.options).toContainEqual(
-      expect.objectContaining({ kind: "toggle", key: "ai.enabled", label: "Enable AI features" }),
-    );
-  });
-
-  it("hides agent settings pages while AI features are off", () => {
+describe(".noai project AI gating", () => {
+  it("hides agent settings pages for a project with .noai", () => {
     const dispose = activateSettingsPages();
     const pages = useSettingsPages.getState().pages;
     expect(pages.get("agents.modelServices")?.hidden?.()).toBe(false);
@@ -38,7 +22,7 @@ describe("AI features setting", () => {
     dispose();
   });
 
-  it("hides the Agents general page while AI features are off", () => {
+  it("hides the Agents general page for a project with .noai", () => {
     const page = TOOLS_PAGES.find((p) => p.id === "agents.chat")!;
     expect(page.hidden?.()).toBe(false);
     useAiPolicy.setState({ projectNoai: true });

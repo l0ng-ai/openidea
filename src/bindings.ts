@@ -7643,15 +7643,6 @@ export type AiService = {
 	hasKey: boolean,
 };
 
-/**  Appearance & Behavior › System Settings › AI. */
-export type AiSettings = {
-	/**
-	 *  Run AI features (agents, automations, MCP server, inline completion). Turning this off
-	 *  takes effect without a restart; project `.noai` files can turn features off too.
-	 */
-	enabled: boolean,
-};
-
 export type AmendTarget = {
 	commit: string,
 	head: HistoryTip,
@@ -23538,8 +23529,6 @@ export type Settings_Deserialize = {
 	cmake?: CMakeSettings_Deserialize,
 	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
 	toolchains?: Toolchain[],
-	/**  Appearance & Behavior › System Settings › AI (global only). */
-	ai?: AiSettings | null,
 	/**  Settings › Agents. */
 	agents?: AgentSettings_Deserialize,
 	/**  Agents › MCP Server (global only). */
@@ -23635,8 +23624,6 @@ export type Settings_Serialize = {
 	cmake: CMakeSettings_Serialize,
 	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
 	toolchains: Toolchain[],
-	/**  Appearance & Behavior › System Settings › AI (global only). */
-	ai: AiSettings,
 	/**  Settings › Agents. */
 	agents: AgentSettings_Serialize,
 	/**  Agents › MCP Server (global only). */

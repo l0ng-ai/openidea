@@ -1,20 +1,22 @@
 /**
- * One policy for AI features on the client: the global `ai.enabled` setting (default
- * on) and a `.noai` marker file in the project root. Project settings cannot turn
- * features back on: `ai` is a user-only setting and `.noai` always disables them.
+ * One policy for AI features on the client: a `.noai` marker file in the project root
+ * turns them off for that project alone; other projects keep working.
  *
- * The backend applies the same policy (stopping agents, automations, the MCP server
- * and inline completion); this module hides the UI and publishes the `aiEnabled`
- * context key for action `when` clauses. It re-probes `.noai` when files or the
- * `ai` setting change, so adding/removing the marker reacts live.
+ * The backend applies the same policy (stopping agents, automations, the built-in MCP
+ * server and inline completion for that project); this module hides the UI and publishes
+ * the `aiEnabled` context key for action `when` clauses. It re-probes `.noai` when the
+ * project changes and when the host reports the marker changed, so adding/removing it
+ * reacts live.
  */
 import { create } from "zustand";
-import type { Settings } from "@/bindings";
 import { clearContext, setContext } from "./context";
 import { call, commands, isTauri, onIdeEvent } from "./ipc";
 import { samePath, useProject } from "./project";
 
 export const NOAI_FILE = ".noai";
+
+/** `SettingsChanged` key the host emits when a project's `.noai` marker changes. */
+export const NOAI_CHANGED_KEY = "ai.noai";
 
 interface AiPolicyState {
   /** Whether the open project's root has a `.noai` marker. */
@@ -23,36 +25,14 @@ interface AiPolicyState {
 
 export const useAiPolicy = create<AiPolicyState>(() => ({ projectNoai: false }));
 
-/** Whether the global switch is on (the setting defaults to on). */
-export function globalAiEnabled(settings: Settings | null | undefined = useProject.getState().settings): boolean {
-  const ai = (settings as { ai?: { enabled?: boolean } | null } | null)?.ai;
-  return ai?.enabled !== false;
+/** Whether AI features run for the open project (off only when its root has `.noai`). */
+export function aiFeaturesEnabled(projectNoai: boolean = useAiPolicy.getState().projectNoai): boolean {
+  return !projectNoai;
 }
 
-/** Effective policy for the current project (or globally when none is open). */
-export function aiFeaturesEnabled(
-  settings: Settings | null | undefined = useProject.getState().settings,
-  projectNoai: boolean = useAiPolicy.getState().projectNoai,
-): boolean {
-  return globalAiEnabled(settings) && !projectNoai;
-}
-
-/** Why AI features are off, or `null` when they are on. */
-export function aiDisabledReason(
-  settings: Settings | null | undefined = useProject.getState().settings,
-  projectNoai: boolean = useAiPolicy.getState().projectNoai,
-): string | null {
-  if (!globalAiEnabled(settings))
-    return "AI features are turned off in Settings › Appearance & Behavior › System Settings › AI";
-  if (projectNoai) return `AI features are disabled for this project by its ${NOAI_FILE} file`;
-  return null;
-}
-
-/** Reactive effective policy for components: re-renders when the setting or marker changes. */
+/** Reactive policy for components: re-renders when the marker changes. */
 export function useAiEnabled(): boolean {
-  const global = useProject((s) => globalAiEnabled(s.settings));
-  const noai = useAiPolicy((s) => s.projectNoai);
-  return global && !noai;
+  return !useAiPolicy((s) => s.projectNoai);
 }
 
 /** Path of the `.noai` marker inside project root `root`. */
@@ -81,11 +61,9 @@ export function installAiPolicy(): () => void {
   void sync();
   const offs = [
     useProject.subscribe((s, prev) => {
-      const rootChanged = s.project?.root !== prev.project?.root;
-      const globalChanged = globalAiEnabled(s.settings) !== globalAiEnabled(prev.settings);
-      if (rootChanged || globalChanged) {
+      if (s.project?.root !== prev.project?.root) {
         syncContext();
-        if (rootChanged) void sync();
+        void sync();
       }
     }),
     useAiPolicy.subscribe(syncContext),
@@ -97,10 +75,7 @@ export function installAiPolicy(): () => void {
       if (paths.some((p) => samePath(p, marker))) void sync();
     }),
     onIdeEvent("settingsChanged", (event) => {
-      if (event.key === "ai" || event.key.startsWith("ai.")) {
-        syncContext();
-        void sync();
-      }
+      if (event.key === NOAI_CHANGED_KEY) void sync();
     }),
   ];
   return () => {

@@ -1,8 +1,8 @@
-//! Host-side AI policy: global `ai.enabled` plus each project's `.noai` marker.
+//! Host-side AI policy: each project's `.noai` marker.
 //!
 //! Start points (agent tasks, automations, the built-in MCP server and inline completion)
-//! ask this module; changing the policy stops what is already running and emits
-//! `SettingsChanged { key: "ai" }` so windows reload their settings and probes.
+//! ask this module; a marker appearing or disappearing stops what is already running for
+//! that project and emits `SettingsChanged { key: NOAI_CHANGED }` so its windows re-probe.
 
 use crate::Host;
 use ide_agent::AgentShutdownReason;
@@ -10,61 +10,40 @@ use ide_core::IdeResult;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The global AI switch (default on).
-pub fn global_enabled(host: &Host) -> bool {
-    host.global_settings.read_effective(|s| s.ai.enabled)
-}
+/// Key of the `SettingsChanged` event emitted when a project's `.noai` marker changes.
+pub const NOAI_CHANGED: &str = "ai.noai";
 
 /// Whether AI features run for the project at `root`.
-pub fn enabled_for_root(host: &Host, root: &Path) -> bool {
-    ide_core::ai_policy::ai_enabled(global_enabled(host), root)
+pub fn enabled_for_root(root: &Path) -> bool {
+    !ide_core::ai_policy::project_noai(root)
 }
 
-/// Why AI features are off for `root` (`None` for chat-only work), or `None` when they are on.
-pub fn disabled_reason(host: &Host, root: Option<&Path>) -> Option<String> {
-    ide_core::ai_policy::disabled_reason(global_enabled(host), root)
+/// Why AI features are off for the project at `root`, or `None` when they are on.
+pub fn disabled_reason(root: &Path) -> Option<String> {
+    ide_core::ai_policy::disabled_reason(root)
 }
 
-/// Refuses starting AI work when the policy turns it off.
-pub fn require(host: &Host, root: Option<&Path>) -> IdeResult<()> {
-    match disabled_reason(host, root) {
+/// Refuses starting AI work in a project whose `.noai` marker turns it off.
+pub fn require(root: &Path) -> IdeResult<()> {
+    match disabled_reason(root) {
         Some(reason) => Err(ide_core::IdeError::invalid(reason)),
         None => Ok(()),
     }
 }
 
-/// Whether an automation workspace's project allows AI features (`ChatOnly` follows the global switch).
-pub fn workspace_enabled(host: &Host, workspace: &ide_agent::AutomationWorkspace) -> bool {
+/// Why an automation's workspace turns AI off (`None` for chat-only work, which has no project).
+pub fn workspace_disabled_reason(workspace: &ide_agent::AutomationWorkspace) -> Option<String> {
     match workspace {
-        ide_agent::AutomationWorkspace::Project { root, .. } => enabled_for_root(host, &root.0),
-        ide_agent::AutomationWorkspace::ChatOnly => global_enabled(host),
+        ide_agent::AutomationWorkspace::Project { root, .. } => disabled_reason(&root.0),
+        ide_agent::AutomationWorkspace::ChatOnly => None,
     }
 }
 
-/// Refuses starting an automation whose project (or the global switch) turns AI off.
-pub fn require_workspace(host: &Host, workspace: &ide_agent::AutomationWorkspace) -> IdeResult<()> {
-    match workspace {
-        ide_agent::AutomationWorkspace::Project { root, .. } => require(host, Some(&root.0)),
-        ide_agent::AutomationWorkspace::ChatOnly => require(host, None),
-    }
-}
-
-/// The global switch changed: stop running work when it turns off, restart the MCP server
-/// when it turns on, and tell every open project's windows.
-pub fn apply_global_change(host: &Arc<Host>) {
-    let enabled = global_enabled(host);
-    let projects = host.projects();
-    if !enabled {
-        for project in &projects {
-            project.agents.shutdown_with(AgentShutdownReason::Quit);
-        }
-        host.automations.stop_for_ai_policy(None);
-    }
-    // Stopping the server on off, starting it again on on (when `mcpServer.enabled`).
-    host.mcp.apply(host);
-
-    for project in projects {
-        project.sink.emit(ide_core::IdeEvent::SettingsChanged { key: "ai".into() });
+/// Refuses starting an automation whose project turns AI off.
+pub fn require_workspace(workspace: &ide_agent::AutomationWorkspace) -> IdeResult<()> {
+    match workspace_disabled_reason(workspace) {
+        Some(reason) => Err(ide_core::IdeError::invalid(reason)),
+        None => Ok(()),
     }
 }
 
@@ -73,16 +52,15 @@ pub fn apply_global_change(host: &Arc<Host>) {
 /// and tells its windows.
 pub fn project_noai_changed(host: &Arc<Host>, root: &Path) {
     let projects: Vec<_> = host.projects().into_iter().filter(|p| p.root == root).collect();
-    let disabled = !enabled_for_root(host, root);
-    if disabled {
+    if !enabled_for_root(root) {
         for project in &projects {
             project.agents.shutdown_with(AgentShutdownReason::Quit);
         }
-        host.automations.stop_for_ai_policy(Some(root));
+        host.automations.stop_project(root);
     }
     let h = host.clone();
     host.runtime.spawn_blocking(move || h.apply_background_policy());
     for project in projects {
-        project.sink.emit(ide_core::IdeEvent::SettingsChanged { key: "ai".into() });
+        project.sink.emit(ide_core::IdeEvent::SettingsChanged { key: NOAI_CHANGED.into() });
     }
 }

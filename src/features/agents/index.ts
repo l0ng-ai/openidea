@@ -158,13 +158,9 @@ function trackAgentButtonSetting(): () => void {
     () => sync(),
   );
   const offPolicy = useAiPolicy.subscribe(sync);
-  const offSettings = useProject.subscribe((s, prev) => {
-    if (s.settings?.ai?.enabled !== prev.settings?.ai?.enabled) sync();
-  });
   return () => {
     stop();
     offPolicy();
-    offSettings();
     clearContext("commitAgentButton");
   };
 }
@@ -294,7 +290,7 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       anchor: "right",
       order: 0.5,
-      // AI features off (global switch or `.noai`): the Agents window is hidden.
+      // The project's `.noai` marker hides the Agents window.
       visible: () => aiFeaturesEnabled(),
       component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView)),
       headerMenu: useAgentsHeaderMenu,

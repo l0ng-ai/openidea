@@ -17,7 +17,7 @@ import {
 } from "./model";
 
 export function activateSettingsPages(): () => void {
-  // AI features off (global switch or the project's `.noai`): hide every agent page.
+  // The project's `.noai` marker hides every agent page.
   const aiHidden = () => !aiFeaturesEnabled();
   return registerSettingsPages([
     {
