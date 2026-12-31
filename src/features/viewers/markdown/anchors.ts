@@ -47,13 +47,20 @@ export async function markdownAnchorLine(path: string, text: string, anchor: str
   const { ANCHOR_PREFIX, frontMatter, headingAnchor, markdownTokens } = await import("./render");
   const want = (anchor.startsWith(ANCHOR_PREFIX) ? anchor.slice(ANCHOR_PREFIX.length) : anchor).toLowerCase();
   if (!want) return null;
+  // A slug can itself start with the prefix: heading "User Content Guide" has the GitHub slug
+  // `user-content-guide`, which is not a prefixed link to a heading called Guide. When nothing
+  // matched after stripping, try the anchor as it was written.
+  const raw = anchor.toLowerCase();
   const source = isMdxPath(path) ? withoutJsx(text, frontMatter(text)?.lines ?? 0) : text;
   const slugs = new Map<string, number>();
   let similar: number | null = null;
+  let unstripped: number | null = null;
   for (const { token, line } of markdownTokens(source)) {
     if (token.type !== "heading") continue;
-    if (headingAnchor(slugs, token) === want) return line;
+    const got = headingAnchor(slugs, token);
+    if (got === want) return line;
+    if (raw !== want && got === raw) unstripped ??= line;
     if (plainAnchor((token as Tokens.Heading).text) === want) similar ??= line;
   }
-  return similar;
+  return unstripped ?? similar;
 }

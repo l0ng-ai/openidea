@@ -41,6 +41,13 @@ describe("following a link to a Markdown heading", () => {
     expect(await opened(["Title", "=====", "", "Part two", "---"], "part-two")).toBe("Part two");
   });
 
+  it("finds a heading whose slug itself starts with the prefix", async () => {
+    // GitHub gives "User Content Guide" the slug `user-content-guide`, which also looks prefixed.
+    expect(await opened(["intro", "", "## User Content Guide"], "user-content-guide")).toBe("## User Content Guide");
+    // A prefixed link to a heading called Guide still wins over a slug that merely looks like one.
+    expect(await opened(["intro", "", "## User Content Guide", "", "## Guide"], "user-content-guide")).toBe("## Guide");
+  });
+
   it("skips comments in code blocks and front matter", async () => {
     const lines = ["---", "# install", "title: x", "---", "```sh", "# install", "```", "", "## Install"];
     expect(await opened(lines, "install")).toBe("## Install");

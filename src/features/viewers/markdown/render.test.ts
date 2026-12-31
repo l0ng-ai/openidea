@@ -556,6 +556,14 @@ describe("markdown preview rendering", () => {
     expect(headingLine(text, "")).toBeNull();
   });
 
+  it("matches an anchor whose slug itself starts with the prefix", () => {
+    // GitHub gives "User Content Guide" the slug `user-content-guide`, which also looks prefixed.
+    const text = "intro\n\n## User Content Guide\n\n## Guide";
+    expect(headingLine(text, "user-content-guide")).toBe(4);
+    expect(headingLine(text, "user-content-user-content-guide")).toBe(2);
+    expect(headingLine("intro\n\n## Guide", "user-content-guide")).toBe(2);
+  });
+
   it("resolves links against the file", () => {
     const file = "/repo/docs/guide.md";
     expect(resolveLink(file, "https://x.dev")).toEqual({ kind: "external", url: "https://x.dev" });

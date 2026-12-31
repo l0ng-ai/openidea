@@ -466,10 +466,19 @@ export function* markdownTokens(text: string): Generator<{ token: Token; line: n
 export function headingLine(text: string, anchor: string): number | null {
   const want = slugify(anchor.startsWith(ANCHOR_PREFIX) ? anchor.slice(ANCHOR_PREFIX.length) : anchor);
   if (!want) return null;
+  // A slug can itself start with the prefix: heading "User Content Guide" has the GitHub slug
+  // `user-content-guide`, which is not a prefixed link to a heading called Guide. When nothing
+  // matched after stripping, try the anchor as it was written.
+  const raw = slugify(anchor);
   const slugs = new Map<string, number>();
-  for (const { token, line } of markdownTokens(text))
-    if (token.type === "heading" && headingAnchor(slugs, token) === want) return line;
-  return null;
+  let unstripped: number | null = null;
+  for (const { token, line } of markdownTokens(text)) {
+    if (token.type !== "heading") continue;
+    const got = headingAnchor(slugs, token);
+    if (got === want) return line;
+    if (raw !== want && got === raw) unstripped ??= line;
+  }
+  return unstripped;
 }
 
 export interface MarkdownRenderOptions {
