@@ -1642,7 +1642,7 @@ describe("Vim operators and the text they cover", () => {
     });
     const cm = getCM(view)!;
     try {
-      for (const key of keys.match(/<[^>]+>|./g)!) {
+      for (const key of keys.match(/<[^>]+>|./g) ?? []) {
         if (key === "Z" && cm.state.vim?.insertMode) cm.replaceSelection(key);
         else Vim.handleKey(cm as never, key, "user");
       }
@@ -1685,6 +1685,42 @@ describe("Vim operators and the text they cover", () => {
   });
 
   it.each([
+    ["cfaZ<Esc>j.", "|xa\ntwo", "Z\ntwo"],
+    ['ci"Z<Esc>j.', '|"a"\ntwo', '"Z"\ntwo'],
+    // A macro stops at the failure, and so do its remaining repeats.
+    ['qaci"Z<Esc>AZ<Esc>q0j@a', '|"a"\ntwo', '"Z"Z\ntwo'],
+    ["qadfa~jq0k2@a", "|xab\nxac\nxxx", "B\nxac\nxxx"],
+  ])("%s types and runs nothing after the failure", (keys, doc, expected) => {
+    run(doc, keys, (view) => {
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(getCM(view)!.state.vim!.insertMode).toBeFalsy();
+    });
+  });
+
+  it("a mapping stops where a motion fails", () => {
+    Vim.noremap("Q", 'ci"xD<Esc>', "normal");
+    try {
+      run("a|bc def", "Q", (view) => expect(view.state.doc.toString()).toBe("abc def"));
+      run('a "|b" d', "Q", (view) => expect(view.state.doc.toString()).toBe('a "xD" d'));
+    } finally {
+      Vim.unmap("Q", "normal");
+    }
+  });
+
+  it.each([
+    ['two\n"a"', 'two\n""'],
+    ['"a"\ntwo', '""\ntwo'],
+  ])("stays in Insert mode when only one of two cursors changes text", (doc, expected) => {
+    run(`|${doc}`, "", (view) => {
+      const second = EditorSelection.cursor(view.state.doc.line(2).from);
+      view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), second]) });
+      for (const key of 'ci"') Vim.multiSelectHandleKey(getCM(view) as never, key, "user");
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(getCM(view)!.state.vim!.insertMode).toBe(true);
+    });
+  });
+
+  it.each([
     ["d_", "a\n  b|b\ncc", "a\ncc"],
     ["d2_", "a|a\nbb\ncc", "cc"],
     ["d+", "a|a\nbb\ncc", "cc"],
@@ -1705,6 +1741,7 @@ describe("Vim operators and the text they cover", () => {
     ["VjcZ", "  a|a\nbb\ncc", "  Z\ncc"],
     ["VcZ", "a\n  b|b", "a\n  Z"],
     ["VcZ<Esc>jp", "a\n  b|b\ncc", "a\n  Z\ncc\n  bb"],
+    ["Vjc<Esc>p", "a|a\n\ncc", "\naa\n\ncc"],
     ["VcZ<Esc>j.", "a|a\nbb\ncc", "Z\nZ\ncc"],
     ["<C-v>jlcZ", "|aab\nccd", "Zb\nZd"],
   ])("%s keeps the lines around the changed ones apart", (keys, doc, expected) => {
