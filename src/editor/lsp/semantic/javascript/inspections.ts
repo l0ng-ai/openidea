@@ -13,6 +13,7 @@ import { octalEscapeExtension } from "./octalEscape";
 import { singleCharAlternationExtension } from "./singleCharAlternation";
 import { unnecessaryNonCapturingGroupExtension } from "./unnecessaryNonCapturingGroup";
 import { redundantEscapeExtension } from "./redundantEscape";
+import { simplifiableRegExpExtension } from "./simplifiableRegExp";
 import { unexpectedAnchorExtension } from "./unexpectedAnchor";
 
 export const javascriptInspections = (): Extension => [
@@ -29,5 +30,6 @@ export const javascriptInspections = (): Extension => [
   singleCharAlternationExtension(),
   unnecessaryNonCapturingGroupExtension(),
   redundantEscapeExtension(),
+  simplifiableRegExpExtension(),
   unexpectedAnchorExtension(),
 ];

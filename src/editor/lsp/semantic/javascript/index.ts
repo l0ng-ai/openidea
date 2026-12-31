@@ -28,6 +28,7 @@ import { numberLiteralIntentions } from "../numberLiterals";
 import { redundantEscapeFixes, redundantEscapeIntentions } from "./redundantEscape";
 import { repeatedSpaceFixes, repeatedSpaceIntentions } from "./repeatedSpace";
 import { shorthandPropertyFixes, shorthandPropertyIntentions } from "./shorthandProperty";
+import { simplifiableRegExpFixes, simplifiableRegExpIntentions } from "./simplifiableRegExp";
 import { singleCharAlternationFixes, singleCharAlternationIntentions } from "./singleCharAlternation";
 import { stringConcatenationFixes, stringConcatenationIntentions } from "./stringConcatenation";
 import { stringQuotesIntentions } from "./stringQuotes";
@@ -292,6 +293,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...singleCharAlternationIntentions(view),
     ...unnecessaryNonCapturingGroupIntentions(view),
     ...redundantEscapeIntentions(view),
+    ...simplifiableRegExpIntentions(view),
   ],
   quickFixes: (view, from, to) => [
     ...shorthandPropertyFixes(view, from, to),
@@ -306,6 +308,7 @@ const javascriptSemantics: LanguageSemantics = {
     ...singleCharAlternationFixes(view, from, to),
     ...unnecessaryNonCapturingGroupFixes(view, from, to),
     ...redundantEscapeFixes(view, from, to),
+    ...simplifiableRegExpFixes(view, from, to),
   ],
 };
 

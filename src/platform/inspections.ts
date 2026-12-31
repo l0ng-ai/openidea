@@ -471,6 +471,9 @@ export const REGEXP_UNNECESSARY_NON_CAPTURING_GROUP_INSPECTION = "builtin:regexp
 /** IDEA's redundant character escape inspection (`editor/lsp/semantic/javascript/redundantEscape.ts`). */
 export const REGEXP_REDUNDANT_ESCAPE_PRODUCER = "regexp-redundant-escape";
 export const REGEXP_REDUNDANT_ESCAPE_INSPECTION = "builtin:regexp-redundant-escape";
+/** IDEA's regular expression can be simplified inspection (`editor/lsp/semantic/javascript/simplifiableRegExp.ts`). */
+export const REGEXP_SIMPLIFIABLE_PRODUCER = "regexp-simplifiable";
+export const REGEXP_SIMPLIFIABLE_INSPECTION = "builtin:regexp-simplifiable";
 /** IDEA's begin or end anchor in unexpected position inspection (`editor/lsp/semantic/javascript/unexpectedAnchor.ts`). */
 export const REGEXP_UNEXPECTED_ANCHOR_PRODUCER = "regexp-unexpected-anchor";
 export const REGEXP_UNEXPECTED_ANCHOR_INSPECTION = "builtin:regexp-unexpected-anchor";
@@ -1463,6 +1466,16 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports an escaped character that means the same without its backslash in a regular expression literal in JavaScript and TypeScript, such as the ones in /\\-\\;[\\.]/, which is /-;[.]/. Escaped braces and square brackets are not reported: they are easier to read with the backslash. Alt+Enter removes the backslash.",
     defaultLevel: "warning",
+  },
+  {
+    id: REGEXP_SIMPLIFIABLE_INSPECTION,
+    suppressId: "RegExpSimplifiable",
+    producer: REGEXP_SIMPLIFIABLE_PRODUCER,
+    name: "Regular expression can be simplified",
+    group: "RegExp",
+    description:
+      "Reports a part of a regular expression literal in JavaScript and TypeScript that has a shorter equivalent: [a] is a, [^\\d] is \\D, [a-a] is [a], xx* is x+, and the quantifiers {0,1}, {0,} and {1,} are ?, * and +. A quantifier {1} is redundant. Alt+Enter replaces or removes it.",
+    defaultLevel: "weakWarning",
   },
   {
     id: REGEXP_UNEXPECTED_ANCHOR_INSPECTION,

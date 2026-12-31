@@ -143,6 +143,22 @@ A non-capturing group that changes nothing in a regular expression literal, such
 
 A backslash that changes nothing in a regular expression literal, such as the ones in `/\-\;[\.]/`, is reported by the **RegExp › Redundant character escape** inspection. `⌥⏎` / `Alt+Enter` on it offers **Remove redundant escape**; without all three the expression is `/-;[.]/`. Some escapes are not reported although they could go, such as braces and square brackets, `\/`, `\^` and `\-` in a character class, and letters, where the backslash is more likely a typo. Neither are patterns passed to `new RegExp(…)` as strings.
 
+### Regular expression can be simplified
+
+A part of a regular expression literal that has a shorter equivalent is reported by the **RegExp › Regular expression can be simplified** inspection as a weak warning, and `⌥⏎` / `Alt+Enter` offers **Replace with** what it can be written as:
+
+| Reported                   | Simplified       |
+| -------------------------- | ---------------- |
+| `[a]`, `[\d]`              | `a`, `\d`        |
+| `[^\d]`, `[^\S]`           | `\D`, `\s`       |
+| `[a-abc]`                  | `[abc]`          |
+| `xx*`                      | `x+`             |
+| `x{0,1}`, `x{0,}`, `x{1,}` | `x?`, `x*`, `x+` |
+| `x{3,3}`                   | `x{3}`           |
+| `x{1}`                     | `x`              |
+
+A metacharacter in brackets, such as `[.]`, is left alone, and so are `[0-9]`, a class that keeps its neighbors apart, such as the one in `/(a)\1[2]/`, and patterns passed to `new RegExp(…)` as strings.
+
 ### Begin or end anchor in unexpected position
 
 A `^` or `$` that can never match where it is, such as the `^` in `/a^b/` or the `$` in `/(a$|b)c/`, is reported by the **RegExp › Begin or end anchor in unexpected position** inspection in regular expression literals. The IDE looks at everything that can come before a `^` or after a `$`, so `/(,|^)a/` and `/a?^b/` are not reported. With the `m` flag, anchors also match at line terminators: `/a\n^b/m` and `/\s^b/m` are fine, `/a^b/m` is not.
