@@ -33,7 +33,7 @@ pub mod parse;
 mod script;
 pub mod tunnel;
 
-pub use auth::{AuthConfiguration, AuthTokens, TokenStore};
+pub use auth::{AuthConfiguration, AuthTokens, HttpSignIn, HttpSignInAnswer, TokenStore};
 pub use body::RequestBody;
 pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
@@ -71,7 +71,7 @@ pub struct RunInput<'a> {
     pub env_dir: Option<&'a Path>,
     /// Saved cookies, for pre-request scripts to read those of the request's URL.
     pub cookies: Option<&'a Arc<CookieJar>>,
-    /// The tokens of [`auth::plan`], for `$auth.token("id")`.
+    /// The tokens of [`auth::plan`], for `$auth.token("id")` and `$auth.idToken("id")`.
     pub auth: Option<&'a AuthTokens>,
 }
 

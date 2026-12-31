@@ -139,7 +139,7 @@ When more than one folder along the ancestor chain has environment files, an **E
 
 ### OAuth 2.0
 
-Describe how to get an access token under `Security` › `Auth` of an environment, and write `{{$auth.token("<name>")}}` where the token goes. Configurations written for the JetBrains HTTP Client work as they are when their grant type is supported.
+Describe how to get an access token under `Security` › `Auth` of an environment, and write `{{$auth.token("<name>")}}` where the token goes (`{{$auth.idToken("<name>")}}` for the ID token). Configurations written for the JetBrains HTTP Client work as they are when their grant type is supported.
 
 ```json http-client.env.json
 {
@@ -165,19 +165,30 @@ GET https://api.example.com/v1/orders
 Authorization: Bearer {{$auth.token("my-api")}}
 ```
 
-OpenIDEA gets the token before it sends the request, keeps it in memory while the project is open, and gets a new one when it expires. If the API answers `401`, the token is dropped: run the request again to use a new one. The token request uses the IDE's proxy settings and the environment's certificate check, and is not in the response history.
+OpenIDEA gets the token before it sends the request, keeps it in memory while the project is open, and gets a new one when it expires, with the server's refresh token if there is one. If the API answers `401`, the token is not used again: run the request again to use a new one. The token request uses the IDE's proxy settings and the environment's certificate check, and is not in the response history.
 
-| Field                       | Value                                                                                                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Type`                      | `OAuth2`, or `Mock` to use the value of `Token` without a server                                                                                                            |
-| `Grant Type`                | `Client Credentials`                                                                                                                                                        |
-| `Token URL`                 | The server's token endpoint. Redirects are not followed                                                                                                                     |
-| `Client ID`                 | The client's id                                                                                                                                                             |
-| `Client Secret`             | The client's secret                                                                                                                                                         |
-| `Client Credentials`        | Where the id and secret go: `basic` (the `Authorization` header, the default), `in body`, or `none` (the id in the body, no secret)                                         |
-| `Scope`                     | Optional. Scopes separated by spaces                                                                                                                                        |
-| `Custom Request Parameters` | Optional. More form parameters, such as `{ "audience": "orders" }`. A value is a string, an array to repeat the parameter, or `{ "Value": "…", "Use": "In Token Request" }` |
-| `Custom Request Headers`    | Optional. More headers, written the same way                                                                                                                                |
+| Field                       | Value                                                                                                                                                                                                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Type`                      | `OAuth2`, or `Mock` to use the values of `Token` and `ID Token` without a server                                                                                                                                                                       |
+| `Grant Type`                | `Client Credentials` or `Authorization Code`                                                                                                                                                                                                           |
+| `Token URL`                 | The server's token endpoint. Redirects are not followed                                                                                                                                                                                                |
+| `Client ID`                 | The client's id                                                                                                                                                                                                                                        |
+| `Client Secret`             | The client's secret. Optional for `Authorization Code`                                                                                                                                                                                                 |
+| `Client Credentials`        | Where the id and secret go: `basic` (the `Authorization` header, the default), `in body`, or `none` (the id in the body, no secret)                                                                                                                    |
+| `Scope`                     | Optional. Scopes separated by spaces                                                                                                                                                                                                                   |
+| `Custom Request Parameters` | Optional. More form parameters, such as `{ "audience": "orders" }`. A value is a string, an array to repeat the parameter, or `{ "Value": "…", "Use": "In Token Request" }` (also `In Auth Request` for the sign-in page; `Everywhere` is the default) |
+| `Custom Request Headers`    | Optional. More headers of the token request, written the same way                                                                                                                                                                                      |
+| `Use ID Token`              | `true`: `$auth.token` stands for the ID token                                                                                                                                                                                                          |
+
+With `Authorization Code`, you sign in in your web browser the first time. The response pane waits up to five minutes and can open the page again; **Stop Request** cancels. These fields describe the sign-in:
+
+| Field          | Value                                                                                                                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Auth URL`     | The server's sign-in page                                                                                                                                                                                                             |
+| `Redirect URL` | Optional. Where the browser comes back to: an `http` address of your computer, such as `http://localhost:8080/callback`. Register the same address with the server. Without it, OpenIDEA uses `http://127.0.0.1:<free port>/callback` |
+| `PKCE`         | On by default, with SHA-256. `false` turns it off; `{ "Code Challenge Method": "Plain", "Code Verifier": "…" }` sets the method (`Plain` or `SHA-256`) and, if you need one, the verifier                                             |
+
+The browser and the callback are on your computer also when the project is remote. A project open in a web browser can't sign in; use the desktop app.
 
 Fields are looked up like variables: the selected environment in the private file, then in the public file, then `$shared` in each. So you can keep only `Client Secret` in `http-client.private.env.json`. Values can use the environment's variables and `{{$env.NAME}}`.
 
@@ -513,7 +524,7 @@ Environment files are looked up from the destination's folder, so requests moved
 
 - `<>` references to previous responses (skipped).
 - Referring to another request's response, such as `{{login.response.body.token}}`. Pass the value through `client.global` in a response handler.
-- OAuth 2.0 grant types other than `Client Credentials`, `$auth.idToken`, and `$auth` as a JavaScript variable in a script.
+- The OAuth 2.0 grant types `Password`, `Device Authorization` and `Implicit`, and `$auth` as a JavaScript variable in a script.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
 - gRPC methods that take a stream of messages (client and bidirectional streaming), and showing a server stream while it runs.
