@@ -62,7 +62,15 @@ const legend = () => within(dialog()).queryByRole("status", { name: "Included ch
 
 function open(lists: ChangelistState, kind: "git" | "subversion", preferredList: string | null = null) {
   useChangelists.setState({ state: lists });
-  useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], heads: {}, status, kinds: { "/p": kind } });
+  useVcs.setState({
+    root: "/p",
+    repo: "/p",
+    roots: ["/p"],
+    heads: {},
+    status,
+    statusError: null,
+    kinds: { "/p": kind },
+  });
   render(<VcsDialogHost />);
   act(() => showCommitDialog(preferredList));
 }
