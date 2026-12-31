@@ -4858,6 +4858,7 @@
   "OS login service idle": "OS login service idle",
   "OS login service registered": "OS login service registered",
   "OTLP Settings…": "OTLP Settings…",
+  "Open the Agent Observability settings for OpenTelemetry export.": "Open the Agent Observability settings for OpenTelemetry export.",
   "OTLP push: Manual": "OTLP push: Manual",
   "OTLP push: Off (opt-in)": "OTLP push: Off (opt-in)",
   "OTLP traces endpoint": "OTLP traces endpoint",
