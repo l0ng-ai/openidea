@@ -4006,6 +4006,19 @@ describe("batch import", () => {
       expect(commands.agentRefreshSession).not.toHaveBeenCalled();
     });
 
+    it("offers refresh for an idle OpenCode task even after local turns", async () => {
+      const task = { ...useAgents.getState().tasks.get(id)!, imported: false, provider: "opencode" };
+      useAgents.setState({
+        tasks: new Map([[id, task]]),
+        entries: new Map([
+          [id, [...original, { type: "user", text: "IDE", sentMs: 1000, attachments: [], images: [] }]],
+        ]),
+      });
+      expect(taskMenu([task])).toContainEqual(expect.objectContaining({ action: "agents.refreshSession", arg: id }));
+      await executeAction("agents.refreshSession", id);
+      expect(commands.agentRefreshSession).toHaveBeenCalledWith(id);
+    });
+
     it("does not offer refresh after an IDE message", async () => {
       const imported = useAgents.getState().tasks.get(id)!;
       useAgents.setState({

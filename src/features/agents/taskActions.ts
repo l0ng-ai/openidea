@@ -485,7 +485,7 @@ export const taskActions: Action[] = [
   },
   {
     id: "agents.refreshSession",
-    title: "Refresh Imported Session",
+    title: "Refresh Session",
     category: "Agents",
     icon: "refresh",
     enabled: ({ ctx, arg }) => canRefreshSession(resolveSingleTask(arg, ctx)),
@@ -765,7 +765,11 @@ export const taskActions: Action[] = [
 ];
 
 function canRefreshSession(task: AgentTask | null): task is AgentTask {
-  if (!task?.imported || task.status !== "ready") return false;
+  if (!task || task.status !== "ready") return false;
+  const imported = !!task.imported;
+  const base = useAgents.getState().providers.find((p) => p.id === task.provider)?.base ?? task.provider;
+  if (!imported && base !== "opencode") return false;
+  if (!imported) return true;
   // The local prompt can reach the transcript before the task update.
   return !useAgents
     .getState()
