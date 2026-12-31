@@ -1017,7 +1017,16 @@ done
         write(&root, "app/target/ide-runtime-cp.txt", "");
         let model = crate::load(&root, &root.join("cache"), None);
         let target = module_target(&root, &model, &root.join("app"), false).unwrap();
-        let cp = target_classpath(&root, &model, &target, "runtime", true, "target/ide-runtime-cp.txt").unwrap();
+        let cp = target_classpath(
+            &root,
+            &model,
+            &target,
+            "runtime",
+            true,
+            "target/ide-runtime-cp.txt",
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!(std::env::split_paths(&cp).collect::<Vec<_>>(), [root.join("lib/target/classes")]);
     }
 
