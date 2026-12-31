@@ -938,6 +938,7 @@ fn column_literal(driver: DbDriver, column: &str, value: &str, binary: &[String]
                 format!("X'{hex}'")
             }
         }
+        _ if driver == DbDriver::SqlServer && !value.is_ascii() => format!("N{}", quote_literal(driver, value)),
         _ => quote_literal(driver, value),
     }
 }
@@ -2137,6 +2138,15 @@ mod tests {
             "DELETE FROM \"s\".\"t\" WHERE \"k\" IS NULL"
         );
         assert!(edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![] }, &[]).is_err());
+    }
+
+    #[test]
+    fn sqlserver_edits_use_unicode_literals_for_text_values_and_keys() {
+        let update = DbRowEdit::Update { key: vec![cv("id", Some("用户"))], values: vec![cv("name", Some("O'林"))] };
+        assert_eq!(
+            edit_statement(DbDriver::SqlServer, "dbo", "users", &update, &[]).unwrap(),
+            "UPDATE [dbo].[users] SET [name] = N'O''林' WHERE [id] = N'用户'"
+        );
     }
 
     #[test]

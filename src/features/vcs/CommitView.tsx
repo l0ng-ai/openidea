@@ -200,6 +200,7 @@ import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import { commitLegend, type LegendChunk } from "./commitLegend";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./CommitView.module.css";
 
 const EMPTY_ATTACHED: AttachedProject[] = [];
@@ -1262,7 +1263,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
 
   return (
     <div className={styles.changes}>
-      <div className={clsx(styles.toolbar, styles.changesToolbar)} role="toolbar" aria-label={tx("Changes")}>
+      <div
+        className={clsx(
+          styles.toolbar,
+          styles.changesToolbar,
+          mode !== "dialog" && toolbarStyles.toolWindowToolbarTight,
+        )}
+        role="toolbar"
+        aria-label={tx("Changes")}
+      >
         <div className={styles.changesTools}>
           <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges()} />
           {staging && (

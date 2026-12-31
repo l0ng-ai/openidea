@@ -13,6 +13,7 @@ import {
   SUPPORTED_LOCALES,
   t,
   tx,
+  txNumber,
   txPart,
   txTemplate,
   useI18n,
@@ -105,6 +106,12 @@ describe("t / locales", () => {
     expect(resolveLocale("it_IT")).toBe("it");
     expect(resolveLocale("xx")).toBe("en");
     expect(resolveLocale(undefined)).toBe(resolveLocale(navigator.language));
+  });
+
+  it("writes a whole number with the digit grouping of the UI language", async () => {
+    expect(txNumber(6210)).toBe("6,210");
+    await setLocale("pt");
+    expect(txNumber(6210)).toBe("6.210");
   });
 
   it("translates with English fallback, then the key itself", async () => {

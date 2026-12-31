@@ -3,7 +3,7 @@
 
 use crate::askpass::AuthPrompt;
 use crate::proxy::Proxy;
-use crate::secrets::{LegacyPasswordAction, SecretFile};
+use crate::secrets::{LegacyPasswordAction, SecretFile, for_caller};
 use crate::session::{ConnectError, DestinationReview, KeyPassphrases, PromptAnswer, Session, UnknownHostKey};
 use crate::target::{SshFiles, SshTarget, known_address, split_address};
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
@@ -264,7 +264,7 @@ impl SshManager {
         }
         let saved = self.saved.clone();
         let id = config.id.clone();
-        tokio::task::spawn_blocking(move || saved.get(&id)).await.ok().flatten()
+        tokio::task::spawn_blocking(for_caller(move || saved.get(&id))).await.ok().flatten()
     }
 
     /// The shared session of configuration `id`, connecting first if needed.
@@ -378,7 +378,7 @@ impl SshManager {
         self.entered.lock().insert(id.to_owned(), Zeroizing::new(password.clone()));
         if save {
             let (saved, id, password) = (self.saved.clone(), id.to_owned(), password.clone());
-            let result = tokio::task::spawn_blocking(move || saved.set(&id, &password)).await;
+            let result = tokio::task::spawn_blocking(for_caller(move || saved.set(&id, &password))).await;
             if let Ok(Err(e)) = result {
                 tracing::warn!("SSH proxy password kept for this session only: {}", e.message);
             }
@@ -393,7 +393,7 @@ impl SshManager {
         }
         // Off the async threads: the OS store may wait for the user.
         let (saved, id) = (self.saved.clone(), id.to_owned());
-        tokio::task::spawn_blocking(move || saved.get(&id)).await.ok().flatten()
+        tokio::task::spawn_blocking(for_caller(move || saved.get(&id))).await.ok().flatten()
     }
 
     /// A private session to `target`; an unknown host key is kept under `key`

@@ -1398,11 +1398,24 @@ describe("sort suggestions alphabetically", () => {
     expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
   });
 
-  it("ranks by the lookup text without highlighting its offsets in a different display label", () => {
+  it("highlights the match in the displayed label when lookup text differs", () => {
     const alias = { label: "getValue", displayLabel: "@getValue" };
     const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
     expect(sorted.options[0]).toBe(alias);
-    expect(sorted.getMatch?.(alias)).toEqual([]);
+    expect(sorted.getMatch?.(alias)).toEqual([1, 4]);
+  });
+
+  it("highlights single-character and prefix matches after a display-label prefix", () => {
+    const name = { label: "name", displayLabel: "@name" };
+    const nearest = (typed: string) =>
+      sortByNearest({ from: 0, options: [name], validFor: /^\w*$/ }, typed).getMatch?.(name);
+    expect(nearest("n")).toEqual([1, 2]);
+    expect(nearest("na")).toEqual([1, 3]);
+
+    const shown = { label: "display", displayLabel: "@shown" };
+    const unmatched = sortByNearest({ from: 0, options: [shown], validFor: /^\w*$/ }, "disp");
+    expect(unmatched.options).toEqual([shown]);
+    expect(unmatched.getMatch?.(shown)).toEqual([]);
   });
 
   it("orders by the declaration's distance, nearest first", () => {

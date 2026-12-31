@@ -389,6 +389,7 @@ pub fn run() {
                 if let Ok(project) = state.host.project(window.label()) {
                     project.agents.unsubscribe(window.label());
                 }
+                state.host.window_closed(window.label());
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
@@ -404,6 +405,18 @@ pub fn run() {
             {
                 page_swipe::forget(window.label());
                 titlebar::forget(window);
+            }
+            if let Some((windows::AuxKind::RunConfigs, parent)) = windows::auxiliary(window.label()) {
+                let _ = window.app_handle().emit_to(
+                    parent,
+                    "openidea://run-configs/closed",
+                    serde_json::json!({ "saved": false }),
+                );
+                let parent_closing =
+                    window.try_state::<WindowsState>().is_some_and(|w| w.quitting() || w.is_closing(parent));
+                if !parent_closing && let Some(parent_window) = window.app_handle().get_webview_window(parent) {
+                    windows::focus(&parent_window);
+                }
             }
             if windows::auxiliary_parent(window.label()).is_none() {
                 tracing::info!(window = window.label(), "project window closed");

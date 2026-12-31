@@ -19,7 +19,8 @@ import {
   type MenuItem,
 } from "@/ui";
 import { canSend } from "./composerModel";
-import { isBusy, isInterrupted, taskStatusLabel, type TaskListState } from "./model";
+import { isBusy, isInterrupted, taskDisplayTitle, taskStatusLabel, type TaskListState } from "./model";
+import { highlightRangesToIndices, hitKindLabel, setConversationJump, useHistorySearch } from "./historySearch";
 import { execution, isOpenRequest, requestLabel } from "./phoneTasks";
 import { openTaskChanges, useLocalHead } from "./session/ChangesTab";
 import { agentIcon, archiveTask, openHome, useAgents } from "./store";
@@ -152,6 +153,13 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     head ?? workspace?.branch ?? null,
     workspace?.path ?? null,
   );
+  const history = useHistorySearch(query, loaded && tasks.size > 0 && !pendingOnly);
+  const historyItems = history.results
+    .map((result) => {
+      const task = tasks.get(result.taskId);
+      return task ? { task, result } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
   const needsInput = (task: AgentTask) => task.status === "needsInput";
   const memberNeedsInput = (id: string) => swarmMembers.byCoordinator.get(id)?.some(needsInput);
   const source: Section[] = [
@@ -308,7 +316,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
         </div>
       )}
       <div ref={listRef} className={styles.list} onPointerDownCapture={list.hold}>
-        {list.sections.length === 0 && (
+        {list.sections.length === 0 && historyItems.length === 0 && !history.indexing && (
           <div className={styles.center}>
             {matches ? (
               <T>No matching tasks</T>
@@ -384,6 +392,56 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             </section>
           );
         })}
+        {matches && (historyItems.length > 0 || history.indexing) && (
+          <section>
+            <h3 className={styles.sectionHead}>
+              <Icon name="search" size={14} />
+              <T>In Conversations</T>
+              <span className={styles.count}>{historyItems.length}</span>
+              {history.indexing && (
+                <span className={styles.indexingStatus}>
+                  <Spinner size={11} />
+                  <T>Indexing…</T>
+                </span>
+              )}
+            </h3>
+            <ul className={styles.rows}>
+              {historyItems.map(({ task, result }) => {
+                const extraMatches = result.matchCount - result.topHits.length;
+                return result.topHits.map((hit, idx) => (
+                  <li key={`${task.id}:${hit.subagentId ?? ""}:${hit.entryIndex}`} className={styles.line}>
+                    <button
+                      type="button"
+                      className={styles.historyRow}
+                      onClick={(event) => {
+                        setConversationJump(task.id, hit, query);
+                        onSelect({ task: task.id }, event.currentTarget);
+                      }}
+                    >
+                      {idx === 0 && (
+                        <span className={styles.historyHeader}>
+                          <span className={styles.rowTitleText}>{taskDisplayTitle(task)}</span>
+                          {task.status === "archived" && (
+                            <span className={styles.historyTag}>
+                              <T>Archived</T>
+                            </span>
+                          )}
+                          {extraMatches > 0 && <span className={styles.count}>{tx`+${extraMatches} more`}</span>}
+                        </span>
+                      )}
+                      <span className={styles.historyExcerpt}>
+                        <span className={styles.historyTag}>{tx(hitKindLabel(hit.kind))}</span>
+                        <span className={styles.historySnippet}>
+                          <HighlightedText text={hit.snippet} indices={highlightRangesToIndices(hit.highlights)} />
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ));
+              })}
+            </ul>
+          </section>
+        )}
       </div>
       {!picker && count > 0 && (
         <footer className={styles.footer}>

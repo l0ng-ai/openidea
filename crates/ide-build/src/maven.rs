@@ -162,6 +162,10 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Last complete sync, independent of verbose tree diagnostics and the sync time.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub resolution: Option<u64>,
     /// Exclusions by dependency management key. A sync replaces the dependency tree
     /// but its output does not include the exclusions declared on each edge.
     #[serde(skip)]
@@ -2118,31 +2122,34 @@ pub(crate) fn load_with_repo(root: &Path, local_repo: Option<PathBuf>) -> MavenM
     load_with(root, local_repo, &[])
 }
 
-/// Maven `<activation><jdk>` matching for the forms used by real POMs: exact/prefix
-/// (`21`, `1.8`), negation (`!21`) and major-version ranges (`[17,)`).
-fn jdk_matches(spec: &str, jdk_version: Option<u32>) -> bool {
+/// Maven matches prefixes against the full JDK version and compares the first three numeric components for ranges.
+fn jdk_matches(spec: &str, jdk_version: Option<&str>) -> bool {
     let Some(jdk) = jdk_version else { return false };
     let spec = spec.trim();
-    match spec.strip_prefix('!') {
-        Some(spec) => !jdk_term_matches(spec.trim(), jdk),
-        None => jdk_term_matches(spec, jdk),
+    // After `!`, Maven treats even a range expression as a literal prefix.
+    if let Some(prefix) = spec.strip_prefix('!') {
+        return !jdk.starts_with(prefix);
     }
+
+    let Some(range) = spec.strip_prefix(['[', '(']).and_then(|s| s.strip_suffix([']', ')'])) else {
+        return jdk.starts_with(spec);
+    };
+    let Some((lower, upper)) = range.split_once(',') else { return false };
+    let Some(version) = jdk_range_version(jdk) else { return false };
+    let (lower, upper) = (lower.trim(), upper.trim());
+    let lower_ok = lower.is_empty()
+        || jdk_range_version(lower).is_some_and(|v| if spec.starts_with('[') { version >= v } else { version > v });
+    let upper_ok = upper.is_empty()
+        || jdk_range_version(upper).is_some_and(|v| if spec.ends_with(']') { version <= v } else { version < v });
+    lower_ok && upper_ok
 }
 
-fn jdk_term_matches(term: &str, jdk: u32) -> bool {
-    let term = term.trim();
-    if let Some(range) = term.strip_prefix('[').or_else(|| term.strip_prefix('('))
-        && let Some((lower, upper)) = range.split_once(',')
-    {
-        let lower = lower.trim().trim_end_matches([']', ')']);
-        let upper = upper.trim().trim_end_matches([']', ')']);
-        let lower_ok = lower.is_empty()
-            || java_version(lower).is_some_and(|v| if term.starts_with('[') { jdk >= v } else { jdk > v });
-        let upper_ok = upper.is_empty()
-            || java_version(upper).is_some_and(|v| if term.ends_with(']') { jdk <= v } else { jdk < v });
-        return lower_ok && upper_ok;
+fn jdk_range_version(value: &str) -> Option<[u32; 3]> {
+    let mut version = [0; 3];
+    for (slot, part) in version.iter_mut().zip(value.split(['-', '+']).next()?.split(['.', '_'])) {
+        *slot = part.parse().ok()?;
     }
-    java_version(term).is_some_and(|v| v == jdk)
+    Some(version)
 }
 
 pub(crate) fn load_with(root: &Path, local_repo: Option<PathBuf>, profiles: &[String]) -> MavenModel {
@@ -2531,10 +2538,11 @@ pub fn load_with_linked_jdk(
     root: &Path,
     local_repo: Option<PathBuf>,
     profiles: &[String],
-    jdk_version: Option<u32>,
+    jdk_version: Option<&str>,
     linked: &[String],
 ) -> MavenModel {
-    let activation = ProfileActivation { profiles: profiles.to_vec(), choices: Vec::new(), jdk: jdk_version };
+    let activation =
+        ProfileActivation { profiles: profiles.to_vec(), choices: Vec::new(), jdk: jdk_version.map(str::to_owned) };
     load_with_activation(root, local_repo, &activation, linked)
 }
 
@@ -3049,6 +3057,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
             aggregated,
             plugins,
             dependencies,
+            resolution: None,
             dependency_exclusions,
             system_paths,
             maven_system_paths,
@@ -3662,14 +3671,14 @@ pub struct PomNavigationOptions {
     pub local_repo: Option<PathBuf>,
     /// `-P` choices that decide which profile's management and properties apply.
     pub profiles: Vec<String>,
-    /// Maven's runtime JDK major, for `<activation><jdk>`.
-    pub jdk_version: Option<u32>,
+    /// Full version of the JDK running Maven, used to evaluate `<activation><jdk>`.
+    pub jdk_version: Option<String>,
 }
 
 impl PomNavigationOptions {
     fn resolver(&self) -> Resolver {
         let activation =
-            ProfileActivation { profiles: self.profiles.clone(), choices: Vec::new(), jdk: self.jdk_version };
+            ProfileActivation { profiles: self.profiles.clone(), choices: Vec::new(), jdk: self.jdk_version.clone() };
         Resolver::new(self.local_repo.clone(), activation)
     }
 }
@@ -8704,7 +8713,7 @@ mod tests {
         write_parent_child(tmp.path(), &parent, &child);
         let path = tmp.path().join("app/pom.xml");
         let text = std::fs::read_to_string(&path).unwrap();
-        let options = PomNavigationOptions { jdk_version: Some(21), ..PomNavigationOptions::default() };
+        let options = PomNavigationOptions { jdk_version: Some("21".into()), ..PomNavigationOptions::default() };
         let links = managed_declarations_with(&text, &path, options, Vec::new);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].version.as_deref(), Some("21.0"));
@@ -8713,7 +8722,7 @@ mod tests {
         let jdk8 = managed_declarations_with(
             &text,
             &path,
-            PomNavigationOptions { jdk_version: Some(8), ..PomNavigationOptions::default() },
+            PomNavigationOptions { jdk_version: Some("1.8".into()), ..PomNavigationOptions::default() },
             Vec::new,
         );
         assert_eq!(jdk8[0].version.as_deref(), Some("1.8"));
@@ -8729,11 +8738,46 @@ mod tests {
 
     #[test]
     fn jdk_profile_activation_supports_ranges_and_negation() {
-        assert!(jdk_matches("21", Some(21)));
-        assert!(jdk_matches("1.8", Some(8)));
-        assert!(jdk_matches("[17,)", Some(21)));
-        assert!(!jdk_matches("[17,21)", Some(21)));
-        assert!(jdk_matches("![17,)", Some(8)));
+        assert!(jdk_matches("21", Some("21")));
+        assert!(jdk_matches("1.8", Some("1.8")));
+        assert!(jdk_matches("[17,)", Some("21")));
+        assert!(!jdk_matches("[17,21)", Some("21")));
+        assert!(jdk_matches("![17,)", Some("1.8")));
+        assert!(jdk_matches("![17.0.10,18)", Some("17.0.20.1")));
+        assert!(!jdk_matches("!17.0.20", Some("17.0.20.1")));
+        assert!(jdk_matches("1.8.0_37", Some("1.8.0_372")));
+        assert!(jdk_matches("[17.0.9,17.0.20]", Some("17.0.20.1")));
+        assert!(!jdk_matches("[17.0.10,18)", Some("17.0.9")));
+        assert!(!jdk_matches("(17.0.20,18)", Some("17.0.20.1")));
+        assert!(jdk_matches("[21,)", Some("21-ea")));
+        assert!(!jdk_matches("!17.0.999", None));
+    }
+
+    #[test]
+    fn jdk_profiles_distinguish_patch_versions_within_the_same_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut profiles = String::new();
+        for (module, spec) in
+            [("major", "17"), ("future", "17.0.999"), ("range", "[17.0.999,18)"), ("negated", "!17.0.999")]
+        {
+            profiles.push_str(&format!(
+                "<profile><id>{module}</id><activation><jdk>{spec}</jdk></activation>\
+                 <modules><module>{module}</module></modules></profile>"
+            ));
+            write(root, &format!("{module}/pom.xml"), &format!("<project><artifactId>{module}</artifactId></project>"));
+        }
+        write(
+            root,
+            "pom.xml",
+            &format!(
+                "<project><artifactId>root</artifactId><packaging>pom</packaging><profiles>{profiles}</profiles></project>"
+            ),
+        );
+
+        let model = load_with_linked_jdk(root, None, &[], Some("17.0.20.1"), &[]);
+        assert_eq!(model.projects[0].modules, ["major/pom.xml", "negated/pom.xml"]);
+        assert_eq!(model.jdk_activations, ["17".to_owned(), "!17.0.999".to_owned()].into());
     }
 
     #[test]
@@ -8748,9 +8792,9 @@ mod tests {
 </project>"#,
         )
         .unwrap();
-        let off = load_with_linked_jdk(tmp.path(), None, &[], Some(17), &[]);
+        let off = load_with_linked_jdk(tmp.path(), None, &[], Some("17"), &[]);
         assert!(!off.projects.iter().any(|project| project.artifact_id == "jdk21"));
-        let on = load_with_linked_jdk(tmp.path(), None, &[], Some(21), &[]);
+        let on = load_with_linked_jdk(tmp.path(), None, &[], Some("21"), &[]);
         assert!(on.projects.iter().any(|project| project.artifact_id == "jdk21"));
     }
 
@@ -8771,10 +8815,10 @@ mod tests {
         );
         write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
         let load = |jdk| load_with_linked_jdk(root, None, &[], Some(jdk), &[]);
-        let off = load(17);
+        let off = load("17");
         assert!(off.projects[0].modules.is_empty());
         assert!(off.jdk_activations.is_empty());
-        let on = load(21);
+        let on = load("21");
         assert_eq!(on.projects[0].modules, ["modern/pom.xml"]);
         assert!(on.jdk_activations.contains("[21,)"));
     }
@@ -8798,11 +8842,13 @@ mod tests {
         write(root, "legacy/pom.xml", "<project><artifactId>legacy</artifactId></project>");
         write(root, "modern/pom.xml", "<project><artifactId>modern</artifactId></project>");
         let modules = |jdk| load_with_linked_jdk(root, None, &[], jdk, &[]).projects[0].modules.clone();
-        assert_eq!(modules(Some(8)), ["legacy/pom.xml"]);
-        assert_eq!(modules(Some(25)), ["modern/pom.xml"]);
+        assert_eq!(modules(Some("1.8")), ["legacy/pom.xml"]);
+        assert_eq!(modules(Some("1.8.0_372")), ["legacy/pom.xml"]);
+        assert_eq!(modules(Some("25")), ["modern/pom.xml"]);
+        assert_eq!(modules(Some("25.0.1")), ["modern/pom.xml"]);
         assert!(modules(None).is_empty());
         write(root, ".mvn/maven.config", "-Djava.specification.version=1.8\n");
-        assert_eq!(modules(Some(25)), ["legacy/pom.xml"]);
+        assert_eq!(modules(Some("25")), ["legacy/pom.xml"]);
     }
 
     /// The `<os><family>` of the machine running the tests.
@@ -8856,13 +8902,13 @@ mod tests {
 
         // The reactor `mvn validate` builds from these POMs on JDK 21: every condition of a
         // profile has to hold, and `dev` steps aside because other profiles of its POM are on.
-        let model = load_with_linked_jdk(root, None, &[], Some(21), &[]);
+        let model = load_with_linked_jdk(root, None, &[], Some("21"), &[]);
         assert_eq!(dirs(&model), ["", "core", "extras", "flavored", "native", "docs", "unlocked", "modern", "it"]);
         assert_eq!(on(&model), ["full", "flavor", "native", "with-docs", "unlocked", "modern", "ci"]);
 
         write(root, ".mvn/maven.config", "-Dquick\n");
         std::fs::write(root.join("build.lock"), "").unwrap();
-        let model = load_with_linked_jdk(root, None, &["!native".into(), "!with-docs".into()], Some(11), &[]);
+        let model = load_with_linked_jdk(root, None, &["!native".into(), "!with-docs".into()], Some("11"), &[]);
         assert_eq!(dirs(&model), ["", "core", "dev"]);
         assert_eq!(on(&model), ["dev"]);
     }
@@ -10228,7 +10274,7 @@ mod duplicate_dependency_tests {
         let with_jdk21 = duplicate_dependencies_with(
             &unsaved_child,
             &child_path,
-            PomNavigationOptions { jdk_version: Some(21), ..PomNavigationOptions::default() },
+            PomNavigationOptions { jdk_version: Some("21".into()), ..PomNavigationOptions::default() },
         );
         assert_eq!(
             with_jdk21.iter().map(|d| d.coordinate.as_str()).collect::<Vec<_>>(),
@@ -10243,7 +10289,7 @@ mod duplicate_dependency_tests {
         let with_jdk17 = duplicate_dependencies_with(
             &unsaved_child,
             &child_path,
-            PomNavigationOptions { jdk_version: Some(17), ..PomNavigationOptions::default() },
+            PomNavigationOptions { jdk_version: Some("17".into()), ..PomNavigationOptions::default() },
         );
         assert_eq!(
             with_jdk17.iter().map(|d| d.coordinate.as_str()).collect::<Vec<_>>(),

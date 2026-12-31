@@ -376,6 +376,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
+	/**  Searches the messages of the project's saved conversations. `cancel_request(request)` ends it. */
+	agentSearchHistory: (request: RequestId, query: string, limit: number) => typedError<AgentHistorySearchResult, IdeError>(__TAURI_INVOKE("agent_search_history", { request, query, limit })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  The agent's own session id for `task`, for resuming it in the agent's CLI. */
@@ -886,8 +888,8 @@ export const commands = {
 	 *  window exports through its local fs commands instead.
 	 */
 	dbExportFile: (path: string, text: string) => typedError<null, IdeError>(__TAURI_INVOKE("db_export_file", { path, text })),
-	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
-	dbFinishTransaction: (id: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
+	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<DbTransactionOutcome, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
+	dbFinishTransaction: (id: string, commit: boolean) => typedError<DbTransactionOutcome, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
 	dbHistory: (id: string) => typedError<DbHistoryEntry[], IdeError>(__TAURI_INVOKE("db_history", { id })),
 	dbImportGlobalSources: (sources: DataSource_Deserialize[]) => typedError<number, IdeError>(__TAURI_INVOKE("db_import_global_sources", { sources })),
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
@@ -1405,6 +1407,13 @@ export const commands = {
 	 */
 	fsDiffTexts: (files: KnownText[]) => typedError<TextDiff[], IdeError>(__TAURI_INVOKE("fs_diff_texts", { files })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
+	/**
+	 *  The files below `root` with one of `extensions` (no dot, any case), nearest folders first, as a
+	 *  walk with [`fs_read_dir`] finds them but in one request: over a remote connection each folder
+	 *  is a round trip. Skips excluded folders, folders named in `skip` and those starting with a dot;
+	 *  git-ignored files are included.
+	 */
+	fsFindByExtension: (root: string, extensions: string[], skip: string[], request: RequestId) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("fs_find_by_extension", { root, extensions, skip, request })),
 	/**
 	 *  The folder of the Java package `name` in the first of `roots` (folders or `<archive>!`) that has
 	 *  it, preferring one that also has the longer package `within`.
@@ -2836,8 +2845,8 @@ export const commands = {
 	/**  A local image in the project to use when no custom icon is set, as a data URL. */
 	projectDetectIcon: (root: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("project_detect_icon", { root })),
 	/**
-	 *  File › Rename Project…: the project's display name (title bar, recent
-	 *  projects); an empty `name` restores the folder name. Stored in the project's settings.
+	 *  File › Rename Project…: the project's display name (title bar, recent projects); an empty
+	 *  `name` restores the folder name.
 	 */
 	projectRename: (name: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("project_rename", { name })),
 	/**
@@ -4163,6 +4172,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_head", { repo, before, after, branch, checkout })),
+	vcsRestoreRevision: (paths: string[], rev: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_revision", { paths, rev })),
 	/**  "Restore" of the tag-deleted notification. */
 	vcsRestoreTag: (repo: string | null, deleted: DeletedTag) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_tag", { repo, deleted })),
 	vcsRestoreUnstaged: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_unstaged", { paths })),
@@ -4429,6 +4439,8 @@ export const commands = {
 	 *  Remote Development); a new window connects itself.
 	 */
 	windowOpenRemote: (target: RemoteTarget, path: string, newWindow: boolean, inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_remote", { target, path, newWindow, inTab })),
+	/**  Opens (or focuses) the Run/Debug Configurations window of `window`'s project window. */
+	windowOpenRunConfigs: (target: string | null, dirty: boolean, importSource: string | null, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_run_configs", { target, dirty, importSource, background })),
 	/**
 	 *  Opens this window's Settings window on `page` (or focuses it and navigates);
 	 *  `new_projects` edits the global layer only ("Settings for New Projects").
@@ -4499,6 +4511,8 @@ export const commands = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
+	runConfigs: RunConfigsLaunch_Serialize | null,
 } | null>("window_take_launch"),
 	/**
 	 *  Local bootstrap snapshot for a `settings-<parent>` window, avoiding a sequential
@@ -5552,6 +5566,13 @@ export type AgentFormOption = {
 	value: string,
 	label: string,
 	description?: string,
+};
+
+export type AgentHistorySearchResult = {
+	/**  Best match first. */
+	results: AgentSearchTaskResult[],
+	/**  Changed conversations are still being read: the same search can find more later. */
+	indexing: boolean,
 };
 
 /**  An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`. */
@@ -6686,6 +6707,33 @@ export type AgentSample = {
 	output?: number | null,
 	cacheRead?: number | null,
 	cacheCreation?: number | null,
+};
+
+/**  A range in UTF-16 units of [`AgentSearchHit::snippet`]. */
+export type AgentSearchHighlight = {
+	start: number,
+	end: number,
+};
+
+/**  One message that matches. */
+export type AgentSearchHit = {
+	/**  The subagent whose conversation has the message; `None` for the task's own. */
+	subagentId: string | null,
+	/**  Its index in that conversation. */
+	entryIndex: number,
+	kind: AgentSearchHitKind,
+	snippet: string,
+	highlights: AgentSearchHighlight[],
+};
+
+/**  Who wrote a message found by a conversation search. */
+export type AgentSearchHitKind = "user" | "agent";
+
+/**  A task with matching messages, the best few of them in `top_hits`. */
+export type AgentSearchTaskResult = {
+	taskId: string,
+	matchCount: number,
+	topHits: AgentSearchHit[],
 };
 
 /**  Tools › Agents: Command Execution Policy (whitelist and blacklist patterns). */
@@ -11419,6 +11467,8 @@ export type DbToolLine = {
 	text: string,
 };
 
+export type DbTransactionOutcome = "committed" | "rolledBack" | "noTransaction";
+
 export type DbTriggerInfo = {
 	name: string,
 	/**  `before`, `after`, `instead of`. */
@@ -12989,6 +13039,8 @@ export type EditorGeneralSettings = {
 	softWrapFiles?: string,
 	/**  Wrapped parts keep the original line's indent. */
 	softWrapIndent?: boolean,
+	/**  Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge. */
+	softWrapAtMargin?: boolean,
 	/**  Show virtual space at the file bottom. */
 	scrollPastEnd?: boolean,
 	/**  Remove trailing spaces on save from: `modified` lines | `all` lines. */
@@ -13113,6 +13165,8 @@ export type EditorSettings_Deserialize = {
 	fontWeight?: number,
 	/**  Typography Settings › Bold font weight: wherever the editor renders bold. */
 	boldFontWeight?: number,
+	/**  Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+	wholePixelWidth?: boolean,
 	general?: EditorGeneralSettings,
 	appearance?: EditorAppearanceSettings,
 	breadcrumbs?: BreadcrumbsSettings,
@@ -13194,6 +13248,8 @@ export type EditorSettings_Serialize = {
 	fontWeight: number,
 	/**  Typography Settings › Bold font weight: wherever the editor renders bold. */
 	boldFontWeight: number,
+	/**  Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+	wholePixelWidth: boolean,
 	general: EditorGeneralSettings,
 	appearance: EditorAppearanceSettings,
 	breadcrumbs: BreadcrumbsSettings,
@@ -17371,6 +17427,8 @@ export type Launch_Deserialize = {
 	editor?: EditorLaunch_Deserialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl?: string | null,
+	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
+	runConfigs?: RunConfigsLaunch_Deserialize | null,
 };
 
 /**  What a freshly opened window should do once its frontend is up. */
@@ -17404,6 +17462,8 @@ export type Launch_Serialize = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
+	runConfigs: RunConfigsLaunch_Serialize | null,
 };
 
 export type LegacyPasswordAction = "check" | "retry" | "removePlaintext";
@@ -22475,6 +22535,8 @@ export type RootKind = "source" | "test" | "resources" | "testResources" | "excl
 
 export type RouteSource = {
 	path: IpcPath,
+	/**  The content root outside the project folder it was found in. */
+	root?: IpcPath | null,
 	text: string,
 };
 
@@ -22572,6 +22634,32 @@ export type RunConfig_Serialize = {
 	/**  "Allow multiple instances": Run on a running config starts another one instead of restarting it. */
 	allowParallel?: boolean,
 } & RunExtras_Serialize;
+
+/**
+ *  Run/Debug Configurations window: which configuration to select, whether it has unsaved
+ *  pending changes ("Modify Run Configuration…"), and any pending import source.
+ */
+export type RunConfigsLaunch = RunConfigsLaunch_Serialize | RunConfigsLaunch_Deserialize;
+
+/**
+ *  Run/Debug Configurations window: which configuration to select, whether it has unsaved
+ *  pending changes ("Modify Run Configuration…"), and any pending import source.
+ */
+export type RunConfigsLaunch_Deserialize = {
+	target?: string | null,
+	dirty?: boolean,
+	import?: string | null,
+};
+
+/**
+ *  Run/Debug Configurations window: which configuration to select, whether it has unsaved
+ *  pending changes ("Modify Run Configuration…"), and any pending import source.
+ */
+export type RunConfigsLaunch_Serialize = {
+	target?: string | null,
+	dirty: boolean,
+	import?: string | null,
+};
 
 /**  RunExited data exchanged with the IDE. */
 export type RunExited = {

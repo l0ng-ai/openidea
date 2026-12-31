@@ -4,12 +4,12 @@
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
 import { mayOwnDjangoRoute } from "./django";
 import { MAX_HOPS, missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
-import { readRouteSources } from "../routeSources";
+import { readRouteSources, routeFolder } from "../routeSources";
 
 export const PYTHON_ENDPOINTS = "http.python";
 
@@ -200,7 +200,7 @@ const mayDeclareRoutes = (text: string) => mentionsFramework(text) || ROUTE_ON_I
 function sourceAt(root: string, path: string, text: string) {
   if (path.includes("/site-packages/")) return null;
   const project = projectOf(root);
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   return isSameOrInside(path, base) ? { path, rel: relativePath(base, path), text } : null;

@@ -5,7 +5,7 @@
  * it; it is read again when asked, or on connecting once it is older than a day.
  */
 import { call, commands } from "@/platform/ipc";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { shownNames, splitTarget } from "./model";
 import { loadDatabases, sourceById, useDatabase } from "./store";
@@ -151,7 +151,7 @@ export async function introspectSource(id: string): Promise<void> {
   if (!current()) return;
   const stopped = cancelled.get(sourceId)?.() ?? false;
   cancelled.delete(sourceId);
-  const total = tables.toLocaleString("en");
+  const total = txNumber(tables);
   const read = done - failed.length;
   const unread = failed.length;
   if (!stopped) {

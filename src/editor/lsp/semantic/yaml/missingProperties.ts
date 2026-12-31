@@ -3,7 +3,7 @@ import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
-import { decodeQuotedYamlKey } from "@/editor/core/cm/yamlKey";
+import { yamlKeyName } from "@/editor/core/cm/yamlKey";
 import { contentEnd } from "@/editor/core/cm/yamlMove";
 import { missingPropertyFixes, type MissingPlace } from "../missingProperties";
 
@@ -63,12 +63,7 @@ function placeIn(state: EditorState, from: number, to: number): MissingPlace | n
   // At the only key of an item (`- id: a`) yaml-language-server puts pieces of that line into the
   // further lines of the property it completes.
   const keyOnly = pairs.length === 1 && isItem(mapping);
-  const names = pairs.map((pair) => {
-    const key = pair.getChild("Key");
-    if (!key) return "";
-    const raw = state.sliceDoc(key.from, key.to);
-    return key.firstChild?.name === "QuotedLiteral" ? (decodeQuotedYamlKey(raw) ?? raw) : raw;
-  });
+  const names = pairs.map((pair) => yamlKeyName(state, pair) ?? "");
   return {
     has: new Set(names),
     ask: first.from,

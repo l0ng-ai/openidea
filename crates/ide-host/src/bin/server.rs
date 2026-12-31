@@ -429,6 +429,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(peer.clone());
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} ready", env!("CARGO_PKG_VERSION"));
@@ -522,6 +523,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(clients.clone());
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
@@ -1049,6 +1051,13 @@ fn build_dispatcher(plugins: &Option<Arc<RemotePlugins>>, plugin_languages: Arc<
         async move {
             let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
+            // The desktop that keeps the proxy password answers only once its window is open.
+            let host = c.host.clone();
+            ide_host::ops::blocking(move || {
+                host.apply_proxy();
+                Ok(())
+            })
+            .await?;
             Ok(report)
         }
     });

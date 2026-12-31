@@ -700,6 +700,14 @@ server.servlet.context-path=/v1\\u0032`);
 });
 
 describe("body types from other files", () => {
+  it("uses JSON strings for byte arrays but keeps boxed and nested arrays as lists", () => {
+    const java = parseSource("record Upload(byte[] data, Byte[] boxed, int[] counts, byte[][] parts) {}");
+    const kotlin = parseSource("data class Attachment(val bytes: ByteArray?, val counts: IntArray)");
+    const lookup = (name: string) => [...java.classes, ...kotlin.classes].find((c) => c.name === name) ?? null;
+    expect(skeleton("Upload", lookup)).toEqual({ data: "", boxed: [], counts: [], parts: [] });
+    expect(skeleton("Attachment", lookup)).toEqual({ bytes: "", counts: [] });
+  });
+
   it("follows the import to the same source root, then the controller's directory", async () => {
     const files: Record<string, string> = {
       "/p/src/main/java/com/example/demo/dto/CreateUser.java":

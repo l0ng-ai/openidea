@@ -24,6 +24,7 @@ import {
   cancelResultLoad,
   closeResult,
   consoleHasPending,
+  consoleUsesManualCommit,
   countResult,
   executeConsole,
   explainConsole,
@@ -32,6 +33,7 @@ import {
   pinResult,
   readResultPage,
   readResultRow,
+  rebindConsole,
   rerunResult,
   runSql,
   setManualCommit,
@@ -44,6 +46,7 @@ import { ALL_ROWS, ALL_ROWS_CHUNK } from "./resultView";
 import { registerResultTabActions } from "./resultTabActions";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { MessagesHost } from "@/workbench/messages";
+import * as messages from "@/workbench/messages";
 import * as contributions from "@/workbench/contributions";
 import { provideToolWindowService } from "@/workbench/contributions";
 
@@ -759,6 +762,25 @@ describe("editable result grid", () => {
 
     expect(screen.getByRole("gridcell", { name: "Bob" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("fills editable cells without changing computed columns or submitting", async () => {
+    show(
+      "SELECT id, length(name) AS size, name FROM users",
+      [{ name: "id" }, { name: "size" }, { name: "name" }],
+      [
+        ["1", "3", "Ann"],
+        ["2", "3", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[5]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Ada" } });
+    expect(cells.map((cell) => cell.textContent)).toEqual(["1", "3", "Ada", "2", "3", "Ada"]);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
   it("keeps an aliased column read-only while the plain ones stay editable", async () => {
@@ -1537,7 +1559,7 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
       return Promise.resolve({ status: "ok", data: statements });
     });
     backend.setConsoleManualCommit.mockResolvedValue({ status: "ok", data: false });
-    backend.finishConsoleTransaction.mockResolvedValue({ status: "ok", data: null });
+    backend.finishConsoleTransaction.mockResolvedValue({ status: "ok", data: "committed" });
     backend.execute.mockImplementation((_r: unknown, _id: unknown, statements: Array<{ text: string }>) =>
       Promise.resolve({
         status: "ok",
@@ -2042,6 +2064,114 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(false);
   });
 
+  describe("manual transaction outcomes", () => {
+    const notify = vi.fn();
+    const pending = () => consoleHasPending(useDatabase.getState(), "pg", "a.sql");
+    const manual = () => consoleUsesManualCommit(useDatabase.getState(), "pg", "a.sql");
+    const noTransaction = "There is no open transaction. Check whether your changes were saved.";
+
+    beforeEach(async () => {
+      useDatabase.setState({
+        sources: [
+          { id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } },
+          { id: "other", name: "Other", driver: "postgres" },
+        ],
+      });
+      await runIn("a.sql", "INSERT INTO t VALUES (1)");
+      expect(pending()).toBe(true);
+      useDatabase.setState({ output: [] });
+      const notifications = vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+      const ask = vi.spyOn(messages, "ask").mockResolvedValue({ button: "commit", checked: false });
+      return () => {
+        ask.mockRestore();
+        notifications.mockRestore();
+      };
+    });
+
+    function expectCommitError(body: string) {
+      const { output } = useDatabase.getState();
+      expect(output).toContainEqual(expect.objectContaining({ kind: "error", text: `[Local] ${body}`, path: "a.sql" }));
+      expect(output.map((line) => line.text)).not.toContain("Transaction committed");
+      expect(output.map((line) => line.text)).not.toContain("commit");
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({ level: "error", title: "Cannot commit", body }),
+      );
+    }
+
+    describe.each([
+      {
+        outcome: "rolledBack",
+        body: "The transaction was aborted by an earlier error and has been rolled back. Changes made in it were not saved.",
+      },
+      { outcome: "noTransaction", body: noTransaction },
+    ])("commit returns $outcome", ({ outcome, body }) => {
+      beforeEach(() => {
+        backend.finishConsoleTransaction.mockResolvedValueOnce({ status: "ok", data: outcome });
+      });
+
+      it("reports the error and clears pending changes", async () => {
+        expect(await finishTransaction("pg", true, "a.sql")).toBe(false);
+        expect(pending()).toBe(false);
+        expectCommitError(body);
+      });
+
+      it("stops the switch to auto-commit and retries without asking", async () => {
+        await setManualCommit("pg", false, "a.sql");
+        expect(backend.finishConsoleTransaction).toHaveBeenCalledExactlyOnceWith("pg", "a.sql", true);
+        expect(manual()).toBe(true);
+        expect(pending()).toBe(false);
+        expectCommitError(body);
+        await setManualCommit("pg", false, "a.sql");
+        expect(manual()).toBe(false);
+        expect(messages.ask).toHaveBeenCalledOnce();
+      });
+
+      it("stops the data source switch and retries without asking", async () => {
+        expect(await rebindConsole("a.sql", "other")).toBe(false);
+        expect(backend.finishConsoleTransaction).toHaveBeenCalledExactlyOnceWith("pg", "a.sql", true);
+        expect(useDatabase.getState().consoles["a.sql"]).toBe("pg");
+        expect(pending()).toBe(false);
+        expectCommitError(body);
+        expect(await rebindConsole("a.sql", "other")).toBe(true);
+        expect(useDatabase.getState().consoles["a.sql"]).toBe("other");
+        expect(messages.ask).toHaveBeenCalledOnce();
+      });
+    });
+
+    it("keeps changes pending on a server error until the next commit returns noTransaction", async () => {
+      const message = "[23505] duplicate key value violates unique constraint";
+      backend.finishConsoleTransaction
+        .mockResolvedValueOnce({ status: "error", error: { kind: "invalidInput", message } })
+        .mockResolvedValueOnce({ status: "ok", data: "noTransaction" });
+      expect(await finishTransaction("pg", true, "a.sql")).toBe(false);
+      expect(pending()).toBe(true);
+      expectCommitError(message);
+      expect(await finishTransaction("pg", true, "a.sql")).toBe(false);
+      expect(pending()).toBe(false);
+      expectCommitError(noTransaction);
+    });
+
+    it.each(["committed", null])("accepts commit with %s", async (data) => {
+      backend.finishConsoleTransaction.mockResolvedValueOnce({ status: "ok", data });
+      expect(await finishTransaction("pg", true, "a.sql")).toBe(true);
+      expect(pending()).toBe(false);
+      expect(useDatabase.getState().output).toContainEqual(
+        expect.objectContaining({ kind: "result", text: "Transaction committed" }),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("accepts rollback with noTransaction", async () => {
+      backend.finishConsoleTransaction.mockResolvedValueOnce({ status: "ok", data: "noTransaction" });
+      expect(await finishTransaction("pg", false, "a.sql")).toBe(true);
+      expect(pending()).toBe(false);
+      expect(useDatabase.getState().output).toContainEqual(
+        expect.objectContaining({ kind: "result", text: "Transaction rolled back" }),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    });
+  });
+
   it("refuses a manual query on an older host and when the previous transaction is lost", async () => {
     useDatabase.setState({
       sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
@@ -2442,7 +2572,7 @@ describe("All rows", () => {
       project: { ...project, root: `/test/all-rows-${++projectId}` } as NonNullable<typeof project>,
     });
     backend.setConsoleManualCommit.mockReset().mockResolvedValue({ status: "ok", data: false });
-    backend.finishConsoleTransaction.mockReset().mockResolvedValue({ status: "ok", data: false });
+    backend.finishConsoleTransaction.mockReset().mockResolvedValue({ status: "ok", data: "committed" });
     backend.releaseConsole.mockReset().mockResolvedValue({ status: "ok", data: null });
     useDatabase.setState({
       maxRows: 500,
@@ -2732,6 +2862,31 @@ describe("All rows", () => {
     await act(async () => render(<ResultsView />));
     expect(screen.getByText("1-1 loaded")).toBeVisible();
     expect(screen.queryByText("1-1 of 1")).toBeNull();
+  });
+
+  it("groups the digits of the pager's range, total and page sizes", async () => {
+    backend.driver = "postgres";
+    const tab = show(
+      "SELECT n FROM audit_numbers ORDER BY n",
+      [{ name: "n" }],
+      Array.from({ length: 10 }, (_, i) => [String(1231 + i)]),
+    );
+    tab.page = 123;
+    tab.pageSize = 10;
+    tab.total = 6210;
+    tab.outcome.result!.hasMore = true;
+
+    await act(async () => render(<ResultsView />));
+
+    expect(screen.getByText("1,231-1,240 of 6,210")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "10",
+      "100",
+      "500",
+      "1,000",
+      "All",
+    ]);
   });
 
   it("offers All in the result pager, shows 1-N of N and disables paging", async () => {
