@@ -194,7 +194,15 @@ function publish(view: EditorView) {
 }
 
 const typedChange = (u: ViewUpdate) =>
-  u.transactions.some((tr) => tr.isUserEvent("input.type") || tr.isUserEvent("delete"));
+  u.transactions.some(
+    (tr) =>
+      tr.isUserEvent("input.type") ||
+      tr.isUserEvent("delete") ||
+      // Enter / smart newline and (multi-line) paste also end a typing
+      // session worth a suggestion. Accepting a ghost (`input.complete`)
+      // and other commands must not fire another request.
+      (tr.isUserEvent("input") && !tr.isUserEvent("input.type") && !tr.isUserEvent("input.complete")),
+  );
 
 const inlinePlugin = ViewPlugin.fromClass(
   class {
