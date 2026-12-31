@@ -11,7 +11,6 @@ import { hostSupports } from "@/platform/hostCommands";
 import { isRemoteWindow } from "@/platform/remote";
 import { invokeLocal } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
-import { sampleDevFiles } from "@/workbench/devSampleFiles";
 import { upsertTask } from "@/workbench/tasks";
 import { isInside, joinPath, nameOf, parentOf } from "./paths";
 
@@ -431,11 +430,16 @@ export function sampleFs(root: string): MemoryFs {
   const f = (rel: string, content: string | null = "") => [joinPath(root, rel), content] as const;
   const fs = new MemoryFs(
     Object.fromEntries([
-      ...Object.entries(sampleDevFiles(root)),
+      f("src/main/kotlin/com/acme/orders/model/Order.kt"),
+      f("src/main/kotlin/com/acme/orders/model/OrderStatus.kt"),
+      f("src/main/kotlin/com/acme/orders/service/OrderService.kt"),
+      f("src/main/kotlin/com/acme/orders/OrderController.kt"),
       f("src/main/kotlin/com/acme/orders/OrderDto.kt"),
       f("src/main/kotlin/com/acme/orders/PageRequest.kt"),
+      f("src/main/kotlin/com/acme/orders/OrderApplication.kt"),
       f("src/main/resources/application.yml"),
       f("src/main/resources/logo.png"),
+      f("src/test/kotlin/com/acme/orders/OrderControllerTest.kt"),
       f("build", null),
       f("build/classes/Main.class"),
       f(".git/HEAD"),
@@ -443,6 +447,17 @@ export function sampleFs(root: string): MemoryFs {
       f("build.gradle.kts"),
       f("settings.gradle.kts"),
       f("README.md"),
+      f(
+        "App.tsx",
+        `export function App() {
+  return (
+    <div>
+      <b>x</b>
+    </div>
+  );
+}
+`,
+      ),
       ...Array.from({ length: 10_000 }, (_, i) => f(`generated/item${i + 1}.json`)),
     ]),
     root,
