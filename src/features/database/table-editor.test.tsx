@@ -1787,6 +1787,13 @@ describe("All rows", () => {
     });
     await screen.findByRole("gridcell", { name: "Ann" });
     fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "100",
+      "500",
+      "1,000",
+      "5,000",
+      "All",
+    ]);
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
     const allCalls = backend.page.mock.calls.map((call) => [call[6], call[7], call[8]]);

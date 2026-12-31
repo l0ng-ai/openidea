@@ -14,7 +14,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState 
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { baseExtensions, compartments } from "@/editor/core/cm/setup";
 import { executeAction } from "@/platform/actions";
-import { tx, useTx } from "@/platform/i18n";
+import { tx, txNumber, useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import {
   call,
@@ -725,7 +725,9 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                           disabled={result.page === 0}
                           onClick={() => setPage(result.page - 1)}
                         />
-                        <span className={dbStyles.resultPagerRange}>{t`${first}-${last} of ${total}`}</span>
+                        <span
+                          className={dbStyles.resultPagerRange}
+                        >{t`${txNumber(first)}-${txNumber(last)} of ${txNumber(total)}`}</span>
                         <IconButton
                           size="small"
                           icon="chevron-right"
@@ -735,7 +737,7 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                         />
                       </>
                     ) : (
-                      <span className={dbStyles.resultPagerRange}>{t`${result.data.rows.length} rows`}</span>
+                      <span className={dbStyles.resultPagerRange}>{t`${txNumber(result.data.rows.length)} rows`}</span>
                     )}
                   </Toolbar>
                 </div>
@@ -748,7 +750,7 @@ export function WorkspaceEditor({ input }: { input: EditorInput }) {
                     key={index}
                     className={dbStyles.outputLine}
                   >
-                    {resultLabel(index + 1)} · {t`${data.rows.length} rows`}
+                    {resultLabel(index + 1)} · {t`${txNumber(data.rows.length)} rows`}
                     {data.elapsedMs !== null && ` · ${formatElapsed(data.elapsedMs)}`}
                   </div>
                 ))}
