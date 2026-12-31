@@ -368,6 +368,21 @@ pub struct MavenPlugin {
     pub goals: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MavenExclusion {
+    pub group_id: String,
+    pub artifact_id: String,
+}
+
+impl MavenExclusion {
+    /// Whether this `<exclusion>` matches `group_id:artifact_id`, honoring Maven's `*` wildcard.
+    pub fn matches(&self, group_id: &str, artifact_id: &str) -> bool {
+        (self.group_id == "*" || self.group_id == group_id)
+            && (self.artifact_id == "*" || self.artifact_id == artifact_id)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MavenDependency {
@@ -394,6 +409,10 @@ pub struct MavenDependency {
     #[serde(default)]
     #[specta(optional)]
     pub managed_from: Option<String>,
+    /// `<exclusions>` declared on this dependency (or inherited from `<dependencyManagement>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(skip)]
+    pub exclusions: Vec<MavenExclusion>,
 }
 
 impl MavenDependency {
@@ -491,6 +510,7 @@ struct RawDep {
     scope: Option<String>,
     system_path: Option<String>,
     optional: Option<String>,
+    exclusions: Vec<MavenExclusion>,
 }
 
 impl RawDep {
@@ -640,6 +660,13 @@ impl CompilerLevel {
 }
 
 fn read_dep(e: &Element) -> Option<RawDep> {
+    let exclusions = e
+        .list("exclusions", "exclusion")
+        .into_iter()
+        .filter_map(|ex| {
+            Some(MavenExclusion { group_id: ex.text_of("groupId")?, artifact_id: ex.text_of("artifactId")? })
+        })
+        .collect();
     Some(RawDep {
         group_id: e.text_of("groupId")?,
         artifact_id: e.text_of("artifactId")?,
@@ -649,6 +676,7 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         scope: e.text_of("scope"),
         system_path: e.text_of("systemPath"),
         optional: e.text_of("optional"),
+        exclusions,
     })
 }
 
@@ -2836,6 +2864,16 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 .map(i)
                 .unwrap_or_else(|| "compile".into())
         };
+        let exclusions_of = |d: &RawDep| -> Vec<MavenExclusion> {
+            let raw = if !d.exclusions.is_empty() {
+                d.exclusions.as_slice()
+            } else if let Some(m) = management(d) {
+                m.exclusions.as_slice()
+            } else {
+                &[]
+            };
+            raw.iter().map(|ex| MavenExclusion { group_id: i(&ex.group_id), artifact_id: i(&ex.artifact_id) }).collect()
+        };
         let dependencies = ctx
             .deps
             .iter()
@@ -2847,6 +2885,7 @@ fn load_resolving(resolver: &mut Resolver, root: &Path, linked: &[String], tops:
                 classifier: d.classifier.as_deref().map(i),
                 scope: scope(d),
                 optional: d.optional.as_deref().is_some_and(|v| i(v).eq_ignore_ascii_case("true")),
+                exclusions: exclusions_of(d),
                 ..MavenDependency::default()
             })
             .collect();
@@ -3395,6 +3434,7 @@ pub(crate) fn read_effective_pom(text: &str, local_repo: Option<&Path>) -> (Effe
                     classifier: d.classifier.clone(),
                     scope: d.scope.clone().unwrap_or_else(|| "compile".into()),
                     optional: d.optional.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("true")),
+                    exclusions: d.exclusions.clone(),
                     ..MavenDependency::default()
                 })
                 .collect();

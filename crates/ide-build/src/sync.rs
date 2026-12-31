@@ -765,6 +765,26 @@ fn without_credentials(text: &str) -> String {
     out
 }
 
+/// Copies `<exclusions>` from POM-parsed `source` dependencies onto matching direct
+/// dependencies in `target` when `target` carries none (e.g. from `dependency:tree`
+/// output or a cache written before exclusions were recorded).
+fn preserve_exclusions(target: &mut [MavenDependency], source: &[MavenDependency]) {
+    for dep in target {
+        if !dep.exclusions.is_empty() {
+            continue;
+        }
+        if let Some(src) = source.iter().find(|s| {
+            !s.exclusions.is_empty()
+                && s.group_id == dep.group_id
+                && s.artifact_id == dep.artifact_id
+                && s.kind == dep.kind
+                && s.classifier == dep.classifier
+        }) {
+            dep.exclusions = src.exclusions.clone();
+        }
+    }
+}
+
 fn coordinates(dep: &MavenDependency) -> String {
     format!("{}:{}:{}", dep.group_id, dep.artifact_id, dep.version.as_deref().unwrap_or("?"))
 }
@@ -804,7 +824,9 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
             if !c.plugins.is_empty() {
                 p.plugins = c.plugins.clone();
             }
-            p.dependencies = c.dependencies.clone();
+            let mut deps = c.dependencies.clone();
+            preserve_exclusions(&mut deps, &p.dependencies);
+            p.dependencies = deps;
         }
     }
 }
@@ -1393,7 +1415,14 @@ pub fn sync_maven_skipping(
         let start = cache.projects.len();
         for (key, plugins, deps) in effective_projects {
             let Some(pom) = members.get(&key) else { continue };
-            let dependencies = trees.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or(deps);
+            let dependencies = match trees.iter().find(|(k, _)| *k == key) {
+                Some((_, t)) => {
+                    let mut t = t.clone();
+                    preserve_exclusions(&mut t, &deps);
+                    t
+                }
+                None => deps,
+            };
             cache.projects.push(CachedMavenProject { key, pom: Some((*pom).clone()), plugins, dependencies });
         }
         let checked = match &reactor {
@@ -2366,6 +2395,56 @@ printf '@openidea-model\t%s\n' '{app}'
         assert!(model.stale);
         // The POM changed: the stale effective dependencies must not hide the new one (#249).
         assert_eq!(model.projects[0].dependencies[0].artifact_id, "fresh");
+    }
+
+    #[test]
+    fn apply_maven_cache_preserves_pom_exclusions_when_cached_tree_omits_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let cache_dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+              <groupId>demo</groupId><artifactId>a</artifactId><version>1</version>
+              <dependencies><dependency>
+                <groupId>demo</groupId><artifactId>b</artifactId><version>1</version>
+                <exclusions><exclusion><groupId>demo</groupId><artifactId>c</artifactId></exclusion></exclusions>
+              </dependency></dependencies>
+            </project>"#,
+        )
+        .unwrap();
+        let mut model = maven::load_with_repo(&root, None);
+        let cache = MavenCache {
+            version: MAVEN_CACHE_VERSION,
+            hash: hash_files(&maven::build_files(&root, &model)),
+            at_ms: 1.0,
+            error: None,
+            verbose: true,
+            jdk_activations: None,
+            option_hash: None,
+            projects: vec![CachedMavenProject {
+                key: "demo:a".into(),
+                pom: Some("pom.xml".into()),
+                plugins: Vec::new(),
+                dependencies: vec![MavenDependency {
+                    group_id: "demo".into(),
+                    artifact_id: "b".into(),
+                    version: Some("1".into()),
+                    kind: "jar".into(),
+                    scope: "compile".into(),
+                    ..MavenDependency::default()
+                }],
+            }],
+            missing_poms: Vec::new(),
+            history: Vec::new(),
+        };
+        write_cache(&cache_dir, MAVEN_CACHE, &cache).unwrap();
+        apply_maven_cache(&root, &cache_dir, &mut model);
+        assert_eq!(
+            model.projects[0].dependencies[0].exclusions,
+            vec![maven::MavenExclusion { group_id: "demo".into(), artifact_id: "c".into() }]
+        );
     }
 
     #[test]

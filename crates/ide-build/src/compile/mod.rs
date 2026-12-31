@@ -1654,19 +1654,29 @@ fn maven_upstream_projects<'a>(
         .filter(|dep| runtime_only && dep.resolved() && matches!(dep.scope.as_str(), "provided" | "test"))
         .map(dependency_key)
         .collect();
-    let mut pending = vec![*start];
-    let mut seen = HashSet::new();
+    let mut pending: Vec<(&maven::MavenProject, std::collections::BTreeSet<usize>)> =
+        vec![(*start, std::collections::BTreeSet::new())];
+    // Per visited project, track exclusion sets already explored. A path with a superset of
+    // an already-explored exclusion set cannot reach any new edges; a path with fewer
+    // exclusions (e.g. a diamond branch without the exclusion) is still explored.
+    let mut seen: HashMap<&str, Vec<std::collections::BTreeSet<usize>>> = HashMap::new();
+    let mut included = HashSet::new();
     let mut classes = HashSet::from([&start.pom]);
     let mut tests = HashSet::new();
     if test {
         tests.insert(&start.pom);
     }
     let mut projects = Vec::new();
-    while let Some(p) = pending.pop() {
-        if !seen.insert(&p.pom) {
+    while let Some((p, active_exclusions)) = pending.pop() {
+        let explored = seen.entry(p.pom.as_str()).or_default();
+        if explored.iter().any(|prev| prev.is_subset(&active_exclusions)) {
             continue;
         }
-        projects.push(p);
+        explored.retain(|prev| !active_exclusions.is_subset(prev));
+        explored.push(active_exclusions.clone());
+        if included.insert(&p.pom) {
+            projects.push(p);
+        }
         for dep in &p.dependencies {
             if !dep.resolved()
                 || dep.scope == "system"
@@ -1675,14 +1685,25 @@ fn maven_upstream_projects<'a>(
             {
                 continue;
             }
-            if let Some(upstream) = reactor_dependency(&reactor, dep) {
+            if let Some((idx, upstream)) = reactor_dependency_indexed(&reactor, dep) {
+                if active_exclusions.contains(&idx) {
+                    continue;
+                }
                 if matches!(dep.classifier.as_deref(), None | Some("" | "tests")) || dep.kind == "test-jar" {
                     classes.insert(&upstream.pom);
                 }
                 if is_test_jar_dependency(dep) {
                     tests.insert(&upstream.pom);
                 }
-                pending.push(upstream);
+                let mut next_exclusions = active_exclusions.clone();
+                if !dep.exclusions.is_empty() {
+                    for (r_idx, candidate) in reactor.iter().enumerate() {
+                        if dep.exclusions.iter().any(|ex| ex.matches(&candidate.group_id, &candidate.artifact_id)) {
+                            next_exclusions.insert(r_idx);
+                        }
+                    }
+                }
+                pending.push((upstream, next_exclusions));
             }
         }
     }
@@ -1693,7 +1714,14 @@ fn reactor_dependency<'a>(
     reactor: &[&'a maven::MavenProject],
     dep: &maven::MavenDependency,
 ) -> Option<&'a maven::MavenProject> {
-    reactor.iter().copied().find(|u| {
+    reactor_dependency_indexed(reactor, dep).map(|(_, project)| project)
+}
+
+fn reactor_dependency_indexed<'a>(
+    reactor: &[&'a maven::MavenProject],
+    dep: &maven::MavenDependency,
+) -> Option<(usize, &'a maven::MavenProject)> {
+    reactor.iter().copied().enumerate().find(|(_, u)| {
         u.group_id == dep.group_id
             && u.artifact_id == dep.artifact_id
             && dep.version.as_ref().is_none_or(|v| *v == u.version)
@@ -3559,6 +3587,152 @@ mod tests {
                 "another linked reactor is external"
             );
         }
+    }
+
+    #[test]
+    fn maven_upstream_projects_honors_exclusions_wildcards_and_diamonds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let project = |dir: &str, deps: Vec<maven::MavenDependency>| maven::MavenProject {
+            pom: format!("{dir}/pom.xml"),
+            dir: dir.into(),
+            group_id: "demo".into(),
+            artifact_id: dir.into(),
+            version: "1".into(),
+            aggregated: true,
+            dependencies: deps,
+            ..Default::default()
+        };
+        let dep = |artifact: &str, exclusions: &[(&str, &str)]| maven::MavenDependency {
+            group_id: "demo".into(),
+            artifact_id: artifact.into(),
+            version: Some("1".into()),
+            scope: "compile".into(),
+            exclusions: exclusions
+                .iter()
+                .map(|(g, a)| maven::MavenExclusion { group_id: (*g).into(), artifact_id: (*a).into() })
+                .collect(),
+            ..Default::default()
+        };
+
+        // S -> A -> B (excludes C) -> C: C must be omitted from S's classpath projects.
+        let make_model = |projects: Vec<maven::MavenProject>| {
+            let mut all = projects;
+            all.insert(
+                0,
+                maven::MavenProject {
+                    pom: "pom.xml".into(),
+                    artifact_id: "reactor".into(),
+                    modules: all.iter().map(|p| p.pom.clone()).collect(),
+                    ..Default::default()
+                },
+            );
+            maven::MavenModel { projects: all, ..Default::default() }
+        };
+        let names = |m: &maven::MavenModel| -> Vec<String> {
+            maven_classpath_projects(root, m, &root.join("s"), false)
+                .into_iter()
+                .map(|p| p.artifact_id.clone())
+                .collect()
+        };
+
+        let basic = make_model(vec![
+            project("s", vec![dep("a", &[])]),
+            project("a", vec![dep("b", &[("demo", "c")])]),
+            project("b", vec![dep("c", &[])]),
+            project("c", vec![]),
+        ]);
+        assert_eq!(names(&basic), vec!["s", "a", "b"]);
+
+        // Wildcard *:* on A -> B keeps B itself while excluding B's transitive module C.
+        let wildcard = make_model(vec![
+            project("s", vec![dep("a", &[])]),
+            project("a", vec![dep("b", &[("*", "*")])]),
+            project("b", vec![dep("c", &[])]),
+            project("c", vec![]),
+        ]);
+        assert_eq!(names(&wildcard), vec!["s", "a", "b"]);
+
+        // Diamond: S -> A -> B (excludes C) AND S -> D -> B (no exclusion) -> C must remain
+        // included regardless of which branch reaches B first.
+        let diamond_a_first = make_model(vec![
+            project("s", vec![dep("a", &[]), dep("d", &[])]),
+            project("a", vec![dep("b", &[("demo", "c")])]),
+            project("d", vec![dep("b", &[])]),
+            project("b", vec![dep("c", &[])]),
+            project("c", vec![]),
+        ]);
+        let mut got = names(&diamond_a_first);
+        got.sort();
+        assert_eq!(got, vec!["a", "b", "c", "d", "s"]);
+
+        let diamond_d_first = make_model(vec![
+            project("s", vec![dep("d", &[]), dep("a", &[])]),
+            project("a", vec![dep("b", &[("demo", "c")])]),
+            project("d", vec![dep("b", &[])]),
+            project("b", vec![dep("c", &[])]),
+            project("c", vec![]),
+        ]);
+        let mut got = names(&diamond_d_first);
+        got.sort();
+        assert_eq!(got, vec!["a", "b", "c", "d", "s"]);
+    }
+
+    #[test]
+    fn maven_exclusions_inherit_from_dependency_management_and_survive_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        write(
+            root,
+            "pom.xml",
+            r#"<project>
+              <groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+              <packaging>pom</packaging>
+              <modules><module>c</module><module>b</module><module>a</module><module>s</module></modules>
+              <dependencyManagement><dependencies>
+                <dependency>
+                  <groupId>${project.groupId}</groupId><artifactId>b</artifactId><version>1</version>
+                  <exclusions><exclusion><groupId>${project.groupId}</groupId><artifactId>c</artifactId></exclusion></exclusions>
+                </dependency>
+              </dependencies></dependencyManagement>
+            </project>"#,
+        );
+        write(
+            root,
+            "c/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>c</artifactId></project>"#,
+        );
+        write(
+            root,
+            "b/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>b</artifactId>
+            <dependencies><dependency><groupId>demo</groupId><artifactId>c</artifactId><version>1</version></dependency></dependencies></project>"#,
+        );
+        write(
+            root,
+            "a/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>a</artifactId>
+            <dependencies><dependency><groupId>demo</groupId><artifactId>b</artifactId></dependency></dependencies></project>"#,
+        );
+        write(
+            root,
+            "s/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>s</artifactId>
+            <dependencies><dependency><groupId>demo</groupId><artifactId>a</artifactId><version>1</version></dependency></dependencies></project>"#,
+        );
+
+        let model = crate::load(root, &cache, None);
+        let m = model.maven.as_ref().unwrap();
+        let names: Vec<_> = maven_classpath_projects(root, m, &root.join("s"), false)
+            .into_iter()
+            .map(|p| p.artifact_id.as_str())
+            .collect();
+        assert_eq!(names, vec!["s", "a", "b"]);
     }
 
     #[test]
