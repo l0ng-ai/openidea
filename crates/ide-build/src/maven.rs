@@ -1615,7 +1615,10 @@ impl Resolver {
             set("project.parent.groupId", &p.group_id);
             set("project.parent.artifactId", &p.artifact_id);
             set("project.parent.version", &p.version);
-            set("parent.version", &p.version);
+            // Maven falls back to the legacy parent.* aliases after explicit properties.
+            props.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
+            props.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
+            props.entry("parent.version".into()).or_insert_with(|| p.version.clone());
         }
         props
     }
@@ -3986,13 +3989,7 @@ impl Resolver {
         };
         let (group_id, version, props) = self.inherited_properties(path, project_dir, packaging, 0);
         let dir = path.parent().unwrap_or(Path::new(""));
-        let mut map =
-            self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir);
-        if let Some(p) = &pom.parent {
-            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
-            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
-        }
-        map
+        self.properties_for(&pom, &Inherited { group_id, version, properties: props, ..Inherited::default() }, dir)
     }
 
     /// Collects managed dependencies in Maven precedence order (child own > child active profiles >
@@ -4193,7 +4190,7 @@ pub fn duplicate_dependencies_with(
     let ctx =
         Inherited { group_id: group_id.clone(), version: version.clone(), properties: props, ..Inherited::default() };
     let build_props = |resolver: &Resolver, props: HashMap<String, String>| {
-        let mut map = resolver.properties_for(
+        resolver.properties_for(
             &pom,
             &Inherited {
                 group_id: group_id.clone(),
@@ -4202,12 +4199,7 @@ pub fn duplicate_dependencies_with(
                 ..Inherited::default()
             },
             dir,
-        );
-        if let Some(p) = &pom.parent {
-            map.entry("parent.groupId".into()).or_insert_with(|| p.group_id.clone());
-            map.entry("parent.artifactId".into()).or_insert_with(|| p.artifact_id.clone());
-        }
-        map
+        )
     };
     let base_props = build_props(&resolver, ctx.properties.clone());
     let (active_profiles, _) = resolver.selection(&pom, dir, pom.packaging());
@@ -5394,22 +5386,13 @@ fn property_target(text: &str, path: &Path, name: &str, options: &PomNavigationO
     let name = name.strip_prefix("pom.").map(|n| format!("project.{n}")).unwrap_or_else(|| name.to_owned());
     let mut resolver = options.resolver();
     let chain = parent_chain(path, text, options.local_repo.clone());
-    // `project.parent.*` (and the legacy `parent.*` spellings) are declared by the
-    // clicked POM's own `<parent>` section.
-    let parent_key = match name.as_str() {
-        "project.parent.groupId"
-        | "project.parent.artifactId"
-        | "project.parent.version"
-        | "parent.groupId"
-        | "parent.version" => {
-            let key = name.rsplit('.').next().unwrap();
-            Some(&name[name.len() - key.len()..])
-        }
-        _ => None,
-    };
-    if let Some(key) = parent_key {
-        if !matches!(key, "groupId" | "artifactId" | "version") {
-            return None; // No other `project.parent.*` property has a declaration.
+    // As in properties_for, an explicit parent.* property takes precedence over the legacy alias.
+    let parent_key = name.strip_prefix("project.parent.").or_else(|| name.strip_prefix("parent."));
+    if let Some(key @ ("groupId" | "artifactId" | "version")) = parent_key {
+        if name.starts_with("parent.")
+            && let Some(found) = properties_target(&chain, &name, &mut resolver)
+        {
+            return Some(found);
         }
         let root = xml::parse(&chain[0].1).filter(|e| e.name == "project")?;
         let e = root.child("parent")?.child(key)?;
@@ -7106,6 +7089,28 @@ mod tests {
     }
 
     #[test]
+    fn parent_coordinate_aliases_resolve_in_imported_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = "<groupId>org.sample</groupId><artifactId>family</artifactId><version>1.0</version>";
+        let props = "<properties><parent.groupId>org.alt</parent.groupId><parent.artifactId>suite</parent.artifactId>\
+            <parent.version>2.0</parent.version></properties>";
+        for (properties, expected) in
+            [("", ("org.sample", "family-core", "1.0")), (props, ("org.alt", "suite-core", "2.0"))]
+        {
+            let child = format!(
+                "<project><parent>{parent}</parent><artifactId>app</artifactId>{properties}\
+                 <dependencies><dependency><groupId>${{parent.groupId}}</groupId>\
+                 <artifactId>${{parent.artifactId}}-core</artifactId><version>${{parent.version}}</version>\
+                 </dependency></dependencies></project>"
+            );
+            write_parent_child(tmp.path(), &format!("<project>{parent}<packaging>pom</packaging></project>"), &child);
+            let model = load_with_repo(&tmp.path().join("app"), None);
+            let dep = &model.projects[0].dependencies[0];
+            assert_eq!((dep.group_id.as_str(), dep.artifact_id.as_str(), dep.version.as_deref().unwrap()), expected);
+        }
+    }
+
+    #[test]
     fn interpolates_optional_before_reading_the_dependency_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let pom = r#"<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version>
@@ -8171,6 +8176,21 @@ mod tests {
   <artifactId>parent</artifactId>
   <version>1.0</version>
 "#;
+
+    #[test]
+    fn parent_coordinate_aliases_navigate_to_the_effective_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pom.xml");
+        let text = "<project><parent><groupId>org.sample</groupId><artifactId>family</artifactId><version>1.0</version>\
+            <relativePath/></parent><artifactId>app</artifactId><properties><parent.version>2.0</parent.version>\
+            </properties></project>";
+        for (name, value) in
+            [("parent.artifactId", "family"), ("parent.version", "2.0"), ("project.parent.version", "1.0")]
+        {
+            let target = property_target(text, &path, name, &PomNavigationOptions::default()).unwrap();
+            assert_eq!(target.range.start, at(text, value));
+        }
+    }
 
     #[test]
     fn a_property_reference_finds_its_definition_in_the_same_pom() {
