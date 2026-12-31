@@ -71,7 +71,7 @@ import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type CompletionPopupMode, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
-import { playTone } from "@/platform/sound";
+import { playTerminalBell } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
 import { installOsc52 } from "./osc52";
 import {
@@ -203,11 +203,6 @@ const CWD_MARK = "OpenIDEA;Cwd;";
 /** Windows PowerShell 5.1 takes most of a second to list its commands the first time. */
 const POWERSHELL_REPLY_MS = 3000;
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
-
-/** A short beep for BEL (Settings › Terminal › Audible bell). */
-function beep() {
-  playTone({ fadeSec: 0.12, durationSec: 0.13 });
-}
 
 /** The terminal font for `t`, resolved against the current editor font (also used by embedded terminals). */
 export function fontFor(t: TerminalFontSettings) {
@@ -603,8 +598,8 @@ export class TerminalSession {
       // while OSC 133 still sees one command running from launch to exit.
       this.term.parser.registerOscHandler(9, (data) => {
         if (!data.startsWith("4;")) return false;
-        const state = Number.parseInt(data.slice(2), 10);
-        if (Number.isFinite(state)) this.update({ progress: state === 0 ? "cleared" : "active" });
+        const state = /^4;([0-4])(?:;|$)/.exec(data)?.[1];
+        if (state !== undefined) this.update({ progress: state === "0" ? "cleared" : "active" });
         return true;
       }),
       this.term.registerLinkProvider({
@@ -612,7 +607,8 @@ export class TerminalSession {
           callback(workflowSettings().terminal.highlightHyperlinks ? this.linksAt(y) : undefined),
       }),
       this.term.onBell(() => {
-        if (workflowSettings().terminal.audibleBell) beep();
+        const { audibleBell, bellVolume } = workflowSettings().terminal;
+        if (audibleBell) playTerminalBell(bellVolume);
       }),
       this.term.onSelectionChange(() => {
         this.searchSelection = this.selectingSearchMatch && this.term.hasSelection();
@@ -846,9 +842,10 @@ export class TerminalSession {
 
   private isWorking(): boolean {
     const { status, commandRunning, progress } = this.snapshot;
-    if (!commandRunning || status === "exited" || status === "error") return false;
+    if (status === "exited" || status === "error") return false;
+    // Programs can report progress even when the shell sends no OSC 133 command markers.
     if (progress) return progress === "active";
-    return !this.interactive || this.activity.active(Date.now());
+    return commandRunning && (!this.interactive || this.activity.active(Date.now()));
   }
 
   /** Re-judges `working` after output, and again once the output has been quiet long enough. */

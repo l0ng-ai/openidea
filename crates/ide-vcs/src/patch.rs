@@ -294,12 +294,12 @@ fn prefix_rename_headers(patch: String, prefix: &str) -> String {
     out
 }
 
+fn git_offsets(patch: &str) -> impl Iterator<Item = usize> + '_ {
+    patch.match_indices("diff --git ").filter(|(i, _)| *i == 0 || patch.as_bytes()[i - 1] == b'\n').map(|(i, _)| i)
+}
+
 pub(crate) fn sections(patch: &str) -> Vec<(&str, PatchFile)> {
-    let mut starts: Vec<_> = patch
-        .match_indices("diff --git ")
-        .filter(|(i, _)| *i == 0 || patch.as_bytes()[i - 1] == b'\n')
-        .map(|(i, _)| i)
-        .collect();
+    let mut starts: Vec<_> = git_offsets(patch).collect();
     if starts.is_empty() {
         let (mut old, mut new) = (0u32, 0u32);
         let mut offset = 0;
@@ -386,7 +386,33 @@ fn normalized(patch: &str) -> IdeResult<String> {
     if !p.ends_with('\n') {
         p.push('\n');
     }
-    Ok(p)
+    Ok(with_git_prefixes(&p).unwrap_or(p))
+}
+
+// Both the preview parser and git apply expect a leading path component. Give
+// --no-prefix sections standard headers once, without touching hunk contents.
+fn with_git_prefixes(patch: &str) -> Option<String> {
+    let mut starts = git_offsets(patch).peekable();
+    let mut out = String::new();
+    let mut copied = 0;
+    while let Some(start) = starts.next() {
+        let end = starts.peek().copied().unwrap_or(patch.len());
+        let section = &patch[start..end];
+        let header = section["diff --git ".len()..].lines().next().unwrap_or_default();
+        if let Some((old, new)) = header_pair(header)
+            && old == new
+        {
+            let path = git_path(old);
+            out.push_str(&patch[copied..start]);
+            mapping::rewrite_headers(&mut out, section, &path, &path, false);
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&patch[copied..]);
+    Some(out)
 }
 
 /// The files of a patch, whether each applies cleanly to the working tree.
@@ -827,9 +853,13 @@ fn strip_prefix(p: &str) -> Option<String> {
 
 /// Git leaves spaces unquoted. Split at the midpoint for both `a/<path> b/<path>`
 /// and `--no-prefix` headers, even if a directory name ends in " b".
-fn same_path_header(rest: &str) -> Option<&str> {
+fn header_pair(rest: &str) -> Option<(&str, &str)> {
     let (old, new) = rest.split_at_checked(rest.len() / 2)?;
-    let new = new.strip_prefix(' ')?;
+    Some((old, new.strip_prefix(' ')?))
+}
+
+fn same_path_header(rest: &str) -> Option<&str> {
+    let (old, new) = header_pair(rest)?;
     if old == new {
         return Some(old);
     }
@@ -1091,6 +1121,17 @@ diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@
         let files = parse_patch(patch);
         assert_eq!(files[0].path, "a é.txt");
         assert_eq!(files[0].old_path, None);
+    }
+
+    #[test]
+    fn normalizes_only_no_prefix_sections_and_preserves_hunk_text() {
+        let standard = "diff --git a/b/file b/b/file\n--- a/b/file\n+++ b/b/file\n@@ -1 +1 @@\n-old\n+new\n";
+        let hunk = "@@ -1 +1 @@\n--- a/file\n+++ b/file\n";
+        let patch = format!("preamble\n{standard}diff --git a/file a/file\n--- a/file\n+++ a/file\n{hunk}{standard}");
+        let expected =
+            format!("preamble\n{standard}diff --git a/a/file b/a/file\n--- a/a/file\n+++ b/a/file\n{hunk}{standard}");
+        assert_eq!(normalized(&patch).unwrap(), expected);
+        assert_eq!(normalized(&expected).unwrap(), expected);
     }
 
     #[test]

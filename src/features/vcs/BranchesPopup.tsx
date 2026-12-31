@@ -457,8 +457,9 @@ function BranchesPanel({ onClose, actions: baseActions, worktreeFor, root, fallb
     [tagTarget, repoHasTags, tags],
   );
   useEffect(() => {
-    if (live) void loadBranches().catch(() => undefined);
-  }, [root, live]);
+    // A phone reuses the list read for the same refs: it is large for its link.
+    if (live) void loadBranches(!phone).catch(() => undefined);
+  }, [root, live, phone]);
   useEffect(() => {
     if (!root || live || fallback) return;
     let active = true;

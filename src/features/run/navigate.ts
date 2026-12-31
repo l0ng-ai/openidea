@@ -1,7 +1,7 @@
 /** Opens file locations printed in run output (resolving relative and bare names). */
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId, type WorkspaceSymbol } from "@/platform/ipc";
-import { openExternalUrl } from "@/platform/openUrl";
+import { openConfiguredBrowser } from "@/platform/openUrl";
 import { dirname, useProject } from "@/platform/project";
 import { isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { hostSupports } from "@/platform/hostCommands";
@@ -439,9 +439,26 @@ export function debugConsoleUrl(e: { metaKey: boolean; ctrlKey: boolean; shiftKe
   return true;
 }
 
-export async function openUrl(url: string, allowHandlers = false): Promise<void> {
+export interface OpenUrlOptions {
+  allowHandlers?: boolean;
+  browser?: string | null;
+}
+
+export async function openUrl(url: string, options?: boolean | OpenUrlOptions): Promise<void> {
+  const opts: OpenUrlOptions = typeof options === "boolean" ? { allowHandlers: options } : (options ?? {});
   try {
-    await openExternalUrl(url, allowHandlers ? { allowHandlers: true } : undefined);
+    const result = await openConfiguredBrowser(url, opts);
+    if (result?.fellBack) {
+      notifications().notify({
+        group: "run",
+        level: "warning",
+        title: tx("Browser not found"),
+        body: result.fallbackReason
+          ? tx`${result.fallbackReason}. Opened in the system default browser instead.`
+          : tx("Opened in the system default browser instead."),
+        key: "web-open-fallback",
+      });
+    }
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }

@@ -3,7 +3,8 @@
 
 use ide_core::{CancellationToken, IdeResult};
 use ide_db::{
-    ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, DbTableKind, QueryResult,
+    ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, DbTableKind, DbTransactionOutcome,
+    QueryResult,
 };
 
 fn server() -> Option<(String, u16, String, String)> {
@@ -109,11 +110,12 @@ async fn pooler_rotation(db: &DbManager, c: &CancellationToken) -> IdeResult<()>
 async fn pooler_manual(db: &DbManager, write: &str, c: &CancellationToken) -> IdeResult<()> {
     let mode = "SHOW transaction_read_only";
     db.set_manual_commit("ro", true).await?;
-    for commit in [true, false] {
+    for (commit, expected) in [(true, DbTransactionOutcome::Committed), (false, DbTransactionOutcome::RolledBack)] {
         assert_eq!(db.execute("ro", mode, 1, c).await?.rows, [[Some("on".into())]]);
-        db.finish_transaction("ro", commit).await?;
+        assert_eq!(db.finish_transaction("ro", commit).await?, expected);
     }
     db.execute("ro", write, 1, c).await.unwrap_err();
+    assert_eq!(db.finish_transaction("ro", true).await?, DbTransactionOutcome::NoTransaction);
     assert_eq!(db.execute("ro", mode, 1, c).await?.rows, [[Some("on".into())]]);
     let timestamp = "SELECT transaction_timestamp()";
     for batch in [false, true] {

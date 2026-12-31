@@ -117,6 +117,21 @@ describe("parseLocationQuery", () => {
     expect(parseLocationQuery(String.raw`E:\elsewhere\x.go`, "E:/work/sample").text).toBe("E:/elsewhere/x.go");
   });
 
+  it("treats localhost file URLs like local paths and preserves other hosts", () => {
+    expect(parseLocationQuery("file://localhost/repo/src/a.ts:7", "/repo")).toEqual({
+      text: "src/a.ts",
+      line: 6,
+      col: null,
+    });
+    expect(parseLocationQuery("file://LOCALHOST/C:/work/a%20b.ts#L3C2", "C:/work")).toEqual({
+      text: "a b.ts",
+      line: 2,
+      col: 1,
+    });
+    expect(parseLocationQuery("file://localhost.example/share/a.ts").text).toBe("localhost.example/share/a.ts");
+    expect(parseLocationQuery("file:///localhost/a.ts").text).toBe("/localhost/a.ts");
+  });
+
   it("handles quotes, file:// URLs and Windows separators", () => {
     expect(parseLocationQuery('"src/a.ts"').text).toBe("src/a.ts");
     expect(parseLocationQuery("file:///dev/acme/My%20File.kt", "/dev/acme").text).toBe("My File.kt");

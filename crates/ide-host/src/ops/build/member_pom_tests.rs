@@ -115,6 +115,7 @@ impl Fixture {
         }
         Workspace::save(&window, "Window", members.clone(), true).unwrap();
         let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.attach(&window, &members, &members).unwrap();
         let project = host.open_project("main", &window).unwrap();
         let second = workspace::scope_for(&project, &members[1].join("pom.xml")).unwrap();
         ide_build::save_maven_profiles(&second.cache, &["ticked".into()]).unwrap();

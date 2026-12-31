@@ -12,6 +12,7 @@ import { useProject } from "@/platform/project";
 import { editorFontVars, editorPrefs, fontWeightVars } from "@/platform/editorSettings";
 import { schemeAfterThemeChange, schemeCss } from "@/platform/colorScheme";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { wholePixelLetterSpacing } from "@/platform/fonts";
 import { useSystemFontStore } from "@/platform/systemFonts";
 import { useContributedSchemes } from "@/platform/themes";
 import { isPresentationMode, presentationFont, usePresentationMode } from "@/workbench/presentationMode";
@@ -22,12 +23,23 @@ function fontVars(): Record<string, string> {
   const large = isPresentationMode() ? presentationFont(settings?.editor) : null;
   const size = large ? `${large.fontSize}px` : "";
   const line = large ? `${large.lineHeight}px` : "";
+  const fontSize = large?.fontSize ?? settings?.editor?.fontSize ?? 13;
+  const spacing = prefs.wholePixelWidth
+    ? wholePixelLetterSpacing(settings?.editor?.fontFamily, prefs.fallbackFont, fontSize)
+    : null;
+  const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+  // 1ch follows each editor's font size (zoom, Presentation Mode), so the spacing stays right.
+  const letterSpacing =
+    prefs.wholePixelWidth && spacing !== null
+      ? `calc(round(down, 1ch + 0.01px, 1px / ${devicePixelRatio}) - 1ch)`
+      : "0px";
   return {
     ...editorFontVars(settings),
     ...(large && { "--openidea-editor-font-size": size, "--openidea-editor-line-height": line }),
     // What a zoomed view adds its zoom to, over its own base size (`fontZoom`).
     "--openidea-presentation-size": size,
     "--openidea-presentation-line": line,
+    "--openidea-editor-letter-spacing": letterSpacing,
     ...fontWeightVars(prefs.fontWeight, prefs.boldFontWeight),
   };
 }
@@ -110,6 +122,9 @@ export function installColorScheme(): () => void {
   const unsubscribeFonts = useSystemFontStore.subscribe(apply);
   // Theme plugins contribute schemes as they load, unload or update: re-apply while one is chosen.
   const unsubscribeSchemes = useContributedSchemes.subscribe(apply);
+  // Whole-pixel character width depends on the display scale and the loaded faces.
+  window.addEventListener("resize", apply);
+  document.fonts?.addEventListener?.("loadingdone", apply);
   const observer =
     typeof MutationObserver !== "undefined"
       ? new MutationObserver(() => {
@@ -126,6 +141,8 @@ export function installColorScheme(): () => void {
     unsubscribePresentation();
     unsubscribeFonts();
     unsubscribeSchemes();
+    window.removeEventListener("resize", apply);
+    document.fonts?.removeEventListener?.("loadingdone", apply);
     clearTimeout(clearPicked);
     observer?.disconnect();
     el.remove();

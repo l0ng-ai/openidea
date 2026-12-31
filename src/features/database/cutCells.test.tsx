@@ -57,7 +57,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/platform/clipboard", () => ({ writeClipboardText: backend.writeClipboardText }));
+vi.mock("@/platform/clipboard", () => ({
+  hasDesktopClipboard: () => false,
+  writeClipboardText: backend.writeClipboardText,
+}));
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 24,

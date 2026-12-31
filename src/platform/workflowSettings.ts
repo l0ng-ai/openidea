@@ -40,6 +40,8 @@ export interface GitSettingsValid {
   showBranchInProjectView: boolean;
   /** Also show incoming/outgoing commit counts and the working-tree marker beside the branch. */
   showSyncDetailsInProjectView: boolean;
+  /** Count untracked files in the Project view's working-tree marker. */
+  includeUntrackedInProjectView: boolean;
   syncBranchOperations: boolean;
   executable: string;
   cloneSubmodules: boolean;
@@ -243,6 +245,7 @@ export interface TerminalSettingsValid {
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
   audibleBell: boolean;
+  bellVolume: number;
   closeOnExit: boolean;
   mouseReporting: boolean;
   copyOnSelection: boolean;
@@ -332,6 +335,7 @@ export const WORKFLOW_LIMITS = {
   terminationTimeoutMs: { min: 0, max: 600_000 },
   agentTabLimit: { min: 0, max: 1000 },
   agentArchiveLimit: { min: 0, max: 100_000 },
+  terminalBellVolume: { min: 0, max: 100 },
   terminalFontSize: { min: 6, max: 72 },
   terminalLineHeight: { min: 0.5, max: 3 },
   terminalColumnWidth: { min: 0.5, max: 2 },
@@ -369,6 +373,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       inlineBlameClickable: true,
       showBranchInProjectView: true,
       showSyncDetailsInProjectView: false,
+      includeUntrackedInProjectView: true,
       syncBranchOperations: true,
       executable: "",
       cloneSubmodules: true,
@@ -504,6 +509,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,
+    bellVolume: 50,
     closeOnExit: true,
     mouseReporting: true,
     copyOnSelection: false,
@@ -581,6 +587,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       inlineBlameClickable: bool(g.inlineBlameClickable, d.git.inlineBlameClickable),
       showBranchInProjectView: bool(g.showBranchInProjectView, d.git.showBranchInProjectView),
       showSyncDetailsInProjectView: bool(g.showSyncDetailsInProjectView, d.git.showSyncDetailsInProjectView),
+      includeUntrackedInProjectView: bool(g.includeUntrackedInProjectView, d.git.includeUntrackedInProjectView),
       syncBranchOperations: bool(g.syncBranchOperations, d.git.syncBranchOperations),
       executable: text(g.executable, d.git.executable).trim(),
       cloneSubmodules: bool(g.cloneSubmodules, d.git.cloneSubmodules),
@@ -798,6 +805,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     appTitleAsTabName: oneOf(v.appTitleAsTabName, ["running", "always", "off"] as const, d.appTitleAsTabName),
     keepSshTabName: bool(v.keepSshTabName, d.keepSshTabName),
     audibleBell: bool(v.audibleBell, d.audibleBell),
+    bellVolume: num(v.bellVolume, d.bellVolume, WORKFLOW_LIMITS.terminalBellVolume, true),
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),
