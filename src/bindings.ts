@@ -4141,6 +4141,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_head", { repo, before, after, branch, checkout })),
+	vcsRestoreRevision: (paths: string[], rev: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_revision", { paths, rev })),
 	/**  "Restore" of the tag-deleted notification. */
 	vcsRestoreTag: (repo: string | null, deleted: DeletedTag) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_tag", { repo, deleted })),
 	vcsRestoreUnstaged: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_restore_unstaged", { paths })),
@@ -16538,7 +16539,10 @@ export type JavaSettings = {
 	 *  (VS Code's `java.jdt.ls.vmargs`).
 	 */
 	jdtlsVmArgs?: string,
-	/**  Share one JDT LS across builds in an ordinary project window; other windows remain separate. */
+	/**
+	 *  Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+	 *  Maven builds that depend on each other share one either way.
+	 */
 	jdtlsShared?: boolean,
 	/**
 	 *  JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
