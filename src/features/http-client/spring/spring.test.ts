@@ -279,6 +279,34 @@ class ItemController {
     );
   });
 
+  it("omits defaults excluded by a mapping before Spring binds the arguments", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "mode!=test")
+class ItemController {
+    @GetMapping(path = "/items", headers = "X-Mode!=test")
+    String list(@RequestParam(name = "mode", defaultValue = "test") String mode,
+                @RequestHeader(name = "x-mode", defaultValue = "test") String header) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/items\n",
+    );
+  });
+
+  it("still supplies required names when their defaults are excluded", () => {
+    const [controller] = springControllers(`
+@RestController
+@RequestMapping(params = "mode", headers = "X-Token!=a=b")
+class ItemController {
+    @GetMapping(params = "mode!=test", headers = "X-Token")
+    String list(@RequestParam(defaultValue = "test") String mode,
+                @RequestHeader(name = "X-Token", defaultValue = "a=b") String token) { return ""; }
+}`);
+    expect(renderRequest(controller!.endpoints[0]!, { host: "http://localhost" })).toBe(
+      "### ItemController.list\nGET http://localhost/?mode={{mode}}\nX-Token: {{X-Token}}\n",
+    );
+  });
+
   it("keeps differently cased query parameters and allowed defaults for unequal values", () => {
     const [controller] = springControllers(`
 @RestController
