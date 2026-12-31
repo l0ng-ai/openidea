@@ -112,6 +112,8 @@ export interface AgentsState {
   focus: { key: string; seq: number } | null;
   /** Task shown inside the Agents tool window instead of an editor tab. */
   docked: string | null;
+  /** Desktop tab order, by task id or HOME. Only the selected conversation is mounted. */
+  dockedTabs: string[];
   sessionLocation: SessionLocation;
   lastTask: string | null;
   homeOpen: boolean;
@@ -157,6 +159,7 @@ export const useAgents = create<AgentsState>(() => ({
   importing: new Set(),
   focus: null,
   docked: null,
+  dockedTabs: [],
   sessionLocation: load<unknown>(SESSION_LOCATION_KEY, null) === "toolWindow" ? "toolWindow" : "editor",
   lastTask: null,
   homeOpen: false,

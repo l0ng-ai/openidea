@@ -30,6 +30,16 @@ pub(crate) fn supported(t: &Target) -> bool {
     t.caps().raw["experimental"][FIND_USAGES_IN_LIBRARIES] == true
 }
 
+/// The first java-analyzer whose `findUsages` knows `skipUnrelatedModules`. An older one ignores
+/// it, and runs the request ahead of its background work, where the standard one waits.
+const COUNTS_BY_MODULE: semver::Version = semver::Version::new(0, 3, 40);
+
+/// Whether `t` can count usages without searching the modules that cannot use the symbol.
+pub(crate) fn counts_by_module(t: &Target) -> bool {
+    t.caps().raw["experimental"][FIND_USAGES] == true
+        && t.run.version.as_ref().is_some_and(|v| v.cmp_precedence(&COUNTS_BY_MODULE).is_ge())
+}
+
 /// Classes asked from the server at a time: it extracts their sources the first time.
 const RESOLVE_AT_ONCE: usize = 16;
 
@@ -138,6 +148,25 @@ struct Usage {
 }
 
 impl LspManager {
+    /// Usages in the project's sources for a number that is only shown: calls from a module that
+    /// doesn't see the class of the method are missing.
+    pub(crate) async fn java_usages_to_count(
+        &self,
+        snap: &DocSnap,
+        t: &Target,
+        pos: Pos,
+        include_declaration: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<Location>> {
+        let mut params = snap.pos_params(t, pos);
+        params["scope"] = "sources".into();
+        params["includeDeclaration"] = include_declaration.into();
+        params["skipUnrelatedModules"] = true.into();
+        let answer: Option<Usages> = self.call(t, FIND_USAGES, params, Some(cancel), LONG_TIMEOUT).await?;
+        let conv = self.conv(t.enc());
+        Ok(answer.map_or_else(Vec::new, |a| a.usages.iter().filter_map(|u| conv.location(&u.location)).collect()))
+    }
+
     /// Adds to `found` the usages in the dependencies and, for a symbol of the JDK, in the JDK;
     /// `shown` gets those of the dependencies first. A failure keeps `found`, marked incomplete.
     #[allow(clippy::too_many_arguments)]

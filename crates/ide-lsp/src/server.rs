@@ -27,6 +27,8 @@ pub struct Running {
     pub generation: u64,
     pub peer: Peer,
     pub caps: Arc<RwLock<ServerCaps>>,
+    /// `serverInfo.version`; `None` when the server gives none, or not a semantic one.
+    pub version: Option<semver::Version>,
     /// `workspace/didChangeWatchedFiles` registrations.
     pub watchers: Arc<RwLock<crate::file_watch::FileWatchers>>,
     /// The registrations by document selector of a `dynamic-documents` server.

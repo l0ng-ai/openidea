@@ -3,17 +3,22 @@ import { conversationOf } from "@/test/conversation";
 import { deferred } from "@/test/deferred";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEvent, AgentTask } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { refreshMcpCatalog, useMcpCatalog, useMcpCatalogSync } from "./mcpModel";
 import { EMPTY_MEMORY_CATALOG, refreshMemoryCatalog, useMemoryCatalog, useMemoryCatalogSync } from "./memoryModel";
 import { refreshSkillsCatalog, useSkillsCatalog, useSkillsCatalogSync } from "./skillsModel";
 import {
+  closeDockedTab,
+  closeInline,
   connect,
   disconnect,
   markVisible,
   openHome,
+  openTask,
   runQuietly,
+  setSessionLocation,
   setTaskMcpOverrides,
   setTaskMemoryOverrides,
   setTaskSkillOverrides,
@@ -95,8 +100,10 @@ vi.mock("@/platform/ipc", async (original) => {
 
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
+  toolWindowService: () => ({ show: vi.fn() }),
   editorService: () => ({
     closeInput: backend.closeInput,
+    activePath: () => "/project/app/main.ts",
     openTabs: () => [],
     activeInput: () => null,
     openInput: vi.fn(),
@@ -146,6 +153,7 @@ function task(id: string, overrides: Partial<AgentTask> = {}): AgentTask {
 beforeEach(() => {
   vi.clearAllMocks();
   disconnect();
+  useAgents.setState({ sessionLocation: "editor", composers: new Map() });
   localStorage.clear();
   useActiveWorkspace.setState({ current: null, previous: null, viewingTask: null, target: null });
   useProject.setState({ project: { root: "/project", name: "project", trusted: true } } as never);
@@ -313,6 +321,95 @@ function send(id: string) {
     await sent;
   };
 }
+
+it("switches between docked sessions without duplicating tabs or dropping drafts", async () => {
+  backend.tasks = [task("one"), task("two"), task("three")];
+  await connect();
+  useAgents.setState({ sessionLocation: "toolWindow" });
+  openTask("one");
+  updateComposer("one", { text: "unsent" });
+  openTask("two");
+  openTask("three");
+  openTask("two");
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: ["one", "two", "three"], docked: "two" });
+  closeDockedTab("two");
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: ["one", "three"], docked: "three" });
+  closeDockedTab("one");
+  expect(useAgents.getState().docked).toBe("three");
+  closeDockedTab("three");
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: [], docked: null, homeOpen: false });
+  expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
+  openTask("one");
+  expect(useAgents.getState().composers.get("one")?.text).toBe("unsent");
+  setSessionLocation("editor");
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: [], docked: null, homeOpen: false });
+});
+
+it("keeps one New Task tab with its draft, project and group, then replaces it in place", async () => {
+  useProject.setState({
+    project: {
+      ...useProject.getState().project!,
+      workspace: { version: 1, name: "Workspace", projects: ["/project/app", "/project/api"] },
+    },
+  });
+  useAgents.setState({ sessionLocation: "toolWindow", organize: { groups, groupOf: {}, pinned: [] } });
+  openTask("one");
+  openHome();
+  openHome("draft", "g1");
+  expect(useAgents.getState().draft.projectRoot).toBe("/project/app");
+  useAgents.setState((s) => ({ draft: { ...s.draft, projectRoot: "/project/api" } }));
+  openTask("two");
+  openHome();
+  expect(useAgents.getState().draft.projectRoot).toBe("/project/api");
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: ["one", HOME, "two"], docked: null, homeOpen: true });
+  expect(useAgents.getState().composers.get(HOME)?.text).toBe("draft");
+  await send("created")();
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: ["one", "created", "two"], docked: "created" });
+  expect(useAgents.getState().organize.groupOf).toEqual({ created: "g1" });
+});
+
+it("keeps a new draft typed while an earlier task was starting", async () => {
+  useAgents.setState({ sessionLocation: "toolWindow" });
+  openHome();
+  const finish = send("first");
+  updateComposer(HOME, { text: "second" });
+  await finish();
+  expect(useAgents.getState().dockedTabs).toEqual([HOME, "first"]);
+  expect(useAgents.getState().composers.get(HOME)?.text).toBe("second");
+});
+
+it("removes archived, deleted and missing docked sessions and selects a surviving tab", async () => {
+  backend.tasks = [task("one"), task("two"), task("three")];
+  await connect();
+  useAgents.setState({ sessionLocation: "toolWindow" });
+  openHome();
+  openTask("one");
+  openTask("two");
+  openTask("three");
+  backend.channel!.onmessage({ type: "task", task: task("two", { status: "archived" }) });
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: [HOME, "one", "three"], docked: "three" });
+  backend.channel!.onmessage({ type: "removed", id: "three" });
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: [HOME, "one"], docked: "one", lastComposer: "one" });
+  backend.tasks = [];
+  await connect(new AbortController().signal);
+  expect(useAgents.getState()).toMatchObject({ dockedTabs: [HOME], docked: null, homeOpen: true });
+  disconnect();
+  expect(useAgents.getState().dockedTabs).toEqual([]);
+});
+
+it("keeps phone navigation to a single inline conversation", () => {
+  const initial = useFormFactor.getState();
+  try {
+    useFormFactor.setState({ formFactor: "phone" });
+    openTask("one");
+    openTask("two");
+    expect(useAgents.getState()).toMatchObject({ dockedTabs: [], docked: "two" });
+    closeInline();
+    expect(useAgents.getState().docked).toBeNull();
+  } finally {
+    useFormFactor.setState(initial);
+  }
+});
 
 it("starts each task in the group its New Task page was opened from", async () => {
   useAgents.setState({ organize: { groups, groupOf: {}, pinned: [] } });

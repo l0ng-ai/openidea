@@ -75,7 +75,7 @@ Codex keeps its own project trust decision. If it disables the current project's
 
   </Step>
   <Step title="Send">
-    The task opens as an editor tab and starts.
+    The task starts and opens in the editor or the **Agents** tool window, depending on your preference.
   </Step>
 </Steps>
 
@@ -155,7 +155,11 @@ The queue holds up to 64 MiB of text, counting each file both before and after t
 
 The **Agents** tool window lists the project's tasks by what they need from you: **Needs Input**, **Failed**, usage limit reached, **Running**, **Ready to Review** and **Archived**. Its badge counts tasks that need input or have unread replies. The Dock icon on macOS, the taskbar buttons on Windows, and the launcher icon on Linux desktops that support it, show the same count over all open projects; turn it off under **Settings › Appearance & Behavior › Notifications**.
 
-Tasks open in editor tabs by default. **Chat in Tool Window** and **Chat in Editor** switch where conversations open; you can also drag a task into the editor area. A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
+Tasks open in editor tabs by default. To keep your code in view, choose **Chat in Tool Window** from the **Agents** options menu (⋯). Each conversation gets a tab inside the tool window. Click a tab to switch chats, or use the arrow keys with a tab focused.
+
+At the right end of the tabs, **+** starts a new draft and the clock (**Agent Session History**) lets you find and reopen conversations. Closing a tab leaves the task running and keeps its history. Closing the last tab brings back the task list. To return to editor tabs, choose **Chat in Editor** or drag a conversation into the editor.
+
+A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
 

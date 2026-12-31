@@ -1058,7 +1058,8 @@ class UnusedTypesPlugin {
     let refs: References;
     try {
       refs = await lspRequest(
-        () => commands.lspReferences(request, doc, { line: t.line, col: t.col }, false, true, false, new Channel()),
+        () =>
+          commands.lspReferences(request, doc, { line: t.line, col: t.col }, false, true, false, false, new Channel()),
         wanted,
       );
     } finally {
