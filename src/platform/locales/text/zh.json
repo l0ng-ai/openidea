@@ -14144,6 +14144,8 @@
   "Use only the configured package registries": "仅使用已配置的包仓库",
   "Use only {displayName}": "只使用 {displayName}",
   "Use original line's indent for wrapped parts": "换行部分使用原始行的缩进",
+  "Wrap at the \"Hard wrap at\" column": "在“硬换行位置”列处换行",
+  "The column is set in Code Style. An editor narrower than that still wraps at its edge.": "该列在代码样式中设置。编辑器比该列窄时，仍在编辑器边缘换行。",
   "Use pretty formatting": "使用友好格式",
   "Use project colors in main toolbar": "在主工具栏中使用项目颜色",
   "Use semicolons": "使用分号",

@@ -40,10 +40,11 @@
   :global(.cm-openidea-overviewThumb) {
   right: 5px;
 }
-/* Only the scrollbar lane runs alongside every wrapped source line. */
+/* Only the scrollbar lane runs alongside every wrapped source line (`softWrapMargin` reads the variable). */
 .mode-split .editor :global(.cm-lineWrapping .cm-line),
 .mode-split .editor :global(.cm-lineWrapping .cm-openidea-reviewRemovedRow) {
-  padding-right: var(--cm-overview-width, 0px);
+  --openidea-line-end-inset: var(--cm-overview-width, 0px);
+  padding-right: var(--openidea-line-end-inset);
 }
 .mode-preview > :global([data-group]) > :global([data-panel]:first-child),
 .mode-live > :global([data-group]) > :global([data-panel]:first-child) {
