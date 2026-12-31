@@ -1064,6 +1064,20 @@ export function Grid(props: GridProps) {
       });
       return;
     }
+    if (props.onPasteRows && rows.length === 1 && rows[0]!.length === 1) {
+      // A scalar fills the selection. Ctrl-selected whole rows may start before the lead block.
+      const scalar = rows[0]![0]!;
+      const batches = new Map<number, GridEditRow[]>();
+      for (const { r, left: start, right: end } of editableRows()) {
+        const values = columns.slice(start, end + 1).map((column) => writtenCell(scalar, column.type, props.driver));
+        const batch = batches.get(start) ?? [];
+        batch.push({ row: r, values });
+        batches.set(start, batch);
+      }
+      if (batches.size) notifications().expire?.("db-grid-paste-width");
+      for (const [start, batch] of batches) props.onPasteRows(start, batch);
+      return;
+    }
     let bottom = top;
     let right = left;
     const batch: GridEditRow[] = [];

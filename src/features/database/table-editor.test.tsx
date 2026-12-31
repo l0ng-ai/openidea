@@ -659,6 +659,27 @@ describe("pasting Copy as INSERT into a new row", () => {
     });
   };
 
+  it("fills the selected cells of a new row before submission", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells.at(-2)!, { button: 0 });
+    fireEvent.mouseEnter(cells.at(-1)!);
+    fireEvent.mouseUp(window);
+    paste("same");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "name", value: "same" },
+          { column: "note", value: "same" },
+        ],
+      },
+    ]);
+  });
+
   it("stages overflow from a multi-row paste in the table editor", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
