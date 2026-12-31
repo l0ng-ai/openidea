@@ -4,7 +4,9 @@
  * `<null>` rendering, sortable headers and type-aware in-place editing
  * (booleans toggle, enums pick from their values, Set NULL / Set DEFAULT).
  */
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
+import { notifications } from "@/workbench/contributions";
+import { gridClipboardRows, writeGridClipboard } from "./gridClipboard";
 import {
   useEffect,
   useLayoutEffect,
@@ -21,7 +23,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { exportData } from "./export";
-import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell, type GridEditRow } from "./model";
 import { columnIcon } from "./nodes";
 import { parseInsertPaste } from "./pasteInsert";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
@@ -83,6 +85,9 @@ const HEAT_CLASS: Record<Heat["end"], string | undefined> = {
 /** The grid's own copy formats (the extractor drop-down chooses one for plain ⌘C). */
 export type CopyFormat = "tsv" | "csv" | "tsvHeader" | "csvHeader" | "onerow" | "json" | "markdown" | "html";
 
+/** SQL extractors format a selection using table metadata supplied by the data view. */
+export type SelectionFormatter = (rows: number[], cols: number[]) => Promise<string | null>;
+
 export interface GridProps {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -100,13 +105,13 @@ export interface GridProps {
   /** Reads the whole values of cut cells (the resolved values follow `cells`); `null` when they could not be read. */
   loadFull?: (cells: ReadonlyArray<{ row: number; col: number }>) => Promise<Cell[] | null>;
   /** The format plain ⌘C copies in (the toolbar's extractor; TSV by default). */
-  copyFormat?: CopyFormat;
-  /** Plain ⌘C's replacement for the selected cells (SQL extractors need the rows and columns). */
-  copySelectedCells?: (rows: number[], cols: number[]) => void | Promise<void>;
+  copyFormat?: CopyFormat | SelectionFormatter;
   rowState?: (row: number) => "deleted" | "inserted" | null;
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** Stage a rectangle in one operation, including new rows beyond the visible page. */
+  onPasteRows?: (left: number, rows: GridEditRow[]) => void;
   /** A value started (`true`) or stopped (`false`) being typed, before `onEdit` gets it. */
   onEditingChange?: (editing: boolean) => void;
   /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
@@ -125,7 +130,7 @@ export interface GridProps {
   /** Extra context-menu items for the selected rows (and columns). */
   rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** SQL statements use whole rows. WHERE uses the selected columns. */
-  copyAs?: (rows: number[], cols: number[]) => MenuItem[];
+  copyAs?: (copy: (format: SelectionFormatter) => void) => MenuItem[];
   /** Copy Reference of the selected cell's column; absent on grids without table columns. */
   columnReference?: (column: string) => string | null;
   /** Row number shown for row 0 (paging). */
@@ -405,9 +410,9 @@ export function Grid(props: GridProps) {
     dialog: boolean;
     readOnly: boolean;
   } | null>(null);
-  const liveEditRef = useRef({ rowCount, columns, editable, rowState: props.rowState });
+  const liveEditRef = useRef({ rowCount, columns, sel, editable, rowState: props.rowState });
   useLayoutEffect(() => {
-    liveEditRef.current = { rowCount, columns, editable, rowState: props.rowState };
+    liveEditRef.current = { rowCount, columns, sel, editable, rowState: props.rowState };
   });
   const editLoadSeq = useRef(0);
   const editLoad = useRef<{ token: number; row: number } | null>(null);
@@ -637,7 +642,7 @@ export function Grid(props: GridProps) {
     return (r: number) => rows.has(r);
   })();
 
-  const copy = async (format: CopyFormat, wholeRows = false) => {
+  const copy = async (format: CopyFormat | SelectionFormatter, wholeRows = false) => {
     if (!sel) return;
     const n = norm(sel);
     const cols =
@@ -655,6 +660,12 @@ export function Grid(props: GridProps) {
       if (!full) return;
       cut.forEach(({ i, j }, k) => (rows[i]![j] = full[k]!));
     }
+    const write = (text: string) => (props.plainText ? writeClipboardText(text) : writeGridClipboard(text, rows));
+    if (typeof format === "function") {
+      const text = await format(picked, cols);
+      if (text) await write(text);
+      return;
+    }
     // Use the grid snapshot to keep row order, pending edits and full values without loading the entire page.
     if (format === "json" || format === "markdown" || format === "html") {
       const text = exportData(format, {
@@ -663,7 +674,7 @@ export function Grid(props: GridProps) {
         table: "",
         driver: props.driver ?? "sqlite",
       });
-      void writeClipboardText(text);
+      await write(text);
       return;
     }
     const withHeader = format === "csvHeader" || format === "tsvHeader";
@@ -678,7 +689,7 @@ export function Grid(props: GridProps) {
         : format === "tsv" || format === "tsvHeader"
           ? toTsv(head, shownRows())
           : toCsv(head, shownRows());
-    void writeClipboardText(text);
+    await write(text);
   };
 
   const closeDialog = () => {
@@ -858,6 +869,27 @@ export function Grid(props: GridProps) {
         if (actions.canEditCell()) startEdit(sel!.r1, sel!.c1);
       },
       hasSelection: () => !!sel && !editing,
+      canPaste: () => !!props.onPasteRows && canEdit(),
+      paste: async () => {
+        if (!actions.canPaste()) return;
+        let text: string | null;
+        try {
+          text = await readClipboardPlainText();
+        } catch {
+          notifications().notify({ level: "error", title: tx("Cannot read the clipboard") });
+          return;
+        }
+        // Clipboard permission prompts can outlive the selection that opened the menu.
+        const current = liveEditRef.current;
+        if (
+          text &&
+          scrollRef.current &&
+          current.sel === sel &&
+          current.columns === columns &&
+          cellActions.current.canPaste()
+        )
+          pasteText(text);
+      },
       copy: (kind) => {
         if (!actions.hasSelection()) return;
         if (kind === "rowsTsv") copy("tsvHeader", true);
@@ -901,8 +933,7 @@ export function Grid(props: GridProps) {
 
   const copySelection = () => {
     if (!sel) return;
-    if (props.copySelectedCells) void props.copySelectedCells(selectedRows(), selectedCols());
-    else void copy(copyFormat);
+    void copy(copyFormat);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -990,8 +1021,16 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
+    pasteText(text);
+  };
+
+  const pasteText = (text: string) => {
+    if (editing || !editable || !onEdit || !sel) return;
     const { top, bottom: selectionBottom, left, right: selectionRight } = norm(sel);
+    const copied = props.onPasteRows ? gridClipboardRows(text) : null;
+    let allowMultiRowCsv = !!props.onPasteRows;
     if (
+      !copied &&
       props.pasteInsertTarget &&
       top === selectionBottom &&
       !sel.rows?.some((row) => row !== top) &&
@@ -1010,20 +1049,39 @@ export function Grid(props: GridProps) {
         });
         return;
       }
+      // Rejected INSERT statements contain commas too. Keep each statement as text.
+      if (insert.kind === "invalid") allowMultiRowCsv = false;
     }
-    const rows = parseGridPaste(text, selectionRight - left + 1);
+    const available = columns.length - left;
+    const rows = copied ?? parseGridPaste(text, selectionRight - left + 1, allowMultiRowCsv);
+    if (props.onPasteRows && rows.some((cells) => cells.length > available)) {
+      notifications().notify({
+        level: "warning",
+        title: tx("Not enough columns to paste all values."),
+        key: "db-grid-paste-width",
+        suppressGroupAction: false,
+        system: false,
+      });
+      return;
+    }
     let bottom = top;
     let right = left;
-    rows.forEach((cells, dr) =>
-      cells.forEach((cell, dc) => {
-        const row = top + dr,
-          col = left + dc;
-        if (row >= rowCount || col >= columns.length || props.rowState?.(row) === "deleted") return;
-        onEdit(row, col, writtenCell(cell, columns[col]!.type, props.driver));
-        bottom = Math.max(bottom, row);
-        right = Math.max(right, col);
-      }),
-    );
+    const batch: GridEditRow[] = [];
+    rows.forEach((cells, dr) => {
+      const row = top + dr;
+      if (row >= rowCount ? !props.onPasteRows : props.rowState?.(row) === "deleted") return;
+      const values = cells
+        .slice(0, available)
+        .map((cell, dc) => writtenCell(cell, columns[left + dc]!.type, props.driver));
+      if (props.onPasteRows) batch.push({ row, values });
+      else values.forEach((cell, dc) => onEdit(row, left + dc, cell));
+      bottom = row;
+      right = Math.max(right, left + values.length - 1);
+    });
+    if (batch.length) {
+      notifications().expire?.("db-grid-paste-width");
+      props.onPasteRows?.(left, batch);
+    }
     setSel({ r0: top, c0: left, r1: bottom, c1: right });
   };
 
@@ -1052,6 +1110,9 @@ export function Grid(props: GridProps) {
     const target = Number.isInteger(hitCol) ? referenceTarget(hitCol) : cellActions.current;
     const items: MenuItem[] = [
       { label: "Copy", shortcut: formatBinding(hostBinding("Meta+C")), run: copySelection },
+      ...(editable && props.onPasteRows
+        ? [{ kind: "action" as const, action: "db.pasteCells", arg: cellActions.current }]
+        : []),
       {
         label: "Copy as",
         submenu: [
@@ -1065,7 +1126,7 @@ export function Grid(props: GridProps) {
           { kind: "action", action: "db.copyAsHtml", label: "HTML", arg: cellActions.current },
           { kind: "action", action: "db.copyAsOneRow", label: "One-Row", arg: cellActions.current },
           ...(() => {
-            const more = props.copyAs?.(selectedRows(), selectedCols()) ?? [];
+            const more = props.copyAs?.(copy) ?? [];
             return more.length ? [{ kind: "separator" } as const, ...more] : [];
           })(),
         ],

@@ -659,6 +659,30 @@ describe("pasting Copy as INSERT into a new row", () => {
     });
   };
 
+  it("stages overflow from a multi-row paste in the table editor", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    paste("2,Bea\r\n3,Cam");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "2" },
+          { column: "name", value: "Bea" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "3" },
+          { column: "name", value: "Cam" },
+        ],
+      },
+    ]);
+  });
+
   it("maps columns by name without executing SQL or submitting the row", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
