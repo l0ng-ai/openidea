@@ -200,11 +200,21 @@ async fn open(path: &Path) -> sqlx::Result<SqliteConnection> {
             for suffix in ["", "-wal", "-shm"] {
                 let mut file = path.as_os_str().to_owned();
                 file.push(suffix);
-                let _ = std::fs::remove_file(file);
+                remove(Path::new(&file)).await;
             }
             prepare(path).await
         }
         opened => opened,
+    }
+}
+
+/// Windows deletes no open file, and a failed connection closes its file only after it has returned.
+async fn remove(file: &Path) {
+    for _ in 0..50 {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tokio::time::sleep(Duration::from_millis(20)).await,
+            _ => return,
+        }
     }
 }
 
