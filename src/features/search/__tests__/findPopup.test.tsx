@@ -995,3 +995,81 @@ describe("Find in Files module picker", () => {
     }
   });
 });
+
+describe("streaming results into the Find popup", () => {
+  const F = 2000;
+  const BATCHES = 40;
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const streamFile = (i: number): FileMatches => {
+    const dir = i % 9 === 0 ? "" : `src/pkg${i % 13}/sub${i % 4}`;
+    const relPath = `${dir ? `${dir}/` : ""}${i % 5 === 0 ? "File" : "file"}${i}.ts`;
+    return {
+      path: `/proj/${relPath}`,
+      relPath,
+      matches: [
+        { line: 1, text: `  needle ${i}`, ranges: [[2, 8]], textOffset: 0 },
+        {
+          line: 4 + (i % 3),
+          text: "needle needle",
+          ranges: [
+            [0, 6],
+            [7, 13],
+          ],
+          textOffset: 0,
+        },
+      ],
+    };
+  };
+
+  /** Files whose `matches` list counts how often a consumer reads it, i.e. how often a file is processed. */
+  const counted = (reads: { n: number }) =>
+    Array.from({ length: F }, (_, i) => {
+      const { matches, ...rest } = streamFile(i);
+      return Object.defineProperty({ ...rest } as FileMatches, "matches", {
+        get() {
+          reads.n++;
+          return matches;
+        },
+        enumerable: true,
+      });
+    });
+
+  it("processes each streamed file a bounded number of times, not once per update", async () => {
+    const reads = { n: 0 };
+    const all = counted(reads);
+    let push!: (f: FileMatches) => void;
+    let finish!: (s: SearchSummary | null) => void;
+    search = (onFile) =>
+      new Promise<SearchSummary | null>((resolve) => {
+        push = onFile;
+        finish = resolve;
+      });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "needle" }));
+    // The popup debounces the search before starting it.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(push).toBeDefined();
+
+    for (let b = 0; b < BATCHES; b++) {
+      // oxlint-disable-next-line no-await-in-loop -- batches are ordered; each timer advance flushes this batch's render before the next is pushed
+      await act(async () => {
+        for (const f of all.slice((b * F) / BATCHES, ((b + 1) * F) / BATCHES)) push(f);
+        await vi.advanceTimersByTimeAsync(60);
+      });
+    }
+    await act(async () => {
+      finish({ files: F, matches: F * 3, limitHit: false, cancelled: false, elapsedMs: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByText(/6.?000 matches in 2.?000 files/)).toBeInTheDocument();
+    // Counting matches and building rows read each file's matches once each; rebuilding the rows on
+    // every one of the 40 updates would read them about 20 times each.
+    expect(reads.n).toBeLessThanOrEqual(3 * F);
+  });
+});

@@ -633,3 +633,141 @@ describe("SQL query layout", () => {
     expect(formatted(result, "postgres", style)).toBe(result);
   });
 });
+
+describe("SQL IntelliJ preset", () => {
+  const style = { keywords: "keep", identifiers: "keep", preset: "intellij" } as const;
+
+  it("aligns CREATE TABLE types and adjacent constraints", () => {
+    const input = "create table demo (id bigint not null, display_name varchar(80) not null, qty int default 0);";
+    const expected = [
+      "create table demo",
+      "(",
+      "    id           bigint      not null,",
+      "    display_name varchar(80) not null,",
+      "    qty          int         default 0",
+      ");",
+    ].join("\n");
+    expect(formatted(input, "postgres", style)).toBe(expected);
+    expect(formatted(expected, "postgres", style)).toBe(expected);
+  });
+
+  it("breaks ALTER TABLE ADD COLUMN clauses and keeps commas inside types and calls", () => {
+    const input =
+      "alter table demo add column x int not null default 0, add column display_order int not null default 0, add column active boolean default true;";
+    const expected = [
+      "alter table demo",
+      "    add column x             int     not null default 0,",
+      "    add column display_order int     not null default 0,",
+      "    add column active        boolean default true;",
+    ].join("\n");
+    expect(formatted(input, "postgres", style)).toBe(expected);
+    expect(formatted(expected, "postgres", style)).toBe(expected);
+    const params = "alter table t add column a decimal(10,2) not null, add column b int default coalesce(1,2);";
+    const withParams = formatted(params, "postgres", style);
+    expect(withParams.split("\n")).toEqual([
+      "alter table t",
+      "    add column a decimal(10, 2) not null,",
+      "    add column b int            default coalesce(1, 2);",
+    ]);
+    expect(formatted(withParams, "postgres", style)).toBe(withParams);
+  });
+
+  it("aligns SET assignments in one group", () => {
+    const input = "update demo set qty = 1, display_name = 'A' where id = 2;";
+    const expected = ["update demo", "set qty          = 1,", "    display_name = 'A'", "where id = 2;"].join("\n");
+    expect(formatted(input, "postgres", style)).toBe(expected);
+    expect(formatted(expected, "postgres", style)).toBe(expected);
+  });
+
+  it("aligns AS of a multiline SELECT list at the same expression level", () => {
+    const input = [
+      "select id as k,",
+      "       lower(display_name) as label,",
+      "       coalesce(qty, 0) as n",
+      "from demo;",
+    ].join("\n");
+    const expected = [
+      "select id                  as k,",
+      "       lower(display_name) as label,",
+      "       coalesce(qty, 0)    as n",
+      "from demo;",
+    ].join("\n");
+    expect(formatted(input, "postgres", style)).toBe(expected);
+    expect(formatted(expected, "postgres", style)).toBe(expected);
+    expect(formatted("select id as k, qty as n from demo;", "postgres", style)).toBe(
+      "select id as k, qty as n\nfrom demo;",
+    );
+  });
+
+  it("keeps existing line breaks and levels of multiline condition groups", () => {
+    const input = [
+      "select * from demo where qty > 0",
+      "  and (id = 1",
+      "       or id = 2)",
+      "  and display_name is not null;",
+    ].join("\n");
+    const expected = [
+      "select *",
+      "from demo",
+      "where qty > 0",
+      "  and (id = 1",
+      "    or id = 2)",
+      "  and display_name is not null;",
+    ].join("\n");
+    expect(formatted(input, "postgres", style)).toBe(expected);
+    expect(formatted(expected, "postgres", style)).toBe(expected);
+  });
+
+  it("keeps short subqueries and CTEs compact and wraps long blocks", () => {
+    const inSubquery = "select * from demo where id in (select demo_id from items where active = true and qty > 0);";
+    const compactIn = "select *\nfrom demo\nwhere id in (select demo_id from items where active = true and qty > 0);";
+    expect(formatted(inSubquery, "postgres", style)).toBe(compactIn);
+    expect(formatted(compactIn, "postgres", style)).toBe(compactIn);
+
+    const cte = "with x as (select id, qty from demo where qty > 0) select * from x where id < 100;";
+    const compactCte = "with x as (select id, qty from demo where qty > 0)\nselect *\nfrom x\nwhere id < 100;";
+    expect(formatted(cte, "postgres", style)).toBe(compactCte);
+    expect(formatted(compactCte, "postgres", style)).toBe(compactCte);
+
+    const narrow = { ...style, hardWrapAt: 40 };
+    const expanded = formatted(inSubquery, "postgres", narrow);
+    expect(expanded).toContain("\n             from items");
+    expect(formatted(expanded, "postgres", narrow)).toBe(expanded);
+  });
+
+  it("keeps a short SELECT list compact, wraps long lists and aligns INSERT columns", () => {
+    const short = "select id, qty from demo where qty>0;";
+    const expectedShort = "select id, qty\nfrom demo\nwhere qty > 0;";
+    expect(formatted(short, "postgres", style)).toBe(expectedShort);
+    expect(formatted(expectedShort, "postgres", style)).toBe(expectedShort);
+
+    const input =
+      "INSERT INTO demo (id, display_name, available_quantity, recommended_quantity, minimum_quantity, maximum_quantity, warehouse_id, category_id, unit_price, status) VALUES (1, 'A', 2, 3, 4, 5, 6, 7, 8, 9);";
+    const inserted = formatted(input, "postgres", style);
+    expect(inserted).toBe(
+      [
+        "INSERT INTO demo (id, display_name, available_quantity, recommended_quantity, minimum_quantity, maximum_quantity,",
+        "                  warehouse_id, category_id, unit_price, status)",
+        "VALUES (1, 'A', 2, 3, 4, 5, 6, 7, 8, 9);",
+      ].join("\n"),
+    );
+    expect(inserted.split("\n").every((line) => line.length <= 120)).toBe(true);
+    expect(formatted(inserted, "postgres", style)).toBe(inserted);
+  });
+
+  it("keeps private-use characters of the statement and formats a huge one", () => {
+    const icon = "update demo\nset a    = '\ue000\ue001',\n    long = 1;";
+    expect(formatted(icon.replace(/ +/g, " "), "postgres", style)).toBe(icon);
+    const columns = Array.from({ length: 7000 }, (_, i) => `c${i} int`);
+    const table = formatted(`create table t (${columns.join(", ")});`, "postgres", style);
+    expect(table.replace(/\s+/g, " ")).toBe(`create table t ( ${columns.join(", ")} );`);
+    expect(table).toContain("    c1    int,\n");
+  });
+
+  it("leaves the default style unchanged when the preset is off", () => {
+    const input = "select id as k, lower(name) as label from demo where qty = 1;";
+    expect(formatted(input, "postgres", { ...style, preset: "default" })).toBe(
+      formatted(input, "postgres", { keywords: "keep", identifiers: "keep" }),
+    );
+  });
+});

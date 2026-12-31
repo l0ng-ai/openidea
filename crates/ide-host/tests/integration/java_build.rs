@@ -551,3 +551,592 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
     assert_eq!(build(None).await[2], 0);
     host.shutdown().await;
 }
+
+/// A folder of Maven projects and the Gradle build `g`, whose `gradlew` is a script.
+#[cfg(unix)]
+struct Mixed {
+    base: std::path::PathBuf,
+    root: std::path::PathBuf,
+    host: Arc<Host>,
+    /// Build problems shown, by the file's project.
+    shown: Arc<Mutex<std::collections::BTreeMap<String, usize>>>,
+    /// The frontend names the files of the previous result.
+    previous: Mutex<Vec<std::path::PathBuf>>,
+    _temp: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+struct MixedBuild {
+    result: ide_core::IdeResult<ide_build::compile::BuildResult>,
+    /// `javac <module>`, `mvn <folder>` and `gradlew`, without the IDE's own prepare runs.
+    steps: Vec<String>,
+}
+
+#[cfg(unix)]
+impl MixedBuild {
+    #[track_caller]
+    fn ok(&self) -> Vec<&str> {
+        assert!(self.result.as_ref().is_ok_and(|r| r.success), "{:?}\n{:?}", self.result, self.steps);
+        self.steps.iter().map(String::as_str).collect()
+    }
+
+    #[track_caller]
+    fn failed(&self) -> Vec<&str> {
+        assert!(self.result.as_ref().is_ok_and(|r| !r.success && r.errors == 1), "{:?}", self.result);
+        self.steps.iter().map(String::as_str).collect()
+    }
+}
+
+/// A goal that the IDE's Java build leaves to Maven.
+#[cfg(unix)]
+const LEFT_TO_MAVEN: &str = "<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version>
+    <executions><execution><phase>process-classes</phase><goals><goal>run</goal></goals>
+    <configuration><target><touch file='${project.build.outputDirectory}/marked.txt'/></target></configuration>
+    </execution></executions></plugin>";
+
+#[cfg(unix)]
+impl Mixed {
+    /// `None` without `mvn` and a JDK (`JAVA_HOME`).
+    fn new(projects: &[&str]) -> Option<Self> {
+        let has_jdk = std::env::var_os("JAVA_HOME").is_some_and(|h| Path::new(&h).join("bin").is_dir());
+        if !has_jdk || ide_core::process::find_executable("mvn", &ide_core::tool_path::search_path()).is_none() {
+            eprintln!("skipped: needs JAVA_HOME and mvn");
+            return None;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        let global = SettingsStore::load(&base.join("config"), None);
+        for server in ["jdtls", "java-analyzer", "kmp-lsp"] {
+            let key = format!("languageServers.{server}.enabled");
+            global.set(SettingsScope::Global, &key, serde_json::json!(false)).unwrap();
+        }
+        let shown: Arc<Mutex<std::collections::BTreeMap<String, usize>>> = Arc::default();
+        let (seen, under) = (shown.clone(), root.clone());
+        let sink = Arc::new(move |event: ide_core::IdeEvent| {
+            if let ide_core::IdeEvent::Diagnostics { path, source, items } = event
+                && source == "build"
+                && let Ok(file) = path.to_path_buf().strip_prefix(&under)
+            {
+                let project = file.iter().next().unwrap().to_string_lossy().into_owned();
+                seen.lock().unwrap().insert(project, items.len());
+            }
+        });
+        let host = Arc::new(Host::new(ide_host::HostConfig {
+            sink_for: Box::new(move |_| sink.clone()),
+            ..common::host_config(&base)
+        }));
+        let mixed = Mixed { base, root, host, shown, previous: Mutex::default(), _temp: temp };
+        for name in projects {
+            mixed.pom(name, "", "");
+            mixed.source(name, "");
+        }
+        mixed.write("g/settings.gradle", "rootProject.name = 'g'\n");
+        mixed.write("g/build.gradle", "plugins { id 'java' }\n");
+        mixed.write("g/src/main/java/g/C.java", "package g;\nclass C {}\n");
+        // Reports what `g/report` says about `C.java`.
+        mixed.gradlew(
+            "[ -f report ] || exit 0\necho \"$PWD/src/main/java/g/C.java:2: $(cat report): reported\"\n[ \"$(cat report)\" != error ]\n",
+        );
+        Some(mixed)
+    }
+
+    fn open(&self) {
+        self.host.trust.decide(&self.root, true, false).unwrap();
+        self.host.open_project("main", &self.root).unwrap();
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        write(&self.root, rel, text);
+    }
+
+    fn gradlew(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        self.write("g/gradlew", &format!("#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\n{script}"));
+        fs::set_permissions(self.root.join("g/gradlew"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn pom(&self, name: &str, uses: &str, plugins: &str) {
+        let artifact = name.rsplit('/').next().unwrap();
+        let uses = if uses.is_empty() {
+            String::new()
+        } else {
+            format!("<dependency><groupId>t</groupId><artifactId>{uses}</artifactId><version>1</version></dependency>")
+        };
+        self.write(
+            &format!("{name}/pom.xml"),
+            &format!(
+                "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>{artifact}</artifactId><version>1</version>
+                <properties><maven.compiler.source>11</maven.compiler.source><maven.compiler.target>11</maven.compiler.target>
+                <maven.compiler.showDeprecation>true</maven.compiler.showDeprecation>
+                <maven.compiler.showWarnings>true</maven.compiler.showWarnings></properties>
+                <dependencies>{uses}</dependencies><build><plugins>{plugins}</plugins></build></project>"
+            ),
+        );
+    }
+
+    /// Puts `name`'s jar where the Maven runs of `user` find it: a local repository of the test's own.
+    fn install(&self, name: &str, user: &str) {
+        let artifact = name.rsplit('/').next().unwrap();
+        let repo = self.base.join("repo");
+        let home = ide_core::process::host_var_os("HOME").unwrap();
+        self.write(
+            &format!("{user}/.mvn/maven.config"),
+            &format!(
+                "-Dmaven.repo.local={}\n-Dmaven.repo.local.tail={}\n",
+                repo.display(),
+                Path::new(&home).join(".m2/repository").display()
+            ),
+        );
+        let installed = repo.join("t").join(artifact).join("1");
+        fs::create_dir_all(&installed).unwrap();
+        fs::copy(self.root.join(name).join("pom.xml"), installed.join(format!("{artifact}-1.pom"))).unwrap();
+        let classes = self.base.join("classes");
+        fs::create_dir_all(&classes).unwrap();
+        let jdk = std::path::PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin");
+        let run = |tool: &str, args: &[&std::ffi::OsStr]| {
+            assert!(std::process::Command::new(jdk.join(tool)).args(args).status().unwrap().success());
+        };
+        let source = self.root.join(name).join(format!("src/main/java/{artifact}/C.java"));
+        run("javac", &["--release".as_ref(), "11".as_ref(), "-d".as_ref(), classes.as_ref(), source.as_ref()]);
+        let jar = installed.join(format!("{artifact}-1.jar"));
+        run("jar", &["cf".as_ref(), jar.as_ref(), "-C".as_ref(), classes.as_ref(), ".".as_ref()]);
+    }
+
+    fn source(&self, name: &str, body: &str) {
+        self.write(
+            &format!("{name}/src/main/java/{name}/C.java"),
+            &format!("package {name};\npublic class C {{ {body} }}\n"),
+        );
+    }
+
+    fn set(&self, key: &str, value: serde_json::Value) {
+        self.host.project("main").unwrap().settings.set(SettingsScope::Project, key, value).unwrap();
+    }
+
+    fn output(&self, rel: &str) -> std::path::PathBuf {
+        self.root.join(rel)
+    }
+
+    /// Where the records of Maven's own builds are.
+    fn maven_records(&self) -> std::path::PathBuf {
+        let found = std::process::Command::new("find").arg(&self.base).args(["-path", "*/menu-build/modules"]).output();
+        String::from_utf8(found.unwrap().stdout).unwrap().trim().into()
+    }
+
+    fn problems(&self, name: &str) -> usize {
+        self.shown.lock().unwrap().get(name).copied().unwrap_or_default()
+    }
+
+    async fn build(&self, kind: ide_build::compile::BuildKind) -> MixedBuild {
+        self.build_until(kind, None).await
+    }
+
+    /// Cancelled when the first step that starts with `cancel` does.
+    async fn build_until(&self, kind: ide_build::compile::BuildKind, cancel: Option<&'static str>) -> MixedBuild {
+        let request = RequestId::next();
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let (sink, host) = (steps.clone(), self.host.clone());
+        let events = ops::Channel::new(move |e: BuildEvent| {
+            let BuildEvent::Step { command, cwd } = e else { return };
+            let mut words = command.split(' ');
+            let folder = cwd.to_path_buf().file_name().unwrap().to_string_lossy().into_owned();
+            let step = match words.next().unwrap() {
+                // The IDE's Java build asks the build tools for the compiler configuration.
+                _ if command.contains("openidea.build.") || command.contains("openideaBuildModel") => return,
+                "javac" => format!("javac {}", words.next().unwrap()),
+                "gradlew" => "gradlew".to_owned(),
+                tool => format!("{tool} {folder}"),
+            };
+            if cancel.is_some_and(|c| step.starts_with(c)) {
+                host.cancel_request(request);
+            }
+            sink.lock().unwrap().push(step);
+        });
+        let clear = std::mem::take(&mut *self.previous.lock().unwrap());
+        let result = ops::build::build_run(&self.host, "main", kind, None, None, request, clear, events).await;
+        if let Ok(built) = &result {
+            *self.previous.lock().unwrap() =
+                built.messages.iter().filter_map(|m| m.path.clone().map(Into::into)).collect();
+        }
+        let steps = steps.lock().unwrap().clone();
+        MixedBuild { result, steps }
+    }
+}
+
+/// Gradle builds its own project, first; the IDE's Java build the Maven ones, and is asked about them
+/// every time. Problems stay until their file is built again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_project_compiles_maven_projects_beside_a_gradle_build() {
+    use ide_build::compile::BuildKind::{Artifacts, Build, Rebuild};
+    let Some(p) = Mixed::new(&["a", "b"]) else { return };
+    p.source("b", "Object o = new Integer(1);");
+    p.write("b/src/main/java/b/Other.java", "package b;\nclass Other {}\n");
+    p.open();
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a", "javac b"]);
+    assert!(p.output("a/target/classes/a/C.class").is_file());
+    assert_eq!(p.problems("b"), 1);
+    assert_eq!(p.build(Build).await.ok(), ["gradlew"], "nothing changed");
+    // Removed outside the IDE, which only the IDE's Java build can tell.
+    fs::remove_file(p.output("a/target/classes/a/C.class")).unwrap();
+    p.write("b/src/main/java/b/Other.java", "package b;\nclass Other { int x; }\n");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a", "javac b"]);
+    assert_eq!(p.problems("b"), 1, "the file wasn't compiled again");
+
+    // Gradle fails: the Maven projects aren't built, as before.
+    p.source("a", "broken");
+    p.write("g/report", "error");
+    assert_eq!(p.build(Build).await.failed(), ["gradlew"]);
+    assert_eq!([p.problems("g"), p.problems("a"), p.problems("b")], [1, 0, 1]);
+    // Gradle's error is fixed: its warning stays while a Maven project fails.
+    p.write("g/report", "warning");
+    assert_eq!(p.build(Build).await.failed(), ["gradlew", "javac a"]);
+    assert_eq!([p.problems("g"), p.problems("a"), p.problems("b")], [1, 1, 1]);
+    fs::remove_file(p.output("g/report")).unwrap();
+    p.source("a", "");
+    p.source("b", "");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a", "javac b"]);
+    assert_eq!([p.problems("g"), p.problems("a"), p.problems("b")], [0, 0, 0]);
+    // Cancelled between the two: only the first one's messages are out of date.
+    p.source("a", "Object o = new Integer(1);");
+    p.source("b", "Object o = new Integer(1);");
+    p.build(Build).await.ok();
+    p.source("a", "");
+    p.source("b", "");
+    assert!(p.build_until(Build, Some("javac b")).await.result.is_err());
+    assert_eq!([p.problems("a"), p.problems("b")], [0, 1]);
+    p.source("a", "Object o = new Integer(1);");
+    assert!(p.build_until(Build, Some("javac b")).await.result.is_err());
+    assert_eq!([p.problems("a"), p.problems("b")], [1, 1]);
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac b"]);
+    assert_eq!([p.problems("a"), p.problems("b")], [1, 0]);
+    p.source("a", "");
+    // A file with a warning is taken out of the build.
+    p.source("b", "Object o = new Integer(1);");
+    p.build(Build).await.ok();
+    assert_eq!(p.problems("b"), 1);
+    p.pom(
+        "b",
+        "",
+        "<plugin><artifactId>maven-compiler-plugin</artifactId>
+        <configuration><excludes><exclude>b/C.java</exclude></excludes></configuration></plugin>",
+    );
+    p.build(Build).await.ok();
+    assert_eq!(p.problems("b"), 0);
+    // Also one that never compiled.
+    p.write("b/src/main/java/b/Bad.java", "broken");
+    p.pom("b", "", "");
+    p.build(Build).await.failed();
+    assert_eq!(p.problems("b"), 1);
+    p.pom(
+        "b",
+        "",
+        "<plugin><artifactId>maven-compiler-plugin</artifactId>
+        <configuration><excludes><exclude>b/Bad.java</exclude></excludes></configuration></plugin>",
+    );
+    p.source("b", "");
+    p.build(Build).await.ok();
+    assert_eq!(p.problems("b"), 0);
+    fs::remove_file(p.output("b/src/main/java/b/Bad.java")).unwrap();
+    p.pom("b", "", "");
+
+    assert_eq!(p.build(Rebuild).await.ok(), ["gradlew", "javac a", "javac b"]);
+    assert_eq!(p.build(Artifacts).await.ok(), ["gradlew", "mvn a", "mvn b"]);
+    p.host.shutdown().await;
+}
+
+/// Rebuild Project removes the classes first. Cancelled then, the next Build Project makes all of them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_project_completes_a_cancelled_rebuild_beside_a_gradle_build() {
+    use ide_build::compile::BuildKind::{Build, Rebuild};
+    let Some(p) = Mixed::new(&["a"]) else { return };
+    p.write("a/src/test/java/a/CTest.java", "package a;\nclass CTest { C c; }\n");
+    p.open();
+    // Maven's own build, and its record, come first.
+    p.set("languages.java.maven.delegateBuild", serde_json::json!(true));
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "mvn a"]);
+    p.set("languages.java.maven.delegateBuild", serde_json::json!(false));
+    p.build(Build).await.ok();
+    let classes = ["a/target/classes/a/C.class", "a/target/test-classes/a/CTest.class"].map(|c| p.output(c));
+    assert!(classes.iter().all(|c| c.is_file()));
+    let cancelled = p.build_until(Rebuild, Some("javac")).await;
+    assert_eq!(cancelled.result.unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(!classes[1].is_file(), "the rebuild was cancelled too early to remove it");
+    p.build(Build).await.ok();
+    assert!(classes.iter().all(|c| c.is_file()));
+    p.host.shutdown().await;
+}
+
+/// Maven builds what the IDE's Java build can't, without the other projects. One that uses it gets the
+/// installed jar from either.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_left_to_maven_does_not_take_the_others_along() {
+    use ide_build::compile::BuildKind::{Build, Rebuild};
+    let Some(p) = Mixed::new(&["a", "left", "uses", "z"]) else { return };
+    p.pom("left", "", LEFT_TO_MAVEN);
+    p.pom("uses", "left", "");
+    p.source("uses", "left.C c;");
+    p.install("left", "uses");
+    p.open();
+
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a", "javac uses", "javac z", "mvn left"]);
+    assert!(p.output("left/target/classes/marked.txt").is_file());
+    assert_eq!(p.build(Build).await.ok(), ["gradlew"], "nothing changed");
+    p.source("a", "int x;");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a"]);
+    p.source("left", "int x;");
+    p.source("z", "int x;");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac z", "mvn left"]);
+    p.source("uses", "left.C c; int x;");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac uses"]);
+    assert_eq!(p.build(Rebuild).await.ok(), ["gradlew", "javac a", "javac uses", "javac z", "mvn left"]);
+    assert_eq!(p.build(Build).await.ok(), ["gradlew"], "nothing changed since");
+
+    // The IDE's Java build can build it again.
+    p.pom("left", "", "");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac left", "javac uses"]);
+    p.source("uses", "left.C c;");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac uses"]);
+    p.host.shutdown().await;
+}
+
+/// One that uses a module of a reactor Maven has to build is Maven's too: that reactor's outputs
+/// have one writer.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_user_of_a_reactor_left_to_maven_is_left_to_maven() {
+    use ide_build::compile::BuildKind::{Build, Rebuild};
+    let Some(p) = Mixed::new(&["a", "app", "part", "uses"]) else { return };
+    let part = p.root.join("part");
+    for name in ["one", "two"] {
+        p.pom(&format!("part/{name}"), "", if name == "two" { LEFT_TO_MAVEN } else { "" });
+        p.write(
+            &format!("part/{name}/src/main/java/{name}/C.java"),
+            &format!("package {name};\npublic class C {{}}\n"),
+        );
+    }
+    fs::remove_dir_all(part.join("src")).unwrap();
+    p.write(
+        "part/pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>part</artifactId><version>1</version>
+        <packaging>pom</packaging><modules><module>one</module><module>two</module></modules></project>",
+    );
+    p.pom("uses", "one", "");
+    p.source("uses", "one.C c;");
+    p.install("part/one", "uses");
+    // `app` comes first and uses it through an installed library, which only its prepare run finds out.
+    p.pom("middle", "one", "");
+    p.source("middle", "");
+    p.install("middle", "app");
+    fs::remove_dir_all(p.root.join("middle")).unwrap();
+    p.pom("app", "middle", "");
+    p.source("app", "middle.C c;");
+    p.open();
+    for _ in 0..2 {
+        assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a", "mvn app", "mvn part", "mvn uses"]);
+        assert_eq!(p.build(Build).await.ok(), ["gradlew"], "nothing changed");
+        p.source("a", "int x;");
+        p.source("uses", "one.C c; int x;");
+        p.source("app", "middle.C c; int x;");
+        p.write("part/one/src/main/java/one/C.java", "package one;\npublic class C { int x; }\n");
+    }
+
+    // Starting one of its modules is the IDE's Java build's. Cancelled after it removed the classes,
+    // Maven's record doesn't hold for that module.
+    let test_class = p.output("part/one/target/test-classes/one/CTest.class");
+    p.write("part/one/src/test/java/one/CTest.java", "package one;\nclass CTest { C c; }\n");
+    let launch = async |policy: BuildPolicy, cancel: Option<&'static str>| {
+        let (request, host) = (RequestId::next(), p.host.clone());
+        let events = ops::Channel::new(move |e: BuildEvent| {
+            if let (Some(tool), BuildEvent::Step { command, .. }) = (cancel, &e)
+                && command.starts_with(tool)
+                && !command.contains("openidea.build.")
+            {
+                host.cancel_request(request);
+            }
+        });
+        let one = p.root.join("part/one");
+        ops::java::java_resolve_launch(&p.host, "main", one, true, policy, request, false, false, events).await
+    };
+    launch(BuildPolicy::Make, None).await.unwrap();
+    for kind in [Build, Rebuild] {
+        p.build(kind).await.ok();
+        assert!(test_class.is_file());
+        launch(BuildPolicy::Rebuild, Some("javac")).await.unwrap_err();
+        assert!(!test_class.is_file(), "the launch was cancelled too early to remove it");
+        assert_eq!(p.build(Build).await.ok(), ["gradlew", "mvn part"]);
+        assert!(test_class.is_file());
+        launch(BuildPolicy::Make, None).await.unwrap();
+    }
+
+    // The record can't be changed, and the launch is cancelled when Maven takes over: no class of
+    // Maven's is gone, one the IDE's Java build doesn't know or takes for a removed resource.
+    let resource = p.output("part/one/src/main/resources/one/Extra.class");
+    p.write("part/one/src/main/resources/one/Extra.class", "not a class");
+    launch(BuildPolicy::Make, None).await.unwrap();
+    fs::remove_file(&resource).unwrap();
+    for name in ["Extra", "New"] {
+        let class = p.output(&format!("part/one/target/classes/one/{name}.class"));
+        let _ = fs::remove_file(&class);
+        p.write(&format!("part/one/src/main/java/one/{name}.java"), &format!("package one;\nclass {name} {{}}\n"));
+        p.build(Build).await.ok();
+        assert!(class.is_file());
+        let record = p.maven_records().join("part.json");
+        let access = |mode| fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        access(0o444);
+        launch(BuildPolicy::Make, Some("mvn")).await.unwrap_err();
+        access(0o644);
+        p.build(Build).await.ok();
+        assert!(class.is_file(), "{name}");
+    }
+    p.host.shutdown().await;
+}
+
+/// The IDE's Java build stops halfway through a reactor: Maven builds all of it, not only what changed
+/// since its own last build.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_java_build_that_breaks_off_leaves_the_whole_reactor_to_maven() {
+    use ide_build::compile::BuildKind::Build;
+    let Some(p) = Mixed::new(&["part"]) else { return };
+    fs::remove_dir_all(p.root.join("part/src")).unwrap();
+    p.write(
+        "part/pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>part</artifactId><version>1</version>
+        <packaging>pom</packaging><modules><module>one</module><module>two</module></modules></project>",
+    );
+    for name in ["one", "two"] {
+        p.pom(&format!("part/{name}"), "", if name == "two" { LEFT_TO_MAVEN } else { "" });
+        p.write(&format!("part/{name}/src/main/java/{name}/C.java"), &format!("package {name};\nclass C {{}}\n"));
+    }
+    p.open();
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "mvn part"]);
+    // It could build both now, but not write what it generates for `one`, after removing the classes.
+    p.pom("part/two", "", "");
+    let generated = p.maven_records().join("../../java-build/part/generated/t.one");
+    let _ = fs::remove_dir_all(&generated);
+    fs::create_dir_all(generated.parent().unwrap()).unwrap();
+    fs::write(&generated, "").unwrap();
+    assert_eq!(p.build(Build).await.ok().last(), Some(&"mvn part"));
+    assert!(p.output("part/one/target/classes/one/C.class").is_file());
+    p.host.shutdown().await;
+}
+
+/// What Maven built while builds were delegated to it doesn't answer for the IDE's Java build.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn build_project_asks_the_java_build_after_a_delegated_one() {
+    use ide_build::compile::BuildKind::Build;
+    let Some(p) = Mixed::new(&["a"]) else { return };
+    let print = |text: &str| {
+        p.source("a", &format!("public static void main(String[] a) {{ System.out.println(\"{text}\"); }}"));
+    };
+    let delegate = |on: bool| p.set("languages.java.maven.delegateBuild", serde_json::json!(on));
+    let run = async || {
+        let launch = ops::java::java_resolve_launch(
+            &p.host,
+            "main",
+            p.root.join("a"),
+            false,
+            BuildPolicy::Make,
+            RequestId::next(),
+            false,
+            false,
+            ops::Channel::new(|_: BuildEvent| {}),
+        );
+        let info = launch.await.unwrap();
+        let java = Path::new(&std::env::var_os("JAVA_HOME").unwrap()).join("bin/java");
+        let out = std::process::Command::new(java).args(["-cp", &info.class_paths.join(":"), "a.C"]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    print("one");
+    p.open();
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a"]);
+    delegate(true);
+    print("two");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "mvn a"]);
+    assert_eq!(p.build(Build).await.ok(), ["gradlew"], "Maven's record");
+    delegate(false);
+    // Only the IDE's Java build looks at the class itself.
+    fs::remove_file(p.output("a/target/classes/a/C.class")).unwrap();
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a"]);
+    assert_eq!(run().await, "two");
+    print("six");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "javac a"]);
+    print("two");
+    p.build(Build).await.ok();
+    delegate(true);
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "mvn a"], "the IDE's Java build wrote the classes last");
+    delegate(false);
+    assert_eq!(run().await, "two");
+
+    // Maven's record can't be removed: Maven builds it, so that the record stays true.
+    delegate(true);
+    print("six");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew", "mvn a"]);
+    delegate(false);
+    let records = p.maven_records();
+    let access = |mode| fs::set_permissions(&records, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    access(0o555);
+    print("two");
+    let built = p.build(Build).await;
+    access(0o755);
+    assert_eq!(built.ok(), ["gradlew", "mvn a"]);
+    assert_eq!(run().await, "two");
+    p.host.shutdown().await;
+}
+
+/// The IDE's Java build keeps the classes of an Eclipse project in its cache, where HotSwap must look
+/// besides the folders of the build tools.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mixed_build_names_the_class_folders_outside_the_build_tools_own() {
+    use ide_build::compile::BuildKind::Build;
+    let Some(p) = Mixed::new(&["a", "b"]) else { return };
+    p.open();
+    let dirs = |built: MixedBuild| {
+        built.ok();
+        built.result.unwrap().output_dirs
+    };
+    assert_eq!(dirs(p.build(Build).await), Vec::<String>::new());
+    p.write("a/.project", "<projectDescription/>");
+    let dirs = dirs(p.build(Build).await);
+    for dir in ["out/t.a/classes", "b/target/classes", "g/build/classes"] {
+        assert!(dirs.iter().any(|d| Path::new(d).ends_with(dir)), "{dir}: {dirs:?}");
+    }
+    p.host.shutdown().await;
+}
+
+/// Each build tool goes by its own setting: Maven delegated, Gradle built by the IDE's Java build.
+/// Needs Gradle too (`gradle`, or `OPENIDEA_TEST_GRADLE`).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegated_maven_project_beside_a_gradle_build_of_the_ides_java_build() {
+    use ide_build::compile::BuildKind::{Build, Rebuild};
+    let gradle = std::env::var_os("OPENIDEA_TEST_GRADLE")
+        .map(Into::into)
+        .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()));
+    let Some(gradle) = gradle else {
+        eprintln!("skipped: needs Gradle (`gradle` or OPENIDEA_TEST_GRADLE)");
+        return;
+    };
+    let Some(p) = Mixed::new(&["a"]) else { return };
+    p.gradlew(&format!("exec '{}' \"$@\"\n", gradle.display()));
+    p.open();
+    p.set("languages.java.maven.delegateBuild", serde_json::json!(true));
+    p.set("languages.java.gradle.runUsing", serde_json::json!("ide"));
+    assert_eq!(p.build(Build).await.ok(), ["javac g", "mvn a"]);
+    assert_eq!(p.build(Build).await.ok(), Vec::<&str>::new(), "nothing changed");
+    p.source("g", "int x;");
+    assert_eq!(p.build(Build).await.ok(), ["javac g"]);
+    p.source("a", "int x;");
+    assert_eq!(p.build(Build).await.ok(), ["mvn a"]);
+    assert_eq!(p.build(Rebuild).await.ok(), ["javac g", "mvn a"]);
+    // Tasks that aren't the Java plugin's are Gradle's to run.
+    p.write("g/build.gradle", "['classes', 'testClasses'].each { tasks.register(it) }\n");
+    assert_eq!(p.build(Build).await.ok(), ["gradlew"]);
+    p.host.shutdown().await;
+}

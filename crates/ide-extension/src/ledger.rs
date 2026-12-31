@@ -60,6 +60,32 @@ impl BinaryGrant {
     }
 }
 
+// Earlier ledgers stored one host per capability. Never split legacy strings:
+// one old approval must not turn into several new approvals.
+fn read_setting_hosts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BTreeSet<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Hosts {
+        One(String),
+        Many(BTreeSet<String>),
+    }
+    let records = BTreeMap::<String, Hosts>::deserialize(deserializer)?;
+    Ok(records
+        .into_iter()
+        .map(|(cap, hosts)| {
+            (
+                cap,
+                match hosts {
+                    Hosts::One(host) => BTreeSet::from([host]),
+                    Hosts::Many(set) => set,
+                },
+            )
+        })
+        .collect())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -80,8 +106,8 @@ pub struct Grant {
     pub net_hosts: BTreeSet<String>,
     /// Hosts approved for `net:setting:<key>` / `net.http:setting:<key>`
     /// grants, keyed by the grant: the user approved the value in Settings.
-    #[serde(default)]
-    pub setting_hosts: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "read_setting_hosts")]
+    pub setting_hosts: BTreeMap<String, BTreeSet<String>>,
     /// Folder paths approved for `fs.read:setting:<key>` grants, keyed by the grant:
     /// the user approved the value in Settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -366,8 +392,21 @@ impl Ledger {
         if !grant.confirmed || !grant.has(cap) || host.contains('*') {
             return false;
         }
-        grant.setting_hosts.insert(cap.to_string(), host.to_owned());
+        grant.setting_hosts.entry(cap.to_string()).or_default().insert(host.to_owned());
         true
+    }
+
+    pub fn retain_setting_hosts(&mut self, subject: &Subject, cap: &Capability, keep: &BTreeSet<String>) -> bool {
+        let Some(grant) = self.grants.get_mut(subject) else { return false };
+        let key = cap.to_string();
+        let Some(hosts) = grant.setting_hosts.get_mut(&key) else { return false };
+        let before = hosts.len();
+        hosts.retain(|host| keep.contains(host));
+        let changed = before != hosts.len();
+        if hosts.is_empty() {
+            grant.setting_hosts.remove(&key);
+        }
+        changed
     }
 
     pub fn forget_setting_host(&mut self, subject: &Subject, cap: &Capability) -> bool {
@@ -813,6 +852,27 @@ mod tests {
         assert!(l.get(&r.subject).unwrap().net_hosts.is_empty());
     }
 
+    #[test]
+    fn legacy_setting_host_survives_adding_and_removing_a_peer() {
+        let mut ledger = Ledger::in_memory();
+        let r = req("1.0.0", "h", &["net:setting:server"], &[]);
+        ledger.confirm(&r, &[], BTreeMap::new());
+        let cap: Capability = "net:setting:server".parse().unwrap();
+        let mut old = serde_json::to_value(ledger.get(&r.subject).unwrap()).unwrap();
+        old["settingHosts"] = serde_json::json!({"net:setting:server": "a.example"});
+        ledger.restore(&r.subject, Some(serde_json::from_value(old).unwrap()));
+        assert!(ledger.remember_setting_host(&r.subject, &cap, "b.example"));
+        let saved = serde_json::to_vec(ledger.get(&r.subject).unwrap()).unwrap();
+        let loaded: Grant = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(loaded.setting_hosts[&cap.to_string()].len(), 2);
+        let keep = BTreeSet::from(["a.example".to_owned(), "pending.example".to_owned()]);
+        assert!(ledger.retain_setting_hosts(&r.subject, &cap, &keep));
+        assert_eq!(
+            ledger.get(&r.subject).unwrap().setting_hosts[&cap.to_string()],
+            BTreeSet::from(["a.example".to_owned()])
+        );
+    }
+
     /// A setting-derived host is approved per grant, survives re-confirmation,
     /// is replaced by the next approval, and goes when the grant or the
     /// manifest declaration goes (#3809).
@@ -840,7 +900,12 @@ mod tests {
         assert!(l.remember_setting_host(&r.subject, &cap, "gitlab.intranet.example"));
         assert!(!l.remember_setting_host(&r.subject, &cap, "*"), "a wildcard value is refused");
         assert_eq!(
-            l.get(&r.subject).unwrap().setting_hosts.get("net:setting:server").map(String::as_str),
+            l.get(&r.subject)
+                .unwrap()
+                .setting_hosts
+                .get("net:setting:server")
+                .and_then(|set| set.first())
+                .map(String::as_str),
             Some("gitlab.intranet.example")
         );
         // The other transport is its own record; the derived grant itself covers no host.
@@ -849,7 +914,12 @@ mod tests {
         // Re-confirmation keeps the approval; a manifest that drops the grant drops the record.
         l.confirm(&r, &["net:setting:server".parse().unwrap()], BTreeMap::new());
         assert_eq!(
-            l.get(&r.subject).unwrap().setting_hosts.get("net:setting:server").map(String::as_str),
+            l.get(&r.subject)
+                .unwrap()
+                .setting_hosts
+                .get("net:setting:server")
+                .and_then(|set| set.first())
+                .map(String::as_str),
             Some("gitlab.intranet.example")
         );
         let without = req("2.0.0", "h2", &["project.read"], &[]);

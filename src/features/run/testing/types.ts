@@ -2,7 +2,7 @@
  * Test runner output parsing. Each framework parser turns plain output lines
  * (ANSI already stripped) into events; `TestResults` folds them into a tree.
  */
-import type { OutputChunk } from "@/bindings";
+import type { ConsoleChunk } from "../console";
 import type { Comparison } from "./comparison";
 
 export type TestStatus = "running" | "passed" | "failed" | "skipped";
@@ -47,6 +47,8 @@ export type TestEvent =
 
 export interface TestOutputParser {
   feed(line: string): TestEvent[];
+  /** Clear All also discards fragments of output lines still being assembled. */
+  clearOutput?(): void;
   /** Emits anything buffered (process exit). */
   end?(): TestEvent[];
 }
@@ -87,10 +89,11 @@ export class TestStdout {
   private shown = 0;
   constructor(
     private readonly feedLine: (line: string) => void,
-    private readonly display: (line: string) => string | OutputChunk,
+    private readonly display: (line: string) => string | ConsoleChunk | ConsoleChunk[],
     private readonly mark?: string,
   ) {}
-  feed(text: string): OutputChunk[] {
+  clearOutput?(): void;
+  feed(text: string): ConsoleChunk[] {
     this.pending += text;
     const lines = this.pending.split("\n");
     this.pending = lines.pop()!;
@@ -102,19 +105,21 @@ export class TestStdout {
     }
     return out;
   }
-  end(): OutputChunk[] {
+  end(): ConsoleChunk[] {
     const pending = this.pending;
     this.pending = "";
     return pending ? this.chunks([pending]) : [];
   }
   /** Consecutive lines of one kind in one chunk. */
-  private chunks(lines: string[]): OutputChunk[] {
-    const out: OutputChunk[] = [];
+  private chunks(lines: string[]): ConsoleChunk[] {
+    const out: ConsoleChunk[] = [];
     for (const raw of lines) {
       const line = raw.replace(/\r$/, "");
       this.feedLine(line);
       const shown = this.display(line);
-      append(out, typeof shown === "string" ? { kind: "stdout", text: shown.slice(this.shown) } : shown);
+      if (Array.isArray(shown)) {
+        for (const chunk of shown) append(out, chunk);
+      } else append(out, typeof shown === "string" ? { kind: "stdout", text: shown.slice(this.shown) } : shown);
       this.shown = 0;
     }
     return out;
@@ -122,10 +127,10 @@ export class TestStdout {
 }
 
 /** Adds a chunk, to the last one when they are of one kind. */
-function append(out: OutputChunk[], chunk: OutputChunk) {
-  if (!chunk.text) return;
+function append(out: ConsoleChunk[], chunk: ConsoleChunk) {
+  if (!chunk.text && !chunk.diff) return;
   const last = out[out.length - 1];
-  if (last?.kind === chunk.kind) last.text += chunk.text;
+  if (last?.kind === chunk.kind && !last.mark && !chunk.mark) last.text += chunk.text;
   else out.push({ ...chunk });
 }
 

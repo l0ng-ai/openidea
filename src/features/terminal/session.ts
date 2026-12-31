@@ -35,7 +35,7 @@ import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
 import { osc7Directory } from "./osc7";
-import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
+import { watchWindowsPty, windowsPtyOptions, withoutConsoleBlack } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
@@ -51,6 +51,12 @@ import {
   type SmartCommandController,
 } from "./smartCommands";
 import { CommandCompletion } from "./commandCompletion";
+import {
+  parsePowerShellCompletion,
+  POWERSHELL_COMPLETION_KEYS,
+  POWERSHELL_COMPLETION_MARK,
+  type ShellCompletion,
+} from "./powershellCompletion";
 import type { TypedWord } from "./commandLine";
 import { dialectOf } from "./quote";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from "./paste";
@@ -63,11 +69,11 @@ import { useProject } from "@/platform/project";
 import { commandSession } from "@/platform/hostCommands";
 import { hostOs, useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
-import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
+import { workflowSettings, type CompletionPopupMode, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
 import { playTone } from "@/platform/sound";
 import type { CompletionInfo } from "./completion";
-import { osc52Text } from "./osc52";
+import { installOsc52 } from "./osc52";
 import {
   readLinkColor,
   readSearchDecorations,
@@ -192,6 +198,10 @@ const CLEAR_LINE_KEY = "\x1b[9999~";
 const ENV_MARK = "OpenIDEA;Env;";
 /** `OSC 133;OpenIDEA;History;<shell>;<file>` at each prompt; no file when the shell keeps no history. */
 const HISTORY_MARK = "OpenIDEA;History;";
+/** `OSC 133;OpenIDEA;Cwd;<folder>` at each prompt of cmd, which cannot write OSC 7's URL. */
+const CWD_MARK = "OpenIDEA;Cwd;";
+/** Windows PowerShell 5.1 takes most of a second to list its commands the first time. */
+const POWERSHELL_REPLY_MS = 3000;
 const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 /** A short beep for BEL (Settings › Terminal › Audible bell). */
@@ -370,6 +380,7 @@ export class TerminalSession {
   /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
   private shellEnv: Record<string, string> = {};
   private historySource = "";
+  private powershellReply: ((data: string) => void) | null = null;
   private opts: SessionOptions;
   /** The PTY was spawned by the desktop process (an SSH session): its controls bypass remote routing. */
   get desktopPty() {
@@ -408,7 +419,7 @@ export class TerminalSession {
   private readonly outputGate = new OutputGate({
     maxFps: () => workflowSettings().terminal.maxFps as TerminalMaxFps,
     hidden: () => typeof document !== "undefined" && document.hidden,
-    write: (data) => this.term.write(data),
+    write: (data) => this.term.write(withoutConsoleBlack(this.term, data)),
   });
   private lastSize = { cols: 0, rows: 0 };
   /** Per-tab font size offset (px) relative to `workflowSettings().terminal.fontSize`. */
@@ -549,6 +560,10 @@ export class TerminalSession {
           }
         } else if (data.startsWith(HISTORY_MARK)) {
           this.historySource = data.slice(HISTORY_MARK.length);
+        } else if (data.startsWith(CWD_MARK)) {
+          this.update({ cwd: data.slice(CWD_MARK.length).replaceAll("\\", "/") });
+        } else if (data.startsWith(POWERSHELL_COMPLETION_MARK)) {
+          this.powershellReply?.(data.slice(POWERSHELL_COMPLETION_MARK.length));
         } else if (data === "B") {
           this.setPromptEnd(this.term.registerMarker(0));
         } else if (data === "C") {
@@ -580,15 +595,7 @@ export class TerminalSession {
         return true;
       }),
       // OSC 52: a program sets the clipboard (writes only; see osc52.ts).
-      this.term.parser.registerOscHandler(52, (data) => {
-        if (!workflowSettings().terminal.osc52Clipboard) return true;
-        const text = osc52Text(data);
-        if (text !== null) {
-          noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
-          void writeClipboardText(text).catch(() => undefined);
-        }
-        return true;
-      }),
+      installOsc52(this.term, () => this.snapshot.appTitle ?? this.snapshot.title),
       // OSC 9;4 (ConEmu-style progress): agent CLIs (Claude Code, Gemini CLI, …)
       // and long jobs report their own working state — state 0 removes it, 1–4
       // report work in flight. A program that reports progress decides the tab's
@@ -596,8 +603,8 @@ export class TerminalSession {
       // while OSC 133 still sees one command running from launch to exit.
       this.term.parser.registerOscHandler(9, (data) => {
         if (!data.startsWith("4;")) return false;
-        const state = Number.parseInt(data.slice(2), 10);
-        if (Number.isFinite(state)) this.update({ progress: state === 0 ? "cleared" : "active" });
+        const state = /^4;([0-4])(?:;|$)/.exec(data)?.[1];
+        if (state !== undefined) this.update({ progress: state === "0" ? "cleared" : "active" });
         return true;
       }),
       this.term.registerLinkProvider({
@@ -628,14 +635,15 @@ export class TerminalSession {
     });
     this.smartCommands = installSmartCommands(
       this.term,
-      () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      () => (this.snapshot.commandRunning || this.powershell || this.cmd ? null : this.promptEnd),
       () => this.commandContext(),
     );
     this.completion = new CommandCompletion(this.term, {
       prompt: () => (this.snapshot.commandRunning ? null : this.promptEnd),
-      syntax: () => (dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
+      syntax: () => (this.cmd ? "cmd" : dialectOf(this.snapshot.title, false) === "fish" ? "fish" : "posix"),
       mode: () => workflowSettings().terminal.completionPopup,
       suggest: (word, line) => this.suggestions(word, line),
+      ask: (line, mode) => (this.powershell ? this.askPowerShell(line, mode) : null),
       history: (line) => this.pastCommands(line),
       send: (data) => this.send(data),
     });
@@ -838,9 +846,10 @@ export class TerminalSession {
 
   private isWorking(): boolean {
     const { status, commandRunning, progress } = this.snapshot;
-    if (!commandRunning || status === "exited" || status === "error") return false;
+    if (status === "exited" || status === "error") return false;
+    // Programs can report progress even when the shell sends no OSC 133 command markers.
     if (progress) return progress === "active";
-    return !this.interactive || this.activity.active(Date.now());
+    return commandRunning && (!this.interactive || this.activity.active(Date.now()));
   }
 
   /** Re-judges `working` after output, and again once the output has been quiet long enough. */
@@ -1362,8 +1371,37 @@ export class TerminalSession {
     return { cwd: this.snapshot.cwd, env: this.shellEnv };
   }
 
+  /** Its integration is running: it answers the completion keys. Smart commands only read POSIX shells and fish. */
+  private get powershell(): boolean {
+    return this.historySource.startsWith("powershell;");
+  }
+
+  private get cmd(): boolean {
+    return this.historySource === "cmd;";
+  }
+
+  /** Nothing when no reply comes: the profile may have changed PowerShell's key bindings since. */
+  private askPowerShell(line: string, mode: CompletionPopupMode | "shortcut"): Promise<ShellCompletion> {
+    const nothing = { line, typed: 0, items: [] };
+    if (mode === "never") return Promise.resolve(nothing);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(nothing), POWERSHELL_REPLY_MS);
+      this.powershellReply = (data) => {
+        const answer = parsePowerShellCompletion(data);
+        // The answer to a key sent before more was typed.
+        if (answer.line !== line) return;
+        clearTimeout(timer);
+        this.powershellReply = null;
+        resolve(answer);
+      };
+      this.input(POWERSHELL_COMPLETION_KEYS[mode]);
+    });
+  }
+
   private async pastCommands(line: string): Promise<string[] | null> {
     const source = this.historySource;
+    // cmd keeps no file: only what ran in this terminal.
+    if (this.cmd) return [];
     return !source || source.endsWith(";") ? null : call(commands.termHistory(source, line));
   }
 
@@ -1381,7 +1419,7 @@ export class TerminalSession {
 
   /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */
   private recognisedCommand(): { prompt: PromptEnd; text: string } | null {
-    const prompt = this.snapshot.commandRunning ? null : this.promptEnd;
+    const prompt = this.snapshot.commandRunning || this.powershell || this.cmd ? null : this.promptEnd;
     const typed = smartCommandsEnabled() && prompt ? typedCommand(this.term, prompt) : null;
     return prompt && typed && recognised(typed.text, this.commandContext()) ? { prompt, text: typed.text } : null;
   }

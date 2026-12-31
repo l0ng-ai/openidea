@@ -3,12 +3,17 @@
  * (Change Project Icon… writes there), then IntelliJ's `.idea/`, then images in the project.
  * Custom icons prefer `icon_dark.*` in a dark theme and SVG before PNG. A remote project's
  * files are read and written over the connection of the window it is open in, and read over the phone
- * app's connections; everywhere else it shows the icon it had when last read.
+ * app's connections; everywhere else it shows the icon it had when last read. On Windows a WSL
+ * project's icon can be changed there too, through the distribution's share.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { toBase64 } from "@/platform/base64";
 import { readDesktopFile, writeDesktopBase64 } from "@/platform/desktopFiles";
+import { commandsRunElsewhere } from "@/platform/choosePath";
+import { fileManagerPath } from "@/platform/fileManager";
 import { hostSupports } from "@/platform/hostCommands";
+import { usePlatform } from "@/platform/platformInfo";
+import { isWebMode } from "@/platform/webBridge";
 import { call, callDesktop, commands, isErrorKind } from "@/platform/ipc";
 import { parseRemoteLocation, remoteIconKey, remoteLocation, useRemote } from "@/platform/remote";
 import { subscribeTheme } from "@/platform/themeWatch";
@@ -58,6 +63,17 @@ function projectFolder(root: string): { path: string; remote: Omit<ProjectIconSo
   return source && { path: source.path, remote: source };
 }
 
+/**
+ * The `\\wsl.localhost` folder of a WSL project that is not open in this window, on Windows. Only for
+ * a change the user asks for: using it starts the distribution, which showing a list must not do.
+ */
+function wslShare(root: string): string | null {
+  const remote = parseRemoteLocation(root);
+  if (remote?.target.kind !== "wsl" || projectFolder(root)) return null;
+  if (usePlatform.getState().os !== "windows" || isWebMode() || commandsRunElsewhere()) return null;
+  return fileManagerPath(remote.path, "windows", remote.target);
+}
+
 /** The remote connections whose server can write an icon. */
 const writable = new WeakSet<object>();
 
@@ -76,7 +92,8 @@ async function checkWritable(session: object): Promise<void> {
 /** Whether `root`'s icon can be changed from this window. */
 export function canChangeProjectIcon(root: string): boolean {
   const folder = projectFolder(root);
-  return !!folder && (!folder.remote || writable.has(useRemote.getState().session!));
+  if (!folder) return wslShare(root) !== null;
+  return !folder.remote || writable.has(useRemote.getState().session!);
 }
 
 /** The size limit of `fs_read_image` (64 MiB) as base64. */
@@ -88,12 +105,44 @@ async function readRemoteIcon(path: string, read: ProjectIconSource["read"]): Pr
   return /^data:image\/(svg\+xml|png);base64,/.test(url) && url.length <= MAX_ICON_LENGTH ? url : null;
 }
 
-/** Icons are small; a larger image is not worth its share of localStorage. */
+/** A larger image is not worth its share of localStorage: a copy of {@link SEEN_SIZE} px is kept instead. */
 const MAX_SEEN_LENGTH = 200_000;
+const SEEN_SIZE = 128;
 
-function rememberIcon(root: string, url: string | null) {
+/** `url` as a square PNG of {@link SEEN_SIZE} px, whole and centred as the avatar shows it; null if it can't be drawn. */
+async function shrinkIcon(url: string): Promise<string | null> {
+  const image = new Image();
+  image.src = url;
   try {
-    if (url && url.length <= MAX_SEEN_LENGTH) localStorage.setItem(remoteIconKey(root), url);
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = SEEN_SIZE;
+    const context = canvas.getContext("2d");
+    const { naturalWidth, naturalHeight } = image;
+    if (!context || !naturalWidth || !naturalHeight) return null;
+    const scale = SEEN_SIZE / Math.max(naturalWidth, naturalHeight);
+    const width = naturalWidth * scale;
+    const height = naturalHeight * scale;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(image, (SEEN_SIZE - width) / 2, (SEEN_SIZE - height) / 2, width, height);
+    return canvas.toDataURL("image/png");
+  } catch {
+    // A damaged image, or an SVG the browser won't let a canvas export.
+    return null;
+  }
+}
+
+/** The latest {@link rememberIcon} per project: an icon still being shrunk must not replace a newer one. */
+const remembering = new Map<string, symbol>();
+
+async function rememberIcon(root: string, url: string | null): Promise<void> {
+  const turn = Symbol();
+  remembering.set(root, turn);
+  const seen = url && url.length > MAX_SEEN_LENGTH ? await shrinkIcon(url) : url;
+  if (remembering.get(root) !== turn) return;
+  remembering.delete(root);
+  try {
+    if (seen) localStorage.setItem(remoteIconKey(root), seen);
     else localStorage.removeItem(remoteIconKey(root));
   } catch {
     // Storage is full: the project keeps its initials while it is not open.
@@ -145,7 +194,7 @@ async function load(root: string, darkTheme: boolean, key: string) {
     ).catch(missing);
     if (icons.get(key) !== pending) return;
     if (url) {
-      if (remote) rememberIcon(root, url);
+      if (remote) void rememberIcon(root, url);
       icons.set(key, { url, path });
       emit();
       return;
@@ -164,7 +213,7 @@ async function load(root: string, darkTheme: boolean, key: string) {
       : undefined;
   // A lost connection says nothing about the icon: keep the one seen last.
   if (remote && unreadable && !url) failed.set(key, remote.connection);
-  else if (remote) rememberIcon(root, url ?? null);
+  else if (remote) void rememberIcon(root, url ?? null);
   icons.set(key, { url });
   emit();
 }
@@ -208,8 +257,11 @@ export async function setProjectIcon(root: string, file: string | null): Promise
   const ext = file?.toLowerCase().split(".").pop();
   if (file && !PROJECT_ICON_EXTENSIONS.includes(ext as (typeof PROJECT_ICON_EXTENSIONS)[number]))
     throw new Error("A project icon is an SVG or PNG image");
-  const folder = projectFolder(root);
+  const share = wslShare(root);
+  const folder = share ? { path: share, remote: null } : projectFolder(root);
   if (!folder || !canChangeProjectIcon(root)) throw new Error("The project's icon can't be changed from this window");
+  // Writing creates missing folders: a project that is gone must not come back as an empty one.
+  if (share) await callDesktop("fs_entry_kind", { path: share });
   // Written before the old icons go: that can fail, and `file` can be one of them.
   const target = file && childPath(folder.path, ".openidea", `icon.${ext}`);
   if (target) {
@@ -229,6 +281,11 @@ export async function setProjectIcon(root: string, file: string | null): Promise
         ).catch(() => undefined),
       ),
   );
+  if (share)
+    await rememberIcon(
+      root,
+      target ? await readRemoteIcon(target, (path) => callDesktop<string>("fs_read_image", { path })) : null,
+    );
   for (const key of [...icons.keys()]) if (key.startsWith(`${root}|`)) icons.delete(key);
   emit();
 }

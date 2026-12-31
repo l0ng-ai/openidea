@@ -1001,3 +1001,30 @@ describe("plugin search categories", () => {
     expect(deps.cancel).toHaveBeenCalledWith(3);
   });
 });
+
+describe("a pasted path outside the project", () => {
+  const keys = (snap: SeSnapshot) => snap.sections.get("files")?.items.map((item) => item.key);
+
+  it.each(["/home/me/notes/plan.md", "~/notes/plan.md", "file:///home/me/notes/plan.md", "~/notes/plan.md:12"])(
+    "lists the file for %s",
+    async (query) => {
+      const fileAt = vi.fn(async (path: string) => (path.endsWith("/plan.md") ? "/home/me/notes/plan.md" : null));
+      const { c, last } = setup({ fileAt });
+      c.run({ query, tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      expect(keys(last())).toEqual(["f:/home/me/notes/plan.md"]);
+    },
+  );
+
+  it("asks for paths only, and lists nothing for one that names no file", async () => {
+    const fileAt = vi.fn(async () => null);
+    const { c, last } = setup({ fileAt });
+    c.run({ query: "plan.md", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(fileAt).not.toHaveBeenCalled();
+    c.run({ query: "/home/me/gone.md", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(fileAt).toHaveBeenCalledWith("/home/me/gone.md");
+    expect(keys(last())).toEqual([]);
+  });
+});

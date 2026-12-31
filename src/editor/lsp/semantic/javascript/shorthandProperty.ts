@@ -61,6 +61,31 @@ function hasError(node: SyntaxNode): boolean {
   return found;
 }
 
+const TAG_WITH_TYPE_ARGUMENTS = /(?:^|[^\p{L}\w$])<[\p{L}_$][\p{L}\w$.]*\s*</u;
+/** How far above an attribute or child its tag is looked for. */
+const TAG_LOOKBACK = 10_000;
+
+/**
+ * Whether the braces of `object` are those of a JSX attribute or child: the parser takes the tag of
+ * `<List<T> items={items}>{item}</List>` for comparisons, and `{items}` for an object.
+ */
+function isJsxBraces(object: SyntaxNode, text: (from: number, to: number) => string): boolean {
+  if (!TAG_WITH_TYPE_ARGUMENTS.test(text(Math.max(0, object.from - TAG_LOOKBACK), object.from))) return false;
+  // A child, after a tag or another child.
+  if (/(?:[^=]>|\})\s*$/.test(text(Math.max(0, object.from - 200), object.from))) return true;
+  if (!/[\p{L}\w$]=$/u.test(text(Math.max(0, object.from - 2), object.from))) return false;
+  // `items={items}/>` is read as `items = ({items} / …)`.
+  let value = object;
+  while (!value.prevSibling && value.parent) value = value.parent;
+  const { parent } = value;
+  if (parent?.name === "AssignmentExpression") {
+    // `a.b={c}` can't be an attribute.
+    return value.prevSibling?.prevSibling?.name !== "MemberExpression";
+  }
+  for (let child = parent?.firstChild; child; child = child.nextSibling) if (child.type.isError) return true;
+  return false;
+}
+
 /**
  * The `Property` or `PatternProperty` at `node`, when it is a shorthand candidate. Positions in
  * `node` are local to `offset`: 0 in the main tree, the overlay's start in a Svelte expression.
@@ -182,6 +207,7 @@ function propertyAt(state: EditorState): ShorthandProperty | null {
   if (!node) return null;
   const found = propertyOf(node, 0, state.doc, tree.length, state.doc.length);
   if (!found) return null;
+  if (found.kind === "shorthand" && isJsxBraces(node.parent!, (from, to) => state.sliceDoc(from, to))) return null;
   if (!selection.empty && (found.from > selection.from || selection.to > found.to)) return null;
   return found;
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentType } from "react";
 
 // The prefetch list is module state, so every test starts from a fresh module.
@@ -100,5 +100,113 @@ describe("preloadLazy", () => {
     await act(async () => preloadLazy(Log));
     render(<Log />);
     expect(await screen.findByText("log")).toBeInTheDocument();
+  });
+
+  it("stays silent when a preload fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { lazyComponent, preloadLazy } = await setup();
+    const load = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const Log = lazyComponent(load);
+    await act(async () => preloadLazy(Log));
+    expect(screen.queryByText("Could not load this view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+});
+
+describe("lazyComponent", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("shows the view once its code loads", async () => {
+    const { lazyComponent } = await setup();
+    const View = lazyComponent(async () => view("ready"));
+    render(<View />);
+    expect(screen.queryByText("Could not load this view")).toBeNull();
+    expect(await screen.findByText("ready")).toBeInTheDocument();
+  });
+
+  it("shows Could not load this view and Reload when the view's code fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { lazyComponent } = await setup();
+    const load = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const View = lazyComponent(load);
+    render(<View />);
+    expect(await screen.findByText("Could not load this view")).toBeInTheDocument();
+    const reload = screen.getByRole("button", { name: "Reload" });
+    expect(reload).toBeInTheDocument();
+    reload.focus();
+    expect(reload).toHaveFocus();
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads the page from Reload and does not call import() again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    const { lazyComponent } = await setup();
+    const load = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const View = lazyComponent(load);
+    render(<View />);
+    fireEvent.click(await screen.findByRole("button", { name: "Reload" }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a prefetch failure silent until the view is shown", async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { lazyComponent, prefetchLazyComponents } = await setup();
+      const load = vi.fn(async () => {
+        throw new Error("offline");
+      });
+      const View = lazyComponent(load, { prefetch: true });
+      prefetchLazyComponents();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Could not load this view")).toBeNull();
+      expect(error).not.toHaveBeenCalled();
+
+      render(<View />);
+      await act(async () => {});
+      expect(screen.getByText("Could not load this view")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets a failed dialog close", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { lazyWhen } = await setup();
+    const load = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    const Overlay = lazyWhen(() => true, load);
+    const frame = document.createElement("div");
+    frame.setAttribute("data-project-frame", "");
+    document.body.appendChild(frame);
+    try {
+      render(<Overlay />, { container: frame });
+      expect(await screen.findByText("Could not load this view")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText("Could not load this view")).toBeNull();
+    } finally {
+      frame.remove();
+    }
   });
 });

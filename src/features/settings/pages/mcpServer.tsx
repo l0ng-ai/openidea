@@ -339,6 +339,17 @@ export const MCP_SERVER_PAGE: PageSpec = {
       ],
     },
     {
+      title: "Claude Code in the Terminal",
+      options: [
+        {
+          kind: "toggle",
+          key: "mcpServer.claudeCodeIde",
+          label: "Connect Claude Code to the project window",
+          hint: "Claude Code shows its edits in the diff viewer and sees the selected code. It connects by itself in the built-in terminal, with /ide in another one.",
+        },
+      ],
+    },
+    {
       title: "Tool Exposure",
       options: [
         {

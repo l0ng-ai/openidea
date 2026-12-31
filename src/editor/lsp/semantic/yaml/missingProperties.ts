@@ -80,7 +80,9 @@ function placeIn(state: EditorState, from: number, to: number): MissingPlace | n
       // An array or object default ends with a line break.
       const broken = keyOnly || BROKEN.test(property);
       property = property.replace(broken ? /\n[^]*/ : /\n\s*$/, "");
-      if (!/:(\s|$)/.test(property)) property += ":";
+      // A colon inside a quoted key is data, even when followed by a space.
+      const afterKey = property.replace(/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')/, "");
+      if (!/:(\s|$)/.test(afterKey)) property += ":";
       if (property.endsWith(":")) property += " ";
       return property.replaceAll("\n", `\n${indent}`);
     },

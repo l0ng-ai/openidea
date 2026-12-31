@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Chunk, MergeView, unifiedMergeView } from "@codemirror/merge";
 import { ChangeSet, Text, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { applyChunk, arrowControls, hoverRevert } from "../diffControls";
+import { appendChunk, applyChunk, arrowControls, hoverRevert, hunkButtons } from "../diffControls";
 import {
   DEFAULT_DIFF_OPTIONS,
   parseDiffOptions,
@@ -17,6 +18,8 @@ import { diffInput, diffTitle, sideFile, sideKey } from "../diffInput";
 import { changedLineGutters, chunkKind, diffWordPieces, diffWords, viewerBase } from "../cm";
 import { unifiedChunkRows } from "../chunkRows";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { restoresVcsText } from "@/editor/core/model/document";
+import { usePlatform } from "@/platform/platformInfo";
 
 const doc = (s: string) => Text.of(s.split("\n"));
 
@@ -565,7 +568,7 @@ describe("diff options", () => {
       b: { doc: "1\nright\n3\n" },
       parent,
       revertControls: "a-to-b",
-      renderRevertControl: arrowControls(() => mv, { toA: true, toB: true }),
+      renderRevertControl: arrowControls(() => mv, { toA: true, toB: true, appends: true }),
     });
     try {
       const arrow = await vi.waitFor(() => {
@@ -591,6 +594,120 @@ describe("diff options", () => {
     } finally {
       mv.destroy();
       parent.remove();
+    }
+  });
+
+  it.each([
+    ["the lines of the other side", "1\nold\n3\n", "1\nnew\n3\n", "1\nnew\nold\n3\n", "1\nold\nnew\n3\n"],
+    ["several lines", "1\na\nb\n3", "1\nc\n3", "1\nc\na\nb\n3", "1\na\nb\nc\n3"],
+    ["at the end without a final line break", "1\nold", "1\nnew", "1\nnew\nold", "1\nold\nnew"],
+    ["a whole document", "a", "b", "b\na", "a\nb"],
+    ["before a final line break", "1\nold", "1\nnew\n", "1\nnew\nold\n", "1\nold\nnew\n"],
+    ["to an empty side", "old", "", "old\n", "old\n"],
+    ["no lines where a side has none", "1\n2\n3\n", "1\n3\n", "1\n3\n", "1\n2\n3\n"],
+  ])("appends %s below a change", (_name, a, b, right, left) => {
+    for (const diffConfig of [ideaDiffConfig("none", "words"), { scanLimit: 500 }]) {
+      for (const source of ["a", "b"] as const) {
+        const restored: boolean[] = [];
+        const extensions = EditorView.updateListener.of((u) => restored.push(...u.transactions.map(restoresVcsText)));
+        const mv = new MergeView({ a: { doc: a, extensions }, b: { doc: b, extensions }, diffConfig });
+        appendChunk(mv, 0, source);
+        // Text no version had is cleaned up on save.
+        expect(restored).not.toContain(true);
+        expect(mv.a.state.doc.toString()).toBe(source === "a" ? a : left);
+        expect(mv.b.state.doc.toString()).toBe(source === "a" ? right : b);
+        mv.destroy();
+      }
+    }
+  });
+
+  it.each([
+    ["macos", { metaKey: true }, { ctrlKey: true }],
+    ["windows", { ctrlKey: true }, { metaKey: true }],
+  ] as const)("appends with the modifier key of %s held, and shows it", (os, held, other) => {
+    const before = usePlatform.getState().os;
+    usePlatform.setState({ os });
+    const run = vi.fn();
+    const buttons = hunkButtons("a", () => ({
+      label: "Revert Change",
+      icon: "diff-arrow-right",
+      run,
+      appendIcon: "diff-arrow-right-down",
+    }));
+    const mv = new MergeView({
+      a: { doc: "old", extensions: buttons },
+      b: { doc: "new" },
+      parent: document.body,
+    });
+    try {
+      const button = mv.a.dom.querySelector<HTMLButtonElement>('button[aria-label="Revert Change"]')!;
+      const icon = () => button.querySelector("svg")!.dataset.icon;
+      fireEvent.keyDown(window, held);
+      expect(icon()).toBe("diff-arrow-right");
+      fireEvent.mouseEnter(button, held);
+      expect(button.title).toBe(`Revert Change\n${os === "macos" ? "⌘" : "Ctrl"}+Click to append`);
+      expect(icon()).toBe("diff-arrow-right-down");
+      fireEvent.mouseMove(button);
+      expect(icon()).toBe("diff-arrow-right");
+      fireEvent.keyDown(window, other);
+      expect(icon()).toBe("diff-arrow-right");
+      fireEvent.keyDown(window, held);
+      expect(icon()).toBe("diff-arrow-right-down");
+      fireEvent.keyUp(window);
+      expect(icon()).toBe("diff-arrow-right");
+      fireEvent.keyDown(window, held);
+      fireEvent.blur(window);
+      expect(icon()).toBe("diff-arrow-right");
+      fireEvent.keyDown(window, held);
+      fireEvent.mouseLeave(button);
+      expect(icon()).toBe("diff-arrow-right");
+      fireEvent.keyDown(window, held);
+      expect(icon()).toBe("diff-arrow-right");
+
+      fireEvent.click(button);
+      fireEvent.click(button, other);
+      fireEvent.click(button, { ...held, detail: 1 });
+      fireEvent.click(button, { ...held, detail: 2 });
+      expect(run.mock.calls).toEqual([[false], [false], [true]]);
+    } finally {
+      mv.destroy();
+      usePlatform.setState({ os: before });
+    }
+  });
+
+  it("appends with an arrow between the panes, and replaces where a side has no lines", async () => {
+    const before = usePlatform.getState().os;
+    usePlatform.setState({ os: "windows" });
+    let mv: MergeView | null = null;
+    mv = new MergeView({
+      a: { doc: "1\nold\n3\n" },
+      b: { doc: "1\nnew\n3\n" },
+      parent: document.body,
+      revertControls: "a-to-b",
+      renderRevertControl: arrowControls(() => mv, { toA: false, toB: true, appends: true }),
+      diffConfig: ideaDiffConfig("none", "words"),
+    });
+    try {
+      const click = async (detail: number) => {
+        const arrow = await vi.waitFor(() => {
+          const button = mv!.dom.querySelector(".cm-diffArrow-a-to-b");
+          expect(button).not.toBeNull();
+          return button!;
+        });
+        fireEvent.mouseEnter(arrow, { ctrlKey: true });
+        const shown = arrow.querySelector("svg")!.dataset.icon;
+        fireEvent.click(arrow, { ctrlKey: true, detail });
+        return shown;
+      };
+      expect(await click(1)).toBe("diff-arrow-right-down");
+      expect(mv.b.state.doc.toString()).toBe("1\nnew\nold\n3\n");
+      await click(2);
+      expect(mv.b.state.doc.toString()).toBe("1\nnew\nold\n3\n");
+      expect(await click(1)).toBe("diff-arrow-right");
+      expect(mv.b.state.doc.toString()).toBe("1\nold\n3\n");
+    } finally {
+      mv.destroy();
+      usePlatform.setState({ os: before });
     }
   });
 

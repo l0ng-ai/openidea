@@ -915,6 +915,29 @@ describe("completion requests", () => {
     expect(useDatabase.getState().connected.has("pg")).toBe(true);
   });
 
+  it("keeps the connection and what is loaded when only virtual foreign keys change", async () => {
+    savedSources = [pg, other];
+    await loadSources();
+    await loadSchemas("pg");
+    await loadCompletion("pg");
+    const { schemas, completion: loaded } = useDatabase.getState();
+    const virtualForeignKeys = [
+      {
+        schema: "public",
+        table: "audit",
+        columns: ["actor"],
+        refSchema: "public",
+        refTable: "users",
+        refColumns: ["id"],
+      },
+    ];
+    await saveSource({ ...pg, virtualForeignKeys }, undefined);
+    expect(useDatabase.getState().sources[0]!.virtualForeignKeys).toEqual(virtualForeignKeys);
+    expect(useDatabase.getState().schemas.pg).toBe(schemas.pg);
+    expect(useDatabase.getState().completion.pg).toBe(loaded.pg);
+    expect(useDatabase.getState().connected.has("pg")).toBe(true);
+  });
+
   it("drops only the edited JDBC completion model when its schema rules change", async () => {
     const jdbc: DataSource = { ...pg, driver: "jdbc", introspection: { allSchemas: false, schemas: ["APP_*"] } };
     savedSources = [jdbc, other];

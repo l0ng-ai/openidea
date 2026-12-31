@@ -9,7 +9,7 @@ import { formatArgs, parseArgs } from "./configs";
 import { isWindows } from "./jvmTypes";
 import { customCommandVisible, interpreterField, systemPython } from "./pythonTypes";
 
-const interpreterFields: readonly RunConfigTypeField[] = [
+export const interpreterFields: readonly RunConfigTypeField[] = [
   interpreterField,
   {
     key: "command",
@@ -39,7 +39,7 @@ const args = (text: string | undefined) => parseArgs(text ?? "", isWindows());
 const option = (value: string | undefined, name: string) => (value?.trim() ? [name, value.trim()] : []);
 
 /** `args` from `-m <module>` on: the runner args before it and the module's own arguments; null without it. */
-function moduleArgs(c: RunConfig, module: string): { runnerArgs: string; rest: string[] } | null {
+export function moduleArgs(c: RunConfig, module: string): { runnerArgs: string; rest: string[] } | null {
   const at = c.args.findIndex((a, i) => a === "-m" && c.args[i + 1] === module);
   if (at < 0) return null;
   return { runnerArgs: formatArgs(c.args.slice(0, at)), rest: c.args.slice(at + 2) };

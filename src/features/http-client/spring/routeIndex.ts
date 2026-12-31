@@ -447,7 +447,8 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
   // Mapping paths built from other classes' constants need those classes first.
   const pool = constantPool();
   await pool.loadAll(files);
-  const interfaces = mappedInterfaces(files, (file) => pool.resolverFor(file));
+  const interfaces = mappedInterfaces(files, (file) => pool.resolverFor(file), pool.metaResolver());
+  const meta = pool.metaResolver();
   const routes: EndpointEntry[] = [];
   const controllers: ControllerTarget[] = [];
   const clients: ClientSource[] = [];
@@ -456,7 +457,7 @@ async function collect(sources: Map<string, Source>): Promise<RouteIndex> {
     clients.push(...source.clients);
     if (!file || !text.includes("Controller")) continue;
     controllers.push(...controllerMethods(text, file).map((method) => ({ ...method, path })));
-    for (const controller of controllersOf(file, pool.resolverFor(file), interfaces)) {
+    for (const controller of controllersOf(file, pool.resolverFor(file), interfaces, meta)) {
       for (const endpoint of controller.endpoints) {
         const at = lineCol((source.lines ??= lineStarts(text)), endpoint.offset);
         // A mapping without a path answers nothing to look up by URL; the method

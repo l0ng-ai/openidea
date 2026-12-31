@@ -19,7 +19,7 @@ import { editCommand } from "../../app/appActions";
 import { completionExtension, startCompletion } from "@/editor/lsp/completion";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
-import { closeVimActionList, useVimActionList } from "../ActionList";
+import { closeVimActionList, useVimActionList } from "../actionListState";
 import { activate } from "../index";
 import { useVimMode } from "../mode";
 import { parseVimrc } from "../rc";

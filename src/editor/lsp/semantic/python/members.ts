@@ -5,7 +5,7 @@
  * `pass` stubs, overrides call `super()`, at the end of the class body.
  */
 import { indentUnit } from "@codemirror/language";
-import type { ChangeSpec } from "@codemirror/state";
+import type { ChangeSpec, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { commands } from "@/platform/ipc";
 import type { ContributedIntention } from "@/editor/api";
@@ -26,6 +26,15 @@ const PARAM = new RegExp(`^(\\*{0,2})(${ID})`, "u");
 
 export const indentOf = (line: string) => line.length - line.trimStart().length;
 export const isPython = (view: EditorView) => docOf(view)?.uiMode === "Python";
+
+const lineCache = new WeakMap<Text, readonly string[]>();
+
+/** The document's lines, materialized once per `Text` snapshot. */
+function docLines(doc: Text): readonly string[] {
+  let lines = lineCache.get(doc);
+  if (!lines) lineCache.set(doc, (lines = doc.toJSON()));
+  return lines;
+}
 
 /**
  * 1-based number of the class header line enclosing `line` (or on it); null unless it has bases
@@ -160,7 +169,16 @@ export interface PythonMember {
   lines: string[];
   /** Decorated `@overload` / `@final`: not something to override. */
   hidden?: boolean;
+  /** An `async def` whose own body has a `yield` (one in a nested function doesn't count). */
+  asyncGenerator?: boolean;
 }
+
+/** Whether `code` has a `yield` outside its strings and comments. */
+const yieldsIn = (code: string) =>
+  code.includes("yield") &&
+  /(?:^|[^\p{L}\p{N}_.])yield(?![\p{L}\p{N}_])/u.test(
+    code.replace(PYTHON_TOKEN, (token) => (/^["'#]/.test(token) ? "" : token)),
+  );
 
 /** Methods declared directly in the class headed at `header` (1-based). */
 export function classMembers(lines: readonly string[], header: number): PythonMember[] {
@@ -169,13 +187,22 @@ export function classMembers(lines: readonly string[], header: number): PythonMe
   let memberIndent = -1;
   let decorators: string[] = [];
   let decorated = 0;
+  /** Each `async def` and the lines of its own body, without nested functions and classes. */
+  const coroutines: Array<{ member: PythonMember; own: string[]; from: number }> = [];
+  let coroutine: (typeof coroutines)[number] | null = null;
+  /** Indentation of the function or class nested in `coroutine` being read. */
+  let nested = Infinity;
   for (const { n, text, continued, code } of classBody(lines, header)) {
     // A decorator spanning lines is left out rather than copied in part.
     if (continued && n === decorated + 1) decorators.pop();
-    if (!code) continue;
     const indent = indentOf(text);
-    if (memberIndent < 0) memberIndent = indent;
-    if (indent !== memberIndent) continue;
+    if (code) {
+      if (memberIndent < 0) memberIndent = indent;
+      if (indent === memberIndent) coroutine = null;
+      else if (indent <= nested) nested = DEF.test(text) || CLASS.test(text) ? indent : Infinity;
+    }
+    if (coroutine && n >= coroutine.from && nested === Infinity) coroutine.own.push(text);
+    if (!code || indent !== memberIndent) continue;
     const trimmed = text.trim();
     if (trimmed.startsWith("@")) {
       decorators.push(trimmed);
@@ -187,12 +214,16 @@ export function classMembers(lines: readonly string[], header: number): PythonMe
       // The signature may span lines: up to the `:` closing it; a body on the same line
       // (`def f(self) -> int: ...`, `def go(self): return 1`) is left out.
       const sig: string[] = [];
+      let inline = "";
+      let from = n + 1;
       for (let m = n; m <= end; m++) {
         const part = lines[m - 1]!;
         sig.push(part.slice(Math.min(memberIndent, indentOf(part))));
         const joined = sig.join("\n");
         const colon = headerColon(joined);
         if (colon >= 0) {
+          inline = joined.slice(colon + 1);
+          from = m + 1;
           sig[sig.length - 1] = sig[sig.length - 1]!.slice(
             0,
             colon + 1 - (joined.length - sig[sig.length - 1]!.length),
@@ -201,7 +232,7 @@ export function classMembers(lines: readonly string[], header: number): PythonMe
         }
       }
       const abstract = decorators.some((d) => /^@(abc\.)?abstract(method|property)\b/.test(d));
-      out.push({
+      const member: PythonMember = {
         name: def[1]!,
         abstract,
         hidden: decorators.some((d) => /^@(typing\.|typing_extensions\.)?(overload|final)\b/.test(d)),
@@ -211,11 +242,38 @@ export function classMembers(lines: readonly string[], header: number): PythonMe
             .map((d) => d.replace(/^@(abc\.)?abstractproperty\b/, "@property")),
           ...sig,
         ],
-      });
+      };
+      out.push(member);
+      if (/^\s*async\s/.test(text)) {
+        coroutines.push((coroutine = { member, own: [inline], from }));
+        nested = Infinity;
+      }
     }
     decorators = [];
   }
+  for (const { member, own } of coroutines) if (yieldsIn(own.join("\n"))) member.asyncGenerator = true;
   return out;
+}
+
+/**
+ * A class header with its comments, strings and what brackets inside the argument list hold
+ * (`K, V, T` of `Generic[K, V, T]`) blanked to spaces, keeping lines and columns.
+ */
+function ownArguments(header: string): string {
+  const blank = (text: string) => text.replace(/[^\n]/g, " ");
+  let out = "";
+  let depth = 0;
+  let pos = 0;
+  for (const { 0: token, index } of header.matchAll(PYTHON_TOKEN)) {
+    const before = header.slice(pos, index);
+    out += depth > 1 ? blank(before) : before;
+    const closes = /^[)\]}]$/.test(token);
+    if (closes) depth--;
+    out += (closes || CLOSING[token]) && depth <= 1 ? token : blank(token);
+    if (CLOSING[token]) depth++;
+    pos = index + token.length;
+  }
+  return out + header.slice(pos);
 }
 
 /** Base class names of the class headed at `header` (1-based) and where each starts (0-based line, column). */
@@ -223,8 +281,7 @@ export function classBases(
   lines: readonly string[],
   header: number,
 ): Array<{ name: string; line: number; col: number }> {
-  // Comments blanked to spaces, keeping columns.
-  const text = classHeader(lines, header).text.replace(/#[^\n]*/g, (c) => " ".repeat(c.length));
+  const text = ownArguments(classHeader(lines, header).text);
   const m = CLASS_HEADER.exec(text);
   if (!m) return [];
   const start = text.indexOf("(") + 1;
@@ -251,7 +308,7 @@ async function abstractMembersOfBases(view: EditorView, header: number): Promise
   const out = new Map<string, PythonMember>();
   // Bases resolve independently; merge in declaration order so the first base declaring a name still wins.
   const perBase = await Promise.all(
-    classBases(view.state.doc.toJSON(), header).map(async (base) => {
+    classBases(docLines(view.state.doc), header).map(async (base) => {
       const pos = { line: base.line, col: base.col };
       const [loc] = await lspRequest(() => commands.lspGoto(doc.doc, pos, "definition", true));
       if (!loc) return [];
@@ -268,7 +325,8 @@ async function abstractMembersOfBases(view: EditorView, header: number): Promise
 /** ⌃I / the intention: stubs for the abstract methods of the bases the class lacks. */
 export async function implementPythonAbstractMethods(view: EditorView): Promise<boolean> {
   if (!isPython(view)) return false;
-  const lines = view.state.doc.toJSON();
+  const text = view.state.doc;
+  const lines = docLines(text);
   const header = enclosingClass(lines, view.state.doc.lineAt(view.state.selection.main.head).number);
   if (!header) return false;
   let abstract: PythonMember[];
@@ -278,8 +336,7 @@ export async function implementPythonAbstractMethods(view: EditorView): Promise<
     reportLspError(view, e, true);
     return true;
   }
-  const state = view.state;
-  if (state.doc.toJSON().join("\n") !== lines.join("\n")) return true;
+  if (!view.state.doc.eq(text)) return true;
   const own = new Set(classMembers(lines, header).map((m) => m.name));
   const missing = abstract.filter((m) => !own.has(m.name));
   if (!missing.length) {
@@ -411,7 +468,7 @@ async function ancestors(view: EditorView, header: number): Promise<PythonBase[]
     lines: readonly string[];
     header: number;
     module: string | null;
-  }> = [{ key: root, path: null, lines: view.state.doc.toJSON(), header, module: "" }];
+  }> = [{ key: root, path: null, lines: docLines(view.state.doc), header, module: "" }];
   const found = new Map<string, PythonBase>();
   const parents = new Map<string, string[]>();
   while (queue.length && found.size < MAX_ANCESTORS) {
@@ -509,13 +566,20 @@ export function signatureParams(signature: string): string[] | null {
   return null;
 }
 
+/** The `def` of `member` without its decorators, comments and `\` line breaks. */
+const signatureOf = (member: PythonMember) =>
+  member.lines
+    .filter((l) => !l.startsWith("@"))
+    .join("\n")
+    .replace(PYTHON_TOKEN, (token) => (token.startsWith("#") ? "" : token === "\\\n" ? " " : token));
+
 /**
  * The names an override copied from `member` uses besides its own and its parameters': in its
  * decorators, annotations, defaults and return annotation (string annotations included).
  */
 export function signatureNames(member: PythonMember): string[] {
   const decorators = member.lines.filter((l) => l.startsWith("@"));
-  const joined = member.lines.filter((l) => !l.startsWith("@")).join(" ");
+  const joined = signatureOf(member);
   const parts = [...decorators.map((d) => d.slice(1))];
   for (const p of signatureParams(joined) ?? []) parts.push(p.replace(PARAM, ""));
   const close = joined.lastIndexOf(")", headerColon(joined));
@@ -525,9 +589,10 @@ export function signatureNames(member: PythonMember): string[] {
 
 /**
  * The argument list passing the parameters of `signature` on, as the `super()` call of an
- * override: keyword-only parameters by keyword, `self` / `cls` dropped.
+ * override: keyword-only parameters by keyword. The first one, whatever its name, is dropped when the
+ * method is `bound`: `super()` passes it.
  */
-export function forwardedArgs(signature: string): string | null {
+export function forwardedArgs(signature: string, bound = true): string | null {
   const params = signatureParams(signature);
   if (!params) return null;
   let keyword = false;
@@ -540,9 +605,11 @@ export function forwardedArgs(signature: string): string | null {
     }
     const m = PARAM.exec(raw);
     if (!m) continue;
-    if (i === 0 && !m[1] && (m[2] === "self" || m[2] === "cls")) continue;
+    if (i === 0 && bound && !m[1]) continue;
     if (m[1] === "*") keyword = true;
-    args.push(m[1] ? m[1] + m[2] : keyword ? `${m[2]}=${m[2]}` : m[2]!);
+    // `def f(*args)` takes `self` as `args[0]`.
+    if (i === 0 && bound && m[1] === "*") args.push(`*${m[2]}[1:]`);
+    else args.push(m[1] ? m[1] + m[2] : keyword ? `${m[2]}=${m[2]}` : m[2]!);
   }
   return args.join(", ");
 }
@@ -553,18 +620,31 @@ export function forwardedArgs(signature: string): string | null {
  */
 export function overrideText(member: PythonMember, owner: string, indent: string, unit: string): string | null {
   const decorators = member.lines.filter((l) => l.startsWith("@"));
-  const signature = member.lines.filter((l) => !l.startsWith("@"));
-  const joined = signature.join(" ");
-  const isStatic = decorators.some((d) => /^@(builtins\.)?staticmethod\b/.test(d));
+  const signature = signatureOf(member);
+  const isStatic = decorators.some((d) => /^@((builtins|abc)\.)?(abstract)?staticmethod\b/.test(d));
   const isProperty = decorators.some((d) => /^@((builtins|functools)\.)?(property|cached_property)\b/.test(d));
-  // ponytail: a static method has no `self` for `super()`; a nested class needs `Outer.Owner` here.
-  const target = isStatic ? `super(${owner}, ${owner})` : "super()";
-  const args = forwardedArgs(joined);
+  const context = decorators.map((d) => /^@(?:contextlib\.)?(async)?contextmanager\b/.exec(d)).find(Boolean);
+  // Python makes `__new__` static, so `super()` doesn't pass its class on.
+  const args = forwardedArgs(signature, !isStatic && member.name !== "__new__");
   if (!isProperty && args === null) return null;
+  const first = PARAM.exec(signatureParams(signature)?.[0] ?? "");
+  // ponytail: a static method has no `self` for `super()`; a nested class needs `Outer.Owner` here.
+  const target = isStatic
+    ? `super(${owner}, ${owner})`
+    : first?.[1] === "*"
+      ? `super(__class__, ${first[2]}[0])`
+      : "super()";
   const call = isProperty ? `${target}.${member.name}` : `${target}.${member.name}(${args})`;
-  const awaited = /^\s*async\s/.test(joined) ? `await ${call}` : call;
-  const returns = member.name !== "__init__" && !/->\s*None\s*:\s*$/.test(joined);
-  return [...member.lines.map((l) => indent + l), `${indent}${unit}${returns ? "return " : ""}${awaited}`].join("\n");
+  const isAsync = /^\s*async\s/.test(signature);
+  const returns = member.name !== "__init__" && !/->\s*None\s*:\s*$/.test(signature);
+  const body = context
+    ? [`${context[1] ? "async " : ""}with ${call} as value:`, `${unit}yield value`]
+    : member.asyncGenerator
+      ? [`async for value in ${call}:`, `${unit}yield value`]
+      : [`${returns ? "return " : ""}${isAsync ? "await " : ""}${call}`];
+  // A stub may declare an `@asynccontextmanager` with a plain `def`; one with a body is `async`.
+  const header = context?.[1] && !isAsync ? member.lines.map((l) => l.replace(/^def\b/, "async def")) : member.lines;
+  return [...header, ...body.map((l) => unit + l)].map((l) => indent + l).join("\n");
 }
 
 /**
@@ -597,7 +677,8 @@ export function overrideChoices(
 /** ⌃O: the base classes' methods the class does not define, chosen in a dialog, as overrides calling `super()`. */
 export async function overridePythonMethods(view: EditorView): Promise<boolean> {
   if (!isPython(view)) return false;
-  const lines = view.state.doc.toJSON();
+  const text = view.state.doc;
+  const lines = docLines(text);
   const header = enclosingClass(lines, view.state.doc.lineAt(view.state.selection.main.head).number, true);
   if (!header) return false;
   let found: PythonBase[];
@@ -626,7 +707,7 @@ export async function overridePythonMethods(view: EditorView): Promise<boolean> 
     }),
   });
   if (!ids?.length) return true;
-  if (view.state.doc.toJSON().join("\n") !== lines.join("\n")) return true;
+  if (!view.state.doc.eq(text)) return true;
   const chosen = ids.map((id) => choices[Number(id)]!);
   const current = topLevelBindings(lines);
   const imports = new Set<string>();
@@ -648,7 +729,7 @@ export async function overridePythonMethods(view: EditorView): Promise<boolean> 
 export function pythonMemberIntentions(view: EditorView): ContributedIntention[] {
   if (!isPython(view)) return [];
   const line = view.state.doc.lineAt(view.state.selection.main.head);
-  if (!CLASS.test(line.text) || !classBases(view.state.doc.toJSON(), line.number).length) return [];
+  if (!CLASS.test(line.text) || !classBases(docLines(view.state.doc), line.number).length) return [];
   return [
     {
       id: "python.implementAbstract",

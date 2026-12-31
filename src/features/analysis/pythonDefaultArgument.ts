@@ -6,7 +6,7 @@
  */
 import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
-import { ViewPlugin, type EditorView } from "@codemirror/view";
+import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   inspectionControlProviders,
@@ -16,24 +16,29 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { holdFileDiagnostics, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
+import { inspectionsAt } from "@/editor/lsp/diagnostics";
+import { isBinding } from "@/editor/lsp/semantic/python/dictForm";
 import { stringExpression } from "@/editor/lsp/semantic/python/docstring";
+import { bindingScope, readsName } from "@/editor/lsp/semantic/python/loopVariables";
 import { tx } from "@/platform/i18n";
 import {
-  applyProfile,
   enabledByDefault,
   inspectionProfile,
   PYTHON_DEFAULT_ARGUMENT_INSPECTION,
   PYTHON_DEFAULT_ARGUMENT_PRODUCER,
-  subscribeInspectionProfile,
   type ProfileOverrides,
 } from "@/platform/inspections";
-import { isCancelled, isTauri, type Diagnostic } from "@/platform/ipc";
-import { pythonFactsOf } from "./pythonFacts";
-import { collectBindings } from "./pythonShadowingBuiltins";
-import { isSuppressed, suppressControls, type FactsOf } from "./pythonSuppression";
+import type { Diagnostic, PythonFacts } from "@/platform/ipc";
+import { fileBoundNames } from "./pythonBoundNames";
+import { nodesNamed } from "./pythonNodes";
+import { isSuppressed, suppressControls } from "./pythonSuppression";
+import {
+  latestSyntaxFacts,
+  latestSyntaxFindings,
+  pythonSyntaxInspection,
+  pythonSyntaxExtensions,
+} from "./pythonSyntaxRunner";
 
-const DEBOUNCE_MS = 400;
 const PYTHON_SOURCE = "Python";
 
 /** Collection literal and comprehension nodes whose values are mutable. */
@@ -171,6 +176,86 @@ function isInitCallEntry(entry: SyntaxNode, doc: Text): boolean {
   return !!statement && isInitCallStatement(statement, doc);
 }
 
+const within = (node: SyntaxNode, outer: SyntaxNode) => node.from >= outer.from && node.to <= outer.to;
+
+function mentions(node: SyntaxNode, name: string, doc: Text): boolean {
+  let found = false;
+  node.cursor().iterate((n) => {
+    if (n.name === "VariableName" && doc.sliceString(n.from, n.to) === name) found = true;
+    return !found;
+  });
+  return found;
+}
+
+interface NameUse {
+  /** The name in a statement that binds it or in `global` or `nonlocal`. */
+  node: SyntaxNode;
+  /** The scope the name is bound in, or null for `global` and `nonlocal`. */
+  owner: SyntaxNode | null;
+}
+
+const nodesByTree = new WeakMap<Tree, Map<string, SyntaxNode[]>>();
+const usesByTree = new WeakMap<Tree, Map<string, NameUse[]>>();
+
+/** Where `name` is bound or declared in the file. Defaults that read the same names share the work. */
+function bindingsOf(name: string, state: EditorState, tree: Tree): NameUse[] {
+  let nodes = nodesByTree.get(tree);
+  if (!nodes) {
+    nodesByTree.set(tree, (nodes = new Map()));
+    for (const node of nodesNamed(tree, "VariableName")) {
+      const text = state.sliceDoc(node.from, node.to);
+      const same = nodes.get(text);
+      if (same) same.push(node);
+      else nodes.set(text, [node]);
+    }
+  }
+  let known = usesByTree.get(tree);
+  if (!known) usesByTree.set(tree, (known = new Map()));
+  let uses = known.get(name);
+  if (!uses) {
+    uses = [];
+    for (const node of nodes.get(name) ?? []) {
+      if (node.parent!.name === "ScopeStatement") uses.push({ node, owner: null });
+      else if (isBinding(state, node)) uses.push({ node, owner: bindingScope(node) });
+    }
+    known.set(name, uses);
+  }
+  return uses;
+}
+
+/**
+ * Whether the default `value` means the same in the body of `fn`, on each call, as on its `def` line,
+ * once: `[i]` doesn't when `i` is a loop variable, an attribute of the class around `fn` or a
+ * parameter of `fn`.
+ */
+function movesIntoBody(fn: SyntaxNode, value: SyntaxNode, state: EditorState, tree: Tree): boolean {
+  const { doc } = state;
+  const names = new Set<string>();
+  let movable = true;
+  value.cursor().iterate((n) => {
+    if (/^(?:NamedExpression|YieldExpression|AwaitExpression|async)$/.test(n.name)) movable = false;
+    else if (n.name === "VariableName") names.add(doc.sliceString(n.from, n.to));
+    return movable;
+  });
+  if (!movable) return false;
+  for (const name of names) if (!readsName(state, value, name)) names.delete(name);
+  if (!names.size) return true;
+  // The rest of a long file, which may change the names, may not be parsed yet.
+  if (tree.length < doc.length) return false;
+
+  let loop: SyntaxNode | null = null;
+  for (let up = fn.parent; up; up = up.parent) if (/^(?:For|While)Statement$/.test(up.name)) loop = up;
+  const around = bindingScope(fn);
+  const changes = ({ node, owner }: NameUse) => {
+    if (within(node, value)) return false;
+    if (!owner || (owner.name === fn.name && owner.from === fn.from)) return true;
+    if (owner.name === "ClassDefinition") return around.name === owner.name && around.from === owner.from;
+    // A value given before the `def` runs is still there when the function is called.
+    return within(fn, owner) && (node.from > fn.from || (!!loop && within(node, loop)));
+  };
+  return ![...names].some((name) => bindingsOf(name, state, tree).some(changes));
+}
+
 /** Whether `entry` occupies whole lines at `indent`, with no code before or after it. */
 function ownLineEntry(doc: Text, entry: SyntaxNode, indent: string): boolean {
   const first = doc.lineAt(entry.from);
@@ -257,7 +342,8 @@ function guardChange(
     if (!isDocstringEntry(entries[index]!, doc) || !ownLineEntry(doc, entries[index]!, bodyIndent)) return null;
     index++;
   }
-  while (index < entries.length && isInitCallEntry(entries[index]!, doc)) {
+  // `super().__init__(x)` needs the guard before it.
+  while (index < entries.length && isInitCallEntry(entries[index]!, doc) && !mentions(entries[index]!, name, doc)) {
     if (!ownLineEntry(doc, entries[index]!, bodyIndent)) return null;
     index++;
   }
@@ -393,91 +479,32 @@ function isMutableDefault(node: SyntaxNode, doc: Text, shadowed: ReadonlySet<str
   return isEmptyCall(args!, doc);
 }
 
-/** Names bound by an import statement, in the way Python binds them. */
-function importNames(statement: SyntaxNode, doc: Text): string[] {
-  const children = childrenOf(statement);
-  let importAt = -1;
-  let fromImport = false;
-  for (let i = 0; i < children.length; i++) {
-    const text = doc.sliceString(children[i]!.from, children[i]!.to);
-    if (text === "from") fromImport = true;
-    else if (text === "import") {
-      importAt = i;
-      break;
-    }
-  }
-  if (importAt < 0) return [];
-  const segments: SyntaxNode[][] = [[]];
-  for (let i = importAt + 1; i < children.length; i++) {
-    const child = children[i]!;
-    if (doc.sliceString(child.from, child.to) === ",") {
-      segments.push([]);
-      continue;
-    }
-    if (child.name === "Comment") continue;
-    segments[segments.length - 1]!.push(child);
-  }
-  const out: string[] = [];
-  for (const segment of segments) {
-    if (!segment.length) continue;
-    const asAt = segment.findIndex((child) => doc.sliceString(child.from, child.to) === "as");
-    if (asAt >= 0) {
-      const alias = segment.slice(asAt + 1).find((child) => child.name === "VariableName");
-      if (alias) out.push(doc.sliceString(alias.from, alias.to));
-      continue;
-    }
-    if (fromImport || segment.some((child) => child.name === "VariableName")) {
-      const first = segment.find((child) => child.name === "VariableName");
-      if (first) out.push(doc.sliceString(first.from, first.to));
-    }
-  }
-  return out;
-}
-
-/** Names the file binds anywhere, including imports, so calls to them are not treated as builtins. */
-function shadowedNames(tree: Tree, doc: Text): Set<string> {
-  const names = new Set<string>();
-  for (const binding of collectBindings(tree, doc)) names.add(binding.name);
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name === "ImportStatement") {
-        for (const name of importNames(ref.node, doc)) names.add(name);
-      } else if (ref.name === "VariableName") {
-        const parent = ref.node.parent?.name;
-        if (parent === "CapturePattern" || parent === "TypeParam" || parent === "TypeDefinition")
-          names.add(doc.sliceString(ref.from, ref.to));
-      }
-    },
-  });
-  return names;
-}
-
 /** Mutable default arguments in `state`, in source order. */
-export function defaultArgumentFindings(state: EditorState): DefaultArgumentFinding[] {
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+export function defaultArgumentFindings(state: EditorState, tree?: Tree): DefaultArgumentFinding[] {
+  tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
-  const shadowed = shadowedNames(tree, doc);
+  const shadowed = fileBoundNames(tree, doc);
   const out: DefaultArgumentFinding[] = [];
-  tree.iterate({
-    enter: (ref) => {
-      if (ref.name !== "FunctionDefinition") return;
-      const body = ref.node.getChild("Body");
-      for (const param of parameterDefaults(ref.node, doc)) {
-        if (!isMutableDefault(param.defaultNode, doc, shadowed)) continue;
-        const bodyFix = body ? guardChange(ref.node, body, param.name, param.defaultValue, state) : null;
-        const changes: DefaultArgumentChange[] | null = bodyFix
-          ? [{ from: param.nameFrom, to: param.defaultNode.to, insert: `${param.name}=None` }, bodyFix]
+  for (const node of nodesNamed(tree, "FunctionDefinition")) {
+    const body = node.getChild("Body");
+    for (const param of parameterDefaults(node, doc)) {
+      if (!isMutableDefault(param.defaultNode, doc, shadowed)) continue;
+      const bodyFix =
+        body && movesIntoBody(node, param.defaultNode, state, tree)
+          ? guardChange(node, body, param.name, param.defaultValue, state)
           : null;
-        out.push({
-          from: param.defaultNode.from,
-          to: param.defaultNode.to,
-          name: param.name,
-          defaultValue: param.defaultValue,
-          changes,
-        });
-      }
-    },
-  });
+      const changes: DefaultArgumentChange[] | null = bodyFix
+        ? [{ from: param.nameFrom, to: param.defaultNode.to, insert: `${param.name}=None` }, bodyFix]
+        : null;
+      out.push({
+        from: param.defaultNode.from,
+        to: param.defaultNode.to,
+        name: param.name,
+        defaultValue: param.defaultValue,
+        changes,
+      });
+    }
+  }
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 
@@ -485,14 +512,6 @@ export function defaultArgumentFindings(state: EditorState): DefaultArgumentFind
 
 const isOn = (profile: ProfileOverrides): boolean =>
   profile[PYTHON_DEFAULT_ARGUMENT_INSPECTION]?.enabled ?? enabledByDefault(PYTHON_DEFAULT_ARGUMENT_INSPECTION);
-
-interface LatestFindings {
-  doc: Text;
-  findings: DefaultArgumentFinding[];
-}
-
-const latestFindings = new WeakMap<EditorView, LatestFindings>();
-const latestFacts = new WeakMap<EditorView, FactsOf>();
 
 function sameChanges(a: DefaultArgumentChange[] | null, b: DefaultArgumentChange[] | null): boolean {
   if (a === b) return true;
@@ -505,137 +524,80 @@ function sameChanges(a: DefaultArgumentChange[] | null, b: DefaultArgumentChange
 
 /** Reports mutable default arguments in Python documents and rewrites them from `Alt+Enter`. */
 export function pythonDefaultArgumentExtension(ctx: EditorDocContext): Extension {
-  if (ctx.language !== "python" || ctx.virtual || ctx.readOnly || ctx.doc < 0) return [];
-  const plugin = ViewPlugin.define((view: EditorView) => {
-    if (!isTauri()) return {};
-    const release = holdFileDiagnostics(ctx.path, PYTHON_DEFAULT_ARGUMENT_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let generation = 0;
-    let destroyed = false;
-
-    const clear = () => {
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      setFileDiagnostics(ctx.path, PYTHON_DEFAULT_ARGUMENT_PRODUCER, []);
-    };
-
-    const run = async () => {
-      const current = ++generation;
-      const doc = view.state.doc;
-      const profile = inspectionProfile();
-      if (!isOn(profile)) {
-        clear();
-        return;
-      }
-      const findings = defaultArgumentFindings(view.state);
-      if (!findings.length) {
-        clear();
-        return;
-      }
-      try {
-        const facts = await pythonFactsOf(ctx.doc, doc);
-        if (destroyed || current !== generation || view.state.doc !== doc) return;
-        const now = inspectionProfile();
-        if (!isOn(now)) {
-          clear();
-          return;
-        }
-        const diagnostics: Diagnostic[] = [];
-        const visible: DefaultArgumentFinding[] = [];
-        for (const finding of findings) {
-          const diagnostic: Diagnostic = {
-            range: offsetsToRange(doc, finding.from, finding.to),
-            severity: "warning",
-            message: tx`Default argument value is mutable`,
-            source: PYTHON_SOURCE,
-            code: PYTHON_DEFAULT_ARGUMENT_INSPECTION,
-          };
-          if (isSuppressed(diagnostic, facts.suppressions)) continue;
-          diagnostics.push(diagnostic);
-          visible.push(finding);
-        }
-        latestFindings.set(view, { doc, findings: visible });
-        latestFacts.set(view, { facts, doc });
-        setFileDiagnostics(ctx.path, PYTHON_DEFAULT_ARGUMENT_PRODUCER, [
-          ...applyProfile(now, PYTHON_DEFAULT_ARGUMENT_PRODUCER, diagnostics),
-        ]);
-      } catch (e) {
-        if (!destroyed && current === generation && !isCancelled(e)) console.debug("[pythonDefaultArgument]", e);
-      }
-    };
-
-    const schedule = (delay = DEBOUNCE_MS) => {
-      clearTimeout(timer);
-      generation++;
-      latestFindings.delete(view);
-      latestFacts.delete(view);
-      timer = setTimeout(() => void run(), delay);
-    };
-
-    const offProfile = subscribeInspectionProfile(() => schedule(0));
-    void run();
-    return {
-      update: (update) => {
-        if (update.docChanged) schedule();
-      },
-      destroy: () => {
-        destroyed = true;
-        generation++;
-        clearTimeout(timer);
-        offProfile();
-        latestFindings.delete(view);
-        latestFacts.delete(view);
-        release();
-      },
-    };
-  });
-
-  const reports = (doc: Text, pos: number) =>
-    inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_DEFAULT_ARGUMENT_INSPECTION);
-
-  const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
-    if (view.state.readOnly) return [];
-    const current = latestFindings.get(view);
-    if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
-    const { doc } = current;
-    const out: ContributedIntention[] = [];
-    for (const finding of current.findings) {
-      if (!finding.changes) continue;
-      const start = finding.changes[0]!.from;
-      if (from > finding.to || to < start) continue;
-      if (!reports(doc, finding.from)) continue;
-      out.push({
-        id: `python.defaultArgument:${finding.from}:${finding.to}`,
-        label: tx`Replace mutable default argument`,
-        quickFix: true,
-        run: () => {
-          // The document or profile may have changed while the popup was open.
-          if (view.state.readOnly || view.state.doc !== doc) return;
-          const now = inspectionProfile();
-          if (!isOn(now)) return;
-          const still = defaultArgumentFindings(view.state).find(
-            (f) =>
-              f.from === finding.from &&
-              f.to === finding.to &&
-              f.name === finding.name &&
-              f.defaultValue === finding.defaultValue &&
-              sameChanges(f.changes, finding.changes),
-          );
-          if (!still?.changes || !reports(view.state.doc, still.from)) return;
-          view.dispatch({ changes: still.changes, userEvent: "input" });
-        },
-      });
-    }
-    return out;
-  };
-
-  return [
-    plugin,
-    inspectionControlProviders.of((view, id) => suppressControls(view, id, latestFacts.get(view))),
-    quickFixProviders.of((view, from, to) => fixes(view, from, to)),
-    intentionProviders.of((view) => {
-      const { head } = view.state.selection.main;
-      return fixes(view, head, head);
-    }),
-  ];
+  return pythonSyntaxExtensions(ctx, [pythonDefaultArgumentInspection]);
 }
+
+export const pythonDefaultArgumentInspection = pythonSyntaxInspection<DefaultArgumentFinding>({
+  producer: PYTHON_DEFAULT_ARGUMENT_PRODUCER,
+  debugName: "pythonDefaultArgument",
+  isOn,
+  find: (state, tree) => defaultArgumentFindings(state, tree),
+  report: (doc: Text, findings: readonly DefaultArgumentFinding[], facts: PythonFacts) => {
+    const diagnostics: Diagnostic[] = [];
+    const visible: DefaultArgumentFinding[] = [];
+    for (const finding of findings) {
+      const diagnostic: Diagnostic = {
+        range: offsetsToRange(doc, finding.from, finding.to),
+        severity: "warning",
+        message: tx`Default argument value is mutable`,
+        source: PYTHON_SOURCE,
+        code: PYTHON_DEFAULT_ARGUMENT_INSPECTION,
+      };
+      if (isSuppressed(diagnostic, facts.suppressions)) continue;
+      diagnostics.push(diagnostic);
+      visible.push(finding);
+    }
+    return { diagnostics, findings: visible };
+  },
+  controls: (ctx) => {
+    const reports = (doc: Text, pos: number) =>
+      inspectionsAt(ctx.path, doc, pos).some((i) => i.id === PYTHON_DEFAULT_ARGUMENT_INSPECTION);
+
+    const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
+      if (view.state.readOnly) return [];
+      const current = latestSyntaxFindings<DefaultArgumentFinding>(view, PYTHON_DEFAULT_ARGUMENT_PRODUCER);
+      if (!current || current.doc !== view.state.doc || !isOn(inspectionProfile())) return [];
+      const { doc } = current;
+      const out: ContributedIntention[] = [];
+      for (const finding of current.findings) {
+        if (!finding.changes) continue;
+        const start = finding.changes[0]!.from;
+        if (from > finding.to || to < start) continue;
+        if (!reports(doc, finding.from)) continue;
+        out.push({
+          id: `python.defaultArgument:${finding.from}:${finding.to}`,
+          label: tx`Replace mutable default argument`,
+          quickFix: true,
+          run: () => {
+            // The document or profile may have changed while the popup was open.
+            if (view.state.readOnly || view.state.doc !== doc) return;
+            const now = inspectionProfile();
+            if (!isOn(now)) return;
+            const still = defaultArgumentFindings(view.state).find(
+              (f) =>
+                f.from === finding.from &&
+                f.to === finding.to &&
+                f.name === finding.name &&
+                f.defaultValue === finding.defaultValue &&
+                sameChanges(f.changes, finding.changes),
+            );
+            if (!still?.changes || !reports(view.state.doc, still.from)) return;
+            view.dispatch({ changes: still.changes, userEvent: "input" });
+          },
+        });
+      }
+      return out;
+    };
+
+    return [
+      inspectionControlProviders.of((view, id) =>
+        suppressControls(view, id, latestSyntaxFacts(view, PYTHON_DEFAULT_ARGUMENT_PRODUCER)),
+      ),
+      quickFixProviders.of((view, from, to) => fixes(view, from, to)),
+      intentionProviders.of((view) => {
+        const { head } = view.state.selection.main;
+        return fixes(view, head, head);
+      }),
+    ];
+  },
+});

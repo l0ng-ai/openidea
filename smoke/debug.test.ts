@@ -426,7 +426,7 @@ async function smoke(language: string, c = CASES[language]!) {
   const started = Date.now();
   const begun = events.length;
   if (c.configId) {
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     if (c.runOutput) {
       const run = await startRun(config!);
@@ -885,7 +885,7 @@ async function dotnetExceptionTypes() {
   };
   setExceptionFilter("netcoredbg", "all", true);
   await send("System.ArgumentException");
-  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
   await executeAction("debug.startConfig", config);
   const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
   expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
@@ -928,7 +928,7 @@ async function dotnetExternalCode(justMyCode: boolean) {
     const lambda = lineOf(path, "Called from the framework's sort");
     addBreakpoint(path, entry);
     addBreakpoint(path, lambda);
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     await executeAction("debug.startConfig", config);
     const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);

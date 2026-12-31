@@ -114,7 +114,9 @@ watch or parse an additional copy of the entire workspace.
 
 Bounds: 20,000 Java units, 100,000 associations per snapshot, 2 MiB per candidate
 metadata/configuration file (Java source: 2M UTF-16 units), 1,024-character property names, 2,000 configuration files/results, 50,000 filesystem
-entries per root, and depth limits on recursive bindings/YAML. Java requests and
+entries per root, 1,024 type expansions per `@ConfigurationProperties` class, and depth
+limits on recursive bindings/YAML. A class that hits the expansion cap keeps the keys
+already found; only lookups under that class's prefix are incomplete. Java requests and
 references are cancellable. File/association scan limits and unreadable files carry the
 existing incomplete-result indicator; unsupported syntax keys are omitted. Navigation before warming finishes can take seconds on a
 cold project; classpath import and source download remain owned by JDT LS.
@@ -147,8 +149,9 @@ cargo test -p ide-language -p ide-lsp
 The isolated real-server harness covers custom bindings, inheritance, nesting,
 collections/maps, records, constructor aliases, factory methods, consumers,
 constant keys, negative identity matches, dependency metadata/source locations,
-reverse queries, warming (queued once, reused by the first lookup, cancellable), and
-unsaved-change/close invalidation. Optional stress fixtures
+reverse queries, warming (queued once, reused by the first lookup, cancellable),
+unsaved-change/close invalidation, and two `@ConfigurationProperties` types that
+refer to each other. Optional stress fixtures
 add 3,000 ordinary units and 100 binding classes; output includes cold/warm/edit
 latencies for the JDT command only, excluding server import, UI and configuration-file discovery. The optional actual Spring Boot JAR checks `server.port`,
 `spring.datasource.url` and `spring.jackson.date-format` through dependency

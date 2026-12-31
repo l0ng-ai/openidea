@@ -5,6 +5,7 @@ import type {
   AgentIcon,
   AgentStatus,
   AgentSubagentStatus,
+  AgentSubagentSummary,
   AgentTask,
   AutomationRunStatus,
   InterruptionReason,
@@ -51,6 +52,10 @@ export const SWARM_PAGE = "agents.swarm";
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
+/** Tab key of a subagent's own page: `agent:<task>/<subagent>`. */
+export const subagentKey = (task: string, subagent: string) => `${sessionKey(task)}/${subagent}`;
+/** Tree key of a subagent row under its task. */
+export const subagentSection = (task: string, subagent: string) => `agent-sub:${task}:${subagent}`;
 export const compareKey = (batchId: string) => `agent-compare:${batchId}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
 export const USAGE_KIND = "agent-usage";
@@ -74,6 +79,38 @@ export const subagentWorking = (s: AgentSubagentStatus) => s === "running" || s 
 
 /** "Explore", else what it was started for. */
 export const subagentTitle = (e: SubagentEntry) => e.title ?? e.description ?? "Subagent";
+
+/**
+ * The one line a list shows for a subagent: the task it was given, else the agent's own title.
+ * OpenCode names a child session after its first message, which is often the command it ran, so
+ * the description it was started for reads better in a row.
+ */
+export const subagentSummaryTitle = (s: { title?: string | null; description?: string | null }) =>
+  s.description ?? s.title ?? "Subagent";
+
+/**
+ * The subagents the task tree lists: the ones still working, plus the chain that started each so a
+ * working subagent keeps its indent. A finished subagent stays while a subagent it started works,
+ * and goes with the last of them. Finished, stopped and failed ones stay reachable from the list
+ * above the input and from their cards in the conversation.
+ */
+export function listedSubagents(subs: AgentSubagentSummary[]): AgentSubagentSummary[] {
+  if (!subs.length) return [];
+  const byId = new Map(subs.map((sub) => [sub.id, sub]));
+  const listed = new Set<string>();
+  for (const sub of subs) {
+    if (!subagentWorking(sub.status)) continue;
+    // Up to the task, stopping on a parent the list no longer has or a cycle it could not have.
+    for (
+      let at: AgentSubagentSummary | undefined = sub;
+      at && !listed.has(at.id);
+      at = at.parent ? byId.get(at.parent) : undefined
+    ) {
+      listed.add(at.id);
+    }
+  }
+  return subs.filter((sub) => listed.has(sub.id));
+}
 
 const CLAUDE_FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
 

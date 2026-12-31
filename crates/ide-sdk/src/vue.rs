@@ -182,7 +182,7 @@ pub(crate) fn alias_paths(aliases: &[(String, String)]) -> Paths {
 }
 
 pub(crate) fn missing_typescript_message() -> String {
-    "Vue Language Server needs TypeScript 5 or 6 (TypeScript 7 has no language service API). \
+    "Vue Language Server needs TypeScript 5.3 through 6.x (TypeScript 7 has no language service API). \
      Reinstall it in Settings › Languages & Frameworks › Language Servers, add typescript@6 \
      to the project, or pick a TypeScript version in Settings › Languages & Frameworks › TypeScript."
         .to_owned()

@@ -4191,7 +4191,7 @@ async fn build_observability_catalog(host: &Host, window: &str) -> Observability
             let root = project.as_ref().map(|p| p.root.as_path());
             let mut tools_by_plugin: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
             if let Some(root) = root {
-                for (pid, _tool_short, meta) in plugin_host.mcp_tools(root) {
+                for (pid, _tool_short, meta) in plugin_host.mcp_tools_for_window(root, Some(window)) {
                     tools_by_plugin.entry(pid).or_default().push(meta.name);
                 }
             }

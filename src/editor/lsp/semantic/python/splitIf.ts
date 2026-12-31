@@ -3,7 +3,7 @@
  * an `and` nests the right operand in its own `if`; at an `or` it becomes an `elif` with a copy of
  * the body. Joining turns an `if` that holds nothing but another `if` into one `and` condition.
  */
-import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
+import { indentUnit } from "@codemirror/language";
 import type { ChangeSpec, EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -11,6 +11,7 @@ import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { hasSyntaxError } from "./invertIf";
+import { pythonSyntax } from "./syntax";
 
 /** One `if` or `elif` of a statement. */
 interface Branch {
@@ -216,7 +217,7 @@ function plansAt(view: EditorView): Plan[] {
   const { head, empty } = state.selection.main;
   const doc = docOf(view);
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty) return [];
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   const plans = new Map<Plan["kind"], Plan>();
   for (const side of [1, -1] as const) {
     for (let node: SyntaxNode | null = tree.resolveInner(head, side); node; node = node.parent) {

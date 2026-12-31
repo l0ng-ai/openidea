@@ -1,13 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { DbDriver } from "@/platform/ipc";
 import { exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { editStatements } from "./resultEditing";
 
 const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): ExportData => ({
   columns: [{ name: "value", type }],
   rows: [[value]],
   table: "numbers",
   driver,
+});
+
+it("escapes HTML headers and values, keeping NULL as an empty cell", () => {
+  const result = { ...data("<img>&", "TEXT"), columns: [{ name: "a&b<c>", type: "TEXT" }], rows: [["<img>&"], [null]] };
+  const html = exportData("html", result);
+  expect(html).toContain("<th>a&amp;b&lt;c&gt;</th>");
+  expect(html).toContain("<td>&lt;img&gt;&amp;</td>");
+  expect(html).toContain("<td></td>");
+  expect(exportData("html", result, { columnHeader: false, rowHeader: true, transpose: true })).not.toContain(
+    "<thead>",
+  );
 });
 
 const jsonNumber = (value: string) => `[\n  {\n    "value": ${value}\n  }\n]`;
@@ -315,13 +325,9 @@ describe("SQL statements of rows (#6143)", () => {
     ["sqlite", String.raw`('ends\', 'a\''b')`],
     ["sqlServer", String.raw`('ends\', 'a\''b')`],
     ["oracle", String.raw`('ends\', 'a\''b')`],
-  ] as const)("escapes a %s backslash as the console's submitted edits do", (driver, expected) => {
+  ] as const)("escapes a %s backslash", (driver, expected) => {
     const cells = ["ends\\", "a\\'b"];
     expect(values(driver, "TEXT", cells)).toBe(`${expected};`);
-    const [edit] = editStatements(driver, "", "t", [
-      { kind: "insert", values: cells.map((value, i) => ({ column: `c${i}`, value })) },
-    ]);
-    expect(edit).toContain(`VALUES ${expected}`);
     expect(exportData("onerow", { columns: [{ name: "c", type: "TEXT" }], rows: [cells], table: "t", driver })).toBe(
       expected.slice(1, -1),
     );

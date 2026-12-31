@@ -28,7 +28,7 @@ import { clearProjectNotifications, installNotifyEvents, notificationServiceImpl
 import { NOTIFICATIONS_TOOL_WINDOW, NotificationsToolWindow, useUnreadNotifications } from "./Notifications";
 import { loadPlatformInfo } from "@/platform/platformInfo";
 import { registerShellActions } from "./shellActions";
-import { MainToolbarDialogHost } from "./MainToolbarDialog";
+import { MainToolbarDialogHost } from "./customizeToolbar";
 import { BackgroundTasksHost, StatusInfo, TaskStatus } from "./StatusBar";
 import { installTaskEvents } from "./tasks";
 import { installClearConsoleAction } from "./clearConsole";

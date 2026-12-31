@@ -49,6 +49,31 @@ async function stubChanges(page: Page) {
   );
 }
 
+test("changes and commit actions stay reachable when Structure and Git share the window", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await stubChanges(page);
+  await page.evaluate(async () => {
+    const layout = await import(/* @vite-ignore */ "/src/workbench/toolwindows/store.ts" as string);
+    layout.moveToolWindow("commit", "left");
+    layout.moveToolWindow("structure", "left-split");
+    layout.showToolWindow("commit");
+    layout.showToolWindow("structure");
+    layout.showToolWindow("git");
+    layout.setToolWindowSize("left", 240);
+    layout.setToolWindowSize("bottom", 280);
+  });
+  const commit = page.getByRole("region", { name: "Commit", exact: true });
+  const tree = commit.getByRole("tree", { name: "Changes" });
+  await expect(page.getByRole("region", { name: "Structure", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Git", exact: true })).toBeVisible();
+  await expect(tree.getByRole("treeitem").first()).toBeInViewport();
+  const submit = commit.getByRole("button", { name: "Commit and Push" });
+  await submit.scrollIntoViewIfNeeded();
+  await expect(submit).toBeInViewport();
+});
+
 test("content taller than the changes panel never narrows the commit tree (#7433)", async ({ workbench: page }) => {
   await stubChanges(page);
   await page.keyboard.press("Meta+k");

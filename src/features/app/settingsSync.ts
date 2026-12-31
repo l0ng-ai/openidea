@@ -67,22 +67,29 @@ async function chooseMode(): Promise<SettingsSyncMode | null> {
   return button === "merge" || button === "replaceLocal" || button === "replaceRemote" ? button : null;
 }
 
-/** Settings Sync's overwrite entries: confirm what the overwrite drops, then sync in that mode. */
-async function overwriteSettings(mode: SettingsSyncMode) {
+/**
+ * Settings Sync's overwrite entries: confirm what the overwrite drops, then sync in that mode.
+ * `confirmed` skips the prompt when the caller already asked in its own window (the Settings
+ * window confirms locally so the dialog is not hidden behind it in the project window).
+ */
+async function overwriteSettings(mode: SettingsSyncMode, confirmed = false) {
   const local = mode === "replaceLocal";
-  const { button } = await ask({
-    title: tx("Settings Sync"),
-    body: local
-      ? tx(
-          "Replace the settings on this computer with the ones in the repository? Changes made here since the last sync are lost. Passwords, paths and other machine-specific settings stay on this computer.",
-        )
-      : tx(
-          "Replace the settings in the repository with this computer's? Settings only other computers have are removed from the repository. Those computers keep their values and may push them back on their next sync.",
-        ),
-    buttons: [{ id: "ok", label: local ? tx("Overwrite This Computer") : tx("Overwrite Repository"), primary: true }],
-    focusCancel: true,
-  });
-  if (button === "ok") await syncSettings({ auto: false, mode });
+  if (!confirmed) {
+    const { button } = await ask({
+      title: tx("Settings Sync"),
+      body: local
+        ? tx(
+            "Replace the settings on this computer with the ones in the repository? Changes made here since the last sync are lost. Passwords, paths and other machine-specific settings stay on this computer.",
+          )
+        : tx(
+            "Replace the settings in the repository with this computer's? Settings only other computers have are removed from the repository. Those computers keep their values and may push them back on their next sync.",
+          ),
+      buttons: [{ id: "ok", label: local ? tx("Overwrite This Computer") : tx("Overwrite Repository"), primary: true }],
+      focusCancel: true,
+    });
+    if (button !== "ok") return;
+  }
+  await syncSettings({ auto: false, mode });
 }
 
 /** The plugins installed here (`id → name`), not development or linked ones. */
@@ -322,9 +329,9 @@ export function settingsSyncActions(): Action[] {
       category: "File",
       icon: "download",
       keywords: ["settings sync", "force fetch", "overwrite", "repository"],
-      run: () =>
+      run: ({ arg }) =>
         isTauri()
-          ? overwriteSettings("replaceLocal")
+          ? overwriteSettings("replaceLocal", arg === true)
           : notifications().notify({ level: "warning", title: "This needs the desktop app" }),
     },
     {
@@ -333,9 +340,9 @@ export function settingsSyncActions(): Action[] {
       category: "File",
       icon: "export",
       keywords: ["settings sync", "force push", "overwrite", "repository"],
-      run: () =>
+      run: ({ arg }) =>
         isTauri()
-          ? overwriteSettings("replaceRemote")
+          ? overwriteSettings("replaceRemote", arg === true)
           : notifications().notify({ level: "warning", title: "This needs the desktop app" }),
     },
   ];

@@ -1,6 +1,5 @@
 import { languages } from "@codemirror/language-data";
 import type { LanguageSupport } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +13,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 import { contributedIntentions, type EditorDocContext } from "@/editor/api";
 import { clearContext, setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
+import { parsedState } from "@/test/parsedState";
 import { provideNotificationService, provideToolWindowService } from "@/workbench/contributions";
 import { useComposeFiles } from "./compose";
 import { imageAt, pullImageIntention } from "./imageReference";
@@ -31,7 +31,7 @@ beforeAll(async () => {
 function at(path: string, text: string) {
   const pos = text.replaceAll("\r\n", "\n").indexOf("|");
   const doc = text.replace("|", "");
-  const state = EditorState.create({ doc, extensions: path.endsWith("ml") ? [yaml] : [] });
+  const state = parsedState({ doc, extensions: path.endsWith("ml") ? [yaml] : [] });
   return imageAt(state, path, pos);
 }
 const dockerfile = (text: string) => at("/p/Dockerfile", text);

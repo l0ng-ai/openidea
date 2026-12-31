@@ -1,0 +1,40 @@
+//! What the tests of several databases compare.
+
+use ide_db::{ServerObjectGroup, TableElements};
+
+/// Each key, index, check and trigger as a line of text.
+pub fn element_lines(tables: &[TableElements]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for t in tables {
+        let on = &t.table;
+        if !t.primary_key.is_empty() {
+            lines.push(format!("{on} key ({})", t.primary_key.join(", ")));
+        }
+        for i in &t.indexes {
+            lines.push(format!("{on} index {} ({}) unique {} {:?}", i.name, i.columns.join(", "), i.unique, i.key));
+        }
+        for k in &t.foreign_keys {
+            let name = k.name.as_deref().unwrap_or("-");
+            let (own, target) = (k.columns.join(", "), k.ref_columns.join(", "));
+            lines.push(format!("{on} foreign key {name} ({own}) to {} ({target}) {:?}", k.ref_table, k.on_delete));
+        }
+        lines.extend(t.checks.iter().map(|c| format!("{on} check {} {}", c.name, c.expression)));
+        lines.extend(t.triggers.iter().map(|g| format!("{on} trigger {} {} {}", g.name, g.timing, g.events)));
+    }
+    lines
+}
+
+/// The kinds of `groups`, in order.
+pub fn kinds(groups: &[ServerObjectGroup]) -> String {
+    groups.iter().map(|g| format!("{:?}", g.kind)).collect::<Vec<_>>().join(" ")
+}
+
+/// The names of `kind`, each followed by its detail in brackets when it has one.
+pub fn objects(groups: &[ServerObjectGroup], kind: ide_db::DbServerObjectKind) -> Vec<String> {
+    let group = groups.iter().find(|g| g.kind == kind).unwrap_or_else(|| panic!("no {kind:?}"));
+    let line = |o: &ide_db::ServerObject| match &o.detail {
+        Some(detail) => format!("{} [{detail}]", o.name),
+        None => o.name.clone(),
+    };
+    group.objects.iter().map(line).collect()
+}

@@ -9,22 +9,32 @@
  * flattened into their parent's text.
  */
 
-type Node =
+export type SnippetNode =
   | { t: "text"; v: string }
-  | { t: "tab"; n: number; children: Node[] | null }
+  | { t: "tab"; n: number; children: SnippetNode[] | null }
   | { t: "choice"; n: number; options: string[] }
-  | { t: "var"; name: string; children: Node[] | null };
+  | { t: "var"; name: string; children: SnippetNode[] | null };
 
-function parse(src: string): Node[] {
+/** Deeper placeholders are text: the parser recurses. */
+const MAX_DEPTH = 100;
+
+/** `variables: false` leaves `$NAME` and `${NAME…}` as text. */
+export function parseSnippet(src: string, { variables = true } = {}): SnippetNode[] {
   let i = 0;
+  /** Where a `$` turned out to be text: an enclosing one that fails too parses its content again. */
+  const failed = new Set<number>();
+  /** The end came before a `}`, so the enclosing placeholders have none either. */
+  let unclosed = false;
+  let depth = 0;
 
-  const parseSeq = (inside: boolean): Node[] => {
-    const out: Node[] = [];
+  const parseSeq = (inside: boolean): SnippetNode[] => {
+    const out: SnippetNode[] = [];
     let text = "";
     const flush = () => {
       if (text) out.push({ t: "text", v: text });
       text = "";
     };
+    if (inside) depth++;
     while (i < src.length) {
       const c = src[i]!;
       if (c === "\\" && i + 1 < src.length && "$}\\".includes(src[i + 1]!)) {
@@ -40,9 +50,15 @@ function parse(src: string): Node[] {
           out.push(node);
           continue;
         }
+        if (inside && unclosed) break;
+        unclosed = false;
       }
       text += c;
       i++;
+    }
+    if (inside) {
+      depth--;
+      if (i >= src.length) unclosed = true;
     }
     flush();
     return out;
@@ -63,39 +79,46 @@ function parse(src: string): Node[] {
   /** Skips a `/regex/format/options}` transform, leaving `i` after the closing brace. */
   const skipTransform = (): boolean => {
     i++; // leading slash
+    if (src[i] === "/") return false; // a shell's `${1//a/b}`
     let segment = 0; // 0 regex, 1 format, 2 options
-    let depth = 0;
+    let braces = 0;
     while (i < src.length) {
       const c = src[i]!;
       if (c === "\\") {
         i += 2;
         continue;
       }
-      if (segment < 2 && c === "/" && depth === 0) segment++;
-      else if (segment === 1 && c === "{") depth++;
-      else if (segment === 1 && c === "}" && depth > 0) depth--;
-      else if (segment === 2 && c === "}") {
+      if (segment < 2 && c === "/" && braces === 0) segment++;
+      else if (segment === 1 && c === "{") braces++;
+      else if (segment === 1 && c === "}" && braces > 0) braces--;
+      // A shell's `${1/a/b}` ends here.
+      else if (segment === 1 && c === "}" && !variables) return false;
+      else if (segment === 2) {
         i++;
-        return true;
+        if (c === "}") return true;
+        if (!/[a-z]/i.test(c)) return false; // not regex flags
+        continue;
       }
       i++;
     }
     return false;
   };
 
-  const parseDollar = (): Node | null => {
+  const parseDollar = (): SnippetNode | null => {
     const start = i;
+    if (depth > MAX_DEPTH || failed.has(start)) return null;
     i++; // $
     if (src[i] !== "{") {
       const n = readInt();
       if (n !== null) return { t: "tab", n, children: null };
-      const name = readName();
+      const name = variables ? readName() : null;
       if (name !== null) return { t: "var", name, children: null };
       i = start;
       return null;
     }
     i++; // {
     const fail = () => {
+      failed.add(start);
       i = start;
       return null;
     };
@@ -143,6 +166,8 @@ function parse(src: string): Node[] {
     const name = readName();
     if (name === null) return fail();
     const c = src[i];
+    // The `${1:/upcase}` of a transform is no placeholder.
+    if (!variables) return c === "/" && skipTransform() ? { t: "text", v: src.slice(start, i) } : fail();
     if (c === "}") {
       i++;
       return { t: "var", name, children: null };
@@ -166,7 +191,7 @@ export type SnippetVariables = Record<string, string | undefined>;
 const escapeText = (s: string) => s.replace(/[{}]/g, "\\$&");
 
 /** Plain text of nodes (nested fields contribute their default text). */
-function flatten(nodes: Node[], vars: SnippetVariables): string {
+function flatten(nodes: SnippetNode[], vars: SnippetVariables): string {
   let out = "";
   for (const n of nodes) {
     if (n.t === "text") out += n.v;
@@ -189,7 +214,7 @@ function field(n: number | string, text: string): string {
 
 /** Converts an LSP snippet into a CodeMirror snippet template. */
 export function lspSnippetToCm(snippet: string, vars: SnippetVariables = {}): string {
-  const nodes = parse(snippet);
+  const nodes = parseSnippet(snippet);
   const hasField = nodes.some(
     (n) => n.t === "tab" || n.t === "choice" || (n.t === "var" && vars[n.name] === undefined && !n.children),
   );
@@ -218,7 +243,7 @@ export function lspSnippetToCm(snippet: string, vars: SnippetVariables = {}): st
 
 /** The snippet's text with every field replaced by its default (for previews / plain insertion). */
 export function lspSnippetToPlain(snippet: string, vars: SnippetVariables = {}): string {
-  return flatten(parse(snippet), vars);
+  return flatten(parseSnippet(snippet), vars);
 }
 
 /**
@@ -232,7 +257,7 @@ export function lspSnippetToPlainWithCaret(
 ): { text: string; caret: number } {
   let text = "";
   let best: { n: number; at: number } | null = null;
-  const visit = (nodes: Node[]) => {
+  const visit = (nodes: SnippetNode[]) => {
     for (const n of nodes) {
       if (n.t === "text") text += n.v;
       else if (n.t === "tab" || n.t === "choice") {
@@ -248,7 +273,7 @@ export function lspSnippetToPlainWithCaret(
       }
     }
   };
-  visit(parse(snippet));
+  visit(parseSnippet(snippet));
   const found = best as { n: number; at: number } | null;
   return { text, caret: found ? found.at : text.length };
 }

@@ -55,6 +55,14 @@ describe("YAML Expand collection", () => {
     expect(expand("env: {A: 1, ^B: two}\n")).toBe("env:\n  A: 1\n  B: two\n");
   });
 
+  it("keeps non-breaking spaces in plain scalars when expanding a sequence", () => {
+    expect(expand("items: [^left\u00a0, \u00a0, right]\n")).toBe("items:\n  - left\u00a0\n  - \u00a0\n  - right\n");
+  });
+
+  it("keeps a trailing ideographic space when expanding mappings inside a sequence", () => {
+    expect(expandAll("items: ^[{empty: , label: text\u3000}]\n")).toBe("items:\n  - empty:\n    label: text\u3000\n");
+  });
+
   it("works from the key", () => {
     expect(expand("po^rts: [80]\n")).toBe("ports:\n  - 80\n");
   });
@@ -87,6 +95,13 @@ describe("YAML Expand collection", () => {
   it("expands a whole document", () => {
     expect(expand("[1^, 2]\n")).toBe("- 1\n- 2\n");
     expect(expand("--- {a: 1^}\n--- 2\n")).toBe("---\na: 1\n--- 2\n");
+  });
+
+  it("quotes keys that would start or end a document in column zero", () => {
+    expect(expand("{--- title: ^one, ... summary: two, ---plain: three}\n")).toBe(
+      '"--- title": one\n"... summary": two\n---plain: three\n',
+    );
+    expect(expandAll("^{... section: {--- note: ok}}\n")).toBe('"... section":\n  --- note: ok\n');
   });
 
   it("reads pairs without braces, bare keys, empty values and trailing commas", () => {

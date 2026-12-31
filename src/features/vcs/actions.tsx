@@ -2,7 +2,7 @@ import type { Stash } from "@/bindings";
 import { commitRepo } from "./multiRoot";
 /** VCS actions (ids match keymaps/intellij-macos.ts where bound). */
 import { executeAction, registerActions, useRunningActions, type Action } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { getContext, type ContextKeys } from "@/platform/context";
 import { lazyFunction } from "@/platform/lazyFunction";
 import { loadSettings, useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
@@ -43,7 +43,7 @@ import {
 import { addToVcsTargets, hasSelectedApplyOperation, KEEP_AMEND_COMMIT, rollbackCandidates } from "./changeTargets";
 import { setAmend, showsIgnoredFiles, showsUnversionedSeparately, toggleIgnoredFiles, useCommit } from "./commitStore";
 import { reformatActiveCommitMessage } from "./commitMessageReformat";
-import { commitDialogTreeSelection } from "./commitDialogSelection";
+import { commitDialogRollbackSelection, commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
 import { TOGGLE_IGNORED_FILES } from "./ignoredFiles";
@@ -75,8 +75,10 @@ import {
   equivalentStagingHunk,
   gotoChange,
   hasLinkedHistory,
+  hunkAtCaret,
   hunksInSelection,
   rollbackSelectedLines,
+  showChangeAtCaret,
   updateStagedLines,
   type GutterChangeTarget,
 } from "./gutter";
@@ -369,6 +371,20 @@ function focusedSelection(arg: unknown, ctx: { projectViewFocus?: unknown }): st
   return selectedPaths(arg, ctx.projectViewFocus || projectViewContextLead() ? projectViewSelection() : []);
 }
 
+/**
+ * The 0-based line where the diff of `paths` starts: the one `arg` names, or the active editor's caret when
+ * the action came from the editor (toolbar button, shortcut), not from a tree or list of changes.
+ */
+function diffLine(arg: unknown, ctx: ContextKeys, paths: readonly string[]): number | undefined {
+  if (arg && typeof arg === "object" && "line" in arg) return Number(arg.line);
+  if (arg !== undefined || paths.length !== 1 || commitDialogTreeSelection()) return undefined;
+  if (ctx.projectViewFocus || projectViewContextLead()) return undefined;
+  if (ctx.activeToolWindow && ctx.activeToolWindow !== "editor") return undefined;
+  const handle = activeEditor();
+  if (!handle || handle.ctx.path !== paths[0]) return undefined;
+  return handle.view.state.doc.lineAt(handle.view.state.selection.main.head).number - 1;
+}
+
 /** Uses the Project view's selection while the tree has focus or owns the context. */
 function focusedPaths(arg: unknown, ctx: { projectViewFocus?: unknown }): string[] {
   const paths = ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
@@ -509,7 +525,8 @@ export function registerVcsActions(): () => void {
       title: "VCS Operations…",
       category: "Git",
       icon: "branch",
-      when: "projectOpen",
+      // Keys pressed in a text field, dialog or popup belong to it: Ctrl+V pastes there (#15220).
+      when: "projectOpen && !suspendEditorKeys",
       keywords: ["git", "quick list"],
       run: showOperations,
     },
@@ -921,9 +938,8 @@ export function registerVcsActions(): () => void {
         if (!explicit?.length && ed?.view.hasFocus) {
           if (rollbackSelectedLines(ed.view, ed.ctx.path) || stagingAreaOn()) return;
         }
-        // The Commit dialog's tree, while it owns the focus, targets its own selection;
-        // an empty selection is final and does not fall back to the checked changes.
-        const dialog = commitDialogTreeSelection();
+        // An empty dialog selection is final and does not fall back to the checked changes.
+        const dialog = commitDialogRollbackSelection();
         if (dialog && !explicit?.length) {
           if (dialog.unstagedPaths.length) {
             void executeAction(ROLLBACK_UNSTAGED, dialog.unstagedPaths);
@@ -998,13 +1014,12 @@ export function registerVcsActions(): () => void {
             if (node && file) return openVcsDiff(changeNodeDiffData([node], file), { preview: true });
           }
         }
-        const line =
-          arg && typeof arg === "object" && "line" in arg ? Number((arg as { line: unknown }).line) : undefined;
         const paths = focusedSelection(arg, ctx);
         if (!paths.length) {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
+        const line = diffLine(arg, ctx, paths);
         if (await showDirectoryWorkingDiff(paths)) return;
         if (arg === undefined && !paths.some((path) => statusOf(path))) return notifyNoLocalChanges(paths[0]!);
         const tree = currentChangeTree();
@@ -1114,9 +1129,28 @@ export function registerVcsActions(): () => void {
       icon: "diff",
       when: VCS,
       enabled: ({ arg }) => hasFileHistory(argPath(arg) ?? maybeEditorService()?.activePath()),
-      run: ({ arg }) => {
+      run: ({ arg, ctx }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();
-        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path));
+        const line = diffLine(arg, ctx, path ? [path] : []);
+        void import("./FileRevisionChooser").then((m) => m.compareWithFileRevision(path, line));
+      },
+    },
+    {
+      id: "vcs.compareWithLatest",
+      title: "Compare with Latest Repository Version",
+      category: "Git",
+      icon: "diff",
+      when: VCS,
+      enabled: ({ arg }) => {
+        const path = argPath(arg) ?? maybeEditorService()?.activePath();
+        // `when` goes by the selected root, which may be Git while the active file is Subversion's.
+        return hasFileHistory(path) && vcsKindOf(repoOf(path!)) === "git";
+      },
+      run: async ({ arg, ctx }) => {
+        const path = argPath(arg) ?? maybeEditorService()?.activePath();
+        const line = diffLine(arg, ctx, path ? [path] : []);
+        const { compareWithLatestRevision } = await import("./latestRevision");
+        await compareWithLatestRevision(path, line);
       },
     },
     {
@@ -1143,6 +1177,23 @@ export function registerVcsActions(): () => void {
         if (diff) return diff.prev();
         const ed = activeEditor();
         if (ed) gotoChange(ed.view, -1);
+      },
+    },
+    {
+      // The popup a click on the change marker opens, from the keyboard.
+      id: "vcs.showCurrentChange",
+      title: "Change Under Caret",
+      category: "Git",
+      // Linked files have changes outside a repository too; a focused diff is not the active editor.
+      when: "(vcsAvailable || (projectOpen && !gitDisabled)) && !diffEditorFocus && !embeddedEditorFocus",
+      keywords: ["show change", "gutter", "popup"],
+      enabled: () => {
+        const ed = activeEditor();
+        return !!ed && !!hunkAtCaret(ed.view);
+      },
+      run: () => {
+        const ed = activeEditor();
+        if (ed) showChangeAtCaret(ed.view, ed.ctx.path);
       },
     },
     {
@@ -1224,7 +1275,6 @@ export function registerVcsActions(): () => void {
       id: "vcs.localHistory",
       title: "Show Local History",
       category: "Git",
-      icon: "clock",
       when: "projectOpen",
       run: ({ arg }) => {
         const path = argPath(arg) ?? maybeEditorService()?.activePath();

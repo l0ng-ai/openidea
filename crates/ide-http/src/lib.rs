@@ -21,7 +21,11 @@ mod import_run;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
+mod pac_proxy;
+#[cfg(target_os = "macos")]
 pub use pac::system_route;
+#[cfg(target_os = "macos")]
+pub use pac_proxy::child_proxy_url;
 pub mod parse;
 mod script;
 pub mod tunnel;
@@ -187,7 +191,8 @@ pub async fn execute_prepared_with_history(
 /// Like [`execute_prepared_with_history`], streaming response headers and body chunks through
 /// `on_event` as they arrive. Stopping after headers have arrived keeps the partial response in
 /// the returned exchange without running response-handler scripts; a `>>` file or raw history
-/// body is only kept when the response arrived in full.
+/// body is only kept when the response arrived in full. Without `>>` / `>>!`, reading stops
+/// once the body passes the 256 MiB history cap.
 pub async fn execute_prepared_stream<F>(
     prepared: PreparedRun,
     file: Option<&Path>,

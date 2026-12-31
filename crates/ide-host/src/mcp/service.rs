@@ -70,6 +70,7 @@ impl McpService {
                 tracing::warn!(%error, "applying the background project policy failed");
             }
         });
+        host.claude_ide.apply(host);
         let settings = host.global_settings.effective().mcp_server;
         let mut server = self.server.lock();
         if !settings.enabled {
@@ -248,7 +249,7 @@ pub fn mcp_server_status(host: &Host, window: &str) -> IdeResult<McpServerStatus
 
 /// Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
 /// enabled plugin-contributed `mcpTools`) for the window's project.
-#[command(trust = always)]
+#[command(trust = always, desktop_body = spawn)]
 pub fn mcp_server_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpProbeResult> {
     let started = Instant::now();
     let disabled = super::disabled_tools(host);
@@ -305,10 +306,13 @@ pub async fn mcp_unload_background_project(host: &Arc<Host>, root: IpcPath) -> I
 }
 
 #[command(trust = trusted)]
-pub fn mcp_ui_ready(host: &Host, window: &str, ready: bool) -> IdeResult<()> {
+pub fn mcp_ui_ready(host: &Arc<Host>, window: &str, ready: bool) -> IdeResult<()> {
     let window = host.owner_window(window);
     host.project(window)?;
     host.mcp_requests.set_ready(window, ready);
+    if ready {
+        host.claude_ide.start(host, window);
+    }
     Ok(())
 }
 

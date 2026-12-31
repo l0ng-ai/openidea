@@ -55,6 +55,7 @@ function isPython(config: Pick<RunConfig, "command" | "args" | "kind">): boolean
   const program = programName(config.command);
   return (
     config.kind === "python" ||
+    config.kind === "django" ||
     config.kind === "pytest" ||
     /^(python[\d.]*|py|pytest|py\.test)$/.test(program) ||
     ((program === "uv" || program === "poetry") && config.args[0] === "run")
@@ -186,14 +187,27 @@ export function parentIndex(profile: Profile): Int32Array {
   return parents;
 }
 
+const lowerNamesCache = new WeakMap<Profile, string[]>();
+
+/** Frame names lowercased once per profile; profiles are replaced, not mutated. */
+function lowerFrameNames(profile: Profile): string[] {
+  let names = lowerNamesCache.get(profile);
+  if (!names) {
+    names = profile.frames.map((f) => f.name.toLowerCase());
+    lowerNamesCache.set(profile, names);
+  }
+  return names;
+}
+
 /** Frames whose name contains `query` (case-insensitive), or null when not searching. */
 export function matchingFrames(profile: Profile, query: string): Set<number> | null {
   const q = query.trim().toLowerCase();
   if (!q) return null;
+  const names = lowerFrameNames(profile);
   const out = new Set<number>();
-  profile.frames.forEach((f, i) => {
-    if (f.name.toLowerCase().includes(q)) out.add(i);
-  });
+  for (let i = 0; i < names.length; i++) {
+    if (names[i]!.includes(q)) out.add(i);
+  }
   return out;
 }
 

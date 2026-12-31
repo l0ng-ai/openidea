@@ -12,16 +12,21 @@ export const SPLIT_MERGE_MENU: MenuItem[] = [
   { kind: "action", action: "notebook.mergeCellBelow" },
 ];
 
-/** The cell `id`, or the selected one, when the notebook takes structural edits. */
-function cellAt(focused: Focused | null, id?: string) {
+/** The notebook and its cells, when it takes structural edits. */
+export function editable(focused: Focused | null) {
   if (!focused) return null;
-  const { session } = focused;
-  const { running, frozen, snapshot } = session.getState();
-  if (running || frozen || !snapshot) return null;
-  const cells = session.cells();
+  const { running, frozen, snapshot } = focused.session.getState();
+  return running || frozen || !snapshot ? null : { ...focused, cells: focused.session.cells() };
+}
+
+/** The cell `id`, or the selected one, when the notebook takes structural edits. */
+export function cellAt(focused: Focused | null, id?: string) {
+  const found = editable(focused);
+  if (!found) return null;
+  const { session, cells } = found;
   const wanted = id ?? session.selectedCell;
   const cell = cells.find((c) => c.id === wanted) ?? (id ? undefined : cells.find((c) => c.cellType === "code"));
-  return cell ? { ...focused, cells, cell } : null;
+  return cell ? { ...found, cell } : null;
 }
 type Found = NonNullable<ReturnType<typeof cellAt>>;
 
@@ -29,7 +34,7 @@ type Found = NonNullable<ReturnType<typeof cellAt>>;
  * The cell the action was invoked on, once the edits under way are committed: the next one names
  * cells and neighbours as they leave them.
  */
-async function settledCell(): Promise<Found | null> {
+export async function settledCell(): Promise<Found | null> {
   const found = cellAt(target());
   if (!found) return null;
   await found.session.settled();

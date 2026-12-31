@@ -753,7 +753,7 @@ mod tests {
         let step = |p: &maven::MavenProject, _: &[String]| {
             Ok(BuildStep::new(&p.command, &["-B"], &subdir(root, &p.dir), Format::Maven))
         };
-        let mut narrowing = super::super::Narrowing { cache, unchanged: Default::default() };
+        let mut narrowing = super::super::Narrowing { cache, unchanged: Default::default(), left_only: false };
         let maven = model.maven.as_ref().unwrap();
         let steps = super::super::modules::narrowed_maven_steps(&mut narrowing, root, maven, &step, &cancel);
         let folders: Vec<_> = steps.unwrap().unwrap().into_iter().map(|step| step.cwd).collect();

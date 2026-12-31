@@ -49,7 +49,7 @@ import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, short
 import { CookiesDialog } from "./CookiesDialog";
 import { COPY_RESPONSE_BODY } from "./copyResponse";
 import { dispositionFilename, SAVE_RESPONSE_BODY, saveResponseBody } from "./saveResponse";
-import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
+import { bodyKind, formatMs, formatResponseSize, prettyBody } from "./format";
 import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, selectRunning, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
@@ -249,7 +249,7 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
             <span className={styles.meta} title={`Headers after ${formatMs(r.ttfbMs)}`}>
               {streaming ? tx("Streaming") : formatMs(r.totalMs)}
             </span>
-            <span className={styles.meta}>{formatSize(r.size)}</span>
+            <span className={styles.meta}>{formatResponseSize(r)}</span>
             {!streaming && r.stopped && <span className={styles.meta}>{tx("Stopped")}</span>}
             {!streaming && ex.entry.error && (
               <span className={styles.metaError} title={ex.entry.error}>
@@ -408,12 +408,14 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
               }
             >
               {binaryFilename ? `${binaryFilename} · ` : ""}
-              {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
+              {r.contentType ?? tx("unknown type")}, {formatResponseSize(r)}
             </EmptyState>
           ) : page != null ? (
             <div className={styles.preview}>
               <iframe sandbox="" referrerPolicy="no-referrer" srcDoc={page} title={tx("Response preview")} />
-              {r.truncated && <div className={styles.truncated}>{`… truncated (${formatSize(r.size)} received)`}</div>}
+              {r.truncated && (
+                <div className={styles.truncated}>{`… truncated (${formatResponseSize(r)} received)`}</div>
+              )}
             </div>
           ) : (
             <pre className={styles.pre} aria-label={tx("Response body")}>
@@ -423,10 +425,10 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
                   ? tokenSpans(body, 0, body.length, tokens)
                   : body}
               {r.truncated && (
-                <span className={styles.truncated}>{`\n… truncated (${formatSize(r.size)} received)`}</span>
+                <span className={styles.truncated}>{`\n… truncated (${formatResponseSize(r)} received)`}</span>
               )}
               {!streaming && r.stopped && (
-                <span className={styles.truncated}>{`\n… stopped (${formatSize(r.size)} received)`}</span>
+                <span className={styles.truncated}>{`\n… stopped (${formatResponseSize(r)} received)`}</span>
               )}
               {!streaming && ex.entry.error && (
                 <span className={clsx(styles.truncated, styles.statusError)}>{`\n… ${ex.entry.error}`}</span>
@@ -617,7 +619,7 @@ export function HttpClientView() {
                   </span>
                   <span className={styles.method}>{running.live.entry.method}</span>
                   <span className={styles.url}>{running.live.entry.name ?? running.live.entry.url}</span>
-                  <span className={styles.when}>{formatSize(running.live.response.size)}</span>
+                  <span className={styles.when}>{formatResponseSize(running.live.response)}</span>
                 </>
               ) : (
                 <span className={styles.url}>{tx`Sending request #${running.index + 1}…`}</span>

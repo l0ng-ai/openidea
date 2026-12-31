@@ -4,6 +4,7 @@
 use super::lines::{LineIndex, byte_at};
 use super::{ParsedTree, Syntax, TreeError};
 use ide_core::{LanguageId, Pos, Range};
+use std::borrow::Cow;
 use tree_sitter::Node;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +32,9 @@ impl Syntax {
             }
             return self.with_parsed(language, text, cancelled, |tree| tree.spring_xml_keys(cancelled));
         }
-        self.with_parsed(language, text, cancelled, |tree| tree.configuration_keys(cancelled))
+        // Same length, so the tree's positions hold in `text`.
+        let parsed = without_maven_placeholders(text);
+        self.with_parsed(language, &parsed, cancelled, |tree| ParsedTree { text, ..tree }.configuration_keys(cancelled))
     }
 
     /// Name of the Spring `${name[:default]}` placeholder covering `pos` in
@@ -99,6 +102,33 @@ impl Syntax {
         })
         .unwrap_or(false)
     }
+}
+
+/// The byte ranges of the `@name@` placeholders in `text`, which Maven resource filtering fills in.
+pub fn maven_placeholders(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = from + text[from..].find('@')?;
+            let rest = text[start + 1..]
+                .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            from = text.len() - rest.len();
+            if from > start + 1 && rest.starts_with('@') {
+                from += 1;
+                return Some(start..from);
+            }
+        }
+    })
+}
+
+/// `text` with the first `@` of each Maven placeholder replaced: they are filled in before the file is
+/// read as YAML, where an unquoted value can't start with `@` and leaves the whole document unparsed.
+fn without_maven_placeholders(text: &str) -> Cow<'_, str> {
+    let mut out = Cow::Borrowed(text);
+    for placeholder in maven_placeholders(text) {
+        out.to_mut().replace_range(placeholder.start..placeholder.start + 1, "_");
+    }
+    out
 }
 
 impl ParsedTree<'_> {
@@ -457,6 +487,35 @@ class A {
             ]
         );
         assert_eq!(keys.last().unwrap().range.start.col, 7);
+    }
+    #[test]
+    fn unquoted_maven_placeholders_leave_the_other_keys_readable() {
+        let text = "app:\n  'a@b@c': 1\n  user: @db.user@\n  url: @db.host@/x\n  hosts: [@one@, {name: @two@}]\n  list:\n    - @a@\n    - port: 1\n😀: {x: @y@}\n";
+        let keys = Syntax::new().configuration_keys(&LanguageId::new("yaml"), text, &|| false).unwrap();
+        let found: Vec<_> = keys.iter().map(|k| (k.name.as_str(), k.range.start.line, k.range.start.col)).collect();
+        assert_eq!(
+            found,
+            [
+                ("app", 0, 0),
+                ("app.a@b@c", 1, 2),
+                ("app.user", 2, 2),
+                ("app.url", 3, 2),
+                ("app.hosts", 4, 2),
+                ("app.hosts[1].name", 4, 18),
+                ("app.list", 5, 2),
+                ("app.list[1].port", 7, 6),
+                ("😀", 8, 0),
+                ("😀.x", 8, 5),
+            ]
+        );
+    }
+    #[test]
+    fn maven_placeholders_pair_their_own_signs() {
+        let found = |text| maven_placeholders(text).map(|r| &text[r]).collect::<Vec<_>>();
+        assert_eq!(found("@project.version@-@build.number@"), ["@project.version@", "@build.number@"]);
+        assert_eq!(found("ops@example.org, @team@"), ["@team@"]);
+        assert_eq!(found("@@a_b-1@ 項@"), ["@a_b-1@"]);
+        assert!(found("@ @@ @a b@ @a").is_empty());
     }
     #[test]
     fn aliases_and_values_are_not_configuration_keys() {

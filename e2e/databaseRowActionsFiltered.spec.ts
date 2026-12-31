@@ -59,6 +59,7 @@ async function showResult(page: Page): Promise<Locator> {
       const { showServiceView } = await import(/* @vite-ignore */ contributionsPath);
       window.__ipc.handlers.db_table_details = () => details;
       window.__ipc.handlers.db_apply_edits = () => 1;
+      window.__ipc.handlers.db_edit_statements = () => ["DELETE FROM customer"];
       const text = "SELECT * FROM customer";
       useDatabase.setState({
         loaded: true,

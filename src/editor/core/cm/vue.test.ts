@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
+import { completedSyntaxState } from "@/test/syntax";
 import { findLanguageDescription, loadSupport } from "./languages";
+import { scriptScopes } from "./languageScope";
+import { renderLineContent } from "./renderLineContent";
 
 describe("vue language mode", () => {
   it('highlights SCSS inside <style lang="scss">', async () => {
@@ -61,5 +64,43 @@ describe("vue language mode", () => {
     expect(indent(8)).toBe(2);
     expect(indent(10)).toBe(0);
     expect(indent(12)).toBe(0);
+  });
+
+  it("scopes the <script> bodies to JavaScript's Color Scheme page, not the template or the styles (#14757)", async () => {
+    const support = await loadSupport(findLanguageDescription("Vue", "/p/a.vue")!);
+    const doc = [
+      '<template><p @click="run()">{{ run() }}</p></template>',
+      "<script>",
+      "export default {};",
+      "</script>",
+      '<script setup lang="ts">',
+      "const a = 1;",
+      "</script>",
+      "<style>",
+      ".a { color: red; }",
+      "</style>",
+    ].join("\n");
+    const state = completedSyntaxState(EditorState.create({ doc, extensions: [support!] }));
+    const scoped = (from: number, to: number) => {
+      const out: Array<[string, string]> = [];
+      scriptScopes(state, [{ from, to }]).between(0, doc.length, (f, t, deco) => {
+        out.push([doc.slice(f, t).trim(), deco.spec.attributes["data-language"]]);
+      });
+      return out;
+    };
+    expect(scoped(0, doc.length)).toEqual([
+      ["export default {};", "JavaScript"],
+      ["const a = 1;", "JavaScript"],
+    ]);
+    // Only what is on screen.
+    expect(scoped(doc.indexOf("default"), doc.indexOf(" {};"))).toEqual([["default", "JavaScript"]]);
+
+    // A sticky line or a fold preview of the script too.
+    const preview = (line: number) => {
+      const target = document.createElement("span");
+      renderLineContent(state, line, target);
+      return target.dataset.language;
+    };
+    expect([1, 3, 6, 9].map(preview)).toEqual([undefined, "JavaScript", "JavaScript", undefined]);
   });
 });

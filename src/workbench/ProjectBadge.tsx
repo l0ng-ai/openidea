@@ -8,6 +8,12 @@ import { useProjectIcon } from "./projectIcon";
 import { subscribeTabColors, tabColorOverride, tabColorVars, tabColorsVersion } from "./tabColors";
 import styles from "./ProjectBadge.module.css";
 
+/** The remote target an avatar's corner badge shows at `location`: none for WSL, which runs on this computer. */
+export function badgedRemote(location: string) {
+  const remote = parseRemoteLocation(location);
+  return remote?.target.kind === "wsl" ? null : remote;
+}
+
 /** Corner badge overlaid on the bottom-right of a remote project's avatar (emerald peer-mesh for P2P, blue server for SSH/other). */
 export function RemoteProjectCorner({ kind, className }: { kind?: RemoteTarget["kind"]; className?: string }) {
   const isP2p = kind === "iroh";
@@ -79,7 +85,7 @@ export function ProjectBadge({
   className?: string;
 }) {
   useSyncExternalStore(subscribeTabColors, tabColorsVersion);
-  const remote = parseRemoteLocation(path);
+  const remote = viaTransport ? parseRemoteLocation(path) : badgedRemote(path);
   const bridged = !!(remote && viaTransport);
   return (
     <span

@@ -36,6 +36,7 @@ import {
   deleteList,
   isBookmarkMissing,
   isSameMark,
+  markKey,
   moveBookmarks,
   openBookmark,
   setDefaultList,
@@ -66,7 +67,8 @@ type Node =
       children: Node[];
     }
   | { kind: "folder"; key: string; list: string; path: string; name: string; dir: string }
-  | { kind: "mark"; key: string; bookmark: Bookmark }
+  /** `place`: where its file is, when it is not under a file node. */
+  | { kind: "mark"; key: string; bookmark: Bookmark; place?: { name: string; dir: string } }
   | { kind: "group"; key: string; group: BookmarkGroupContribution; detail?: string; children: Node[] }
   | {
       kind: "groupNode";
@@ -75,8 +77,6 @@ type Node =
       node: BookmarkGroupNode;
       children: Node[];
     };
-
-const markKey = (b: Bookmark) => `b:${b.path}:${b.line}:${b.created}`;
 
 /** Each group's reported state, keyed by group id. */
 export const useBookmarkGroupTrees = create<{ trees: Record<string, BookmarkGroupState> }>(() => ({ trees: {} }));
@@ -122,11 +122,12 @@ function useBookmarkNodes() {
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
   const defaultList = useBookmarks((s) => s.defaultList);
+  const groupLines = useBookmarkTreeState((s) => s.groupLines);
   const groupMap = useBookmarkGroups((s) => s.groups);
   const groupTrees = useBookmarkGroupTrees((s) => s.trees);
   const groups = useMemo(() => bookmarkGroups(groupMap), [groupMap]);
   const roots = useMemo(() => {
-    const bookmarks = buildBookmarkTree({ items, paths, lists, defaultList });
+    const bookmarks = buildBookmarkTree({ items, paths, lists, defaultList }, groupLines);
     const groupRoots: Node[] = groups.flatMap((group): Node[] => {
       const state = groupTrees[group.id];
       if (!state?.nodes.length) return [];
@@ -141,7 +142,7 @@ function useBookmarkNodes() {
       ];
     });
     return groupRoots.length ? [...bookmarks, ...groupRoots] : bookmarks;
-  }, [items, paths, lists, defaultList, groups, groupTrees]);
+  }, [items, paths, lists, defaultList, groupLines, groups, groupTrees]);
   const byKey = useMemo(() => {
     const m = new Map<string, Node>();
     const walk = (ns: readonly Node[]) =>
@@ -174,11 +175,15 @@ function location(path: string): { name: string; dir: string } {
   return { name, dir: rel.slice(0, Math.max(0, rel.length - name.length - 1)) };
 }
 
-/** One list's nodes: folders, then files (bookmarked files and files with line bookmarks), by path. */
+/**
+ * One list's nodes: folders, then files (bookmarked files and files with line bookmarks), by path. Without
+ * `groupLines` the line bookmarks take the place of their file, after it when it is bookmarked itself.
+ */
 export function groupBookmarks(
   items: readonly Bookmark[],
   paths: readonly PathBookmark[] = [],
   listId?: string,
+  groupLines = true,
 ): Node[] {
   const list = listId ?? "";
   const files = new Map<string, Node & { kind: "file" }>();
@@ -197,10 +202,18 @@ export function groupBookmarks(
   }
   for (const b of items) file(b.path).children.push({ kind: "mark", key: markKey(b), bookmark: b });
   const byPath = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path);
-  return [...folders.sort(byPath), ...[...files.values()].sort(byPath)];
+  const sorted = [...files.values()].sort(byPath);
+  return [...folders.sort(byPath), ...(groupLines ? sorted : sorted.flatMap(ungrouped))];
 }
 
-export function buildBookmarkTree(data: BookmarkData): Node[] {
+function ungrouped(file: Node & { kind: "file" }): Node[] {
+  // A commit's row names the commit itself.
+  const place = file.path.startsWith("git-log:") ? undefined : { name: file.name, dir: file.dir };
+  const marks = file.children.map((n) => (n.kind === "mark" ? { ...n, place } : n));
+  return file.bookmarked ? [{ ...file, children: [] }, ...marks] : marks;
+}
+
+export function buildBookmarkTree(data: BookmarkData, groupLines = true): Node[] {
   return data.lists.map((list) => {
     const items = data.items.filter((b) => b.list === list.id);
     const paths = data.paths.filter((b) => b.list === list.id);
@@ -210,7 +223,7 @@ export function buildBookmarkTree(data: BookmarkData): Node[] {
       list,
       isDefault: list.id === data.defaultList,
       count: items.length + paths.length,
-      children: groupBookmarks(items, paths, list.id),
+      children: groupBookmarks(items, paths, list.id, groupLines),
     };
   });
 }
@@ -301,6 +314,44 @@ const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
   isNodeMissing(missing, node) ||
   (node.kind === "mark" && !!node.bookmark.lost) ||
   (node.kind === "groupNode" && !!node.node.gone);
+
+type ListNode = Extract<Node, { kind: "list" }>;
+
+/** The files of the lists' bookmarks, in tree order; folders and commits are not files to open. */
+const filesOfLists = (lists: readonly ListNode[]): string[] => [
+  ...new Set(
+    lists.flatMap((l) =>
+      l.children.flatMap((n) => {
+        const path = n.kind === "file" ? n.path : n.kind === "mark" ? n.bookmark.path : null;
+        return path === null || path.startsWith("git-log:") ? [] : [path];
+      }),
+    ),
+  ),
+];
+
+/** IDEA's Open All Bookmarked Files: a tab for each file that is there, the last one focused. */
+async function openAllFiles(files: readonly string[]) {
+  const { scope } = useBookmarks.getState();
+  const there = new Set<string>();
+  await Promise.all(files.map((path) => openBookmark({ path }, () => there.add(path))));
+  const found = files.filter((path) => there.has(path));
+  for (const path of found) {
+    // Another project may be opened meanwhile.
+    if (useBookmarks.getState().scope !== scope) return;
+    // oxlint-disable-next-line no-await-in-loop -- tabs open in list order
+    await openLocation(path, null, { preview: false, focus: path === found.at(-1) });
+  }
+}
+
+function openAllItem(lists: readonly ListNode[], missing: ReadonlySet<string>): MenuItem {
+  const files = filesOfLists(lists);
+  return {
+    label: "Open All Bookmarked Files",
+    shortcut: "F4",
+    disabled: files.every((path) => isBookmarkMissing(missing, { path })),
+    run: () => void openAllFiles(files),
+  };
+}
 
 const newList = (then?: (id: string) => void) => useBookmarkPopups.setState({ naming: { then } });
 
@@ -416,7 +467,7 @@ export function BookmarksView() {
     for (const [group, groupNodes] of selectedGroups) group.remove?.(groupNodes)?.run();
   };
 
-  const listMenu = (n: Node & { kind: "list" }): MenuItem[] => [
+  const listMenu = (n: ListNode): MenuItem[] => [
     { label: "New List…", icon: "plus", run: () => newList() },
     { label: "Rename List…", shortcut: "F2", run: () => renameList(n.list) },
     {
@@ -424,6 +475,7 @@ export function BookmarksView() {
       disabled: n.isDefault,
       run: () => updateBookmarkData((d) => setDefaultList(d, n.list.id)),
     },
+    openAllItem([n], missing),
     { kind: "separator" },
     { label: "Delete List", danger: true, run: () => void removeList(n.list, n.count) },
   ];
@@ -456,7 +508,7 @@ export function BookmarksView() {
             }
             getLabel={(n) =>
               n.kind === "mark"
-                ? bookmarkLabel(n.bookmark)
+                ? [bookmarkLabel(n.bookmark), n.place?.name].filter(Boolean).join(" ")
                 : n.kind === "list"
                   ? n.list.name
                   : n.kind === "group"
@@ -497,6 +549,11 @@ export function BookmarksView() {
                 open(node, false);
             }}
             onActivate={(n) => open(n)}
+            onJumpToSource={(_, sel) => {
+              const nodes = [...sel].map((k) => byKey.get(k)).filter((n): n is Node => !!n);
+              if (!nodes.length || !nodes.every((n) => n.kind === "list")) return false;
+              void openAllFiles(filesOfLists(nodes));
+            }}
             onContextMenu={(node, sel, e) => {
               const targets = sel.size
                 ? [...sel].map((k) => byKey.get(k)).filter((n): n is Node => !!n)
@@ -528,6 +585,7 @@ export function BookmarksView() {
                 (target): target is ListedNode =>
                   target.kind === "mark" || target.kind === "file" || target.kind === "folder",
               );
+              const listNodes = targets.filter((target) => target.kind === "list");
               const bookmarkTargets = targets.filter(
                 (target) =>
                   target.kind === "list" ||
@@ -545,6 +603,7 @@ export function BookmarksView() {
                 ...(bookmarkNodes.length
                   ? [{ label: "Move to Another List", submenu: moveMenu(bookmarkNodes, lists) }]
                   : []),
+                ...(listNodes.length === targets.length ? [openAllItem(listNodes, missing)] : []),
                 { kind: "separator" as const },
                 {
                   label:
@@ -645,7 +704,7 @@ export function BookmarksView() {
                         </>
                       ) : (
                         <>
-                          {!isCommit && (
+                          {!isCommit && !n.place && (
                             <span className={styles.lineNumber} title={titled(`${bookmark.path}:${line}`)}>
                               {line}:
                             </span>
@@ -654,6 +713,14 @@ export function BookmarksView() {
                             {label}
                           </span>
                           {isCommit && <span className={styles.meta}>{fileAndLine}</span>}
+                          {n.place && (
+                            <span
+                              className={clsx(styles.meta, styles.place)}
+                              title={titled(`${bookmark.path}:${line}`)}
+                            >
+                              {n.place.dir ? `${fileAndLine} ${n.place.dir}` : fileAndLine}
+                            </span>
+                          )}
                         </>
                       )}
                       {unavailable}

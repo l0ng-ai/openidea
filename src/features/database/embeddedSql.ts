@@ -1,7 +1,7 @@
 /**
- * SQL embedded in another language's file (a MyBatis mapper's statements, SQL strings in C#):
+ * SQL embedded in another language's file (a MyBatis mapper's statements, SQL strings in C# and Go):
  * coloured over the host language's colours in the bound data source's dialect (an injected
- * fragment, as in C#: the scheme's SQL page, on the fragment's background), with the SQL file's tools — completion,
+ * fragment, as in C# and Go: the scheme's SQL page, on the fragment's background), with the SQL file's tools — completion,
  * inspections, Go to Declaration and Quick Documentation — against the file's data source (its SQL
  * resolution scope, or the project's only data source).
  */
