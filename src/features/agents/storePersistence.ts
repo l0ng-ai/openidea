@@ -84,6 +84,7 @@ export function lastDraft(fallback: Partial<Draft> = {}): Draft {
 
 const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
+const QUEUED_EDITS_KEY = "openidea.agents.queuedEdits.v1";
 const MAX_SAVED_DRAFTS = 50;
 const MAX_SAVED_DRAFT_CHARS = 120_000;
 export const MAX_STASHES = 50;
@@ -224,6 +225,52 @@ export function scheduleSaveComposerDraft(key: string, draft: ComposerDraft) {
   composerSaveTimer = setTimeout(flushComposerDrafts, COMPOSER_SAVE_DEBOUNCE_MS);
 }
 
+/**
+ * Persists the draft preserved by each in-progress queued edit. A page reload or app start
+ * moves these into Stashed Prompts (`loadSavedStashes`): the edited text itself stays in the
+ * composer through its own saved draft, and the queued message is never queued again.
+ */
+export function saveQueuedEditDrafts(edits: ReadonlyMap<string, ComposerDraft>) {
+  const entries: [string, SavedComposerDraft][] = [];
+  for (const [task, draft] of edits) {
+    if (!canSend(draft) || draft.text.length > MAX_SAVED_DRAFT_CHARS) continue;
+    entries.push([
+      task,
+      {
+        text: draft.text,
+        files: draft.files,
+        targetProvider: draft.targetProvider,
+        targetConfig: draft.targetConfig,
+        ...(draft.swarm && { swarm: true }),
+        removedEditor: draft.removedEditor,
+      },
+    ]);
+  }
+  save(draftStorageKey(QUEUED_EDITS_KEY), Object.fromEntries(entries));
+}
+
+function fileRefs(files: unknown): FileRef[] {
+  return Array.isArray(files)
+    ? files.filter(
+        (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
+      )
+    : [];
+}
+
+/** Reads and clears the saved queued-edit drafts; empty once they moved into the stashes. */
+function takeQueuedEditDrafts(): StashedPrompt[] {
+  const saved = load<Record<string, SavedComposerDraft>>(draftStorageKey(QUEUED_EDITS_KEY), {});
+  if (!saved || typeof saved !== "object") return [];
+  save(draftStorageKey(QUEUED_EDITS_KEY), {});
+  const savedAtMs = Date.now();
+  return Object.entries(saved).flatMap(([task, entry]): StashedPrompt[] => {
+    if (!entry || typeof entry.text !== "string") return [];
+    const draft: ComposerDraft = { text: entry.text, files: fileRefs(entry.files), images: [] };
+    if (!canSend(draft) || draft.text.length > MAX_SAVED_DRAFT_CHARS) return [];
+    return [{ id: `queued-edit:${task}`, text: draft.text, files: draft.files, savedAtMs }];
+  });
+}
+
 export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>, keys: string[]) {
   for (const key of keys) pendingComposerDrafts.set(key, composers.get(key));
   flushComposerDrafts();
@@ -245,7 +292,7 @@ export function saveStashes(stashes: readonly StashedPrompt[]) {
   );
 }
 
-export function loadSavedStashes(): StashedPrompt[] {
+function loadSavedPromptStashes(): StashedPrompt[] {
   const saved = load<StashedPrompt[]>(draftStorageKey(STASHES_KEY), []);
   if (!Array.isArray(saved)) return [];
   return saved
@@ -260,15 +307,24 @@ export function loadSavedStashes(): StashedPrompt[] {
     .map((s) => ({
       id: s.id,
       text: s.text,
-      files: Array.isArray(s.files)
-        ? s.files.filter(
-            (f): f is FileRef =>
-              !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
-          )
-        : [],
+      files: fileRefs(s.files),
       savedAtMs: s.savedAtMs,
     }))
     .slice(0, MAX_STASHES);
+}
+
+/**
+ * The saved stashes, newest first. A queued edit interrupted by a reload or app start has no
+ * other home: its preserved draft joins the stashes here, and only once.
+ */
+export function loadSavedStashes(): StashedPrompt[] {
+  const stashes = loadSavedPromptStashes();
+  const recovered = takeQueuedEditDrafts();
+  if (!recovered.length) return stashes;
+  const recoveredIds = new Set(recovered.map((r) => r.id));
+  const merged = [...recovered, ...stashes.filter((s) => !recoveredIds.has(s.id))].slice(0, MAX_STASHES);
+  saveStashes(merged);
+  return merged;
 }
 
 const fallbackDraft: Draft = {

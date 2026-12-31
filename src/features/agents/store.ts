@@ -139,6 +139,7 @@ import {
   saveLastChoice,
   save,
   saveComposerDraftsImmediate,
+  saveQueuedEditDrafts,
   saveStashes,
   savedDraft,
   scheduleSaveComposerDraft,
@@ -3236,6 +3237,20 @@ function settled(task: string, timeoutMs = 15_000): Promise<void> {
 /** Sends an earlier message again (queued while the agent works). */
 export const resendMessage = (task: string, text: string) =>
   call(commands.agentPrompt(task, { text, files: [], images: [] }, false));
+
+/**
+ * Keeps the draft preserved by each queued edit in storage. A reload moves it into Stashed
+ * Prompts (`loadSavedStashes`): the edit itself survives as the task's composer draft, and the
+ * original queued message stays unqueued instead of coming back through a restored Cancel.
+ */
+useAgents.subscribe((s, prev) => {
+  if (s.queuedEdits === prev.queuedEdits) return;
+  const drafts = new Map<string, ComposerDraft>();
+  for (const [task, edit] of s.queuedEdits) {
+    if (edit.stashed && canSend(edit.stashed)) drafts.set(task, edit.stashed);
+  }
+  saveQueuedEditDrafts(drafts);
+});
 
 /** Takes a queued message into the composer to edit it without losing any current draft or prior edit. */
 export async function editQueued(task: string, queued: string): Promise<void> {
