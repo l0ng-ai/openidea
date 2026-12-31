@@ -708,7 +708,7 @@ pub(crate) fn diff_with_worktree(r: &Repo, rev: &str) -> IdeResult<Vec<ChangedFi
             } else {
                 ChangeKind::Modified
             };
-            changes.push(ChangedFile { path, kind, old_path: None, link: None });
+            changes.push(ChangedFile { path, kind, old_path: None, link: None, version: None });
         }
         return Ok(changes);
     }
@@ -817,7 +817,7 @@ fn parse_raw_diff(text: &str) -> Vec<(ChangedFile, bool)> {
         };
         let link = if kind == ChangeKind::Deleted { old_mode == LINK_MODE } else { new_mode == LINK_MODE };
         if !path.is_empty() {
-            out.push((ChangedFile { path, kind, old_path, link: None }, link));
+            out.push((ChangedFile { path, kind, old_path, link: None, version: None }, link));
         }
     }
     out.sort_by(|a, b| a.0.path.cmp(&b.0.path));
@@ -844,7 +844,7 @@ pub(crate) fn parse_name_status(text: &str) -> Vec<ChangedFile> {
             (parts.next().unwrap_or_default().to_string(), None)
         };
         if !path.is_empty() {
-            out.push(ChangedFile { path, kind, old_path, link: None });
+            out.push(ChangedFile { path, kind, old_path, link: None, version: None });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));

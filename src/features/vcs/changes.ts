@@ -100,13 +100,25 @@ export function isPartiallyStaged(fs: FileStatus): boolean {
   );
 }
 
+/** Whether the staged copy still is the one Undo Commit left; set by the commit store. */
+let stagedByUndo: (fs: FileStatus) => boolean = () => false;
+
+export function setStagedByUndo(test: (fs: FileStatus) => boolean): void {
+  stagedByUndo = test;
+}
+
+/** An added file is committed whole anyway; a path deleted since may be a folder with other files now. */
+export const editedAfterUndo = (fs: FileStatus) =>
+  !!fs.staged && fs.staged !== "added" && fs.unstaged === "modified" && stagedByUndo(fs);
+
 /**
  * A partially staged file the commit takes only the staged part of by default. A new file
  * edited after Add to Git (which staged it as it was on creation) is committed whole: its
- * staged side is just that first snapshot, not a selection of changes.
+ * staged side is just that first snapshot, not a selection of changes. So is a file edited after
+ * Undo Commit brought it back.
  */
 export function commitsStagedPart(fs: FileStatus): boolean {
-  return isPartiallyStaged(fs) && fs.staged !== "added";
+  return isPartiallyStaged(fs) && fs.staged !== "added" && !editedAfterUndo(fs);
 }
 
 export function initialCheck(fs: FileStatus, includeByDefault = true): CheckState {
