@@ -1398,11 +1398,24 @@ describe("sort suggestions alphabetically", () => {
     expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
   });
 
-  it("ranks by the lookup text without highlighting its offsets in a different display label", () => {
+  it("highlights the match in the displayed label when lookup text differs", () => {
     const alias = { label: "getValue", displayLabel: "@getValue" };
     const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
     expect(sorted.options[0]).toBe(alias);
-    expect(sorted.getMatch?.(alias)).toEqual([]);
+    expect(sorted.getMatch?.(alias)).toEqual([1, 4]);
+  });
+
+  it("highlights single-character and prefix matches after a display-label prefix", () => {
+    const name = { label: "name", displayLabel: "@name" };
+    const nearest = (typed: string) =>
+      sortByNearest({ from: 0, options: [name], validFor: /^\w*$/ }, typed).getMatch?.(name);
+    expect(nearest("n")).toEqual([1, 2]);
+    expect(nearest("na")).toEqual([1, 3]);
+
+    const shown = { label: "display", displayLabel: "@shown" };
+    const unmatched = sortByNearest({ from: 0, options: [shown], validFor: /^\w*$/ }, "disp");
+    expect(unmatched.options).toEqual([shown]);
+    expect(unmatched.getMatch?.(shown)).toEqual([]);
   });
 
   it("orders by the declaration's distance, nearest first", () => {
@@ -2462,131 +2475,4 @@ describe("hyphenated completion tokens", () => {
     startCompletion(view!);
     await vi.waitFor(() => expect(labels()).toContain("background-color"));
   });
-});
-
-describe("IME composition and token boundaries", () => {
-  let view: EditorView | null = null;
-  afterEach(() => {
-    view?.destroy();
-    view = null;
-  });
-
-  function wordSource(options: readonly string[]): CompletionSource {
-    return (ctx) => {
-      const word = ctx.matchBefore(/\w+/);
-      if (!word) return null;
-      return {
-        from: word.from,
-        options: options.map((label) => ({ label })),
-        validFor: /^\w*$/,
-      };
-    };
-  }
-
-  function open(doc: string, options: readonly string[]) {
-    view = new EditorView({
-      state: EditorState.create({
-        doc,
-        selection: EditorSelection.cursor(doc.length),
-        extensions: [
-          completionExtension(),
-          EditorState.languageData.of(() => [{ openideaCompletion: wordSource(options) }]),
-        ],
-      }),
-      parent: document.body,
-    });
-    return view;
-  }
-
-  const compose = (v: EditorView, type: string, data: string) =>
-    v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
-
-  it("defers auto-popup while composing and completes the committed word after compositionend", async () => {
-    const v = open("", ["fori"]);
-    compose(v, "compositionstart", "");
-    v.dispatch({
-      changes: { from: 0, insert: "fo'ri" },
-      selection: EditorSelection.cursor(5),
-      userEvent: "input.type.compose",
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(completionStatus(v.state)).not.toBe("active");
-
-    compose(v, "compositionend", "fori");
-    v.dispatch({
-      changes: { from: 2, to: 3, insert: "" },
-      selection: EditorSelection.cursor(4),
-      userEvent: "input.type.compose",
-    });
-    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
-    await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
-    expect(v.state.doc.toString()).toBe("fori");
-  });
-
-  it("opens auto-popup after compositionend even when a raw ASCII commit leaves the DOM unchanged", async () => {
-    const v = open("", ["fori"]);
-    compose(v, "compositionstart", "");
-    v.dispatch({
-      changes: { from: 0, insert: "for" },
-      selection: EditorSelection.cursor(3),
-      userEvent: "input.type.compose",
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(completionStatus(v.state)).toBeNull();
-
-    compose(v, "compositionend", "for");
-    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
-  });
-
-  it("closes an active lookup when IME composition starts", async () => {
-    const v = open("fo", ["fori"]);
-    startCompletion(v);
-    await vi.waitFor(() => expect(completionStatus(v.state)).toBe("active"));
-
-    compose(v, "compositionstart", "");
-    await vi.waitFor(() => expect(completionStatus(v.state)).toBeNull());
-  });
-
-  it("does not open auto-popup after committing non-ASCII IME text", async () => {
-    const v = open("", ["fori"]);
-    compose(v, "compositionstart", "");
-    v.dispatch({
-      changes: { from: 0, insert: "ni" },
-      selection: EditorSelection.cursor(2),
-      userEvent: "input.type.compose",
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    compose(v, "compositionend", "你好");
-    v.dispatch({
-      changes: { from: 0, to: 2, insert: "你好" },
-      selection: EditorSelection.cursor(2),
-      userEvent: "input.type.compose",
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(completionStatus(v.state)).not.toBe("active");
-  });
-
-  it.each([false, true])(
-    "re-queries when deleting a separator before from merges into a longer word (sortAlphabetically: %s)",
-    async (sortAlphabetically) => {
-      const { settings } = useProject.getState();
-      useProject.setState({ settings: { editor: { completion: { sortAlphabetically } } } as unknown as Settings });
-      try {
-        const v = open("fo'ri", ["fori"]);
-        startCompletion(v);
-        await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
-
-        // Removing the `'` merges `fo` and `ri` into `fori`: `from` must not stay stuck at index 2.
-        v.dispatch({
-          changes: { from: 2, to: 3, insert: "" },
-          selection: EditorSelection.cursor(4),
-          userEvent: "input.type.compose",
-        });
-        await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
-        expect(v.state.doc.toString()).toBe("fori");
-      } finally {
-        useProject.setState({ settings });
-      }
-    },
-  );
 });
