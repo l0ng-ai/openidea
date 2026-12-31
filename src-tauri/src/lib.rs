@@ -309,8 +309,7 @@ pub fn run() {
             let state = app.state::<AppState>();
             state.host.claude_ide.enable(&state.host);
             state.host.mcp.apply(&state.host);
-            let port = state.host.global_settings.effective().debugger.built_in_server_port;
-            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
+            state.built_in_server.apply(app.handle().clone(), state.host.clone());
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {

@@ -368,6 +368,15 @@ jobs:
             "org.scalameta:metals_2.13:$METALS"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      # The run smoke runs the fixture's tests with sbt, which the runner image doesn't have.
+      - if: contains(matrix.group.languages, 'scala')
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sbt.tgz" \
+            "https://github.com/sbt/sbt/releases/download/v$SBT/sbt-$SBT.tgz"
+          echo "$SBT_SHA256  $RUNNER_TEMP/sbt.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/sbt.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
+
       # Xdebug for the debug smoke; Composer installs the fixture's Pest for the run smoke.
       - if: contains(matrix.group.languages, 'php')
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0

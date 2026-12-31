@@ -1399,6 +1399,41 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_reports_the_subagents_it_can_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let new = NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() };
+    let task = mgr.create(new).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let of_task = || mgr.task(&task.id).unwrap().state.lock().snapshot().subagent_types;
+    let of_provider = |id: &str| mgr.providers().into_iter().find(|p| p.id == id).unwrap().subagent_types;
+    let before = (of_task(), of_provider("claude"));
+
+    let subagents = json!([{ "name": "code-reviewer", "description": "Reviews a change" }]);
+    let update = json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": subagents });
+    mgr.task(&task.id).unwrap().on_update(None, &update);
+    let reported = (of_task(), of_provider("claude"), of_provider("codex"));
+    mgr.task(&task.id)
+        .unwrap()
+        .on_update(None, &json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": [] }));
+    let after_empty_report = (of_task(), of_provider("claude"));
+    mgr.task(&task.id).unwrap().on_update(None, &update);
+    mgr.archive(&task.id).unwrap();
+    let archived = of_task();
+    // Before the assertions: one that fails would skip it and hang (see `shut_down`).
+    shut_down(&mgr, &agent).await;
+
+    let reviewer = || vec![AgentSubagentType { name: "code-reviewer".into(), description: "Reviews a change".into() }];
+    assert_eq!(before, (vec![], vec![]));
+    // The provider's are for the next task's composer, before its session exists.
+    assert_eq!(reported, (reviewer(), reviewer(), vec![]));
+    // The project's last ones stay, as its commands do.
+    assert_eq!(after_empty_report, (vec![], reviewer()));
+    assert_eq!(archived, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -1637,6 +1672,7 @@ if outcome in ('success', 'session_report', 'empty', 'settings_timeout'):
     response['response'] = {'commands': [
         {'name': 'compact', 'description': 'Free up context', 'argumentHint': '[instructions]'},
         {'name': 'clear'}, {'name': 'model'}, {'name': 'context'}],
+        'agents': [{'name': 'Release Notes Writer', 'description': 'Writes the release notes', 'model': 'sonnet'}],
         'models': [
             {'value': 'default', 'displayName': 'Default (recommended)', 'description': 'Use the default model',
              'supportsEffort': True, 'supportedEffortLevels': ['low', 'high']},
@@ -1718,6 +1754,11 @@ for line in sys.stdin:
                 assert_eq!(model.current.as_deref(), Some("default"));
                 let values: Vec<_> = model.values.iter().map(|v| v.value.as_str()).collect();
                 assert_eq!(values, ["default", "custom-opus"]);
+                let subagent = AgentSubagentType {
+                    name: "Release Notes Writer".into(),
+                    description: "Writes the release notes".into(),
+                };
+                assert_eq!(claude.subagent_types, [subagent]);
                 let effort =
                     claude.thought_levels["default"].iter().find(|o| o.category.as_deref() == Some("thought_level"));
                 assert_eq!(
