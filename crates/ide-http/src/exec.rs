@@ -286,6 +286,7 @@ pub(crate) struct Substitution<'a> {
     pub request_vars: &'a HashMap<String, String>,
     pub dynamic: &'a Rc<RefCell<HashMap<String, String>>>,
     pub overrides: &'a [(String, String)],
+    pub auth: Option<&'a crate::AuthTokens>,
 }
 
 /// Substitutes variables and reads `< file` includes (relative to the request
@@ -312,6 +313,7 @@ pub fn prepare(
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: &[],
+            auth: None,
         },
     )?
     .0)
@@ -331,7 +333,14 @@ pub(crate) fn prepare_with(
     resolver.budget.check()?;
     if !missing.is_empty() {
         let names: Vec<_> = missing.into_iter().collect();
-        let hint = if sub.env.is_none() { " (no environment selected)" } else { "" };
+        let hint = if names.iter().any(|name| crate::auth::reference(name).is_some()) {
+            // `auth::plan` finds every reference but those a script makes.
+            " ($auth.token works in the request and in environment files, not in variables a script sets)"
+        } else if sub.env.is_none() {
+            " (no environment selected)"
+        } else {
+            ""
+        };
         return Err(IdeError::invalid(format!("unresolved variable(s): {}{hint}", names.join(", "))));
     }
     let url = finalize_url(&url, &headers)?;
@@ -349,6 +358,14 @@ pub(crate) fn prepare_with(
         },
         redirect,
     ))
+}
+
+/// The parts of a request whose variables [`prepare_with`] substitutes.
+pub(crate) fn templates(raw: &RawRequest) -> impl Iterator<Item = &str> {
+    let headers = raw.headers.iter().map(|(_, value)| value);
+    let body = raw.body.iter().map(|(BodyPart::Text(text) | BodyPart::File(text))| text);
+    let redirect = raw.response_redirect.iter().map(|redirect| &redirect.path);
+    std::iter::once(&raw.block.url).chain(headers).chain(body).chain(redirect).map(String::as_str)
 }
 
 /// Infers `Content-Type: application/json` for a headerless inline JSON object or array body
@@ -377,6 +394,7 @@ fn resolver_for<'a>(sub: &'a Substitution<'_>, raw: &RawRequest) -> Resolver<'a>
         env_first: sub.env.is_some(),
         dynamic: (!raw.pre_scripts.is_empty()).then(|| Rc::clone(sub.dynamic)),
         overrides: sub.overrides,
+        auth: sub.auth,
         budget: Rc::clone(&sub.budget),
     }
 }

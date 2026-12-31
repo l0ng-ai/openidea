@@ -10,6 +10,7 @@ import { completionStatus } from "@codemirror/autocomplete";
 import { EditorSelection, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 import { registerActions, type Action, type ActionContext } from "@/platform/actions";
+import { aiFeaturesEnabled } from "@/platform/aiPolicy";
 import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -147,7 +148,7 @@ export function toSuggestions(state: EditorState, caret: number, items: readonly
 
 function enabledFor(language: string): boolean {
   const p = editorPrefs().inlineCompletion;
-  return p.enabled && !p.disabledLanguages.includes(language);
+  return aiFeaturesEnabled() && p.enabled && !p.disabledLanguages.includes(language);
 }
 
 const backoff = featureBackoff(BACKOFF_MS);
@@ -161,6 +162,11 @@ function cancelInflight() {
 
 /** Asks the servers for suggestions at the caret and shows them; false when there are none. */
 export async function requestInline(view: EditorView, automatic: boolean): Promise<boolean> {
+  if (!aiFeaturesEnabled()) {
+    cancelInflight();
+    if (view.state.field(ghostField, false)) view.dispatch({ effects: setGhost.of(null) });
+    return false;
+  }
   const doc = docOf(view);
   const state = view.state;
   const sel = state.selection;
@@ -209,6 +215,13 @@ const inlinePlugin = ViewPlugin.fromClass(
     private timer: ReturnType<typeof setTimeout> | undefined;
     constructor(private view: EditorView) {}
     update(u: ViewUpdate) {
+      if (!aiFeaturesEnabled()) {
+        clearTimeout(this.timer);
+        cancelInflight();
+        if (u.state.field(ghostField, false)) u.view.dispatch({ effects: setGhost.of(null) });
+        publish(u.view);
+        return;
+      }
       if (u.docChanged || u.selectionSet) {
         clearTimeout(this.timer);
         cancelInflight();

@@ -99,6 +99,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "console.softWrap",
   "console.foldPatterns",
   "console.logColors",
+  "debugger.allowExternalLinks",
   "debugger.showOnBreakpoint",
   "debugger.focusAppOnBreakpoint",
   "debugger.hideOnTermination",

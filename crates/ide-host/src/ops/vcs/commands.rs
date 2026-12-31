@@ -75,6 +75,9 @@ pub async fn revision_virtual_document(
 ) -> IdeResult<ide_lsp::types::VirtualDocument> {
     let target = revision_target(uri)?;
     let path = target.repo.join(&target.path);
+    if is_class_path(&target.path) {
+        return revision_class_document(host, window, uri, &target, &path).await;
+    }
     let (text, charset, has_bom) = revision_text(host, window, &path, &target.revision, encoding)
         .await?
         .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
@@ -89,6 +92,153 @@ pub async fn revision_virtual_document(
         has_bom,
         can_reload_encoding: true,
     })
+}
+
+pub(super) fn is_class_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("class"))
+}
+
+/// A `.class` blob of `target`'s revision decompiled by the project's Java server. The blob is
+/// materialized once per content hash under the local data cache, so the server's decompiled
+/// document cache is reused for the same revision. A working-copy revision (`WT`) reads the file
+/// on disk, so the working and file diff sides share this path with revision and index sides.
+async fn revision_class_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    target: &RevisionTarget,
+    path: &Path,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    let project = host
+        .project(window)
+        .map_err(|_| ide_core::IdeError::unavailable("decompiling a class at a revision needs an open project"))?;
+    let bytes = revision_bytes(host, window, path, &target.revision)
+        .await?
+        .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
+    let internal = ide_build::jbuild::class_file_name(&bytes);
+    let file_name =
+        target.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Class.class".into());
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let cache_root = host.local_data_dir.join("cache").join(CLASS_REVISION_CACHE_DIR);
+    let cached = cache_root.join(&digest).join(&file_name);
+    let cached_write = cached.clone();
+    let keep_digest = digest.clone();
+    blocking(move || {
+        if !cached_write.exists() {
+            if let Some(parent) = cached_write.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&cached_write, &bytes)?;
+        }
+        // Age counts from last use. A marker records it instead of touching the class file,
+        // whose modification stamp invalidates the Java server's decompiled document cache.
+        if let Some(dir) = cached_write.parent()
+            && let Ok(marker) = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(dir.join(CLASS_REVISION_USED_MARKER))
+        {
+            let _ = marker.set_modified(std::time::SystemTime::now());
+        }
+        prune_class_revision_cache(&cache_root, &keep_digest);
+        Ok(())
+    })
+    .await?;
+    let internal_name = internal
+        .ok_or_else(|| ide_core::IdeError::invalid(format!("{} is not a Java class file", target.path.display())));
+    let decompiled = async move {
+        let document =
+            project.lsp.java_class_file(&cached, None, std::future::ready::<IdeResult<String>>(internal_name)).await?;
+        // jdtls names the materialized class itself and decompiles it as a virtual document;
+        // java-analyzer returns the materialized Java source file.
+        if document.starts_with("jdt:") || document.to_ascii_lowercase().ends_with(".class") {
+            return project.lsp.virtual_document(&document).await.map(|doc| doc.text);
+        }
+        let source = ide_lsp::uri_to_path(&document).unwrap_or_else(|| PathBuf::from(&document));
+        tokio::fs::read_to_string(&source).await.map_err(|error| {
+            ide_core::IdeError::not_found(format!("the Java server produced no source for {}: {error}", path.display()))
+        })
+    }
+    .await;
+    let text = decompiled.map_err(|error| {
+        ide_core::IdeError::new(
+            error.kind,
+            format!("Cannot decompile {} at {}: {}", target.path.display(), target.revision, error.message),
+        )
+    })?;
+    Ok(ide_lsp::types::VirtualDocument {
+        uri: uri.into(),
+        language_id: ide_core::LanguageId::new("java"),
+        text,
+        title: file_name,
+        description: Some(format!("{} · {}", target.repo.display(), target.revision)),
+        decompiled: true,
+        encoding: "utf-8".into(),
+        has_bom: false,
+        can_reload_encoding: false,
+    })
+}
+
+const CLASS_REVISION_CACHE_DIR: &str = "decompiled-class-revisions";
+/// Marks when a cached class revision was last read, without touching the materialized class.
+const CLASS_REVISION_USED_MARKER: &str = ".used";
+/// A cached decompiled class revision unused for this long is removed when a new one is written.
+const CLASS_REVISION_RETENTION: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes cached class revisions older than [`CLASS_REVISION_RETENTION`] (keeping `keep`, the
+/// digest just used). A revision's age is the latest modification under its digest folder.
+fn prune_class_revision_cache(root: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(CLASS_REVISION_RETENTION) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str() == Some(keep) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if last_used(&path).is_some_and(|time| time < cutoff)
+            && let Err(error) = std::fs::remove_dir_all(&path)
+        {
+            tracing::debug!(%error, path = %path.display(), "cannot remove an old decompiled class revision");
+        }
+    }
+}
+
+/// The latest modification time of the files under `dir` (the cache holds one file per digest).
+fn last_used(dir: &Path) -> Option<std::time::SystemTime> {
+    let mut latest: Option<std::time::SystemTime> = None;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
+                latest = Some(latest.map_or(modified, |current| current.max(modified)));
+            }
+        }
+    }
+    latest.or_else(|| std::fs::metadata(dir).ok().and_then(|meta| meta.modified().ok()))
+}
+
+async fn revision_bytes(host: &Host, window: &str, path: &Path, rev: &str) -> IdeResult<Option<Vec<u8>>> {
+    if rev == "WT" {
+        let path = path.to_path_buf();
+        return blocking(move || match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        })
+        .await;
+    }
+    let project = host.project(window).ok();
+    let external = external_log_of(host, window, path);
+    let (path, rev) = (path.to_path_buf(), rev.to_owned());
+    blocking(move || {
+        if let Some(project) = project {
+            return project.with_log_backend_of(&path, |repo| repo.file_bytes_at(&path, Some(rev.as_str())));
+        }
+        external
+            .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?
+            .file_bytes_at(&path, Some(rev.as_str()))
+    })
+    .await
 }
 
 /// Reads the open revision documents of a revision that moves again (a diff's Refresh), as a

@@ -552,7 +552,7 @@ export const taskActions: Action[] = [
     id: "agents.openSubagent",
     title: "Open Subagent",
     category: "Agents",
-    when: "projectOpen",
+    when: "projectOpen && aiEnabled",
     run: async ({ arg }) => {
       const { task, subagent, focus } = (arg ?? {}) as { task?: string; subagent?: string; focus?: boolean };
       if (task && subagent) openSubagent(task, subagent, { focus: focus ?? true });

@@ -14801,6 +14801,43 @@ async fn attention_not_emitted_on_restore() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_waits_for_its_mcp_servers_to_be_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let ready = Arc::new(AtomicBool::new(false));
+    let preparing = ready.clone();
+    mgr.set_mcp_prepare_hook(Box::new(move || {
+        let ready = preparing.clone();
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ready.store(true, Ordering::Release);
+        })
+    }));
+    mgr.set_mcp_servers_hook(Box::new(move || {
+        let config = AgentMcpServer {
+            command: Some(if ready.load(Ordering::Acquire) { "npx" } else { "" }.into()),
+            ..Default::default()
+        };
+        mcp::servers_from_settings(&BTreeMap::from([("github".to_owned(), config)]), &BTreeMap::new())
+    }));
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let (method, servers) = agent.mcp_calls.lock().last().cloned().unwrap();
+    assert_eq!(method, "session/new");
+    assert!(servers.contains(&"github".to_string()), "{servers:?}");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());

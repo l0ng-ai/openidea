@@ -10,6 +10,7 @@ overrides:
 patchedDependencies:
   '@codemirror/autocomplete@6.20.3': e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76
   '@codemirror/language@6.13.1': eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc
+  '@codemirror/state@6.7.6': f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496
   '@codemirror/view': 53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711
   '@lezer/common@1.5.6': 46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d
   '@lezer/lr': 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
@@ -80,7 +81,7 @@ importers:
         version: 6.7.2
       '@codemirror/state':
         specifier: ^6.7.6
-        version: 6.7.6
+        version: 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view':
         specifier: ^6.44.2
         version: 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
@@ -119,7 +120,7 @@ importers:
         version: 1.2.0
       '@replit/codemirror-vim':
         specifier: 6.4.0
-        version: 6.4.0(patch_hash=ef993754427e9dbcda7cfa743196602d686ede20ce1a2557f1379942485fda6a)(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711))
+        version: 6.4.0(patch_hash=ef993754427e9dbcda7cfa743196602d686ede20ce1a2557f1379942485fda6a)(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496))(@codemirror/view@6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711))
       '@tanstack/react-virtual':
         specifier: ^3.14.21
         version: 3.14.21(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -3244,14 +3245,14 @@ snapshots:
   '@codemirror/autocomplete@6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)':
     dependencies:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
 
   '@codemirror/commands@6.11.1':
     dependencies:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
 
@@ -3273,7 +3274,7 @@ snapshots:
     dependencies:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/css': 1.3.9
 
@@ -3281,7 +3282,7 @@ snapshots:
     dependencies:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/go': 1.0.1
 
@@ -3291,7 +3292,7 @@ snapshots:
       '@codemirror/lang-css': 6.3.1
       '@codemirror/lang-javascript': 6.2.5
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/css': 1.3.9
@@ -3307,7 +3308,7 @@ snapshots:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/lint': 6.9.7
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/javascript': 1.5.6
@@ -3317,7 +3318,7 @@ snapshots:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/highlight': 1.2.5
@@ -3341,7 +3342,7 @@ snapshots:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/highlight': 1.2.5
@@ -3352,7 +3353,7 @@ snapshots:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/markdown': 1.8.0
@@ -3361,7 +3362,7 @@ snapshots:
     dependencies:
       '@codemirror/lang-html': 6.4.12
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/php': 1.0.6
 
@@ -3369,7 +3370,7 @@ snapshots:
     dependencies:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/python': 1.1.19
 
@@ -3382,7 +3383,7 @@ snapshots:
     dependencies:
       '@codemirror/lang-css': 6.3.1
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/sass': 1.1.0(patch_hash=8ec47e9d603febfd2606127c2e255b6638c37b85ce74fc0229e1d79305256462)
 
@@ -3390,7 +3391,7 @@ snapshots:
     dependencies:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
@@ -3415,7 +3416,7 @@ snapshots:
     dependencies:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/xml': 1.0.6
@@ -3424,7 +3425,7 @@ snapshots:
     dependencies:
       '@codemirror/autocomplete': 6.20.3(patch_hash=e71334f016df3ac5639f22aa8fbbe615b20a3019c748bba180b758caae71ce76)
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
@@ -3458,7 +3459,7 @@ snapshots:
 
   '@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)':
     dependencies:
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/streamparser': 6.0.0
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/common': 1.5.6(patch_hash=46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d)
@@ -3472,25 +3473,25 @@ snapshots:
 
   '@codemirror/lint@6.9.7':
     dependencies:
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       crelt: 1.0.7
 
   '@codemirror/merge@6.12.2':
     dependencies:
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@lezer/highlight': 1.2.5
       style-mod: 4.1.4
 
   '@codemirror/search@6.7.2':
     dependencies:
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       crelt: 1.0.7
 
-  '@codemirror/state@6.7.6':
+  '@codemirror/state@6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)':
     dependencies:
       '@marijn/find-cluster-break': 1.0.4
 
@@ -3498,7 +3499,7 @@ snapshots:
 
   '@codemirror/view@6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)':
     dependencies:
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       crelt: 1.0.7
       style-mod: 4.1.4
       w3c-keyname: 2.2.8
@@ -4017,12 +4018,12 @@ snapshots:
 
   '@replit/codemirror-vim-core@0.1.0(patch_hash=4234c2f33762d07547be1baa829b487cdc50fa0f0f3effb5e2ea21984b712d76)': {}
 
-  '@replit/codemirror-vim@6.4.0(patch_hash=ef993754427e9dbcda7cfa743196602d686ede20ce1a2557f1379942485fda6a)(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711))':
+  '@replit/codemirror-vim@6.4.0(patch_hash=ef993754427e9dbcda7cfa743196602d686ede20ce1a2557f1379942485fda6a)(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496))(@codemirror/view@6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711))':
     dependencies:
       '@codemirror/commands': 6.11.1
       '@codemirror/language': 6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc)
       '@codemirror/search': 6.7.2
-      '@codemirror/state': 6.7.6
+      '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
       '@replit/codemirror-vim-core': 0.1.0(patch_hash=4234c2f33762d07547be1baa829b487cdc50fa0f0f3effb5e2ea21984b712d76)
 

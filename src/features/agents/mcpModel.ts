@@ -18,8 +18,10 @@ import type {
   McpServer,
   McpServerInput,
   McpServerStatus,
+  McpSignIn,
 } from "@/bindings";
 import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 
 export const BUILTIN_MCP_NAME = "openidea";
@@ -48,11 +50,43 @@ export interface McpBackend {
   discoverSources?(): Promise<McpExternalSource[]>;
   importSelected?(scope: McpScope, selections: McpImportSelection[], overwrite: boolean): Promise<McpServer[]>;
   testServer?(id: string): Promise<McpProbeResult>;
+  /** The remote servers the user signed in to. */
+  signIns?(): Promise<McpSignIn[]>;
+  /** Signs in to a remote server in the web browser; `onPage` gets the page that opened there. */
+  signIn?(id: string, onPage: (url: string) => void, signal: AbortSignal): Promise<McpSignIn[]>;
+  signOut?(id: string): Promise<McpSignIn[]>;
   listBuiltinTools?(): Promise<McpProbeResult>;
   builtinStatus?(): Promise<McpServerStatus | null>;
   searchRegistry?(params: McpRegistrySearchParams): Promise<McpRegistryPage>;
   cancelRequest?(requestId: number): Promise<void>;
   saveRegistryUrl?(url: string): Promise<void>;
+}
+
+/**
+ * This computer listens for the browser, wherever the project is; the project's host talks to the
+ * authorization server and keeps the tokens.
+ */
+async function signInInBrowser(id: string, onPage: (url: string) => void, signal: AbortSignal): Promise<McpSignIn[]> {
+  const callback = await call(commands.oauthCallbackBegin(0, "/callback"));
+  let page;
+  try {
+    page = await call(commands.agentMcpSignInStart(id, callback.redirectUri));
+    signal.throwIfAborted();
+  } catch (e) {
+    void commands.oauthCallbackClose(callback.id).catch(() => {});
+    throw e;
+  }
+  const request = nextRequestId();
+  const cancel = () => void commands.cancelRequest(request).catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const answer = call(commands.oauthCallbackWait(callback.id, page.state, request));
+    onPage(page.url);
+    void openExternalUrl(page.url);
+    return await call(commands.agentMcpSignInFinish(id, await answer));
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 export const defaultMcpBackend: McpBackend = {
@@ -69,6 +103,9 @@ export const defaultMcpBackend: McpBackend = {
       : Promise.resolve([]),
   importSelected: (scope, selections, overwrite) => call(commands.agentMcpImportSelected(scope, selections, overwrite)),
   testServer: (id) => call(commands.agentMcpTest(id)),
+  signIns: () => call(commands.agentMcpSignIns()),
+  signIn: signInInBrowser,
+  signOut: (id) => call(commands.agentMcpSignOut(id)),
   listBuiltinTools: () =>
     typeof commands.mcpServerTools === "function"
       ? call(commands.mcpServerTools())

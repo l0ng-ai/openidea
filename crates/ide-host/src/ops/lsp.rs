@@ -450,7 +450,12 @@ pub async fn lsp_inline_completion(
     pos: Pos,
     automatic: bool,
 ) -> IdeResult<Vec<InlineCompletionItem>> {
-    let lsp = host.project(window)?.lsp.clone();
+    let project = host.project(window)?;
+    // The project's `.noai` marker disables inline suggestions for it.
+    if !crate::ai_policy::enabled_for_root(&project.root) {
+        return Ok(Vec::new());
+    }
+    let lsp = project.lsp.clone();
     let cancel = host.begin_request(request);
     // Plugins are asked alongside the servers; cancelled (cooperatively) when the
     // editor cancels the request, or when they are late and the servers have some.

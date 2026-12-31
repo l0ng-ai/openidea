@@ -728,6 +728,7 @@ pub struct DebuggerSettings {
     pub hot_swap_after_compile: HotSwapPolicy,
     /// Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests.
     pub built_in_server_port: u16,
+    pub allow_external_links: bool,
     pub python: PythonDebuggerSettings,
     pub cpp: CppDebuggerSettings,
 }
@@ -754,6 +755,7 @@ impl Default for DebuggerSettings {
             flutter_hot_reload_on_save: true,
             hot_swap_after_compile: HotSwapPolicy::Ask,
             built_in_server_port: 63342,
+            allow_external_links: true,
             python: PythonDebuggerSettings::default(),
             cpp: CppDebuggerSettings::default(),
         }

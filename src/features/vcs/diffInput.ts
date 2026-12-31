@@ -2,7 +2,9 @@
 import type { AgentChangesView, ChangedFile, FileStatus, RevisionChange } from "@/bindings";
 import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOneDiff";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
+import { call, commands, isErrorKind, isTauri, type LineEnding } from "@/platform/ipc";
+import { isClassFile } from "@/platform/classFiles";
+import { virtualDocument } from "@/platform/virtualDocs";
 import { tx } from "@/platform/i18n";
 import { DIFF_REVIEW_KIND } from "@/workbench/review/diffSession";
 import { PROPOSED_EDIT_KIND, proposedEditId, proposedEditKey } from "@/workbench/review/proposedEdit";
@@ -505,12 +507,50 @@ const agentBases = new WeakMap<DiffSide, { path: string; text: Promise<string | 
 
 const startUnavailable = (message: string) => new Error(tx`Cannot show how this file was at the start: ${message}`);
 
+/** The read-only `git-revision:` document URI of `path` at `revision` in `repo`. */
+export function gitRevisionUri(repo: string, revision: string, path: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision, path }));
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `git-revision:${hex}/${encodeURIComponent(path.split("/").at(-1)!)}`;
+}
+
+/** A full Git object id names one blob forever, so its decompiled document can stay cached. */
+const fixedRevision = (rev: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(rev);
+
+/** The revision `revision_class_document` reads the working file from disk for. */
+const WORKING_COPY_REVISION = "WT";
+
+/**
+ * A `.class` file's decompiled Java at `revision`, on the same backend path as any other
+ * revision side (`WT` reads the working file). `null` when the class is absent there.
+ */
+async function readDecompiledClass(path: string, revision: string): Promise<string | null> {
+  const repo = repoOf(path);
+  if (!repo) throw new Error(tx`Cannot show ${path} at ${revision}: it is not in an open repository`);
+  const uri = gitRevisionUri(repo, revision, path);
+  try {
+    // Moving revisions (HEAD, the index, the working copy) are read again: their URI names no
+    // fixed blob.
+    const doc = fixedRevision(revision) ? await virtualDocument(uri) : await call(commands.lspVirtualDocument(uri));
+    return doc.text;
+  } catch (error) {
+    // Absent at the revision (an added or deleted class): the diff shows an empty side.
+    if (isErrorKind(error, "notFound")) return null;
+    throw error;
+  }
+}
+
 export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
-    case "rev":
+    case "rev": {
       if (side.svn) return call(commands.svnRepositoryFileAt(side.svn.repo, side.svn.path, side.rev));
-      return call(commands.vcsFileAt(side.path ?? path, side.rev));
+      const target = side.path ?? path;
+      // A class is compared as the Java its revision decompiles to, not as blob bytes.
+      if (isClassFile(target)) return readDecompiledClass(target, side.rev);
+      return call(commands.vcsFileAt(target, side.rev));
+    }
     case "worktree": {
+      if (isClassFile(path)) return readDecompiledClass(path, WORKING_COPY_REVISION);
       const text = await readWorkingText(path);
       // A working copy's folder (a row for its properties) has no text on disk: its side is
       // its properties, as the working copy reads them.
@@ -520,6 +560,7 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
       return text;
     }
     case "file":
+      if (isClassFile(side.path)) return readDecompiledClass(side.path, WORKING_COPY_REVISION);
       return readWorkingText(side.path);
     case "text":
       if (side.error) throw startUnavailable(side.error);

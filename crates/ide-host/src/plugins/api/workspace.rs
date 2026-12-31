@@ -126,6 +126,7 @@ impl PluginWorkspace for HostWorkspace {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = host.project(client).map_err(failed)?;
         project.require_trust().map_err(failed)?;
+        crate::ai_policy::require(&project.root).map_err(failed)?;
         // Scans the recorded transcripts on disk; plugin calls already run off the UI thread.
         Ok(project.agents.fork_session(agent, session_id, cwd).map_err(failed)?.id)
     }
@@ -140,6 +141,7 @@ impl PluginWorkspace for HostWorkspace {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = host.project(client).map_err(failed)?;
         project.require_trust().map_err(failed)?;
+        crate::ai_policy::require(&project.root).map_err(failed)?;
         if let Some((session_id, cwd)) = fork {
             // The fork path validates the recording and builds the invocation itself.
             return Ok(project.agents.fork_session(provider, session_id, cwd).map_err(failed)?.id);

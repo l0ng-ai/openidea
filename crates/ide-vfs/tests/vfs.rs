@@ -868,3 +868,51 @@ fn a_wrong_xml_declaration_does_not_break_the_text() {
     let bom = [&b"\xef\xbb\xbf"[..], &xml("GBK", "<a/>", "utf-8")].concat();
     assert_eq!(configured_label("a.xml", &bom, None), "utf-8");
 }
+
+/// `body` in a page whose `<meta>` declares `declared`, in the bytes of `actual`.
+fn html(declared: &str, body: &str, actual: &str) -> Vec<u8> {
+    let page =
+        format!("<!DOCTYPE html>\n<html><head><title>{body}</title>\n<meta charset=\"{declared}\"></head></html>\n");
+    encode(&page, actual, false).unwrap()
+}
+
+#[test]
+fn html_is_decoded_as_its_meta_says() {
+    let (_tmp, root) = root();
+    let path = root.join("a.html");
+    let long = "订单".repeat(220);
+    for (label, body) in [("GBK", "订单"), ("GBK", long.as_str()), ("windows-1251", "да"), ("Shift_JIS", "注文")]
+    {
+        let bytes = html(label, body, label);
+        fs::write(&path, &bytes).unwrap();
+        for fallback in [None, configured("windows-1252"), configured("utf-8")] {
+            let loaded = load_text_with_fallback(&path, fallback).unwrap();
+            assert!(loaded.text.contains(body), "{label}: {}", loaded.text);
+            assert_eq!(loaded.encoding, label.to_ascii_lowercase());
+            let bounded = load_text_bounded(&path, fallback, 4096).unwrap();
+            assert_eq!((bounded.text, bounded.encoding), (loaded.text, loaded.encoding));
+            assert_eq!(detect_encoding(&bytes, fallback).name().to_ascii_lowercase(), label.to_ascii_lowercase());
+            assert!(decode_text(&bytes, fallback.map(|f| f.encoding)).unwrap().contains(body));
+        }
+    }
+}
+
+#[test]
+fn a_wrong_or_missing_html_meta_does_not_break_the_text() {
+    let label = |bytes: &[u8], configured| configured_label("a.html", bytes, configured);
+    // ASCII takes the configured encoding only if it declares it too, or nothing.
+    assert_eq!(label(&html("utf-8", "a", "utf-8"), Some("gbk")), "utf-8");
+    assert_eq!(label(&html("gb2312", "a", "utf-8"), Some("gbk")), "gbk");
+    assert_eq!(label(b"<html></html>", Some("gbk")), "gbk");
+    // GB18030 is GBK and more: with it configured, a page that says GBK can take any character.
+    for body in ["a", "订单"] {
+        assert_eq!(label(&html("gb2312", body, "gbk"), Some("gb18030")), "gb18030");
+        assert_eq!(label(&xml("GBK", body, "gbk"), Some("gb18030")), "gb18030");
+    }
+    assert_eq!(label(&html("gbk", "订单", "utf-8"), None), "utf-8");
+    // Bytes the declared encoding cannot read: configured, as before.
+    assert_eq!(label(&html("utf-8", "订单", "gbk"), Some("gbk")), "gbk");
+    // Not a page.
+    let script = encode("write('<meta charset=\"windows-1251\">订单')", "gbk", false).unwrap();
+    assert_eq!(label(&script, Some("gbk")), "gbk");
+}

@@ -36,6 +36,7 @@ import {
   useWorkbenchSlots,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { aiFeaturesEnabled, useAiPolicy } from "@/platform/aiPolicy";
 import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
 import { loadHomeDir } from "./home";
@@ -151,13 +152,16 @@ function isCommitMessageTarget(arg: unknown): arg is CommitMessageTarget {
 }
 
 function trackAgentButtonSetting(): () => void {
-  setContext("commitAgentButton", workflowSettings().vcs.commit.agentButton);
+  const sync = () => setContext("commitAgentButton", workflowSettings().vcs.commit.agentButton && aiFeaturesEnabled());
+  sync();
   const stop = onWorkflowSettingsChange(
     (s) => s.vcs.commit.agentButton,
-    (on) => setContext("commitAgentButton", on),
+    () => sync(),
   );
+  const offPolicy = useAiPolicy.subscribe(sync);
   return () => {
     stop();
+    offPolicy();
     clearContext("commitAgentButton");
   };
 }
@@ -287,6 +291,8 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       anchor: "right",
       order: 0.5,
+      // The project's `.noai` marker hides the Agents window.
+      visible: () => aiFeaturesEnabled(),
       component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView)),
       headerMenu: useAgentsHeaderMenu,
       plainTitle: true,
@@ -542,7 +548,10 @@ export function activate(): () => void {
       order: 80,
       top: true,
       items: (menu, { paths, dirs }) =>
-        paths.length && agentsHere() && (!paths.some(isVirtualUri) || (menu === "editor" && hasSelection()))
+        paths.length &&
+        agentsHere() &&
+        aiFeaturesEnabled() &&
+        (!paths.some(isVirtualUri) || (menu === "editor" && hasSelection()))
           ? [
               {
                 kind: "action",
@@ -580,6 +589,7 @@ export function activate(): () => void {
         title: "Open Swarm",
         category: "Agents",
         icon: "swarm",
+        when: "aiEnabled",
         enabled: ({ arg }) => !!swarmTarget(arg),
         run: async ({ arg }) => {
           const target = swarmTarget(arg);
@@ -683,7 +693,7 @@ export function activate(): () => void {
         description: "Opens the New Task page; a string `arg` pre-fills the task description.",
         category: "Agents",
         icon: "plus",
-        when: "projectOpen",
+        when: "projectOpen && aiEnabled",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
         run: ({ arg }) => {
           const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
@@ -768,6 +778,7 @@ export function activate(): () => void {
         title: "Agent Automations",
         description: "Open the Agent Automations dashboard to manage recurring local and remote schedules.",
         category: "Agents",
+        when: "aiEnabled",
         icon: "clock",
         keywords: ["automations", "cron", "schedule", "loop", "send later", "background"],
         run: () => openAutomations(),
@@ -777,6 +788,7 @@ export function activate(): () => void {
         title: "New Agent Automation…",
         description: "Create a new scheduled or manual agent automation.",
         category: "Agents",
+        when: "aiEnabled",
         icon: "plus",
         keywords: ["automation", "cron", "schedule", "agent"],
         run: () => openAutomationDialog(),
@@ -844,7 +856,7 @@ export function activate(): () => void {
           "Adds the editor selection (or the file) as an @ reference to the agent message typed last, or types it into an agent running in a terminal; a string[] `arg` sends those paths.",
         category: "Agents",
         icon: "toolwindow-agents",
-        when: "projectOpen",
+        when: "projectOpen && aiEnabled",
         keywords: ["agent", "chat", "context", "reference", "selection"],
         enabled: agentsHere,
         run: ({ arg }) =>
@@ -873,7 +885,7 @@ export function activate(): () => void {
           "Has the coding agent you work with review the changes about to be committed and write the commit message.",
         category: "Agents",
         icon: "toolwindow-agents",
-        when: "projectOpen && vcsAvailable",
+        when: "aiEnabled && projectOpen && vcsAvailable",
         keywords: ["agent", "commit", "message", "ai", "copilot", "generate"],
         indicatesRunning: true,
         run: async ({ arg }) => {
@@ -915,7 +927,7 @@ export function activate(): () => void {
         title: "Agents",
         category: "Agents",
         icon: "toolwindow-agents",
-        when: "projectOpen",
+        when: "projectOpen && aiEnabled",
         keywords: ["agent", "tasks"],
         run: () => toolWindowService().show(TOOL_WINDOW, true),
       },
