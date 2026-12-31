@@ -26,6 +26,15 @@ fn kind_of(node: &Node<'_>) -> Option<LiteralKind> {
         return None;
     }
     let kind = node.kind();
+    // Content fragments (`string_content`, `string_fragment`) only surface here
+    // when their enclosing literal failed to parse: a healthy tree stops at the
+    // outer `string_literal` / `string` node and never walks into them. Error
+    // recovery, though, can leave a parentless fragment running to the end of
+    // the file (Kotlin 2.2 `$$"…"`, a string that is still being typed), and
+    // treating it as a literal would spell-check the code after it.
+    if matches!(kind, "string_content" | "string_fragment" | "template_fragment") {
+        return None;
+    }
     if is_comment(kind) {
         Some(LiteralKind::Comment)
     } else if kind.contains("string") || matches!(kind, "char_literal" | "character_literal" | "rune_literal") {
