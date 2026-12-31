@@ -12,7 +12,7 @@ import type { RunConfigsLaunch } from "@/bindings";
 import { AUX_CLOSED, type AuxCloseResult } from "@/platform/auxWindow";
 import { useBuildModel } from "@/platform/buildModel";
 import { logError } from "@/platform/errorLog";
-import { t, useTx } from "@/platform/i18n";
+import { t, tx as currentText, useTx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunImportSource } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -181,7 +181,8 @@ export function RunConfigsWindow() {
         const invalid = guard.isInvalid();
         const answer = await ask({
           title: t("app.unsaved.title"),
-          body: t("app.unsaved.fileBody", { name: tx("Run/Debug Configurations") }),
+          // The close handler outlives the render that made it, which may precede the language.
+          body: t("app.unsaved.fileBody", { name: currentText("Run/Debug Configurations") }),
           buttons: invalid
             ? [{ id: "discard", label: t("app.unsaved.discard") }]
             : [
