@@ -167,7 +167,8 @@ export function skeleton(type: string, lookup: (name: string) => ClassDecl | nul
   const t = bareType(type);
   if (NUMBER.test(t)) return 0;
   if (BOOLEAN.test(t)) return false;
-  if (STRING.test(t)) return "";
+  // Jackson encodes primitive byte arrays as Base64 strings.
+  if (STRING.test(t) || t === "byte[]" || t === "ByteArray") return "";
   if (COLLECTION.test(t)) return [];
   if (MAP.test(t) || t === "Object" || t === "Any" || !t) return {};
   const cls = lookup(t.replace(/<.*$/, ""));
