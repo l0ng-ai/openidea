@@ -549,6 +549,10 @@ pub struct Databases {
     pub names: Vec<String>,
 }
 
+/// Limits of [`DbManager::database_names`]: a list to choose from, read in the background.
+const MAX_NAMES: usize = 10_000;
+const NAMES_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Connections of one project's data sources, keyed by connection target (see [`split_target`]).
 pub struct DbManager {
     root: PathBuf,
@@ -1460,6 +1464,40 @@ impl DbManager {
         self.test_connection(source, password, None, route::RouteUse::ReviewedExternalTest).await
     }
 
+    /// The databases a draft's login sees, over a connection opened like [`test`](Self::test)'s.
+    pub async fn database_names(
+        &self,
+        source: &DataSource,
+        password: Option<String>,
+        ssh_secret: Option<String>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<String>> {
+        let source = &source.resolved()?;
+        let read = async {
+            let password = match password {
+                Some(p) => Some(p),
+                None => self.password(source).await,
+            };
+            let (target, _tunnel) = self.endpoint(source, ssh_secret, route::RouteUse::Test, None).await?;
+            let pool = self.open_pool(&target, password.as_deref(), true, None).await?;
+            let mut names = match source.driver {
+                DbDriver::Mysql => Self::schemas_on(&pool, source.introspection.show_system).await?,
+                _ => Self::databases_on(&pool, source).await?.names,
+            };
+            pool.close().await;
+            names.truncate(MAX_NAMES);
+            Ok(names)
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(IdeError::cancelled()),
+            () = tokio::time::sleep(NAMES_TIMEOUT) => {
+                Err(IdeError::new(ErrorKind::TimedOut, "the database names took too long"))
+            }
+            names = Box::pin(read) => names,
+        }
+    }
+
     async fn test_connection(
         &self,
         source: &DataSource,
@@ -1650,11 +1688,15 @@ impl DbManager {
     pub async fn databases(&self, id: &str) -> IdeResult<Databases> {
         let id = split_target(id).0;
         let source = self.source(id)?;
+        let pool = self.pool(id).await?;
+        Self::databases_on(&pool, &source).await
+    }
+
+    async fn databases_on(pool: &Pool, source: &DataSource) -> IdeResult<Databases> {
         let introspection = &source.introspection;
         let system = introspection.show_system;
-        let pool = self.pool(id).await?;
-        if let Pool::Jdbc(p) = &*pool
-            && is_duckdb(&source)
+        if let Pool::Jdbc(p) = pool
+            && is_duckdb(source)
         {
             let mut current = String::new();
             let mut names = Vec::new();

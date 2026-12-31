@@ -488,6 +488,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_set_manual_commit",
         "db_finish_transaction",
         "db_disconnect",
+        "db_database_names",
         "db_databases",
         "db_schemas",
         "db_tables",
