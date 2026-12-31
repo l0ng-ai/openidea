@@ -241,6 +241,7 @@ fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>
                 unstaged: Some(ChangeKind::Deleted),
                 renamed_from: None,
                 dir: false,
+                staged_version: None,
             });
         }
     }

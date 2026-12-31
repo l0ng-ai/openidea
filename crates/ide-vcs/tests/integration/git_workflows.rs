@@ -386,6 +386,58 @@ fn undo_commit_keeps_changes_staged() {
     assert_eq!(fx.read("a.txt"), "3\n");
 }
 
+/// #15782: the app tells by `staged_version` whether the staged copy still is the one Undo Commit left.
+#[test]
+fn status_names_the_staged_copy() {
+    let fx = Fixture::new();
+    for file in ["a.txt", "gone.txt", "old.txt", "plain.txt"] {
+        fx.write(file, &format!("{file}\n1\n2\n3\n"));
+    }
+    fx.commit_all("base");
+    fx.write("a.txt", "2\n");
+    fx.write("new.txt", "n\n");
+    fx.git(&["mv", "old.txt", "moved name.txt"]);
+    std::fs::remove_file(fx.path("gone.txt")).unwrap();
+    let top = fx.commit_all("top");
+    let committed = fx.repo().commit_files(&top).unwrap();
+    fx.repo().undo_commit(&top).unwrap();
+    fx.write("plain.txt", "edited\n");
+
+    let versions = |cli: bool| -> Vec<(String, Option<String>)> {
+        let repo = fx.repo();
+        repo.set_cli_status(cli);
+        repo.status().unwrap().into_iter().map(|f| (f.rel_path, f.staged_version)).collect()
+    };
+    let staged = |path: &str| {
+        let entry = fx.git(&["ls-files", "--stage", "--", path]);
+        let mut fields = entry.split(' ');
+        Some(format!("{}:{}", fields.next().unwrap(), fields.next().unwrap()))
+    };
+    let undone = versions(false);
+    let expected = [
+        ("a.txt", staged("a.txt")),
+        ("gone.txt", None),
+        ("moved name.txt", staged("moved name.txt")),
+        ("new.txt", staged("new.txt")),
+        ("plain.txt", None),
+    ];
+    assert_eq!(undone, expected.map(|(path, version)| (path.to_owned(), version)));
+    assert_eq!(versions(true), undone);
+    // The commit names its files the same way.
+    let committed: Vec<_> = committed.into_iter().map(|f| (f.path, f.version)).collect();
+    assert_eq!(committed, undone[..4]);
+
+    // An edit on disk leaves it, staging something else does not, and neither does a mode.
+    fx.write("a.txt", "3\n");
+    assert_eq!(versions(false)[0], undone[0]);
+    assert_eq!(versions(true)[0], undone[0]);
+    fx.git(&["update-index", "--chmod=+x", "a.txt"]);
+    assert_ne!(versions(false)[0], undone[0]);
+    fx.git(&["add", "a.txt"]);
+    assert_eq!(versions(false)[0].1, staged("a.txt"));
+    assert_eq!(versions(true)[0].1, staged("a.txt"));
+}
+
 #[test]
 fn undo_commit_only_for_head() {
     let fx = Fixture::new();
