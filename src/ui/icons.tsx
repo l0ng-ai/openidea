@@ -1017,6 +1017,11 @@ export interface FileIconTheme {
 
 let fileIconTheme: FileIconTheme | null = null;
 
+/** True while the icon theme draws this icon itself. */
+export function isThemedIcon(name: IconName): boolean {
+  return !!themedIcon(name);
+}
+
 /** True while an icon theme is applied and its user asked for file icons on JVM source files. */
 export function fileIconsForCode(): boolean {
   return !!fileIconTheme?.fileIconsForCode;
