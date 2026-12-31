@@ -45,7 +45,7 @@ impl Mode {
     fn description(self) -> &'static str {
         match self {
             Mode::ReadOnly => "Reads files; asks before editing or running anything that writes",
-            Mode::Ask => "Edits in the workspace; asks before running commands it doesn't trust",
+            Mode::Ask => "Asks before editing files and before running commands it doesn't trust",
             Mode::Auto => "Edits and runs commands in the workspace; asks to go beyond it",
             Mode::AutoReview => "A reviewer agent answers requests to go beyond the workspace instead of you",
             Mode::FullAccess => "Edits and runs anything, with network access, without asking",

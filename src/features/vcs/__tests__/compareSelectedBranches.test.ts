@@ -19,6 +19,8 @@ vi.mock("../operations", async (original) => ({
   showCompareRevisions: mocks.showCompareRevisions,
 }));
 
+import { getAction, isActionKeyEnabled } from "@/platform/actions";
+import { registerLogPaneActions, useBranchesPane } from "../logPaneActions";
 import type { MenuItem } from "@/ui";
 import { branchMenu, mergedBranchMenu } from "../branchMenu";
 import { BRANCH_COMPARISON_KIND, showCompareBranches } from "../CompareBranches";
@@ -53,6 +55,56 @@ beforeEach(() => {
   mocks.openInput.mockReset();
   mocks.showCompareRevisions.mockReset();
   useVcs.setState({ root: "/p", roots: ["/p", "/p/lib"], repo: "/p", heads: {}, branches: [], branch: null });
+});
+
+describe("Compare with Current shortcut", () => {
+  beforeEach(() => {
+    const dispose = registerLogPaneActions();
+    return () => {
+      useBranchesPane.setState({ selected: [] });
+      dispose();
+    };
+  });
+
+  const ctx = { vcsAvailable: true, vcsLogBranchesFocus: true };
+
+  it("opens the selected remote branch against its own repository's current branch", async () => {
+    const action = getAction("vcs.log.compareBranches")!;
+    useVcs.setState({ heads: { "/p/lib": { head: "main", headCommit: "1234" } } as never });
+    useBranchesPane.setState({ selected: [target(remoteTopic, "/p/lib")] });
+    expect(action.keymap).toBe(true);
+    expect(isActionKeyEnabled(action, { vcsAvailable: true })).toBe(false);
+    expect(isActionKeyEnabled(action, ctx)).toBe(true);
+    await action.run({ ctx });
+    expect(mocks.openInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          branch: { name: "origin/topic", rev: "refs/remotes/origin/topic" },
+          current: { name: "main", rev: "refs/heads/main" },
+          repositories: ["/p/lib"],
+        },
+      }),
+    );
+  });
+
+  it("compares a merged local branch only where it is not already current", async () => {
+    const action = getAction("vcs.log.compareBranches")!;
+    useBranchesPane.setState({ selected: [target(topic, "/p"), target({ ...topic, current: true }, "/p/lib")] });
+    await action.run({ ctx });
+    expect(mocks.openInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ branch: { name: "topic", rev: "refs/heads/topic" }, repositories: ["/p"] }),
+      }),
+    );
+  });
+
+  it("ignores empty, current, tag and multiple selections", () => {
+    const action = getAction("vcs.log.compareBranches")!;
+    for (const selected of [[], [target(main)], [{ ref: "v1" }], [target(topic), target(release)]]) {
+      useBranchesPane.setState({ selected });
+      expect(isActionKeyEnabled(action, ctx)).toBe(false);
+    }
+  });
 });
 
 describe("Compare Branches in the Branches pane", () => {

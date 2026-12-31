@@ -81,8 +81,36 @@ import { formatBinding } from "@/platform/keymap";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
+/** Header variants are for direct copies. File exports use the separate column headers option. */
+export type ExtractorFormat = ExportFormat | "csvHeader" | "tsvHeader";
+// Share groups so the toolbar and context menu list the same formats in the same order.
+const EXTRACTOR_GROUPS: ReadonlyArray<{ label: string; items: { id: ExtractorFormat; label: string }[] }> = [
+  { label: "SQL", items: EXPORT_FORMATS.filter((format) => SQL_FORMATS.has(format.id)) },
+  {
+    label: "Delimited text",
+    items: [
+      { id: "csv", label: "CSV" },
+      { id: "csvHeader", label: "CSV with header" },
+      { id: "tsv", label: "TSV" },
+      { id: "tsvHeader", label: "TSV with header" },
+    ],
+  },
+  {
+    label: "Other formats",
+    items: EXPORT_FORMATS.filter(({ id }) => !SQL_FORMATS.has(id) && id !== "csv" && id !== "tsv"),
+  },
+];
+
+/** The export dialog treats CSV and TSV as file types and controls headers separately. */
+function fileFormat(format: ExtractorFormat): ExportFormat {
+  if (format === "csvHeader") return "csv";
+  if (format === "tsvHeader") return "tsv";
+  return format;
+}
+
 /** The Export button's menu: the Export Data dialog (with the toolbar's extractor), then IDEA's quick Copy as… extractors. */
-export function exportMenu(data: ExportData, source: string, format?: ExportFormat): MenuItem[] {
+export function exportMenu(data: ExportData, source: string, extractor: ExtractorFormat = "csv"): MenuItem[] {
+  const format = fileFormat(extractor);
   return [
     { label: "Export Data…", icon: "export", run: () => openDialog({ kind: "export", data, source, format }) },
     { kind: "separator" },
@@ -95,34 +123,38 @@ export function exportMenu(data: ExportData, source: string, format?: ExportForm
 }
 
 /** IDEA's extractor drop-down at the right of a data toolbar ("CSV ▾"). */
-export function ExtractorSelect({ value, onChange }: { value: ExportFormat; onChange: (f: ExportFormat) => void }) {
+export function ExtractorSelect({
+  value,
+  onChange,
+}: {
+  value: ExtractorFormat;
+  onChange: (f: ExtractorFormat) => void;
+}) {
   return (
     <Select
       variant="ghost"
       aria-label="Data extractor"
+      listClassName={styles.extractorList}
       value={value}
-      options={EXPORT_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
-      onChange={(v) => onChange(v as ExportFormat)}
+      options={EXTRACTOR_GROUPS.flatMap(({ label, items }) => [
+        { value: label, label, section: true },
+        ...items.map((item) => ({ value: item.id, label: item.label })),
+      ])}
+      onChange={(v) => onChange(v as ExtractorFormat)}
     />
   );
 }
 
-/** The copy format plain ⌘C uses under a toolbar extractor (cell copies stay cell-shaped). */
-export const copyFormatOf = (extractor: ExportFormat): CopyFormat =>
-  extractor === "csv" ? "csv" : extractor === "onerow" ? "onerow" : "tsv";
+/** Only SQL actions need full rows and key metadata. Other formats use the grid selection. */
+function isSqlExtractor(format: ExtractorFormat): format is Exclude<ExportFormat, CopyFormat> {
+  return SQL_FORMATS.has(fileFormat(format));
+}
 
 /** The toolbar's extractor; `table` is the whole table to export (`null`: nothing, already reported). */
 export interface ExtractorMenu {
-  value: ExportFormat;
-  onChange: (f: ExportFormat) => void;
+  value: ExtractorFormat;
+  onChange: (f: ExtractorFormat) => void;
   table: () => ExportData | null | Promise<ExportData | null>;
-}
-
-async function copyRowsAs(extractor: ExtractorMenu, rows: readonly number[], format: ExportFormat) {
-  const data = await Promise.resolve(extractor.table());
-  if (!data) return;
-  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
-  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
 }
 
 async function copySelectionAs(
@@ -168,30 +200,34 @@ export function viewMenu(
     { kind: "separator" },
     {
       label: "Data Extractor",
-      submenu: EXPORT_FORMATS.map((f) => ({
-        label: f.label,
-        checked: f.id === extractor.value,
-        run: () => extractor.onChange(f.id),
-      })),
+      submenu: EXTRACTOR_GROUPS.flatMap(({ label, items }): MenuItem[] => [
+        { kind: "header", label },
+        ...items.map((item) => ({
+          label: item.label,
+          checked: item.id === extractor.value,
+          run: () => extractor.onChange(item.id),
+        })),
+      ]),
     },
     {
       label: "Export Table to Clipboard",
       icon: "copy",
       run: () =>
         void Promise.resolve(extractor.table()).then(
-          (data) => data && writeClipboardText(exportData(extractor.value, data)),
+          (data) => data && writeClipboardText(exportData(fileFormat(extractor.value), data)),
         ),
     },
   ];
 }
 
-/** Copy as › SQL INSERT / UPDATE / DELETE of the whole selected rows, in the selected order. */
-function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[] {
-  const copy = (format: ExportFormat) => () => void copyRowsAs(extractor, rows, format);
+/** SQL writes copy whole rows. WHERE uses selected columns. Both follow the displayed row order. */
+function sqlCopies(rows: readonly number[], cols: readonly number[], extractor: ExtractorMenu): MenuItem[] {
+  const copy = (format: ExportFormat) => () => void copySelectionAs(extractor, rows, cols, format);
   return [
     { label: "SQL INSERT", run: copy("sql") },
     { label: "SQL UPDATE", run: copy("sqlUpdates") },
     { label: "SQL DELETE", run: copy("sqlDeletes") },
+    { label: "Where Clause", run: copy("where") },
   ];
 }
 
@@ -309,16 +345,14 @@ export interface DataViewProps extends Pick<
    * they change or a new callback comes, and with none when the grid unmounts.
    */
   onSelectedRowsChange?: (rows: number[]) => void;
-  /** Plain ⌘C's copy format (the toolbar's extractor; TSV by default). */
-  copyFormat?: CopyFormat;
   /** The toolbar's extractor, also offered in the grid's context menu with the whole table to copy. */
   extractor?: ExtractorMenu;
   /** The search bar is shown (the toolbar's search button, ⌘F in the grid). */
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
-  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
-  onMoveColumn?: GridProps["onMoveColumn"];
+  /** Each new position maps to a column in the current display order. */
+  onReorderColumns?: (indices: readonly number[]) => void;
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
   /** A new object opens and focuses the search bar, or moves to the next or previous match. */
@@ -355,6 +389,17 @@ export function DataView(props: DataViewProps) {
   const [range, setRange] = useState<GridRange | null>(null);
   const [filterAt, setFilterAt] = useState<{ col: number; anchor: HTMLElement } | null>(null);
 
+  // Filters and sorting use column indices, so remap them when columns move.
+  const moveColumn = (from: number, to: number) => {
+    const indices = columns.map((_, i) => i);
+    indices.splice(to, 0, ...indices.splice(from, 1));
+    setShaping({
+      key: indices.map((i) => columns[i]!.name).join("\u0000"),
+      filter: new Map([...filter].map(([i, values]) => [indices.indexOf(i), values])),
+      sort: localSort && { ...localSort, column: indices.indexOf(localSort.column) },
+    });
+    props.onReorderColumns?.(indices);
+  };
   const local = !props.onSort;
   // Display row → loaded row; `null` keeps the identity (no filter, no local sort).
   const shaped = useMemo(
@@ -423,10 +468,14 @@ export function DataView(props: DataViewProps) {
   const clearSelectedRows = useEffectEvent(() => onSelectedRowsChange?.([]));
   useEffect(() => () => clearSelectedRows(), []);
   const extractor = props.extractor;
-  const copySelectedCells =
-    extractor && SQL_FORMATS.has(extractor.value)
-      ? (rows: number[], cols: number[]) => void copySelectionAs(extractor, rows.map(at), cols, extractor.value)
-      : undefined;
+  const format = extractor?.value ?? "tsv";
+  const copyProps = isSqlExtractor(format)
+    ? {
+        copySelectedCells: (rows: number[], cols: number[]) => {
+          if (extractor) void copySelectionAs(extractor, rows.map(at), cols, format);
+        },
+      }
+    : { copyFormat: format };
   const matches = useMemo(
     () =>
       test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, shownValue, test) : [],
@@ -540,7 +589,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
-            onMoveColumn={props.onMoveColumn}
+            onMoveColumn={props.onReorderColumns && moveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
@@ -564,9 +613,9 @@ export function DataView(props: DataViewProps) {
             pasteInsertColumns={props.pasteInsertColumns}
             sort={sort}
             onSort={onSort}
-            copySelectedCells={copySelectedCells}
+            {...copyProps}
             columnReference={props.columnReference}
-            copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
+            copyAs={extractor && ((rows, cols) => sqlCopies(rows.map(at), cols, extractor))}
             rowMenu={(rows, cols) => {
               const own = props.rowMenu?.(rows.map(at), cols) ?? [];
               const view = viewMenu(panel, onPanelChange, props.extractor);
@@ -574,7 +623,6 @@ export function DataView(props: DataViewProps) {
             }}
             rowNumber={(r) => (props.firstRowNumber ?? 1) + at(r)}
             loadedRow={at}
-            copyFormat={props.copyFormat}
             onSelectionChange={setRange}
             onFilter={(col, anchor) => setFilterAt({ col, anchor })}
             filtered={(col) => filter.has(col)}

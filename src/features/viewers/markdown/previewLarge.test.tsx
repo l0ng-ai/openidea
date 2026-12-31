@@ -199,7 +199,10 @@ describe("large Markdown preview lifecycle", () => {
       currentMatchIndex: -1,
     });
     expect(matches.ranges).toHaveLength(1);
-    expect(matches.ranges[0]!.toString()).toBe("Initial-END-OF-DOCUMENT");
+    const matchRange = preview.ownerDocument.createRange();
+    matchRange.setStart(matches.ranges[0]!.startContainer, matches.ranges[0]!.startOffset);
+    matchRange.setEnd(matches.ranges[0]!.endContainer, matches.ranges[0]!.endOffset);
+    expect(matchRange.toString()).toBe("Initial-END-OF-DOCUMENT");
     const copied = preview.ownerDocument.createRange();
     copied.selectNodeContents(preview);
     expect(copied.toString()).toContain("Initial section 0");
@@ -246,7 +249,10 @@ describe("large Markdown preview lifecycle", () => {
       currentMatchIndex: -1,
     });
     expect(matches.ranges).toHaveLength(1);
-    expect(matches.ranges[0]!.toString()).toBe("Initial-END-OF-DOCUMENT");
+    const matchRange = reopened.ownerDocument.createRange();
+    matchRange.setStart(matches.ranges[0]!.startContainer, matches.ranges[0]!.startOffset);
+    matchRange.setEnd(matches.ranges[0]!.endContainer, matches.ranges[0]!.endOffset);
+    expect(matchRange.toString()).toBe("Initial-END-OF-DOCUMENT");
     expectNoLargeSyncRender();
   });
 

@@ -1,6 +1,7 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
@@ -285,6 +286,32 @@ def foo(self):
     expect(namesOf("class A:\n  def foo(self):\n    self = (\n")).toEqual([]);
     expect(namesOf("class A:\n  def foo(self):\n    self: = 1\n")).toEqual([]);
     expect(namesOf("class A:\n  def foo(self):\n    for self in :\n      pass\n")).toEqual([]);
+  });
+
+  it("skips malformed statements outside methods", () => {
+    expect(namesOf("self = \n")).toEqual([]);
+    expect(namesOf("def foo(self):\n  self = (\n")).toEqual([]);
+  });
+
+  it("does not walk statement subtrees outside methods", () => {
+    const body = Array.from({ length: 200 }, (_, i) => `    x${i} = ${i}`).join("\n");
+    const state = stateOf(`self = 1
+def foo(self):
+  self = 2
+  for i in xs:
+${body}
+class A:
+  self = 3
+  def bar(self):
+    self = 4
+`);
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(methodFirstArgFindings(state).map((f) => f.name)).toEqual(["self"]);
+      expect(iterate.mock.contexts.map((cursor) => (cursor as TreeCursor).name)).toEqual(["AssignStatement"]);
+    } finally {
+      iterate.mockRestore();
+    }
   });
 });
 

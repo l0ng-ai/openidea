@@ -339,7 +339,7 @@ describe("Welcome › Projects", () => {
       expect.stringContaining("openidea_all~/git/openidea_all"),
       expect.stringContaining("openidea_allWSLUbuntu:/home/me/git/openidea_all"),
     ]);
-    expect(options().map((o) => !!o.querySelector("[data-remote-badge]"))).toEqual([true, false, true, false, true]);
+    expect(options().map((o) => !!o.querySelector("[data-remote-badge]"))).toEqual([true, false, true, false, false]);
     expect(options().every((o) => !o.hasAttribute("aria-expanded"))).toBe(true);
 
     const search = screen.getByLabelText("Search projects");

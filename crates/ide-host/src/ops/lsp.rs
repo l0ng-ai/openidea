@@ -1,5 +1,6 @@
 use super::{Channel, blocking};
 mod nearest;
+mod shorthands;
 
 use crate::Host;
 use crate::plugins::{ProviderKind, editor_providers_for as editor_providers};
@@ -65,6 +66,13 @@ async fn prepare_actions(
 
 /// How long the language server may take before the plugins' items are shown without its own.
 const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Trigger characters the language servers for `doc` support, so the completion popup follows
+/// what a server declares (for example Lua's `:`), not only the editor's fixed set.
+#[command(trust = trusted_file)]
+pub async fn lsp_completion_triggers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    host.project(window)?.lsp.completion_triggers(doc).await
+}
 
 /// `on_early` receives the plugins' items when the language server is slower than they are; the
 /// answer that follows holds them again, merged with the server's.
@@ -254,8 +262,13 @@ pub(crate) fn plugin_providers(
     doc: DocId,
     kind: ProviderKind,
 ) -> Option<(std::sync::Arc<crate::plugins::PluginHost>, ProviderDocument)> {
-    let plugins = editor_providers(kind)?;
-    let snap = host.project(window).ok()?.documents.snapshot(doc).ok()?;
+    let plugins = crate::plugins::editor_plugin_host()?;
+    let project = host.project(window).ok()?;
+    let language = project.documents.language(doc).ok()?;
+    if !plugins.provides_for(kind, &language.0) {
+        return None;
+    }
+    let snap = project.documents.snapshot(doc).ok()?;
     let d = ProviderDocument {
         path: snap.path.0,
         language: snap.language.0,
@@ -3120,6 +3133,9 @@ pub async fn lsp_rename(
             let path = project.documents.identity(doc)?.0;
             merge_plugin_rename(&project, &path, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
+            if !shorthands::split(&project, (&path, pos), &new_name, &mut renamed.edit, &cancel)? {
+                renamed.preview = true;
+            }
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
             }
@@ -3936,35 +3952,45 @@ pub struct PluginLanguageVisuals {
 #[command(trust = trusted_file)]
 pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginLanguageVisuals> {
     let project = host.project(window)?;
-    let snap = project.documents.snapshot(doc)?;
+    let language = project.documents.language(doc)?;
+    let plugins = crate::plugins::editor_plugin_host().filter(|plugins| {
+        [ProviderKind::Injections, ProviderKind::Colors, ProviderKind::GutterActions, ProviderKind::HoverActions]
+            .into_iter()
+            .any(|kind| plugins.provides_for(kind, &language.0))
+    });
+    let snap = if plugins.is_some() { Some(project.documents.snapshot(doc)?) } else { None };
+    let root = snap.as_ref().map(|snap| project.tool_root(&snap.path));
+    let version = match &snap {
+        Some(snap) => snap.version,
+        None => project.documents.version(doc)?,
+    };
     let generation = project.lsp.injection_generation();
-    let root = project.tool_root(&snap.path);
     blocking(move || {
-        let d = ProviderDocument {
-            path: snap.path.0,
-            language: snap.language.0,
-            version: u64::from(snap.version),
-            text: snap.text,
-        };
         let mut out = PluginLanguageVisuals {
-            version: d.version,
+            version: u64::from(version),
             injections: vec![],
             colors: vec![],
             gutter_actions: vec![],
             hover_actions: vec![],
             late_gutter_actions: vec![],
         };
-        if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES
-            && let Some(plugins) = crate::plugins::editor_plugin_host()
-        {
-            out.injections = plugins.provide_injections(&d);
-            out.colors = plugins.language_colors(&d);
-            (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
-            out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
+        if let (Some(snap), Some(plugins), Some(root)) = (snap, plugins, root) {
+            let d = ProviderDocument {
+                path: snap.path.0,
+                language: snap.language.0,
+                version: u64::from(snap.version),
+                text: snap.text,
+            };
+            if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+                out.injections = plugins.provide_injections(&d);
+                out.colors = plugins.language_colors(&d);
+                (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
+                out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
+            }
         }
         project.lsp.set_injections_at(
             doc,
-            d.version as u32,
+            version,
             out.injections
                 .iter()
                 .map(|i| ide_lsp::InjectedRange {
@@ -3990,6 +4016,12 @@ pub struct PluginGutterActions {
 #[command(trust = trusted_file)]
 pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
     let project = host.project(window)?;
+    let language = project.documents.language(doc)?;
+    let plugins = crate::plugins::editor_plugin_host()
+        .filter(|plugins| plugins.provides_for(ProviderKind::GutterActions, &language.0));
+    let Some(plugins) = plugins else {
+        return Ok(PluginGutterActions { actions: vec![], late: vec![] });
+    };
     let snap = project.documents.snapshot(doc)?;
     let root = project.tool_root(&snap.path);
     blocking(move || {
@@ -3999,11 +4031,10 @@ pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> Ide
             version: u64::from(snap.version),
             text: snap.text,
         };
-        let (actions, late) = match crate::plugins::editor_plugin_host() {
-            Some(plugins) if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES => {
-                plugins.language_gutter_actions(&d, Some(&root))
-            }
-            _ => Default::default(),
+        let (actions, late) = if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+            plugins.language_gutter_actions(&d, Some(&root))
+        } else {
+            Default::default()
         };
         Ok(PluginGutterActions { actions, late })
     })
@@ -5185,6 +5216,7 @@ ide_command::domain!(
     lsp_code_lens,
     lsp_color_presentations,
     lsp_completion,
+    lsp_completion_triggers,
     lsp_document_colors,
     lsp_document_highlights,
     lsp_edit_argument,

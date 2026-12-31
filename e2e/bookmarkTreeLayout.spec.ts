@@ -47,6 +47,14 @@ test("line bookmarks keep their code or description readable in the dock", async
   expect(await tree.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 
   const row = tree.getByRole("treeitem").filter({ hasText: code });
+  const options = page.getByRole("region", { name: "Bookmarks" }).getByRole("button", { name: "Options", exact: true });
+  await options.click();
+  await page.getByRole("menuitemcheckbox", { name: "Group Line Bookmarks by File" }).click();
+  await expect(tree.getByText(name, { exact: true })).toHaveCount(0);
+  await expect(row).toContainText(`${name}:28`);
+  await expect.poll(() => snippet.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(80);
+  expect(await tree.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
   await row.click();
   await page.keyboard.press("Enter");
   await expect

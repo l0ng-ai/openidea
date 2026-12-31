@@ -61,7 +61,7 @@ jobs:
           ci='^\.github/(workflows/ci\.yml|actions/)'
           docs='^(docs/|\.agents/|\.claude/|\.idea/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
           # Frontend-only paths. The Rust code embeds a few files under src/; those stay out.
-          web='^(src/|e2e/|perf/|public/|scripts/|smoke/|evals/|index\.html$|vite\.config\.ts$|tsconfig[^/]*\.json$|knip\.ts$|playwright\.config\.ts$|\.oxlintrc\.json$|\.oxfmtrc\.json$)'
+          web='^(src/|e2e/|perf/|public/|scripts/|smoke/|index\.html$|vite\.config\.ts$|tsconfig[^/]*\.json$|knip\.ts$|playwright\.config\.ts$|\.oxlintrc\.json$|\.oxfmtrc\.json$)'
           embedded='^src/(bindings\.ts|styles/tokens\.css|features/plugins/views/frame-bridge\.js|platform/keymaps/)'
           # Paths the frontend checks never read...
           backend='^(crates/|src-tauri/|sdk/|wit/|java/|fixtures/|Cargo\.(toml|lock)$|deny\.toml$|rustfmt\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
@@ -105,8 +105,8 @@ jobs:
     permissions:
       contents: read
     # A Windows build that misses the Rust cache spends ~50 minutes compiling before the tests run;
-    # on macOS clippy plus the test build alone take ~45 minutes.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 75 }}
+    # on a slow macOS runner clippy and the test build take up to ~75 minutes, the tests ~30 more.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || matrix.os == 'macos-latest' && 120 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -392,8 +392,8 @@ jobs:
     name: Frontend
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
-    # The unit suite alone takes close to 30 minutes on a hosted ubuntu-latest runner.
-    timeout-minutes: 45
+    # The unit suite alone takes about 30 minutes on a hosted ubuntu-latest runner, over 44 on a slow one.
+    timeout-minutes: 60
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

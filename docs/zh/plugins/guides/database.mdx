@@ -93,7 +93,7 @@ fn run_command(&mut self, _id: &str, ctx: &Invocation, _arg: Option<&str>) -> Re
 
 ## 表右键菜单与表结构读取（API 1.20）
 
-代码生成插件可以向 `database.table.context` 添加命令，目标包括表、视图和物化视图节点。
+代码生成插件可以向 `database.table.context` 添加命令，目标包括表、外部表、视图和物化视图节点。
 多选时，`when` 条件必须对每个节点都成立；选区混有文件夹或列时不显示插件菜单。
 右键点击选区之外的表时，仅以该表为目标。
 
@@ -133,8 +133,10 @@ when = "databaseObjectKind == table"
 
 `sourceId` 是不透明的宿主标识，调用接口时原样传回。`catalog` 用于区分支持 catalog 的表，
 例如 DuckDB 的附加数据库。菜单的局部条件键为 `databaseDriver`、`databaseObjectKind`
-（`table`、`view`、`materializedView`）、`databaseSchema`、`databaseTable` 和
-`databaseSelectionCount`。
+（`table`、`foreignTable`、`view`、`materializedView`）、`databaseSchema`、`databaseTable` 和
+`databaseSelectionCount`。PostgreSQL 外部表的类型是 `foreignTable`，
+`databaseObjectKind == table` 不会匹配它；要同时匹配两者，请写
+`databaseObjectKind == table || databaseObjectKind == foreignTable`。
 
 将 `tables` 反序列化为 `Vec<openidea_plugin::DatabaseTableRef>`，逐个调用
 `ctx.project().ok_or("请打开项目")?.database_table_schema(&table)`。

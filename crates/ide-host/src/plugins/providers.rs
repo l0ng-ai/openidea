@@ -109,6 +109,30 @@ impl ProviderKind {
             Self::RenderedDoc => "rendered-doc",
         }
     }
+
+    /// Kinds whose host dispatch reads injected documents too: a provider of the kind declared
+    /// for an injected language can answer a document of another language.
+    fn reads_injections(self) -> bool {
+        matches!(
+            self,
+            Self::Completion
+                | Self::Hover
+                | Self::Diagnostics
+                | Self::Formatting
+                | Self::SignatureHelp
+                | Self::DocumentHighlights
+                | Self::DocumentLinks
+                | Self::CodeLenses
+                | Self::SelectionRanges
+                | Self::Folding
+                | Self::Colors
+                | Self::DocumentSymbols
+                | Self::Implementation
+                | Self::TypeDefinition
+                | Self::GutterActions
+                | Self::HoverActions
+        )
+    }
 }
 
 /// Whether an applicable policy permits the rename. A nonempty reason refuses it.
@@ -201,6 +225,13 @@ impl Providers {
     /// Plugins providing `kind` for `language`, in declaration order.
     pub fn plugins_for(&self, kind: ProviderKind, language: &str) -> Vec<String> {
         self.matching::<Vec<_>>(kind, language).into_iter().map(|(plugin, _)| plugin).collect()
+    }
+
+    /// Whether any plugin declares `kind` for `language` (`"*"` matches every language).
+    pub(super) fn any_for(&self, kind: ProviderKind, language: &str) -> bool {
+        self.items.read().iter().any(|(_, _, kinds, languages)| {
+            kinds.contains(&kind) && languages.iter().any(|l| l == "*" || l == language)
+        })
     }
 
     /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
@@ -555,6 +586,17 @@ pub(crate) fn editor_plugin_host() -> Option<Arc<PluginHost>> {
 }
 
 impl PluginHost {
+    /// Whether any declared provider can answer `kind` for a document of `language`: a provider
+    /// of the kind declared for it, or, for kinds that read injected documents, an injections
+    /// provider for it while some plugin declares the kind. Completion also stays covered by an
+    /// injections provider alone.
+    pub fn provides_for(&self, kind: ProviderKind, language: &str) -> bool {
+        self.providers.any_for(kind, language)
+            || (kind.reads_injections()
+                && self.providers.any_for(ProviderKind::Injections, language)
+                && (kind == ProviderKind::Completion || self.providers.any(kind)))
+    }
+
     /// Usable plugins declaring `kind` for `language`.
     pub(super) fn provider_plugins(&self, kind: ProviderKind, language: &str) -> Vec<Arc<LoadedPlugin>> {
         self.providers
@@ -1377,6 +1419,23 @@ optional = ["project.read"]
         assert!(providers.tab_title_plugins(std::path::Path::new("/p/module.yaml/other.txt")).is_empty());
         drop(first);
         assert_eq!(providers.tab_title_plugins(path), vec!["second", "first"]);
+    }
+
+    #[test]
+    fn any_for_matches_language_and_wildcard() {
+        let providers = Arc::new(Providers::default());
+        let declare = |plugin: &str, kind, languages: &[&str]| {
+            providers.add(
+                plugin.into(),
+                Decl { kinds: vec![kind], languages: languages.iter().map(|l| (*l).into()).collect() },
+            )
+        };
+        let _a = declare("a", ProviderKind::Colors, &["text"]);
+        let _b = declare("b", ProviderKind::LineMarkers, &["*"]);
+        assert!(providers.any_for(ProviderKind::Colors, "text"));
+        assert!(!providers.any_for(ProviderKind::Colors, "rust"));
+        assert!(providers.any_for(ProviderKind::LineMarkers, "rust"));
+        assert!(!providers.any_for(ProviderKind::Hover, "text"));
     }
 
     #[test]

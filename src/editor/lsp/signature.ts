@@ -4,10 +4,19 @@
  * "Show full method signatures" a row shows the whole signature, name and
  * return type included; otherwise only the parameter list. While open it
  * follows the caret and closes when the server reports no signature;
- * ⇥ / ⇧⇥ move to the next / previous argument.
+ * ⇥ / ⇧⇥ move to the next / previous argument, and Next / Previous Method
+ * Overload pick the signature, which stays picked until the call changes.
  */
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
-import { EditorSelection, Prec, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import {
+  EditorSelection,
+  Prec,
+  StateEffect,
+  StateField,
+  type ChangeDesc,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
 import {
   EditorView,
@@ -24,6 +33,7 @@ import { docOf, lspRequest, reportLspError, debounce } from "./lsp";
 import { offsetToPos } from "./positions";
 import { showHint } from "./hint";
 import { renderMarkup, isEmptyMarkup } from "./markdown";
+import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { inplaceRenameActive } from "./inplaceRename";
 import { tx } from "@/platform/i18n";
@@ -31,7 +41,25 @@ import { tx } from "@/platform/i18n";
 interface SigState {
   pos: number;
   help: SignatureHelp;
+  picked?: Picked;
 }
+
+/** The overload the user picked, and the call it was picked for: its `(` and the name before that. */
+interface Picked {
+  label: string;
+  index: number;
+  count: number;
+  open: number;
+  callee: string;
+  /** The pick in a call around this one. */
+  outer?: Picked;
+}
+
+/** Context key: the focused editor shows parameter info with more than one signature. */
+export const SIGNATURE_OVERLOADS = "parameterInfoOverloads";
+
+const mapPicked = (picked: Picked | undefined, changes: ChangeDesc): Picked | undefined =>
+  picked && { ...picked, open: changes.mapPos(picked.open, 1), outer: mapPicked(picked.outer, changes) };
 
 const setSignature = StateEffect.define<SigState | null>();
 
@@ -39,7 +67,8 @@ const signatureField = StateField.define<SigState | null>({
   create: () => null,
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setSignature)) return e.value;
-    if (value && tr.docChanged) return { ...value, pos: tr.changes.mapPos(value.pos) };
+    if (value && tr.docChanged)
+      return { ...value, pos: tr.changes.mapPos(value.pos), picked: mapPicked(value.picked, tr.changes) };
     return value;
   },
   provide: (f) => showTooltip.from(f, (s) => (s ? signatureTooltip(s) : null)),
@@ -194,6 +223,63 @@ function signatureTooltip(s: SigState): Tooltip {
 }
 
 /**
+ * Servers choose the active signature on every request: the user's pick replaces it in the call it
+ * was made for. In a call nested there it is kept aside, and past the call's `)` it is dropped.
+ */
+function keepPicked(view: EditorView, help: SignatureHelp, head: number): SigState {
+  const { doc } = view.state;
+  const value: SigState = { pos: Math.min(head, doc.length), help };
+  let picked = view.state.field(signatureField, false)?.picked;
+  let parens: number[] = [];
+  for (; picked; picked = picked.outer) {
+    parens = openParens(doc.sliceString(picked.open, head), slashComments(view));
+    if (parens[0] === 0 && calleeAt(doc, picked.open) === picked.callee) break;
+  }
+  if (!picked) return value;
+  value.picked = picked;
+  const { label, index, count, open } = picked;
+  if (parens.some((at) => at > 0 && opensCall(doc, open + at))) return value;
+  const { signatures } = help;
+  let activeSignature = signatures[index]?.label === label ? index : signatures.findIndex((sig) => sig.label === label);
+  // TypeScript writes the inferred types into a generic signature, so its label changes with the arguments.
+  // `g (x)` may be a call of another function: there only the label tells.
+  if (activeSignature < 0 && signatures.length === count && parens.every((at) => !at || !calleeAt(doc, open + at)))
+    activeSignature = index;
+  if (activeSignature >= 0) value.help = { ...help, activeSignature };
+  return value;
+}
+
+/** Whether `view` shows parameter info with another overload to switch to. */
+export const hasOverloads = (view: EditorView): boolean =>
+  (view.state.field(signatureField, false)?.help.signatures.length ?? 0) > 1;
+
+/** Next (`dir` 1) / Previous (-1) Method Overload, wrapping around; false when there is no other one. */
+export function switchOverload(view: EditorView, dir: 1 | -1): boolean {
+  const current = view.state.field(signatureField, false);
+  if (!current || !hasOverloads(view)) return false;
+  const { signatures, activeSignature: from } = current.help;
+  const activeSignature = (from + dir + signatures.length) % signatures.length;
+  const { doc } = view.state;
+  const open = callParen(view);
+  const { label } = signatures[activeSignature]!;
+  const before = current.picked;
+  const outer = before?.open === open ? before?.outer : before;
+  const value: SigState = {
+    pos: current.pos,
+    help: { ...current.help, activeSignature },
+    picked:
+      open === null
+        ? undefined
+        : { label, index: activeSignature, count: signatures.length, open, callee: calleeAt(doc, open), outer },
+  };
+  view.dispatch({ effects: setSignature.of(value) });
+  // Still the newest reply's tooltip: an older reply on its way must not replace it.
+  const shown = requests.get(view)?.shown;
+  if (shown?.value === current) shown.value = value;
+  return true;
+}
+
+/**
  * Per view: requests sent, the newest request sent before the user closed the tooltip,
  * and the tooltip value the newest shown reply set, with the document and caret it was asked at.
  */
@@ -236,7 +322,7 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
       if (explicit) showHint(view, "No parameters");
       return;
     }
-    const value = { pos: Math.min(head, view.state.doc.length), help };
+    const value = keepPicked(view, help, head);
     view.dispatch({ effects: setSignature.of(value) });
     order.shown = { id, value, doc: state.doc, head };
   } catch (e) {
@@ -267,7 +353,7 @@ export async function parameterInfoOrLeave(view: EditorView, inside: number) {
   if (id <= (order.dismissed ?? 0)) return;
   if (view.state.doc !== state.doc || view.state.selection.main.head !== inside) return;
   if (help?.signatures.some((sig) => sig.parameters.length))
-    view.dispatch({ effects: setSignature.of({ pos: inside, help }) });
+    view.dispatch({ effects: setSignature.of(keepPicked(view, help, inside)) });
   else view.dispatch({ selection: EditorSelection.cursor(inside + 1) });
 }
 
@@ -280,6 +366,7 @@ const signaturePlugin = ViewPlugin.fromClass(
   class {
     private refresh = debounce(() => void fetchSignature(this.view, false), 120);
     private popupTimer: ReturnType<typeof setTimeout> | undefined;
+    private overloads = false;
     constructor(private view: EditorView) {}
     /** Code Completion › "Show the parameter info popup in N ms". */
     private autoPopup() {
@@ -299,6 +386,8 @@ const signaturePlugin = ViewPlugin.fromClass(
       // Leaving the editor closes the tooltip like Escape does (`focusChangeEffect` below), and nothing pending opens it.
       if (u.focusChanged && !u.view.hasFocus) this.dismiss();
       const active = u.state.field(signatureField, false);
+      const overloads = u.view.hasFocus && hasOverloads(u.view);
+      if (overloads !== this.overloads) setContext(SIGNATURE_OVERLOADS, (this.overloads = overloads));
       let typedTrigger = false;
       if (
         u.docChanged &&
@@ -315,6 +404,7 @@ const signaturePlugin = ViewPlugin.fromClass(
     destroy() {
       clearTimeout(this.popupTimer);
       this.refresh.cancel();
+      if (this.overloads) setContext(SIGNATURE_OVERLOADS, false);
     }
   },
 );
@@ -336,21 +426,66 @@ function skipString(text: string, i: number): number {
 
 const isQuote = (c: string) => c === '"' || c === "'" || c === "`";
 
-/** The `(` of the innermost call around `pos`, scanning brackets outside strings and line comments. */
-export function enclosingParen(text: string, pos: number, window = 4000): number | null {
-  const start = Math.max(0, pos - window);
+/** The `(` still open at `to`, outermost first, scanning `text[from..to)`; `text[from - 1]` is the char before the window. */
+function openParens(text: string, slashes = true, from = 0, to = text.length): number[] {
   const stack: number[] = [];
-  for (let i = start; i < pos; i++) {
+  for (let i = from; i < to; i++) {
     const c = text[i]!;
     if (isQuote(c) && !(c === "'" && /\w/.test(text[i - 1] ?? ""))) {
       i = skipString(text, i) - 1;
-    } else if (c === "/" && text[i + 1] === "/") {
-      while (i < pos && text[i] !== "\n") i++;
+    } else if (slashes && c === "/" && text[i + 1] === "/") {
+      while (i < to && text[i] !== "\n") i++;
     } else if (OPEN.includes(c)) stack.push(i);
     else if (CLOSE.includes(c)) stack.pop();
   }
-  for (let k = stack.length - 1; k >= 0; k--) if (text[stack[k]!] === "(") return stack[k]!;
-  return null;
+  return stack.filter((i) => text[i] === "(");
+}
+
+/** The last of `openParens`, offset by `base`. */
+function enclosingParenInSlice(text: string, from: number, to: number, base: number): number | null {
+  const open = openParens(text, true, from, to).pop();
+  return open === undefined ? null : open + base;
+}
+
+/** The `(` of the innermost call around `pos`, scanning brackets outside strings and line comments. */
+export function enclosingParen(text: string, pos: number, window = 4000): number | null {
+  const start = Math.max(0, pos - window);
+  return enclosingParenInSlice(text, start, pos, 0);
+}
+
+/** `enclosingParen` over a document, slicing only the last `window` characters. */
+function enclosingParenInDoc(doc: Text, pos: number, window = 4000): number | null {
+  const start = Math.max(0, pos - window);
+  // Keep the char before the window so a `'` at its start still sees a word char before it.
+  const base = start > 0 ? start - 1 : 0;
+  const text = doc.sliceString(base, pos);
+  return enclosingParenInSlice(text, start - base, text.length, base);
+}
+
+/** The name before the `(` at `open`; empty when there is none. */
+const calleeAt = (doc: Text, open: number): string =>
+  /[\p{L}\p{N}_$]*$/u.exec(doc.sliceString(Math.max(0, open - 200), open).trimEnd())![0];
+
+/** Whether the `(` at `open` follows what it calls, unlike one that only groups (`f(a, (b + c))`, `await (x)`). */
+const opensCall = (doc: Text, open: number): boolean =>
+  /(?:[\p{L}\p{N}_$\])]|[\p{L}\p{N}_][!?]|\?\.|[^\s=-]>)$/u.test(doc.sliceString(Math.max(0, open - 2), open));
+
+/** `//` divides in Python. */
+const slashComments = (view: EditorView): boolean => docOf(view)?.language !== "python";
+
+/** The `(` of the innermost call around the caret; one that seems to group when there is no other. */
+function callParen(view: EditorView): number | null {
+  const { doc, selection } = view.state;
+  const { head } = selection.main;
+  let grouping: number | null = null;
+  for (const window of [4000, 100_000]) {
+    const base = Math.max(0, head - window);
+    const parens = openParens(doc.sliceString(base, head), slashComments(view)).map((at) => at + base);
+    const call = parens.findLast((open) => opensCall(doc, open));
+    if (call !== undefined) return call;
+    grouping ??= parens.at(-1) ?? null;
+  }
+  return grouping;
 }
 
 /** Argument spans (trimmed; empty ones collapse to where they would start) of the call opened at `open`. */
@@ -383,6 +518,68 @@ export function argumentSpans(text: string, open: number): { from: number; to: n
   return out;
 }
 
+type DocArgSpan = { from: number; to: number; lastComma: number };
+
+/**
+ * `argumentSpans` over a document, scanning it chunk by chunk without copying it.
+ * Each span also records the comma before it (itself for an empty argument ended by a comma),
+ * matching `lastIndexOf(",", from)` for every span after the first, which `argumentStop` uses.
+ */
+function argumentSpansInDoc(doc: Text, open: number): DocArgSpan[] {
+  const out: DocArgSpan[] = [];
+  let depth = 0;
+  let argDelim = -1;
+  let firstNonWs: number | null = null;
+  let lastNonWs: number | null = null;
+  let prevChar = doc.sliceString(open, open + 1);
+  let quote: string | null = null;
+  let escaped = false;
+  const track = (c: string, at: number) => {
+    if (/\s/.test(c)) return;
+    if (firstNonWs === null) firstNonWs = at;
+    lastNonWs = at;
+  };
+  const push = (end: number, terminatorIsComma: boolean) => {
+    const from = firstNonWs ?? end;
+    const to = lastNonWs === null ? end : lastNonWs + 1;
+    out.push({ from, to, lastComma: from === end && terminatorIsComma ? end : argDelim });
+  };
+  let pos = open + 1;
+  const iter = doc.iterRange(open + 1);
+  for (let next = iter.next(); !next.done; next = iter.next()) {
+    const chunk = next.value;
+    for (let k = 0; k < chunk.length; k++, pos++) {
+      const c = chunk[k]!;
+      if (quote !== null) {
+        track(c, pos);
+        if (escaped) escaped = false;
+        else if (c === "\\") escaped = true;
+        else if (c === quote || (c === "\n" && quote !== "`")) quote = null;
+        prevChar = c;
+        continue;
+      }
+      if (CLOSE.includes(c) && depth === 0) {
+        push(pos, false);
+        return out.length === 1 && out[0]!.from === out[0]!.to ? [] : out;
+      }
+      if (c === "," && depth === 0) {
+        push(pos, true);
+        argDelim = pos;
+        firstNonWs = null;
+        lastNonWs = null;
+        prevChar = c;
+        continue;
+      }
+      track(c, pos);
+      if (isQuote(c) && !(c === "'" && /\w/.test(prevChar))) quote = c;
+      else if (OPEN.includes(c)) depth++;
+      else if (CLOSE.includes(c)) depth--;
+      prevChar = c;
+    }
+  }
+  return out;
+}
+
 /** Caret target of ⇥ (`dir` 1) / ⇧⇥ (-1) in the call around `pos`; null at the ends (the key then does its usual thing). */
 export function argumentStop(text: string, pos: number, dir: 1 | -1): number | null {
   const open = enclosingParen(text, pos);
@@ -396,6 +593,18 @@ export function argumentStop(text: string, pos: number, dir: 1 | -1): number | n
   return target ? target.from : null;
 }
 
+/** `argumentStop` over a document, without copying the whole document to a string. */
+export function argumentStopInDoc(doc: Text, pos: number, dir: 1 | -1): number | null {
+  const open = enclosingParenInDoc(doc, pos);
+  if (open === null) return null;
+  const args = argumentSpansInDoc(doc, open);
+  if (!args.length) return null;
+  let current = 0;
+  for (let i = 1; i < args.length; i++) if (pos > args[i]!.lastComma) current = i;
+  const target = args[current + dir];
+  return target ? target.from : null;
+}
+
 function moveToArgument(view: EditorView, dir: 1 | -1): boolean {
   const state = view.state;
   if (!state.field(signatureField, false) || state.readOnly) return false;
@@ -405,7 +614,7 @@ function moveToArgument(view: EditorView, dir: 1 | -1): boolean {
     return false;
   if (inplaceRenameActive(state)) return false;
   const head = state.selection.main.head;
-  const to = argumentStop(state.doc.toString(), head, dir);
+  const to = argumentStopInDoc(state.doc, head, dir);
   if (to === null || to === head) return false;
   view.dispatch({ selection: EditorSelection.cursor(to), scrollIntoView: true, userEvent: "select" });
   return true;

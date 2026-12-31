@@ -1878,6 +1878,29 @@ describe("Rust: trait and impl markers", () => {
     }
   });
 
+  it("reads a closed Python supertype's outline by path without opening it", async () => {
+    const calls: string[] = [];
+    const base = [item("Base", "class", 0, 2, [item("run", "method", 1, 1)], 6)];
+    setInvokeRoute(async (command) => {
+      calls.push(command);
+      if (command === "doc_python_outline_at") return base;
+      if (command === "doc_open") return { id: 40 };
+      if (command === "doc_outline") return [];
+      return null;
+    });
+    try {
+      const ctx = { doc: 1, path: "/p/child.py", language: "python", uiMode: null, readOnly: false };
+      const pass = async () => markerDeps(ctx, [], 1, emptyCache()).supers.outline("/p/base.py");
+      expect(await pass()).toEqual(base);
+      expect(await pass()).toEqual(base);
+      expect(calls.filter((c) => c === "doc_python_outline_at")).toHaveLength(1);
+      expect(calls).not.toContain("doc_open");
+      expect(calls).not.toContain("doc_outline");
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("forgets the markers of a library source once its module is linked to the project", () => {
     watchChanges();
     const path = "/linked/src/Service.java";
@@ -2264,6 +2287,129 @@ describe("markers of a saved document", () => {
       view.destroy();
       useProject.setState({ project: null });
     }
+  });
+});
+
+describe("answers about closed library sources", () => {
+  const CACHE = "/home/u/.cache/java-analyzer/sources/src";
+  const OBJECT = `${CACHE}/b91a898c806b44eb/java/lang/Object.java`;
+  const LIST = `${CACHE}/b91a898c806b44eb/java/util/List.java`;
+  const DEPENDENCY = `${CACHE}/0123456789abcdef/org/demo/Adapter.java`;
+  const GENERATED = "/p/target/generated-sources/org/demo/Base.java";
+  const pos = { line: 0, col: 6 };
+  /** Files opened on the server since the last pass. */
+  let opened: string[];
+  /** The supertypes the last pass got. */
+  let found: string[];
+  /** The supertypes each file's class has, by path. */
+  let supers: Record<string, string>;
+
+  beforeEach(() => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    watchChanges();
+    opened = [];
+    supers = { [LIST]: OBJECT };
+    const docs: string[] = [];
+    setInvokeRoute(async (command, args) => {
+      if (command === "doc_open") {
+        const { path } = args as { path: string };
+        opened.push(path);
+        return { id: docs.push(path) - 1 };
+      }
+      if (command === "doc_outline") return [];
+      if (command === "lsp_type_hierarchy") {
+        const path = supers[docs[(args as { doc: number }).doc]!];
+        return path ? [{ name: "Super", kind: "class", detail: null, path, fromRanges: [] }] : [];
+      }
+      return null;
+    });
+    emit({ type: "lspRefresh", server: 1, kind: "inheritance" });
+  });
+  afterEach(() => {
+    setInvokeRoute(null);
+    vi.unstubAllGlobals();
+  });
+
+  const emit = (event: IdeEvent) => {
+    for (const listener of ideListeners.get(event.type) ?? []) listener(event);
+  };
+  const changed = (path: string) => emit({ type: "fsChanged", created: [], modified: [path], removed: [] });
+  /** The files a marker pass over a class with the supertype in `path` opens on the server. */
+  const pass = async (path: string) => {
+    opened = [];
+    const ctx = { doc: 1000, path: "/p/src/Owner.java", language: "java", uiMode: null, readOnly: false };
+    const deps = markerDeps(ctx, [], 1, emptyCache());
+    await deps.supers.outline(path);
+    found = (await deps.supers.supertypes(path, pos)).map((s) => s.path);
+    return opened;
+  };
+
+  it.each([OBJECT, LIST])("keeps those of %s when other files change", async (path) => {
+    expect(await pass(path)).toEqual([path, path]);
+    changed("/p/readme.md");
+    expect(await pass(path)).toEqual([]);
+    changed("/p/src/Pet.java");
+    expect(await pass(path)).toEqual([]);
+  });
+
+  it("finds a dependency's supertype that was missing before the change", async () => {
+    expect(await pass(DEPENDENCY)).toEqual([DEPENDENCY, DEPENDENCY]);
+    supers[DEPENDENCY] = "/p/src/api/Contract.java";
+    changed("/p/src/api/Contract.java");
+    expect(await pass(DEPENDENCY)).toEqual([DEPENDENCY, DEPENDENCY]);
+    expect(found).toEqual(["/p/src/api/Contract.java"]);
+  });
+
+  it("keeps no answer that was on its way when a file changed", async () => {
+    const asking = pass("/p/src/Base.java");
+    changed("/p/src/Base.java");
+    await asking;
+    expect(await pass("/p/src/Base.java")).toEqual(["/p/src/Base.java"]);
+  });
+
+  // The answer about List holds the position of Object's declaration.
+  it.each([
+    LIST,
+    OBJECT,
+    `${CACHE}/b91a898c806b44eb/java/lang`,
+    `${CACHE}/b91a898c806b44eb`,
+    "/home/u/.cache/java-analyzer",
+  ])("asks again when the JDK sources change at %s", async (path) => {
+    await pass(LIST);
+    changed(path);
+    expect(await pass(LIST)).toEqual([LIST, LIST]);
+  });
+
+  // java-analyzer rewrites a stub in place once the library's sources are attached.
+  it.each([
+    OBJECT.replace("/src/", "/stubs/"),
+    GENERATED,
+    "/p/src/Base.java",
+    "/p/node_modules/lib/Base.java",
+    "/elsewhere/Base.java",
+  ])("asks about %s again after any change", async (path) => {
+    await pass(path);
+    changed("/p/readme.md");
+    expect(await pass(path)).toEqual([path, path]);
+  });
+
+  it.each<{ event: string; events: IdeEvent[] }>([
+    {
+      event: "a server settles",
+      events: [
+        { type: "languageServer", server: 7, name: "java-analyzer", status: "starting" } as IdeEvent,
+        { type: "languageServer", server: 7, name: "java-analyzer", status: "ready" } as IdeEvent,
+      ],
+    },
+    { event: "a server is removed", events: [{ type: "languageServerRemoved", server: 7 } as IdeEvent] },
+    {
+      event: "a server asks for new inheritance answers",
+      events: [{ type: "lspRefresh", server: 7, kind: "inheritance" }],
+    },
+  ])("asks again once $event", async ({ events }) => {
+    await pass(OBJECT);
+    events.forEach(emit);
+    expect(await pass(OBJECT)).toEqual([OBJECT, OBJECT]);
   });
 });
 

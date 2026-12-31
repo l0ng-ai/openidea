@@ -124,7 +124,7 @@ pub enum ProjectViewProjectionNode {
 pub enum HostError {
     /// Not granted; names the capability.
     Denied(String),
-    /// The document changed since the version an edit was made for.
+    /// The document or file changed since the version an edit was made for.
     Stale,
     NotFound(String),
     Invalid(String),
@@ -244,6 +244,14 @@ pub struct PickAnchor {
     pub line: u32,
 }
 
+/// Where `views.reveal-at` anchors a popup dialog: `range` in `path` in the call's window (API 1.28).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealAnchor {
+    pub path: String,
+    pub range: ide_core::Range,
+}
+
 /// A group of file extensions in a plugin's native chooser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginFileFilter {
@@ -266,7 +274,7 @@ pub struct ProgramChange {
 }
 
 /// What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
-/// `ui.input-multiline`, `ui.confirm`, `ui.message`).
+/// `ui.input-multiline`, `ui.confirm`, `ui.message`, `ui.read-key`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
@@ -326,6 +334,7 @@ pub enum Prompt {
         host: String,
         session_only: bool,
     },
+    ReadKey,
 }
 
 /// Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`).
@@ -352,6 +361,8 @@ pub enum EventKind {
     FilesChanged,
     EditorFocused,
     CaretMoved,
+    /// The focused editor entered a different syntax context or language (requires `events`).
+    EditorContextChanged,
     ActionPerformed,
     VcsChanged,
     /// Problems of the window's files changed (a language server or a report).
@@ -386,7 +397,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -405,6 +416,7 @@ impl EventKind {
         Self::FilesChanged,
         Self::EditorFocused,
         Self::CaretMoved,
+        Self::EditorContextChanged,
         Self::ActionPerformed,
         Self::VcsChanged,
         Self::ProblemsChanged,
@@ -441,6 +453,7 @@ impl EventKind {
             Self::FilesChanged => "files-changed",
             Self::EditorFocused => "editor-focused",
             Self::CaretMoved => "caret-moved",
+            Self::EditorContextChanged => "editor-context-changed",
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
@@ -566,6 +579,33 @@ pub struct CaretMoved {
     /// The caret came to rest at this position; plugins may load what a hover needs.
     #[serde(default)]
     pub settled: bool,
+}
+
+/// Coarse syntax class at the focused editor’s primary insertion point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorSyntaxContext {
+    Code,
+    Comment,
+    String,
+    /// No reliable syntax information for the insertion point yet.
+    Unknown,
+}
+
+/// A semantic transition, not a keystroke or document delta.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorSyntaxSnapshot {
+    /// Absolute in desktop IPC; canonical project-relative path at the guest boundary.
+    pub path: String,
+    pub context: EditorSyntaxContext,
+    pub language: String,
+    /// Revision of the visible editor model, meaningful only within this document lifetime.
+    pub document_version: u64,
+    /// Host admission identity. Never accepted from IPC or serialized to the guest.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub admission: u64,
 }
 
 /// One UTF-16 replacement in a locally edited editor document.
@@ -723,6 +763,8 @@ pub enum WorkbenchEvent {
     FilesChanged(FilesChanged),
     EditorFocused(Option<String>),
     CaretMoved(CaretMoved),
+    /// None invalidates the current view; it is internal and is never sent to guests.
+    EditorContextChanged(Option<EditorSyntaxSnapshot>),
     ActionPerformed(ActionPerformed),
     VcsChanged(String),
     /// Problems of the window's files changed; plugins re-read `problems`.
@@ -776,6 +818,7 @@ impl WorkbenchEvent {
             Self::FilesChanged(_) => EventKind::FilesChanged,
             Self::EditorFocused(_) => EventKind::EditorFocused,
             Self::CaretMoved(_) => EventKind::CaretMoved,
+            Self::EditorContextChanged(_) => EventKind::EditorContextChanged,
             Self::ActionPerformed(_) => EventKind::ActionPerformed,
             Self::VcsChanged(_) => EventKind::VcsChanged,
             Self::ProblemsChanged => EventKind::ProblemsChanged,

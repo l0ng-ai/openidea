@@ -146,6 +146,11 @@ function scopeOf(state: EditorState): FindScope {
   return state.field(findScope, false) ?? { from: 0, to: state.doc.length };
 }
 
+/** The language's extra word characters at the main selection, as CodeMirror's whole-word test reads them. */
+function wordCharsAt(state: EditorState): string {
+  return state.languageDataAt<string>("wordChars", state.selection.main.head)[0] ?? "";
+}
+
 export const findOpen = StateField.define<boolean>({
   create: () => false,
   update(v, tr) {
@@ -153,6 +158,9 @@ export const findOpen = StateField.define<boolean>({
     return v;
   },
 });
+
+/** Shared empty list for find marks, so empty fields compare equal without allocating. */
+export const NO_MARKS: number[] = [];
 
 /** Start offsets of (up to MAX_COUNT) matches, for the overview lane. */
 export const findMarks = StateField.define<number[]>({
@@ -176,14 +184,15 @@ const currentDeco = Decoration.mark({ class: "cm-openidea-findMatch cm-openidea-
 const excludedDeco = Decoration.mark({ class: "cm-openidea-findExcluded" });
 const MAX_VISIBLE = 2000;
 
-function buildHighlights(view: EditorView): DecorationSet {
+type VisibleHighlights = { matches: readonly FindScope[]; excluded: readonly FindScope[] };
+
+function collectHighlights(view: EditorView): VisibleHighlights | null {
   const state = view.state;
-  if (!state.field(findOpen, false)) return Decoration.none;
+  if (!state.field(findOpen, false)) return null;
   const query = getSearchQuery(state);
-  if (!query.valid) return Decoration.none;
-  const main = state.selection.main;
+  if (!query.valid) return null;
   const scope = scopeOf(state);
-  const ranges = [];
+  const matches: FindScope[] = [];
   let n = 0;
   for (const { from, to } of view.visibleRanges) {
     const a = Math.max(scope.from, from - 500);
@@ -192,31 +201,64 @@ function buildHighlights(view: EditorView): DecorationSet {
     for (const m of scopedMatches(state, query, { from: a, to: b }, Math.min(state.doc.length, to + 500))) {
       if (n++ >= MAX_VISIBLE) break;
       if (m.to === m.from) continue;
-      ranges.push((m.from === main.from && m.to === main.to ? currentDeco : matchDeco).range(m.from, m.to));
+      matches.push({ from: m.from, to: m.to });
     }
   }
-  for (const x of state.field(findExcluded, false) ?? [])
-    if (x.from >= scope.from && x.to <= scope.to) ranges.push(excludedDeco.range(x.from, x.to));
+  const excluded = (state.field(findExcluded, false) ?? []).filter((x) => x.from >= scope.from && x.to <= scope.to);
+  return { matches, excluded };
+}
+
+function buildHighlights(
+  collected: VisibleHighlights | null,
+  main: { readonly from: number; readonly to: number },
+): DecorationSet {
+  if (!collected) return Decoration.none;
+  const ranges = collected.matches.map((m) =>
+    (m.from === main.from && m.to === main.to ? currentDeco : matchDeco).range(m.from, m.to),
+  );
+  for (const x of collected.excluded) ranges.push(excludedDeco.range(x.from, x.to));
   return Decoration.set(ranges, true);
 }
 
 const findHighlighter = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    private main: { readonly from: number; readonly to: number };
+    private collected: VisibleHighlights | null;
+
     constructor(view: EditorView) {
-      this.decorations = buildHighlights(view);
+      this.main = view.state.selection.main;
+      this.collected = collectHighlights(view);
+      this.decorations = buildHighlights(this.collected, this.main);
     }
+
     update(u: ViewUpdate) {
-      if (
+      const query = getSearchQuery(u.state);
+      const rescanned =
         u.docChanged ||
         u.viewportChanged ||
-        u.selectionSet ||
         u.startState.field(findOpen, false) !== u.state.field(findOpen, false) ||
-        getSearchQuery(u.startState) !== getSearchQuery(u.state) ||
+        getSearchQuery(u.startState) !== query ||
         u.startState.field(findScope, false) !== u.state.field(findScope, false) ||
-        u.startState.field(findExcluded, false) !== u.state.field(findExcluded, false)
-      )
-        this.decorations = buildHighlights(u.view);
+        u.startState.field(findExcluded, false) !== u.state.field(findExcluded, false) ||
+        (!isPlainQuery(query) && u.selectionSet) ||
+        (u.selectionSet && query.wholeWord && wordCharsAt(u.startState) !== wordCharsAt(u.state));
+      if (rescanned) {
+        this.main = u.state.selection.main;
+        this.collected = collectHighlights(u.view);
+        this.decorations = buildHighlights(this.collected, this.main);
+        return;
+      }
+      if (!u.selectionSet) return;
+      const main = u.state.selection.main;
+      const oldMain = this.main;
+      if (oldMain.from === main.from && oldMain.to === main.to) return;
+      this.main = main;
+      if (!this.collected) return;
+      const wasCurrent = this.collected.matches.some((r) => r.from === oldMain.from && r.to === oldMain.to);
+      const isCurrent = this.collected.matches.some((r) => r.from === main.from && r.to === main.to);
+      if (!wasCurrent && !isCurrent) return;
+      this.decorations = buildHighlights(this.collected, main);
     }
   },
   { decorations: (v) => v.decorations },
@@ -287,6 +329,11 @@ class FindQuery extends SearchQuery {
   }
 }
 
+/** A find query whose test reads only the excluded field, so its scans can be reused for the same inputs. */
+function isPlainQuery(query: SearchQuery): query is FindQuery {
+  return query instanceof FindQuery && query.test === testFor("any", false);
+}
+
 export function makeQuery(o: FindQueryOptions) {
   // CodeMirror compares a plain-text query one character at a time; the same text as an escaped
   // regular expression runs on the engine's matcher, over 20× faster in a large file, so every
@@ -346,28 +393,93 @@ function* scopedMatches(
   }
 }
 
-/** Counts matches (capped) and the 1-based index of the selected one. */
-export function countMatches(
-  state: EditorState,
-  budgetMs = 30,
-): { total: number; current: number; capped: boolean; starts: number[] } {
-  const query = getSearchQuery(state);
-  if (!query.valid) return { total: 0, current: 0, capped: false, starts: [] };
-  const main = state.selection.main;
+interface MatchScan {
+  starts: number[];
+  ends: number[];
+  capped: boolean;
+}
+
+interface CountScan extends MatchScan {
+  doc: EditorState["doc"];
+  scopeFrom: number;
+  scopeTo: number;
+  excluded: readonly FindScope[] | undefined;
+  wordChars: string;
+}
+
+const COUNT_BUDGET_MS = 30;
+const countScans = new WeakMap<FindQuery, CountScan>();
+
+function scanMatches(state: EditorState, query: SearchQuery, scope: FindScope, budgetMs: number): MatchScan {
   const t0 = performance.now();
   const starts: number[] = [];
-  let current = 0;
-  const scope = scopeOf(state);
+  const ends: number[] = [];
   let capped = false;
   for (const m of scopedMatches(state, query, scope)) {
     starts.push(m.from);
-    if (m.from === main.from && m.to === main.to) current = starts.length;
+    ends.push(m.to);
     if (starts.length >= MAX_COUNT || (starts.length % 256 === 0 && performance.now() - t0 > budgetMs)) {
       capped = true;
       break;
     }
   }
-  return { total: starts.length, current, capped, starts };
+  return { starts, ends, capped };
+}
+
+function startIndexAt(starts: readonly number[], from: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const start = starts[mid]!;
+    if (from < start) hi = mid - 1;
+    else if (from > start) lo = mid + 1;
+    else return mid;
+  }
+  return -1;
+}
+
+/** Counts matches (capped) and the 1-based index of the selected one. */
+export function countMatches(
+  state: EditorState,
+  budgetMs = COUNT_BUDGET_MS,
+): { total: number; current: number; capped: boolean; starts: number[] } {
+  const query = getSearchQuery(state);
+  if (!query.valid) return { total: 0, current: 0, capped: false, starts: [] };
+  const scope = scopeOf(state);
+  let scan: MatchScan;
+  if (isPlainQuery(query) && budgetMs === COUNT_BUDGET_MS) {
+    const excluded = state.field(findExcluded, false);
+    const wordChars = query.wholeWord ? wordCharsAt(state) : "";
+    const cached = countScans.get(query);
+    if (
+      cached &&
+      cached.doc === state.doc &&
+      cached.scopeFrom === scope.from &&
+      cached.scopeTo === scope.to &&
+      cached.excluded === excluded &&
+      cached.wordChars === wordChars
+    ) {
+      scan = cached;
+    } else {
+      const fresh: CountScan = {
+        doc: state.doc,
+        scopeFrom: scope.from,
+        scopeTo: scope.to,
+        excluded,
+        wordChars,
+        ...scanMatches(state, query, scope, budgetMs),
+      };
+      countScans.set(query, fresh);
+      scan = fresh;
+    }
+  } else {
+    scan = scanMatches(state, query, scope, budgetMs);
+  }
+  const main = state.selection.main;
+  const index = startIndexAt(scan.starts, main.from);
+  const current = index >= 0 && scan.ends[index] === main.to ? index + 1 : 0;
+  return { total: scan.starts.length, current, capped: scan.capped, starts: scan.starts };
 }
 
 // --- commands (limited to the scope when there is one) ---------------------------
@@ -465,6 +577,40 @@ function insertFor(state: EditorState, query: FindQuery, m: Match, preserve: boo
   return preserve ? preserveCase(state.sliceDoc(m.from, m.to), insert) : insert;
 }
 
+interface PreviewScan {
+  doc: EditorState["doc"];
+  query: FindQuery;
+  scopeFrom: number;
+  scopeTo: number;
+  excluded: readonly FindScope[] | undefined;
+  wordChars: string;
+  preserve: boolean;
+  start: number;
+  matches: Match[];
+  iter: Generator<Match>;
+  done: boolean;
+}
+
+let previewScan: PreviewScan | null = null;
+
+function matchIndexAt(matches: readonly Match[], from: number): number {
+  let lo = 0;
+  let hi = matches.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const match = matches[mid]!;
+    if (from < match.from) hi = mid - 1;
+    else if (from > match.from) lo = mid + 1;
+    else return mid;
+  }
+  return -1;
+}
+
+function tooltipFor(state: EditorState, query: FindQuery, match: Match, preserve: boolean): Tooltip | null {
+  const text = insertFor(state, query, match, preserve);
+  return text !== query.replace ? replacementTooltip(match.from, text) : null;
+}
+
 function previewAtSelection(state: EditorState, preserve: boolean): Tooltip | null {
   const query = replaceQuery(state);
   const { from, to } = state.selection.main;
@@ -475,16 +621,63 @@ function previewAtSelection(state: EditorState, preserve: boolean): Tooltip | nu
   // Replace Next starts at the selection in the unscoped CodeMirror path. The
   // scoped and preserve-case paths use the non-overlapping matches in the scope.
   const start = scope?.from ?? (preserve ? 0 : from);
+  const scopeFrom = scope?.from ?? -1;
+  const scopeTo = scope?.to ?? -1;
+  const excluded = state.field(findExcluded, false);
+  const wordChars = query.wholeWord ? wordCharsAt(state) : "";
+  let scan: PreviewScan | null = null;
+  if (isPlainQuery(query)) {
+    const cached = previewScan;
+    if (
+      cached &&
+      cached.doc === state.doc &&
+      cached.query === query &&
+      cached.scopeFrom === scopeFrom &&
+      cached.scopeTo === scopeTo &&
+      cached.excluded === excluded &&
+      cached.wordChars === wordChars &&
+      cached.preserve === preserve &&
+      cached.start === start
+    ) {
+      scan = cached;
+    } else {
+      scan = {
+        doc: state.doc,
+        query,
+        scopeFrom,
+        scopeTo,
+        excluded,
+        wordChars,
+        preserve,
+        start,
+        matches: [],
+        iter: scopedMatches(state, query, { from: start, to: scope?.to ?? state.doc.length }),
+        done: false,
+      };
+      previewScan = scan;
+    }
+  }
+  if (scan) {
+    const index = matchIndexAt(scan.matches, from);
+    if (index >= 0) {
+      const match = scan.matches[index]!;
+      return match.to === to ? tooltipFor(state, query, match, preserve) : null;
+    }
+    const last = scan.matches[scan.matches.length - 1];
+    if (scan.done || (last !== undefined && from < last.from)) return null;
+  }
+
   const deadline = performance.now() + 8;
   let scanned = 0;
-  for (const match of scopedMatches(state, query, { from: start, to: scope?.to ?? state.doc.length })) {
+  const iter = scan ? scan.iter : scopedMatches(state, query, { from: start, to: scope?.to ?? state.doc.length });
+  for (let r = iter.next(); !r.done; r = iter.next()) {
+    const match = r.value;
+    if (scan) scan.matches.push(match);
     if (match.from > from) return null;
-    if (match.from === from && match.to === to) {
-      const text = insertFor(state, query, match, preserve);
-      return text !== query.replace ? replacementTooltip(from, text) : null;
-    }
+    if (match.from === from && match.to === to) return tooltipFor(state, query, match, preserve);
     if (++scanned % 128 === 0 && performance.now() > deadline) return null;
   }
+  if (scan) scan.done = true;
   return null;
 }
 
@@ -527,6 +720,7 @@ const replacePreview = StateField.define<{ preserve: boolean | null; tooltip: To
         refresh = true;
       }
     }
+    if (preserve === null) previewScan = null;
     if (!refresh || (preserve === null && value.preserve === null)) return value;
     return { preserve, tooltip: preserve === null ? null : previewAtSelection(tr.state, preserve) };
   },

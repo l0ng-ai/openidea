@@ -58,11 +58,47 @@ import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
 import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
+import { applyCreateTypeQuickFix } from "./javaCreateClass";
 import { tx, txPart } from "@/platform/i18n";
 
 const codeActionBackoff = featureBackoff();
 
 const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.kind.startsWith("quickfix."));
+
+/** The editor's diagnostics with a problem, collected once for judging several actions. */
+function shownProblems(view: EditorView): EditorDiagnostic[] {
+  const problems: EditorDiagnostic[] = [];
+  forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
+    if (d.problem) problems.push(d);
+  });
+  return problems;
+}
+
+/**
+ * Whether any quick-fix action fixes an error: a declared problem matching an error-severity
+ * diagnostic, or — for an action that declares none or matches none — an error on the caret line.
+ * `problems` holds the shown diagnostics, scanned once for all actions.
+ */
+function fixesAnyError(
+  actions: readonly CodeAction[],
+  problems: readonly EditorDiagnostic[],
+  onErrorLine: () => boolean,
+): boolean {
+  const fixes = actions.filter(isQuickFix);
+  if (!fixes.length) return false;
+  const declared = fixes.filter((a) => a.diagnostics?.length);
+  if (!declared.length) return onErrorLine();
+  const unmatched = new Set(declared);
+  for (const d of problems) {
+    const problem = d.problem;
+    if (!problem) continue;
+    const matching = actionsForDiagnostic(declared, problem);
+    if (!matching.length) continue;
+    if (d.severity === "error") return true;
+    for (const a of matching) unmatched.delete(a);
+  }
+  return (unmatched.size > 0 || fixes.length > declared.length) && onErrorLine();
+}
 
 /**
  * The red bulb is reserved for fixes of errors. An action is judged by the problems it says it
@@ -70,12 +106,8 @@ const isQuickFix = (a: CodeAction) => !!a.kind && (a.kind === "quickfix" || a.ki
  */
 function fixesError(view: EditorView, a: CodeAction): boolean {
   if (!isQuickFix(a)) return false;
-  const fixed: string[] = [];
-  if (a.diagnostics?.length)
-    forEachDiagnostic(view.state, (d: EditorDiagnostic) => {
-      if (d.problem && actionsForDiagnostic([a], d.problem).length) fixed.push(d.severity);
-    });
-  return fixed.length ? fixed.includes("error") : quickFixIcon(view) === "bulb-fix";
+  if (!a.diagnostics?.length) return quickFixIcon(view) === "bulb-fix";
+  return fixesAnyError([a], shownProblems(view), () => quickFixIcon(view) === "bulb-fix");
 }
 
 /** The red bulb when the caret line has an error, else the ordinary one. */
@@ -93,7 +125,8 @@ const isFixItem = (item: ListPopupItem) => item.quickFix ?? item.icon === "bulb-
 
 /** Local and language-server fixes share icons and are grouped separately from other actions. */
 export function listedIntentions(view: EditorView, items: ListPopupItem[]): ListPopupItem[] {
-  const rank = (item: ListPopupItem) => (item.disabled ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
+  const rank = (item: ListPopupItem) =>
+    (item.disabled ? 8 : 0) + (item.gutter ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
   const lineIcon = quickFixIcon(view);
   const icon = (item: ListPopupItem) => (item.errorFix === undefined ? lineIcon : item.errorFix ? "bulb-fix" : "bulb");
   return items
@@ -102,7 +135,9 @@ export function listedIntentions(view: EditorView, items: ListPopupItem[]): List
       return {
         ...item,
         ...(fix && { quickFix: true, icon: icon(item) }),
-        section: item.section ?? { id: item.disabled ? "unavailable" : fix ? "quick-fixes" : "intentions" },
+        section: item.section ?? {
+          id: item.disabled ? "unavailable" : item.gutter ? "gutter" : fix ? "quick-fixes" : "intentions",
+        },
       };
     })
     .sort((a, b) => rank(a) - rank(b));
@@ -331,6 +366,7 @@ export async function applyCodeAction(view: EditorView, action: EditorQuickFix) 
     showHint(view, action.disabledReason);
     return;
   }
+  if (await applyCreateTypeQuickFix(view, doc, action)) return;
   const client = !action.edit && action.command ? clientCommands.get(action.command.command) : undefined;
   if (client && (await client(view, action.command!.arguments.map(parseArgument), action))) return;
   const before = view.state.doc;
@@ -436,14 +472,21 @@ export function changedLines(before: Text, after: Text): Array<{ from: number; t
  * asked again for the document as the previous one left it (VS Code's codeActionsOnSave):
  * vtsls and ESLint both answer `source.fixAll` for a TypeScript file.
  */
-export async function applyKindSilently(target: EditorView | DocumentAttachment, kind: string): Promise<boolean> {
+export async function applyKindSilently(
+  target: EditorView | DocumentAttachment,
+  kind: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
   const doc = "context" in target ? target.context() : docOf(target);
   if (!doc || doc.readOnly) return false;
   const text = () => ("context" in target ? target.contents() : target.state.doc);
   const fetch = async () => {
+    if (signal?.aborted) return [];
     if (!("context" in target)) return fetchActions(target, [kind], true);
     if (target.readOnly) return [];
     await target.synced();
+    if (signal?.aborted) return [];
     const content = target.contents();
     const range = offsetsToRange(content, 0, content.length);
     return lspRequest(() => commands.lspCodeActions(doc.doc, range, [kind]));
@@ -464,6 +507,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
     console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
     return false;
   }
+  if (signal?.aborted) return false;
   const first = pick(actions);
   if (!first) return false;
   const servers = kind.startsWith("source.fixAll")
@@ -471,6 +515,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
     : [first.server];
   let applied = false;
   for (const [i, server] of servers.entries()) {
+    if (signal?.aborted) break;
     let action: CodeAction | undefined = first;
     if (i > 0) {
       // The previous server's edit changed the document: this one's answer must be fresh.
@@ -481,8 +526,10 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
         console.warn(`[lsp] ${kind} on ${doc.path} failed`, e);
         continue;
       }
+      if (signal?.aborted) break;
       if (!action) continue;
     }
+    if (signal?.aborted) break;
     const before = text();
     // A resolved plugin action (server 0) can carry a file to show in its data.
     // Apply its edit in the background while leaving navigation where it is.
@@ -496,7 +543,7 @@ export async function applyKindSilently(target: EditorView | DocumentAttachment,
       continue;
     }
     applied = true;
-    for (let i = 0; i < 25 && text() === before; i++) {
+    for (let j = 0; j < 25 && text() === before && !signal?.aborted; j++) {
       // oxlint-disable-next-line no-await-in-loop -- polls for this server's edit before moving to the next server
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -608,8 +655,9 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
     const submenu = controls(inspections[0]!);
     return items.map((i) => (fixes.includes(i) ? { ...i, submenu } : i));
   }
+  const others = items.filter((i) => !i.gutter);
   return [
-    ...items,
+    ...others,
     ...inspections.map((inspection) => ({
       id: `inspection:${inspection.id}`,
       label: tx`Inspection '${txPart(inspection.name)}' options`,
@@ -618,6 +666,7 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
       run: () => editInspectionSettings(inspection.id),
       submenu: controls(inspection),
     })),
+    ...items.filter((i) => i.gutter),
   ];
 }
 
@@ -690,7 +739,11 @@ export async function showIntentions(view: EditorView) {
 
   const timer = setTimeout(() => {
     // IDEA shows the list while it is still being filled; the rows found locally come first.
-    display(itemsFor([]), true);
+    // Without the gutter mark's, one of which would be selected: Enter meant for a fix must not remove a breakpoint.
+    display(
+      itemsFor([]).filter((i) => !i.gutter),
+      true,
+    );
   }, INTENTIONS_POPUP_DELAY_MS);
 
   const asked = new AbortController();
@@ -892,17 +945,17 @@ const bulbPlugin = ViewPlugin.fromClass(
         return;
       const line = state.doc.lineAt(state.selection.main.head).number;
       const any = actions.some(lightsBulb) || local;
-      this.view.dispatch({
-        effects: setBulb.of(
-          any
-            ? {
-                line,
-                quickFix:
-                  (ownFix && quickFixIcon(this.view) === "bulb-fix") || actions.some((a) => fixesError(this.view, a)),
-              }
-            : null,
-        ),
-      });
+      let quickFix = false;
+      if (any) {
+        let lineError: boolean | null = null;
+        const onErrorLine = () => {
+          if (lineError === null) lineError = quickFixIcon(this.view) === "bulb-fix";
+          return lineError === true;
+        };
+        if (ownFix && onErrorLine()) quickFix = true;
+        else quickFix = fixesAnyError(actions, shownProblems(this.view), onErrorLine);
+      }
+      this.view.dispatch({ effects: setBulb.of(any ? { line, quickFix } : null) });
     }
     destroy() {
       this.lookup.cancel();

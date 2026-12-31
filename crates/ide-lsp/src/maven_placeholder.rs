@@ -29,9 +29,9 @@ fn placeholder_at(text: &str, range: &lsp::Range) -> Option<String> {
     if end < start {
         return None;
     }
-    let inner = line[start..end].strip_prefix('@')?.strip_suffix('@')?;
-    (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
-        .then(|| inner.to_owned())
+    let scalar = &line[start..end];
+    (ide_language::maven_placeholders(scalar).next()? == (0..scalar.len()))
+        .then(|| scalar[1..scalar.len() - 1].to_owned())
 }
 
 /// UTF-16 column → byte offset within one line, `None` inside a surrogate pair or past the line.

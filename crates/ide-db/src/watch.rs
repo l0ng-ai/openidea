@@ -21,8 +21,8 @@ fn should_reload(kind: EventKind) -> bool {
     !kind.is_access() || kind == EventKind::Access(AccessKind::Close(AccessMode::Write))
 }
 
-/// Watches `<root>/.openidea/data-sources.toml`, `data-source-folders.toml` and
-/// `<global>/data-sources.toml`; stops when dropped.
+/// Watches `<root>/.openidea/data-sources.toml`, `data-source-folders.toml`,
+/// `<global>/data-sources.toml` and `<global>/data-source-folders.toml`; stops when dropped.
 pub struct SourcesWatch {
     _watcher: Arc<Mutex<RecommendedWatcher>>,
 }

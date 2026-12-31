@@ -229,7 +229,7 @@ export function swarmListTasks(tasks: ReadonlyMap<string, AgentTask>, swarms: Re
       if (states.includes("working")) status = "running";
     } else if (states.includes("failed")) status = "failed";
     else if (states.includes("limited")) status = "limited";
-    else if (swarm.members.length > 1) status = "running";
+    else if (workers.length > 0) status = "running";
     if (status) {
       list ??= new Map(tasks);
       list.set(task.id, { ...task, swarmStatus: status });

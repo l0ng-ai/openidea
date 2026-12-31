@@ -4,7 +4,7 @@
  */
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
-import { forgetTemplates } from "@/editor/templateResolution";
+import { forgetTemplates, isTemplateFilesChange, isTemplateRootSource } from "@/editor/templateResolution";
 import { onIndexListChanged } from "@/platform/indexState";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -14,7 +14,7 @@ import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
-import { djangoTemplateBlockCompletionExtension } from "./templateBlocks";
+import { djangoTemplateBlockCompletionExtension, forgetTemplateBlocks } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
 import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
@@ -26,6 +26,7 @@ import {
   forgetTemplateData,
 } from "./templates";
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { templateText } from "./templateSnapshot";
 import { djangoTemplateTagFilterCompletionExtension } from "./templateTagFilterCompletion";
 import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
 import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
@@ -45,7 +46,6 @@ import {
 /** What URL names are read from: a manage.py tells which folder modules are imported from. */
 const isUrls = (path: string) => /\/(?:urls|manage)\.py$/.test(path);
 const isPythonFile = (path: string) => path.endsWith(".py");
-const isTemplateFile = (path: string) => /[\\/]templates[\\/]/.test(path);
 const isTemplateTags = (path: string) => /[\\/]templatetags[\\/]/.test(path);
 
 /** A Django project's interpreter without type stubs gets the banner. */
@@ -76,17 +76,17 @@ export function activate(): () => void {
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "python") return null;
-      return settingsNavigation(view.state.doc.toString(), offset);
+      return settingsNavigation(templateText(view.state.doc), offset);
     }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return djangoTemplateNavigation(doc.path, view.state.doc.toString(), offset);
+      return djangoTemplateNavigation(doc.path, templateText(view.state.doc), offset);
     }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return djangoStaticNavigation(view.state.doc.toString(), offset);
+      return djangoStaticNavigation(templateText(view.state.doc), offset);
     }),
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
     registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
@@ -117,9 +117,14 @@ export function activate(): () => void {
       if (changed.some(isUrls)) forgetUrlNames();
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
-      if (changed.some((path) => isPythonFile(path) || isTemplateFile(path))) forgetTemplateData();
+      if (changed.some((path) => isPythonFile(path) || isTemplateFilesChange(path))) forgetTemplateData();
+      if (changed.some(isTemplateFilesChange)) forgetTemplateBlocks();
       if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
-      if ([...e.created, ...e.removed].some(isTemplateFile)) forgetTemplates();
+      if (
+        [...e.created, ...e.removed].some((path) => isTemplateFilesChange(String(path))) ||
+        e.modified.some((path) => isTemplateRootSource(String(path)))
+      )
+        forgetTemplates();
       if (changed.some(isStaticFilesChange)) forgetStaticFiles();
     }),
     // A fresh open races the index: manage.py, urls.py, models.py, templates and templatetags may not be indexed yet.
@@ -129,6 +134,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateBlocks();
       forgetTemplateLibraries();
       forgetStaticFiles();
       if (!useStubs.getState().python) void checkProject();
@@ -142,6 +148,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateBlocks();
       forgetTemplateLibraries();
       forgetStaticFiles();
       resetStubs();
@@ -150,13 +157,13 @@ export function activate(): () => void {
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return partialNavigation(doc.language, doc.path, view.state.doc.toString(), offset);
+      return partialNavigation(doc.language, doc.path, templateText(view.state.doc), offset);
     }),
     registerEditorContribution({ id: "django.templatePartials", extensions: djangoTemplatePartialExtension }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return templateVariableNavigation(doc.path, view.state.doc.toString(), offset);
+      return templateVariableNavigation(doc.path, templateText(view.state.doc), offset);
     }),
     registerEditorContribution({
       id: "django.templateVariables",

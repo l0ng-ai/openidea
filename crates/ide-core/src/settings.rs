@@ -168,8 +168,8 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
-    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes
-    /// that edit files without asking but ask before commands. User settings only.
+    /// Highlight an agent's edits in the editor, to undo them piece by piece, in the modes that
+    /// approve everything or edit files without asking but ask before commands. User settings only.
     #[serde(deserialize_with = "or_default")]
     #[specta(type = bool)]
     pub review_edits: bool,
@@ -906,6 +906,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// Use the IDE's Node.js for its npm tools even when the system version is suitable.
+    pub prefer_managed_node: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
     /// System Settings › Updates: look for newer versions of the language servers and debuggers
@@ -920,6 +922,7 @@ impl Default for ToolDownloadSettings {
         Self {
             github_mirror: String::new(),
             configured_registries_only: false,
+            prefer_managed_node: false,
             vue_language_server_version: String::new(),
             auto_check_updates: true,
             auto_download_updates: false,
@@ -1810,11 +1813,19 @@ pub struct BackgroundImageSettings {
     /// Where the image is anchored: `center`, `top-left`, `top`, `top-right`, `left`, `right`,
     /// `bottom-left`, `bottom`, `bottom-right`.
     pub anchor: String,
+    /// `surfaces` (the editor and tool windows) | `window` (the whole window).
+    pub scope: String,
 }
 
 impl Default for BackgroundImageSettings {
     fn default() -> Self {
-        Self { path: String::new(), opacity: 15, fill: "scale".into(), anchor: "center".into() }
+        Self {
+            path: String::new(),
+            opacity: 15,
+            fill: "scale".into(),
+            anchor: "center".into(),
+            scope: "surfaces".into(),
+        }
     }
 }
 
@@ -1963,6 +1974,10 @@ pub struct EditorSettings {
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
+    /// Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+    /// stub: write the signature's parameter and return annotations into the docstring stub.
+    /// Off by default: the annotation in the signature already says the type.
+    pub docstring_type_placeholders: bool,
     /// Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth.
     pub rainbow_brackets: bool,
     /// The bracket kinds rainbow brackets colour.
@@ -2030,6 +2045,7 @@ impl Default for EditorSettings {
             semantic_highlighting: false,
             dim_inactive_code: true,
             docstring_format: "rest".into(),
+            docstring_type_placeholders: false,
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
             rainbow_bracket_colors: 3,
@@ -2145,7 +2161,7 @@ impl Default for FileSettings {
             exclude: vec!["**/.git".into(), "**/node_modules".into(), "**/target".into()],
             ignored_names: crate::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| (*s).into()).collect(),
             trim_trailing_whitespace: true,
-            ensure_final_newline: true,
+            ensure_final_newline: false,
             local_history_days: 5,
             local_history_max_mb: 512,
             file_types: BTreeMap::new(),
@@ -2457,6 +2473,8 @@ pub struct PythonSettings {
     /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
     /// unless the run sets it); off: matplotlib's own window.
     pub show_plots_in_tool_window: bool,
+    /// Run the Python Console in IPython when the interpreter has it installed; off: a plain interpreter.
+    pub use_ipython: bool,
 }
 
 impl Default for PythonSettings {
@@ -2472,6 +2490,7 @@ impl Default for PythonSettings {
             test_runner: "auto".into(),
             profiler: "auto".into(),
             show_plots_in_tool_window: true,
+            use_ipython: true,
         }
     }
 }
@@ -2776,6 +2795,9 @@ pub struct MavenSettings {
     pub auto_discover: bool,
     /// JDK home used to run Maven; empty = Project JDK, else the POM's Java version.
     pub runner_jre: String,
+    /// JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` under the Maven Daemon):
+    /// heap limits (`-Xmx2g`), `-D…` properties; empty = the environment's own options.
+    pub vm_options: String,
     /// Project-relative root POMs removed from the Maven project model.
     pub unlinked_projects: Vec<String>,
     /// POMs added as independent top-level projects. Inside the opened project the path is
@@ -2821,6 +2843,7 @@ impl Default for MavenSettings {
         Self {
             auto_discover: true,
             runner_jre: String::new(),
+            vm_options: String::new(),
             unlinked_projects: Vec::new(),
             linked_projects: Vec::new(),
             home: String::new(),
@@ -3057,6 +3080,9 @@ pub struct ArtifactConfig {
     pub main_class: String,
     /// Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest).
     pub include_libraries: Vec<String>,
+    /// Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extract_libraries: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -3278,6 +3304,19 @@ mod tests {
         for local in ["", "target:", "/usr/bin/python3", ".venv/bin/python", "targets/python"] {
             assert_eq!(python(local).run_target(), None, "{local}");
         }
+    }
+
+    #[test]
+    fn python_console_uses_ipython_by_default_and_keeps_an_explicit_opt_out() {
+        assert!(PythonSettings::default().use_ipython);
+        let old: Settings = serde_json::from_str(r#"{"languages":{"python":{"testRunner":"pytest"}}}"#).unwrap();
+        assert!(old.languages.python.use_ipython);
+        let off: Settings = serde_json::from_str(r#"{"languages":{"python":{"useIpython":false}}}"#).unwrap();
+        assert!(!off.languages.python.use_ipython);
+        assert_eq!(serde_json::to_value(&off).unwrap()["languages"]["python"]["useIpython"], false);
+        let round: PythonSettings =
+            serde_json::from_value(serde_json::to_value(&off.languages.python).unwrap()).unwrap();
+        assert!(!round.use_ipython);
     }
 
     #[test]
@@ -3570,6 +3609,19 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.editor.docstring_format, format);
         }
+    }
+
+    #[test]
+    fn docstring_type_placeholders_default_off_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"editor":{"docstringFormat":"google"}}"#).unwrap();
+        assert!(!old.editor.docstring_type_placeholders);
+        assert!(!Settings::default().editor.docstring_type_placeholders);
+        let mut settings = Settings::default();
+        settings.editor.docstring_type_placeholders = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["docstringTypePlaceholders"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.editor.docstring_type_placeholders);
     }
 
     #[test]
@@ -3886,14 +3938,25 @@ mod tests {
             output_directory: "out/artifacts/backend_war_exploded".into(),
             main_class: String::new(),
             include_libraries: vec!["custom-lib".into()],
+            extract_libraries: false,
         });
 
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["languages"]["java"]["languageLevel"], "21");
         assert_eq!(value["projectStructure"]["compilerOutput"], "out/production");
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
+        assert!(value["projectStructure"]["artifacts"][0].get("extractLibraries").is_none());
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+
+        // Old artifact JSON without `extractLibraries` defaults to false; true round-trips.
+        let legacy: ArtifactConfig =
+            serde_json::from_str(r#"{"name":"app","kind":"jar","module":".","includeLibraries":["deps"]}"#).unwrap();
+        assert!(!legacy.extract_libraries);
+        let fat = ArtifactConfig { extract_libraries: true, ..legacy };
+        let fat_val = serde_json::to_value(&fat).unwrap();
+        assert_eq!(fat_val["extractLibraries"], true);
+        assert_eq!(serde_json::from_value::<ArtifactConfig>(fat_val).unwrap(), fat);
     }
 
     #[test]
@@ -4026,12 +4089,19 @@ mod maven_linkage_tests {
     fn maven_runner_jre_defaults_and_round_trips() {
         let old: MavenSettings = serde_json::from_str(r#"{"home":"/opt/maven"}"#).unwrap();
         assert!(old.runner_jre.is_empty());
+        assert!(old.vm_options.is_empty());
         assert!(!old.delegate_build);
         assert_eq!(old.run_tests_using, MavenRunTestsUsing::Ide);
         assert!(MavenSettings::default().runner_jre.is_empty());
-        let settings = MavenSettings { runner_jre: "/opt/jdk-21".into(), delegate_build: true, ..old };
+        let settings = MavenSettings {
+            runner_jre: "/opt/jdk-21".into(),
+            vm_options: "-Xmx2g -Dfile.encoding=UTF-8".into(),
+            delegate_build: true,
+            ..old
+        };
         let encoded = serde_json::to_string(&settings).unwrap();
         assert!(encoded.contains(r#""runnerJre":"/opt/jdk-21""#));
+        assert!(encoded.contains(r#""vmOptions":"-Xmx2g -Dfile.encoding=UTF-8""#));
         assert!(encoded.contains(r#""delegateBuild":true"#));
         assert_eq!(serde_json::from_str::<MavenSettings>(&encoded).unwrap(), settings);
     }

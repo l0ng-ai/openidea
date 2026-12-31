@@ -262,6 +262,31 @@ for (const [name, version] of [
   }
   assert.equal(snapshots.getScriptSnapshot(path.join(dir, "types/options.d.ts")), original);
 }
+
+// TS 5 defaults to ES5 in a jsconfig. Vue's toRefs() then spreads `any` into
+// setup()'s return value, so even unrelated handlers lose their definitions (#14658).
+{
+  const es5 = ts.getDefaultLibFilePath({ target: ts.ScriptTarget.ES5 });
+  const latest = ts.getDefaultLibFilePath({ target: ts.ScriptTarget.Latest });
+  const js = Object.freeze({ configFilePath: path.join(root, "jsconfig.json") });
+  let defaultLib = es5;
+  let files = [importer];
+  const project = {
+    getDefaultLibFileName: () => defaultLib,
+    getScriptFileNames: () => files,
+  };
+  plugin({ typescript: ts }).create({ languageService: {}, languageServiceHost: project });
+  assert.equal(project.getDefaultLibFileName(js), latest);
+  assert.equal(project.getDefaultLibFileName({ ...js, target: ts.ScriptTarget.ES5 }), es5);
+  assert.equal(project.getDefaultLibFileName({ ...js, lib: [] }), es5);
+  assert.equal(project.getDefaultLibFileName({ configFilePath: path.join(root, "tsconfig.json") }), es5);
+  assert.equal(project.getDefaultLibFileName({}), es5);
+  defaultLib = ts.getDefaultLibFilePath({ target: ts.ScriptTarget.ES2020 });
+  assert.equal(project.getDefaultLibFileName(js), defaultLib);
+  defaultLib = es5;
+  files = [path.join(root, "index.js")];
+  assert.equal(project.getDefaultLibFileName(js), es5);
+}
 fs.rmSync(root, { recursive: true, force: true });
 if (failures > 0 || mixed === undefined) {
   console.error(`${failures} failure(s)`);

@@ -446,6 +446,7 @@ impl Actor {
         if self.pending.load(Ordering::Acquire) != 0 || self.has_reviews.load(Ordering::Acquire) {
             return false;
         }
+        self.cancel.stop_writes();
         tx.take().is_some()
     }
 
@@ -458,6 +459,7 @@ impl Actor {
     /// Deactivates the plugin and ends the thread after the queued calls.
     /// With `join`, waits for that (bounded by the runtime's deadlines).
     pub fn stop(&self, join: bool) {
+        self.cancel.stop_writes();
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if join {
             let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();

@@ -81,12 +81,56 @@ write('demo/NotSpring.java', '''package demo;
 @interface ConfigurationProperties { String prefix(); }
 @ConfigurationProperties(prefix="fake") class NotSpring { int timeOut; }
 ''')
+# CycleLeft and CycleRight refer to each other; the node mesh makes the old
+# path-local walk run past the 30 s lookup budget.
+nodes = []
+for i in range(12):
+    fields = '\n'.join(f'    Node{(i + j + 1) % 12} r{j};' for j in range(6))
+    getters = '\n'.join(f'    public Node{(i + j + 1) % 12} getR{j}() {{ return r{j}; }}' for j in range(6))
+    nodes.append(f'class Node{i} {{\n{fields}\n    String name;\n    public String getName() {{ return name; }}\n{getters}\n}}')
+write('demo/Cycle.java', '''package demo;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+@ConfigurationProperties("cycle")
+class CycleSettings {
+    CycleLeft left;
+    CycleRight right;
+    String title;
+    public CycleLeft getLeft() { return left; }
+    public CycleRight getRight() { return right; }
+    public String getTitle() { return title; }
+}
+class CycleLeft {
+    CycleRight peer;
+    Node0 mesh;
+    String name;
+    public CycleRight getPeer() { return peer; }
+    public Node0 getMesh() { return mesh; }
+    public String getName() { return name; }
+}
+class CycleRight {
+    CycleLeft peer;
+    Node1 mesh;
+    String name;
+    public CycleLeft getPeer() { return peer; }
+    public Node1 getMesh() { return mesh; }
+    public String getName() { return name; }
+}
+''' + '\n'.join(nodes) + '\n')
 local_metadata = project / 'src/main/resources/META-INF'
 local_metadata.mkdir(parents=True)
 (local_metadata / 'additional-spring-configuration-metadata.json').write_text(json.dumps({
     'groups': [{'name': 'extra', 'sourceType': 'demo.Nested', 'type': 'demo.Nested'}],
     'properties': [{'name': 'extra.url', 'sourceType': 'demo.Nested'}]
 }))
+# Every way to name @Value; files that only mention the word are not parsed.
+VALUE = 'org.springframework.beans.factory.annotation'
+write('demo/Wildcard.java', f'package demo; import {VALUE}.*; class Wildcard {{ @Value("${{value.wildcard}}") String key; }}')
+write('demo/Qualified.java', f'package demo; class Qualified {{ @{VALUE}.Value("${{value.qualified}}") String key; }}')
+write('demo/Spaced.java', f'package demo; import {VALUE} . Value; class Spaced {{ @ Value ("${{value.spaced}}") String key; @' + f'{VALUE}.Value'.replace('.', ' .\n') + '("${value.lines}") String lines; }')
+write('demo/Composed.java', f'package demo; import {VALUE}.Value; @Value("${{value.composed}}") @interface Composed {{}}')
+write('org/springframework/beans/factory/annotation/SamePackage.java', f'package {VALUE}; class SamePackage {{ @Value("${{value.same-package}}") String key; }}')
+write('demo/ValueObject.java', 'package demo; class ValueObject { @Deprecated int Value; @ValueObject.JsonValue int getValue() { return Value; } @interface JsonValue {} }')
+write('demo/ValueSource.java', f'package demo; import {VALUE}.Value; @interface ValueSource {{ Class<?> type() default Value.class; }}')
 # A dependency with metadata and attached source exercises actual library locations.
 libsource = work / 'libsrc/vendor/LibrarySettings.java'
 libsource.parent.mkdir(parents=True)
@@ -175,13 +219,31 @@ try:
     assert warmup()['pending'] == 0, 'a repeated start queued a warmed project again'
     prewarm_seconds = time.perf_counter() - queued_at
     results = {}
-    for key in ['app', 'vendor', 'app.time-out', 'app.enabled', 'app.nested.url', 'app.clients[0].url', 'app.routes.east.url', 'app.tags[0]', 'app.labels.region', 'app.labels[region.name]', 'constructor.remote-name', 'record.name', 'bean.url', 'app.backup', 'app.required', 'vendor.port', 'extra.url']:
+    for key in ['app', 'vendor', 'app.time-out', 'app.enabled', 'app.nested.url', 'app.clients[0].url', 'app.routes.east.url', 'app.tags[0]', 'app.labels.region', 'app.labels[region.name]', 'constructor.remote-name', 'record.name', 'bean.url', 'app.backup', 'app.required', 'vendor.port', 'extra.url',
+                'value.wildcard', 'value.qualified', 'value.spaced', 'value.lines', 'value.composed', 'value.same-package']:
         start = time.perf_counter()
         result = query(key)
         results[key] = {'seconds': time.perf_counter() - start, 'response': result}
         if key == 'app':
             assert result['generation'] in warmed['completed'].values(), ('the first lookup rebuilt the warmed index', result, warmed)
         assert result['locations'], (key, result)
+        if key == 'app.time-out':
+            assert not result['incomplete'], ('an ordinary class was marked incomplete', result)
+    # The five @Value files above, Settings, Cycle, NotSpring and the ConfigurationProperties and PropertyResolver stubs.
+    expected_units = 10 + (100 if os.environ.get('OPENIDEA_CONFIGURATION_STRESS') == '1' else 0)
+    assert result['parsedUnits'] == expected_units, ('files without configuration keys were parsed', result['parsedUnits'], expected_units)
+    cycle_started = time.perf_counter()
+    for key in ['cycle.title', 'cycle.left.name', 'cycle.left.peer', 'cycle.left.peer.name', 'cycle.right.peer.name']:
+        result = query(key)
+        results[key] = {'seconds': time.perf_counter() - cycle_started, 'response': result}
+        assert result['locations'], (key, result)
+        assert result['incomplete'], ('keys under the capped cycle prefix should be incomplete', key, result)
+    cycle_seconds = time.perf_counter() - cycle_started
+    assert cycle_seconds < 30, ('cycle lookup exceeded the 30 s budget', cycle_seconds)
+    cached = query('cycle.title')
+    assert cached['generation'] == result['generation'], ('the finished index was rebuilt', cached, result)
+    assert query('app.nested.url')['generation'] == cached['generation']
+    assert not query('app.nested.url')['incomplete']
     attached = request('java/classFileContents', {'uri': results['vendor.port']['response']['locations'][0]['uri']})
     assert attached and 'LibrarySettings' in attached and 'port' in attached, attached
     if spring_jar:

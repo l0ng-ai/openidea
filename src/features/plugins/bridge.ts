@@ -111,6 +111,7 @@ export function handlePluginEvent(e: PluginEvent) {
     "pluginId" in e &&
     typeof e.pluginId === "string" &&
     e.type !== "consentRequested" &&
+    e.type !== "failureNotice" &&
     isPluginDisabledInWindow(e.pluginId)
   ) {
     return;

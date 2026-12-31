@@ -6,8 +6,11 @@
 import type { OutlineItem } from "@/platform/ipc";
 import { ipcPath, isAbsolutePath } from "@/platform/paths";
 import { basename, dirname } from "@/platform/project";
+import { implicitPythonRunner, type PythonTestFramework } from "@/platform/pythonTestRunner";
 import { declaredName } from "@/editor/core/copyReference";
 import { newTestName, splitName } from "./testNaming";
+
+export type { PythonTestFramework };
 
 export interface PythonTestSubject {
   /** `name` for a function, `Class.name` for a method. */
@@ -60,8 +63,6 @@ export function subjectsAtLine(subjects: readonly PythonTestSubject[], line: num
   return subjects.filter((s) => s.lines.clsFrom !== undefined && s.lines.clsFrom <= line && line <= s.lines.clsTo!);
 }
 
-export type PythonTestFramework = "pytest" | "unittest";
-
 /** What the Create Test dialog collects besides the chosen members. */
 export interface PythonTestSettings {
   directory: string;
@@ -84,17 +85,23 @@ export function pythonTestClassName(subjectPath: string): string {
 
 /**
  * Defaults for the dialog: the existing test file Go to Test found, else the path its
- * `testDirectoryFor` / `newTestName` lookup chose; pytest by default.
+ * `testDirectoryFor` / `newTestName` lookup chose. The framework follows the project's Python
+ * test runner setting; with Autodetect, an existing test file's text decides unittest or pytest.
  */
-export function pythonTestDefaults(subjectPath: string, existing: string | null, path: string): PythonTestSettings {
+export function pythonTestDefaults(
+  subjectPath: string,
+  existing: string | null,
+  path: string,
+  existingText?: string | null,
+): PythonTestSettings {
   const target = existing ?? path;
   const dir = dirname(target);
   return {
-    // dirname("C:/test.py") is a bare drive, which validation rejects: keep its root slash.
-    directory: /^[A-Za-z]:$/.test(dir) ? `${dir}/` : dir,
+    // Drive-root directories need a trailing slash; native `C:\` is stored as `C:/`.
+    directory: ipcPath(/^[A-Za-z]:$/.test(dir) ? `${dir}/` : dir),
     fileName: basename(target),
     className: pythonTestClassName(subjectPath),
-    framework: "pytest",
+    framework: implicitPythonRunner(existing ? (existingText ?? "") : ""),
   };
 }
 

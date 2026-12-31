@@ -5,9 +5,9 @@
  * CodeMirror mode.
  */
 import { StateField, type EditorState } from "@codemirror/state";
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import type { Tree } from "@lezer/common";
-import { getStyleTags, highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { ensureSyntaxTree, language, StreamLanguage, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import type { SyntaxNode, Tree } from "@lezer/common";
+import { type Tag, getStyleTags, highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import type { SyntaxHighlightKind } from "@/platform/ipc";
 import type { LiteralKind } from "@/platform/search";
 import { setSyntaxHighlights } from "./syntaxHighlight";
@@ -155,4 +155,75 @@ function rangeAt(ranges: readonly LiteralRange[], pos: number): LiteralRange | n
     else return r;
   }
   return null;
+}
+
+/**
+ * The context of text inserted at the caret, not the token under the next
+ * character. Never advance the parser or scan the document in an input event.
+ * Backend-only or not-yet-parsed regions deliberately report unknown.
+ */
+export function insertionContext(state: EditorState, pos: number): "code" | LiteralKind | "unknown" {
+  if (!syntaxTreeAvailable(state, Math.min(state.doc.length, pos + 1))) return "unknown";
+  const tree = syntaxTree(state);
+  if (tree.length < pos) return "unknown";
+  const left = tree.resolveInner(pos, -1);
+  let recovered = false;
+  let literalEnded = false;
+  // A line comment still owns the insertion point before its newline. A
+  // closed block comment/string does not own the point after its delimiter.
+  if (left.to === pos) {
+    for (let n: SyntaxNode | null = left; n && n.to === pos; n = n.parent) {
+      const style = getStyleTags(n);
+      const tagged = (tag: Tag) => style?.tags.some((v) => v.set.includes(tag));
+      if (tagged(t.lineComment)) return "comment";
+      if (tagged(t.comment)) {
+        const tokens = state.languageDataAt<{ line?: string; block?: { open: string; close: string } }>(
+          "commentTokens",
+          pos,
+          -1,
+        );
+        for (const { line, block } of tokens) {
+          if (line && state.sliceDoc(n.from, Math.min(n.to, n.from + line.length)) === line) return "comment";
+          if (block && state.sliceDoc(n.from, Math.min(n.to, n.from + block.open.length)) === block.open) {
+            if (state.sliceDoc(Math.max(n.from, pos - block.close.length), pos) !== block.close) return "comment";
+            literalEnded = true;
+          }
+        }
+      }
+      if (n.lastChild?.type.isError && n.lastChild.from === pos) {
+        if (tagged(t.string)) return "string";
+        if (tagged(t.comment)) return "comment";
+        recovered = true;
+      }
+      if (tagged(t.string)) {
+        if (state.facet(language) instanceof StreamLanguage) {
+          // Stream modes return a single highlighted token even when a quote
+          // has not been closed. Inspect its delimiters, not the entire line.
+          const open = state.sliceDoc(n.from, Math.min(pos, n.from + 3));
+          const q = open[0];
+          if (!q || !["'", '"', "`"].includes(q)) return "unknown";
+          const delimiter = open === q.repeat(3) ? open : q;
+          if (pos - n.from < delimiter.length * 2 || state.sliceDoc(pos - delimiter.length, pos) !== delimiter)
+            return "string";
+          // An escaped final quote is not proof of closure; conservatively
+          // report unknown for modes whose escape convention we don't know.
+          if (state.sliceDoc(pos - delimiter.length - 1, pos - delimiter.length) === "\\") return "unknown";
+        }
+        literalEnded = true;
+      }
+      if (n.type.isTop) break;
+    }
+  }
+  const inside = tree.resolveInner(pos, 0);
+  const escape = /Escape/.test(inside.name);
+  for (let n: SyntaxNode | null = inside; n; n = n.parent) {
+    if (n.type.isError) return "unknown";
+    const style = getStyleTags(n);
+    if (n === inside || style?.inherit || style?.opaque || (escape && n.from < pos && pos < n.to)) {
+      if (style?.tags.some((tag) => tag.set.includes(t.comment))) return "comment";
+      if (style?.tags.some((tag) => tag.set.includes(t.string))) return "string";
+    }
+    if (n.type.isTop) break;
+  }
+  return recovered && !literalEnded ? "unknown" : "code";
 }

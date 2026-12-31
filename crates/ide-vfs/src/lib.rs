@@ -265,7 +265,7 @@ impl LoadedText {
     }
 }
 
-/// Loads a text file, detecting BOM / encoding (chardetng) and binary content.
+/// Loads a text file, detecting BOM / encoding (XML declaration, else chardetng) and binary content.
 ///
 /// Files over [`LARGE_FILE_THRESHOLD`] load with `large`, over
 /// [`READ_ONLY_THRESHOLD`] with `too_large`; files over [`MAX_OPEN_SIZE`] are
@@ -515,7 +515,7 @@ pub fn detect_encoding(bytes: &[u8], fallback: Option<Fallback<'_>>) -> &'static
 }
 
 /// Decodes file bytes with the same rules as files opened in the editor: BOM,
-/// UTF-8 and UTF-16 as detected, other text as `fallback` (else the detected
+/// UTF-8, UTF-16 and an XML declaration as detected, other text as `fallback` (else the detected
 /// encoding). `None` for binary content.
 pub fn decode_text(bytes: &[u8], fallback: Option<&str>) -> Option<String> {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
@@ -779,6 +779,22 @@ mod tests {
         fs::write(dir.join("sub/y"), "2").unwrap();
         delete_permanently(&dir).unwrap();
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn what_is_in_a_trash_folder_is_not_trashed_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [".Trash-1000", ".Trash/1000"] {
+            let trash = tmp.path().join(name);
+            fs::create_dir_all(trash.join("files")).unwrap();
+            for path in [trash.join("files"), trash.clone()] {
+                let err = ops::delete(&path, true).unwrap_err();
+                assert_eq!(err.data, Some(ide_core::error::ErrorData::TrashUnavailable));
+                assert!(path.exists());
+            }
+            ops::delete(&trash, false).unwrap();
+            assert!(!trash.exists());
+        }
     }
 }
 

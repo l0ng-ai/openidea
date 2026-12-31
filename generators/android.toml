@@ -13,7 +13,7 @@ label = "Package name:"
 type = "text"
 # Two or more segments, each starting with a letter and not a Java or Kotlin keyword.
 pattern = '^(?!(?:.*\.)?(?:abstract|as|assert|boolean|break|byte|case|catch|char|class|const|continue|default|do|double|else|enum|extends|false|final|finally|float|for|fun|goto|if|implements|import|in|instanceof|int|interface|is|long|native|new|null|object|package|private|protected|public|return|short|static|strictfp|super|switch|synchronized|this|throw|throws|transient|true|try|typealias|typeof|val|var|void|volatile|when|while)(?:\.|$))[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$'
-default = "com.example.{{name|ident}}"
+default = "com.example.{{name|ident|java-package|kotlin-package}}"
 
 [[fields]]
 id = "min-sdk"

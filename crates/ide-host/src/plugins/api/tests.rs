@@ -810,6 +810,29 @@ fn run_process_returns_output_when_descendant_holds_pipe() {
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
+/// Only new variables may be added: the IDE's own PAC proxy must not take a proxy's name.
+#[cfg(unix)]
+#[test]
+fn a_process_call_may_name_a_proxy_over_the_pac_forwarder() {
+    use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+    let _alone = crate::shell_env::tests::PROXY.lock();
+    crate::shell_env::tests::use_forwarder();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut cmd = shell("echo $HTTPS_PROXY $https_proxy");
+        cmd.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+        shell_api(tmp.path()).run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(5))
+    };
+    // The user's manual proxy is not the plugin's to replace.
+    set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), ..Default::default() });
+    let refused = run();
+    set_proxy(ProxySettings::default());
+    assert!(matches!(&refused, Err(HostError::Invalid(why)) if why.contains("already exists")), "{refused:?}");
+    if !ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some()) {
+        assert_eq!(run().unwrap().stdout, "http://mine:1\n");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn process_output_is_drained_and_retention_is_bounded() {

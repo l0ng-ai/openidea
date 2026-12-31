@@ -10,6 +10,11 @@ import type { Settings } from "@/platform/ipc";
 import { registerMarkdownLiveSource, useLiveMarkdown } from "./live";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { useMarkdownModes } from "./modes";
+import { hostDrawing } from "./diagramHost";
+import { attachDiagramTools } from "./mermaidTools";
+import { openExternalUrl } from "@/platform/openUrl";
+
+vi.mock("@/platform/openUrl", () => ({ openExternalUrl: vi.fn(async () => {}) }));
 
 const openFile = vi.fn(async () => {});
 const targetText = "# 成交对账\n\n正文\n\n## 5.2 状态机\n";
@@ -59,6 +64,7 @@ describe("preview links to a heading in another file", () => {
 
   beforeEach(() => {
     openFile.mockClear();
+    vi.mocked(openExternalUrl).mockClear();
     const settings = useProject.getState().settings;
     useProject.setState({
       settings: {
@@ -83,6 +89,7 @@ describe("preview links to a heading in another file", () => {
     act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
   });
   afterEach(() => {
+    fireEvent.keyDown(document, { key: "Escape" });
     cleanup();
     for (const view of views.splice(0)) view.destroy();
     for (const dispose of disposers.splice(0).reverse()) dispose();
@@ -117,6 +124,76 @@ describe("preview links to a heading in another file", () => {
     expect(await click("assigned")).toEqual(["/p/assigned.txt", { focus: true, selection: { line: 4, col: 0 } }]);
     expect(await click("plain")).toEqual(["/p/plain.md", { focus: true }]);
     expect(await click("source")).toEqual(["/p/source.mdx", { focus: true, selection: { line: 4, col: 0 } }]);
+  });
+
+  it.each(["href", "xlink:href"])("routes a composed SVG %s click through the preview", async (attribute) => {
+    await renderPreview();
+    const preview = screen.getByRole("document", { name: "Markdown preview" });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.innerHTML = `<a ${attribute}="docs/detail.md"><g><rect width="20" height="20"/></g></a>`;
+    const host = hostDrawing(svg);
+    preview.append(host);
+    const observed = vi.fn();
+    preview.addEventListener("click", observed);
+    const event = new MouseEvent("click", { bubbles: true, composed: true, cancelable: true });
+    await act(async () => svg.querySelector("rect")!.dispatchEvent(event));
+    expect(observed.mock.calls[0]![0].target).toBe(host);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(openFile).toHaveBeenCalledExactlyOnceWith("/p/docs/detail.md", { focus: true }));
+  });
+
+  it.each(["https://example.com/guide", "mailto:reader@example.com", "javascript:alert(1)", "data:text/html,test"])(
+    "keeps the existing link policy for shadow SVG %s",
+    async (href) => {
+      await renderPreview();
+      const preview = screen.getByRole("document", { name: "Markdown preview" });
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.innerHTML = `<a href="${href}" target="_top"><text>Link</text></a>`;
+      preview.append(hostDrawing(svg));
+      const event = new MouseEvent("click", { bubbles: true, composed: true, cancelable: true });
+      await act(async () => svg.querySelector("text")!.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(true);
+      expect(openFile).not.toHaveBeenCalled();
+      if (href.startsWith("https:") || href.startsWith("mailto:")) {
+        expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(href, { allowHandlers: true });
+      } else expect(openExternalUrl).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["href", "xlink:href"])("routes full-screen SVG %s links through their source preview", async (attribute) => {
+    await renderPreview();
+    const preview = screen.getByRole("document", { name: "Markdown preview" });
+    const block = document.createElement("div");
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 100 50");
+    svg.innerHTML = `<a ${attribute}="docs/detail.md"><rect width="20" height="20"/></a>`;
+    block.append(hostDrawing(svg));
+    preview.append(block);
+    attachDiagramTools(block, svg);
+    fireEvent.click(block.querySelector('button[aria-label="Full screen"]')!);
+    const dialog = screen.getByRole("dialog", { name: "Diagram preview" });
+    const rect = dialog.querySelector(".mermaid-drawing")!.shadowRoot!.querySelector("rect")!;
+    const event = new MouseEvent("click", { bubbles: true, composed: true, cancelable: true });
+    await act(async () => rect.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(openFile).toHaveBeenCalledExactlyOnceWith("/p/docs/detail.md", { focus: true }));
+    expect(dialog).not.toBeInTheDocument();
+  });
+
+  it("leaves already handled and non-primary SVG clicks alone", async () => {
+    await renderPreview();
+    const preview = screen.getByRole("document", { name: "Markdown preview" });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.innerHTML = '<a href="docs/detail.md"><rect width="20" height="20"/></a>';
+    preview.append(hostDrawing(svg));
+    const handled = new MouseEvent("click", { bubbles: true, composed: true, cancelable: true });
+    handled.preventDefault();
+    await act(async () => {
+      svg.querySelector("rect")!.dispatchEvent(handled);
+      svg.querySelector("rect")!.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true, button: 2 }));
+    });
+    expect(openFile).not.toHaveBeenCalled();
+    expect(openExternalUrl).not.toHaveBeenCalled();
   });
 
   it("keeps a slow heading lookup from superseding a newer link", async () => {

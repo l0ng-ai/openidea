@@ -4,6 +4,7 @@ import type { FileEntry } from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   readDir: vi.fn(),
+  bootstrap: vi.fn(),
   entryKind: vi.fn(),
   nativeOpen: vi.fn(),
   nativeSave: vi.fn(),
@@ -15,7 +16,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, fsReadDir: mocks.readDir, fsEntryKind: mocks.entryKind },
+    commands: {
+      ...real.commands,
+      fsReadDir: mocks.readDir,
+      remoteBootstrapList: mocks.bootstrap,
+      fsEntryKind: mocks.entryKind,
+    },
   };
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.nativeOpen, save: mocks.nativeSave }));
@@ -92,6 +98,35 @@ it.each(["plugins", "server.jar"])("accepts a library directory or archive local
   fireEvent.click(dialog().getByRole("button", { name: "OK" }));
   await expect(result).resolves.toBe(`/srv/app/runner/${name}`);
   expect(mocks.nativeOpen).not.toHaveBeenCalled();
+});
+
+it("browses an SSH configuration before a project is open", async () => {
+  useRemote.setState({ session: null });
+  mocks.bootstrap
+    .mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { name: "Projects", path: "/home/dev/Projects", isDir: true },
+        { name: "notes", path: "/home/dev/notes", isDir: false },
+      ],
+    })
+    .mockResolvedValue({ status: "ok", data: [] });
+  let result!: Promise<string | null>;
+  act(() => {
+    result = choosePath({ directory: true, ssh: "studio", defaultPath: "~" });
+  });
+  const folder = await screen.findByText("Projects");
+  expect(mocks.bootstrap).toHaveBeenCalledWith("studio", "~");
+  expect(dialog().getByRole("textbox")).toHaveValue("/home/dev");
+  expect(dialog().getByRole("button", { name: "Parent Folder" })).toBeEnabled();
+  expect(screen.queryByText("notes")).not.toBeInTheDocument();
+  fireEvent.click(folder, { detail: 2 });
+  await waitFor(() => expect(dialog().getByRole("textbox")).toHaveValue("/home/dev/Projects"));
+  fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+  await expect(result).resolves.toBe("/home/dev/Projects");
+  expect(mocks.nativeOpen).not.toHaveBeenCalled();
+  expect(mocks.readDir).not.toHaveBeenCalled();
+  expect(mocks.entryKind).not.toHaveBeenCalled();
 });
 
 describe("choosePath in a remote window", () => {
