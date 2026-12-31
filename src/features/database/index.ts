@@ -33,6 +33,7 @@ import {
   registerOverlay,
   registerProjectViewRoot,
   registerServiceView,
+  registerStatusItem,
   registerTextEditorWrapper,
   registerToolWindow,
   SERVICES_WINDOW,
@@ -44,6 +45,7 @@ import {
 } from "@/workbench/contributions";
 import { DB_COLUMNS_DRAG, dropColumnNames, hideDropCursor, showDropCursor } from "./columnDrop";
 import { installCellActions } from "./cellActions";
+import { GridAggregateStatus, GridPositionStatus } from "./GridStatus";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
@@ -503,6 +505,21 @@ export function activate(): () => void {
     installTableNavigation(),
     installValueEditorActions(),
     installCellActions(),
+    // Beside the editor's Line:Column Number, which a query console shows too.
+    registerStatusItem({
+      id: "database.gridAggregate",
+      align: "right",
+      priority: 18,
+      component: GridAggregateStatus,
+      title: "Aggregator",
+    }),
+    registerStatusItem({
+      id: "database.gridPosition",
+      align: "right",
+      priority: 19,
+      component: GridPositionStatus,
+      title: "Grid Position",
+    }),
     registerResultTabActions(),
     registerDatabaseTreeActions(),
     registerMenuGroup({
