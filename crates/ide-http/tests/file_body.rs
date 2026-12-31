@@ -163,7 +163,7 @@ fn curl_reads_a_binary_file_by_its_path() {
     // Text stays inline, so the command works without the file.
     assert_eq!(
         to_curl(dir.path(), "POST http://h/\n\n< ./a.json\n"),
-        "curl -X POST 'http://h/' \\\n  --data-raw '{}\n'"
+        "curl -X POST 'http://h/' \\\n  -H 'Content-Type:' \\\n  --data-raw '{}\n'"
     );
 }
 
